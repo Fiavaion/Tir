@@ -1,0 +1,263 @@
+//! Unreal Engine landscape maths: valid sizes, Z scale, 16-bit encoding, naming and import help.
+//! Everything is in metres on the Tír side so students never do Z-scale maths.
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use tir_core::Field;
+
+const QUADS: [u32; 6] = [7, 15, 31, 63, 127, 255];
+const MAX_VERTICES: u32 = 8192;
+const MAX_COMPONENTS_PER_SIDE: u32 = 32;
+/// Raw 16-bit value that represents zero height.
+const RAW_ZERO: f32 = 32768.0;
+/// Raw steps per metre at Z scale 100.
+const STEPS_PER_M: f32 = 128.0;
+
+/// One valid Unreal landscape layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandscapeLayout {
+    pub vertices: u32,
+    pub components_per_side: u32,
+    pub sections_per_component: u32,
+    pub quads_per_section: u32,
+}
+
+/// Every valid layout up to 8192 vertices per side, sorted by size, one per size.
+pub fn valid_layouts() -> Vec<LandscapeLayout> {
+    let mut all = Vec::new();
+    for components in 1..=MAX_COMPONENTS_PER_SIDE {
+        for sections in [1u32, 2] {
+            for quads in QUADS {
+                let vertices = components * sections * quads + 1;
+                if vertices <= MAX_VERTICES {
+                    all.push(LandscapeLayout {
+                        vertices,
+                        components_per_side: components,
+                        sections_per_component: sections,
+                        quads_per_section: quads,
+                    });
+                }
+            }
+        }
+    }
+    all.sort_by_key(|l| (l.vertices, l.components_per_side));
+    all.dedup_by_key(|l| l.vertices);
+    all
+}
+
+pub fn is_valid_size(vertices: u32) -> bool {
+    valid_layouts().iter().any(|l| l.vertices == vertices)
+}
+
+/// Closest of the common sizes by absolute difference; a tie goes to the larger size.
+/// Snapping to the common sizes keeps imports on sizes Epic documents and students recognise.
+pub fn nearest_valid_size(vertices: u32) -> LandscapeLayout {
+    let size = common_sizes()
+        .into_iter()
+        .min_by_key(|&s| (s.abs_diff(vertices), std::cmp::Reverse(s)))
+        .expect("common sizes are never empty");
+    valid_layouts()
+        .into_iter()
+        .find(|l| l.vertices == size)
+        .expect("common sizes are valid layouts")
+}
+
+pub fn common_sizes() -> [u32; 6] {
+    [505, 1009, 2017, 4033, 8129, 8161]
+}
+
+/// Z scale that makes the 16-bit range exactly cover `range_m` metres.
+pub fn z_scale_for_range(range_m: f32) -> f32 {
+    range_m * 100.0 / 512.0
+}
+
+/// Everything needed to import a heightmap into Unreal by hand or by script.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UeImport {
+    pub layout: LandscapeLayout,
+    /// 100 x metres per vertex.
+    pub xy_scale: f32,
+    pub z_scale: f32,
+    /// Landscape actor Z location in cm so raw 32768 maps to the mid height.
+    pub location_z_cm: f32,
+    pub height_min_m: f32,
+    pub height_max_m: f32,
+    /// Metres represented by raw 32768 (the mid height).
+    pub raw_zero_m: f32,
+    /// Default "Tir".
+    pub edit_layer: String,
+}
+
+pub fn plan_import(
+    f_w: u32,
+    f_h: u32,
+    extent_size_m: f32,
+    height_min_m: f32,
+    height_max_m: f32,
+    edit_layer: &str,
+) -> UeImport {
+    let layout = nearest_valid_size(f_w.max(f_h));
+    let range = (height_max_m - height_min_m).max(1.0);
+    let mid = (height_min_m + height_max_m) / 2.0;
+    UeImport {
+        layout,
+        xy_scale: extent_size_m / (layout.vertices - 1) as f32 * 100.0,
+        z_scale: z_scale_for_range(range),
+        location_z_cm: mid * 100.0,
+        height_min_m,
+        height_max_m,
+        raw_zero_m: mid,
+        edit_layer: edit_layer.to_string(),
+    }
+}
+
+fn steps_per_m(imp: &UeImport) -> f32 {
+    STEPS_PER_M * 100.0 / imp.z_scale
+}
+
+pub fn encode_u16(h_m: f32, imp: &UeImport) -> u16 {
+    let raw = RAW_ZERO + (h_m - imp.raw_zero_m) * steps_per_m(imp);
+    raw.round().clamp(0.0, 65535.0) as u16
+}
+
+pub fn decode_u16(raw: u16, imp: &UeImport) -> f32 {
+    imp.raw_zero_m + (raw as f32 - RAW_ZERO) / steps_per_m(imp)
+}
+
+/// Resample to the layout size and encode row-major.
+pub fn encode_field(f: &Field, imp: &UeImport) -> Vec<u16> {
+    let n = imp.layout.vertices;
+    let r = if f.w == n && f.h == n {
+        f.clone()
+    } else {
+        f.resampled(n, n)
+    };
+    r.data.iter().map(|&h| encode_u16(h, imp)).collect()
+}
+
+pub fn tile_name(base: &str, x: u32, y: u32) -> String {
+    format!("{base}_x{x}_y{y}")
+}
+
+/// Markdown step-by-step import instructions with the numbers filled in.
+pub fn cheat_sheet(imp: &UeImport, png_path: &str) -> String {
+    let l = &imp.layout;
+    format!(
+        "# Importing your terrain into Unreal Engine 5.8\n\n\
+**1 m in Tír = 1 m in Unreal.** Type these numbers exactly and nothing else needs calculating.\n\n\
+Heights run from {min:.2} m to {max:.2} m.\n\n\
+1. Open your level and switch to **Landscape** mode.\n\
+2. Choose **Manage > New**, then **Import from file**.\n\
+3. Under Heightmap File, select `{png}`.\n\
+4. Set the landscape size to {v} x {v} vertices: {c} x {c} components, {s} section(s) per component, {q} quads per section.\n\
+5. Set **Location** Z to **{loc:.2}** (centimetres).\n\
+6. Set **Scale** X to **{xy:.2}**, Y to **{xy:.2}**, Z to **{z:.2}**.\n\
+7. Tick **Enable Edit Layers**, then click **Import**.\n\
+8. In the Layers panel, create an edit layer named **{layer}**.\n\n\
+Check: the landscape should span {span:.0} m on each side and rise {range:.2} m from lowest to highest point.\n",
+        min = imp.height_min_m,
+        max = imp.height_max_m,
+        png = png_path,
+        v = l.vertices,
+        c = l.components_per_side,
+        s = l.sections_per_component,
+        q = l.quads_per_section,
+        loc = imp.location_z_cm,
+        xy = imp.xy_scale,
+        z = imp.z_scale,
+        layer = imp.edit_layer,
+        span = imp.xy_scale / 100.0 * (l.vertices - 1) as f32,
+        range = imp.height_max_m - imp.height_min_m,
+    )
+}
+
+/// Zero-install import script, run inside the Unreal editor.
+pub const PYTHON_FALLBACK: &str = include_str!("tir_import.py");
+
+pub fn write_python_fallback(dir: &Path) -> anyhow::Result<PathBuf> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join("tir_import.py");
+    std::fs::write(&path, PYTHON_FALLBACK)
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::Extent;
+
+    fn imp() -> UeImport {
+        plan_import(1024, 1024, 4096.0, 0.0, 4207.0, "Tir")
+    }
+
+    #[test]
+    fn epic_worked_example() {
+        assert!((z_scale_for_range(4207.0) - 821.68).abs() < 0.01);
+    }
+
+    #[test]
+    fn sizes() {
+        for s in common_sizes() {
+            assert!(is_valid_size(s), "{s}");
+        }
+        assert!(!is_valid_size(1000));
+        assert_eq!(nearest_valid_size(2000).vertices, 2017);
+        assert_eq!(nearest_valid_size(1024).vertices, 1009);
+        let l = valid_layouts();
+        assert!(l.windows(2).all(|w| w[0].vertices < w[1].vertices));
+        for x in &l {
+            assert_eq!(
+                x.vertices,
+                x.components_per_side * x.sections_per_component * x.quads_per_section + 1
+            );
+        }
+    }
+
+    #[test]
+    fn round_trip() {
+        let i = imp();
+        let tol = i.z_scale / 100.0 / 128.0;
+        for h in [0.0, 1.5, 100.25, 2000.0, 4200.0] {
+            let d = decode_u16(encode_u16(h, &i), &i);
+            assert!((d - h).abs() <= tol, "{h} -> {d}");
+        }
+    }
+
+    #[test]
+    fn plan_values() {
+        let i = imp();
+        assert_eq!(i.layout.vertices, 1009);
+        assert!((i.xy_scale - 4096.0 / 1008.0 * 100.0).abs() < 1e-3);
+        assert!((i.location_z_cm - 210350.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn field_encoding() {
+        let i = plan_import(64, 64, 100.0, 0.0, 10.0, "Tir");
+        let f = Field::from_fn(64, 64, Extent::square(100.0), |x, _| x as f32 / 8.0);
+        let v = encode_field(&f, &i);
+        assert_eq!(v.len(), (i.layout.vertices * i.layout.vertices) as usize);
+    }
+
+    #[test]
+    fn names_and_docs() {
+        assert_eq!(tile_name("a", 2, 3), "a_x2_y3");
+        let i = imp();
+        let s = cheat_sheet(&i, "t.png");
+        assert!(s.contains(&format!("{:.2}", i.z_scale)));
+        assert!(s.contains("Tir"));
+        assert!(s.contains("1 m in Tír = 1 m in Unreal"));
+    }
+
+    #[test]
+    fn python_fallback() {
+        assert!(PYTHON_FALLBACK.contains("landscape_import_heightmap_from_render_target"));
+        let d = std::env::temp_dir().join(format!("tir_ue_test_{}", std::process::id()));
+        let p = write_python_fallback(&d).unwrap();
+        let s = std::fs::read_to_string(&p).unwrap();
+        assert!(s.starts_with('#') || s.starts_with("import"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
