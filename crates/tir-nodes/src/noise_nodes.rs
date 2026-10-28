@@ -95,6 +95,19 @@ node!(
     ),
     |ctx, inputs, p| {
         let (f, scale, hgt) = fractal(p);
+        if let Some(g) = crate::gpu::noise_gen(
+            ctx,
+            crate::gpu::NoiseMode::Fbm,
+            scale,
+            hgt,
+            f.octaves,
+            f.lacunarity,
+            f.gain,
+            f.seed,
+            1.0,
+        ) {
+            return Ok(vec![height(g)]);
+        }
         Ok(vec![height(from_world(ctx, |x, y| {
             (f.fbm(x / scale, y / scale) * 0.5 + 0.5) * hgt
         }))])
@@ -116,6 +129,19 @@ node!(
     ),
     |ctx, inputs, p| {
         let (f, scale, hgt) = fractal(p);
+        if let Some(g) = crate::gpu::noise_gen(
+            ctx,
+            crate::gpu::NoiseMode::Ridged,
+            scale,
+            hgt,
+            f.octaves,
+            f.lacunarity,
+            f.gain,
+            f.seed,
+            1.0,
+        ) {
+            return Ok(vec![height(g)]);
+        }
         Ok(vec![height(from_world(ctx, |x, y| {
             f.ridged(x / scale, y / scale) * hgt
         }))])
@@ -136,6 +162,19 @@ node!(
     ),
     |ctx, inputs, p| {
         let (f, scale, hgt) = fractal(p);
+        if let Some(g) = crate::gpu::noise_gen(
+            ctx,
+            crate::gpu::NoiseMode::Billow,
+            scale,
+            hgt,
+            f.octaves,
+            f.lacunarity,
+            f.gain,
+            f.seed,
+            1.0,
+        ) {
+            return Ok(vec![height(g)]);
+        }
         Ok(vec![height(from_world(ctx, |x, y| {
             f.billow(x / scale, y / scale) * hgt
         }))])

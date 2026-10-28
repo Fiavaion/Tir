@@ -1,7 +1,7 @@
 //! GPU dispatch for the ★ nodes. Every function returns `None` when no GPU backend is attached
 //! or the dispatch fails, so callers fall back to the CPU reference.
 
-use crate::simulate::hydraulic::PipeParams;
+use crate::simulate::hydraulic::{PipeParams, SLIP_EVERY, SLIP_RATE, SLIP_TALUS};
 use tir_core::{CookCtx, Field};
 use tir_hal::{ParamBytes::F, ParamBytes::U, Session, pack_params};
 
@@ -150,7 +150,17 @@ pub fn hydraulic(
         U(0),
     ]);
     let k = &tir_kernels::HYDRAULIC;
-    for _ in 0..steps {
+    let slip_params = pack_params(&[
+        U(ctx.w),
+        U(ctx.h),
+        F(SLIP_TALUS),
+        F(SLIP_RATE),
+        U(0),
+        U(0),
+        U(0),
+        U(0),
+    ]);
+    for step in 0..steps {
         if ctx.cancel.is_cancelled() {
             return None;
         }
@@ -202,6 +212,17 @@ pub fn hydraulic(
         std::mem::swap(&mut water_a, &mut water_b);
         std::mem::swap(&mut flux_a, &mut flux_b);
         std::mem::swap(&mut sed_a, &mut sed_c);
+        if step % SLIP_EVERY == SLIP_EVERY - 1 {
+            s.dispatch(
+                "thermal",
+                tir_kernels::THERMAL,
+                ctx.w,
+                ctx.h,
+                &slip_params,
+                &[&terrain_a, &hard, &terrain_b],
+            );
+            std::mem::swap(&mut terrain_a, &mut terrain_b);
+        }
     }
     let t = s.read(&terrain_a).ok()?;
     let d = s.read(&deposit_acc).ok()?;
@@ -337,8 +358,11 @@ mod tests {
             ..Default::default()
         };
         let mut st = PipeState::new(48, 40, src.data.clone());
-        for _ in 0..30 {
+        for i in 0..30 {
             st.step(&p, None);
+            if i % SLIP_EVERY == SLIP_EVERY - 1 {
+                st.slip();
+            }
         }
         let (t, d, f) = hydraulic(&ctx, &src.data, &p, 30, None).unwrap();
         let dt = max_abs_diff(&st.terrain, &t);

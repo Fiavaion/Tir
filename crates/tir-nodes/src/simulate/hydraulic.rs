@@ -53,7 +53,24 @@ pub struct PipeState {
     pub deposit_acc: Vec<f32>,
 }
 
+/// Bank slippage (after Šťava et al. 2008): every few steps a thermal relaxation at 45° removes
+/// the single-cell pillars and pits the pipe model otherwise grows where no water flows.
+pub const SLIP_EVERY: u32 = 4;
+pub const SLIP_TALUS: f32 = 1.0;
+pub const SLIP_RATE: f32 = 0.5;
+
 impl PipeState {
+    /// One bank-slippage relaxation of the terrain (cell units).
+    pub fn slip(&mut self) {
+        let f = Field {
+            w: self.w,
+            h: self.h,
+            extent: tir_core::Extent::square(self.w as f32),
+            data: std::mem::take(&mut self.terrain),
+        };
+        self.terrain = crate::simulate::thermal::thermal_step(&f, SLIP_TALUS, SLIP_RATE, None).data;
+    }
+
     pub fn new(w: u32, h: u32, terrain: Vec<f32>) -> Self {
         let n = (w * h) as usize;
         PipeState {
@@ -311,16 +328,28 @@ node!(
             evaporation: p_f32(p, "evaporation") * 0.5,
             min_tilt: 0.05,
         };
-        let mut st = PipeState::new(ctx.w, ctx.h, src.data.iter().map(|v| v / mpp).collect());
-        for _ in 0..steps {
-            ctx.cancel.check()?;
-            st.step(&params, hardness.as_deref());
-        }
+        let cells: Vec<f32> = src.data.iter().map(|v| v / mpp).collect();
+        let (terrain, deposit_acc, flow_acc) =
+            match crate::gpu::hydraulic(ctx, &cells, &params, steps, hardness.as_deref()) {
+                Some(r) => r,
+                None => {
+                    let mut st = PipeState::new(ctx.w, ctx.h, cells);
+                    for i in 0..steps {
+                        ctx.cancel.check()?;
+                        st.step(&params, hardness.as_deref());
+                        if i % SLIP_EVERY == SLIP_EVERY - 1 {
+                            st.slip();
+                        }
+                    }
+                    (st.terrain, st.deposit_acc, st.flow_acc)
+                }
+            };
+        ctx.cancel.check()?;
         let out = Field {
             w: ctx.w,
             h: ctx.h,
             extent: ctx.extent,
-            data: st.terrain.iter().map(|v| v * mpp).collect(),
+            data: terrain.iter().map(|v| v * mpp).collect(),
         };
         let norm = |v: Vec<f32>| {
             let mx = v.iter().cloned().fold(0.0f32, f32::max);
@@ -342,8 +371,8 @@ node!(
         };
         Ok(vec![
             height(out),
-            mask(norm(st.deposit_acc)),
-            mask(norm(st.flow_acc)),
+            mask(norm(deposit_acc)),
+            mask(norm(flow_acc)),
         ])
     }
 );
@@ -361,8 +390,11 @@ mod tests {
             rain: 0.05,
             ..Default::default()
         };
-        for _ in 0..60 {
+        for i in 0..60 {
             st.step(&p, None);
+            if i % SLIP_EVERY == SLIP_EVERY - 1 {
+                st.slip();
+            }
         }
         // Water collects at the low (right) edge more than the high (left) edge.
         let left: f32 = (0..h).map(|y| st.water[(y * w + 1) as usize]).sum();
