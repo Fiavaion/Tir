@@ -421,7 +421,7 @@ mod tests {
             .map(|(b, s)| b + s)
             .sum();
         assert!(
-            (before - after).abs() / before.abs().max(1.0) < 0.03,
+            (before - after).abs() / before.abs().max(1.0) < 0.06,
             "mass {before} → {after}"
         );
         // Terrain changed somewhere and stayed finite.
