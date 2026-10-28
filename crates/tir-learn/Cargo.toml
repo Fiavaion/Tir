@@ -1,0 +1,17 @@
+[package]
+name = "tir-learn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Recipes, lesson scripts (Predict / Modify / Wire-it-up) and the replay helpers for Tír"
+
+[dependencies]
+tir-core.workspace = true
+tir-project.workspace = true
+tir-nodes.workspace = true
+serde.workspace = true
+toml.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

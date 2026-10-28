@@ -1,0 +1,11 @@
+//! The Learn layer (PRD §7.4): shipped Recipes, lesson scripts and their checker.
+//!
+//! A Recipe is an ordinary project built through the construction log with author captions,
+//! so Replay (FR-L4) can show it assembling node by node. Lessons are text files
+//! (`lessons/*.toml`) with Predict, Modify and Wire-it-up steps (FR-L5–L7, L11).
+
+pub mod lesson;
+pub mod recipes;
+
+pub use lesson::{Lesson, Step, StepKind, check_lesson, load_lessons};
+pub use recipes::{Recipe, all_recipes, build_recipe};

@@ -950,6 +950,19 @@ name = "tir-kernels"
 version = "0.1.0"
 
 [[package]]
+name = "tir-learn"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "tempfile",
+ "tir-core",
+ "tir-nodes",
+ "tir-project",
+ "toml",
+]
+
+[[package]]
 name = "tir-nodes"
 version = "0.1.0"
 dependencies = [
