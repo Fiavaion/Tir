@@ -172,13 +172,20 @@ impl PipeState {
                 let cap = p.capacity * sin_tilt * speed.min(10.0);
                 let s = self.sediment[i];
                 let hard = hardness.map(|m| 1.0 - m[i]).unwrap_or(1.0);
+                // Stability limits: never dig below the lowest neighbour or pile above the
+                // highest; that is what turns numerical noise into single-pixel spikes.
+                let b = self.terrain[i];
+                let lo = bl.min(br).min(bt).min(bb);
+                let hi = bl.max(br).max(bt).max(bb);
                 if cap > s {
-                    let e = p.dt * p.erosion * (cap - s) * hard;
-                    *b2 = self.terrain[i] - e;
+                    let e = (p.dt * p.erosion * (cap - s) * hard).min((b - lo).max(0.0) * 0.5);
+                    *b2 = b - e;
                     *s2 = s + e;
                 } else {
-                    let d = p.dt * p.deposition * (s - cap);
-                    *b2 = self.terrain[i] + d;
+                    let d = (p.dt * p.deposition * (s - cap))
+                        .min((hi - b).max(0.0) * 0.5)
+                        .max(0.0);
+                    *b2 = b + d;
                     *s2 = s - d;
                 }
             });

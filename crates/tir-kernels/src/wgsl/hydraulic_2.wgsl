@@ -38,12 +38,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let s = sediment[i];
     var hard = 1.0;
     if (p.has_hardness != 0u) { hard = 1.0 - hardness[i]; }
+    let lo = min(min(bl, br), min(bt, bb));
+    let hi = max(max(bl, br), max(bt, bb));
     if (cap > s) {
-        let e = p.dt * p.erosion * (cap - s) * hard;
+        let e = min(p.dt * p.erosion * (cap - s) * hard, max(b - lo, 0.0) * 0.5);
         terrain_out[i] = b - e;
         sediment_out[i] = s + e;
     } else {
-        let d = p.dt * p.deposition * (s - cap);
+        let d = max(min(p.dt * p.deposition * (s - cap), max(hi - b, 0.0) * 0.5), 0.0);
         terrain_out[i] = b + d;
         sediment_out[i] = s - d;
     }
