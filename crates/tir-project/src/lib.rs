@@ -1,0 +1,376 @@
+//! `*.tir/` project folders (PRD §5.5). Every file is text with deterministic ordering so a
+//! project diffs cleanly in Git. Format versions migrate forward in `migrate`.
+//!
+//! ```text
+//! my-island.tir/
+//!   project.toml    metadata, units, extent, UE target, attribution
+//!   graph.toml      nodes (stable ids), params, wires
+//!   promoted.toml   Simple-view sliders
+//!   history.jsonl   construction log (append-only; compactable)
+//!   lessons/*.toml  optional lesson scripts (read by tir-learn)
+//!   assets/         imported images
+//!   cache/          binary caches; git-ignored
+//! ```
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use tir_core::{Extent, Graph, History, LogEntry, Node, NodeId, Unit, Wire};
+
+pub const FORMAT_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UeTarget {
+    pub edit_layer: String,
+    pub landscape_size: u32,
+}
+
+impl Default for UeTarget {
+    fn default() -> Self {
+        UeTarget {
+            edit_layer: "Tir".into(),
+            landscape_size: 2017,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectMeta {
+    pub format: u32,
+    pub name: String,
+    #[serde(default = "default_units")]
+    pub units: String,
+    pub extent: Extent,
+    #[serde(default = "default_preview")]
+    pub preview_res: u32,
+    #[serde(default = "default_build")]
+    pub build_res: u32,
+    #[serde(default)]
+    pub ue: UeTarget,
+    #[serde(default)]
+    pub attribution: Vec<String>,
+    /// Optional description shown in the Recipe browser.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Recipe difficulty: "starter" | "explorer" | "builder" | "" for user projects.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub grade: String,
+}
+
+fn default_units() -> String {
+    "m".into()
+}
+fn default_preview() -> u32 {
+    512
+}
+fn default_build() -> u32 {
+    2017
+}
+
+impl Default for ProjectMeta {
+    fn default() -> Self {
+        ProjectMeta {
+            format: FORMAT_VERSION,
+            name: "Untitled".into(),
+            units: "m".into(),
+            extent: Extent::square(4096.0),
+            preview_res: 512,
+            build_res: 2017,
+            ue: UeTarget::default(),
+            attribution: vec![],
+            description: String::new(),
+            grade: String::new(),
+        }
+    }
+}
+
+/// A parameter promoted to the Simple view (PRD FR-G7).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Promoted {
+    pub node: NodeId,
+    pub param: String,
+    pub label: String,
+    pub min: f32,
+    pub max: f32,
+    #[serde(default)]
+    pub unit: Unit,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub help: String,
+}
+
+/// graph.toml on disk: arrays instead of id-keyed maps so TOML stays readable.
+#[derive(Serialize, Deserialize)]
+struct GraphDoc {
+    next_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output: Option<NodeId>,
+    #[serde(default)]
+    nodes: Vec<Node>,
+    #[serde(default)]
+    wires: Vec<Wire>,
+}
+
+impl From<&Graph> for GraphDoc {
+    fn from(g: &Graph) -> Self {
+        GraphDoc {
+            next_id: g.next_id,
+            output: g.output,
+            nodes: g.nodes.values().cloned().collect(),
+            wires: g.wires.iter().copied().collect(),
+        }
+    }
+}
+
+impl From<GraphDoc> for Graph {
+    fn from(d: GraphDoc) -> Self {
+        let mut g = Graph {
+            next_id: d.next_id.max(1),
+            output: d.output,
+            ..Default::default()
+        };
+        for n in d.nodes {
+            g.insert_node(n);
+        }
+        for w in d.wires {
+            g.wires.insert(w);
+        }
+        g
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct PromotedDoc {
+    #[serde(default)]
+    sliders: Vec<Promoted>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Project {
+    pub dir: Option<PathBuf>,
+    pub meta: ProjectMeta,
+    pub graph: Graph,
+    pub promoted: Vec<Promoted>,
+    pub history: History,
+}
+
+impl Project {
+    pub fn new(name: &str) -> Self {
+        Project {
+            meta: ProjectMeta {
+                name: name.into(),
+                ..Default::default()
+            },
+            graph: Graph::new(),
+            history: History::new(),
+            ..Default::default()
+        }
+    }
+
+    pub fn graph_toml(&self) -> Result<String> {
+        Ok(toml::to_string_pretty(&GraphDoc::from(&self.graph))?)
+    }
+
+    pub fn project_toml(&self) -> Result<String> {
+        Ok(toml::to_string_pretty(&self.meta)?)
+    }
+
+    pub fn promoted_toml(&self) -> Result<String> {
+        Ok(toml::to_string_pretty(&PromotedDoc {
+            sliders: self.promoted.clone(),
+        })?)
+    }
+
+    pub fn history_jsonl(&self) -> Result<String> {
+        let mut s = String::new();
+        for e in &self.history.log {
+            s.push_str(&serde_json::to_string(e)?);
+            s.push('\n');
+        }
+        Ok(s)
+    }
+
+    /// Write every file. Creates the folder (and `assets/`, `lessons/`, `.gitignore`) if needed.
+    pub fn save(&mut self, dir: &Path) -> Result<()> {
+        std::fs::create_dir_all(dir.join("assets"))?;
+        std::fs::create_dir_all(dir.join("lessons"))?;
+        std::fs::create_dir_all(dir.join("cache"))?;
+        let gi = dir.join(".gitignore");
+        if !gi.exists() {
+            std::fs::write(&gi, "cache/\n")?;
+        }
+        self.meta.format = FORMAT_VERSION;
+        std::fs::write(dir.join("project.toml"), self.project_toml()?)?;
+        std::fs::write(dir.join("graph.toml"), self.graph_toml()?)?;
+        std::fs::write(dir.join("promoted.toml"), self.promoted_toml()?)?;
+        std::fs::write(dir.join("history.jsonl"), self.history_jsonl()?)?;
+        self.dir = Some(dir.to_path_buf());
+        Ok(())
+    }
+
+    pub fn load(dir: &Path) -> Result<Self> {
+        let meta_s = std::fs::read_to_string(dir.join("project.toml"))
+            .with_context(|| format!("reading {}", dir.join("project.toml").display()))?;
+        let mut meta: ProjectMeta = toml::from_str(&meta_s).context("project.toml")?;
+        migrate(&mut meta)?;
+        let graph: GraphDoc =
+            toml::from_str(&std::fs::read_to_string(dir.join("graph.toml")).context("graph.toml")?)
+                .context("graph.toml")?;
+        let promoted: PromotedDoc = match std::fs::read_to_string(dir.join("promoted.toml")) {
+            Ok(s) => toml::from_str(&s).context("promoted.toml")?,
+            Err(_) => PromotedDoc::default(),
+        };
+        let mut history = History::new();
+        if let Ok(s) = std::fs::read_to_string(dir.join("history.jsonl")) {
+            for (i, line) in s.lines().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let e: LogEntry = serde_json::from_str(line)
+                    .with_context(|| format!("history.jsonl line {}", i + 1))?;
+                history.log.push(e);
+            }
+        }
+        Ok(Project {
+            dir: Some(dir.to_path_buf()),
+            meta,
+            graph: graph.into(),
+            promoted: promoted.sliders,
+            history,
+        })
+    }
+
+    /// Lesson files in `lessons/`, sorted by name.
+    pub fn lesson_files(&self) -> Vec<PathBuf> {
+        let Some(dir) = &self.dir else { return vec![] };
+        let mut v: Vec<PathBuf> = std::fs::read_dir(dir.join("lessons"))
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+}
+
+fn migrate(meta: &mut ProjectMeta) -> Result<()> {
+    if meta.format > FORMAT_VERSION {
+        bail!(
+            "project format {} is newer than this build supports ({FORMAT_VERSION})",
+            meta.format
+        );
+    }
+    // Future: step through versions here.
+    meta.format = FORMAT_VERSION;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::{Action, ParamValue, Params, PinRef};
+
+    fn sample() -> Project {
+        let mut p = Project::new("Test Island");
+        let g = &mut p.graph;
+        let h = &mut p.history;
+        let a = Node {
+            id: g.alloc_id(),
+            type_id: "fractal_noise".into(),
+            params: Params::from([
+                ("height".to_string(), ParamValue::Float(800.0)),
+                ("seed".to_string(), ParamValue::Int(3)),
+            ]),
+            pos: [10.0, 20.0],
+            bypass: false,
+            note: String::new(),
+        };
+        let b = Node {
+            id: g.alloc_id(),
+            type_id: "terrace".into(),
+            params: Params::from([("step".to_string(), ParamValue::Float(100.0))]),
+            pos: [300.0, 20.0],
+            bypass: true,
+            note: "steps".into(),
+        };
+        let (ai, bi) = (a.id, b.id);
+        h.apply_captioned(g, Action::AddNode { node: a }, "Start with hills")
+            .unwrap();
+        h.apply(g, Action::AddNode { node: b }).unwrap();
+        h.apply(
+            g,
+            Action::Connect {
+                wire: Wire {
+                    from: PinRef { node: ai, pin: 0 },
+                    to: PinRef { node: bi, pin: 0 },
+                },
+            },
+        )
+        .unwrap();
+        h.apply(
+            g,
+            Action::SetOutput {
+                old: None,
+                new: Some(bi),
+            },
+        )
+        .unwrap();
+        p.promoted.push(Promoted {
+            node: ai,
+            param: "height".into(),
+            label: "Hill height".into(),
+            min: 0.0,
+            max: 2000.0,
+            unit: Unit::Metres,
+            help: String::new(),
+        });
+        p.meta.attribution.push("Test data".into());
+        p
+    }
+
+    #[test]
+    fn round_trip_is_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.save(dir.path()).unwrap();
+        let q = Project::load(dir.path()).unwrap();
+        assert_eq!(p.graph, q.graph);
+        assert_eq!(p.meta, q.meta);
+        assert_eq!(p.promoted, q.promoted);
+        assert_eq!(p.history.log, q.history.log);
+        // Replaying the loaded log rebuilds the same graph.
+        assert_eq!(History::replay(&q.history.log, None).unwrap(), q.graph);
+        assert!(dir.path().join(".gitignore").exists());
+        // Saving twice gives byte-identical files (deterministic ordering).
+        let g1 = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        let mut q = q;
+        q.save(dir.path()).unwrap();
+        let g2 = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        assert_eq!(g1, g2);
+    }
+
+    #[test]
+    fn graph_toml_is_human_readable() {
+        let p = sample();
+        let s = p.graph_toml().unwrap();
+        assert!(s.contains("[[nodes]]"), "{s}");
+        assert!(s.contains("type = \"fractal_noise\""), "{s}");
+        assert!(s.contains("height = 800.0"), "{s}");
+        assert!(s.contains("[[wires]]"), "{s}");
+        assert!(s.contains("bypass = true"), "{s}");
+    }
+
+    #[test]
+    fn newer_format_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.save(dir.path()).unwrap();
+        let s = std::fs::read_to_string(dir.path().join("project.toml"))
+            .unwrap()
+            .replace("format = 1", "format = 99");
+        std::fs::write(dir.path().join("project.toml"), s).unwrap();
+        assert!(Project::load(dir.path()).is_err());
+    }
+}
