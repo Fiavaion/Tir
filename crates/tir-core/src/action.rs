@@ -220,8 +220,25 @@ impl History {
                 *new = v2.clone();
                 true
             }
+            (
+                Some(Action::MoveNode { node, new, .. }),
+                Action::MoveNode {
+                    node: n2, new: p2, ..
+                },
+            ) if node == n2 && self.redo.is_empty() => {
+                *new = *p2;
+                true
+            }
             _ => false,
         };
+        // Moves are cosmetic: coalesce them in the log too so a drag is one entry.
+        if coalesced
+            && let (Some(last), Action::MoveNode { new: p2, .. }) = (self.log.last_mut(), &action)
+            && let Action::MoveNode { new, .. } = &mut last.action
+        {
+            *new = *p2;
+            return Ok(());
+        }
         if !coalesced {
             self.undo.push(action.clone());
         }

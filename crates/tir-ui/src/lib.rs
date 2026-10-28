@@ -1,0 +1,505 @@
+//! Tír desktop shell: Simple view ⇄ node graph, viewport, Learn layer, Replay, Build.
+
+mod canvas;
+mod cook;
+mod learn;
+mod panels;
+mod viewport;
+
+use cook::{CookRequest, CookWorker};
+use egui_snarl::Snarl;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tir_core::{Action, CookTarget, Engine, Graph, NodeId, Registry, Value};
+use tir_project::Project;
+
+pub fn run() -> anyhow::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1440.0, 900.0])
+            .with_title("Tír"),
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    };
+    eframe::run_native("Tír", options, Box::new(|cc| Ok(Box::new(TirApp::new(cc)))))
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Everything the canvas viewer and panels mutate. Kept separate from GPU state so the snarl
+/// viewer can borrow it mutably while the widget runs.
+pub struct Core {
+    pub project: Project,
+    pub registry: Arc<Registry>,
+    pub selected: Option<NodeId>,
+    pub solo: Option<NodeId>,
+    pub highlight: Option<NodeId>,
+    pub thumbs: HashMap<NodeId, egui::TextureHandle>,
+    pub pending: Vec<Action>,
+    /// Bumps on every structural change (nodes/wires); the canvas rebuilds its snarl.
+    pub structure_rev: u64,
+    /// Bumps on any change that needs a recook.
+    pub cook_rev: u64,
+    pub status: String,
+    pub beginner_palette: bool,
+    pub search: String,
+    pub replay: Option<ReplayState>,
+}
+
+pub struct ReplayState {
+    pub pos: usize,
+    pub playing: bool,
+    pub speed: f32,
+    pub last_tick: f64,
+    pub graph: Graph,
+}
+
+impl Core {
+    pub fn apply(&mut self, action: Action) {
+        let structural = !matches!(
+            action,
+            Action::SetParam { .. } | Action::MoveNode { .. } | Action::SetNote { .. }
+        );
+        let cosmetic = action.is_cosmetic();
+        match self.project.history.apply(&mut self.project.graph, action) {
+            Ok(()) => {
+                if structural {
+                    self.structure_rev += 1;
+                }
+                if !cosmetic {
+                    self.cook_rev += 1;
+                }
+            }
+            Err(e) => self.status = format!("{e}"),
+        }
+    }
+
+    pub fn undo(&mut self) {
+        if let Ok(true) = self.project.history.undo(&mut self.project.graph) {
+            self.structure_rev += 1;
+            self.cook_rev += 1;
+        }
+    }
+
+    pub fn undo_last_is_disconnect(&self) -> bool {
+        self.project.history.undo_label().as_deref() == Some("Disconnect")
+    }
+
+    pub fn redo(&mut self) {
+        if let Ok(true) = self.project.history.redo(&mut self.project.graph) {
+            self.structure_rev += 1;
+            self.cook_rev += 1;
+        }
+    }
+
+    pub fn set_param(&mut self, node: NodeId, name: &str, value: tir_core::ParamValue) {
+        let old = self
+            .project
+            .graph
+            .nodes
+            .get(&node)
+            .and_then(|n| n.params.get(name).cloned());
+        if old.as_ref() == Some(&value) {
+            return;
+        }
+        self.apply(Action::SetParam {
+            node,
+            name: name.into(),
+            old,
+            new: value,
+        });
+    }
+
+    pub fn add_node(&mut self, type_id: &str, pos: [f32; 2]) -> Option<NodeId> {
+        let schema = self.registry.schema(type_id)?;
+        let id = self.project.graph.alloc_id();
+        let node = tir_core::Node {
+            id,
+            type_id: type_id.into(),
+            params: schema.default_params(),
+            pos,
+            bypass: false,
+            note: String::new(),
+        };
+        self.apply(Action::AddNode { node });
+        self.selected = Some(id);
+        Some(id)
+    }
+
+    pub fn remove_node(&mut self, id: NodeId) {
+        if let Some(node) = self.project.graph.nodes.get(&id).cloned() {
+            let wires: Vec<_> = self
+                .project
+                .graph
+                .wires
+                .iter()
+                .filter(|w| w.from.node == id || w.to.node == id)
+                .copied()
+                .collect();
+            self.apply(Action::RemoveNode { node, wires });
+            if self.selected == Some(id) {
+                self.selected = None;
+            }
+            if self.solo == Some(id) {
+                self.solo = None;
+            }
+        }
+    }
+
+    /// The graph being shown: the replayed one while Replay is active.
+    pub fn graph(&self) -> &Graph {
+        match &self.replay {
+            Some(r) => &r.graph,
+            None => &self.project.graph,
+        }
+    }
+
+    pub fn load_project(&mut self, p: Project) {
+        self.project = p;
+        self.selected = None;
+        self.solo = None;
+        self.thumbs.clear();
+        self.replay = None;
+        self.structure_rev += 1;
+        self.cook_rev += 1;
+    }
+}
+
+pub struct TirApp {
+    pub core: Core,
+    engine: Arc<Engine>,
+    worker: CookWorker,
+    snarl: Snarl<NodeId>,
+    snarl_rev: u64,
+    cooked_rev: u64,
+    last_cook_ms: f64,
+    last_nodes_cooked: usize,
+    result: Option<Vec<Value>>,
+    colour_result: Option<Arc<tir_core::ColourField>>,
+    viewport: viewport::ViewportWidget,
+    show_graph: bool,
+    reveal_started: Option<f64>,
+    learn: learn::LearnState,
+    build: panels::BuildDialog,
+    gpu_name: String,
+    preview_res: u32,
+}
+
+impl TirApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let rs = cc.wgpu_render_state.as_ref().expect("wgpu renderer");
+        let registry = tir_nodes::shared_registry();
+        let gpu = tir_hal::GpuBackend::from_device(
+            rs.device.clone(),
+            rs.queue.clone(),
+            rs.adapter.get_info().name,
+        );
+        let gpu_name = gpu.adapter_name.clone();
+        let engine = Arc::new(Engine::new(registry.clone()).with_backend(Some(Arc::new(gpu))));
+        let worker = CookWorker::spawn(engine.clone());
+        let viewport = viewport::ViewportWidget::new(rs);
+        let mut core = Core {
+            project: Project::new("Untitled"),
+            registry,
+            selected: None,
+            solo: None,
+            highlight: None,
+            thumbs: HashMap::new(),
+            pending: vec![],
+            structure_rev: 1,
+            cook_rev: 1,
+            status: String::new(),
+            beginner_palette: true,
+            search: String::new(),
+            replay: None,
+        };
+        // Open the first Recipe so the app never starts empty.
+        if let Ok(p) = open_recipe("rolling-hills") {
+            core.load_project(p);
+        }
+        let mut app = TirApp {
+            core,
+            engine,
+            worker,
+            snarl: Snarl::new(),
+            snarl_rev: 0,
+            cooked_rev: 0,
+            last_cook_ms: 0.0,
+            last_nodes_cooked: 0,
+            result: None,
+            colour_result: None,
+            viewport,
+            show_graph: false,
+            reveal_started: None,
+            learn: learn::LearnState::default(),
+            build: panels::BuildDialog::default(),
+            gpu_name,
+            preview_res: 512,
+        };
+        app.learn.reload(&app.core.project);
+        app
+    }
+
+    fn request_cook(&mut self) {
+        let graph = self.core.graph().clone();
+        let Some(node) = self
+            .core
+            .solo
+            .filter(|n| graph.nodes.contains_key(n))
+            .or_else(|| graph.result_node())
+        else {
+            self.result = None;
+            return;
+        };
+        let thumbs: Vec<NodeId> = graph
+            .nodes
+            .keys()
+            .copied()
+            .filter(|id| {
+                self.core
+                    .registry
+                    .schema(&graph.nodes[id].type_id)
+                    .is_some_and(|s| !s.outputs.is_empty())
+            })
+            .collect();
+        self.worker.request(CookRequest {
+            rev: self.core.cook_rev,
+            graph,
+            node,
+            target: CookTarget::square(self.preview_res, self.core.project.meta.extent),
+            project_dir: self.core.project.dir.clone(),
+            thumbs,
+            thumb_res: 64,
+        });
+    }
+
+    fn sync_snarl(&mut self) {
+        if self.snarl_rev == self.core.structure_rev {
+            return;
+        }
+        self.snarl = canvas::build_snarl(self.core.graph());
+        self.snarl_rev = self.core.structure_rev;
+    }
+
+    fn poll_cook(&mut self, ctx: &egui::Context) {
+        if let Some(resp) = self.worker.poll() {
+            if resp.rev < self.cooked_rev {
+                return;
+            }
+            self.cooked_rev = resp.rev;
+            self.last_cook_ms = resp.millis;
+            self.last_nodes_cooked = resp.stats.cooked;
+            match resp.result {
+                Ok(v) => {
+                    self.colour_result = None;
+                    self.result = Some(v);
+                    self.viewport.dirty = true;
+                    self.core.status.clear();
+                }
+                Err(e) => self.core.status = format!("Cook error: {e}"),
+            }
+            for (id, v) in resp.thumbs {
+                let img = canvas::thumbnail_image(&v);
+                match self.core.thumbs.get_mut(&id) {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => {
+                        let t = ctx.load_texture(
+                            format!("thumb-{}", id.0),
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.core.thumbs.insert(id, t);
+                    }
+                }
+                // Keep the colour preview from the first colour node for the viewport.
+                if let Value::Colour(c) = &v
+                    && self.colour_result.is_none()
+                {
+                    self.colour_result = Some(c.clone());
+                    self.viewport.dirty = true;
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        let (undo, redo, save, del) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, Key::Z),
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+                i.consume_key(Modifiers::COMMAND, Key::S),
+                i.consume_key(Modifiers::NONE, Key::Delete)
+                    || i.consume_key(Modifiers::NONE, Key::Backspace),
+            )
+        });
+        if self.core.replay.is_some() {
+            return;
+        }
+        if undo {
+            self.core.undo();
+        }
+        if redo {
+            self.core.redo();
+        }
+        if save {
+            self.save(false);
+        }
+        if del
+            && !ctx.egui_wants_keyboard_input()
+            && let Some(id) = self.core.selected
+        {
+            self.core.remove_node(id);
+        }
+    }
+
+    fn save(&mut self, save_as: bool) {
+        let dir = if save_as || self.core.project.dir.is_none() {
+            rfd::FileDialog::new()
+                .set_title("Save project folder (name it something.tir)")
+                .save_file()
+        } else {
+            self.core.project.dir.clone()
+        };
+        if let Some(mut d) = dir {
+            if d.extension().is_none_or(|e| e != "tir") {
+                d.set_extension("tir");
+            }
+            match self.core.project.save(&d) {
+                Ok(()) => self.core.status = format!("Saved {}", d.display()),
+                Err(e) => self.core.status = format!("Save failed: {e}"),
+            }
+        }
+    }
+
+    fn open(&mut self) {
+        if let Some(d) = rfd::FileDialog::new()
+            .set_title("Open a .tir project folder")
+            .pick_folder()
+        {
+            match Project::load(&d) {
+                Ok(p) => {
+                    self.core.load_project(p);
+                    self.learn.reload(&self.core.project);
+                    self.show_graph = true;
+                }
+                Err(e) => self.core.status = format!("Open failed: {e}"),
+            }
+        }
+    }
+
+    fn open_recipe_ui(&mut self, slug: &str) {
+        match open_recipe(slug) {
+            Ok(p) => {
+                self.core.load_project(p);
+                self.learn.reload(&self.core.project);
+                self.show_graph = false;
+                self.reveal_started = None;
+                self.viewport
+                    .reset_camera(self.core.project.meta.extent.size_m[0]);
+            }
+            Err(e) => self.core.status = format!("Recipe failed: {e}"),
+        }
+    }
+
+    fn step_replay(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let log = self.core.project.history.log.clone();
+        if let Some(r) = &mut self.core.replay {
+            if r.playing && now - r.last_tick > 0.9 / r.speed as f64 {
+                r.last_tick = now;
+                if r.pos < log.len() {
+                    r.pos += 1;
+                } else {
+                    r.playing = false;
+                }
+            }
+            let g = tir_core::History::replay(&log, Some(r.pos)).unwrap_or_default();
+            if g != r.graph {
+                r.graph = g;
+                self.core.structure_rev += 1;
+                self.core.cook_rev += 1;
+            }
+            if r.playing {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+impl eframe::App for TirApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.handle_shortcuts(&ctx);
+        self.step_replay(&ctx);
+        self.poll_cook(&ctx);
+
+        panels::menu_bar(self, ui);
+        panels::status_bar(self, ui);
+
+        if self.show_graph {
+            panels::right_panel(self, ui);
+            let reveal = ctx.animate_bool_with_time(egui::Id::new("reveal"), self.show_graph, 1.0);
+            egui::Panel::bottom("canvas")
+                .resizable(true)
+                .default_size(380.0 * reveal.max(0.05))
+                .show(ui, |ui| {
+                    canvas::show(self, ui);
+                });
+        } else {
+            panels::simple_panel(self, ui);
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                let height = self
+                    .result
+                    .as_ref()
+                    .and_then(|v| v.first())
+                    .and_then(|v| v.field().cloned());
+                let mask = self
+                    .result
+                    .as_ref()
+                    .and_then(|v| v.iter().find(|x| matches!(x, Value::Mask(_))))
+                    .and_then(|v| v.field().cloned());
+                let colour = self.colour_result.clone();
+                self.viewport
+                    .show(ui, height.as_deref(), colour.as_deref(), mask.as_deref());
+            });
+        panels::build_window(self, &ctx);
+
+        // Apply actions queued by the canvas viewer, then sync.
+        let pending = std::mem::take(&mut self.core.pending);
+        for a in pending {
+            self.core.apply(a);
+        }
+        self.sync_snarl();
+        if self.cooked_rev != self.core.cook_rev && !self.core.graph().nodes.is_empty() {
+            // Only one request per rev: remember the rev we asked for.
+            if self.viewport.requested_rev != self.core.cook_rev {
+                self.viewport.requested_rev = self.core.cook_rev;
+                self.request_cook();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
+    }
+}
+
+/// Write a Recipe into ~/Documents/Tir/Recipes/<slug>.tir and load it.
+pub fn open_recipe(slug: &str) -> anyhow::Result<Project> {
+    let home = std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = home
+        .join("Documents")
+        .join("Tir")
+        .join("Recipes")
+        .join(format!("{slug}.tir"));
+    std::fs::create_dir_all(dir.parent().unwrap())?;
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    tir_learn::build_recipe(slug, &dir)?;
+    Project::load(&dir)
+}

@@ -1,0 +1,24 @@
+[package]
+name = "tir-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tír desktop app: egui shell, node canvas, Simple view, Learn layer, viewport"
+
+[dependencies]
+tir-core.workspace = true
+tir-nodes.workspace = true
+tir-hal.workspace = true
+tir-project.workspace = true
+tir-io.workspace = true
+tir-ue.workspace = true
+tir-learn.workspace = true
+tir-viewport.workspace = true
+tir-cli = { path = "../tir-cli" }
+egui.workspace = true
+eframe.workspace = true
+egui-wgpu.workspace = true
+egui-snarl.workspace = true
+wgpu.workspace = true
+anyhow.workspace = true
+rfd = "0.17"

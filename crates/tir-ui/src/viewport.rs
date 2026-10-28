@@ -1,0 +1,267 @@
+//! The 3D/2D viewport as an egui widget: renders offscreen with `tir-viewport` and shows the
+//! texture through egui, so no custom paint callback is needed.
+
+use egui_wgpu::RenderState;
+use tir_core::{ColourField, Field};
+use tir_viewport::{Camera, Overlay, TerrainRenderer, ViewSettings};
+
+pub struct ViewportWidget {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer_lock: std::sync::Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>,
+    format: wgpu::TextureFormat,
+    terrain: TerrainRenderer,
+    target: Option<(wgpu::Texture, u32, u32)>,
+    tex_id: Option<egui::TextureId>,
+    pub camera: Camera,
+    pub settings: ViewSettings,
+    pub dirty: bool,
+    pub requested_rev: u64,
+    uploaded_ptr: usize,
+    pub probe: Option<(f32, f32, f32, f32)>,
+}
+
+impl ViewportWidget {
+    pub fn new(rs: &RenderState) -> Self {
+        ViewportWidget {
+            device: rs.device.clone(),
+            queue: rs.queue.clone(),
+            renderer_lock: rs.renderer.clone(),
+            format: rs.target_format,
+            terrain: TerrainRenderer::new(&rs.device, rs.target_format),
+            target: None,
+            tex_id: None,
+            camera: Camera::for_extent(4096.0),
+            settings: ViewSettings::default(),
+            dirty: true,
+            requested_rev: 0,
+            uploaded_ptr: 0,
+            probe: None,
+        }
+    }
+
+    pub fn reset_camera(&mut self, size_m: f32) {
+        let two_d = self.camera.two_d;
+        self.camera = Camera::for_extent(size_m);
+        self.camera.two_d = two_d;
+        self.dirty = true;
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: Option<&Field>,
+        colour: Option<&ColourField>,
+        mask: Option<&Field>,
+    ) {
+        let avail = ui.available_size();
+        let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
+        let ppp = ui.ctx().pixels_per_point();
+        let (w, h) = (
+            ((rect.width() * ppp) as u32).max(8),
+            ((rect.height() * ppp) as u32).max(8),
+        );
+
+        // Input: left-drag orbits, right/middle-drag or shift-drag pans, scroll zooms.
+        if resp.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
+            let d = resp.drag_delta();
+            if self.camera.two_d {
+                self.camera.pan(d.x, d.y);
+            } else {
+                self.camera.orbit(-d.x, d.y);
+            }
+            self.dirty = true;
+        } else if resp.dragged_by(egui::PointerButton::Secondary)
+            || resp.dragged_by(egui::PointerButton::Middle)
+            || (resp.dragged() && ui.input(|i| i.modifiers.shift))
+        {
+            let d = resp.drag_delta();
+            self.camera.pan(d.x, d.y);
+            self.dirty = true;
+        }
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let zoom = ui.input(|i| i.zoom_delta());
+            if scroll.abs() > 0.0 {
+                self.camera.zoom((1.0 - scroll * 0.002).clamp(0.5, 2.0));
+                self.dirty = true;
+            }
+            if (zoom - 1.0).abs() > 1e-3 {
+                self.camera.zoom(1.0 / zoom);
+                self.dirty = true;
+            }
+        }
+
+        // Upload new data when the field changes.
+        if let Some(f) = height {
+            let ptr = f as *const Field as usize
+                ^ colour
+                    .map(|c| c as *const ColourField as usize)
+                    .unwrap_or(0)
+                ^ mask.map(|m| m as *const Field as usize).unwrap_or(0);
+            if ptr != self.uploaded_ptr {
+                self.terrain
+                    .upload(&self.device, &self.queue, f, colour, mask);
+                self.uploaded_ptr = ptr;
+                self.dirty = true;
+            }
+        }
+
+        // (Re)create the offscreen target on resize.
+        let needs_target = !matches!(&self.target, Some((_, tw, th)) if *tw == w && *th == h);
+        if needs_target {
+            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("viewport"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&Default::default());
+            let mut r = self.renderer_lock.write();
+            match self.tex_id {
+                Some(id) => r.update_egui_texture_from_wgpu_texture(
+                    &self.device,
+                    &view,
+                    wgpu::FilterMode::Linear,
+                    id,
+                ),
+                None => {
+                    self.tex_id = Some(r.register_native_texture(
+                        &self.device,
+                        &view,
+                        wgpu::FilterMode::Linear,
+                    ))
+                }
+            }
+            self.target = Some((tex, w, h));
+            self.dirty = true;
+        }
+
+        if self.dirty && height.is_some() {
+            let (tex, w, h) = self.target.as_ref().unwrap();
+            let view = tex.create_view(&Default::default());
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            self.terrain.render(
+                &self.device,
+                &self.queue,
+                &mut enc,
+                &view,
+                *w,
+                *h,
+                &self.camera,
+                &self.settings,
+            );
+            self.queue.submit([enc.finish()]);
+            self.dirty = false;
+        }
+
+        if let Some(id) = self.tex_id
+            && height.is_some()
+        {
+            ui.painter().image(
+                id,
+                rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        } else {
+            ui.painter()
+                .rect_filled(rect, 0.0, egui::Color32::from_rgb(28, 30, 36));
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Add a node to see terrain",
+                egui::FontId::proportional(16.0),
+                egui::Color32::GRAY,
+            );
+        }
+
+        // Value probe (FR-G4).
+        self.probe = None;
+        let mut probe_text = None;
+        if let Some(pos) = resp.hover_pos() {
+            let nx = (pos.x - rect.left()) / rect.width() * 2.0 - 1.0;
+            let ny = 1.0 - (pos.y - rect.top()) / rect.height() * 2.0;
+            if let Some((wx, wz)) = self
+                .camera
+                .ground_point(nx, ny, rect.width() / rect.height())
+                && let Some((hm, slope)) = self.terrain.probe(wx, wz)
+            {
+                self.probe = Some((wx, wz, hm, slope));
+                probe_text = Some(format!(
+                    "x {wx:.0} m  y {wz:.0} m\nheight {hm:.1} m\nslope {slope:.1}°"
+                ));
+            }
+        }
+        if let Some(t) = probe_text {
+            resp.clone().on_hover_ui_at_pointer(|ui| {
+                ui.monospace(t);
+            });
+        }
+
+        // Scale bar: 1 km reference and view controls, drawn over the viewport.
+        let painter = ui.painter();
+        let origin = rect.left_bottom() + egui::vec2(16.0, -16.0);
+        let km_px = 1000.0 / self.camera.distance * rect.height() * 0.9;
+        if km_px > 20.0 && km_px < rect.width() * 0.8 {
+            painter.line_segment(
+                [origin, origin + egui::vec2(km_px, 0.0)],
+                egui::Stroke::new(2.0, egui::Color32::WHITE),
+            );
+            painter.text(
+                origin + egui::vec2(0.0, -6.0),
+                egui::Align2::LEFT_BOTTOM,
+                "1 km (approx.)",
+                egui::FontId::proportional(11.0),
+                egui::Color32::WHITE,
+            );
+        }
+        let overlay_rect = egui::Rect::from_min_size(
+            rect.left_top() + egui::vec2(8.0, 8.0),
+            egui::vec2(340.0, 28.0),
+        );
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(overlay_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        if child.selectable_label(!self.camera.two_d, "3D").clicked() {
+            self.camera.two_d = false;
+            self.dirty = true;
+        }
+        if child.selectable_label(self.camera.two_d, "2D").clicked() {
+            self.camera.two_d = true;
+            self.dirty = true;
+        }
+        child.separator();
+        for (o, label) in [
+            (Overlay::None, "Colour"),
+            (Overlay::Hillshade, "Shade"),
+            (Overlay::Slope, "Slope"),
+            (Overlay::Mask, "Mask"),
+        ] {
+            if child
+                .selectable_label(self.settings.overlay == o, label)
+                .clicked()
+            {
+                self.settings.overlay = o;
+                self.dirty = true;
+            }
+        }
+        child.separator();
+        let mut water = self.settings.water_level_m.is_finite();
+        if child.checkbox(&mut water, "Water 0 m").changed() {
+            self.settings.water_level_m = if water { 0.0 } else { f32::NEG_INFINITY };
+            self.dirty = true;
+        }
+    }
+}

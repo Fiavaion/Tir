@@ -1,0 +1,14 @@
+[package]
+name = "tir-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tír: node-based terrain for the MacBook Pro"
+
+[[bin]]
+name = "tir-app"
+path = "src/main.rs"
+
+[dependencies]
+tir-ui.workspace = true
+anyhow.workspace = true

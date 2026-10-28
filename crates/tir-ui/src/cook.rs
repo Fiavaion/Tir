@@ -1,0 +1,106 @@
+//! Background cook worker. The UI never waits on a cook (PRD §5.1): it sends a request, cancels
+//! the previous one, and picks up the newest result when it arrives.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tir_core::{CancelToken, CookError, CookTarget, Engine, EngineStats, Graph, NodeId, Value};
+
+pub struct CookRequest {
+    pub rev: u64,
+    pub graph: Graph,
+    pub node: NodeId,
+    pub target: CookTarget,
+    pub project_dir: Option<PathBuf>,
+    /// Nodes to render 64² thumbnails for, after the main cook.
+    pub thumbs: Vec<NodeId>,
+    pub thumb_res: u32,
+}
+
+pub struct CookResponse {
+    pub rev: u64,
+    pub result: Result<Vec<Value>, CookError>,
+    pub stats: EngineStats,
+    pub thumbs: Vec<(NodeId, Value)>,
+    pub millis: f64,
+}
+
+pub struct CookWorker {
+    tx: Sender<CookRequest>,
+    rx: Receiver<CookResponse>,
+    current: Arc<Mutex<Option<CancelToken>>>,
+}
+
+impl CookWorker {
+    pub fn spawn(engine: Arc<Engine>) -> Self {
+        let (tx, req_rx) = channel::<CookRequest>();
+        let (resp_tx, rx) = channel::<CookResponse>();
+        let current: Arc<Mutex<Option<CancelToken>>> = Arc::new(Mutex::new(None));
+        let cur2 = current.clone();
+        std::thread::Builder::new()
+            .name("tir-cook".into())
+            .spawn(move || {
+                while let Ok(mut req) = req_rx.recv() {
+                    // Skip straight to the newest queued request.
+                    while let Ok(newer) = req_rx.try_recv() {
+                        req = newer;
+                    }
+                    let token = CancelToken::new();
+                    *cur2.lock().unwrap() = Some(token.clone());
+                    let t0 = Instant::now();
+                    let (result, stats) = match engine.cook(
+                        &req.graph,
+                        req.node,
+                        &req.target,
+                        &token,
+                        req.project_dir.as_deref(),
+                    ) {
+                        Ok((v, s)) => (Ok(v), s),
+                        Err(e) => (Err(e), EngineStats::default()),
+                    };
+                    if matches!(result, Err(CookError::Cancelled)) {
+                        continue;
+                    }
+                    let millis = t0.elapsed().as_secs_f64() * 1000.0;
+                    let mut thumbs = Vec::new();
+                    let tt = CookTarget::square(req.thumb_res, req.target.extent);
+                    for id in &req.thumbs {
+                        if token.is_cancelled() {
+                            break;
+                        }
+                        if let Ok((v, _)) =
+                            engine.cook(&req.graph, *id, &tt, &token, req.project_dir.as_deref())
+                            && let Some(first) = v.into_iter().next()
+                        {
+                            thumbs.push((*id, first));
+                        }
+                    }
+                    let _ = resp_tx.send(CookResponse {
+                        rev: req.rev,
+                        result,
+                        stats,
+                        thumbs,
+                        millis,
+                    });
+                }
+            })
+            .expect("cook thread");
+        CookWorker { tx, rx, current }
+    }
+
+    pub fn request(&self, req: CookRequest) {
+        if let Some(t) = self.current.lock().unwrap().as_ref() {
+            t.cancel();
+        }
+        let _ = self.tx.send(req);
+    }
+
+    pub fn poll(&self) -> Option<CookResponse> {
+        let mut last = None;
+        while let Ok(r) = self.rx.try_recv() {
+            last = Some(r);
+        }
+        last
+    }
+}
