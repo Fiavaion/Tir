@@ -265,12 +265,24 @@ impl TirApp {
 
     fn request_cook(&mut self) {
         let graph = self.core.graph().clone();
-        let Some(node) = self
+        let reg = self.core.registry.clone();
+        let wired: Vec<NodeId> = graph.cookable_in_order(|n, pin| {
+            reg.schema(&n.type_id)
+                .and_then(|s| s.inputs.get(pin as usize))
+                .is_some_and(|p| !p.optional)
+        });
+        let preferred = self
             .core
             .solo
             .filter(|n| graph.nodes.contains_key(n))
-            .or_else(|| graph.result_node())
-        else {
+            .or_else(|| graph.result_node());
+        // Fall back to the last fully wired height-producing node when the preferred one cannot cook.
+        let fallback = wired.iter().rev().copied().find(|id| {
+            reg.schema(&graph.nodes[id].type_id)
+                .and_then(|s| s.outputs.first())
+                .is_some_and(|o| o.kind != tir_core::DataKind::Colour)
+        });
+        let Some(node) = preferred.filter(|n| wired.contains(n)).or(fallback) else {
             self.result = None;
             return;
         };

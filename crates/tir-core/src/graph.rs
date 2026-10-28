@@ -217,6 +217,20 @@ impl Graph {
             .or_else(|| self.sinks().last().copied())
     }
 
+    /// Nodes whose required inputs are all wired, in topological order. Used to pick something
+    /// sensible to show while a graph is half-built (Replay, Wire-it-up, a student mid-edit).
+    pub fn cookable_in_order(&self, required: impl Fn(&Node, u16) -> bool) -> Vec<NodeId> {
+        self.topo_order()
+            .into_iter()
+            .filter(|id| {
+                let n = &self.nodes[id];
+                (0..64u16).all(|pin| {
+                    !required(n, pin) || self.input_wire(PinRef { node: *id, pin }).is_some()
+                })
+            })
+            .collect()
+    }
+
     /// True if the graph is a single chain (each node has ≤1 input and ≤1 output wire), so it
     /// can be shown as a layer stack (PRD FR-L3).
     pub fn is_chain(&self) -> bool {
