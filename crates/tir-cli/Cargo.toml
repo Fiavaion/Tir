@@ -1,0 +1,26 @@
+[package]
+name = "tir-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "tir: headless builds, benchmarks and lesson checks"
+
+[[bin]]
+name = "tir"
+path = "src/main.rs"
+
+[dependencies]
+tir-core.workspace = true
+tir-nodes.workspace = true
+tir-hal.workspace = true
+tir-project.workspace = true
+tir-io.workspace = true
+tir-ue.workspace = true
+tir-learn.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tir-io.workspace = true

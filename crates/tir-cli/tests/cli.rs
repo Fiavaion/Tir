@@ -1,0 +1,118 @@
+use std::path::Path;
+use std::process::Command;
+
+fn tir() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_tir"))
+}
+
+fn sha(p: &Path) -> u64 {
+    let b = std::fs::read(p).unwrap();
+    tir_core::hash::fnv64(&b)
+}
+
+#[test]
+fn new_build_twice_is_byte_identical_and_lessons_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("hills.tir");
+    let st = tir()
+        .args(["new", proj.to_str().unwrap(), "--recipe", "rolling-hills"])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    assert!(proj.join("graph.toml").exists());
+
+    for out in ["a", "b"] {
+        let o = tir()
+            .args([
+                "build",
+                proj.to_str().unwrap(),
+                "--res",
+                "128",
+                "--out",
+                tmp.path().join(out).to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let a = tmp.path().join("a").join("rolling-hills.png");
+    let b = tmp.path().join("b").join("rolling-hills.png");
+    assert!(a.exists() && b.exists());
+    assert_eq!(sha(&a), sha(&b), "two builds differ");
+    let side = tir_io::read_sidecar(&tmp.path().join("a").join("rolling-hills.json")).unwrap();
+    assert_eq!((side.width, side.height), (128, 128));
+    let ue = side.ue.unwrap();
+    assert!(ue.get("z_scale").is_some());
+    assert!(
+        tmp.path()
+            .join("a")
+            .join("rolling-hills.unreal-import.md")
+            .exists()
+    );
+    assert!(tmp.path().join("a").join("tir_import.py").exists());
+    assert!(
+        tmp.path()
+            .join("a")
+            .join("rolling-hills.colour.png")
+            .exists()
+    );
+
+    let o = tir()
+        .args(["lesson-check", proj.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 3);
+
+    // CPU and GPU builds agree closely.
+    let o = tir()
+        .args([
+            "build",
+            proj.to_str().unwrap(),
+            "--res",
+            "128",
+            "--cpu",
+            "--out",
+            tmp.path().join("c").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    let sa = tir_io::read_sidecar(&tmp.path().join("a").join("rolling-hills.json")).unwrap();
+    let sc = tir_io::read_sidecar(&tmp.path().join("c").join("rolling-hills.json")).unwrap();
+    assert!(
+        (sa.height_max_m - sc.height_max_m).abs() < 2.0,
+        "gpu {} vs cpu {}",
+        sa.height_max_m,
+        sc.height_max_m
+    );
+}
+
+#[test]
+fn overrides_change_the_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("m.tir");
+    assert!(
+        tir()
+            .args(["new", proj.to_str().unwrap(), "--recipe", "desert-mesas"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let o = tir()
+        .args([
+            "build",
+            proj.to_str().unwrap(),
+            "--res",
+            "64",
+            "--out",
+            tmp.path().join("o").to_str().unwrap(),
+            "--set",
+            "1.height=1200",
+        ])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let s = tir_io::read_sidecar(&tmp.path().join("o").join("desert-mesas.json")).unwrap();
+    assert!(s.height_max_m > 900.0, "{}", s.height_max_m);
+}
