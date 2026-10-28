@@ -32,7 +32,9 @@ scripts/ci.sh                                  # fmt, clippy -D warnings, cargo 
 
 **Recipes:** Rolling Hills (starter), Desert Mesas (starter), Volcanic Island (explorer), Alpine Range (explorer), River Valley (builder). Opening one writes it to `~/Documents/Tir/Recipes/<slug>.tir`.
 
-**Performance on this M5 Pro (release, GPU):** full Recipe cook at 512² 0.02–0.47 s; at 1024² 0.08–2.1 s (erosion-heavy River Valley slowest). PT-2 (hydraulic at 1024² ≤ 1.5 s) is roughly met; see `tir bench`.
+**Performance on this M5 Pro (release, GPU):** full Recipe cook at 512² 0.02–0.06 s; at 1024² 0.08–0.44 s (River Valley, two erosions + CPU flow routing, slowest). PT-2 (hydraulic at 1024² ≤ 1.5 s) is met with margin; CPU-only (`--cpu`) is 4–6× slower on erosion. See `tir bench`.
+
+**Erosion quality:** the pipe model grew single-pixel pillars (measured: 659 spike pixels up to 171 m on Volcanic Island at 512²). A bank-slippage relaxation every 4 steps (thermal at 45°) removes them (0 spikes, worst 34 m) on CPU and GPU alike.
 
 **Unreal 5.8 (installed during the night):** headless `UnrealEditor-Cmd … -ExecutePythonScript` runs in ~25 s. The Python fallback (`tir_import.py`, written next to every build) found the landscape in a sample level and `landscape_import_heightmap_from_render_target` returned true. What is NOT yet confirmed: that the heights visibly changed (headless readback returned zeros), and layer creation (no Python API creates an edit layer; the script falls back to layer 0, which is the student's layer — not yet non-destructive). See `ue-test/` for the probe scripts and logs.
 
