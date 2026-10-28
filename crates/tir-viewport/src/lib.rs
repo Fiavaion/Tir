@@ -418,6 +418,7 @@ impl TerrainRenderer {
     }
 
     /// Render into `target` (which must have `self.format`). Clears colour and depth.
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         device: &wgpu::Device,
