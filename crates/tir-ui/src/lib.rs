@@ -217,8 +217,9 @@ impl TirApp {
             replay: None,
             load_count: 0,
         };
-        // Open the first Recipe so the app never starts empty.
-        if let Ok(p) = open_recipe("rolling-hills") {
+        // Open the first Recipe so the app never starts empty (TIR_RECIPE=<slug> overrides).
+        let slug = std::env::var("TIR_RECIPE").unwrap_or_else(|_| "rolling-hills".into());
+        if let Ok(p) = open_recipe(&slug) {
             core.load_project(p);
         }
         let mut app = TirApp {
