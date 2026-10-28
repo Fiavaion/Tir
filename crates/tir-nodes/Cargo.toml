@@ -1,0 +1,16 @@
+[package]
+name = "tir-nodes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Node implementations for Tír: schemas, CPU reference kernels and GPU dispatch"
+
+[dependencies]
+tir-core.workspace = true
+tir-hal.workspace = true
+rayon.workspace = true
+image.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

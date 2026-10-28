@@ -1,0 +1,231 @@
+//! Compute HAL. The `Backend` trait in `tir-core` is the opaque handle; this crate provides the
+//! wgpu implementation (`GpuBackend`) and a small helper to run a compute kernel over a 2D grid
+//! with uniform parameters, returning the result as f32 pixels.
+//!
+//! Amendment A1/A2 (docs/build/PLAN.md): canonical data stays on the CPU for this build; nodes
+//! upload, dispatch and read back. Zero-copy residency comes with the Metal 4 backend.
+
+use anyhow::{Context, Result};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+pub struct GpuBackend {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub adapter_name: String,
+    pipelines: Mutex<HashMap<String, Arc<wgpu::ComputePipeline>>>,
+}
+
+impl tir_core::node::Backend for GpuBackend {
+    fn name(&self) -> &str {
+        &self.adapter_name
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl GpuBackend {
+    /// Create a backend on the best available adapter. Returns `Err` when there is no GPU
+    /// (e.g. CI containers), so callers can fall back to CPU reference kernels.
+    pub fn new() -> Result<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .context("no wgpu adapter")?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("tir"),
+            ..Default::default()
+        }))
+        .context("request_device")?;
+        Ok(Self::from_device(device, queue, adapter.get_info().name))
+    }
+
+    /// Wrap a device the UI already owns (eframe's render state).
+    pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, adapter_name: String) -> Self {
+        GpuBackend {
+            device,
+            queue,
+            adapter_name,
+            pipelines: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn pipeline(&self, name: &str, wgsl: &str) -> Arc<wgpu::ComputePipeline> {
+        let mut cache = self.pipelines.lock().unwrap();
+        if let Some(p) = cache.get(name) {
+            return p.clone();
+        }
+        let module = self
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(name),
+                source: wgpu::ShaderSource::Wgsl(tir_kernels_with_common(wgsl).into()),
+            });
+        let pipeline = Arc::new(self.device.create_compute_pipeline(
+            &wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            },
+        ));
+        cache.insert(name.to_string(), pipeline.clone());
+        pipeline
+    }
+
+    /// Run `wgsl` (entry point `main`, workgroup 16×16) over a `w`×`h` grid. Binding 0 is a
+    /// uniform buffer with `params`; bindings 1..n are read-only storage inputs; the last binding
+    /// is the f32 output of `w*h*out_stride` elements. Returns the output.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_2d(
+        &self,
+        name: &str,
+        wgsl: &str,
+        w: u32,
+        h: u32,
+        params: &[u8],
+        inputs: &[&[f32]],
+        out_stride: u32,
+    ) -> Result<Vec<f32>> {
+        use wgpu::util::DeviceExt;
+        let pipeline = self.pipeline(name, wgsl);
+        let out_len = (w * h * out_stride) as u64 * 4;
+        // Uniform buffers must be 16-byte aligned in size.
+        let mut pbytes = params.to_vec();
+        while !pbytes.len().is_multiple_of(16) {
+            pbytes.push(0);
+        }
+        let ubuf = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("params"),
+                contents: &pbytes,
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let in_bufs: Vec<wgpu::Buffer> = inputs
+            .iter()
+            .map(|data| {
+                let bytes: &[u8] =
+                    bytemuck::cast_slice(if data.is_empty() { &[0.0f32][..] } else { data });
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("in"),
+                        contents: bytes,
+                        usage: wgpu::BufferUsages::STORAGE,
+                    })
+            })
+            .collect();
+        let out_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("out"),
+            size: out_len,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staging"),
+            size: out_len,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: ubuf.as_entire_binding(),
+        }];
+        for (i, b) in in_bufs.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 1 + i as u32,
+                resource: b.as_entire_binding(),
+            });
+        }
+        entries.push(wgpu::BindGroupEntry {
+            binding: 1 + in_bufs.len() as u32,
+            resource: out_buf.as_entire_binding(),
+        });
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(name),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
+        enc.copy_buffer_to_buffer(&out_buf, 0, &staging, 0, out_len);
+        self.queue.submit([enc.finish()]);
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .context("poll")?;
+        rx.recv().context("map callback")?.context("map_async")?;
+        let data = slice.get_mapped_range().context("mapped range")?;
+        let out: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
+        drop(data);
+        staging.unmap();
+        Ok(out)
+    }
+}
+
+fn tir_kernels_with_common(src: &str) -> String {
+    tir_kernels::with_common(src)
+}
+
+/// Fetch the GPU backend from a cook context, if any.
+pub fn gpu<'a>(ctx: &'a tir_core::CookCtx<'a>) -> Option<&'a GpuBackend> {
+    ctx.backend
+        .and_then(|b| b.as_any().downcast_ref::<GpuBackend>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOUBLE: &str = r#"
+struct P { w: u32, h: u32, k: f32, _pad: u32 }
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> inp: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(16, 16, 1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= p.w || id.y >= p.h) { return; }
+    let i = id.y * p.w + id.x;
+    out[i] = inp[i] * p.k + hash2(i32(id.x), i32(id.y), 1u) * 0.0;
+}
+"#;
+
+    #[test]
+    fn runs_a_kernel_when_a_gpu_exists() {
+        let Ok(gpu) = GpuBackend::new() else {
+            eprintln!("no GPU; skipping");
+            return;
+        };
+        let inp: Vec<f32> = (0..20 * 10).map(|i| i as f32).collect();
+        let params = [
+            20u32.to_le_bytes(),
+            10u32.to_le_bytes(),
+            2.0f32.to_le_bytes(),
+            [0; 4],
+        ]
+        .concat();
+        let out = gpu
+            .run_2d("double", DOUBLE, 20, 10, &params, &[&inp], 1)
+            .unwrap();
+        assert_eq!(out.len(), 200);
+        assert_eq!(out[7], 14.0);
+        assert_eq!(out[199], 398.0);
+    }
+}

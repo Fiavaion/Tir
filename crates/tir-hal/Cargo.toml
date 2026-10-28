@@ -1,0 +1,14 @@
+[package]
+name = "tir-hal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Compute hardware abstraction for Tír: wgpu backend now, Metal 4 / CUDA later"
+
+[dependencies]
+tir-core.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+bytemuck.workspace = true
+anyhow.workspace = true
+tir-kernels.workspace = true

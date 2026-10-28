@@ -1,0 +1,538 @@
+//! Shape nodes: simple generators that are functions of world space.
+
+use crate::util::*;
+use tir_core::{
+    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
+    Registry, Unit, Value,
+};
+
+pub fn register(r: &mut Registry) {
+    r.register(Plane);
+    r.register(Mountain);
+    r.register(RidgeLine);
+    r.register(Crater);
+    r.register(Dome);
+    r.register(SlopeRamp);
+    r.register(IslandFalloff);
+    r.register(ImageIn);
+}
+
+fn world_centre(ctx: &CookCtx) -> (f32, f32) {
+    let e = ctx.extent;
+    (
+        e.origin_m[0] + e.size_m[0] * 0.5,
+        e.origin_m[1] + e.size_m[1] * 0.5,
+    )
+}
+
+fn half_size(ctx: &CookCtx) -> f32 {
+    ctx.extent.size_m[0].min(ctx.extent.size_m[1]) * 0.5
+}
+
+macro_rules! node {
+    ($t:ident, $schema:expr, |$ctx:ident, $inputs:ident, $p:ident| $body:expr) => {
+        pub struct $t;
+        impl NodeImpl for $t {
+            fn schema(&self) -> &NodeSchema {
+                static S: std::sync::OnceLock<NodeSchema> = std::sync::OnceLock::new();
+                S.get_or_init(|| $schema)
+            }
+            #[allow(unused_variables)]
+            fn cook(
+                &self,
+                $ctx: &CookCtx,
+                $inputs: &[Option<Value>],
+                $p: &Params,
+            ) -> Result<Vec<Value>, CookError> {
+                $body
+            }
+        }
+    };
+}
+pub(crate) use node;
+
+node!(
+    Plane,
+    NodeSchema::new(
+        "plane",
+        "Plane",
+        "Shapes",
+        "A flat surface at a chosen height."
+    )
+    .beginner()
+    .synonyms(&["flat", "ground", "base", "constant"])
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(ParamSchema::float(
+        "height",
+        "Height",
+        "Elevation of the plane.",
+        Unit::Metres,
+        -1000.0,
+        9000.0,
+        0.0
+    )),
+    |ctx, inputs, p| {
+        let h = p_f32(p, "height");
+        Ok(vec![height(Field::from_fn(
+            ctx.w,
+            ctx.h,
+            ctx.extent,
+            |_, _| h,
+        ))])
+    }
+);
+
+node!(
+    Mountain,
+    NodeSchema::new(
+        "mountain",
+        "Mountain",
+        "Shapes",
+        "A single peak you can place and size."
+    )
+    .beginner()
+    .synonyms(&["cone", "peak", "hill", "bump"])
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(ParamSchema::float(
+        "height",
+        "Height",
+        "Peak height above the base.",
+        Unit::Metres,
+        0.0,
+        9000.0,
+        1500.0
+    ))
+    .param(ParamSchema::float(
+        "radius",
+        "Radius",
+        "Distance from the summit to where the slope reaches the base.",
+        Unit::Metres,
+        10.0,
+        50000.0,
+        1500.0
+    ))
+    .param(ParamSchema::float(
+        "x",
+        "Centre X",
+        "Summit position across the terrain, 0–100 %.",
+        Unit::Percent,
+        0.0,
+        100.0,
+        50.0
+    ))
+    .param(ParamSchema::float(
+        "y",
+        "Centre Y",
+        "Summit position up the terrain, 0–100 %.",
+        Unit::Percent,
+        0.0,
+        100.0,
+        50.0
+    ))
+    .param(ParamSchema::float(
+        "sharpness",
+        "Sharpness",
+        "0 = rounded dome, 1 = pointed cone.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.5
+    )),
+    |ctx, inputs, p| {
+        let (hgt, r, sharp) = (
+            p_f32(p, "height"),
+            p_f32(p, "radius"),
+            p_f32(p, "sharpness"),
+        );
+        let e = ctx.extent;
+        let cx = e.origin_m[0] + e.size_m[0] * p_f32(p, "x") / 100.0;
+        let cy = e.origin_m[1] + e.size_m[1] * p_f32(p, "y") / 100.0;
+        Ok(vec![height(from_world(ctx, |x, y| {
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / r;
+            let cone = (1.0 - d).max(0.0);
+            let dome = (1.0 - d * d).max(0.0);
+            hgt * (cone * sharp + dome * (1.0 - sharp))
+        }))])
+    }
+);
+
+node!(
+    RidgeLine,
+    NodeSchema::new(
+        "ridge_line",
+        "Ridge Line",
+        "Shapes",
+        "A straight mountain ridge across the terrain."
+    )
+    .synonyms(&["range", "spine", "line", "wall"])
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(ParamSchema::float(
+        "height",
+        "Height",
+        "Crest height.",
+        Unit::Metres,
+        0.0,
+        9000.0,
+        1200.0
+    ))
+    .param(ParamSchema::float(
+        "width",
+        "Width",
+        "Distance from the crest to the foot of the ridge.",
+        Unit::Metres,
+        10.0,
+        50000.0,
+        1200.0
+    ))
+    .param(ParamSchema::float(
+        "angle",
+        "Angle",
+        "Direction of the ridge.",
+        Unit::Degrees,
+        0.0,
+        180.0,
+        30.0
+    ))
+    .param(ParamSchema::float(
+        "offset",
+        "Offset",
+        "Shift the ridge sideways, as a share of the terrain.",
+        Unit::Percent,
+        -50.0,
+        50.0,
+        0.0
+    )),
+    |ctx, inputs, p| {
+        let (hgt, w, off) = (
+            p_f32(p, "height"),
+            p_f32(p, "width"),
+            p_f32(p, "offset") / 100.0,
+        );
+        let a = p_f32(p, "angle").to_radians();
+        let (nx, ny) = (-a.sin(), a.cos());
+        let (cx, cy) = world_centre(ctx);
+        let shift = off * ctx.extent.size_m[0];
+        Ok(vec![height(from_world(ctx, |x, y| {
+            let d = ((x - cx) * nx + (y - cy) * ny - shift).abs() / w;
+            hgt * (1.0 - d * d).max(0.0)
+        }))])
+    }
+);
+
+node!(
+    Crater,
+    NodeSchema::new(
+        "crater",
+        "Crater",
+        "Shapes",
+        "A bowl with a raised rim, like an impact crater."
+    )
+    .synonyms(&["bowl", "impact", "caldera", "hole"])
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(ParamSchema::float(
+        "depth",
+        "Depth",
+        "How far the floor sits below the surroundings.",
+        Unit::Metres,
+        0.0,
+        5000.0,
+        300.0
+    ))
+    .param(ParamSchema::float(
+        "rim",
+        "Rim height",
+        "Height of the raised rim.",
+        Unit::Metres,
+        0.0,
+        5000.0,
+        120.0
+    ))
+    .param(ParamSchema::float(
+        "radius",
+        "Radius",
+        "Distance from the centre to the rim crest.",
+        Unit::Metres,
+        10.0,
+        50000.0,
+        1000.0
+    ))
+    .param(ParamSchema::float(
+        "x",
+        "Centre X",
+        "Centre position across the terrain.",
+        Unit::Percent,
+        0.0,
+        100.0,
+        50.0
+    ))
+    .param(ParamSchema::float(
+        "y",
+        "Centre Y",
+        "Centre position up the terrain.",
+        Unit::Percent,
+        0.0,
+        100.0,
+        50.0
+    )),
+    |ctx, inputs, p| {
+        let (depth, rim, r) = (p_f32(p, "depth"), p_f32(p, "rim"), p_f32(p, "radius"));
+        let e = ctx.extent;
+        let cx = e.origin_m[0] + e.size_m[0] * p_f32(p, "x") / 100.0;
+        let cy = e.origin_m[1] + e.size_m[1] * p_f32(p, "y") / 100.0;
+        Ok(vec![height(from_world(ctx, |x, y| {
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / r;
+            if d < 1.0 {
+                let floor = -depth * (1.0 - d * d * d * d);
+                let lip = rim * smoothstep(0.6, 1.0, d);
+                floor + lip
+            } else {
+                rim * (1.0 - smoothstep(1.0, 1.6, d))
+            }
+        }))])
+    }
+);
+
+node!(
+    Dome,
+    NodeSchema::new("dome", "Dome", "Shapes", "A smooth rounded hill.")
+        .synonyms(&["hill", "mound", "bulge", "round"])
+        .output(PinSchema::new("height", DataKind::Height))
+        .param(ParamSchema::float(
+            "height",
+            "Height",
+            "Height of the dome.",
+            Unit::Metres,
+            0.0,
+            9000.0,
+            500.0
+        ))
+        .param(ParamSchema::float(
+            "radius",
+            "Radius",
+            "Footprint radius.",
+            Unit::Metres,
+            10.0,
+            50000.0,
+            1500.0
+        )),
+    |ctx, inputs, p| {
+        let (hgt, r) = (p_f32(p, "height"), p_f32(p, "radius"));
+        let (cx, cy) = world_centre(ctx);
+        Ok(vec![height(from_world(ctx, |x, y| {
+            let d2 = ((x - cx).powi(2) + (y - cy).powi(2)) / (r * r);
+            hgt * (1.0 - d2).max(0.0).sqrt()
+        }))])
+    }
+);
+
+node!(
+    SlopeRamp,
+    NodeSchema::new(
+        "slope_ramp",
+        "Slope Ramp",
+        "Shapes",
+        "A tilted plane rising in one direction."
+    )
+    .synonyms(&["gradient", "tilt", "incline", "ramp"])
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(ParamSchema::float(
+        "rise",
+        "Rise",
+        "Height gained from the low edge to the high edge.",
+        Unit::Metres,
+        -9000.0,
+        9000.0,
+        500.0
+    ))
+    .param(ParamSchema::float(
+        "angle",
+        "Direction",
+        "Which way the ramp rises.",
+        Unit::Degrees,
+        0.0,
+        360.0,
+        0.0
+    )),
+    |ctx, inputs, p| {
+        let rise = p_f32(p, "rise");
+        let a = p_f32(p, "angle").to_radians();
+        let (dx, dy) = (a.cos(), a.sin());
+        let (cx, cy) = world_centre(ctx);
+        let half = half_size(ctx);
+        Ok(vec![height(from_world(ctx, |x, y| {
+            let t = (((x - cx) * dx + (y - cy) * dy) / half).clamp(-1.0, 1.0);
+            rise * (t + 1.0) * 0.5
+        }))])
+    }
+);
+
+node!(
+    IslandFalloff,
+    NodeSchema::new(
+        "island_falloff",
+        "Island Falloff",
+        "Shapes",
+        "A mask that fades to zero towards the edges, so land becomes an island."
+    )
+    .beginner()
+    .synonyms(&["island", "edge", "fade", "vignette", "coast", "border"])
+    .output(PinSchema::new("mask", DataKind::Mask))
+    .param(ParamSchema::float(
+        "radius",
+        "Island radius",
+        "Distance from the centre where the fade begins.",
+        Unit::Metres,
+        10.0,
+        100000.0,
+        1400.0
+    ))
+    .param(ParamSchema::float(
+        "falloff",
+        "Falloff width",
+        "Width of the fade from land to sea.",
+        Unit::Metres,
+        1.0,
+        50000.0,
+        800.0
+    ))
+    .param(ParamSchema::enumeration(
+        "shape",
+        "Shape",
+        "Round or square island outline.",
+        &["round", "square"],
+        0
+    )),
+    |ctx, inputs, p| {
+        let (r, f) = (p_f32(p, "radius"), p_f32(p, "falloff"));
+        let square = p_str(p, "shape") == "square";
+        let (cx, cy) = world_centre(ctx);
+        Ok(vec![mask(from_world(ctx, |x, y| {
+            let d = if square {
+                (x - cx).abs().max((y - cy).abs())
+            } else {
+                ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
+            };
+            1.0 - smoothstep(r, r + f, d)
+        }))])
+    }
+);
+
+/// Image In: a PNG (8 or 16 bit) read as height or mask. The path is relative to the project.
+pub struct ImageIn;
+impl NodeImpl for ImageIn {
+    fn schema(&self) -> &NodeSchema {
+        static S: std::sync::OnceLock<NodeSchema> = std::sync::OnceLock::new();
+        S.get_or_init(|| {
+            NodeSchema::new("image_in", "Image In", "Shapes", "Loads a picture as height or as a mask. 8-bit images give stepped terraces; use 16-bit for smooth height.")
+                .beginner()
+                .synonyms(&["load", "import", "picture", "png", "heightmap", "file"])
+                .output(PinSchema::new("height", DataKind::Height))
+                .param(ParamSchema::text("path", "File", "PNG file, relative to the project folder.", ""))
+                .param(ParamSchema::float("low", "Black height", "Height of the darkest pixel.", Unit::Metres, -5000.0, 9000.0, 0.0))
+                .param(ParamSchema::float("high", "White height", "Height of the brightest pixel.", Unit::Metres, -5000.0, 9000.0, 1000.0))
+        })
+    }
+    fn cook(
+        &self,
+        ctx: &CookCtx,
+        _: &[Option<Value>],
+        p: &Params,
+    ) -> Result<Vec<Value>, CookError> {
+        let path = p_str(p, "path");
+        let (lo, hi) = (p_f32(p, "low"), p_f32(p, "high"));
+        if path.is_empty() {
+            return Ok(vec![height(Field::new(ctx.w, ctx.h, ctx.extent))]);
+        }
+        let full = match ctx.project_dir {
+            Some(d) if !std::path::Path::new(path).is_absolute() => d.join(path),
+            _ => std::path::PathBuf::from(path),
+        };
+        let img = image::open(&full).map_err(|e| CookError::Node(format!("Image In: {e}")))?;
+        let (w, h) = (img.width(), img.height());
+        let data: Vec<f32> = match img {
+            image::DynamicImage::ImageLuma16(b) => {
+                b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
+            }
+            image::DynamicImage::ImageLumaA16(b) => {
+                b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
+            }
+            image::DynamicImage::ImageRgb16(b) => {
+                b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
+            }
+            image::DynamicImage::ImageRgba16(b) => {
+                b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
+            }
+            other => other
+                .to_luma8()
+                .pixels()
+                .map(|px| px.0[0] as f32 / 255.0)
+                .collect(),
+        };
+        let src = Field {
+            w,
+            h,
+            extent: ctx.extent,
+            data,
+        };
+        let out = fit(ctx, &src).map(|v| lo + (hi - lo) * v);
+        Ok(vec![height(out)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::{CancelToken, Extent};
+
+    #[test]
+    fn mountain_peaks_at_centre() {
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 33,
+            h: 33,
+            extent: Extent::square(3000.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let out = Mountain
+            .cook(&ctx, &[], &Mountain.schema().default_params())
+            .unwrap();
+        let f = out[0].field().unwrap();
+        let (lo, hi) = f.min_max();
+        assert_eq!(lo, 0.0);
+        assert!((hi - 1500.0).abs() < 1.0, "peak {hi}");
+        assert_eq!(f.get(16, 16), hi);
+    }
+
+    #[test]
+    fn image_in_reads_png16_with_project_relative_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.png");
+        let mut buf = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut buf, 4, 4);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Sixteen);
+            let mut w = enc.write_header().unwrap();
+            let px: Vec<u8> = (0..16u16).flat_map(|i| (i * 4369).to_be_bytes()).collect();
+            w.write_image_data(&px).unwrap();
+        }
+        std::fs::write(&path, buf).unwrap();
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 4,
+            h: 4,
+            extent: Extent::square(4.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: Some(dir.path()),
+        };
+        let mut p = ImageIn.schema().default_params();
+        p.insert("path".into(), tir_core::ParamValue::Text("h.png".into()));
+        let out = ImageIn.cook(&ctx, &[], &p).unwrap();
+        let f = out[0].field().unwrap();
+        assert!((f.get(0, 0) - 0.0).abs() < 1e-3);
+        assert!((f.get(3, 3) - 1000.0).abs() < 1.0);
+    }
+}

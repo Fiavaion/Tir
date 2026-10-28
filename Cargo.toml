@@ -33,7 +33,7 @@ png = "0.18"
 exr = "1.74"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
 clap = { version = "4.6", features = ["derive"] }
-wgpu = "30"
+wgpu = { version = "30", default-features = false, features = ["wgsl", "metal"] }
 pollster = "1"
 egui = "0.36"
 eframe = { version = "0.36", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }

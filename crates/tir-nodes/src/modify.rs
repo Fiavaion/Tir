@@ -1,0 +1,444 @@
+//! Shape-modifier nodes.
+
+use crate::shapes::node;
+use crate::util::*;
+use tir_core::{
+    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
+    Registry, Unit, Value,
+};
+
+pub fn register(r: &mut Registry) {
+    r.register(Remap);
+    r.register(Terrace);
+    r.register(Clamp);
+    r.register(Blur);
+    r.register(Sharpen);
+    r.register(ErodeByMin);
+    r.register(Transform);
+    r.register(NormalizeToMetres);
+    r.register(Invert);
+}
+
+node!(
+    Remap,
+    NodeSchema::new("remap", "Remap", "Shape", "Reshapes the height profile: raise the floor, lift the peaks, or bend the curve between them.")
+        .beginner()
+        .synonyms(&["curve", "levels", "gamma", "contrast", "stretch", "adjust"])
+        .input(PinSchema::new("height", DataKind::Height))
+        .output(PinSchema::new("height", DataKind::Height))
+        .param(ParamSchema::float("low", "New lowest", "Height the lowest point is moved to.", Unit::Metres, -5000.0, 9000.0, 0.0))
+        .param(ParamSchema::float("high", "New highest", "Height the highest point is moved to.", Unit::Metres, -5000.0, 9000.0, 1000.0))
+        .param(ParamSchema::float("curve", "Curve", "Below 1 lifts the mid-heights; above 1 flattens valleys and sharpens peaks.", Unit::None, 0.1, 6.0, 1.0).log())
+        .param(ParamSchema::boolean("keep_range", "Keep original range", "Apply only the curve, keeping the existing lowest and highest heights.", false)),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let (lo, hi) = src.min_max();
+        let range = (hi - lo).max(1e-6);
+        let (mut nlo, mut nhi, curve) = (p_f32(p, "low"), p_f32(p, "high"), p_f32(p, "curve"));
+        if p_bool(p, "keep_range") {
+            nlo = lo;
+            nhi = hi;
+        }
+        Ok(vec![height(src.map(|v| nlo + (nhi - nlo) * ((v - lo) / range).clamp(0.0, 1.0).powf(curve)))])
+    }
+);
+
+node!(
+    Terrace,
+    NodeSchema::new(
+        "terrace",
+        "Terrace",
+        "Shape",
+        "Cuts the slopes into flat steps, like rice terraces or layered rock."
+    )
+    .beginner()
+    .synonyms(&["steps", "stairs", "layers", "strata", "plateau", "mesa"])
+    .input(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(
+        ParamSchema::float(
+            "step",
+            "Step height",
+            "Vertical distance between terraces.",
+            Unit::Metres,
+            1.0,
+            5000.0,
+            100.0
+        )
+        .log()
+    )
+    .param(ParamSchema::float(
+        "sharpness",
+        "Sharpness",
+        "0 = gentle waves, 1 = hard-edged steps.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.8
+    )),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let (step, sharp) = (p_f32(p, "step").max(1e-3), p_f32(p, "sharpness"));
+        Ok(vec![height(src.map(|v| {
+            let k = (v / step).floor();
+            let t = v / step - k;
+            // Blend between a linear ramp and a smoothstep-pinched one.
+            let pinched = smoothstep(0.5 - 0.5 * (1.0 - sharp), 0.5 + 0.5 * (1.0 - sharp), t);
+            (k + pinched) * step
+        }))])
+    }
+);
+
+node!(
+    Clamp,
+    NodeSchema::new(
+        "clamp",
+        "Clamp",
+        "Shape",
+        "Cuts off anything below or above two heights, flattening it. Good for sea level."
+    )
+    .synonyms(&[
+        "limit",
+        "flatten",
+        "cut",
+        "sea level",
+        "floor",
+        "ceiling",
+        "water"
+    ])
+    .input(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(ParamSchema::float(
+        "min",
+        "Minimum",
+        "Nothing goes below this.",
+        Unit::Metres,
+        -5000.0,
+        9000.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "max",
+        "Maximum",
+        "Nothing goes above this.",
+        Unit::Metres,
+        -5000.0,
+        9000.0,
+        9000.0
+    )),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let (lo, hi) = (p_f32(p, "min"), p_f32(p, "max"));
+        Ok(vec![height(src.map(|v| v.clamp(lo, hi.max(lo))))])
+    }
+);
+
+node!(
+    Blur,
+    NodeSchema::new(
+        "blur",
+        "Blur",
+        "Shape",
+        "Softens the terrain, smoothing away small bumps."
+    )
+    .synonyms(&["smooth", "soften", "gaussian", "round"])
+    .input(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(
+        ParamSchema::float(
+            "radius",
+            "Radius",
+            "How wide the smoothing reaches.",
+            Unit::Metres,
+            0.0,
+            10000.0,
+            50.0
+        )
+        .log()
+    )
+    .reach(10000.0),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let sigma = p_f32(p, "radius") * ctx.px_per_metre() / 2.0;
+        Ok(vec![height(gaussian_blur(src, sigma))])
+    }
+);
+
+node!(
+    Sharpen,
+    NodeSchema::new(
+        "sharpen",
+        "Sharpen",
+        "Shape",
+        "Exaggerates small details by subtracting a blurred copy."
+    )
+    .synonyms(&["detail", "enhance", "crisp", "unsharp"])
+    .input(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(
+        ParamSchema::float(
+            "radius",
+            "Radius",
+            "Size of the details to enhance.",
+            Unit::Metres,
+            0.0,
+            10000.0,
+            50.0
+        )
+        .log()
+    )
+    .param(ParamSchema::float(
+        "amount",
+        "Amount",
+        "Strength of the effect.",
+        Unit::Ratio,
+        0.0,
+        4.0,
+        1.0
+    ))
+    .reach(10000.0),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let sigma = p_f32(p, "radius") * ctx.px_per_metre() / 2.0;
+        let amount = p_f32(p, "amount");
+        let b = gaussian_blur(src, sigma);
+        Ok(vec![height(zip(src, &b, |v, bv| v + (v - bv) * amount))])
+    }
+);
+
+node!(
+    ErodeByMin,
+    NodeSchema::new(
+        "erode_min",
+        "Erode By Min",
+        "Shape",
+        "Shrinks peaks by taking the lowest height nearby (or the highest, to widen plateaus)."
+    )
+    .synonyms(&["morphology", "shrink", "grow", "dilate", "widen"])
+    .input(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(ParamSchema::float(
+        "radius",
+        "Radius",
+        "How far to look for the lowest point.",
+        Unit::Metres,
+        0.0,
+        5000.0,
+        30.0
+    ))
+    .param(ParamSchema::enumeration(
+        "mode",
+        "Mode",
+        "Min shrinks, max grows.",
+        &["min", "max"],
+        0
+    ))
+    .reach(5000.0),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let r = (p_f32(p, "radius") * ctx.px_per_metre()).round() as i64;
+        Ok(vec![height(morph(src, r, p_str(p, "mode") == "max"))])
+    }
+);
+
+node!(
+    Transform,
+    NodeSchema::new(
+        "transform",
+        "Transform",
+        "Shape",
+        "Moves, rotates and scales the terrain in world space."
+    )
+    .synonyms(&[
+        "move", "rotate", "scale", "offset", "shift", "stretch", "tile"
+    ])
+    .input(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(ParamSchema::float(
+        "offset_x",
+        "Move X",
+        "Shift across.",
+        Unit::Metres,
+        -100000.0,
+        100000.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "offset_y",
+        "Move Y",
+        "Shift up.",
+        Unit::Metres,
+        -100000.0,
+        100000.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "rotate",
+        "Rotate",
+        "Turn around the centre.",
+        Unit::Degrees,
+        -180.0,
+        180.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "scale",
+        "Scale",
+        "Enlarge (above 100 %) or shrink.",
+        Unit::Percent,
+        1.0,
+        1000.0,
+        100.0
+    ))
+    .param(ParamSchema::boolean(
+        "mirror",
+        "Mirror edges",
+        "Reflect the terrain beyond its edges instead of stretching the border.",
+        false
+    )),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let (ox, oy, s) = (
+            p_f32(p, "offset_x"),
+            p_f32(p, "offset_y"),
+            p_f32(p, "scale") / 100.0,
+        );
+        let a = -p_f32(p, "rotate").to_radians();
+        let (ca, sa) = (a.cos(), a.sin());
+        let mirror = p_bool(p, "mirror");
+        let e = ctx.extent;
+        let (cx, cy) = (
+            e.origin_m[0] + e.size_m[0] * 0.5,
+            e.origin_m[1] + e.size_m[1] * 0.5,
+        );
+        Ok(vec![height(from_world(ctx, |x, y| {
+            let (dx, dy) = ((x - cx - ox) / s, (y - cy - oy) / s);
+            let (mut sx, mut sy) = (cx + dx * ca - dy * sa, cy + dx * sa + dy * ca);
+            if mirror {
+                sx = reflect(sx, e.origin_m[0], e.size_m[0]);
+                sy = reflect(sy, e.origin_m[1], e.size_m[1]);
+            }
+            src.sample_world(sx, sy)
+        }))])
+    }
+);
+
+fn reflect(v: f32, origin: f32, size: f32) -> f32 {
+    let t = ((v - origin) / size).rem_euclid(2.0);
+    origin + if t > 1.0 { 2.0 - t } else { t } * size
+}
+
+node!(
+    NormalizeToMetres,
+    NodeSchema::new(
+        "normalize",
+        "Normalize To Metres",
+        "Shape",
+        "Stretches the terrain so its lowest point and highest point sit at exact heights."
+    )
+    .synonyms(&["fit", "range", "height range", "scale height", "stretch"])
+    .input(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(ParamSchema::float(
+        "low",
+        "Lowest",
+        "Height for the lowest point.",
+        Unit::Metres,
+        -5000.0,
+        9000.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "high",
+        "Highest",
+        "Height for the highest point.",
+        Unit::Metres,
+        -5000.0,
+        9000.0,
+        1000.0
+    )),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let (lo, hi) = src.min_max();
+        let range = (hi - lo).max(1e-6);
+        let (nlo, nhi) = (p_f32(p, "low"), p_f32(p, "high"));
+        Ok(vec![height(
+            src.map(|v| nlo + (nhi - nlo) * (v - lo) / range),
+        )])
+    }
+);
+
+node!(
+    Invert,
+    NodeSchema::new(
+        "invert",
+        "Invert",
+        "Shape",
+        "Turns a mask inside out: white becomes black."
+    )
+    .synonyms(&["not", "flip", "negative", "reverse"])
+    .input(PinSchema::new("mask", DataKind::Mask))
+    .output(PinSchema::new("mask", DataKind::Mask)),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "mask")?;
+        Ok(vec![mask(src.map(|v| 1.0 - v))])
+    }
+);
+
+#[allow(dead_code)]
+fn _assert_field_used(_: &Field) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tir_core::{CancelToken, Extent};
+
+    #[test]
+    fn terrace_quantises_with_full_sharpness() {
+        let cancel = CancelToken::new();
+        let e = Extent::square(8.0);
+        let ctx = CookCtx {
+            w: 8,
+            h: 1,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let src = Value::Height(Arc::new(Field::from_fn(8, 1, e, |x, _| x as f32 * 37.0)));
+        let mut p = Terrace.schema().default_params();
+        p.insert("sharpness".into(), tir_core::ParamValue::Float(1.0));
+        let out = Terrace.cook(&ctx, &[Some(src)], &p).unwrap();
+        for v in &out[0].field().unwrap().data {
+            assert!((v / 100.0 - (v / 100.0).round()).abs() < 1e-4, "{v}");
+        }
+    }
+
+    #[test]
+    fn blur_preserves_mean_and_reduces_variance() {
+        let cancel = CancelToken::new();
+        let e = Extent::square(64.0);
+        let ctx = CookCtx {
+            w: 64,
+            h: 64,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let src = Field::from_fn(64, 64, e, |x, y| ((x * 7 + y * 13) % 5) as f32);
+        let mean = src.data.iter().sum::<f32>() / 4096.0;
+        let mut p = Blur.schema().default_params();
+        p.insert("radius".into(), tir_core::ParamValue::Float(4.0));
+        let out = Blur
+            .cook(&ctx, &[Some(Value::Height(Arc::new(src.clone())))], &p)
+            .unwrap();
+        let f = out[0].field().unwrap();
+        let mean2 = f.data.iter().sum::<f32>() / 4096.0;
+        assert!((mean - mean2).abs() < 0.05);
+        let var =
+            |d: &[f32], m: f32| d.iter().map(|v| (v - m).powi(2)).sum::<f32>() / d.len() as f32;
+        assert!(var(&f.data, mean2) < var(&src.data, mean) * 0.5);
+    }
+}
