@@ -158,6 +158,7 @@ impl Builder {
             .unwrap();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn promote(
         &mut self,
         node: NodeId,
