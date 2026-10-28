@@ -229,3 +229,163 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(out[199], 398.0);
     }
 }
+
+/// A multi-pass session: storage buffers stay on the GPU between dispatches and are read back
+/// once at the end. Used by simulation nodes that run hundreds of steps.
+pub struct Session<'a> {
+    gpu: &'a GpuBackend,
+    encoder: Option<wgpu::CommandEncoder>,
+    dispatches: u32,
+}
+
+/// A GPU storage buffer of f32 (or packed vec2/vec4) elements.
+pub struct Buf {
+    buffer: wgpu::Buffer,
+    len: u64,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(gpu: &'a GpuBackend) -> Self {
+        Session {
+            gpu,
+            encoder: Some(gpu.device.create_command_encoder(&Default::default())),
+            dispatches: 0,
+        }
+    }
+
+    pub fn buffer(&self, data: &[f32]) -> Buf {
+        use wgpu::util::DeviceExt;
+        let bytes: &[u8] = bytemuck::cast_slice(if data.is_empty() { &[0.0f32][..] } else { data });
+        let buffer = self
+            .gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("session"),
+                contents: bytes,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+            });
+        Buf {
+            buffer,
+            len: bytes.len() as u64,
+        }
+    }
+
+    pub fn zeros(&self, len: usize) -> Buf {
+        self.buffer(&vec![0.0f32; len.max(1)])
+    }
+
+    /// Record one dispatch. Binding 0 = uniform params; bindings 1.. = `bufs` in order.
+    pub fn dispatch(
+        &mut self,
+        name: &str,
+        wgsl: &str,
+        w: u32,
+        h: u32,
+        params: &[u8],
+        bufs: &[&Buf],
+    ) {
+        use wgpu::util::DeviceExt;
+        let pipeline = self.gpu.pipeline(name, wgsl);
+        let mut pbytes = params.to_vec();
+        while !pbytes.len().is_multiple_of(16) {
+            pbytes.push(0);
+        }
+        let ubuf = self
+            .gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("params"),
+                contents: &pbytes,
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: ubuf.as_entire_binding(),
+        }];
+        for (i, b) in bufs.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 1 + i as u32,
+                resource: b.buffer.as_entire_binding(),
+            });
+        }
+        let bg = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(name),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            });
+        let enc = self.encoder.as_mut().expect("session finished");
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(name),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
+        self.dispatches += 1;
+        // Submit periodically so command buffers stay small and the GPU starts early.
+        if self.dispatches.is_multiple_of(64) {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        let enc = self.encoder.take().expect("session finished");
+        self.gpu.queue.submit([enc.finish()]);
+        self.encoder = Some(self.gpu.device.create_command_encoder(&Default::default()));
+    }
+
+    /// Submit pending work and read a buffer back.
+    pub fn read(&mut self, buf: &Buf) -> Result<Vec<f32>> {
+        let staging = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staging"),
+            size: buf.len,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.encoder
+            .as_mut()
+            .expect("session finished")
+            .copy_buffer_to_buffer(&buf.buffer, 0, &staging, 0, buf.len);
+        self.flush();
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.gpu
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .context("poll")?;
+        rx.recv().context("map callback")?.context("map_async")?;
+        let data = slice.get_mapped_range().context("mapped range")?;
+        let out: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
+        drop(data);
+        staging.unmap();
+        Ok(out)
+    }
+}
+
+/// Pack a list of f32/u32 params into bytes for a uniform buffer (std140-compatible when the
+/// WGSL struct uses only scalar u32/f32 fields in the same order).
+pub fn pack_params(items: &[ParamBytes]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(items.len() * 4);
+    for i in items {
+        match i {
+            ParamBytes::U(x) => v.extend_from_slice(&x.to_le_bytes()),
+            ParamBytes::F(x) => v.extend_from_slice(&x.to_le_bytes()),
+        }
+    }
+    v
+}
+
+pub enum ParamBytes {
+    U(u32),
+    F(f32),
+}

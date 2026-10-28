@@ -136,11 +136,18 @@ node!(
         let talus = p_f32(p, "angle").to_radians().tan() * ctx.metres_per_px();
         let steps = steps_for_age(p_f32(p, "age"), 10.0, ctx.w);
         let rate = p_f32(p, "rate");
-        let mut h = (**src).clone();
-        for _ in 0..steps {
-            ctx.cancel.check()?;
-            h = thermal_step(&h, talus, rate, hardness.map(|v| &**v));
+        let mut h = match crate::gpu::thermal(ctx, src, talus, rate, steps, hardness.map(|v| &**v))
+        {
+            Some(g) => g,
+            None => (**src).clone(),
+        };
+        if tir_hal::gpu(ctx).is_none() {
+            for _ in 0..steps {
+                ctx.cancel.check()?;
+                h = thermal_step(&h, talus, rate, hardness.map(|v| &**v));
+            }
         }
+        ctx.cancel.check()?;
         let deposits = zip(&h, src, |a, b| (a - b).max(0.0));
         let (_, mx) = deposits.min_max();
         let scree = deposits.map(move |v| {

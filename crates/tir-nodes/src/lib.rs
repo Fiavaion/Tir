@@ -4,6 +4,7 @@
 
 pub mod colour;
 pub mod combine;
+pub mod gpu;
 pub mod masks;
 pub mod modify;
 pub mod noise;

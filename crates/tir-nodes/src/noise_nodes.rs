@@ -199,6 +199,14 @@ node!(
             p_seed(p, "seed"),
         );
         let mode = p_str(p, "mode").to_string();
+        let gmode = match mode.as_str() {
+            "edges" => crate::gpu::NoiseMode::CellsEdges,
+            "inverted" => crate::gpu::NoiseMode::CellsInverted,
+            _ => crate::gpu::NoiseMode::CellsCentres,
+        };
+        if let Some(g) = crate::gpu::noise_gen(ctx, gmode, scale, hgt, 1, 2.0, 0.5, seed, jitter) {
+            return Ok(vec![height(g)]);
+        }
         Ok(vec![height(from_world(ctx, |x, y| {
             let (f1, f2) = cells(x / scale, y / scale, seed, jitter);
             let v = match mode.as_str() {
