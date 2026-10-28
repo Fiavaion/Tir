@@ -190,46 +190,6 @@ pub fn gpu<'a>(ctx: &'a tir_core::CookCtx<'a>) -> Option<&'a GpuBackend> {
         .and_then(|b| b.as_any().downcast_ref::<GpuBackend>())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const DOUBLE: &str = r#"
-struct P { w: u32, h: u32, k: f32, _pad: u32 }
-@group(0) @binding(0) var<uniform> p: P;
-@group(0) @binding(1) var<storage, read> inp: array<f32>;
-@group(0) @binding(2) var<storage, read_write> out: array<f32>;
-@compute @workgroup_size(16, 16, 1)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x >= p.w || id.y >= p.h) { return; }
-    let i = id.y * p.w + id.x;
-    out[i] = inp[i] * p.k + hash2(i32(id.x), i32(id.y), 1u) * 0.0;
-}
-"#;
-
-    #[test]
-    fn runs_a_kernel_when_a_gpu_exists() {
-        let Ok(gpu) = GpuBackend::new() else {
-            eprintln!("no GPU; skipping");
-            return;
-        };
-        let inp: Vec<f32> = (0..20 * 10).map(|i| i as f32).collect();
-        let params = [
-            20u32.to_le_bytes(),
-            10u32.to_le_bytes(),
-            2.0f32.to_le_bytes(),
-            [0; 4],
-        ]
-        .concat();
-        let out = gpu
-            .run_2d("double", DOUBLE, 20, 10, &params, &[&inp], 1)
-            .unwrap();
-        assert_eq!(out.len(), 200);
-        assert_eq!(out[7], 14.0);
-        assert_eq!(out[199], 398.0);
-    }
-}
-
 /// A multi-pass session: storage buffers stay on the GPU between dispatches and are read back
 /// once at the end. Used by simulation nodes that run hundreds of steps.
 pub struct Session<'a> {
@@ -388,4 +348,44 @@ pub fn pack_params(items: &[ParamBytes]) -> Vec<u8> {
 pub enum ParamBytes {
     U(u32),
     F(f32),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOUBLE: &str = r#"
+struct P { w: u32, h: u32, k: f32, _pad: u32 }
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> inp: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(16, 16, 1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= p.w || id.y >= p.h) { return; }
+    let i = id.y * p.w + id.x;
+    out[i] = inp[i] * p.k + hash2(i32(id.x), i32(id.y), 1u) * 0.0;
+}
+"#;
+
+    #[test]
+    fn runs_a_kernel_when_a_gpu_exists() {
+        let Ok(gpu) = GpuBackend::new() else {
+            eprintln!("no GPU; skipping");
+            return;
+        };
+        let inp: Vec<f32> = (0..20 * 10).map(|i| i as f32).collect();
+        let params = [
+            20u32.to_le_bytes(),
+            10u32.to_le_bytes(),
+            2.0f32.to_le_bytes(),
+            [0; 4],
+        ]
+        .concat();
+        let out = gpu
+            .run_2d("double", DOUBLE, 20, 10, &params, &[&inp], 1)
+            .unwrap();
+        assert_eq!(out.len(), 200);
+        assert_eq!(out[7], 14.0);
+        assert_eq!(out[199], 398.0);
+    }
 }
