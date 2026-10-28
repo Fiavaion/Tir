@@ -1,0 +1,20 @@
+//! Tír core: graph model, node schemas, cook engine, undo/redo and the construction log.
+//!
+//! Design rules (PRD §5): nodes are resolution-independent functions of world space;
+//! parameters are in world units; cooks are pull-based and cancellable; the same graph,
+//! inputs and backend give byte-identical output.
+
+pub mod action;
+pub mod cook;
+pub mod field;
+pub mod graph;
+pub mod hash;
+pub mod node;
+pub mod schema;
+
+pub use action::{Action, History, LogEntry};
+pub use cook::{CookTarget, Engine, EngineStats};
+pub use field::{ColourField, DataKind, Extent, Field, Value};
+pub use graph::{Graph, Node, NodeId, PinRef, Wire};
+pub use node::{CancelToken, CookCtx, CookError, NodeImpl, Registry};
+pub use schema::{NodeSchema, ParamKind, ParamSchema, ParamValue, Params, PinSchema, Unit};

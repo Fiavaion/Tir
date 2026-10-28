@@ -1,0 +1,127 @@
+//! Node implementation trait, cook context, cancellation and the schema registry.
+
+use crate::field::{Extent, Value};
+use crate::schema::{NodeSchema, Params};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use thiserror::Error;
+
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+    #[inline]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+    /// Return `Err(CookError::Cancelled)` if cancelled.
+    #[inline]
+    pub fn check(&self) -> Result<(), CookError> {
+        if self.is_cancelled() {
+            Err(CookError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[derive(Debug, Error, Clone, PartialEq)]
+pub enum CookError {
+    #[error("cancelled")]
+    Cancelled,
+    #[error("unknown node type `{0}`")]
+    UnknownType(String),
+    #[error("input `{0}` is not connected")]
+    MissingInput(String),
+    #[error("input `{0}` has the wrong type")]
+    WrongType(String),
+    #[error("{0}")]
+    Node(String),
+}
+
+/// Opaque handle to a compute backend (the wgpu device lives in `tir-hal`). Nodes downcast it.
+pub trait Backend: Send + Sync + std::any::Any {
+    fn name(&self) -> &str;
+    fn as_any(&self) -> &dyn std::any::Any;
+}
+
+/// What a node is asked to produce.
+pub struct CookCtx<'a> {
+    pub w: u32,
+    pub h: u32,
+    pub extent: Extent,
+    pub cancel: &'a CancelToken,
+    /// Optional GPU backend; nodes fall back to their CPU reference when `None`.
+    pub backend: Option<&'a Arc<dyn Backend>>,
+    /// Project root for nodes that read assets (Image In); `None` for unsaved projects.
+    pub project_dir: Option<&'a std::path::Path>,
+}
+
+impl CookCtx<'_> {
+    pub fn metres_per_px(&self) -> f32 {
+        self.extent.metres_per_px(self.w)
+    }
+    /// Pixels per metre, used to convert world distances to kernel radii.
+    pub fn px_per_metre(&self) -> f32 {
+        self.w as f32 / self.extent.size_m[0]
+    }
+}
+
+pub trait NodeImpl: Send + Sync {
+    fn schema(&self) -> &NodeSchema;
+    /// `inputs[i]` corresponds to `schema().inputs[i]`, already coerced to the pin kind.
+    fn cook(
+        &self,
+        ctx: &CookCtx,
+        inputs: &[Option<Value>],
+        params: &Params,
+    ) -> Result<Vec<Value>, CookError>;
+}
+
+#[derive(Default)]
+pub struct Registry {
+    nodes: BTreeMap<String, Arc<dyn NodeImpl>>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn register(&mut self, node: impl NodeImpl + 'static) {
+        let id = node.schema().type_id.clone();
+        self.nodes.insert(id, Arc::new(node));
+    }
+    pub fn get(&self, type_id: &str) -> Option<&Arc<dyn NodeImpl>> {
+        self.nodes.get(type_id)
+    }
+    pub fn schema(&self, type_id: &str) -> Option<&NodeSchema> {
+        self.nodes.get(type_id).map(|n| n.schema())
+    }
+    pub fn schemas(&self) -> impl Iterator<Item = &NodeSchema> {
+        self.nodes.values().map(|n| n.schema())
+    }
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+    /// Palette search, best first.
+    pub fn search(&self, query: &str, beginner_only: bool) -> Vec<&NodeSchema> {
+        let mut hits: Vec<(u32, &NodeSchema)> = self
+            .schemas()
+            .filter(|s| !beginner_only || s.beginner)
+            .map(|s| (s.search_score(query), s))
+            .filter(|(score, _)| *score > 0)
+            .collect();
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.label.cmp(&b.1.label)));
+        hits.into_iter().map(|(_, s)| s).collect()
+    }
+}

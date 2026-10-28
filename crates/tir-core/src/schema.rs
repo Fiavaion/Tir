@@ -1,0 +1,468 @@
+//! Node and parameter schemas. Every parameter is in world units (PRD T8).
+
+use crate::field::DataKind;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unit {
+    None,
+    Metres,
+    Degrees,
+    Years,
+    Percent,
+    /// Dimensionless 0..1 strength.
+    Ratio,
+}
+
+impl Unit {
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Unit::None => "",
+            Unit::Metres => " m",
+            Unit::Degrees => "°",
+            Unit::Years => " yr",
+            Unit::Percent => " %",
+            Unit::Ratio => "",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ParamKind {
+    Float {
+        min: f32,
+        max: f32,
+        default: f32,
+        log: bool,
+    },
+    Int {
+        min: i32,
+        max: i32,
+        default: i32,
+    },
+    Bool {
+        default: bool,
+    },
+    Enum {
+        options: Vec<String>,
+        default: usize,
+    },
+    /// A random seed; shown with a "new seed" button.
+    Seed {
+        default: u32,
+    },
+    /// A path or free text (used by Image In / Note).
+    Text {
+        default: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParamSchema {
+    pub name: String,
+    pub label: String,
+    pub help: String,
+    pub unit: Unit,
+    pub kind: ParamKind,
+}
+
+impl ParamSchema {
+    pub fn float(
+        name: &str,
+        label: &str,
+        help: &str,
+        unit: Unit,
+        min: f32,
+        max: f32,
+        default: f32,
+    ) -> Self {
+        ParamSchema {
+            name: name.into(),
+            label: label.into(),
+            help: help.into(),
+            unit,
+            kind: ParamKind::Float {
+                min,
+                max,
+                default,
+                log: false,
+            },
+        }
+    }
+    pub fn log(mut self) -> Self {
+        if let ParamKind::Float { log, .. } = &mut self.kind {
+            *log = true;
+        }
+        self
+    }
+    pub fn int(name: &str, label: &str, help: &str, min: i32, max: i32, default: i32) -> Self {
+        ParamSchema {
+            name: name.into(),
+            label: label.into(),
+            help: help.into(),
+            unit: Unit::None,
+            kind: ParamKind::Int { min, max, default },
+        }
+    }
+    pub fn boolean(name: &str, label: &str, help: &str, default: bool) -> Self {
+        ParamSchema {
+            name: name.into(),
+            label: label.into(),
+            help: help.into(),
+            unit: Unit::None,
+            kind: ParamKind::Bool { default },
+        }
+    }
+    pub fn enumeration(
+        name: &str,
+        label: &str,
+        help: &str,
+        options: &[&str],
+        default: usize,
+    ) -> Self {
+        ParamSchema {
+            name: name.into(),
+            label: label.into(),
+            help: help.into(),
+            unit: Unit::None,
+            kind: ParamKind::Enum {
+                options: options.iter().map(|s| s.to_string()).collect(),
+                default,
+            },
+        }
+    }
+    pub fn seed(name: &str) -> Self {
+        ParamSchema {
+            name: name.into(),
+            label: "Seed".into(),
+            help: "Changes the random pattern without changing its character.".into(),
+            unit: Unit::None,
+            kind: ParamKind::Seed { default: 1 },
+        }
+    }
+    pub fn text(name: &str, label: &str, help: &str, default: &str) -> Self {
+        ParamSchema {
+            name: name.into(),
+            label: label.into(),
+            help: help.into(),
+            unit: Unit::None,
+            kind: ParamKind::Text {
+                default: default.into(),
+            },
+        }
+    }
+
+    pub fn default_value(&self) -> ParamValue {
+        match &self.kind {
+            ParamKind::Float { default, .. } => ParamValue::Float(*default),
+            ParamKind::Int { default, .. } => ParamValue::Int(*default),
+            ParamKind::Bool { default } => ParamValue::Bool(*default),
+            ParamKind::Enum { options, default } => ParamValue::Enum(options[*default].clone()),
+            ParamKind::Seed { default } => ParamValue::Int(*default as i32),
+            ParamKind::Text { default } => ParamValue::Text(default.clone()),
+        }
+    }
+
+    /// Clamp / validate a value against this schema.
+    pub fn clamp(&self, v: ParamValue) -> ParamValue {
+        match (&self.kind, v) {
+            (ParamKind::Float { min, max, .. }, ParamValue::Float(x)) => {
+                ParamValue::Float(if x.is_finite() {
+                    x.clamp(*min, *max)
+                } else {
+                    *min
+                })
+            }
+            (ParamKind::Float { min, max, .. }, ParamValue::Int(x)) => {
+                ParamValue::Float((x as f32).clamp(*min, *max))
+            }
+            (ParamKind::Int { min, max, .. }, ParamValue::Int(x)) => {
+                ParamValue::Int(x.clamp(*min, *max))
+            }
+            (ParamKind::Int { min, max, .. }, ParamValue::Float(x)) => {
+                ParamValue::Int((x.round() as i32).clamp(*min, *max))
+            }
+            (ParamKind::Bool { .. }, ParamValue::Bool(b)) => ParamValue::Bool(b),
+            (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) if options.contains(&s) => {
+                ParamValue::Enum(s)
+            }
+            (ParamKind::Seed { .. }, ParamValue::Int(x)) => ParamValue::Int(x),
+            (ParamKind::Seed { .. }, ParamValue::Float(x)) => ParamValue::Int(x as i32),
+            (ParamKind::Text { .. }, ParamValue::Text(s)) => ParamValue::Text(s),
+            _ => self.default_value(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ParamValue {
+    Bool(bool),
+    Int(i32),
+    Float(f32),
+    Enum(String),
+    Text(String),
+}
+
+impl ParamValue {
+    pub fn as_f32(&self) -> f32 {
+        match self {
+            ParamValue::Float(x) => *x,
+            ParamValue::Int(x) => *x as f32,
+            ParamValue::Bool(b) => *b as i32 as f32,
+            _ => 0.0,
+        }
+    }
+    pub fn as_i32(&self) -> i32 {
+        match self {
+            ParamValue::Int(x) => *x,
+            ParamValue::Float(x) => x.round() as i32,
+            ParamValue::Bool(b) => *b as i32,
+            _ => 0,
+        }
+    }
+    pub fn as_bool(&self) -> bool {
+        match self {
+            ParamValue::Bool(b) => *b,
+            ParamValue::Int(x) => *x != 0,
+            ParamValue::Float(x) => *x != 0.0,
+            _ => false,
+        }
+    }
+    pub fn as_str(&self) -> &str {
+        match self {
+            ParamValue::Enum(s) | ParamValue::Text(s) => s,
+            _ => "",
+        }
+    }
+    /// Bytes for hashing; type-tagged so 1 and 1.0 and true hash differently.
+    pub fn hash_bytes(&self, out: &mut Vec<u8>) {
+        match self {
+            ParamValue::Bool(b) => {
+                out.push(0);
+                out.push(*b as u8)
+            }
+            ParamValue::Int(i) => {
+                out.push(1);
+                out.extend_from_slice(&i.to_le_bytes())
+            }
+            ParamValue::Float(f) => {
+                out.push(2);
+                out.extend_from_slice(&f.to_bits().to_le_bytes())
+            }
+            ParamValue::Enum(s) => {
+                out.push(3);
+                out.extend_from_slice(s.as_bytes());
+                out.push(0)
+            }
+            ParamValue::Text(s) => {
+                out.push(4);
+                out.extend_from_slice(s.as_bytes());
+                out.push(0)
+            }
+        }
+    }
+}
+
+/// A node's parameter values, keyed by schema name. Ordered for deterministic serialisation.
+pub type Params = BTreeMap<String, ParamValue>;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PinSchema {
+    pub name: String,
+    pub kind: DataKind,
+    /// Optional inputs may be unconnected.
+    pub optional: bool,
+}
+
+impl PinSchema {
+    pub fn new(name: &str, kind: DataKind) -> Self {
+        PinSchema {
+            name: name.into(),
+            kind,
+            optional: false,
+        }
+    }
+    pub fn optional(name: &str, kind: DataKind) -> Self {
+        PinSchema {
+            name: name.into(),
+            kind,
+            optional: true,
+        }
+    }
+}
+
+/// How well the preview resolution predicts the build (PRD FR-S1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Fidelity {
+    #[default]
+    Exact,
+    /// Preview and build are known to differ in detail.
+    Approximate,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NodeSchema {
+    /// Stable type id, e.g. "fractal_noise".
+    pub type_id: String,
+    pub label: String,
+    pub family: String,
+    /// One plain-language sentence.
+    pub help: String,
+    /// Plain-language search synonyms.
+    pub synonyms: Vec<String>,
+    /// In the ★ beginner palette.
+    pub beginner: bool,
+    pub inputs: Vec<PinSchema>,
+    pub outputs: Vec<PinSchema>,
+    pub params: Vec<ParamSchema>,
+    pub fidelity: Fidelity,
+    /// Maximum spatial reach in metres (for tiled-build halos). 0 = pointwise.
+    pub reach_m: f32,
+}
+
+impl NodeSchema {
+    pub fn new(type_id: &str, label: &str, family: &str, help: &str) -> Self {
+        NodeSchema {
+            type_id: type_id.into(),
+            label: label.into(),
+            family: family.into(),
+            help: help.into(),
+            synonyms: vec![],
+            beginner: false,
+            inputs: vec![],
+            outputs: vec![],
+            params: vec![],
+            fidelity: Fidelity::Exact,
+            reach_m: 0.0,
+        }
+    }
+    pub fn beginner(mut self) -> Self {
+        self.beginner = true;
+        self
+    }
+    pub fn synonyms(mut self, s: &[&str]) -> Self {
+        self.synonyms = s.iter().map(|x| x.to_string()).collect();
+        self
+    }
+    pub fn input(mut self, p: PinSchema) -> Self {
+        self.inputs.push(p);
+        self
+    }
+    pub fn output(mut self, p: PinSchema) -> Self {
+        self.outputs.push(p);
+        self
+    }
+    pub fn param(mut self, p: ParamSchema) -> Self {
+        self.params.push(p);
+        self
+    }
+    pub fn approximate(mut self) -> Self {
+        self.fidelity = Fidelity::Approximate;
+        self
+    }
+    pub fn reach(mut self, m: f32) -> Self {
+        self.reach_m = m;
+        self
+    }
+
+    pub fn param_schema(&self, name: &str) -> Option<&ParamSchema> {
+        self.params.iter().find(|p| p.name == name)
+    }
+
+    pub fn default_params(&self) -> Params {
+        self.params
+            .iter()
+            .map(|p| (p.name.clone(), p.default_value()))
+            .collect()
+    }
+
+    /// Fill missing params with defaults and clamp present ones.
+    pub fn normalise_params(&self, params: &Params) -> Params {
+        self.params
+            .iter()
+            .map(|p| {
+                let v = params
+                    .get(&p.name)
+                    .cloned()
+                    .map(|v| p.clamp(v))
+                    .unwrap_or_else(|| p.default_value());
+                (p.name.clone(), v)
+            })
+            .collect()
+    }
+
+    /// Fuzzy search score for the palette (0 = no match).
+    pub fn search_score(&self, query: &str) -> u32 {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return 1;
+        }
+        let label = self.label.to_lowercase();
+        if label == q {
+            return 100;
+        }
+        if label.starts_with(&q) {
+            return 80;
+        }
+        if label.contains(&q) {
+            return 60;
+        }
+        if self.synonyms.iter().any(|s| s.to_lowercase().contains(&q)) {
+            return 50;
+        }
+        if self.family.to_lowercase().contains(&q) {
+            return 30;
+        }
+        if self.help.to_lowercase().contains(&q) {
+            return 20;
+        }
+        // subsequence match ("frn" → "fractal noise")
+        let mut it = label.chars();
+        if q.chars().all(|c| it.any(|l| l == c)) {
+            return 10;
+        }
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_respects_schema() {
+        let p = ParamSchema::float("h", "Height", "", Unit::Metres, 0.0, 100.0, 10.0);
+        assert_eq!(p.clamp(ParamValue::Float(500.0)), ParamValue::Float(100.0));
+        assert_eq!(p.clamp(ParamValue::Int(5)), ParamValue::Float(5.0));
+        assert_eq!(
+            p.clamp(ParamValue::Text("x".into())),
+            ParamValue::Float(10.0)
+        );
+        assert_eq!(p.clamp(ParamValue::Float(f32::NAN)), ParamValue::Float(0.0));
+    }
+
+    #[test]
+    fn search_matches_synonyms() {
+        let s = NodeSchema::new(
+            "hydraulic_erode",
+            "Hydraulic Erode",
+            "Simulate",
+            "Lets water carve valleys.",
+        )
+        .synonyms(&["rain", "river", "water"]);
+        assert!(s.search_score("rain") > 0);
+        assert!(s.search_score("hyd") > s.search_score("rain"));
+        assert_eq!(s.search_score("zzz"), 0);
+    }
+
+    #[test]
+    fn params_serialise_untagged() {
+        let mut p = Params::new();
+        p.insert("a".into(), ParamValue::Float(1.5));
+        p.insert("b".into(), ParamValue::Enum("add".into()));
+        let s = serde_json::to_string(&p).unwrap();
+        assert_eq!(s, r#"{"a":1.5,"b":"add"}"#);
+    }
+}

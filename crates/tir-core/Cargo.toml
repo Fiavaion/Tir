@@ -1,0 +1,12 @@
+[package]
+name = "tir-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Graph model, node schema registry, cook scheduler, undo/redo and construction log for Tír"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rayon.workspace = true

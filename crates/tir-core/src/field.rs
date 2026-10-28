@@ -1,0 +1,311 @@
+//! Heightfield, mask and colour buffers with world-space extent metadata.
+
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// The world rectangle a field covers, in metres.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Extent {
+    /// World position of the field's lower-left corner, metres.
+    pub origin_m: [f32; 2],
+    /// Width and height in metres.
+    pub size_m: [f32; 2],
+}
+
+impl Extent {
+    pub const fn square(size_m: f32) -> Self {
+        Extent {
+            origin_m: [0.0, 0.0],
+            size_m: [size_m, size_m],
+        }
+    }
+
+    /// World coordinate of a pixel centre.
+    #[inline]
+    pub fn world_at(&self, x: u32, y: u32, w: u32, h: u32) -> [f32; 2] {
+        [
+            self.origin_m[0] + (x as f32 + 0.5) / w as f32 * self.size_m[0],
+            self.origin_m[1] + (y as f32 + 0.5) / h as f32 * self.size_m[1],
+        ]
+    }
+
+    /// Metres per pixel along x for a field of width `w`.
+    #[inline]
+    pub fn metres_per_px(&self, w: u32) -> f32 {
+        self.size_m[0] / w as f32
+    }
+}
+
+impl Default for Extent {
+    fn default() -> Self {
+        Extent::square(4096.0)
+    }
+}
+
+/// Wire data types (PRD §5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DataKind {
+    /// f32 metres.
+    Height,
+    /// f32 0..1.
+    Mask,
+    /// RGBA f32.
+    Colour,
+}
+
+impl DataKind {
+    /// Implicit conversions are limited to Height → Mask (PRD §5.3).
+    pub fn accepts(self, from: DataKind) -> bool {
+        self == from || (self == DataKind::Mask && from == DataKind::Height)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DataKind::Height => "Height",
+            DataKind::Mask => "Mask",
+            DataKind::Colour => "Colour",
+        }
+    }
+}
+
+/// A scalar field: height (metres) or mask (0..1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub w: u32,
+    pub h: u32,
+    pub extent: Extent,
+    pub data: Vec<f32>,
+}
+
+impl Field {
+    pub fn new(w: u32, h: u32, extent: Extent) -> Self {
+        Field {
+            w,
+            h,
+            extent,
+            data: vec![0.0; (w * h) as usize],
+        }
+    }
+
+    pub fn from_fn(w: u32, h: u32, extent: Extent, f: impl Fn(u32, u32) -> f32 + Sync) -> Self {
+        use rayon::prelude::*;
+        let mut data = vec![0.0f32; (w * h) as usize];
+        data.par_chunks_mut(w as usize)
+            .enumerate()
+            .for_each(|(y, row)| {
+                for (x, v) in row.iter_mut().enumerate() {
+                    *v = f(x as u32, y as u32);
+                }
+            });
+        Field { w, h, extent, data }
+    }
+
+    /// Map every pixel; parallel.
+    pub fn map(&self, f: impl Fn(f32) -> f32 + Sync) -> Self {
+        use rayon::prelude::*;
+        let mut out = self.clone();
+        out.data.par_iter_mut().for_each(|v| *v = f(*v));
+        out
+    }
+
+    #[inline]
+    pub fn get(&self, x: u32, y: u32) -> f32 {
+        self.data[(y * self.w + x) as usize]
+    }
+
+    /// Clamped neighbour read.
+    #[inline]
+    pub fn get_clamped(&self, x: i64, y: i64) -> f32 {
+        let xc = x.clamp(0, self.w as i64 - 1) as u32;
+        let yc = y.clamp(0, self.h as i64 - 1) as u32;
+        self.get(xc, yc)
+    }
+
+    #[inline]
+    pub fn set(&mut self, x: u32, y: u32, v: f32) {
+        self.data[(y * self.w + x) as usize] = v;
+    }
+
+    pub fn min_max(&self) -> (f32, f32) {
+        self.data
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| {
+                (lo.min(v), hi.max(v))
+            })
+    }
+
+    /// Bilinear sample at continuous pixel coordinates (0..w, 0..h), clamped.
+    pub fn sample(&self, px: f32, py: f32) -> f32 {
+        let fx = (px - 0.5).clamp(0.0, self.w as f32 - 1.0);
+        let fy = (py - 0.5).clamp(0.0, self.h as f32 - 1.0);
+        let x0 = fx.floor() as u32;
+        let y0 = fy.floor() as u32;
+        let x1 = (x0 + 1).min(self.w - 1);
+        let y1 = (y0 + 1).min(self.h - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let a = self.get(x0, y0) * (1.0 - tx) + self.get(x1, y0) * tx;
+        let b = self.get(x0, y1) * (1.0 - tx) + self.get(x1, y1) * tx;
+        a * (1.0 - ty) + b * ty
+    }
+
+    /// Sample at a world coordinate (metres), bilinear, clamped to the extent.
+    pub fn sample_world(&self, wx: f32, wy: f32) -> f32 {
+        let px = (wx - self.extent.origin_m[0]) / self.extent.size_m[0] * self.w as f32;
+        let py = (wy - self.extent.origin_m[1]) / self.extent.size_m[1] * self.h as f32;
+        self.sample(px, py)
+    }
+
+    /// Resample to a new resolution over the same extent (bilinear).
+    pub fn resampled(&self, w: u32, h: u32) -> Self {
+        let sx = self.w as f32 / w as f32;
+        let sy = self.h as f32 / h as f32;
+        Field::from_fn(w, h, self.extent, |x, y| {
+            self.sample((x as f32 + 0.5) * sx, (y as f32 + 0.5) * sy)
+        })
+    }
+
+    /// Height → Mask implicit conversion: normalise to 0..1 over the field's range.
+    pub fn normalised(&self) -> Self {
+        let (lo, hi) = self.min_max();
+        let range = (hi - lo).max(1e-6);
+        self.map(|v| ((v - lo) / range).clamp(0.0, 1.0))
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.data.len() * 4
+    }
+
+    /// Central-difference slope in degrees at a pixel (uses extent for metres per pixel).
+    pub fn slope_deg(&self, x: u32, y: u32) -> f32 {
+        let mpp = self.extent.metres_per_px(self.w);
+        let (xi, yi) = (x as i64, y as i64);
+        let dx = (self.get_clamped(xi + 1, yi) - self.get_clamped(xi - 1, yi)) / (2.0 * mpp);
+        let dy = (self.get_clamped(xi, yi + 1) - self.get_clamped(xi, yi - 1)) / (2.0 * mpp);
+        (dx * dx + dy * dy).sqrt().atan().to_degrees()
+    }
+}
+
+/// RGBA colour field, linear f32.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColourField {
+    pub w: u32,
+    pub h: u32,
+    pub extent: Extent,
+    pub data: Vec<[f32; 4]>,
+}
+
+impl ColourField {
+    pub fn new(w: u32, h: u32, extent: Extent) -> Self {
+        ColourField {
+            w,
+            h,
+            extent,
+            data: vec![[0.0; 4]; (w * h) as usize],
+        }
+    }
+    pub fn from_fn(
+        w: u32,
+        h: u32,
+        extent: Extent,
+        f: impl Fn(u32, u32) -> [f32; 4] + Sync,
+    ) -> Self {
+        use rayon::prelude::*;
+        let mut data = vec![[0.0f32; 4]; (w * h) as usize];
+        data.par_chunks_mut(w as usize)
+            .enumerate()
+            .for_each(|(y, row)| {
+                for (x, v) in row.iter_mut().enumerate() {
+                    *v = f(x as u32, y as u32);
+                }
+            });
+        ColourField { w, h, extent, data }
+    }
+    pub fn bytes(&self) -> usize {
+        self.data.len() * 16
+    }
+}
+
+/// A value travelling along a wire.
+#[derive(Clone, Debug)]
+pub enum Value {
+    Height(Arc<Field>),
+    Mask(Arc<Field>),
+    Colour(Arc<ColourField>),
+}
+
+impl Value {
+    pub fn kind(&self) -> DataKind {
+        match self {
+            Value::Height(_) => DataKind::Height,
+            Value::Mask(_) => DataKind::Mask,
+            Value::Colour(_) => DataKind::Colour,
+        }
+    }
+
+    /// Scalar field for Height or Mask values.
+    pub fn field(&self) -> Option<&Arc<Field>> {
+        match self {
+            Value::Height(f) | Value::Mask(f) => Some(f),
+            Value::Colour(_) => None,
+        }
+    }
+
+    pub fn colour(&self) -> Option<&Arc<ColourField>> {
+        match self {
+            Value::Colour(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// Convert to the pin's kind if an implicit conversion exists.
+    pub fn coerce(self, to: DataKind) -> Option<Value> {
+        match (self, to) {
+            (v, k) if v.kind() == k => Some(v),
+            (Value::Height(f), DataKind::Mask) => Some(Value::Mask(Arc::new(f.normalised()))),
+            _ => None,
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        match self {
+            Value::Height(f) | Value::Mask(f) => f.bytes(),
+            Value::Colour(c) => c.bytes(),
+        }
+    }
+
+    pub fn resolution(&self) -> (u32, u32) {
+        match self {
+            Value::Height(f) | Value::Mask(f) => (f.w, f.h),
+            Value::Colour(c) => (c.w, c.h),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn world_coords_are_pixel_centres() {
+        let e = Extent::square(1000.0);
+        assert_eq!(e.world_at(0, 0, 10, 10), [50.0, 50.0]);
+        assert_eq!(e.world_at(9, 9, 10, 10), [950.0, 950.0]);
+    }
+
+    #[test]
+    fn resample_preserves_constant() {
+        let f = Field::from_fn(8, 8, Extent::square(8.0), |_, _| 3.5);
+        let g = f.resampled(16, 16);
+        assert!(g.data.iter().all(|&v| (v - 3.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn height_coerces_to_mask_but_not_colour() {
+        let f = Arc::new(Field::from_fn(4, 4, Extent::square(4.0), |x, _| x as f32));
+        let m = Value::Height(f.clone()).coerce(DataKind::Mask).unwrap();
+        let (lo, hi) = m.field().unwrap().min_max();
+        assert_eq!((lo, hi), (0.0, 1.0));
+        assert!(Value::Height(f).coerce(DataKind::Colour).is_none());
+    }
+}
