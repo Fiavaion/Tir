@@ -1,0 +1,1028 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tír Product Requirements</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: survey-sheet document — contour-map header band, sticky section index on the left, reading column on the right */
+:root{
+  --bg:#F3F5F1; --surface:#FBFCFA; --ink:#18221E; --muted:#56635C; --rule:#D3DBD5;
+  --accent:#1D6A84; --accent-soft:#DCEBF0; --ochre:#8E6216; --ochre-soft:#F3E7CF;
+  --contour:#9DB3A9; --contour-index:#5E7A6E;
+  --font-display:"Bricolage Grotesque", "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  --font-body:"Source Serif 4", "Iowan Old Style", Georgia, serif;
+  --font-mono:"JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --step-0:1.0625rem; --step-1:1.25rem; --step-2:1.6rem; --step-3:clamp(2.6rem, 7vw, 4.4rem);
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#101613; --surface:#161E1A; --ink:#E2E9E4; --muted:#9AA9A1; --rule:#2B3631;
+  --accent:#73B9D2; --accent-soft:#183039; --ochre:#E0AE58; --ochre-soft:#33280F;
+  --contour:#2F4239; --contour-index:#58776A; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#101613; --surface:#161E1A; --ink:#E2E9E4; --muted:#9AA9A1; --rule:#2B3631;
+  --accent:#73B9D2; --accent-soft:#183039; --ochre:#E0AE58; --ochre-soft:#33280F;
+  --contour:#2F4239; --contour-index:#58776A; color-scheme:dark }
+
+*{box-sizing:border-box}
+body{background:var(--bg); color:var(--ink); font-family:var(--font-body); font-size:var(--step-0); line-height:1.6;
+  padding-left:max(16px, env(safe-area-inset-left, 0px)); padding-right:max(16px, env(safe-area-inset-right, 0px))}
+a{color:var(--accent); text-underline-offset:2px}
+a:focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:2px}
+
+.hero{position:relative; max-width:1180px; margin:0 auto; padding-block:48px 36px; border-bottom:1px solid var(--rule); overflow:hidden}
+.hero canvas{position:absolute; inset:0; width:100%; height:100%; z-index:0; pointer-events:none}
+.hero-inner{position:relative; z-index:1; max-width:62ch}
+.eyebrow{font-family:var(--font-mono); font-size:.78rem; letter-spacing:.08em; text-transform:uppercase; color:var(--muted)}
+.hero h1{font-family:var(--font-display); font-weight:700; font-size:var(--step-3); line-height:1; margin:.35em 0 .25em; letter-spacing:-.02em; text-wrap:balance}
+.hero h1 small{display:block; font-size:.36em; font-weight:500; letter-spacing:0; color:var(--muted); margin-top:.4em}
+.tagline{font-size:var(--step-1); line-height:1.5; margin:0 0 1.2em; text-wrap:pretty}
+.meta{display:flex; flex-wrap:wrap; gap:8px 18px; font-family:var(--font-mono); font-size:.8rem; color:var(--muted)}
+.meta b{color:var(--ink); font-weight:600}
+.status{display:inline-flex; align-items:center; gap:6px; background:var(--ochre-soft); color:var(--ochre); padding:2px 9px; border-radius:999px; font-weight:600}
+
+.glance{max-width:1180px; margin:0 auto; display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:0; border-bottom:1px solid var(--rule)}
+.glance div{padding:18px 18px 20px 0; min-width:0}
+.glance div + div{padding-left:18px; border-left:1px solid var(--rule)}
+.glance dt{font-family:var(--font-mono); font-size:.72rem; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); margin-bottom:4px}
+.glance dd{margin:0; font-family:var(--font-display); font-weight:500; font-size:1.02rem; line-height:1.35}
+
+.layout{max-width:1180px; margin:0 auto; display:grid; grid-template-columns:230px minmax(0,1fr); gap:56px; padding-block:40px 80px}
+nav.toc{position:sticky; top:calc(env(safe-area-inset-top, 0px) + 24px); align-self:start; font-family:var(--font-display); font-size:.92rem}
+nav.toc h2{font-family:var(--font-mono); font-size:.72rem; font-weight:400; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); margin:0 0 10px}
+nav.toc ol{list-style:none; margin:0; padding:0; display:grid; gap:2px}
+nav.toc a{display:flex; gap:8px; padding:5px 8px; margin-left:-8px; border-radius:6px; color:var(--ink); text-decoration:none; line-height:1.3}
+nav.toc a:hover{background:var(--accent-soft)}
+nav.toc a.active{background:var(--accent-soft); color:var(--accent)}
+nav.toc .secnum{font-family:var(--font-mono); font-size:.78rem; color:var(--muted); min-width:2.2em; padding-top:1px}
+details.toc-mobile{display:none}
+
+main{min-width:0}
+.companion{font-size:.95rem; color:var(--muted); margin:0 0 8px; max-width:68ch}
+.doc-section{padding-top:28px; scroll-margin-top:16px}
+.doc-section + .doc-section{border-top:1px solid var(--rule); margin-top:36px}
+main h2{font-family:var(--font-display); font-weight:700; font-size:var(--step-2); line-height:1.2; margin:0 0 .7em; text-wrap:balance; letter-spacing:-.01em}
+main h2 .secnum{font-family:var(--font-mono); font-weight:400; font-size:.6em; color:var(--accent); vertical-align:.25em; margin-right:.2em}
+main h3{font-family:var(--font-display); font-weight:500; font-size:var(--step-1); margin:1.8em 0 .5em; text-wrap:balance}
+main h3[id^="m"]{display:flex; align-items:baseline; gap:10px}
+main p, main ul, main ol, main blockquote{max-width:68ch}
+main ul, main ol{padding-left:1.25em}
+main li{margin:.25em 0}
+main li > ul{margin-top:.25em}
+main strong{font-weight:600}
+code{font-family:var(--font-mono); font-size:.84em; background:var(--accent-soft); color:var(--ink); padding:.08em .35em; border-radius:4px; overflow-wrap:anywhere}
+pre{background:var(--surface); border:1px solid var(--rule); border-radius:8px; padding:14px 16px; overflow-x:auto; font-size:.86rem; line-height:1.55}
+pre code{background:none; padding:0; overflow-wrap:normal}
+blockquote{margin:1.2em 0; padding:2px 0 2px 18px; border-left:3px solid var(--accent); font-size:var(--step-1); line-height:1.5}
+
+.table-wrap{overflow-x:auto; margin:1.1em 0 1.4em; border:1px solid var(--rule); border-radius:8px; background:var(--surface)}
+table{border-collapse:collapse; width:100%; font-size:.9rem; line-height:1.45; font-variant-numeric:tabular-nums}
+th, td{text-align:left; vertical-align:top; padding:9px 12px; border-bottom:1px solid var(--rule)}
+th{font-family:var(--font-mono); font-size:.72rem; font-weight:600; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); background:var(--bg); white-space:nowrap}
+tr:last-child td{border-bottom:0}
+td:first-child{font-family:var(--font-mono); font-size:.82rem; white-space:nowrap; color:var(--accent)}
+td code{white-space:nowrap}
+.chip{display:inline-block; font-family:var(--font-mono); font-size:.72rem; font-weight:600; padding:2px 8px; border-radius:999px; background:var(--ochre-soft); color:var(--ochre); white-space:nowrap}
+.chip.ok{background:var(--accent-soft); color:var(--accent)}
+
+footer{max-width:1180px; margin:0 auto; border-top:1px solid var(--rule); padding-block:20px 40px; font-family:var(--font-mono); font-size:.78rem; color:var(--muted)}
+
+@media (max-width: 900px){
+  .layout{grid-template-columns:minmax(0,1fr); gap:0; padding-top:20px}
+  nav.toc{display:none}
+  details.toc-mobile{display:block; border:1px solid var(--rule); border-radius:8px; background:var(--surface); padding:10px 14px; margin-bottom:8px; font-family:var(--font-display)}
+  details.toc-mobile summary{cursor:pointer; font-weight:500}
+  details.toc-mobile ol{list-style:none; padding:8px 0 0; margin:0; display:grid; gap:4px}
+  details.toc-mobile a{color:var(--ink); text-decoration:none; display:flex; gap:8px}
+  details.toc-mobile .secnum{font-family:var(--font-mono); font-size:.78rem; color:var(--muted); min-width:2.2em}
+  .glance{grid-template-columns:repeat(2, minmax(0,1fr))}
+  .glance div:nth-child(3){padding-left:0; border-left:0}
+  .glance div:nth-child(n+3){border-top:1px solid var(--rule)}
+}
+@media (max-width: 480px){
+  .glance{grid-template-columns:minmax(0,1fr)}
+  .glance div, .glance div + div{padding-left:0; border-left:0}
+  .glance div + div{border-top:1px solid var(--rule)}
+}
+@media (prefers-reduced-motion: reduce){ html{scroll-behavior:auto} }
+@media (prefers-reduced-motion: no-preference){ html{scroll-behavior:smooth} }
+</style>
+
+</head><body>
+<header class="hero">
+  <canvas id="contours" aria-hidden="true"></canvas>
+  <div class="hero-inner">
+    <div class="eyebrow">Product requirements · v0.2 draft</div>
+    <h1>Tír<small>Node-based terrain generator · as in Tír na nÓg</small></h1>
+    <p class="tagline">A free, open-source node-based terrain generator for the MacBook Pro, with a path to NVIDIA/CUDA. It sends heightmaps live into Unreal Engine 5.8 Landscapes. Every preset in it is a graph that students can take apart to learn how node-based workflows work.</p>
+    <div class="meta">
+      <span>Date <b>28 Oct 2026</b></span>
+      <span>Owner <b>TBC</b></span>
+      <span>Milestones <b>M0–M6</b></span>
+      <span class="status">T1, T4 ratified · rest Proposed</span>
+    </div>
+  </div>
+</header>
+
+<dl class="glance">
+  <div><dt>Platform</dt><dd>MacBook Pro first, CUDA from M5</dd></div>
+  <div><dt>Engine</dt><dd>Rust host, Slang kernels → Metal and CUDA</dd></div>
+  <div><dt>Unreal link</dt><dd>Live push into a named UE 5.8 edit layer, in metres</dd></div>
+  <div><dt>Learning</dt><dd>Presets that unfold into graphs, with replay</dd></div>
+</dl>
+
+<div class="layout">
+  <nav class="toc" aria-label="Sections">
+    <h2>Sections</h2>
+    <ol id="toc-list">
+<li><a href="#0-decision-log"><span class="secnum">§0</span> Decision log</a></li>
+<li><a href="#1-problem-and-vision"><span class="secnum">§1</span> Problem and vision</a></li>
+<li><a href="#2-users-and-personas"><span class="secnum">§2</span> Users and personas</a></li>
+<li><a href="#3-goals-and-non-goals"><span class="secnum">§3</span> Goals and non-goals</a></li>
+<li><a href="#4-differentiators"><span class="secnum">§4</span> Differentiators</a></li>
+<li><a href="#5-system-architecture"><span class="secnum">§5</span> System architecture</a></li>
+<li><a href="#6-node-library-v10-target--60"><span class="secnum">§6</span> Node library (v1.0 target ≈ 60)</a></li>
+<li><a href="#7-functional-requirements"><span class="secnum">§7</span> Functional requirements</a></li>
+<li><a href="#8-performance-and-quality-targets"><span class="secnum">§8</span> Performance and quality targets</a></li>
+<li><a href="#9-milestones-and-acceptance-criteria"><span class="secnum">§9</span> Milestones and acceptance criteria</a></li>
+<li><a href="#10-licensing-and-compliance"><span class="secnum">§10</span> Licensing and compliance</a></li>
+<li><a href="#11-success-metrics-12-months-after-v10"><span class="secnum">§11</span> Success metrics (12 months after v1.0)</a></li>
+<li><a href="#12-open-questions-resolve-in-m0"><span class="secnum">§12</span> Open questions (resolve in M0)</a></li>    </ol>
+  </nav>
+  <main>
+    <details class="toc-mobile"><summary>Jump to a section</summary><ol>
+<li><a href="#0-decision-log"><span class="secnum">§0</span> Decision log</a></li>
+<li><a href="#1-problem-and-vision"><span class="secnum">§1</span> Problem and vision</a></li>
+<li><a href="#2-users-and-personas"><span class="secnum">§2</span> Users and personas</a></li>
+<li><a href="#3-goals-and-non-goals"><span class="secnum">§3</span> Goals and non-goals</a></li>
+<li><a href="#4-differentiators"><span class="secnum">§4</span> Differentiators</a></li>
+<li><a href="#5-system-architecture"><span class="secnum">§5</span> System architecture</a></li>
+<li><a href="#6-node-library-v10-target--60"><span class="secnum">§6</span> Node library (v1.0 target ≈ 60)</a></li>
+<li><a href="#7-functional-requirements"><span class="secnum">§7</span> Functional requirements</a></li>
+<li><a href="#8-performance-and-quality-targets"><span class="secnum">§8</span> Performance and quality targets</a></li>
+<li><a href="#9-milestones-and-acceptance-criteria"><span class="secnum">§9</span> Milestones and acceptance criteria</a></li>
+<li><a href="#10-licensing-and-compliance"><span class="secnum">§10</span> Licensing and compliance</a></li>
+<li><a href="#11-success-metrics-12-months-after-v10"><span class="secnum">§11</span> Success metrics (12 months after v1.0)</a></li>
+<li><a href="#12-open-questions-resolve-in-m0"><span class="secnum">§12</span> Open questions (resolve in M0)</a></li>    </ol></details>
+    <p class="companion">Section references written R§n point to the companion research document, <code>tir/RESEARCH.md</code>, in the project repository. Each milestone ends only when every one of its acceptance criteria passes and is recorded in <code>tir/docs/milestones/Mn.md</code>.</p>
+<section class="doc-section" id="0-decision-log" aria-labelledby="0-decision-log-h"><h2 id="0-decision-log-h"><span class="secnum">§0</span> Decision log</h2>
+<p>Status key:</p>
+<ul>
+<li><strong>Ratified</strong>: decided by the owner.</li>
+<li><strong>Proposed</strong>: recommended by this PRD. Needs a yes/no before M0 closes.</li>
+</ul>
+<div class="table-wrap"><table>
+<thead>
+<tr class="header">
+<th>#</th>
+<th>Decision</th>
+<th>Status</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>T1</td>
+<td>Name <strong>Tír</strong> (as in <em>Tír na nÓg</em>); project file <code>*.tir/</code> (folder of text files); CLI <code>tir</code>. A trademark search is still advised before public launch</td>
+<td><span class="chip ok">Ratified</span> 2026-10-28</td>
+<td>Owner</td>
+</tr>
+<tr class="even">
+<td>T2</td>
+<td>Separate product from Atidarla, same owner. Shares its licence policy, its text-project conventions and (if ready) its egui node canvas</td>
+<td><span class="chip">Proposed</span></td>
+<td>R§5.3</td>
+</tr>
+<tr class="odd">
+<td>T3</td>
+<td>Licence <strong>MIT OR Apache-2.0</strong>. No GPL or non-commercial code in the app or the UE plugin. Hesiod (GPL-3.0) is reference only</td>
+<td><span class="chip">Proposed</span></td>
+<td>R§1.6, R§4.5</td>
+</tr>
+<tr class="even">
+<td>T4</td>
+<td><strong>Platform priority:</strong> the <strong>MacBook Pro</strong> on Apple Silicon (macOS 15+) is the target device. The reference machine is a 14" MacBook Pro with M5 Pro; the guard rail is a MacBook Pro with M1 Pro and 16 GB. Other Apple Silicon Macs (Air, mini, Studio) work but never gate a milestone. Windows + NVIDIA (CUDA) is the second target from M5. Linux + NVIDIA comes cheaply with the CUDA backend but is best-effort</td>
+<td><span class="chip ok">Ratified</span> 2026-10-28 (device); guard-rail chip Proposed</td>
+<td>Owner; R§5</td>
+</tr>
+<tr class="odd">
+<td>T5</td>
+<td><strong>Host language Rust</strong> (edition 2024). Thin compute HAL with backends: <code>metal</code> (<code>objc2-metal</code>, Metal 4), <code>cuda</code> (<code>cudarc</code>), <code>wgpu</code> (Vulkan/DX12 fallback). Viewport in <code>wgpu</code>. UI in <code>egui</code> 0.37</td>
+<td><span class="chip">Proposed</span></td>
+<td>R§5.2–5.3</td>
+</tr>
+<tr class="even">
+<td>T6</td>
+<td><strong>Kernel language Slang</strong>, single source. Compiled offline and at build time to MSL (Metal) and CUDA/PTX, with WGSL as fallback. Escape hatch: hand MSL/CUDA kernels, each with a Slang reference and a parity test. <strong>Gated by the M0 bake-off</strong>; if Slang→MSL fails the gate, use CubeCL</td>
+<td><span class="chip">Proposed</span></td>
+<td>R§5.2</td>
+</tr>
+<tr class="odd">
+<td>T7</td>
+<td><strong>Canonical data:</strong> f32 heightfields in metres, stored in GPU buffers (not textures), shared-storage zero-copy on Apple Silicon. Textures are viewport views only. No FP64 anywhere on the hot path</td>
+<td><span class="chip">Proposed</span></td>
+<td>R§5.1</td>
+</tr>
+<tr class="even">
+<td>T8</td>
+<td><strong>World-unit, time-based parameters.</strong> Distances are in metres, erosion in years or "age", never pixels or iterations. Preview and build resolution are independent</td>
+<td><span class="chip">Proposed</span></td>
+<td>R§3.4</td>
+</tr>
+<tr class="odd">
+<td>T9</td>
+<td><strong>UE bridge = C++ editor plugin + TCP/shared-memory stream</strong> writing into a <strong>LandscapeTexturePatch</strong> on a named procedural edit layer. Fallback 1: <code>FLandscapeEditDataInterface</code> into a named edit layer. Fallback 2: a Python script (no compiled plugin). File export always available</td>
+<td><span class="chip">Proposed</span></td>
+<td>R§4.4</td>
+</tr>
+<tr class="even">
+<td>T10</td>
+<td><strong>UE support window:</strong> UE 5.8 primary, 5.7 best-effort. UE 6 Early Access is evaluated when available</td>
+<td><span class="chip">Proposed</span></td>
+<td>R§4.1</td>
+</tr>
+<tr class="odd">
+<td>T11</td>
+<td><strong>Learn-first UX is a core requirement, not an add-on:</strong> Recipes, Simple ⇄ Graph reveal, Replay, Predict cards, Wire-it-up challenges, Stack view</td>
+<td><span class="chip">Proposed</span></td>
+<td>R§6</td>
+</tr>
+<tr class="even">
+<td>T12</td>
+<td><strong>Construction log</strong> stored in the project (ordered, append-only, compactable). It powers Replay and makes graph-building diffable</td>
+<td><span class="chip">Proposed</span></td>
+<td>R§6.2</td>
+</tr>
+<tr class="odd">
+<td>T13</td>
+<td>ML nodes are <strong>optional</strong>, run in-process through Core ML / Metal tensors (Mac) or ONNX Runtime + CUDA (NVIDIA). Weights are never bundled; a model manager records licence and source</td>
+<td><span class="chip">Proposed</span></td>
+<td>R§3.3</td>
+</tr>
+<tr class="even">
+<td>T14</td>
+<td>No telemetry, no accounts, works fully offline. Crash reports are opt-in and written locally first</td>
+<td><span class="chip">Proposed</span></td>
+<td>Atidarla A17 precedent</td>
+</tr>
+<tr class="odd">
+<td>T15</td>
+<td>No competitor trademarks or competitor node names in product UI. Comparisons appear only in docs</td>
+<td><span class="chip">Proposed</span></td>
+<td>Atidarla rule 10 precedent</td>
+</tr>
+<tr class="even">
+<td>T16</td>
+<td><strong>UE plugin distribution:</strong> source on GitHub under MIT OR Apache-2.0, with no copied Engine Code, icons or content, and editor-only modules. Compiled binaries go out through a <strong>free Fab listing</strong>. GitHub Releases carry binaries only after written confirmation from Epic or a legal sign-off. The Python fallback ships anywhere</td>
+<td><span class="chip">Proposed</span> (desk check done 2026-10-28; legal sign-off required before the first binary release)</td>
+<td><code>docs/spikes/ue-plugin-licensing.md</code></td>
+</tr>
+</tbody>
+</table></div>
+
+</section><section class="doc-section" id="1-problem-and-vision" aria-labelledby="1-problem-and-vision-h"><h2 id="1-problem-and-vision-h"><span class="secnum">§1</span> Problem and vision</h2>
+<p><strong>The problem has four parts.</strong></p>
+<ul>
+<li><strong>Mac users are underserved.</strong> The reference node-based terrain tool, Gaea, is Windows-only, including the 3.0 Early Access. Mac users and Mac-based classrooms make do with fewer options (R§2).</li>
+<li><strong>The Unreal link is the hardest part.</strong> Every terrain tool reaches UE by exporting files. Students then fight Z-scale maths, odd valid resolutions and destructive re-imports (R§2.4).</li>
+<li><strong>No terrain tool is built to teach.</strong> Node graphs are a big conceptual step for students who have only used layer-based or GUI tools. Today they cross it through YouTube.</li>
+<li><strong>Classroom licensing is a hurdle.</strong> It is per-seat or capped, with resolution limits on free tiers.</li>
+</ul>
+<p><strong>Vision.</strong> One open application:</p>
+<ul>
+<li>It feels like a simple slider app the first time a student opens it.</li>
+<li>It reveals the node graph behind every slider the moment they ask "how is this made?".</li>
+<li>It replays how the graph was built, node by node.</li>
+<li>It pushes the result live into the Unreal level they have open, at the right scale, without destroying their sculpting.</li>
+<li>It runs best on the Macs students own, and the same graph builds on NVIDIA GPUs.</li>
+</ul>
+
+</section><section class="doc-section" id="2-users-and-personas" aria-labelledby="2-users-and-personas-h"><h2 id="2-users-and-personas-h"><span class="secnum">§2</span> Users and personas</h2>
+<ol type="1">
+<li><strong>First-year student (primary).</strong>
+<ul>
+<li>Has used Photoshop-style layers and maybe UE sculpt tools. Has never used a node graph.</li>
+<li>Works on a MacBook Pro (M1 Pro or newer, 16 GB or more), the target device (T4).</li>
+<li>Needs to be productive in 10 minutes and understand the graph in an hour.</li>
+</ul></li>
+<li><strong>Educator.</strong>
+<ul>
+<li>Needs assignments that can be distributed as files, reproducible results, offline operation, no licence administration, and Git-friendly projects.</li>
+<li>Wants to see <em>how</em> a student built something (construction log).</li>
+</ul></li>
+<li><strong>Environment artist / technical student.</strong>
+<ul>
+<li>Builds large worlds for UE 5.8 with World Partition.</li>
+<li>Needs high-resolution builds, tiling, weightmaps, a live link and batch builds.</li>
+</ul></li>
+<li><strong>Indie developer.</strong>
+<ul>
+<li>Wants a free alternative with no caps.</li>
+<li>May work on Windows + NVIDIA (from M5).</li>
+</ul></li>
+<li><strong>Contributor / tool developer.</strong>
+<ul>
+<li>Writes new nodes in Slang.</li>
+<li>Needs clear node schemas, tests and docs.</li>
+</ul></li>
+</ol>
+
+</section><section class="doc-section" id="3-goals-and-non-goals" aria-labelledby="3-goals-and-non-goals-h"><h2 id="3-goals-and-non-goals-h"><span class="secnum">§3</span> Goals and non-goals</h2>
+<p><strong>Goals (v1.0)</strong></p>
+<ul>
+<li>G1. A node-based heightfield generator with about 60 nodes covering primitives, noise, combining, shaping, erosion and hydrology, masks, colour/splat, import and export (§6).</li>
+<li>G2. Interactive preview on every supported MacBook Pro, down to the M1 Pro guard rail. High-resolution builds up to 16k² in one piece on 64 GB+ Macs, with tiled builds beyond that.</li>
+<li>G3. A live, non-destructive, bidirectional UE 5.8 Landscape bridge working in metres (§7.5).</li>
+<li>G4. A Learn layer that turns presets into lessons (§7.4).</li>
+<li>G5. The same graph builds on NVIDIA/CUDA within numeric tolerance (§8).</li>
+<li>G6. Free, open, uncapped, offline.</li>
+</ul>
+<p><strong>Non-goals (v1.0)</strong></p>
+<ul>
+<li>Full 3D terrain (overhangs, caves). Possible later via UE 5.8 Mesh Terrain (horizon).</li>
+<li>Real-time in-app game rendering, foliage scattering or PCG. Hand off to UE PCG instead.</li>
+<li>In-app sculpting beyond simple masks and brushes. "Paint a mask" is in scope; a full sculpt suite is not.</li>
+<li>Unity, Godot or Houdini bridges in v1.0. File export covers them; bridges are horizon.</li>
+<li>Matching every Gaea node. Aim for parity on the classic looks, not feature count.</li>
+<li>Cloud features, accounts, marketplaces.</li>
+</ul>
+
+</section><section class="doc-section" id="4-differentiators" aria-labelledby="4-differentiators-h"><h2 id="4-differentiators-h"><span class="secnum">§4</span> Differentiators</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr class="header">
+<th>ID</th>
+<th>Differentiator</th>
+<th>Milestone</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>X1</td>
+<td>Learn-first UX: Recipes, Simple ⇄ Graph, Replay, Predict, Wire-it-up, per-node mini-examples, Stack view</td>
+<td>M4 (foundations in M1–M2)</td>
+</tr>
+<tr class="even">
+<td>X2</td>
+<td>Live, edit-layer-aware, metres-native, bidirectional UE 5.8 bridge</td>
+<td>M3</td>
+</tr>
+<tr class="odd">
+<td>X3</td>
+<td>Apple-Silicon-native engine: unified-memory single builds, zero-copy, Metal 4 dispatch</td>
+<td>M1–M2</td>
+</tr>
+<tr class="even">
+<td>X4</td>
+<td>Free and open, no caps, no classroom licence</td>
+<td>all</td>
+</tr>
+<tr class="odd">
+<td>X5</td>
+<td>Single-source kernels with a CUDA build</td>
+<td>M5</td>
+</tr>
+<tr class="even">
+<td>X6</td>
+<td>World-unit, time-based parameters for consistency between preview and build</td>
+<td>M2</td>
+</tr>
+<tr class="odd">
+<td>X7</td>
+<td>Text project format + construction log</td>
+<td>M1</td>
+</tr>
+</tbody>
+</table></div>
+
+</section><section class="doc-section" id="5-system-architecture" aria-labelledby="5-system-architecture-h"><h2 id="5-system-architecture-h"><span class="secnum">§5</span> System architecture</h2>
+<h3 id="51-process-model">5.1 Process model</h3>
+<ul>
+<li><strong>One app process.</strong>
+<ul>
+<li>UI thread: egui.</li>
+<li>Viewport: wgpu.</li>
+<li><strong>Cook scheduler:</strong> CPU worker pool that encodes GPU work.</li>
+<li><strong>GPU queue(s):</strong> Metal 4 <code>MTL4CommandQueue</code> or a CUDA stream.</li>
+</ul></li>
+<li><strong>The UI never waits on a cook.</strong> Cooks are cancellable. A parameter drag cancels and restarts the downstream cook at preview resolution.</li>
+<li><strong>Builds</strong> (full resolution or tiled) run as background jobs with progress and cancel. <code>tir build</code> runs the same engine headless.</li>
+<li><strong>The UE bridge</strong> runs on its own thread with a bounded send queue. A slow UE never stalls the app.</li>
+</ul>
+<h3 id="52-crates-cargo-workspace">5.2 Crates (Cargo workspace)</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr class="header">
+<th>Crate</th>
+<th>Responsibility</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>tir-core</code></td>
+<td>Graph model, node schema registry, cook scheduler (lazy pull, dirty propagation, cancellation), caches, undo/redo, construction log</td>
+</tr>
+<tr class="even">
+<td><code>tir-hal</code></td>
+<td>Compute HAL trait (buffers, kernels, dispatch, sync, timing) + backends <code>metal</code>, <code>cuda</code>, <code>wgpu</code></td>
+</tr>
+<tr class="odd">
+<td><code>tir-kernels</code></td>
+<td>Slang sources + build script (slangc → MSL / PTX / WGSL), reflection → typed Rust bindings</td>
+</tr>
+<tr class="even">
+<td><code>tir-nodes</code></td>
+<td>Node implementations (schema + kernel calls + CPU reference for tests)</td>
+</tr>
+<tr class="odd">
+<td><code>tir-project</code></td>
+<td><code>*.tir/</code> text format (TOML/JSON with stable IDs, deterministic ordering), migrations, round-trip tests</td>
+</tr>
+<tr class="even">
+<td><code>tir-io</code></td>
+<td>PNG16 / R16 / RAW / EXR / TIFF / GeoTIFF read-write, metadata sidecars, DEM import with attribution</td>
+</tr>
+<tr class="odd">
+<td><code>tir-ue</code></td>
+<td>Bridge protocol (client side), UE size/scale maths, tiling and naming rules</td>
+</tr>
+<tr class="even">
+<td><code>tir-viewport</code></td>
+<td>wgpu terrain renderer (displaced grid, LOD, hillshade, overlays, water, splat preview)</td>
+</tr>
+<tr class="odd">
+<td><code>tir-ui</code></td>
+<td>egui shell, node canvas, Simple view, Stack view, Learn layer</td>
+</tr>
+<tr class="even">
+<td><code>tir-learn</code></td>
+<td>Recipes, lesson scripts (Predict / Modify / Wire-it-up), replay engine</td>
+</tr>
+<tr class="odd">
+<td><code>tir-ml</code></td>
+<td>Optional: model manager, Core ML / Metal tensor runner, ONNX Runtime + CUDA runner</td>
+</tr>
+<tr class="even">
+<td><code>tir-app</code> / <code>tir-cli</code></td>
+<td>Binaries: GUI app; `tir build</td>
+</tr>
+<tr class="odd">
+<td><code>ue-plugin/TirBridge</code></td>
+<td>UE 5.8 C++ editor plugin (separate build, source under MIT OR Apache-2.0)</td>
+</tr>
+<tr class="even">
+<td><code>ue-plugin/python</code></td>
+<td>Zero-install Python fallback script</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="53-data-types-on-wires">5.3 Data types on wires</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr class="header">
+<th>Type</th>
+<th>Storage</th>
+<th>Meaning</th>
+<th>Wire colour (colour-blind-safe palette)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Height</strong></td>
+<td>f32 buffer, metres</td>
+<td>Elevation</td>
+<td>blue</td>
+</tr>
+<tr class="even">
+<td><strong>Mask</strong></td>
+<td>f32 buffer, 0–1</td>
+<td>Selection or weight</td>
+<td>grey</td>
+</tr>
+<tr class="odd">
+<td><strong>Colour</strong></td>
+<td>RGBA16F buffer</td>
+<td>Albedo / splat preview</td>
+<td>orange</td>
+</tr>
+<tr class="even">
+<td><strong>Vector</strong></td>
+<td>2×f32</td>
+<td>Flow direction, warp offsets</td>
+<td>purple</td>
+</tr>
+<tr class="odd">
+<td><strong>Bundle</strong></td>
+<td>named set of the above</td>
+<td>Multi-output nodes (e.g. erosion outputs height + sediment + wear + flow)</td>
+<td>striped</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>Every buffer carries <strong>extent metadata</strong>: world size in metres, origin, resolution and the <strong>seed space</strong>. Nodes are resolution-independent functions of world space.</li>
+<li><strong>Implicit conversions are limited to Height → Mask</strong> (normalise, with a visible badge). Everything else needs an explicit node, so students see the conversion.</li>
+</ul>
+<h3 id="54-cook-model">5.4 Cook model</h3>
+<ul>
+<li><strong>Pull-based.</strong> The viewport and the outputs request a node at a target resolution and extent; only dirty ancestors re-cook.</li>
+<li><strong>Caching.</strong> Per-node cache keyed by (parameter hash, input hashes, extent, resolution), with an LRU byte budget. On Apple Silicon the default budget is 25 % of <code>recommendedMaxWorkingSetSize</code>.</li>
+<li><strong>Preview resolution</strong> adapts to the hardware (512² to 2048²). The build resolution is user-set.</li>
+<li><strong>Simulation nodes</strong> expose <em>age</em>, not iterations. The node maps age to steps per resolution, so a 1024² preview and a 8192² build approximate the same physical time.</li>
+<li><strong>Tiled builds</strong> compute each tile with a halo equal to the maximum reach of the graph, summed over the reach declared by each node, then crop. Nodes that cannot tile are flagged in the schema and force a full-extent pre-pass.</li>
+<li><strong>Determinism.</strong> The same graph, inputs and backend give byte-identical output. Random streams are seeded by world coordinate plus node seed. Accumulations use fixed-point integer atomics or gather patterns.</li>
+</ul>
+<h3 id="55-project-format-tir">5.5 Project format (<code>*.tir/</code>)</h3>
+<pre><code>my-island.tir/
+  project.toml          # metadata, units, default extent, UE target, attribution list
+  graph.toml            # nodes (stable IDs), params, wires; deterministic order
+  promoted.toml         # Simple-view slider panel: labels, ranges, bindings
+  history.jsonl         # construction log (append-only; compactable)
+  lessons/*.toml        # optional: Predict / Modify / Wire-it-up scripts (Recipes)
+  assets/               # imported images/DEMs (or references)
+  cache/                # binary caches; git-ignored</code></pre>
+<ul>
+<li>Round-trip tests run for every format change.</li>
+<li>Format versions migrate forward automatically.</li>
+</ul>
+
+</section><section class="doc-section" id="6-node-library-v10-target--60" aria-labelledby="6-node-library-v10-target--60-h"><h2 id="6-node-library-v10-target--60-h"><span class="secnum">§6</span> Node library (v1.0 target ≈ 60)</h2>
+<p>Names are our own (T15). There is a <strong>Beginner palette</strong> of about 15 nodes, marked ★. The full palette is unlocked from a menu at any time; the choice is never forced.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr class="header">
+<th>Family</th>
+<th>Nodes</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><strong>Shapes</strong></td>
+<td>Plane ★, Cone/Mountain ★, Ridge Line, Crater, Dome, Slope Ramp, Island Falloff ★, Spline/Path Shape, Paint Mask ★, Image In ★</td>
+</tr>
+<tr class="even">
+<td><strong>Noise</strong></td>
+<td>Fractal Noise (fBm) ★, Ridged Noise ★, Billow, Cells (Worley) ★, Warp (domain warp) ★, Simplex/Periodic, Dunes (horizon v1.x)</td>
+</tr>
+<tr class="odd">
+<td><strong>Combine</strong></td>
+<td>Blend ★ (add/sub/max/min/multiply/screen), Layer With Mask ★, Math Expression, Switch, Choose By Mask</td>
+</tr>
+<tr class="even">
+<td><strong>Shape modifiers</strong></td>
+<td>Remap/Curve ★, Terrace ★, Clamp, Blur, Sharpen, Erode-by-Min (morphology), Stretch/Transform, Tile/Mirror, Normalize to Metres</td>
+</tr>
+<tr class="odd">
+<td><strong>Simulate</strong></td>
+<td>Hydraulic Erode ★ (pipe model, multi-layer), Thermal Erode ★, Rain Erode (deterministic particle), Uplift &amp; Erode (stream power), Age Erode (analytical, time slider), Amplify (multi-scale), Fill Sinks, Rivers (v1.x), Snow (v1.x)</td>
+</tr>
+<tr class="even">
+<td><strong>Masks / selectors</strong></td>
+<td>Height Select ★, Slope Select ★, Curvature, Flow / Wetness, Sediment / Deposits, Aspect (facing), Distance-to-Edge, Occlusion</td>
+</tr>
+<tr class="odd">
+<td><strong>Colour / surface</strong></td>
+<td>Gradient Map ★, Splat Mixer (up to 8 paint layers → UE weightmaps), Hillshade, Satellite Look (preset ramps)</td>
+</tr>
+<tr class="even">
+<td><strong>Data</strong></td>
+<td>DEM Import (GeoTIFF/HGT, attribution), UE Landscape In (bridge), Height Probe</td>
+</tr>
+<tr class="odd">
+<td><strong>Output</strong></td>
+<td>Export Height (PNG16/R16/EXR/TIFF + sidecar), Export Weightmaps, Export Mesh (OBJ/glTF, decimated), <strong>Send to Unreal ★</strong></td>
+</tr>
+<tr class="even">
+<td><strong>Utility</strong></td>
+<td>Group/Macro (promote params), Portal (named send/receive), Reroute, Note, Seed, Bypass (any node)</td>
+</tr>
+<tr class="odd">
+<td><strong>ML (optional, T13)</strong></td>
+<td>Diffuse Terrain (Terrain Diffusion, MIT weights), Upscale DEM (TerrainSR, Apache-2.0), Sketch-to-Terrain (horizon)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Every node ships complete:</strong></p>
+<ul>
+<li>schema;</li>
+<li>a docs page with a plain-language sentence ("This node lets water carve valleys");</li>
+<li>a <strong>runnable mini-example</strong> opened from right-click (R§6.2 OP Snippets precedent);</li>
+<li>a Predict card;</li>
+<li>a CPU reference implementation for tests;</li>
+<li>a unit test;</li>
+<li>a cook-time budget at 1024².</li>
+</ul>
+
+</section><section class="doc-section" id="7-functional-requirements" aria-labelledby="7-functional-requirements-h"><h2 id="7-functional-requirements-h"><span class="secnum">§7</span> Functional requirements</h2>
+<p>IDs are stable. "MUST" means required for that milestone's acceptance.</p>
+<h3 id="71-graph-editor">7.1 Graph editor</h3>
+<ul>
+<li><strong>FR-G1</strong> Node canvas: pan/zoom at 60 fps with 500 nodes; typed coloured wires; search-to-add (fuzzy; also matches plain-language synonyms such as "rain", "cliff", "river"); multi-select; copy/paste; groups/macros; comments; minimap; auto-layout. (M1)</li>
+<li><strong>FR-G2</strong> <strong>Live thumbnail on every node</strong>, on by default. Thumbnails show hillshade for Height, greyscale for Mask and colour for Colour. <strong>Solo</strong> (view this node in the viewport) by click; <strong>Bypass</strong> on every node. (M1)</li>
+<li><strong>FR-G3</strong> Parameter panel generated from the schema. Units are shown (m, °, years). Each parameter has a one-line help text and a reset control. (M1)</li>
+<li><strong>FR-G4</strong> <strong>Value probe:</strong> hovering the viewport shows the height in metres, slope and mask value at that point. Hovering a wire shows a min/max/histogram tooltip. (M1)</li>
+<li><strong>FR-G5</strong> <strong>Cook visualisation</strong> (toggle): cook-order numbers on nodes, a wire pulse when data flows, and per-node cook time. (M2)</li>
+<li><strong>FR-G6</strong> Undo/redo for every action. Each action is also appended to the construction log (T12). (M1)</li>
+<li><strong>FR-G7</strong> Promote any parameter to the Simple view with a friendly label, range and units. (M1)</li>
+</ul>
+<h3 id="72-viewport">7.2 Viewport</h3>
+<ul>
+<li><strong>FR-V1</strong> 3D terrain view: GPU-displaced grid with LOD, orbit/fly camera, sun direction, hillshade/slope/flow/mask overlays, water plane, splat colour preview, scale reference (a 1.8 m figure and a 100 m grid). (M1)</li>
+<li><strong>FR-V2</strong> 2D view with a contour-line overlay and a measurement tool. (M1)</li>
+<li><strong>FR-V3</strong> Side-by-side compare: A/B two nodes or two parameter states. (M4)</li>
+</ul>
+<h3 id="73-simulation-and-build">7.3 Simulation and build</h3>
+<ul>
+<li><strong>FR-S1</strong> Erosion and hydrology nodes per §6, with world-unit and age parameters (T8). Each has a "preview fidelity" badge if preview and build are known to diverge. (M2)</li>
+<li><strong>FR-S2</strong> Build dialog: target resolution with a picker offering <strong>UE-valid sizes</strong> (505 … 8129 and World Partition multiples); single or tiled; per-tile halo computed automatically; progress, cancel, ETA. (M2)</li>
+<li><strong>FR-S3</strong> Single-piece builds up to 16,384² on Macs with ≥64 GB. The app checks memory before building and suggests tiling when memory is short. (M2)</li>
+<li><strong>FR-S4</strong> <code>tir build project.tir --res 8129 --out dir/ [--tiles 4x4] [--set param=value]</code> runs headless and deterministically. Variable overrides support batch "wedges". (M2)</li>
+<li><strong>FR-S5</strong> "Build preview": render the selected node once at full resolution in a background job, to show how preview and build differ. (M2)</li>
+</ul>
+<h3 id="74-learn-layer-x1">7.4 Learn layer (X1)</h3>
+<ul>
+<li><strong>FR-L1 Recipes.</strong> At least 20 shipped presets, each a real graph with promoted sliders, a construction log and a lesson script.
+<ul>
+<li>Coverage: Rolling Hills, Alpine Range, Volcanic Island, Desert Mesas, River Valley, Coastal Cliffs, Canyon, Glacial Valley (approx.), Archipelago, Real-World DEM + Erosion, and others.</li>
+<li>They are graded <strong>Starter / Explorer / Builder</strong> by graph size: ≤8, ≤20 and ≤40 nodes. (M4; 5 Recipes by M2)</li>
+</ul></li>
+<li><strong>FR-L2 Simple ⇄ Graph.</strong>
+<ul>
+<li>A Recipe opens in <strong>Simple view</strong>: slider panel plus viewport.</li>
+<li><strong>"How is this made?"</strong> animates the reveal of the graph, with every slider visibly bound to its node parameter.</li>
+<li>Hovering a slider highlights its node and the path from that node to the output. (M4)</li>
+</ul></li>
+<li><strong>FR-L3 Stack view.</strong>
+<ul>
+<li>Any graph that is a single chain can be shown as a <strong>layer stack</strong>, the mental model from Photoshop and World Creator. Stack and graph are two views of the same document.</li>
+<li>Adding a branch in the graph shows the stack "unfolding" into a graph, with an explanation. This is the bridge from GUI/layer thinking to node thinking. (M4)</li>
+</ul></li>
+<li><strong>FR-L4 Replay.</strong>
+<ul>
+<li>A scrubber over the construction log replays the graph node by node, with captions written by the Recipe author and optional narration text.</li>
+<li>Play, step, and speed 0.5–2×. Each node's thumbnail appears as it is added.</li>
+<li>Works on any project, so students can replay <em>their own</em> work and teachers can replay submissions. (M4)</li>
+</ul></li>
+<li><strong>FR-L5 Predict cards (PRIMM).</strong>
+<ul>
+<li>Lesson steps ask a multiple-choice prediction ("What will bypassing Thermal Erode do?"). The student commits an answer, then the app performs the change and shows before/after.</li>
+<li>No grading by default. An optional self-check score is kept locally. (M4)</li>
+</ul></li>
+<li><strong>FR-L6 Modify tasks.</strong> Guided steps such as "Make the mountains twice as tall", "Add snow only above 2,000 m" and "Swap Ridged Noise for Cells". Each is checked by a lesson rule on the graph or parameters, with a hint ladder. (M4)</li>
+<li><strong>FR-L7 Wire-it-up (Parsons).</strong> A Recipe variant with its wires removed (optionally with distractor nodes); the student reconnects it. The check compares output similarity, not wire identity, so equivalent solutions pass. (M4)</li>
+<li><strong>FR-L8 Per-node help.</strong> Right-click → "Show me": opens the node's mini-example graph in a side canvas, with a one-sentence explanation and before/after thumbnails. (M2 for ★ nodes, M4 for all)</li>
+<li><strong>FR-L9 Glossary bridge.</strong> Each concept is linked to its GUI-tool equivalent (e.g. "Blend Max ≈ Lighten layer mode", "Hydraulic Erode ≈ UE Landmass Erosion brush") and to its UE Landscape counterpart. (M4)</li>
+<li><strong>FR-L10 Fading scaffolds.</strong> Learn overlays can be dismissed per lesson and globally ("I know this"); they never block the canvas, following expertise reversal (R§6.1). (M4)</li>
+<li><strong>FR-L11 Classroom pack.</strong>
+<ul>
+<li>Educators author lessons as text (<code>lessons/*.toml</code>).</li>
+<li><code>tir lesson-check</code> validates that a lesson's checks pass on its reference solution.</li>
+<li>Students submit a <code>*.tir/</code> folder or zip that includes <code>history.jsonl</code>. (M4)</li>
+</ul></li>
+</ul>
+<h3 id="75-unreal-engine-bridge-x2">7.5 Unreal Engine bridge (X2)</h3>
+<ul>
+<li><strong>FR-U1 Plugin.</strong> <code>TirBridge</code> is a UE 5.8 editor plugin (C++, Win + Mac; 5.7 best-effort). It listens on a configurable port. The pairing code is shown in both apps, and the bridge is local-network only by default. (M3)</li>
+<li><strong>FR-U2 Push (live).</strong> The <strong>Send to Unreal</strong> node streams height (and optional weightmaps) whenever its input re-cooks, rate-limited to one push in flight. The plugin writes into a <code>LandscapeTexturePatch</code> bound <strong>by name</strong> to a landscape and a procedural edit layer (default name <code>Tír</code>). The patch is created if it does not exist. Height is encoded in world units, so the student's sculpt layers stay untouched. (M3)</li>
+<li><strong>FR-U3 Scale handshake.</strong>
+<ul>
+<li>The app sends extent and height range in metres. The plugin either creates a landscape with the correct XY/Z scale, or maps the push onto an existing landscape's transform and reports any clipping.</li>
+<li><strong>Students never enter a Z scale.</strong> The UI shows "1 m in Tír = 1 m in Unreal".</li>
+<li>The maths follows R§4.3 and is unit-tested against Epic's worked example (4207 m → Z ≈ 821.68). (M3)</li>
+</ul></li>
+<li><strong>FR-U4 Resolution.</strong> If the landscape's vertex count differs from the push, the app resamples on the GPU before sending. When creating a new landscape it proposes the nearest UE-valid size. (M3)</li>
+<li><strong>FR-U5 Weightmaps.</strong> Splat Mixer outputs map to UE paint layers by name, through weight patches (one per paint layer) or the edit-data fallback. (M3)</li>
+<li><strong>FR-U6 Pull.</strong> The <strong>UE Landscape In</strong> node reads the current merged height (or a chosen layer) from UE into the graph. Students can sculpt in UE, erode in Tír, and push back to a layer above. (M3)</li>
+<li><strong>FR-U7 Bake.</strong> The plugin can bake the live patch into a persistent edit layer and disconnect, mirroring Houdini Engine's cook-layer → baked-layer workflow (R§2.3). (M3)</li>
+<li><strong>FR-U8 World Partition.</strong> Tiled push for World Partition landscapes. Tiles stream in priority order around the editor camera. File export uses UE tile naming <code>name_x{i}_y{j}</code>. (M3)</li>
+<li><strong>FR-U9 Fallbacks.</strong>
+<ul>
+<li>(a) <code>FLandscapeEditDataInterface</code> writes into a named edit layer, used when the patch path is unavailable.</li>
+<li>(b) <strong>Zero-install Python script</strong> for lab machines without compiled plugins. It watches an export folder and calls <code>landscape_import_heightmap_from_render_target</code> into a named edit layer.</li>
+<li>(c) Manual export of PNG16/R16 + JSON sidecar, with a printed UE import cheat-sheet (Z scale pre-computed). (M3)</li>
+</ul></li>
+<li><strong>FR-U10 LAN.</strong> The same protocol works from a Mac to a Windows UE workstation on a LAN. Transfers are compressed with lossless zstd and sent as 16-bit or f32 tiles. (M3)</li>
+<li><strong>FR-U11 Mesh Terrain.</strong> UE 5.8 Mesh Terrain (TextureModifier) target. (Horizon spike)</li>
+</ul>
+<h3 id="76-import--export">7.6 Import / export</h3>
+<ul>
+<li><strong>FR-I1</strong> Export height as PNG16, R16/RAW, EXR (f32), TIFF/GeoTIFF; weightmaps as PNG8/16; mesh as OBJ/glTF; and a JSON sidecar (extent, metres, UE Z/XY scale, attribution). (M1–M2)</li>
+<li><strong>FR-I2</strong> DEM import (GeoTIFF, SRTM HGT) with reprojection to a local metric grid, NODATA repair and an automatic attribution block (R§3.5). (M2)</li>
+<li><strong>FR-I3</strong> Image import as height or mask, with explicit bit-depth warnings (8-bit → terracing explanation). (M1)</li>
+</ul>
+<h3 id="77-ml-nodes-optional">7.7 ML nodes (optional)</h3>
+<ul>
+<li><strong>FR-M1</strong> Model manager: download on demand, licence badge, source URL, hash. Nothing is bundled (T13). (M6)</li>
+<li><strong>FR-M2</strong> Diffuse Terrain and Upscale DEM. On Mac they run via Core ML / Metal tensors, using the Neural Accelerators on M5 and newer. On NVIDIA they run via ONNX Runtime CUDA. On unsupported hardware the node is hidden, with an explanation. (M6)</li>
+</ul>
+<h3 id="78-headless-and-tooling">7.8 Headless and tooling</h3>
+<ul>
+<li><strong>FR-H1</strong> <code>tir build</code> (FR-S4), <code>tir bench</code> (writes §8 results as JSON), <code>tir lesson-check</code>, <code>tir serve-bridge</code> (headless push for CI tests against UE). (M2–M4)</li>
+<li><strong>FR-H2</strong> Signed + notarised macOS DMG (universal not required: arm64 only). Windows installer from M5. (M5–M6)</li>
+</ul>
+
+</section><section class="doc-section" id="8-performance-and-quality-targets" aria-labelledby="8-performance-and-quality-targets-h"><h2 id="8-performance-and-quality-targets-h"><span class="secnum">§8</span> Performance and quality targets</h2>
+<p>Measured by <code>tir bench</code> on the reference machines. A regression of more than 10 % fails CI on the self-hosted Mac runner.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr class="header">
+<th>ID</th>
+<th>Target</th>
+<th>Reference hardware</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>PT-1</td>
+<td>Slider drag on a non-simulation node → updated viewport ≤ 100 ms at 1024² preview, on a 20-node graph</td>
+<td>MacBook Pro M1 Pro 16 GB (guard rail)</td>
+</tr>
+<tr class="even">
+<td>PT-2</td>
+<td>Hydraulic Erode (pipe) at 1024², "medium age" preset ≤ 1.5 s; Thermal ≤ 0.3 s</td>
+<td>MacBook Pro M1 Pro 16 GB</td>
+</tr>
+<tr class="odd">
+<td>PT-3</td>
+<td>Same as PT-2 ≤ 0.4 s / ≤ 0.1 s</td>
+<td>MacBook Pro M5 Pro</td>
+</tr>
+<tr class="even">
+<td>PT-4</td>
+<td>Reference graph "Alpine Range" (≈25 nodes, 2 erosions) full build at 8129² ≤ 60 s</td>
+<td>MacBook Pro M5 Pro 48 GB</td>
+</tr>
+<tr class="odd">
+<td>PT-5</td>
+<td>Same graph at 16,384² single piece ≤ 4 min, peak memory ≤ 40 GB</td>
+<td>MacBook Pro M5 Max 128 GB</td>
+</tr>
+<tr class="even">
+<td>PT-6</td>
+<td>UE bridge push of 2017² height → visible in UE viewport ≤ 1 s (same machine)</td>
+<td>MacBook Pro M5 Pro + UE 5.8</td>
+</tr>
+<tr class="odd">
+<td>PT-7</td>
+<td>UE bridge push of 8129² → visible ≤ 5 s on the same machine; ≤ 8 s Mac → Windows over 1 GbE</td>
+<td>MacBook Pro M5 Pro + UE 5.8</td>
+</tr>
+<tr class="even">
+<td>PT-8</td>
+<td>Cold start to interactive ≤ 3 s; open a Recipe ≤ 1 s</td>
+<td>MacBook Pro M1 Pro 16 GB</td>
+</tr>
+<tr class="odd">
+<td>PT-9</td>
+<td>Node canvas 60 fps with 500 nodes and thumbnails</td>
+<td>MacBook Pro M1 Pro 16 GB</td>
+</tr>
+<tr class="even">
+<td>PT-10</td>
+<td>CUDA backend: PT-2 workload ≤ 0.3 s; PT-4 ≤ 40 s</td>
+<td>RTX 4070 12 GB</td>
+</tr>
+<tr class="odd">
+<td>PT-11</td>
+<td>Cross-backend parity: Metal vs CUDA heights max abs diff ≤ 0.05 m over a 3 km range at 2048², hillshade SSIM ≥ 0.99</td>
+<td>MacBook Pro M5 Pro vs RTX 4070</td>
+</tr>
+</tbody>
+</table></div>
+<p>PT-2 to PT-5 and PT-10 are <strong>initial estimates</strong>; M0 spike (a) confirms or revises them.</p>
+<p><strong>Quality rules</strong></p>
+<ul>
+<li>The UI thread never waits on a cook, a build, disk or the UE bridge.</li>
+<li>Cook paths allocate nothing after warm-up; the HAL pools buffers.</li>
+<li>Every kernel has a CPU reference and a tolerance test.</li>
+<li>Byte-identical determinism holds per backend.</li>
+<li><code>cargo deny</code> blocks GPL and non-commercial dependencies.</li>
+<li>No telemetry.</li>
+<li>Accessibility: colour-blind-safe wire palette, full keyboard navigation of the canvas, UI scaling, and reduced-motion mode (disables the wire pulse and reveal animation).</li>
+</ul>
+
+</section><section class="doc-section" id="9-milestones-and-acceptance-criteria" aria-labelledby="9-milestones-and-acceptance-criteria-h"><h2 id="9-milestones-and-acceptance-criteria-h"><span class="secnum">§9</span> Milestones and acceptance criteria</h2>
+<h3 id="m0--foundations-and-spikes">M0 — Foundations and spikes</h3>
+<ul>
+<li><strong>Workspace and CI.</strong> Cargo workspace with stub crates (§5.2). CI on macOS Apple Silicon (required). Non-blocking Linux/Windows build of <code>tir-hal</code> with the CUDA feature. <code>fmt</code>, <code>clippy -D warnings</code>, <code>cargo deny</code>.</li>
+<li><strong>Shell.</strong> egui + wgpu window with an empty node canvas and a 3D viewport.</li>
+<li><strong>Spikes</strong>, each a short report in <code>tir/docs/spikes/</code> with numbers:
+<ul>
+<li>(a) <strong>Kernel bake-off:</strong> Slang→MSL vs CubeCL→MSL vs hand MSL on three kernels (fBm + warp, one pipe-erosion step, MFD flow accumulation) at 1024², 4096² and 8192². Measures time, correctness against the CPU reference, Xcode GPU-capture debuggability and compile-time ergonomics. Run on a MacBook Pro M1 Pro (guard rail) and a MacBook Pro M5 Pro (reference).</li>
+<li>(b) The same Slang kernels → CUDA on an RTX 4070, with a parity check.</li>
+<li>(c) <strong>UE 5.8 bridge:</strong> an external process pushes a 2017² float heightfield into a <code>LandscapeTexturePatch</code> on a named edit layer. Test every patch source mode (including the reported render-target bug) and the <code>FLandscapeEditDataInterface</code> fallback. Measure latency.</li>
+<li>(d) Zero-copy: wgpu viewport rendering directly from a Metal 4 compute buffer (<code>wgpu-hal</code> interop) with no copy.</li>
+<li>(e) Node canvas: reuse Atidarla's canvas vs <code>egui-snarl</code>; 500-node 60 fps test.</li>
+<li>(f) Resolution independence: pipe erosion with age-based stepping at 512² vs 4096², measuring visual similarity at matched scale.</li>
+</ul></li>
+<li><strong>Acceptance:</strong>
+<ul>
+<li>CI green.</li>
+<li>All spike reports committed.</li>
+<li><strong>T6 ratified or switched to CubeCL</strong> based on (a)/(b).</li>
+<li>T9 ratified or amended based on (c).</li>
+<li>PT-2…PT-5 and PT-10 confirmed or revised.</li>
+<li>Remaining Proposed decisions ratified or amended by the owner.</li>
+</ul></li>
+</ul>
+<h3 id="m1--graph-engine-core-nodes-viewport-export">M1 — Graph engine, core nodes, viewport, export</h3>
+<ul>
+<li><strong>Engine.</strong> <code>tir-core</code> cook engine (pull, dirty propagation, cancellation, caching); <code>tir-hal</code> Metal backend; undo/redo plus construction log; text project format with round-trip tests.</li>
+<li><strong>Editor and viewport.</strong> Canvas FR-G1–G4, G6, G7; viewport FR-V1–V2.</li>
+<li><strong>Nodes.</strong> Shapes, Noise, Combine and Shape-modifier nodes from §6 (≥25 nodes).</li>
+<li><strong>Export and import.</strong> FR-I1 (height + sidecar) and FR-I3.</li>
+<li><strong>Acceptance:</strong>
+<ul>
+<li>A 20-node graph built by hand saves and reloads identically, and its Git diff is human-readable.</li>
+<li>PT-1, PT-8 and PT-9 are met.</li>
+<li>An exported 2017² PNG16 imports into UE 5.8 by hand at the correct height, using the sidecar's Z scale.</li>
+</ul></li>
+</ul>
+<h3 id="m2--simulation-masks-builds">M2 — Simulation, masks, builds</h3>
+<ul>
+<li><strong>Nodes and builds.</strong>
+<ul>
+<li>Simulate family (Hydraulic, Thermal, Rain, Uplift &amp; Erode, Age Erode, Fill Sinks, Amplify).</li>
+<li>Masks, Colour/Splat and DEM Import nodes.</li>
+<li>FR-S1–S5, FR-G5, FR-I2.</li>
+<li>Tiled builds with halos; <code>tir build</code> and <code>tir bench</code>.</li>
+</ul></li>
+<li><strong>Learn foundations.</strong> 5 Recipes; per-node "Show me" for ★ nodes.</li>
+<li><strong>Acceptance:</strong>
+<ul>
+<li>PT-2…PT-5 are met.</li>
+<li>A tiled 4×4 build matches a single-piece build of the same graph with no visible seams (max abs diff at tile borders ≤ 0.01 m).</li>
+<li>Two runs give byte-identical output.</li>
+<li>A Copernicus DEM import carries its attribution into the export sidecar.</li>
+</ul></li>
+</ul>
+<h3 id="m3--unreal-engine-58-bridge">M3 — Unreal Engine 5.8 bridge</h3>
+<ul>
+<li><strong>Bridge.</strong> <code>TirBridge</code> plugin (Mac + Windows editor builds) and FR-U1–U10.</li>
+<li><strong>Fallbacks.</strong> Python fallback script; printed import cheat-sheet.</li>
+<li><strong>Acceptance:</strong>
+<ul>
+<li>A student-sculpted UE landscape is preserved: Tír pushes onto its own layer, and toggling that layer off restores the original exactly.</li>
+<li>PT-6 and PT-7 are met.</li>
+<li>Pull → erode → push round trip works.</li>
+<li>Bake works.</li>
+<li>A 4×4 World Partition tiled push aligns with no seams.</li>
+<li>Mac → Windows LAN push works.</li>
+<li>The Python fallback works on a machine with no compiled plugin.</li>
+<li>Z-scale unit tests pass against Epic's worked example.</li>
+</ul></li>
+</ul>
+<h3 id="m4--learn-layer">M4 — Learn layer</h3>
+<ul>
+<li>FR-L1–L11 (20 Recipes with lesson scripts), FR-V3, Glossary.</li>
+<li><strong>Usability study</strong> with ≥8 first-year students who have never used a node tool.</li>
+<li><strong>Acceptance:</strong>
+<ul>
+<li>In the study, ≥75 % of students, unaided, can:
+<ul>
+<li>(i) find which node makes a chosen feature of a Recipe (e.g. "the gullies") within 5 minutes;</li>
+<li>(ii) modify a Recipe to meet a stated goal;</li>
+<li>(iii) complete a Starter-level Wire-it-up.</li>
+</ul></li>
+<li>Median time from first launch to the first terrain in UE is ≤ 10 minutes.</li>
+<li>Findings are recorded in <code>tir/docs/milestones/M4.md</code>.</li>
+<li>Every lesson passes <code>tir lesson-check</code>.</li>
+</ul></li>
+</ul>
+<h3 id="m5--cuda-backend-and-windows">M5 — CUDA backend and Windows</h3>
+<ul>
+<li><code>tir-hal</code> CUDA backend; Slang→PTX in the build; Vulkan/DX12 viewport via wgpu; Windows build of the app; installer.</li>
+<li>Parity test suite (PT-11) in CI, on a self-hosted NVIDIA runner.</li>
+<li><strong>Acceptance:</strong>
+<ul>
+<li>Every Recipe builds on an RTX 4070 within PT-11 tolerance of the Mac result.</li>
+<li>PT-10 is met.</li>
+<li>The UE bridge works from Windows to Windows.</li>
+</ul></li>
+</ul>
+<h3 id="m6--hardening-ml-nodes-v10">M6 — Hardening, ML nodes, v1.0</h3>
+<ul>
+<li><strong>Scope.</strong> Node library completed to ≈60. ML nodes (FR-M1–M2). Signed + notarised DMG. User manual and docs-as-code: node pages generated from schemas. ≥40 examples.</li>
+<li><strong>Soak test.</strong> A 2-hour session of continuous slider edits with no leak above 200 MB.</li>
+<li><strong>Accessibility pass.</strong></li>
+<li><strong>Acceptance:</strong> all PT targets met; usability re-test confirms the M4 numbers; v1.0 tagged.</li>
+</ul>
+<h3 id="m7--horizon">M7+ — Horizon</h3>
+<ul>
+<li>UE 5.8 Mesh Terrain target (FR-U11).</li>
+<li>Rivers and Snow at full quality.</li>
+<li>Glacial erosion.</li>
+<li>Sketch-to-Terrain.</li>
+<li>Unity, Godot and Houdini bridges.</li>
+<li>A typed MCP tool surface (agent-built graphs, matching World Creator 4's direction).</li>
+<li>An Atidarla Pack that embeds Tír graphs.</li>
+<li>A web viewer for lesson replays.</li>
+<li>UE 6 support.</li>
+</ul>
+
+</section><section class="doc-section" id="10-licensing-and-compliance" aria-labelledby="10-licensing-and-compliance-h"><h2 id="10-licensing-and-compliance-h"><span class="secnum">§10</span> Licensing and compliance</h2>
+<ul>
+<li><strong>App:</strong> MIT OR Apache-2.0 (T3); contributions under DCO.</li>
+<li><strong>UE plugin (T16):</strong>
+<ul>
+<li>Original source goes on GitHub under the same licence. It contains no copied Engine Code (snippets of 30 lines or fewer only), no engine icons or content, and editor-only modules, so it carries no royalty exposure.</li>
+<li>Compiled binaries ship through a free Fab listing.</li>
+<li>GitHub binary releases wait for written confirmation from Epic or a legal sign-off.</li>
+<li>Gaea2Unreal's code must not be reused: its modified-MIT licence forbids competing products.</li>
+<li>See <code>tir/docs/spikes/ue-plugin-licensing.md</code>.</li>
+</ul></li>
+<li><strong>Clean-room rule:</strong> no code from GPL tools (Hesiod), from Gaea2Unreal (its licence forbids competing products) or from closed tools. Algorithms are implemented from papers. MIT-licensed references (Lague erosion, psrdnoise) may be adapted with attribution.</li>
+<li><strong>No model weights</strong> in the repo or installers. DEM attributions are carried automatically into exports.</li>
+<li><strong>No competitor trademarks or node names</strong> in the UI.</li>
+</ul>
+
+</section><section class="doc-section" id="11-success-metrics-12-months-after-v10" aria-labelledby="11-success-metrics-12-months-after-v10-h"><h2 id="11-success-metrics-12-months-after-v10-h"><span class="secnum">§11</span> Success metrics (12 months after v1.0)</h2>
+<ul>
+<li>Adopted in ≥2 taught modules (games/environment art). ≥200 students per year.</li>
+<li>Learning outcome: in a follow-up survey, ≥70 % of students say Tír helped them understand node-based workflows in other tools (UE Blueprints/Materials, Houdini, Blender Geometry Nodes).</li>
+<li>≥300 GitHub stars, ≥15 external contributors, ≥50 community Recipes.</li>
+<li>No open data-loss bug in the UE bridge for two consecutive minor releases.</li>
+</ul>
+
+</section><section class="doc-section" id="12-open-questions-resolve-in-m0" aria-labelledby="12-open-questions-resolve-in-m0-h"><h2 id="12-open-questions-resolve-in-m0-h"><span class="secnum">§12</span> Open questions (resolve in M0)</h2>
+<ol type="1">
+<li>Ratify the remaining Proposed decisions, especially T6 (Slang vs CubeCL) and T9 (patch vs edit-data) after the spikes.</li>
+<li>Confirm the guard-rail chip (M1 Pro 16 GB is proposed) and whether labs run UE on the same MacBook Pro or on Windows PCs.</li>
+<li>Should Tír live in its own repository? Recommended: yes, created once T1 and T2 are ratified. These docs sit in the Atidarla repo for now.</li>
+<li>Reuse Atidarla's node canvas, or start on <code>egui-snarl</code> and converge later?</li>
+<li>Trademark search for "Tír" before public launch (the name is ratified).</li>
+<li>Legal sign-off and a written question to Epic licensing before the first public binary release of TirBridge (T16).</li>
+<li>Which institution pilots the M4 usability study, and its ethics/consent process.</li>
+</ol>
+</section>  </main>
+</div>
+<footer>Tír PRD v0.2 · 28 October 2026 · Draft for review. Decisions marked Proposed wait for the owner to ratify them.</footer>
+
+<script>
+(function(){
+  // Contour map of a small fBm island, drawn with marching squares. Every fifth line is an index contour.
+  var cv = document.getElementById('contours');
+  function hash(x,y){ var h = Math.sin(x*127.1 + y*311.7)*43758.5453; return h - Math.floor(h); }
+  function vnoise(x,y){
+    var xi=Math.floor(x), yi=Math.floor(y), xf=x-xi, yf=y-yi;
+    var u=xf*xf*(3-2*xf), v=yf*yf*(3-2*yf);
+    var a=hash(xi,yi), b=hash(xi+1,yi), c=hash(xi,yi+1), d=hash(xi+1,yi+1);
+    return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v;
+  }
+  function fbm(x,y){ var s=0, amp=.5, f=1; for(var i=0;i<5;i++){ s+=amp*vnoise(x*f,y*f); f*=2.03; amp*=.5; } return s; }
+  function draw(){
+    var w = cv.clientWidth, h = cv.clientHeight; if(!w || !h) return;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cv.width = Math.round(w*dpr); cv.height = Math.round(h*dpr);
+    var ctx = cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h);
+    var cs = getComputedStyle(document.documentElement);
+    var cMinor = cs.getPropertyValue('--contour').trim(), cIndex = cs.getPropertyValue('--contour-index').trim();
+    var cell = 8, nx = Math.ceil(w/cell)+1, ny = Math.ceil(h/cell)+1, H = new Float32Array(nx*ny);
+    var cx = w*0.78, cy = h*0.5, r = Math.max(w*0.32, 260);
+    for(var j=0;j<ny;j++) for(var i=0;i<nx;i++){
+      var px=i*cell, py=j*cell, dx=(px-cx)/r, dy=(py-cy)/(r*0.8);
+      var fall = Math.max(0, 1 - Math.sqrt(dx*dx+dy*dy));
+      H[j*nx+i] = fbm(px/170, py/170) * (0.35 + fall*1.2) + fall*0.55;
+    }
+    var levels = 22;
+    for(var L=1; L<levels; L++){
+      var t = L/levels*1.4, index = (L%5===0);
+      ctx.strokeStyle = index ? cIndex : cMinor; ctx.lineWidth = index ? 1.1 : 0.7; ctx.beginPath();
+      for(var j=0;j<ny-1;j++) for(var i=0;i<nx-1;i++){
+        var a=H[j*nx+i], b=H[j*nx+i+1], c=H[(j+1)*nx+i+1], d=H[(j+1)*nx+i];
+        var k=(a>t?8:0)|(b>t?4:0)|(c>t?2:0)|(d>t?1:0); if(k===0||k===15) continue;
+        var x=i*cell, y=j*cell;
+        var T=[x+cell*(t-a)/(b-a), y], R=[x+cell, y+cell*(t-b)/(c-b)], B=[x+cell*(t-d)/(c-d), y+cell], Lp=[x, y+cell*(t-a)/(d-a)];
+        var segs = {1:[[Lp,B]],2:[[B,R]],3:[[Lp,R]],4:[[T,R]],5:[[Lp,T],[B,R]],6:[[T,B]],7:[[Lp,T]],8:[[Lp,T]],9:[[T,B]],10:[[T,R],[Lp,B]],11:[[T,R]],12:[[Lp,R]],13:[[B,R]],14:[[Lp,B]]}[k];
+        for(var s=0;s<segs.length;s++){ ctx.moveTo(segs[s][0][0],segs[s][0][1]); ctx.lineTo(segs[s][1][0],segs[s][1][1]); }
+      }
+      ctx.stroke();
+    }
+    // fade the map under the text column
+    var g = ctx.createLinearGradient(0,0,w*0.62,0);
+    var bg = cs.getPropertyValue('--bg').trim();
+    ctx.globalCompositeOperation = 'destination-out';
+    g.addColorStop(0,'rgba(0,0,0,1)'); g.addColorStop(0.75,'rgba(0,0,0,0.85)'); g.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle = g; ctx.fillRect(0,0,w,h); ctx.globalCompositeOperation = 'source-over';
+  }
+  var raf; function schedule(){ cancelAnimationFrame(raf); raf = requestAnimationFrame(draw); }
+  window.addEventListener('resize', schedule);
+  try { window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', schedule); } catch(e){}
+  new MutationObserver(schedule).observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(schedule);
+  schedule();
+
+  // Highlight the section currently in view in the index.
+  var links = Array.prototype.slice.call(document.querySelectorAll('nav.toc a'));
+  if ('IntersectionObserver' in window && links.length){
+    var byId = {}; links.forEach(function(a){ byId[a.getAttribute('href').slice(1)] = a; });
+    var io = new IntersectionObserver(function(entries){
+      entries.forEach(function(e){ if(e.isIntersecting){ links.forEach(function(a){ a.classList.remove('active'); }); var a = byId[e.target.id]; if(a) a.classList.add('active'); } });
+    }, {rootMargin:'-20% 0px -70% 0px'});
+    document.querySelectorAll('.doc-section').forEach(function(s){ io.observe(s); });
+  }
+})();
+</script>
+
+</body></html>
