@@ -41,6 +41,18 @@ scripts/ci.sh                                  # fmt, clippy -D warnings, cargo 
 ## Amendments to the PRD taken during the build (see docs/build/PLAN.md)
 A1 WGSL kernels instead of Slang/Metal 4; A2 CPU-canonical data with upload/readback; A3 egui-snarl canvas; A4 beginner palette prioritised. The UE C++ plugin was not started (owner choice: Python path first).
 
+## Review (Opus 5.5 `verify`, fresh context) and what was fixed
+20 findings (1 blocker, 6 high, 5 medium, 8 low). Fixed tonight: GPU buffers over the device limit no longer panic (size guard → CPU fallback, adapter limits requested, uncaptured errors logged; `tir build --res 4033/8129` verified); thermal erosion's wrong opposite-direction index (mass is now conserved, asymmetric test added); hydraulic erosion settles suspended sediment at the end; Text parameters survived loading as Enum (Image In path, export name, layer name); undo restored 0 instead of the schema default; undo of a removed output node restores it; coalesced slider drags are one log entry so `compact` matches the undo stack; dangling wires in a loaded project no longer panic the cook thread; lesson checks evaluate normalised params and clamp solutions; thermal falls back to CPU when the GPU declines; Image In cannot read outside the project folder; Blend "screen" used the wrong range; cache byte accounting on replace; resolution and extent validated.
+
+Still open from the review (not fixed tonight):
+- Hydraulic sediment transport is semi-Lagrangian and gains/loses ~4 % mass; a flux-form transport is the fix (test documents the bound).
+- Cancellation on the GPU is at submit granularity (hundreds of ms at 4096²); long CPU passes (fill sinks, flow, blur) do not check the token.
+- Cache key ignores Image In file contents, project_dir and backend (stale result if the PNG changes on disk).
+- Slider/move coalescing has no drag-end boundary (edits minutes apart merge into one undo).
+- `undo()` pops before applying; a failing inverse would drop the action.
+- Blur kernel cap (256 px) and morphology cap (64 px) make preview and 8k builds differ; fill-sinks epsilon is below f32 resolution above ~2 km.
+- `History::compact` does not carry `next_id` (ids could be reused after compaction; compaction has no caller yet).
+
 ## Known gaps and rough edges (for the UI/UX pass)
 - Thumbnails are 64²; node bodies are fixed 96 px.
 - The canvas view resets when a project loads (by design) but there is no "frame all" button.
