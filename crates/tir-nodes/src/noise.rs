@@ -30,10 +30,10 @@ fn grad(ix: i32, iy: i32, seed: u32, dx: f32, dy: f32) -> f32 {
         1 => dx - dy,
         2 => -dx + dy,
         3 => -dx - dy,
-        4 => dx * 1.41421356,
-        5 => -dx * 1.41421356,
-        6 => dy * 1.41421356,
-        _ => -dy * 1.41421356,
+        4 => dx * std::f32::consts::SQRT_2,
+        5 => -dx * std::f32::consts::SQRT_2,
+        6 => dy * std::f32::consts::SQRT_2,
+        _ => -dy * std::f32::consts::SQRT_2,
     }
 }
 
@@ -48,7 +48,7 @@ pub fn gradient(x: f32, y: f32, seed: u32) -> f32 {
     let n10 = grad(ix + 1, iy, seed, tx - 1.0, ty);
     let n01 = grad(ix, iy + 1, seed, tx, ty - 1.0);
     let n11 = grad(ix + 1, iy + 1, seed, tx - 1.0, ty - 1.0);
-    lerp(lerp(n00, n10, u), lerp(n01, n11, u), v) * 0.7071
+    lerp(lerp(n00, n10, u), lerp(n01, n11, u), v) * std::f32::consts::FRAC_1_SQRT_2
 }
 
 pub struct Fractal {

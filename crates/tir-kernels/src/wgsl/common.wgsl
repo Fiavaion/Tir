@@ -26,10 +26,10 @@ fn grad(ix: i32, iy: i32, seed: u32, dx: f32, dy: f32) -> f32 {
         case 1u: { return dx - dy; }
         case 2u: { return -dx + dy; }
         case 3u: { return -dx - dy; }
-        case 4u: { return dx * 1.41421356; }
-        case 5u: { return -dx * 1.41421356; }
-        case 6u: { return dy * 1.41421356; }
-        default: { return -dy * 1.41421356; }
+        case 4u: { return dx * 1.41421354; }
+        case 5u: { return -dx * 1.41421354; }
+        case 6u: { return dy * 1.41421354; }
+        default: { return -dy * 1.41421354; }
     }
 }
 
@@ -46,7 +46,7 @@ fn gradient_noise(x: f32, y: f32, seed: u32) -> f32 {
     let n10 = grad(ix + 1, iy, seed, tx - 1.0, ty);
     let n01 = grad(ix, iy + 1, seed, tx, ty - 1.0);
     let n11 = grad(ix + 1, iy + 1, seed, tx - 1.0, ty - 1.0);
-    return mix(mix(n00, n10, u), mix(n01, n11, u), v) * 0.7071;
+    return mix(mix(n00, n10, u), mix(n01, n11, u), v) * 0.70710678;
 }
 
 fn fbm(x: f32, y: f32, octaves: u32, lacunarity: f32, gain: f32, seed: u32) -> f32 {
