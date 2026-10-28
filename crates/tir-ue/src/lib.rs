@@ -103,7 +103,8 @@ pub fn plan_import(
     UeImport {
         layout,
         xy_scale: extent_size_m / (layout.vertices - 1) as f32 * 100.0,
-        z_scale: z_scale_for_range(range),
+        // Slightly wider than the range so the exact maximum rounds to 65535, not 65536.
+        z_scale: z_scale_for_range(range * 1.0001),
         location_z_cm: mid * 100.0,
         height_min_m,
         height_max_m,
