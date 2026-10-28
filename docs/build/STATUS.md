@@ -1,0 +1,59 @@
+# Tír — status after the overnight one-shot build (29 Oct 2026, morning hand-off)
+
+## What exists and works
+
+**Build and run**
+```bash
+export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
+cargo run --release -p tir-app                 # the desktop app (opens the Rolling Hills Recipe)
+cargo run --release -p tir-cli -- recipes      # list Recipes
+cargo run --release -p tir-cli -- new ~/Documents/Tir/alpine.tir --recipe alpine-range
+cargo run --release -p tir-cli -- build ~/Documents/Tir/alpine.tir --res 2017 --out ~/Documents/Tir/out
+cargo run --release -p tir-cli -- lesson-check ~/Documents/Tir/alpine.tir
+cargo run --release -p tir-cli -- bench        # timings per Recipe at 512² and 1024²
+scripts/ci.sh                                  # fmt, clippy -D warnings, cargo deny, all tests
+```
+`TIR_START=graph|replay|lessons cargo run -p tir-app` opens the app in that view (used for unattended screenshots).
+
+**Crates** (all tests green, clippy clean, `cargo deny` licences ok)
+| Crate | What | Tests |
+|---|---|---|
+| tir-core | graph with stable ids, schemas (world units), pull cook engine with content-addressed cache + cancellation, undo/redo, construction log, replay | 18 |
+| tir-nodes | 42 nodes: Shapes (8), Noise (5), Combine (4), Shape modifiers (9), Masks (6), Colour (3), Simulate (Thermal, Hydraulic pipe model, Fill Sinks), Output (3). Every node: schema, help, synonyms, CPU reference, generic cook/determinism test. GPU WGSL kernels for Fractal/Ridged/Billow/Cells noise, Thermal and Hydraulic with CPU-parity tests | 20 |
+| tir-hal | wgpu backend (Metal), one-shot `run_2d` and multi-pass `Session` with cached bind groups | 1 |
+| tir-kernels | WGSL sources (shared hash/noise mirror the CPU code) | – |
+| tir-project | `*.tir/` text format (project.toml, graph.toml, promoted.toml, history.jsonl, lessons/), round-trip + byte-identical re-save | 3 |
+| tir-io | PNG16 / R16 / EXR export+import, mask/colour PNG8, JSON sidecar | 7 |
+| tir-ue | UE-valid sizes, Z/XY scale (Epic's 4207 m → 821.68 test), 16-bit encoding, tile naming, import cheat-sheet, Python fallback script | 7 |
+| tir-learn | lesson format (Predict / Modify / Wire-it-up), `check_lesson`, 5 Recipes built through the construction log with captions and promoted sliders | 3 |
+| tir-viewport | wgpu displaced-grid renderer: hillshade, colour, slope/mask overlays, water plane, contours, 2D top-down, value probe; headless screenshot test | 2 |
+| tir-cli | `tir new/recipes/build/bench/lesson-check/ue-script/nodes`; integration tests incl. two builds byte-identical, GPU≈CPU | 2 |
+| tir-ui / tir-app | egui app: Simple view ⇄ Graph ("How is this made?" reveal), snarl canvas with live thumbnails, solo, bypass, schema-driven parameter panel with promote, search-to-add with synonyms, undo/redo (⌘Z), Replay scrubber with captions, Lessons panel (Predict cards, Modify tasks with hint ladder, Wire-it-up graded by output similarity), Build dialog, native file dialogs | smoke-tested by screenshot |
+
+**Recipes:** Rolling Hills (starter), Desert Mesas (starter), Volcanic Island (explorer), Alpine Range (explorer), River Valley (builder). Opening one writes it to `~/Documents/Tir/Recipes/<slug>.tir`.
+
+**Performance on this M5 Pro (release, GPU):** full Recipe cook at 512² 0.02–0.47 s; at 1024² 0.08–2.1 s (erosion-heavy River Valley slowest). PT-2 (hydraulic at 1024² ≤ 1.5 s) is roughly met; see `tir bench`.
+
+**Unreal 5.8 (installed during the night):** headless `UnrealEditor-Cmd … -ExecutePythonScript` runs in ~25 s. The Python fallback (`tir_import.py`, written next to every build) found the landscape in a sample level and `landscape_import_heightmap_from_render_target` returned true. What is NOT yet confirmed: that the heights visibly changed (headless readback returned zeros), and layer creation (no Python API creates an edit layer; the script falls back to layer 0, which is the student's layer — not yet non-destructive). See `ue-test/` for the probe scripts and logs.
+
+## Amendments to the PRD taken during the build (see docs/build/PLAN.md)
+A1 WGSL kernels instead of Slang/Metal 4; A2 CPU-canonical data with upload/readback; A3 egui-snarl canvas; A4 beginner palette prioritised. The UE C++ plugin was not started (owner choice: Python path first).
+
+## Known gaps and rough edges (for the UI/UX pass)
+- Thumbnails are 64²; node bodies are fixed 96 px.
+- The canvas view resets when a project loads (by design) but there is no "frame all" button.
+- Replay drives the canvas and viewport but does not animate node appearance.
+- "Show me" per-node mini-examples (FR-L8) only show the help sentence.
+- Stack view (FR-L3), A/B compare (FR-V3), DEM import (FR-I2), Paint Mask, Group/Macro, Portal are not built.
+- Image In resamples to the cook extent rather than reading the image's own metres.
+- GPU erosion time is dominated by step count (one dispatch per pass per step); tiling and the Metal 4 backend are deferred.
+- Build dialog writes PNG16 + sidecar + cheat-sheet + Python script; weightmaps are not exported.
+- No app icon, no DMG, no signing.
+
+## Suggested first manual test (10 minutes)
+1. `cargo run --release -p tir-app`. Drag the Simple view sliders; press "How is this made?".
+2. Right-click the canvas, type "rain", add Hydraulic Erode, wire it after Thermal Erode, click its thumbnail to solo it.
+3. Learn → Replay; then the Lessons panel: Predict → Commit; Modify → drag the slider; Wire-it-up → Start.
+4. File → Build / Export… choose a folder, 505², Build. Open the `.unreal-import.md` next to the PNG.
+5. In UE 5.8: open any level with a Landscape (or create one), then in the Python console
+   `exec(open('/path/to/out/tir_import.py').read())` with `TIR_SIDECAR` set to the JSON, or import the PNG by hand with the cheat-sheet values.
