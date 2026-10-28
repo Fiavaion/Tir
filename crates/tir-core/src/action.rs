@@ -4,8 +4,8 @@
 //! and the construction log is the ordered list of actions applied, which `replay` can feed
 //! back into an empty graph.
 
-use crate::graph::{Graph, GraphError, Node, NodeId, PinRef, Wire};
-use crate::schema::{ParamValue, Params};
+use crate::graph::{Graph, GraphError, Node, NodeId, Wire};
+use crate::schema::ParamValue;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -321,7 +321,8 @@ fn apply_action(g: &mut Graph, a: &Action) -> Result<(), GraphError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::Graph;
+    use crate::graph::{Graph, PinRef};
+    use crate::schema::Params;
 
     fn pin(n: NodeId, p: u16) -> PinRef {
         PinRef { node: n, pin: p }
@@ -478,10 +479,8 @@ mod tests {
         }
         assert_eq!(h.undo.len(), 2);
         h.undo(&mut g).unwrap();
-        assert!(
-            g.node(ai).unwrap().params.get("x").is_none()
-                || g.node(ai).unwrap().params["x"] == ParamValue::Float(0.0)
-        );
+        // The coalesced step's `old` was None, so undo writes the fallback value.
+        assert_eq!(g.node(ai).unwrap().params["x"], ParamValue::Float(0.0));
     }
 
     #[test]
