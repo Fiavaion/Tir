@@ -56,13 +56,15 @@ node!(
         let mode = p_str(p, "mode").to_string();
         let (bl, bh) = b.min_max();
         let brange = (bh - bl).max(1e-6);
+        let (al, ah) = a.min_max();
+        let arange = (ah - al).max(1e-6);
         let op = move |x: f32, y: f32| -> f32 {
             match mode.as_str() {
                 "subtract" => x - y,
                 "max" => x.max(y),
                 "min" => x.min(y),
                 "multiply" => x * ((y - bl) / brange),
-                "screen" => x + (y - bl) * (1.0 - ((x - bl) / brange).clamp(0.0, 1.0)),
+                "screen" => x + (y - bl) * (1.0 - ((x - al) / arange).clamp(0.0, 1.0)),
                 "average" => (x + y) * 0.5,
                 _ => x + y,
             }

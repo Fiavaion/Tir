@@ -74,6 +74,10 @@ pub fn build(
             .insert(param.clone(), v.clone());
     }
     let out_node = graph.result_node().context("the graph has no nodes")?;
+    anyhow::ensure!(
+        (16..=16384).contains(&opts.res),
+        "--res must be between 16 and 16384"
+    );
     let target = CookTarget::square(opts.res, project.meta.extent);
     let (values, stats) = engine.cook(&graph, out_node, &target, cancel, project.dir.as_deref())?;
     let height = values

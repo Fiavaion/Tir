@@ -27,6 +27,9 @@ pub fn noise_gen(
     jitter: f32,
 ) -> Option<Field> {
     let gpu = tir_hal::gpu(ctx)?;
+    if (ctx.w as u64) * (ctx.h as u64) * 4 > max_buffer_bytes(gpu) {
+        return None;
+    }
     let e = ctx.extent;
     let params = pack_params(&[
         U(ctx.w),
@@ -65,6 +68,12 @@ pub fn noise_gen(
     })
 }
 
+/// Largest storage buffer the device accepts, in bytes.
+fn max_buffer_bytes(gpu: &tir_hal::GpuBackend) -> u64 {
+    let l = gpu.device.limits();
+    l.max_storage_buffer_binding_size.min(l.max_buffer_size)
+}
+
 pub fn thermal(
     ctx: &CookCtx,
     src: &Field,
@@ -74,6 +83,9 @@ pub fn thermal(
     hardness: Option<&Field>,
 ) -> Option<Field> {
     let gpu = tir_hal::gpu(ctx)?;
+    if (src.data.len() as u64) * 4 > max_buffer_bytes(gpu) {
+        return None; // too large for one storage buffer: use the CPU reference
+    }
     let mut s = Session::new(gpu);
     let mut a = s.buffer(&src.data);
     let mut b = s.zeros(src.data.len());
@@ -121,6 +133,9 @@ pub fn hydraulic(
 ) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
     let gpu = tir_hal::gpu(ctx)?;
     let n = terrain.len();
+    if (n as u64) * 16 > max_buffer_bytes(gpu) {
+        return None; // the flux buffer would exceed the device limit: CPU reference
+    }
     let mut s = Session::new(gpu);
     let mut terrain_a = s.buffer(terrain);
     let mut terrain_b = s.zeros(n);
@@ -224,7 +239,11 @@ pub fn hydraulic(
             std::mem::swap(&mut terrain_a, &mut terrain_b);
         }
     }
-    let t = s.read(&terrain_a).ok()?;
+    let mut t = s.read(&terrain_a).ok()?;
+    let sed = s.read(&sed_a).ok()?;
+    for (b, sv) in t.iter_mut().zip(&sed) {
+        *b += *sv;
+    }
     let d = s.read(&deposit_acc).ok()?;
     let f = s.read(&flow_acc).ok()?;
     Some((t, d, f))
@@ -364,6 +383,7 @@ mod tests {
                 st.slip();
             }
         }
+        st.settle();
         let (t, d, f) = hydraulic(&ctx, &src.data, &p, 30, None).unwrap();
         let dt = max_abs_diff(&st.terrain, &t);
         assert!(dt < 2e-2, "terrain diff {dt}");

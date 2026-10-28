@@ -191,6 +191,11 @@ impl ParamSchema {
             (ParamKind::Seed { .. }, ParamValue::Int(x)) => ParamValue::Int(x),
             (ParamKind::Seed { .. }, ParamValue::Float(x)) => ParamValue::Int(x as i32),
             (ParamKind::Text { .. }, ParamValue::Text(s)) => ParamValue::Text(s),
+            // `#[serde(untagged)]` cannot tell Enum from Text on load; accept either spelling.
+            (ParamKind::Text { .. }, ParamValue::Enum(s)) => ParamValue::Text(s),
+            (ParamKind::Enum { options, .. }, ParamValue::Text(s)) if options.contains(&s) => {
+                ParamValue::Enum(s)
+            }
             _ => self.default_value(),
         }
     }
@@ -442,6 +447,19 @@ mod tests {
             ParamValue::Float(10.0)
         );
         assert_eq!(p.clamp(ParamValue::Float(f32::NAN)), ParamValue::Float(0.0));
+    }
+
+    #[test]
+    fn text_params_survive_untagged_round_trip() {
+        let p = ParamSchema::text("path", "File", "", "");
+        let json = serde_json::to_string(&ParamValue::Text("assets/h.png".into())).unwrap();
+        let back: ParamValue = serde_json::from_str(&json).unwrap();
+        assert_eq!(p.clamp(back), ParamValue::Text("assets/h.png".into()));
+        let e = ParamSchema::enumeration("mode", "Mode", "", &["add", "max"], 0);
+        assert_eq!(
+            e.clamp(ParamValue::Text("max".into())),
+            ParamValue::Enum("max".into())
+        );
     }
 
     #[test]

@@ -65,14 +65,16 @@ impl Cache {
         let bytes: usize = values.iter().map(Value::bytes).sum();
         self.tick += 1;
         self.bytes += bytes;
-        self.entries.insert(
+        if let Some(old) = self.entries.insert(
             key,
             CacheEntry {
                 values,
                 bytes,
                 last_used: self.tick,
             },
-        );
+        ) {
+            self.bytes -= old.bytes;
+        }
         while self.bytes > budget && self.entries.len() > 1 {
             let (&victim, _) = self
                 .entries
@@ -135,7 +137,9 @@ impl Engine {
         target: &CookTarget,
         keys: &BTreeMap<NodeId, u64>,
     ) -> u64 {
-        let node = &graph.nodes[&id];
+        let Some(node) = graph.nodes.get(&id) else {
+            return 0;
+        };
         let mut h = Fnv64::default();
         h.write(node.type_id.as_bytes());
         h.write_u8(node.bypass as u8);
@@ -190,7 +194,7 @@ impl Engine {
                 results.insert(id, v);
                 continue;
             }
-            let n = &graph.nodes[&id];
+            let n = graph.nodes.get(&id).ok_or(CookError::MissingNode(id))?;
             let imp = self
                 .registry
                 .get(&n.type_id)
@@ -260,13 +264,14 @@ fn bypass(
     schema
         .outputs
         .iter()
-        .map(|out| {
+        .enumerate()
+        .map(|(i, out)| {
             inputs
                 .iter()
                 .flatten()
                 .find(|v| {
                     v.kind() == out.kind
-                        || (out.kind == DataKind::Mask && v.kind() == DataKind::Height)
+                        || (i == 0 && out.kind == DataKind::Mask && v.kind() == DataKind::Height)
                 })
                 .cloned()
                 .and_then(|v| v.coerce(out.kind))

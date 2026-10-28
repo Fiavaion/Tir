@@ -22,6 +22,9 @@ const NB: [(i64, i64, f32); 8] = [
     (-1, -1, std::f32::consts::SQRT_2),
 ];
 
+/// Index of the neighbour direction opposite to `NB[i]` (the diagonals are not `i ^ 1`).
+const OPPOSITE: [usize; 8] = [1, 0, 3, 2, 7, 6, 5, 4];
+
 /// One thermal step. `talus` is tan(angle) × metres per pixel, i.e. the height drop per cell at
 /// the angle of repose. `rate` is the share of the excess moved per step.
 pub fn thermal_step(h: &Field, talus: f32, rate: f32, hardness: Option<&Field>) -> Field {
@@ -73,7 +76,7 @@ pub fn thermal_step(h: &Field, talus: f32, rate: f32, hardness: Option<&Field>) 
                     }
                     // Neighbour n sends to us through its opposite direction index.
                     let (s, _) = send(nx, ny);
-                    let opposite = i ^ 1;
+                    let opposite = OPPOSITE[i];
                     gained += s[opposite];
                 }
                 *v = *v - lost + gained;
@@ -136,17 +139,19 @@ node!(
         let talus = p_f32(p, "angle").to_radians().tan() * ctx.metres_per_px();
         let steps = steps_for_age(p_f32(p, "age"), 10.0, ctx.w);
         let rate = p_f32(p, "rate");
-        let mut h = match crate::gpu::thermal(ctx, src, talus, rate, steps, hardness.map(|v| &**v))
-        {
+        let h = match crate::gpu::thermal(ctx, src, talus, rate, steps, hardness.map(|v| &**v)) {
             Some(g) => g,
-            None => (**src).clone(),
-        };
-        if tir_hal::gpu(ctx).is_none() {
-            for _ in 0..steps {
+            None => {
+                // No GPU, GPU refused (e.g. buffer too large) or cancelled: CPU reference.
                 ctx.cancel.check()?;
-                h = thermal_step(&h, talus, rate, hardness.map(|v| &**v));
+                let mut h = (**src).clone();
+                for _ in 0..steps {
+                    ctx.cancel.check()?;
+                    h = thermal_step(&h, talus, rate, hardness.map(|v| &**v));
+                }
+                h
             }
-        }
+        };
         ctx.cancel.check()?;
         let deposits = zip(&h, src, |a, b| (a - b).max(0.0));
         let (_, mx) = deposits.min_max();
@@ -180,5 +185,23 @@ mod tests {
         assert!((total - total2).abs() < 1e-2, "mass {total} → {total2}");
         assert!(cur.get(16, 16) < 50.0);
         assert!(cur.get(17, 16) > 0.0);
+    }
+
+    #[test]
+    fn thermal_conserves_mass_on_asymmetric_terrain() {
+        let e = Extent::square(32.0);
+        let h = Field::from_fn(32, 32, e, |x, y| {
+            (x as f32 * 0.7).sin() * 9.0
+                + (y as f32 * 0.31).cos() * 5.0
+                + x as f32 * 0.4
+                + if x > 20 && y < 9 { 25.0 } else { 0.0 }
+        });
+        let total: f32 = h.data.iter().sum();
+        let mut cur = h;
+        for _ in 0..50 {
+            cur = thermal_step(&cur, 0.5, 0.5, None);
+        }
+        let total2: f32 = cur.data.iter().sum();
+        assert!((total - total2).abs() < 0.05, "mass {total} → {total2}");
     }
 }

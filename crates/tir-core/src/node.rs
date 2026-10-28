@@ -38,6 +38,8 @@ pub enum CookError {
     Cancelled,
     #[error("unknown node type `{0}`")]
     UnknownType(String),
+    #[error("node {0:?} is missing (dangling wire)")]
+    MissingNode(crate::graph::NodeId),
     #[error("input `{0}` is not connected")]
     MissingInput(String),
     #[error("input `{0}` has the wrong type")]

@@ -132,7 +132,8 @@ impl From<GraphDoc> for Graph {
             g.insert_node(n);
         }
         for w in d.wires {
-            g.wires.insert(w);
+            // Drop wires that reference missing nodes, double-connect an input or form a cycle.
+            let _ = g.connect(w.from, w.to);
         }
         g
     }
@@ -262,6 +263,17 @@ fn migrate(meta: &mut ProjectMeta) -> Result<()> {
             meta.format
         );
     }
+    let e = meta.extent;
+    if !(e.size_m[0].is_finite()
+        && e.size_m[1].is_finite()
+        && e.size_m[0] > 0.0
+        && e.size_m[1] > 0.0)
+        || !(e.origin_m[0].is_finite() && e.origin_m[1].is_finite())
+    {
+        bail!("project.toml: extent must be finite and larger than zero");
+    }
+    meta.preview_res = meta.preview_res.clamp(16, 4096);
+    meta.build_res = meta.build_res.clamp(16, 16384);
     // Future: step through versions here.
     meta.format = FORMAT_VERSION;
     Ok(())
@@ -360,6 +372,28 @@ mod tests {
         assert!(s.contains("height = 800.0"), "{s}");
         assert!(s.contains("[[wires]]"), "{s}");
         assert!(s.contains("bypass = true"), "{s}");
+    }
+
+    #[test]
+    fn dangling_wires_are_dropped_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.save(dir.path()).unwrap();
+        let g = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        let g = g.replacen(
+            "[[wires]]",
+            "[[wires]]\nfrom = { node = 99, pin = 0 }\nto = { node = 2, pin = 0 }\n\n[[wires]]",
+            1,
+        );
+        std::fs::write(dir.path().join("graph.toml"), g).unwrap();
+        let q = Project::load(dir.path()).unwrap();
+        assert!(
+            q.graph
+                .wires
+                .iter()
+                .all(|w| q.graph.nodes.contains_key(&w.from.node))
+        );
+        assert_eq!(q.graph.wires.len(), 1);
     }
 
     #[test]

@@ -444,7 +444,21 @@ impl NodeImpl for ImageIn {
             return Ok(vec![height(Field::new(ctx.w, ctx.h, ctx.extent))]);
         }
         let full = match ctx.project_dir {
-            Some(d) if !std::path::Path::new(path).is_absolute() => d.join(path),
+            Some(d) if !std::path::Path::new(path).is_absolute() => {
+                let full = d.join(path);
+                // A shared project must not read outside its own folder.
+                let inside = full
+                    .canonicalize()
+                    .ok()
+                    .zip(d.canonicalize().ok())
+                    .is_some_and(|(f, d)| f.starts_with(d));
+                if !inside {
+                    return Err(CookError::Node(format!(
+                        "Image In: `{path}` is outside the project folder"
+                    )));
+                }
+                full
+            }
             _ => std::path::PathBuf::from(path),
         };
         let img = image::open(&full).map_err(|e| CookError::Node(format!("Image In: {e}")))?;

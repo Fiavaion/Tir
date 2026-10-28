@@ -37,6 +37,7 @@ impl GpuBackend {
         .context("no wgpu adapter")?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("tir"),
+            required_limits: adapter.limits(),
             ..Default::default()
         }))
         .context("request_device")?;
@@ -45,6 +46,11 @@ impl GpuBackend {
 
     /// Wrap a device the UI already owns (eframe's render state).
     pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, adapter_name: String) -> Self {
+        // A validation error must not take the whole app down: log it; nodes return None and
+        // fall back to their CPU reference.
+        device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| {
+            eprintln!("wgpu error (GPU node will fall back to CPU): {e}");
+        }));
         GpuBackend {
             device,
             queue,

@@ -7,5 +7,5 @@
 pub mod lesson;
 pub mod recipes;
 
-pub use lesson::{Lesson, Step, StepKind, check_lesson, load_lessons};
+pub use lesson::{Lesson, Step, StepKind, check_lesson, load_lessons, normalised_graph};
 pub use recipes::{Recipe, all_recipes, build_recipe};

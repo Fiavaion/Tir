@@ -66,6 +66,8 @@ pub struct Check {
 }
 
 impl Check {
+    /// Evaluate against a graph whose params have been filled with schema defaults
+    /// (see `normalised_graph`), so an untouched slider still has a value.
     pub fn passes(&self, g: &Graph) -> bool {
         if let Some(t) = &self.has_type
             && !g.nodes.values().any(|n| &n.type_id == t)
@@ -203,6 +205,14 @@ pub fn check_lesson(project: &Project, lesson: &Lesson, registry: &Registry) -> 
                         bail!("step {n}: {} has no parameter `{p}`", node.type_id);
                     }
                 }
+                if check.param.is_some()
+                    && check.min.is_none()
+                    && check.max.is_none()
+                    && check.equals.is_none()
+                {
+                    bail!("step {n}: a parameter check needs min, max or equals");
+                }
+                let g = &normalised_graph(g, registry);
                 if check.passes(g) {
                     bail!(
                         "step {n}: check already passes on the reference graph; the task is trivial"
@@ -212,10 +222,15 @@ pub fn check_lesson(project: &Project, lesson: &Lesson, registry: &Registry) -> 
                     bail!("step {n}: modify needs a solution")
                 };
                 let mut copy = g.clone();
-                copy.node_mut(sol.node)
-                    .with_context(|| format!("step {n}: solution node missing"))?
-                    .params
-                    .insert(sol.param.clone(), sol.value.clone());
+                let node = copy
+                    .node_mut(sol.node)
+                    .with_context(|| format!("step {n}: solution node missing"))?;
+                let value = registry
+                    .schema(&node.type_id)
+                    .and_then(|s| s.param_schema(&sol.param))
+                    .map(|ps| ps.clamp(sol.value.clone()))
+                    .unwrap_or_else(|| sol.value.clone());
+                node.params.insert(sol.param.clone(), value);
                 if !check.passes(&copy) {
                     bail!("step {n}: solution does not satisfy the check");
                 }
@@ -228,6 +243,17 @@ pub fn check_lesson(project: &Project, lesson: &Lesson, registry: &Registry) -> 
         }
     }
     Ok(())
+}
+
+/// A copy of the graph with every node's params normalised (defaults filled, values clamped).
+pub fn normalised_graph(g: &Graph, registry: &Registry) -> Graph {
+    let mut c = g.clone();
+    for n in c.nodes.values_mut() {
+        if let Some(s) = registry.schema(&n.type_id) {
+            n.params = s.normalise_params(&n.params);
+        }
+    }
+    c
 }
 
 /// A Wire-it-up variant of a graph: every wire removed (FR-L7).

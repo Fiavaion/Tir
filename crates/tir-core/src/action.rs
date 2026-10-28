@@ -17,6 +17,9 @@ pub enum Action {
     RemoveNode {
         node: Node,
         wires: Vec<Wire>,
+        /// True if the node was the graph's output, so undo can restore it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        was_output: bool,
     },
     Connect {
         wire: Wire,
@@ -57,10 +60,19 @@ impl Action {
             Action::AddNode { node } => Action::RemoveNode {
                 node,
                 wires: vec![],
+                was_output: false,
             },
             // Its inverse is itself: `apply_action` restores a RemoveNode whose node is absent,
             // wires included, so the removal stays one undo step.
-            Action::RemoveNode { node, wires } => Action::RemoveNode { node, wires },
+            Action::RemoveNode {
+                node,
+                wires,
+                was_output,
+            } => Action::RemoveNode {
+                node,
+                wires,
+                was_output,
+            },
             Action::Connect { wire } => Action::Disconnect { wire },
             Action::Disconnect { wire } => Action::Connect { wire },
             Action::SetParam {
@@ -231,13 +243,20 @@ impl History {
             }
             _ => false,
         };
-        // Moves are cosmetic: coalesce them in the log too so a drag is one entry.
-        if coalesced
-            && let (Some(last), Action::MoveNode { new: p2, .. }) = (self.log.last_mut(), &action)
-            && let Action::MoveNode { new, .. } = &mut last.action
-        {
-            *new = *p2;
-            return Ok(());
+        // Coalesce the log too, so a drag is one entry and `compact` stays consistent with
+        // the undo stack.
+        if coalesced && let Some(last) = self.log.last_mut() {
+            match (&mut last.action, &action) {
+                (Action::MoveNode { new, .. }, Action::MoveNode { new: p2, .. }) => {
+                    *new = *p2;
+                    return Ok(());
+                }
+                (Action::SetParam { new, .. }, Action::SetParam { new: v2, .. }) => {
+                    *new = v2.clone();
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
         if !coalesced {
             self.undo.push(action.clone());
@@ -324,10 +343,17 @@ fn apply_action(g: &mut Graph, a: &Action) -> Result<(), GraphError> {
     match a {
         // A RemoveNode produced by `invert()` of a RemoveNode is a restore request only when the
         // node is absent; a genuine remove targets a present node.
-        Action::RemoveNode { node, wires } if !g.nodes.contains_key(&node.id) => {
+        Action::RemoveNode {
+            node,
+            wires,
+            was_output,
+        } if !g.nodes.contains_key(&node.id) => {
             g.insert_node(node.clone());
             for w in wires {
                 g.connect(w.from, w.to)?;
+            }
+            if *was_output {
+                g.output = Some(node.id);
             }
             Ok(())
         }
@@ -419,6 +445,7 @@ mod tests {
             Action::RemoveNode {
                 node: removed,
                 wires,
+                was_output: false,
             },
         )
         .unwrap();
@@ -468,6 +495,7 @@ mod tests {
             Action::RemoveNode {
                 node: removed,
                 wires,
+                was_output: false,
             },
         )
         .unwrap();
@@ -495,9 +523,40 @@ mod tests {
             .unwrap();
         }
         assert_eq!(h.undo.len(), 2);
+        assert_eq!(h.log.len(), 2, "coalesced drags are one log entry");
         h.undo(&mut g).unwrap();
         // The coalesced step's `old` was None, so undo writes the fallback value.
         assert_eq!(g.node(ai).unwrap().params["x"], ParamValue::Float(0.0));
+    }
+
+    #[test]
+    fn undo_of_remove_restores_output() {
+        let mut g = Graph::new();
+        let mut h = History::new();
+        let a = node(&mut g, "a");
+        let ai = a.id;
+        h.apply(&mut g, Action::AddNode { node: a }).unwrap();
+        h.apply(
+            &mut g,
+            Action::SetOutput {
+                old: None,
+                new: Some(ai),
+            },
+        )
+        .unwrap();
+        let removed = g.node(ai).unwrap().clone();
+        h.apply(
+            &mut g,
+            Action::RemoveNode {
+                node: removed,
+                wires: vec![],
+                was_output: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(g.output, None);
+        h.undo(&mut g).unwrap();
+        assert_eq!(g.output, Some(ai));
     }
 
     #[test]

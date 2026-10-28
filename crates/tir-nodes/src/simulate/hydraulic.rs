@@ -60,6 +60,15 @@ pub const SLIP_TALUS: f32 = 1.0;
 pub const SLIP_RATE: f32 = 0.5;
 
 impl PipeState {
+    /// Drop the sediment still in suspension back onto the terrain (end of simulation), so
+    /// material carried by water is not lost.
+    pub fn settle(&mut self) {
+        for (b, s) in self.terrain.iter_mut().zip(self.sediment.iter_mut()) {
+            *b += *s;
+            *s = 0.0;
+        }
+    }
+
     /// One bank-slippage relaxation of the terrain (cell units).
     pub fn slip(&mut self) {
         let f = Field {
@@ -333,6 +342,7 @@ node!(
             match crate::gpu::hydraulic(ctx, &cells, &params, steps, hardness.as_deref()) {
                 Some(r) => r,
                 None => {
+                    ctx.cancel.check()?;
                     let mut st = PipeState::new(ctx.w, ctx.h, cells);
                     for i in 0..steps {
                         ctx.cancel.check()?;
@@ -341,6 +351,7 @@ node!(
                             st.slip();
                         }
                     }
+                    st.settle();
                     (st.terrain, st.deposit_acc, st.flow_acc)
                 }
             };
@@ -400,6 +411,19 @@ mod tests {
         let left: f32 = (0..h).map(|y| st.water[(y * w + 1) as usize]).sum();
         let right: f32 = (0..h).map(|y| st.water[(y * w + w - 2) as usize]).sum();
         assert!(right > left, "right {right} left {left}");
+        // Terrain + suspended sediment is conserved up to the semi-Lagrangian transport's error
+        // (measured ~4 % here; a flux-form transport is the planned fix, see STATUS.md).
+        let before: f32 = terrain.iter().sum();
+        let after: f32 = st
+            .terrain
+            .iter()
+            .zip(&st.sediment)
+            .map(|(b, s)| b + s)
+            .sum();
+        assert!(
+            (before - after).abs() / before.abs().max(1.0) < 0.03,
+            "mass {before} → {after}"
+        );
         // Terrain changed somewhere and stayed finite.
         assert!(st.terrain.iter().all(|v| v.is_finite()));
         assert!(

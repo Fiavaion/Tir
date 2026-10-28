@@ -95,12 +95,14 @@ impl Core {
     }
 
     pub fn set_param(&mut self, node: NodeId, name: &str, value: tir_core::ParamValue) {
-        let old = self
-            .project
-            .graph
-            .nodes
-            .get(&node)
-            .and_then(|n| n.params.get(name).cloned());
+        let old = self.project.graph.nodes.get(&node).and_then(|n| {
+            n.params.get(name).cloned().or_else(|| {
+                self.registry
+                    .schema(&n.type_id)
+                    .and_then(|s| s.param_schema(name))
+                    .map(|p| p.default_value())
+            })
+        });
         if old.as_ref() == Some(&value) {
             return;
         }
@@ -138,7 +140,12 @@ impl Core {
                 .filter(|w| w.from.node == id || w.to.node == id)
                 .copied()
                 .collect();
-            self.apply(Action::RemoveNode { node, wires });
+            let was_output = self.project.graph.output == Some(id);
+            self.apply(Action::RemoveNode {
+                node,
+                wires,
+                was_output,
+            });
             if self.selected == Some(id) {
                 self.selected = None;
             }

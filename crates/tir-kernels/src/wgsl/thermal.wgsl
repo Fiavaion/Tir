@@ -7,6 +7,7 @@ struct P { w: u32, h: u32, talus: f32, rate: f32, has_hardness: u32, _p0: u32, _
 
 const DX = array<i32, 8>(1, -1, 0, 0, 1, -1, 1, -1);
 const DY = array<i32, 8>(0, 0, 1, -1, 1, 1, -1, -1);
+const OPPOSITE = array<i32, 8>(1, 0, 3, 2, 7, 6, 5, 4);
 const DIST = array<f32, 8>(1.0, 1.0, 1.0, 1.0, 1.41421354, 1.41421354, 1.41421354, 1.41421354);
 
 fn send(x: i32, y: i32, dir: i32) -> vec2<f32> {
@@ -46,7 +47,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let nx = x + DX[i];
         let ny = y + DY[i];
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) { continue; }
-        gained += send(nx, ny, i ^ 1).x;
+        gained += send(nx, ny, OPPOSITE[i]).x;
     }
     hout[id.y * p.w + id.x] = hin[id.y * p.w + id.x] - lost + gained;
 }

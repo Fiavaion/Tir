@@ -144,10 +144,12 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
             }
         }
         StepKind::Modify => {
-            let passes = step
-                .check
-                .as_ref()
-                .is_some_and(|c| c.passes(&app.core.project.graph));
+            let passes = step.check.as_ref().is_some_and(|c| {
+                c.passes(&tir_learn::normalised_graph(
+                    &app.core.project.graph,
+                    &app.core.registry,
+                ))
+            });
             if passes {
                 ui.label(
                     egui::RichText::new("✓ Done!").color(egui::Color32::from_rgb(0, 158, 115)),

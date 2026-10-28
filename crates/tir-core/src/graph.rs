@@ -179,7 +179,9 @@ impl Graph {
             let mut ins: Vec<_> = g.inputs_of(n).collect();
             ins.sort_by_key(|w| w.to.pin);
             for w in ins {
-                visit(g, w.from.node, seen, order);
+                if g.nodes.contains_key(&w.from.node) {
+                    visit(g, w.from.node, seen, order);
+                }
             }
             order.push(n);
         }
@@ -223,7 +225,9 @@ impl Graph {
         self.topo_order()
             .into_iter()
             .filter(|id| {
-                let n = &self.nodes[id];
+                let Some(n) = self.nodes.get(id) else {
+                    return false;
+                };
                 (0..64u16).all(|pin| {
                     !required(n, pin) || self.input_wire(PinRef { node: *id, pin }).is_some()
                 })
