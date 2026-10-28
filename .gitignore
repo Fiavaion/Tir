@@ -1,0 +1,6 @@
+/target
+**/*.tir/cache/
+*.png.tmp
+.DS_Store
+/out
+/ue-test

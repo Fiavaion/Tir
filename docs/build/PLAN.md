@@ -1,0 +1,53 @@
+# Tír one-shot build plan (overnight, 28–29 Oct 2026)
+
+Owner decisions taken before this run (28 Oct 2026, evening):
+- **Scope:** "Core demo": cook engine, node canvas with live thumbnails, 3D/2D viewport, ≈25–30 nodes including Hydraulic and Thermal erosion, undo + construction log, `.tir` text project, PNG16/R16/EXR export with UE sidecar, 5 Recipes with Simple view, "How is this made?" reveal and Replay, headless `tir build`, Python UE fallback script.
+- **Kernels:** WGSL via wgpu compute for this run; `tir-hal` keeps a backend trait so Metal 4 / Slang / CUDA can slot in later. Recorded as an amendment to PRD T5/T6 (see §Amendments).
+- **UE:** owner installs UE 5.8 on this Mac. Export + sidecar + Python fallback are verified headless if the install is usable; the TirBridge C++ plugin gets source, protocol and Z-scale unit tests, compiled only if time allows. Live push is not the gate.
+- **Repo:** local git only. All Proposed PRD decisions (T2, T3, T5–T16) treated as ratified for this build, with the amendments below.
+- **Routing:** Fable 5.1 orchestrates and writes the core code inline (CEM posture). Sonnet agents take research, boilerplate, scans and triage. Opus-high `verify` reviews slices.
+- **Milestone-by-milestone execution** (PRD header) is suspended for this run.
+
+## Amendments to the PRD for this run
+
+| # | Amendment | Why |
+|---|---|---|
+| A1 | Kernels are WGSL (wgpu compute) with CPU reference implementations; Slang/Metal 4/CUDA deferred | slangc not installed; bake-off impossible overnight |
+| A2 | Canonical data lives in CPU `Field`s; GPU nodes upload/dispatch/read back. Zero-copy GPU residency (T7) deferred | Reliability of a one-shot; preview sizes (≤1024²) make readback cheap (4 MB) |
+| A3 | Node canvas is `egui-snarl` (Atidarla has no code to reuse; PRD Q4 resolved) | Only option available |
+| A4 | Beginner palette + full palette both present; ★ nodes prioritised for GPU kernels | Time |
+
+## Slices (each ends with its tests green and a commit)
+
+| # | Slice | Acceptance | Owner |
+|---|---|---|---|
+| S1 | Workspace, CI script, `tir-core` graph model + params + fields + extent | `cargo test` green; graph add/remove/connect/validate tests | lead |
+| S2 | Cook engine: pull-based, dirty propagation, per-node cache, cancellation token, cook order | tests: only dirty ancestors recook; cancellation stops a long cook; cache hit on unchanged params | lead |
+| S3 | Undo/redo + construction log (`history.jsonl`) | tests: every mutating action undoable, log replays to identical graph | lead |
+| S4 | `tir-project` `.tir/` format round-trip (project.toml, graph.toml, promoted.toml, history.jsonl), deterministic ordering | round-trip test; git-diff readability test (stable ordering) | lead |
+| S5 | `tir-nodes` CPU reference nodes: Shapes, Noise, Combine, Shape modifiers, Masks, Gradient Map (≈28) | per-node unit test; determinism (two runs byte-identical); world-coordinate seeding test (same output at two resolutions, resampled) | lead (boilerplate to Sonnet) |
+| S6 | Simulate: Thermal, Hydraulic (pipe), Fill Sinks, Flow/Wetness; age-based stepping | mass conservation test; age→steps mapping test; 512² vs 1024² similarity ≥ 0.9 SSIM at matched scale | lead |
+| S7 | `tir-hal` wgpu backend + WGSL kernels for ★ nodes (fBm, ridged, cells, warp, blend, remap, terrace, thermal, hydraulic) | GPU vs CPU parity ≤ 1e-3 relative on 256²; `tir bench` numbers | lead |
+| S8 | `tir-io`: PNG16, R16, EXR export; PNG/EXR import; JSON sidecar | round-trip tests; sidecar has UE Z scale per Epic worked example | Sonnet (bounded) |
+| S9 | `tir-ue`: UE-valid sizes, Z/XY scale maths, tile naming, resample-to-valid-size, Python fallback script, cheat-sheet | unit tests vs Epic 4207 m → 821.68; valid size table test | lead + Sonnet |
+| S10 | `tir-cli`: `tir build`, `tir bench`, `tir lesson-check`, `tir new` | CLI integration tests on a shipped Recipe; determinism of two builds | lead |
+| S11 | `tir-viewport`: wgpu displaced grid, hillshade, orbit camera, overlays, 2D view with contours, value probe | screenshot smoke test (headless render to PNG, non-blank, hillshade variance) | lead |
+| S12 | `tir-ui`: egui shell with snarl canvas, thumbnails, params panel from schema, search-to-add with synonyms, solo/bypass, undo/redo, promote | app launches; headless egui harness tests for canvas ops | lead |
+| S13 | `tir-learn`: 5 Recipes (Rolling Hills, Alpine Range, Volcanic Island, Desert Mesas, River Valley) with promoted sliders, captions, lesson scripts; Simple view; "How is this made?" reveal; Replay scrubber; Predict cards (basic) | `tir lesson-check` passes on all 5; each Recipe builds deterministically; replay reconstructs graph | lead (recipes authored with Sonnet help) |
+| S14 | UE headless verification: create UE project, run Python fallback, import exported PNG16 into edit layer "Tir"; TirBridge plugin skeleton | log of headless run; plugin builds (if time) | lead |
+| S15 | Hardening: clippy -D warnings, cargo deny, `verify` review pass, soak run of CLI builds, app launch smoke, status doc, scorecard | all green; `docs/build/STATUS.md` written for the morning | lead + verify |
+
+## Testing layers
+1. Unit tests per crate (`cargo test --workspace`).
+2. Parity tests GPU vs CPU (skipped automatically when no adapter).
+3. Determinism tests (byte-identical builds).
+4. CLI integration tests (`tests/` in tir-cli) on shipped Recipes.
+5. Headless viewport render smoke test (PNG written to target/, checked non-blank).
+6. UE headless import run (if UE present) — logged, not gating.
+7. `scripts/ci.sh`: fmt, clippy -D warnings, deny, test — run before every commit.
+
+## Research-driven additions considered for the plan
+- FastFlow-style GPU flow accumulation (Jain 2024) — deferred; CPU priority-flood + D8/MFD now.
+- "Preview fidelity" badge per simulation node — included in schema (cheap).
+- Plain-language synonyms in node search ("rain", "cliff", "river") — included.
+- Scale reference figure + 100 m grid in viewport — included if time.
