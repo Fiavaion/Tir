@@ -196,13 +196,19 @@ pub struct Session<'a> {
     gpu: &'a GpuBackend,
     encoder: Option<wgpu::CommandEncoder>,
     dispatches: u32,
+    /// Bind groups (with their uniform buffer) keyed by kernel, params and buffer set, so a
+    /// simulation that alternates between two ping-pong configurations reuses them.
+    bind_groups: HashMap<(String, Vec<u8>, Vec<u64>), wgpu::BindGroup>,
 }
 
 /// A GPU storage buffer of f32 (or packed vec2/vec4) elements.
 pub struct Buf {
     buffer: wgpu::Buffer,
     len: u64,
+    id: u64,
 }
+
+static NEXT_BUF_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl<'a> Session<'a> {
     pub fn new(gpu: &'a GpuBackend) -> Self {
@@ -210,6 +216,7 @@ impl<'a> Session<'a> {
             gpu,
             encoder: Some(gpu.device.create_command_encoder(&Default::default())),
             dispatches: 0,
+            bind_groups: HashMap::new(),
         }
     }
 
@@ -229,6 +236,7 @@ impl<'a> Session<'a> {
         Buf {
             buffer,
             len: bytes.len() as u64,
+            id: NEXT_BUF_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -248,36 +256,45 @@ impl<'a> Session<'a> {
     ) {
         use wgpu::util::DeviceExt;
         let pipeline = self.gpu.pipeline(name, wgsl);
-        let mut pbytes = params.to_vec();
-        while !pbytes.len().is_multiple_of(16) {
-            pbytes.push(0);
+        let key = (
+            name.to_string(),
+            params.to_vec(),
+            bufs.iter().map(|b| b.id).collect::<Vec<_>>(),
+        );
+        if !self.bind_groups.contains_key(&key) {
+            let mut pbytes = params.to_vec();
+            while !pbytes.len().is_multiple_of(16) {
+                pbytes.push(0);
+            }
+            let ubuf = self
+                .gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("params"),
+                    contents: &pbytes,
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let mut entries = vec![wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ubuf.as_entire_binding(),
+            }];
+            for (i, b) in bufs.iter().enumerate() {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 1 + i as u32,
+                    resource: b.buffer.as_entire_binding(),
+                });
+            }
+            let bg = self
+                .gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(name),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: &entries,
+                });
+            self.bind_groups.insert(key.clone(), bg);
         }
-        let ubuf = self
-            .gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("params"),
-                contents: &pbytes,
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: ubuf.as_entire_binding(),
-        }];
-        for (i, b) in bufs.iter().enumerate() {
-            entries.push(wgpu::BindGroupEntry {
-                binding: 1 + i as u32,
-                resource: b.buffer.as_entire_binding(),
-            });
-        }
-        let bg = self
-            .gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(name),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &entries,
-            });
+        let bg = &self.bind_groups[&key];
         let enc = self.encoder.as_mut().expect("session finished");
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -285,12 +302,12 @@ impl<'a> Session<'a> {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&pipeline);
-            pass.set_bind_group(0, &bg, &[]);
+            pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
         }
         self.dispatches += 1;
         // Submit periodically so command buffers stay small and the GPU starts early.
-        if self.dispatches.is_multiple_of(64) {
+        if self.dispatches.is_multiple_of(256) {
             self.flush();
         }
     }
