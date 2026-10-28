@@ -1,0 +1,19 @@
+[package]
+name = "tir-viewport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "wgpu terrain renderer for Tír: displaced grid, hillshade, overlays, 2D contour view"
+
+[dependencies]
+tir-core.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+anyhow.workspace = true
+pollster.workspace = true
+
+[dev-dependencies]
+tir-nodes.workspace = true
+tir-hal.workspace = true
+png.workspace = true
