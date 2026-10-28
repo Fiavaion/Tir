@@ -16,6 +16,8 @@ pub struct CookRequest {
     /// Nodes to render 64² thumbnails for, after the main cook.
     pub thumbs: Vec<NodeId>,
     pub thumb_res: u32,
+    /// A colour-producing node to cook at preview resolution for the viewport.
+    pub colour_node: Option<NodeId>,
 }
 
 pub struct CookResponse {
@@ -23,6 +25,7 @@ pub struct CookResponse {
     pub result: Result<Vec<Value>, CookError>,
     pub stats: EngineStats,
     pub thumbs: Vec<(NodeId, Value)>,
+    pub colour: Option<Value>,
     pub millis: f64,
 }
 
@@ -62,6 +65,20 @@ impl CookWorker {
                     if matches!(result, Err(CookError::Cancelled)) {
                         continue;
                     }
+                    let colour = req
+                        .colour_node
+                        .and_then(|cn| {
+                            engine
+                                .cook(
+                                    &req.graph,
+                                    cn,
+                                    &req.target,
+                                    &token,
+                                    req.project_dir.as_deref(),
+                                )
+                                .ok()
+                        })
+                        .and_then(|(v, _)| v.into_iter().find(|v| matches!(v, Value::Colour(_))));
                     let millis = t0.elapsed().as_secs_f64() * 1000.0;
                     let mut thumbs = Vec::new();
                     let tt = CookTarget::square(req.thumb_res, req.target.extent);
@@ -81,6 +98,7 @@ impl CookWorker {
                         result,
                         stats,
                         thumbs,
+                        colour,
                         millis,
                     });
                 }

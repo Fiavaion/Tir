@@ -44,6 +44,8 @@ pub struct Core {
     pub beginner_palette: bool,
     pub search: String,
     pub replay: Option<ReplayState>,
+    /// Bumps when a project is loaded, so the canvas view state starts fresh.
+    pub load_count: u64,
 }
 
 pub struct ReplayState {
@@ -160,6 +162,7 @@ impl Core {
         self.solo = None;
         self.thumbs.clear();
         self.replay = None;
+        self.load_count += 1;
         self.structure_rev += 1;
         self.cook_rev += 1;
     }
@@ -212,6 +215,7 @@ impl TirApp {
             beginner_palette: true,
             search: String::new(),
             replay: None,
+            load_count: 0,
         };
         // Open the first Recipe so the app never starts empty.
         if let Ok(p) = open_recipe("rolling-hills") {
@@ -237,6 +241,25 @@ impl TirApp {
             preview_res: 512,
         };
         app.learn.reload(&app.core.project);
+        // Unattended smoke tests: TIR_START=graph|replay|lessons opens that view at launch.
+        match std::env::var("TIR_START").as_deref() {
+            Ok("graph") => app.show_graph = true,
+            Ok("replay") => {
+                app.show_graph = true;
+                app.core.replay = Some(ReplayState {
+                    pos: 4,
+                    playing: false,
+                    speed: 1.0,
+                    last_tick: 0.0,
+                    graph: Graph::new(),
+                });
+            }
+            Ok("lessons") => {
+                app.show_graph = true;
+                app.learn.visible = true;
+            }
+            _ => {}
+        }
         app
     }
 
@@ -262,6 +285,16 @@ impl TirApp {
                     .is_some_and(|s| !s.outputs.is_empty())
             })
             .collect();
+        let colour_node = graph.topo_order().into_iter().rev().find(|id| {
+            self.core
+                .registry
+                .schema(&graph.nodes[id].type_id)
+                .is_some_and(|s| {
+                    s.outputs
+                        .first()
+                        .is_some_and(|o| o.kind == tir_core::DataKind::Colour)
+                })
+        });
         self.worker.request(CookRequest {
             rev: self.core.cook_rev,
             graph,
@@ -270,6 +303,7 @@ impl TirApp {
             project_dir: self.core.project.dir.clone(),
             thumbs,
             thumb_res: 64,
+            colour_node,
         });
     }
 
@@ -291,7 +325,10 @@ impl TirApp {
             self.last_nodes_cooked = resp.stats.cooked;
             match resp.result {
                 Ok(v) => {
-                    self.colour_result = None;
+                    self.colour_result = match resp.colour {
+                        Some(Value::Colour(c)) => Some(c),
+                        _ => None,
+                    };
                     self.result = Some(v);
                     self.viewport.dirty = true;
                     self.core.status.clear();
@@ -310,13 +347,6 @@ impl TirApp {
                         );
                         self.core.thumbs.insert(id, t);
                     }
-                }
-                // Keep the colour preview from the first colour node for the viewport.
-                if let Value::Colour(c) = &v
-                    && self.colour_result.is_none()
-                {
-                    self.colour_result = Some(c.clone());
-                    self.viewport.dirty = true;
                 }
             }
             ctx.request_repaint();
@@ -434,16 +464,16 @@ impl eframe::App for TirApp {
         self.handle_shortcuts(&ctx);
         self.step_replay(&ctx);
         self.poll_cook(&ctx);
+        self.sync_snarl();
 
         panels::menu_bar(self, ui);
         panels::status_bar(self, ui);
 
         if self.show_graph {
             panels::right_panel(self, ui);
-            let reveal = ctx.animate_bool_with_time(egui::Id::new("reveal"), self.show_graph, 1.0);
             egui::Panel::bottom("canvas")
                 .resizable(true)
-                .default_size(380.0 * reveal.max(0.05))
+                .default_size(400.0)
                 .show(ui, |ui| {
                     canvas::show(self, ui);
                 });

@@ -3,7 +3,7 @@
 //! so the same code drives the egui viewport and the headless screenshot test.
 
 use bytemuck::{Pod, Zeroable};
-use glam::camera::rh::{proj::vulkan as proj, view};
+use glam::camera::rh::{proj::directx as proj, view};
 use glam::{Mat4, Vec3};
 use tir_core::{ColourField, Field};
 
