@@ -161,6 +161,23 @@ def find_patch(label):
     return None, None
 
 
+def warn_z_range(land, meta):
+    """The patch writes absolute metres; warn when the landscape's Z range cannot hold them.
+    A landscape at Z scale S and location z0 spans z0 - 2.56 m*S .. z0 + 2.56 m*S."""
+    try:
+        lo, hi = float(meta["height_min_m"]), float(meta["height_max_m"])
+        t = land.get_actor_transform()
+        z0 = t.translation.z / 100.0
+        half = 256.0 * t.scale3d.z / 100.0
+        if lo < z0 - half or hi > z0 + half:
+            need = (hi - lo) * 100.0 / 512.0 * 1.0001
+            log("WARNING: landscape Z range %.0f..%.0f m cannot hold the export %.0f..%.0f m; heights will clamp. "
+                "Set the landscape Location Z to %.0f cm and Scale Z to %.2f (see the .unreal-import.md)."
+                % (z0 - half, z0 + half, lo, hi, (lo + hi) / 2.0 * 100.0, need))
+    except Exception as e:
+        log("z-range check skipped: %s" % e)
+
+
 def apply_patch(land, tex, meta, world):
     """Primary path: a LandscapeTexturePatch on its own edit layer (non-destructive)."""
     ext_cm = [float(v) * 100.0 for v in meta["extent"]["size_m"]]
@@ -271,6 +288,7 @@ def do_import(sidecar, log_path):
         return False
     land = lands[0]
     log("using landscape %s" % land.get_name())
+    warn_z_range(land, meta)
     world = get_world()
     tex = step("import png", lambda: unreal.RenderingLibrary.import_file_as_texture2d(world, png))
     if tex is None:
