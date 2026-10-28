@@ -22,6 +22,14 @@ for a in ls:
     except Exception as e:
         unreal.log(f"TIRRUN inspect failed: {e}")
 sidecar = os.path.join(here, "out", "alpine-range.json")
+if os.environ.get("TIR_FIT"):  # test only: fit the sample landscape to the sidecar's recommended import transform
+    import json
+    _u = json.load(open(sidecar))["ue"]
+    for a in ls:
+        if isinstance(a, unreal.Landscape):
+            a.set_actor_transform(unreal.Transform(unreal.Vector(0, 0, _u["location_z_cm"]), unreal.Rotator(0, 0, 0),
+                unreal.Vector(_u["xy_scale"], _u["xy_scale"], _u["z_scale"])), False, False)
+            unreal.log(f"TIRRUN fitted landscape {a.get_actor_transform()}")
 mode = os.environ.get("TIR_MODE", "probe")
 sys.argv = ["tir_import.py", sidecar] + (["--probe"] if mode == "probe" else [])
 os.environ["TIR_SIDECAR"] = sidecar

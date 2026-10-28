@@ -72,12 +72,10 @@ def find_landscapes():
 def layer_names(landscape):
     names = []
     for layer in landscape.get_edit_layers_bp() or []:
-        n = None
         try:
-            n = str(layer.get_editor_property("name"))
+            names.append(str(layer.get_name()))
         except Exception:
-            n = str(layer)
-        names.append(n)
+            names.append(str(layer))
     return names
 
 
@@ -234,17 +232,26 @@ def verify(land, world):
     names = step("layer names", lambda: layer_names(land), [])
     log("edit layers after import: %s" % names)
     def sample():
-        step("force_layers_full_update", land.force_layers_full_update)
         log("landscape transform=%s" % land.get_actor_transform())
-        rt = unreal.RenderingLibrary.create_render_target2d(
-            world, 512, 512, unreal.TextureRenderTargetFormat.RTF_RGBA16F)
-        ok = land.landscape_export_heightmap_to_render_target(rt, True)
-        vals = []
-        for y in range(5):
-            for x in range(5):
-                c = unreal.RenderingLibrary.read_render_target_raw_uv(world, rt, x / 4.0, y / 4.0)
-                vals.append((round(c.r, 4), round(c.g, 4)))
+        # the layer stack settles over a couple of updates; re-export until something non-zero shows up
+        for attempt in range(4):
+            step("force_layers_full_update", land.force_layers_full_update)
+            rt = unreal.RenderingLibrary.create_render_target2d(
+                world, 512, 512, unreal.TextureRenderTargetFormat.RTF_RGBA16F)
+            ok = land.landscape_export_heightmap_to_render_target(rt, True)
+            vals = []
+            for y in range(5):
+                for x in range(5):
+                    c = unreal.RenderingLibrary.read_render_target_raw_uv(world, rt, x / 4.0, y / 4.0)
+                    vals.append((round(c.r, 4), round(c.g, 4)))
+            if any(v != (0.0, 0.0) for v in vals):
+                break
+        log("export attempt %d" % (attempt + 1))
         log("heightmap export ok=%s samples(rg, row-major 5x5)=%s" % (ok, vals))
+        t = land.get_actor_transform()
+        metres = [round((t.translation.z + ((r * 255 * 256 + g * 255) - 32768) / 128.0 * t.scale3d.z) / 100.0, 1)
+                  for r, g in vals]
+        log("decoded world height (m), 5x5 row-major=%s" % metres)
     step("verify export", sample)
 
 
