@@ -1,9 +1,13 @@
 //! The Assistant panel: ask in plain language, see the proposed edits, apply them as one
-//! undoable step. The model runs on a background thread; the UI never waits on it.
+//! undoable step. The model runs on a background thread; the UI never waits on it. When
+//! looking is on, the same thread renders the result and a vision model judges it; the panel
+//! shows that picture and the verdict.
 
 use crate::{Mode, TirApp};
 use egui::Ui;
 use std::sync::mpsc::{Receiver, channel};
+use tir_ai::look::{Look, Outcome};
+use tir_ai::secrets::SecretStore;
 use tir_ai::{AiSettings, ChatMessage, Plan, ProviderKind, Reply};
 use tir_core::Action;
 
@@ -13,11 +17,15 @@ pub struct AssistantState {
     pub input: String,
     pub history: Vec<ChatMessage>,
     pub pending: Option<(Reply, Plan)>,
+    /// The picture the assistant judged for the pending plan, with its verdict.
+    look: Option<(Look, egui::TextureHandle)>,
+    notes: Vec<String>,
     pub busy: bool,
     pub error: String,
     pub models: Vec<String>,
     pub show_settings: bool,
-    rx: Option<Receiver<anyhow::Result<(Reply, Plan)>>>,
+    key_status: String,
+    rx: Option<Receiver<anyhow::Result<Outcome>>>,
 }
 
 impl AssistantState {
@@ -29,10 +37,13 @@ impl AssistantState {
             input: String::new(),
             history: vec![],
             pending: None,
+            look: None,
+            notes: vec![],
             busy: false,
             error: String::new(),
             models: vec![],
             show_settings: false,
+            key_status: String::new(),
             rx: None,
         }
     }
@@ -64,18 +75,36 @@ impl Default for AssistantState {
     }
 }
 
+fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .ok()?
+        .to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    Some(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
+}
+
 pub fn poll(app: &mut TirApp, ctx: &egui::Context) {
     let got = app.assistant.rx.as_ref().and_then(|rx| rx.try_recv().ok());
     if let Some(res) = got {
         app.assistant.rx = None;
         app.assistant.busy = false;
         match res {
-            Ok((reply, plan)) => {
-                app.assistant.history.push(ChatMessage {
-                    role: "assistant".into(),
-                    content: serde_json_reply(&reply),
+            Ok(out) => {
+                app.assistant
+                    .history
+                    .push(ChatMessage::assistant(serde_json_reply(&out.reply)));
+                app.assistant.look = out.look.and_then(|l| {
+                    let img = decode_png(&l.png)?;
+                    let tex = ctx.load_texture("assistant-look", img, Default::default());
+                    Some((l, tex))
                 });
-                app.assistant.pending = Some((reply, plan));
+                // Only the notes a student can act on; the retrieval line is for the CLI log.
+                app.assistant.notes = out
+                    .notes
+                    .into_iter()
+                    .filter(|n| !n.starts_with("examples by"))
+                    .collect();
+                app.assistant.pending = Some((out.reply, out.plan));
             }
             Err(e) => app.assistant.error = format!("{e:#}"),
         }
@@ -96,10 +125,9 @@ fn send(app: &mut TirApp, ctx: &egui::Context) {
     app.assistant.input.clear();
     app.assistant.error.clear();
     app.assistant.pending = None;
-    app.assistant.history.push(ChatMessage {
-        role: "user".into(),
-        content: q,
-    });
+    app.assistant.look = None;
+    app.assistant.notes.clear();
+    app.assistant.history.push(ChatMessage::user(q));
     // Keep the conversation short: the graph is re-sent in the system prompt each turn.
     let n = app.assistant.history.len();
     if n > 8 {
@@ -108,7 +136,8 @@ fn send(app: &mut TirApp, ctx: &egui::Context) {
     let settings = app.assistant.settings.clone();
     let registry = app.core.registry.clone();
     let graph = app.core.graph().clone();
-    let extent = app.core.project.meta.extent.size_m[0];
+    let meta = app.core.project.meta.clone();
+    let dir = app.core.project.dir.clone();
     let teaching = app.core.mode == Mode::Learning;
     let range = app.height_range();
     let history = app.assistant.history.clone();
@@ -119,9 +148,24 @@ fn send(app: &mut TirApp, ctx: &egui::Context) {
     std::thread::Builder::new()
         .name("tir-assistant".into())
         .spawn(move || {
-            let r = tir_ai::ask(
-                &settings, &registry, &graph, extent, range, teaching, &history,
-            );
+            let job = tir_ai::Job {
+                registry: &registry,
+                graph: &graph,
+                extent_m: meta.extent.size_m[0],
+                height_range: range,
+                teaching,
+            };
+            // The look renders with its own GPU device on this thread, never the UI's.
+            let r = if settings.look {
+                let engine = tir_cli::make_engine(false);
+                let opts = tir_cli::snapshot::SnapshotOptions::assistant();
+                let render = |g: &tir_core::Graph| {
+                    tir_cli::snapshot::render_png(&engine, g, &meta, dir.as_deref(), &opts)
+                };
+                tir_ai::ask(&settings, &job, &history, Some(&render))
+            } else {
+                tir_ai::ask(&settings, &job, &history, None)
+            };
             let _ = tx.send(r);
             ctx2.request_repaint();
         })
@@ -135,7 +179,7 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     egui::Panel::bottom("assistant")
         .resizable(true)
-        .default_size(220.0)
+        .default_size(260.0)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Assistant");
@@ -159,6 +203,18 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
                         app.assistant.refresh_models();
                     }
                 }
+                if ui
+                    .checkbox(
+                        &mut app.assistant.settings.look,
+                        "Let the assistant look at the result",
+                    )
+                    .on_hover_text(
+                        "After planning, render the terrain and let a model that can see check it matches your request; one correction if not.",
+                    )
+                    .changed()
+                {
+                    app.assistant.save_settings();
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("✕").clicked() {
                         app.assistant.open = false;
@@ -166,6 +222,8 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
                     if ui.small_button("Clear").clicked() {
                         app.assistant.history.clear();
                         app.assistant.pending = None;
+                        app.assistant.look = None;
+                        app.assistant.notes.clear();
                         app.assistant.error.clear();
                     }
                 });
@@ -192,7 +250,11 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
                     if app.assistant.busy {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("thinking…");
+                            ui.label(if app.assistant.settings.look {
+                                "thinking, then looking at the result…"
+                            } else {
+                                "thinking…"
+                            });
                         });
                     }
                     if !app.assistant.error.is_empty() {
@@ -200,6 +262,34 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
                             egui::Color32::from_rgb(220, 90, 70),
                             &app.assistant.error,
                         );
+                    }
+                    for n in &app.assistant.notes {
+                        ui.label(egui::RichText::new(n).weak());
+                    }
+                    if let Some((l, tex)) = &app.assistant.look {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Image::new(tex)
+                                    .fit_to_exact_size(egui::vec2(288.0, 180.0))
+                                    .alt_text("The picture the assistant judged"),
+                            );
+                            let colour = if l.verdict.matches {
+                                egui::Color32::from_rgb(110, 180, 110)
+                            } else {
+                                egui::Color32::from_rgb(200, 150, 60)
+                            };
+                            ui.vertical(|ui| {
+                                ui.colored_label(colour, tir_ai::look::verdict_line(l));
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Judged by {}. The picture shows the result with the proposed changes.",
+                                        l.model
+                                    ))
+                                    .weak(),
+                                );
+                            });
+                        });
                     }
                     let mut apply = false;
                     let mut discard = false;
@@ -238,6 +328,7 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
                     }
                     if discard {
                         app.assistant.pending = None;
+                        app.assistant.look = None;
                     }
                 });
             ui.horizontal(|ui| {
@@ -298,8 +389,11 @@ fn settings_ui(app: &mut TirApp, ui: &mut Ui) {
                         }
                     });
             });
+            if let Err(e) = tir_ai::check_local_url(&s.ollama_url) {
+                ui.colored_label(egui::Color32::from_rgb(220, 90, 70), format!("{e:#}"));
+            }
             ui.label(
-                egui::RichText::new("Nothing leaves this computer. Needs the Ollama app running with a model pulled.")
+                egui::RichText::new("Nothing leaves this computer. Needs the Ollama app running with a model pulled. To look at results it needs a model that can see (qwen3.6, gemma4, qwen2.5vl, llava).")
                     .weak(),
             );
             if ui.small_button("Refresh models").clicked() {
@@ -310,20 +404,34 @@ fn settings_ui(app: &mut TirApp, ui: &mut Ui) {
             }
         }
         ProviderKind::Claude => {
+            let mut save_key = false;
             ui.horizontal(|ui| {
                 ui.label("Model");
                 changed |= ui.text_edit_singleline(&mut s.claude_model).changed();
                 ui.label("API key");
-                changed |= ui
-                    .add(egui::TextEdit::singleline(&mut s.claude_api_key).password(true))
-                    .changed();
+                let r = ui.add(egui::TextEdit::singleline(&mut s.claude_api_key).password(true));
+                save_key |= r.lost_focus();
+                save_key |= ui.small_button("Save key").clicked();
             });
             ui.label(
                 egui::RichText::new(
-                    "Your request, the node list and the current graph (not the terrain data) are sent to Anthropic. The key is stored in ~/Documents/Tir/settings.toml.",
+                    "Your request, the node list, the current graph and, when looking is on, small pictures of the terrain are sent to Anthropic. The key is kept in your macOS Keychain (item \"Tir Claude API key\"), not in the settings file.",
                 )
                 .weak(),
             );
+            if !app.assistant.key_status.is_empty() {
+                ui.label(egui::RichText::new(&app.assistant.key_status).weak());
+            }
+            if save_key {
+                app.assistant.key_status =
+                    match tir_ai::secrets::Keychain.set(&app.assistant.settings.claude_api_key) {
+                        Ok(()) if app.assistant.settings.claude_api_key.trim().is_empty() => {
+                            "Key removed from the Keychain.".into()
+                        }
+                        Ok(()) => "Key saved in the Keychain.".into(),
+                        Err(e) => format!("Could not save the key: {e:#}"),
+                    };
+            }
             if changed {
                 app.assistant.save_settings();
             }

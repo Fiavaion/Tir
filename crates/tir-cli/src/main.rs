@@ -125,6 +125,12 @@ enum Cmd {
         /// Model name (an Ollama tag or a Claude model id).
         #[arg(long)]
         model: Option<String>,
+        /// Do not render the result for a vision model to judge.
+        #[arg(long)]
+        no_look: bool,
+        /// Save the picture the vision model judged to this PNG.
+        #[arg(long)]
+        look_out: Option<PathBuf>,
     },
     /// Render a project with the viewport renderer to a PNG (headless screenshot).
     Snapshot {
@@ -187,13 +193,6 @@ fn main() -> Result<()> {
             set,
         } => {
             let p = Project::load(&project)?;
-            let view = &p.meta.view;
-            let yaw = yaw.or(view.yaw).unwrap_or(45.0);
-            let pitch = pitch.or(view.pitch).unwrap_or(30.0);
-            let distance = distance.or(view.distance).unwrap_or(1.1);
-            let sun_alt = sun_alt.or(view.sun_altitude).unwrap_or(30.0);
-            let sun_az = sun_az.or(view.sun_azimuth).unwrap_or(300.0);
-            let haze = haze.or(view.haze).unwrap_or(1.0);
             let engine = make_engine(false);
             let mut graph = p.graph.clone();
             for s in &set {
@@ -204,90 +203,23 @@ fn main() -> Result<()> {
                     .params
                     .insert(name, v);
             }
-            let node = graph.result_node().context("no nodes")?;
-            let target = CookTarget::square(res, p.meta.extent);
-            let cancel = CancelToken::new();
-            let (values, _) = engine.cook(&graph, node, &target, &cancel, p.dir.as_deref())?;
-            let field = values
-                .first()
-                .and_then(|v| v.field())
-                .context("no height")?;
-            let colour_node = graph.topo_order().into_iter().rev().find(|id| {
-                engine
-                    .registry
-                    .schema(&graph.nodes[id].type_id)
-                    .is_some_and(|s| {
-                        s.outputs
-                            .first()
-                            .is_some_and(|o| o.kind == tir_core::DataKind::Colour)
-                    })
-            });
-            let colour = match colour_node {
-                Some(cn) if !no_colour => engine
-                    .cook(&graph, cn, &target, &cancel, p.dir.as_deref())
-                    .ok()
-                    .and_then(|(cv, _)| cv.into_iter().next())
-                    .and_then(|v| v.colour().cloned()),
-                _ => None,
+            let opts = tir_cli::snapshot::SnapshotOptions {
+                res,
+                width,
+                height,
+                biome,
+                yaw,
+                pitch,
+                distance,
+                sun_alt,
+                sun_az,
+                haze,
+                water,
+                no_colour,
             };
-            let gpu = engine
-                .backend
-                .as_ref()
-                .and_then(|b| b.as_any().downcast_ref::<tir_hal::GpuBackend>())
-                .context("snapshot needs a GPU")?;
-            let (device, queue) = (&gpu.device, &gpu.queue);
-            let mut r = tir_viewport::TerrainRenderer::new(
-                device,
-                tir_viewport::wgpu::TextureFormat::Rgba8Unorm,
-            );
-            let water_node = graph.topo_order().into_iter().rev().find(|id| {
-                engine
-                    .registry
-                    .schema(&graph.nodes[id].type_id)
-                    .is_some_and(|s| s.outputs.iter().any(|o| o.name == "water"))
-            });
-            let water_field = water_node.and_then(|wn| {
-                let schema = engine.registry.schema(&graph.nodes[&wn].type_id)?;
-                let pin = schema.outputs.iter().position(|o| o.name == "water")?;
-                engine
-                    .cook(&graph, wn, &target, &cancel, p.dir.as_deref())
-                    .ok()
-                    .and_then(|(v, _)| v.into_iter().nth(pin))
-                    .and_then(|v| v.field().cloned())
-            });
-            r.upload(
-                device,
-                queue,
-                field,
-                colour.as_deref(),
-                None,
-                water_field.as_deref(),
-            );
-            let size = p.meta.extent.size_m[0];
-            let (lo, hi) = field.min_max();
-            let mut cam = tir_viewport::Camera::for_terrain(size, (lo + hi) * 0.5);
-            cam.yaw = yaw.to_radians();
-            cam.pitch = pitch.to_radians();
-            cam.distance = size * distance;
-            let mut settings = tir_viewport::ViewSettings {
-                sun_altitude_deg: sun_alt,
-                sun_azimuth_deg: sun_az,
-                ..Default::default()
-            };
-            settings.fog *= haze;
-            if let Some(b) = biome {
-                settings.biome = tir_viewport::Biome::ALL
-                    .into_iter()
-                    .find(|x| x.label().eq_ignore_ascii_case(&b))
-                    .context("unknown biome")?;
-            }
-            if let Some(w) = water {
-                settings.water_level_m = w;
-            }
-            let img = r.render_to_image(device, queue, width, height, &cam, &settings)?;
-            let mut enc = png::Encoder::new(std::fs::File::create(&out)?, width, height);
-            enc.set_color(png::ColorType::Rgba);
-            enc.write_header()?.write_image_data(&img)?;
+            let bytes =
+                tir_cli::snapshot::render_png(&engine, &graph, &p.meta, p.dir.as_deref(), &opts)?;
+            std::fs::write(&out, bytes)?;
             println!("wrote {}", out.display());
         }
         Cmd::New { dir, recipe, scene } => {
@@ -445,6 +377,8 @@ fn main() -> Result<()> {
             apply,
             provider,
             model,
+            no_look,
+            look_out,
         } => {
             let mut p = Project::load(&project)?;
             let reg = tir_nodes::shared_registry();
@@ -478,10 +412,7 @@ fn main() -> Result<()> {
                     .context("Ollama has no models; `ollama pull` one first")?;
             }
             eprintln!("asking {}…", tir_ai::provider(&settings).name());
-            let history = vec![tir_ai::ChatMessage {
-                role: "user".into(),
-                content: request,
-            }];
+            let history = vec![tir_ai::ChatMessage::user(request)];
             let extent = p.meta.extent.size_m[0];
             // A quick low-resolution cook gives the model the height range it is working in.
             let range = p.graph.output.and_then(|out| {
@@ -497,9 +428,45 @@ fn main() -> Result<()> {
                     .ok()
                     .and_then(|(v, _)| v.first().and_then(|x| x.field().map(|f| f.min_max())))
             });
-            let (reply, plan) =
-                tir_ai::ask(&settings, &reg, &p.graph, extent, range, false, &history)?;
+            if no_look {
+                settings.look = false;
+            }
+            let job = tir_ai::Job {
+                registry: &reg,
+                graph: &p.graph,
+                extent_m: extent,
+                height_range: range,
+                teaching: false,
+            };
+            let engine = make_engine(false);
+            let opts = tir_cli::snapshot::SnapshotOptions::assistant();
+            let render = |g: &tir_core::Graph| {
+                tir_cli::snapshot::render_png(&engine, g, &p.meta, p.dir.as_deref(), &opts)
+            };
+            let started = std::time::Instant::now();
+            let outcome = tir_ai::ask(&settings, &job, &history, Some(&render))?;
+            let (reply, plan) = (outcome.reply, outcome.plan);
+            for n in &outcome.notes {
+                eprintln!("note: {n}");
+            }
             println!("{}", reply.say);
+            if let Some(l) = &outcome.look {
+                println!("{} [{}]", tir_ai::look::verdict_line(l), l.model);
+                if let Some(path) = &look_out {
+                    std::fs::write(path, &l.png)?;
+                    println!("judged picture: {}", path.display());
+                }
+            }
+            let stages: Vec<String> = outcome
+                .timings
+                .iter()
+                .map(|(s, t)| format!("{s} {t:.1}s"))
+                .collect();
+            eprintln!(
+                "timings: {} (total {:.1}s)",
+                stages.join(", "),
+                started.elapsed().as_secs_f32()
+            );
             for w in &plan.warnings {
                 println!("warning: {w}");
             }
