@@ -17,6 +17,7 @@ LOG = []
 PATCH_LABEL = "TirPatch"
 LAYER_DIR = "/Game/Tir/Layers"
 MATERIAL_PATH = "/Game/Tir/M_TirLayers"
+PATCH_TEX_DIR = "/Game/Tir/Patches"
 SEED_LABEL = "TirLayerSeed"
 # Save the layer infos and the material Tir creates, so the student's level never points at unsaved assets.
 # The headless test turns this off to leave the probe project untouched.
@@ -268,6 +269,64 @@ def no_layer_dialog():
         return lambda: None
 
 
+def inside(folder, rel):
+    """`rel` resolved under `folder`, refusing anything that escapes it (`..`, absolute paths, symlinks out).
+    File names in latest.json and the sidecar are untrusted input."""
+    base = os.path.realpath(folder)
+    path = os.path.realpath(os.path.join(base, rel))
+    if not rel or os.path.isabs(rel) or os.path.commonpath([base, path]) != base or path == base:
+        raise ValueError("refusing a file outside the push folder: %r" % rel)
+    return path
+
+
+def layer_name_ok(name):
+    """Layer names go into asset paths and T3D text, so only plain names are accepted."""
+    return isinstance(name, str) and 0 < len(name) <= 64 and name.replace("_", "").isalnum() and name.isascii()
+
+
+def patch_texture_dir(ue):
+    layer = ue.get("edit_layer")
+    return "%s/%s" % (PATCH_TEX_DIR, layer if layer_name_ok(layer) else "Tir")
+
+
+def patch_texture(png, name, ue):
+    """The patch's texture as a real asset, /Game/Tir/Patches/<edit layer>/<name>, re-imported over the same
+    asset on every push. A texture from RenderingLibrary.import_file_as_texture2d lives in /Engine/Transient
+    and is gone when the level is saved and reopened, taking the Tir layer with it."""
+    task = unreal.AssetImportTask()
+    for key, value in (("filename", png), ("destination_path", patch_texture_dir(ue)), ("destination_name", name),
+                       ("replace_existing", True), ("automated", True), ("save", False)):
+        task.set_editor_property(key, value)
+    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+    paths = list(task.get_editor_property("imported_object_paths") or [])
+    tex = unreal.EditorAssetLibrary.load_asset(paths[0]) if paths else None
+    if not isinstance(tex, unreal.Texture2D):
+        raise RuntimeError("importing %s gave %s" % (png, tex))
+    tex.set_editor_property("srgb", False)
+    tex.set_editor_property("compression_settings", pick(unreal.TextureCompressionSettings, "TC_GRAYSCALE", "TC_HDR"))
+    tex.set_editor_property("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
+    save_asset(tex)
+    return tex
+
+
+def finish_compiling():
+    """Wait for textures still compiling, so a landscape update does not merge a black patch texture.
+    The library comes from the Automation Utils plugin; without it the editor's own ticks catch up."""
+    lib = getattr(unreal, "AutomationUtilsBlueprintLibrary", None)
+    if lib is not None:
+        step("finish asset compilation", lib.finish_all_asset_compilation)
+
+
+def prune_weight_textures(ue, keep):
+    """Delete weightmap textures of layers the current push no longer has (no longer referenced)."""
+    keep = set("Weight_" + n for n in keep)
+    for path in step("list patch textures", lambda: unreal.EditorAssetLibrary.list_assets(
+            patch_texture_dir(ue), False, False), []) or []:
+        name = path.rsplit("/", 1)[-1].split(".")[0]
+        if name.startswith("Weight_") and name not in keep:
+            step("delete stale " + name, lambda path=path: unreal.EditorAssetLibrary.delete_asset(path))
+
+
 def set_notify(obj, name, value):
     """set_editor_property that always runs the owner's post-edit-change, even for an unchanged value."""
     try:
@@ -398,8 +457,12 @@ def apply_layers(land, comp, meta, folder, world):
     the landscape target layer of the same name (created with a layer info if the landscape lacks it).
     The landscape gets Tir's simple material only when it has none. Returns (layer names, warnings)."""
     layers = meta["ue"].get("layers") or []
+    bad = [l.get("name") for l in layers if not layer_name_ok(l.get("name"))]
+    if bad:
+        raise ValueError("refusing layer names that are not plain names: %r" % bad)
     if not layers:
         step("clear weight patches", comp.remove_all_weight_patches)
+        prune_weight_textures(meta["ue"], [])
         return [], []
     warnings = []
     infos = ensure_layer_infos(land, layers, folder)
@@ -434,19 +497,16 @@ def apply_layers(land, comp, meta, folder, world):
         n = l["name"]
         if n in lost:
             continue
-        tex = unreal.RenderingLibrary.import_file_as_texture2d(world, os.path.join(folder, l["file"]))
+        tex = step("import %s weightmap" % n, lambda: patch_texture(
+            inside(folder, str(l.get("file", ""))), "Weight_" + n, meta["ue"]))
         if tex is None:
             warnings.append("could not read the %s weightmap" % n)
             continue
-        step("weight texture srgb off", lambda: tex.set_editor_property("srgb", False))
-        step("weight texture grayscale", lambda: tex.set_editor_property(
-            "compression_settings", pick(unreal.TextureCompressionSettings, "TC_GRAYSCALE")))
-        step("weight texture no mips", lambda: tex.set_editor_property(
-            "mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS))
         comp.create_weight_patch(n, tex_mode, no_alpha)
         comp.set_weight_patch_texture_asset(n, tex)
         applied.append(n)
     log("weight patches: %s" % applied)
+    prune_weight_textures(meta["ue"], applied)
     for w in warnings:
         log("WARNING: " + w)
     return applied, warnings
@@ -529,6 +589,7 @@ def _apply_patch(land, tex, meta, world, folder):
     except Exception as exc:
         log("STEP FAILED: material layers: %s" % exc)
         painted, warnings = [], ["material layers were not applied: %s" % exc]
+    finish_compiling()
     comp.request_landscape_update()
     step("force_layers_full_update", land.force_layers_full_update)
     return painted, warnings
@@ -606,7 +667,7 @@ def do_import(sidecar, log_path, fit=False):
     if w:
         info["warnings"].append(w)
     world = get_world()
-    tex = step("import png", lambda: unreal.RenderingLibrary.import_file_as_texture2d(world, png))
+    tex = step("import png", lambda: patch_texture(png, "Height", ue))
     if tex is None:
         info["message"] = "could not import the png as a texture"
         log("FAILED: " + info["message"])
