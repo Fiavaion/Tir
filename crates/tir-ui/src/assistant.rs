@@ -26,6 +26,8 @@ pub struct AssistantState {
     pub show_settings: bool,
     key_status: String,
     rx: Option<Receiver<anyhow::Result<Outcome>>>,
+    /// The model list being fetched from Ollama off the UI thread.
+    models_rx: Option<Receiver<anyhow::Result<Vec<String>>>>,
 }
 
 impl AssistantState {
@@ -45,6 +47,7 @@ impl AssistantState {
             show_settings: false,
             key_status: String::new(),
             rx: None,
+            models_rx: None,
         }
     }
 
@@ -54,8 +57,25 @@ impl AssistantState {
         }
     }
 
+    /// Ask Ollama for its models on a background thread; `poll` picks up the answer.
     fn refresh_models(&mut self) {
-        match tir_ai::ollama_models(&self.settings.ollama_url) {
+        if self.models_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let url = self.settings.ollama_url.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(tir_ai::ollama_models(&url));
+        });
+        self.models_rx = Some(rx);
+    }
+
+    fn take_models(&mut self) {
+        let Some(res) = self.models_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return;
+        };
+        self.models_rx = None;
+        match res {
             Ok(m) => {
                 if self.settings.ollama_model.is_empty() || !m.contains(&self.settings.ollama_model)
                 {
@@ -84,6 +104,10 @@ fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
 }
 
 pub fn poll(app: &mut TirApp, ctx: &egui::Context) {
+    app.assistant.take_models();
+    if app.assistant.models_rx.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
     let got = app.assistant.rx.as_ref().and_then(|rx| rx.try_recv().ok());
     if let Some(res) = got {
         app.assistant.rx = None;
