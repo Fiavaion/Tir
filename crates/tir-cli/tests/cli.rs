@@ -119,3 +119,30 @@ fn overrides_change_the_output() {
     // A 1200 m plateau top instead of the Recipe's 420 m.
     assert!(s.height_max_m > 900.0, "{}", s.height_max_m);
 }
+
+#[test]
+fn lesson_check_on_a_scene_is_friendly_unless_required() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("massif.tir");
+    let st = tir()
+        .args(["new", proj.to_str().unwrap(), "--scene", "alpine-massif"])
+        .status()
+        .unwrap();
+    assert!(st.success());
+
+    let o = tir()
+        .args(["lesson-check", proj.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        "This project has no lessons yet."
+    );
+
+    let o = tir()
+        .args(["lesson-check", proj.to_str().unwrap(), "--require"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+}

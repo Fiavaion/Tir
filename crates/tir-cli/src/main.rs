@@ -84,7 +84,12 @@ enum Cmd {
         res: u32,
     },
     /// Validate a project's lesson scripts against its graph.
-    LessonCheck { project: PathBuf },
+    LessonCheck {
+        project: PathBuf,
+        /// Fail when the project has no lessons.
+        #[arg(long)]
+        require: bool,
+    },
     /// Write the zero-install Unreal Python script to a folder.
     UeScript { dir: PathBuf },
     /// Tile PNGs into one contact sheet (for reviewing many renders at once).
@@ -430,8 +435,12 @@ fn main() -> Result<()> {
             std::fs::write(&out, serde_json::to_string_pretty(&doc)?)?;
             println!("wrote {}", out.display());
         }
-        Cmd::LessonCheck { project } => {
-            for name in lesson_check(&project)? {
+        Cmd::LessonCheck { project, require } => {
+            let checked = lesson_check(&project, require)?;
+            if checked.is_empty() {
+                println!("This project has no lessons yet.");
+            }
+            for name in checked {
                 println!("ok  {name}");
             }
         }

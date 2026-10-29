@@ -194,13 +194,16 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                         .custom_formatter(|v, _| format!("{:.0}", v * 1e6)),
                 );
                 let mut water = app.viewport.settings.water_level_m.is_finite();
-                if ui.checkbox(&mut water, "Water").changed() {
+                if ui
+                    .checkbox(&mut water, "Sea level")
+                    .on_hover_text("A flat sea-level plane across the terrain. Rivers and lakes from the graph are separate and always shown.")
+                    .changed() {
                     app.viewport.settings.water_level_m = if water { 0.0 } else { f32::NEG_INFINITY };
                 }
                 if water {
                     ui.add(
                         egui::Slider::new(&mut app.viewport.settings.water_level_m, -500.0..=3000.0)
-                            .text("Water level (m)"),
+                            .text("Sea level (m)"),
                     );
                 }
                 ui.add(
@@ -259,17 +262,22 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                 {
                     app.assistant.open = !app.assistant.open;
                 }
-                let other = match app.core.mode {
-                    Mode::Learning => Mode::Standard,
-                    Mode::Standard => Mode::Learning,
-                };
-                if ui
-                    .small_button(format!("{} mode ▾", app.core.mode.label()))
-                    .on_hover_text(format!("Switch to {} mode", other.label()))
-                    .clicked()
-                {
-                    app.core.set_mode(other);
-                    app.show_graph = true;
+                // Segmented control; this row lays out right to left, so Standard is added first.
+                for m in [Mode::Standard, Mode::Learning] {
+                    let active = app.core.mode == m;
+                    let help = match m {
+                        Mode::Learning => "Learning mode: Simple view, lessons, Replay and the beginner palette.",
+                        Mode::Standard => "Standard mode: straight to the node graph with the full node library.",
+                    };
+                    if ui
+                        .selectable_label(active, m.label())
+                        .on_hover_text(help)
+                        .clicked()
+                        && !active
+                    {
+                        app.core.set_mode(m);
+                        app.show_graph = true;
+                    }
                 }
             });
         });
@@ -376,6 +384,13 @@ pub fn simple_panel(app: &mut TirApp, ui: &mut Ui) {
             ui.add_space(8.0);
             ui.separator();
             ui.label("Other Recipes");
+            if ui
+                .small_button("Browse all scenes…")
+                .on_hover_text("Open the picker with every Recipe and Scene")
+                .clicked()
+            {
+                app.picker.open = true;
+            }
             for r in tir_learn::all_recipes() {
                 if ui
                     .small_button(r.name)

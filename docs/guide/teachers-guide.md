@@ -115,7 +115,7 @@ To check that lessons still match the graph:
 tir lesson-check my.tir
 ```
 
-It prints `ok` or an error for each lesson file. A Scene prints "no lessons" and exits with an error, which is expected. Run it after you edit a graph, because a lesson points at nodes by number.
+It prints `ok` or an error for each lesson file. A Scene prints "This project has no lessons yet." and exits normally; add `--require` to make that an error. Run it after you edit a graph, because a lesson points at nodes by number.
 
 Lessons travel with the project. To get a project with lessons to study or copy, start from a Recipe:
 
