@@ -68,7 +68,9 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   `deposition` 0.3 mountains, 0.5 desert plains, 0.8–0.9 deltas and tundra. `detail` 0.6–0.9.
 - **rivers**: `min_area` in km² (0.3 dense streams, 1–3 rivers, 5–12 one trunk). `width` and
   `depth` grow with catchment. `valley` 0 narrow gorge … 1 flat valley floor (glacial trough,
-  glen). `fill` 0.05 dry wadi, 0.7–0.95 full.
+  glen). `fill` 0.05 dry wadi, 0.7–0.95 full. `lake_depth` (m): hollows a river passes
+  through fill as lakes up to this depth (default 30); 2 for streams only, 200–300 for a loch
+  or ribbon lake in a deep glacial basin.
 - **sea**: `level` in metres; `shore` is the beach width mask. Wire rivers' `water` (out 1)
   into its second input so river and sea water join.
 - **strata**: `thickness` 9–12 badlands, 22–45 mesas, 50–60 dolomite walls; `contrast` 0.8–0.9
@@ -97,8 +99,8 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 
 ## Pitfalls seen
 
-- Giant lakes in mountains = closed basins in the base shape. Tilt, fill_sinks, or lower
-  `curve`.
+- Giant lakes in mountains = closed basins in the base shape. Tilt, fill_sinks, lower
+  `curve`, or lower the rivers' `lake_depth`.
 - Everything white on a flat coastal plain = the beach band; keep the plain's relief above
   60 m or the sea a few metres below it.
 - A sea scene with no green: colour bands span the sea floor; set `sea_level` on surface_colour.

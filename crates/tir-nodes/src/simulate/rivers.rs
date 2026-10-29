@@ -15,6 +15,51 @@ fn vw_of(half_width: f32, valley: f32) -> f32 {
     half_width * (1.0 + 12.0 * valley)
 }
 
+/// Hollows a river runs through, no deeper than `max_depth`: the connected cells the sink fill
+/// raised, seeded from river cells. They hold a lake up to the spill level, with the terrain as
+/// its shore. Deeper basins are folds in the relief, not lakes; the river runs along their floor.
+fn lakes(
+    filled: &[f32],
+    src: &[f32],
+    inside: &[bool],
+    max_depth: f32,
+    w: usize,
+    h: usize,
+) -> Vec<bool> {
+    let wet = |i: usize| filled[i] - src[i] > 0.5;
+    let mut lake = vec![false; w * h];
+    let mut seen = vec![false; w * h];
+    for seed in 0..w * h {
+        if seen[seed] || !inside[seed] || !wet(seed) {
+            continue;
+        }
+        seen[seed] = true;
+        let (mut todo, mut cells, mut deepest) = (vec![seed], vec![], 0.0f32);
+        while let Some(i) = todo.pop() {
+            cells.push(i);
+            deepest = deepest.max(filled[i] - src[i]);
+            let (x, y) = (i % w, i / w);
+            for (ok, j) in [
+                (x > 0, i.wrapping_sub(1)),
+                (x + 1 < w, i + 1),
+                (y > 0, i.wrapping_sub(w)),
+                (y + 1 < h, i + w),
+            ] {
+                if ok && !seen[j] && wet(j) {
+                    seen[j] = true;
+                    todo.push(j);
+                }
+            }
+        }
+        if deepest <= max_depth {
+            for i in cells {
+                lake[i] = true;
+            }
+        }
+    }
+    lake
+}
+
 pub struct RiverResult {
     pub height: Field,
     pub water: Field,
@@ -31,6 +76,7 @@ pub fn rivers(
     depth: f32,
     valley: f32,
     fill: f32,
+    lake_depth: f32,
 ) -> RiverResult {
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
@@ -81,6 +127,14 @@ pub fn rivers(
             level[i] = level[i].max(level[r]);
         }
     }
+    // Outside lakes the surface keeps to the ground: filling a deep basin to its spill level
+    // would leave a river hanging hundreds of metres above the basin floor.
+    let lake = lakes(&filled.data, &src.data, &inside, lake_depth, w, hh);
+    for i in 0..n {
+        if inside[i] && !lake[i] {
+            level[i] = level[i].min(src.data[i] - dep[i] * (1.0 - fill));
+        }
+    }
     // Parameters come from the nearest true river cell; the distance comes from a smoothed
     // outline of the channel, so the 45° steps of steepest-descent routing round off.
     let (_, idx) = nearest_to(&inside, w, hh);
@@ -105,6 +159,7 @@ pub fn rivers(
     let bank = 20.0f32.to_radians().tan();
     let mut height = src.data.clone();
     let mut water = vec![0.0f32; n];
+    let mut outside = vec![0.0f32; n];
     let mut rmask = vec![0.0f32; n];
     for c in 0..n {
         let s = idx[c] as usize;
@@ -126,10 +181,15 @@ pub fn rivers(
         // The water surface is extrapolated away from the channel, sloping down so it stays
         // hidden under the banks instead of flooding the next valley.
         let out = (d - hw).max(0.0);
+        outside[c] = out;
         let far = (d - vw_of(hw, valley) * 2.0).max(0.0);
         // Never far below the terrain: the viewport draws the water as a grid, and vertices
         // kilometres underground make triangles that cover the screen.
         water[c] = (lv - out * 0.12 - far * far * 0.05).max(hmin - 50.0);
+        if lake[c] {
+            water[c] = water[c].max(filled.data[c] - depth * (1.0 - fill));
+            outside[c] = 0.0;
+        }
     }
     let mk = |data: Vec<f32>| Field {
         w: src.w,
@@ -146,6 +206,15 @@ pub fn rivers(
     });
     let height = zip(&height, &carved, |h, c| h.min(c.max(h - 1.0)));
     let water = gaussian_blur(&mk(water), 1.0);
+    // Off the channel and its lakes the ground decides: where the land beside a river is lower
+    // than the river, the extrapolated surface would stand above it as a slab with sheer sides.
+    let water = zip3(&water, &height, &mk(outside), |w, h, out| {
+        if out > 0.0 {
+            w.min(h - 2.0 - out * 0.5).max(hmin - 50.0)
+        } else {
+            w
+        }
+    });
     let depth = zip(&water, &height, |w, h| (w - h).max(0.0));
     let dmax = depth.data.iter().cloned().fold(0.0f32, f32::max).max(1e-6);
     RiverResult {
@@ -218,6 +287,15 @@ node!(
         0.05,
         1.0,
         0.85
+    ))
+    .param(ParamSchema::float(
+        "lake_depth",
+        "Lakes up to",
+        "Hollows a river runs through fill as lakes when they are no deeper than this; deeper basins keep just the river.",
+        Unit::Metres,
+        0.0,
+        500.0,
+        30.0
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
@@ -228,6 +306,7 @@ node!(
             p_f32(p, "depth"),
             p_f32(p, "valley"),
             p_f32(p, "fill"),
+            p_f32(p, "lake_depth"),
         );
         let _ = ctx;
         Ok(vec![height(r.height), height(r.water), mask(r.rivers), mask(r.depth)])
@@ -248,7 +327,7 @@ mod tests {
             let dy = (y as f32 - 32.0).abs();
             x as f32 * 0.5 + dy * 2.0 + 100.0
         });
-        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85);
+        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0);
         let mid = |x: u32| (32 * w + x) as usize;
         // Channel carved and wet along the trough, with a water surface above the bed.
         assert!(r.height.data[mid(10)] < f.data[mid(10)]);
@@ -259,6 +338,62 @@ mod tests {
         // Hillside stays dry: water level below ground away from the valley.
         let hill = (4 * w + 60) as usize;
         assert!(r.water.data[hill] < r.height.data[hill]);
+    }
+
+    #[test]
+    fn no_water_stands_above_lower_land_beside_the_river() {
+        // A river trough at y = 20 next to a basin 40 m lower: the basin must stay dry instead
+        // of carrying the river's surface across as a slab with sheer sides.
+        let (w, h) = (96u32, 64u32);
+        let f = Field::from_fn(w, h, Extent::square(960.0), |x, y| {
+            if y < 36 {
+                x as f32 * 0.5 + (y as f32 - 20.0).abs() * 2.0 + 100.0
+            } else {
+                x as f32 * 0.1 + 60.0
+            }
+        });
+        let r = rivers(&f, 300.0 * 300.0, 20.0, 4.0, 0.3, 0.85, 30.0);
+        let trough = (20 * w + 10) as usize;
+        assert!(
+            r.water.data[trough] > r.height.data[trough],
+            "the river is wet"
+        );
+        for i in 0..r.water.data.len() {
+            if r.rivers.data[i] < 0.99 {
+                assert!(
+                    r.water.data[i] < r.height.data[i],
+                    "water above ground off the channel at cell {i}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shallow_hollows_become_lakes_and_deep_basins_keep_the_river() {
+        // The tilted valley with a round hollow of the given depth on the trough at x = 48.
+        let valley = |pit: f32| {
+            Field::from_fn(96, 64, Extent::square(960.0), move |x, y| {
+                let r = ((x as f32 - 48.0).powi(2) + (y as f32 - 32.0).powi(2)).sqrt();
+                let v = x as f32 * 0.5 + (y as f32 - 32.0).abs() * 2.0 + 100.0;
+                v - pit * (1.0 - r / 8.0).max(0.0)
+            })
+        };
+        let centre = (32 * 96 + 48) as usize;
+        let shallow = valley(15.0);
+        let r = rivers(&shallow, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0);
+        assert!(
+            r.water.data[centre] - r.height.data[centre] > 5.0,
+            "hollow fills"
+        );
+        let deep = valley(200.0);
+        let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0);
+        let d = r.water.data[centre] - r.height.data[centre];
+        assert!(d > 0.0 && d < 20.0, "river on the basin floor, {d} m deep");
+        let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 500.0);
+        assert!(
+            r.water.data[centre] - r.height.data[centre] > 100.0,
+            "allowed: a deep lake"
+        );
     }
 }
 

@@ -56,7 +56,8 @@
     "width": 120,
     "depth": 30,
     "valley": 0.9,
-    "fill": 0.6
+    "fill": 0.6,
+    "lake_depth": 300.0
    }
   ],
   "fine": [
