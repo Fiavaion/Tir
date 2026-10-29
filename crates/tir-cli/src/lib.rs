@@ -286,12 +286,12 @@ pub fn slug(name: &str) -> String {
     if s.is_empty() { "terrain".into() } else { s }
 }
 
-/// Validate every lesson in a project.
-pub fn lesson_check(dir: &Path) -> Result<Vec<String>> {
+/// Validate every lesson in a project. A project with none passes unless `require` is set.
+pub fn lesson_check(dir: &Path, require: bool) -> Result<Vec<String>> {
     let project = Project::load(dir)?;
     let reg = tir_nodes::registry();
     let lessons = tir_learn::load_lessons(&project)?;
-    if lessons.is_empty() {
+    if lessons.is_empty() && require {
         bail!("no lessons in {}", dir.join("lessons").display());
     }
     let mut ok = vec![];

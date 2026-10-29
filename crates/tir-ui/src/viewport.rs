@@ -294,8 +294,24 @@ impl ViewportWidget {
         }
         ui.separator();
         let mut water = self.settings.water_level_m.is_finite();
-        if ui.checkbox(&mut water, "Water 0 m").changed() {
+        let toggled = ui
+            .checkbox(&mut water, "Sea level")
+            .on_hover_text("A flat sea-level plane across the terrain. Rivers and lakes from the graph are separate and always shown.")
+            .changed();
+        if toggled {
             self.settings.water_level_m = if water { 0.0 } else { f32::NEG_INFINITY };
+            self.dirty = true;
+        }
+        if water
+            && ui
+                .add(
+                    egui::DragValue::new(&mut self.settings.water_level_m)
+                        .range(-500.0..=3000.0)
+                        .speed(1.0)
+                        .suffix(" m"),
+                )
+                .changed()
+        {
             self.dirty = true;
         }
     }

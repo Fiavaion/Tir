@@ -122,15 +122,9 @@ fn decode(bytes: &[u8]) -> Option<egui::ColorImage> {
 }
 
 fn load_show_at_startup() -> bool {
-    std::fs::read_to_string(crate::settings_path())
-        .ok()
-        .and_then(|s| {
-            s.lines().find_map(|l| {
-                l.trim()
-                    .strip_prefix("show_scene_picker =")
-                    .map(|v| v.trim() != "false")
-            })
-        })
+    crate::read_settings(&crate::settings_path())
+        .get("show_scene_picker")
+        .and_then(|v| v.as_bool())
         .unwrap_or(true)
 }
 
