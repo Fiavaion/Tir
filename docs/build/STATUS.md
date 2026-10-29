@@ -1,4 +1,20 @@
-# Tír — status (29 Oct 2026, night hand-off)
+# Tír — status (29 Oct 2026, late hand-off)
+
+## Late pass (29 Oct): live Unreal test, weak scenes, GPU erosion, signed app
+
+**Unreal, live in the editor window** (first time; earlier proofs were headless). Three faults found and fixed in `tir_import.py`/`tir_bridge.py`:
+- The windowed editor opens a modal "Insert New Landscape Edit Layer" dialog the first time a patch layer is made, which blocked the push. The import now switches `LandscapeSettings.bShowDialogForAutomaticLayerCreation` off for the import and restores it (only reachable as `find_object("/Script/Landscape.Default__LandscapeSettings")` with the C++ property name; `set` console commands are blocked in the editor).
+- Fit assumed the landscape had the push's vertex count. It now scales each axis from the landscape's own quads, and the ack warns when the landscape is not square or has fewer vertices than the push. Fit also frames the editor camera on the terrain.
+- Pull keeps the landscape's aspect.
+Live numbers (1009², Dolomite then Caldera): first push imported without a click; second push → ack 5 s (4 s build + ~1 s import); pull 1 s. Note for testing: launching with `-ExecutePythonScript` quits the editor after the script's work; use `-ExecCmds="py script.py"` for a live session.
+
+**Scenes.** Alpine Massif, Coastal Dunes, River Gorge, Terraced Hills rebuilt (lessons in `docs/ai/cookbook.md`). `surface_colour` has an optional `sand` mask input; `terrace` fades steps narrower than ~2 cells. The other 26 are byte-identical.
+
+**GPU erosion.** `erosion` runs on the GPU when present (receivers, pointer-doubling area with integer atomics, exact pointer-jumping implicit solve, stencil diffusion/talus); sink fill stays on CPU every 16 steps. Alpine Massif build: 1009² 3.8→1.3 s, 2017² 16.8→5.7 s, 4033² 89→26 s. GPU≈CPU (mean diff 0.11 % of relief), GPU runs bit-identical; `--cpu` gives the reference. GPU path holds ~19 full-size buffers (~5 GB at 8129², not yet run).
+
+**Packaging.** `scripts/package-mac.sh` → `dist/Tír.app` + `dist/Tir-<ver>-arm64.dmg`, Developer ID, hardened runtime; icon from a Caldera render (`packaging/macos/`). Notarisation runs when `TIR_NOTARY_PROFILE` is set; the owner must first run `xcrun notarytool store-credentials tir-notary --apple-id … --team-id 9RWD38STJV`. First launch asks for Documents access (Tír keeps Recipes/Scenes in `~/Documents/Tir`).
+
+# Earlier: night hand-off (29 Oct 2026)
 
 ## Night pass (29 Oct): the Unreal bridge, live, both ways, no plugin
 
