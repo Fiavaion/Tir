@@ -5,6 +5,9 @@ use egui_wgpu::RenderState;
 use tir_core::{ColourField, Field};
 use tir_viewport::{Camera, Overlay, TerrainRenderer, ViewSettings};
 
+/// Backdrop behind text drawn over the terrain.
+const OVERLAY_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(14, 16, 20, 200);
+
 pub struct ViewportWidget {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -221,48 +224,67 @@ impl ViewportWidget {
             });
         }
 
-        // Scale bar: 1 km reference and view controls, drawn over the viewport.
+        // Scale bar and view controls, drawn over the viewport. Both sit on a dark translucent
+        // backdrop so they stay readable over snow, sand or grass.
         let painter = ui.painter();
         let origin = rect.left_bottom() + egui::vec2(16.0, -16.0);
         let km_px = 1000.0 / self.camera.distance * rect.height() * 0.9;
         if km_px > 20.0 && km_px < rect.width() * 0.8 {
+            let label = painter.layout_no_wrap(
+                "1 km (approx.)".into(),
+                egui::FontId::proportional(11.0),
+                egui::Color32::WHITE,
+            );
+            let label_pos = origin + egui::vec2(0.0, -6.0 - label.size().y);
+            let backdrop = egui::Rect::from_min_max(
+                label_pos - egui::vec2(8.0, 5.0),
+                origin + egui::vec2(km_px.max(label.size().x) + 8.0, 6.0),
+            );
+            painter.rect_filled(backdrop, 6.0, OVERLAY_FILL);
             painter.line_segment(
                 [origin, origin + egui::vec2(km_px, 0.0)],
                 egui::Stroke::new(2.0, egui::Color32::WHITE),
             );
-            painter.text(
-                origin + egui::vec2(0.0, -6.0),
-                egui::Align2::LEFT_BOTTOM,
-                "1 km (approx.)",
-                egui::FontId::proportional(11.0),
-                egui::Color32::WHITE,
-            );
+            painter.galley(label_pos, label, egui::Color32::WHITE);
         }
-        let overlay_rect = egui::Rect::from_min_size(
+        let overlay_rect = egui::Rect::from_min_max(
             rect.left_top() + egui::vec2(8.0, 8.0),
-            egui::vec2(340.0, 28.0),
+            rect.right_bottom() - egui::vec2(8.0, 8.0),
         );
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(overlay_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        if child.selectable_label(!self.camera.two_d, "3D").clicked() {
+        // Dark-theme widgets whatever the system theme, so the text contrasts with the backdrop
+        // and the selected toggle keeps its highlighted fill.
+        child.style_mut().visuals = egui::Visuals::dark();
+        egui::Frame::new()
+            .fill(OVERLAY_FILL)
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(6, 4))
+            .show(&mut child, |ui| {
+                ui.horizontal(|ui| self.toolbar(ui));
+            });
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        if ui.selectable_label(!self.camera.two_d, "3D").clicked() {
             self.camera.two_d = false;
             self.dirty = true;
         }
-        if child.selectable_label(self.camera.two_d, "2D").clicked() {
+        if ui.selectable_label(self.camera.two_d, "2D").clicked() {
             self.camera.two_d = true;
             self.dirty = true;
         }
-        child.separator();
+        ui.separator();
         for (o, label) in [
             (Overlay::None, "Colour"),
             (Overlay::Hillshade, "Shade"),
             (Overlay::Slope, "Slope"),
             (Overlay::Mask, "Mask"),
         ] {
-            if child
+            if ui
                 .selectable_label(self.settings.overlay == o, label)
                 .clicked()
             {
@@ -270,9 +292,9 @@ impl ViewportWidget {
                 self.dirty = true;
             }
         }
-        child.separator();
+        ui.separator();
         let mut water = self.settings.water_level_m.is_finite();
-        if child.checkbox(&mut water, "Water 0 m").changed() {
+        if ui.checkbox(&mut water, "Water 0 m").changed() {
             self.settings.water_level_m = if water { 0.0 } else { f32::NEG_INFINITY };
             self.dirty = true;
         }
