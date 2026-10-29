@@ -53,6 +53,20 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     app.open();
                     ui.close();
                 }
+                ui.add_enabled_ui(!app.recent.is_empty(), |ui| {
+                    ui.menu_button("Open Recent", |ui| {
+                        for d in app.recent.clone() {
+                            if ui
+                                .button(crate::recent::display_name(&d))
+                                .on_hover_text(d.display().to_string())
+                                .clicked()
+                            {
+                                app.open_path(&d);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
                 ui.separator();
                 if ui.button("Save   ⌘S").clicked() {
                     app.save(false);

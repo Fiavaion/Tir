@@ -43,6 +43,7 @@ const CARD_H: f32 = IMAGE_H + 64.0;
 enum Choice {
     Recipe(&'static str),
     Scene(&'static str),
+    Recent(usize),
     Empty,
 }
 
@@ -167,6 +168,20 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
             .max_height(list_h)
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                if !app.recent.is_empty() {
+                    section(ui, "Recent");
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, d) in app.recent.iter().enumerate() {
+                            let tex = crate::recent::thumb_key(d)
+                                .and_then(|k| app.picker.textures.get(&k));
+                            let name = crate::recent::display_name(d);
+                            let folder = crate::recent::display_folder(d);
+                            if card(ui, tex, &name, &folder).clicked() {
+                                choice = Some(Choice::Recent(i));
+                            }
+                        }
+                    });
+                }
                 section(ui, "Recipes");
                 ui.horizontal_wrapped(|ui| {
                     for r in tir_learn::all_recipes() {
@@ -222,6 +237,11 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
         match c {
             Choice::Recipe(slug) => app.open_recipe_ui(slug),
             Choice::Scene(slug) => app.open_scene_ui(slug),
+            Choice::Recent(i) => {
+                if let Some(d) = app.recent.get(i).cloned() {
+                    app.open_path(&d);
+                }
+            }
             Choice::Empty => app.new_project(),
         }
         close = true;

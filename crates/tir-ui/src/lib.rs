@@ -6,6 +6,7 @@ mod cook;
 mod learn;
 mod panels;
 mod picker;
+mod recent;
 pub mod unreal;
 mod viewport;
 
@@ -307,6 +308,8 @@ pub struct TirApp {
     pub assistant: assistant::AssistantState,
     pub unreal: unreal::UnrealState,
     picker: picker::PickerState,
+    /// Recently opened or saved project folders, newest first.
+    recent: Vec<PathBuf>,
 }
 
 impl TirApp {
@@ -340,10 +343,23 @@ impl TirApp {
             load_count: 0,
         };
         core.set_mode(load_mode());
-        // Open the first Recipe so the app never starts empty (TIR_RECIPE=<slug> overrides).
-        let slug = std::env::var("TIR_RECIPE").unwrap_or_else(|_| "alpine-range".into());
-        if let Ok(p) = open_recipe(&slug) {
-            core.load_project(p);
+        // Reopen the last project that is still on disk. TIR_RECIPE=<slug> overrides (scripted
+        // runs), and the Alpine Range Recipe is the fallback so the app never starts empty.
+        let mut recent = recent::load_recent();
+        recent.retain(|d| d.join("project.toml").is_file());
+        let scripted = std::env::var("TIR_RECIPE").ok();
+        let last = match &scripted {
+            None => recent::first_existing(&recent).and_then(|d| Project::load(d).ok()),
+            Some(_) => None,
+        };
+        match last {
+            Some(p) => core.load_project(p),
+            None => {
+                let slug = scripted.unwrap_or_else(|| "alpine-range".into());
+                if let Ok(p) = open_recipe(&slug) {
+                    core.load_project(p);
+                }
+            }
         }
         let standard = core.mode == Mode::Standard;
         let mut app = TirApp {
@@ -369,6 +385,7 @@ impl TirApp {
             assistant: assistant::AssistantState::new(),
             unreal: unreal::UnrealState::default(),
             picker: picker::PickerState::new(),
+            recent,
         };
         app.learn.reload(&app.core.project);
         app.apply_project_view();
@@ -551,7 +568,10 @@ impl TirApp {
                 d.set_extension("tir");
             }
             match self.core.project.save(&d) {
-                Ok(()) => self.core.status = format!("Saved {}", d.display()),
+                Ok(()) => {
+                    self.core.status = format!("Saved {}", d.display());
+                    self.recent = recent::remember(&d);
+                }
                 Err(e) => self.core.status = format!("Save failed: {e}"),
             }
         }
@@ -562,15 +582,34 @@ impl TirApp {
             .set_title("Open a .tir project folder")
             .pick_folder()
         {
-            match Project::load(&d) {
-                Ok(p) => {
-                    self.core.load_project(p);
-                    self.learn.reload(&self.core.project);
-                    self.show_graph = true;
-                    self.apply_project_view();
-                }
-                Err(e) => self.core.status = format!("Open failed: {e}"),
+            self.open_path(&d);
+        }
+    }
+
+    /// Open a project folder as it is on disk (nothing is rebuilt) and remember it.
+    fn open_path(&mut self, d: &std::path::Path) {
+        match Project::load(d) {
+            Ok(p) => {
+                self.core.load_project(p);
+                self.learn.reload(&self.core.project);
+                self.show_graph = true;
+                self.apply_project_view();
+                self.recent = recent::remember(d);
             }
+            Err(e) => {
+                self.core.status = format!("Open failed: {e}");
+                if !d.join("project.toml").is_file() {
+                    self.core.status = format!("{} is no longer there", d.display());
+                    self.recent = recent::forget(d);
+                }
+            }
+        }
+    }
+
+    /// Remember the project that was just opened from the picker or a menu.
+    fn remember_open_project(&mut self) {
+        if let Some(d) = self.core.project.dir.clone() {
+            self.recent = recent::remember(&d);
         }
     }
 
@@ -598,6 +637,7 @@ impl TirApp {
                 self.show_graph = self.core.mode == Mode::Standard;
                 self.reveal_started = None;
                 self.apply_project_view();
+                self.remember_open_project();
             }
             Err(e) => self.core.status = format!("Recipe failed: {e}"),
         }
@@ -612,6 +652,7 @@ impl TirApp {
                 self.show_graph = true;
                 self.reveal_started = None;
                 self.apply_project_view();
+                self.remember_open_project();
             }
             Err(e) => self.core.status = format!("Scene failed: {e}"),
         }
