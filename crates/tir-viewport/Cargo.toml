@@ -6,6 +6,7 @@ license.workspace = true
 description = "wgpu terrain renderer for Tír: displaced grid, hillshade, overlays, 2D contour view"
 
 [dependencies]
+rayon.workspace = true
 tir-core.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true

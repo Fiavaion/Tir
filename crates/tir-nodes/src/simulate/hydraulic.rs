@@ -255,7 +255,6 @@ node!(
         "Simulate",
         "Lets rain and rivers carve valleys and lay down sediment in the lowlands."
     )
-    .beginner()
     .synonyms(&[
         "rain", "water", "river", "erosion", "valley", "carve", "gully", "sediment", "wash"
     ])

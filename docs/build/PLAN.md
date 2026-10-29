@@ -16,6 +16,7 @@ Owner decisions taken before this run (28 Oct 2026, evening):
 | A2 | Canonical data lives in CPU `Field`s; GPU nodes upload/dispatch/read back. Zero-copy GPU residency (T7) deferred | Reliability of a one-shot; preview sizes (≤1024²) make readback cheap (4 MB) |
 | A3 | Node canvas is `egui-snarl` (Atidarla has no code to reuse; PRD Q4 resolved) | Only option available |
 | A4 | Beginner palette + full palette both present; ★ nodes prioritised for GPU kernels | Time |
+| A5 (29 Oct, morning) | Main erosion is the stream-power model (`erosion`: implicit Braun & Willett solver + hillslope diffusion + talus, outputs flow/wear/deposit) on CPU; the Mei pipe model stays as `hydraulic_erode` but is not the starred node. Colour comes from `surface_colour` (slope/height/flow/deposit, five biomes) rather than height ramps. The viewport lights with sun + ray-marched soft shadows + horizon AO + sky/ground ambient + fog + ACES. App has Learning and Standard modes. | Owner: Recipes looked like abstract graphics, not landscapes; research (Gaea/World Machine workflow, Cordonnier 2016, Schott 2023) says the look comes from fluvial drainage networks plus lighting and slope-aware colour |
 
 ## Slices (each ends with its tests green and a commit)
 

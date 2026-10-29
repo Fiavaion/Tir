@@ -306,7 +306,8 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         ui.label("Add a node");
         let r = ui.text_edit_singleline(&mut self.core.search);
         r.request_focus();
-        ui.checkbox(&mut self.core.beginner_palette, "Beginner palette (★)");
+        ui.checkbox(&mut self.core.beginner_palette, "Beginner palette (★)")
+            .on_hover_text("Show only the starred nodes. Off in Standard mode by default.");
         let hits: Vec<(String, String, String)> = self
             .core
             .registry
@@ -410,10 +411,12 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
 }
 
 pub fn show(app: &mut TirApp, ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Graph").strong());
-        ui.label("Right-click the canvas to add a node. Drag from a pin to wire. Click a thumbnail to solo it.");
-    });
+    if app.core.mode == crate::Mode::Learning {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Graph").strong());
+            ui.label("Right-click the canvas to add a node. Drag from a pin to wire. Click a thumbnail to solo it.");
+        });
+    }
     let read_only = app.core.replay.is_some();
     let mut viewer = Viewer {
         core: &mut app.core,

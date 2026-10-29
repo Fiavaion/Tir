@@ -19,6 +19,8 @@ pub struct ViewportWidget {
     pub requested_rev: u64,
     uploaded_ptr: usize,
     pub probe: Option<(f32, f32, f32, f32)>,
+    /// After a reset, aim the camera at the terrain's mid height on the next upload.
+    recentre: bool,
 }
 
 impl ViewportWidget {
@@ -37,6 +39,7 @@ impl ViewportWidget {
             requested_rev: 0,
             uploaded_ptr: 0,
             probe: None,
+            recentre: true,
         }
     }
 
@@ -44,6 +47,7 @@ impl ViewportWidget {
         let two_d = self.camera.two_d;
         self.camera = Camera::for_extent(size_m);
         self.camera.two_d = two_d;
+        self.recentre = true;
         self.dirty = true;
     }
 
@@ -104,6 +108,11 @@ impl ViewportWidget {
                     .upload(&self.device, &self.queue, f, colour, mask);
                 self.uploaded_ptr = ptr;
                 self.dirty = true;
+                if self.recentre {
+                    let (lo, hi) = self.terrain.height_range;
+                    self.camera.target.y = (lo + hi) * 0.5;
+                    self.recentre = false;
+                }
             }
         }
 

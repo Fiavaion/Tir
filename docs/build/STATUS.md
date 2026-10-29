@@ -1,11 +1,25 @@
 # Tír — status after the overnight one-shot build (29 Oct 2026, morning hand-off)
 
+## Morning pass (29 Oct): realism and Learning/Standard mode
+
+Owner feedback: the Recipes looked like abstract graphics. Changes, all CI-green:
+- **`erosion` node** (`crates/tir-nodes/src/simulate/fluvial.rs`): stream-power fluvial incision solved implicitly along the drainage tree (Braun & Willett 2013), hillslope diffusion, talus relaxation, simple sediment drop; outputs height, flow (log drainage area), wear, deposit. Deterministic, O(n) per step, ~2.7 s at 1009² for 120 steps on CPU (rayon). Parameters: age (years), river cutting, slope softening, scree angle, deposition, detail. This replaces `hydraulic_erode` in every Recipe; the pipe model is kept but un-starred (its standing-wave ripples on cones were the "dashed contour" artefact the owner saw).
+- **`surface_colour` node**: slope/height/flow/deposit colour model with five biomes (temperate, alpine, desert, volcanic, arctic), snow line, variation, seed; outputs linear RGB. The viewport uses the same model as its default look when no colour node is wired (`View → Look`).
+- **Terrace** gained `min_slope` so strata appear only on cliffs.
+- **Viewport** (`crates/tir-viewport/src/terrain.wgsl`): sky pass, bilinear height sampling, per-fragment normals, sun with ray-marched soft shadows, horizon-based AO (CPU, uploaded as R8), hemisphere sky + ground bounce ambient, aerial-perspective fog, ACES tone map, Fresnel water plane with shoreline foam. View menu: biome, snow line, shadows, AO, haze, water level, sun. Camera now targets the terrain's mid height.
+- **`tir snapshot <project> --out x.png [--res --yaw --pitch --distance --biome --water --set]`** renders headless with the viewport renderer; used to iterate the look without the window.
+- **Recipes rebuilt** around erosion + surface colour (+ fine noise after erosion, Gaea-style). Node counts: Hills 7, Mesas 8, Volcano 11, Alpine 7, River 7. Alpine Range is the showcase (8 km extent, snow line 1500 m).
+- **Learning / Standard mode** (`View → Mode`, or the button at the right of the menu bar; saved in `~/Documents/Tir/settings.toml`, `TIR_MODE=standard` overrides). Standard hides the Learn menu, Simple view, lessons panel, canvas hint and Recipe grade, opens straight into the graph with the full palette, and keeps promoted sliders as "Project sliders".
+- Known rough edges: mesa cliffs show fine vertical rills at 512² preview (erosion on 50° faces); volcano flanks are uniform; no beach band; erosion runs on CPU (GPU port later); preview cook of a Recipe is ~1 s at 512².
+
+
 ## What exists and works
 
 **Build and run**
 ```bash
 export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
-cargo run --release -p tir-app                 # the desktop app (opens the Rolling Hills Recipe)
+cargo run --release -p tir-app                 # the desktop app (opens the Alpine Range Recipe)
+cargo run --release -p tir-cli -- snapshot ~/Documents/Tir/Recipes/alpine-range.tir --out shot.png --res 1009
 cargo run --release -p tir-cli -- recipes      # list Recipes
 cargo run --release -p tir-cli -- new ~/Documents/Tir/alpine.tir --recipe alpine-range
 cargo run --release -p tir-cli -- build ~/Documents/Tir/alpine.tir --res 2017 --out ~/Documents/Tir/out

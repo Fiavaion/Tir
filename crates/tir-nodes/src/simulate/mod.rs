@@ -3,6 +3,7 @@
 //! time (PRD §5.4). All are flagged `approximate` because grid erosion is resolution-dependent.
 
 pub mod flow;
+pub mod fluvial;
 pub mod hydraulic;
 pub mod thermal;
 
@@ -12,6 +13,7 @@ pub fn register(r: &mut Registry) {
     r.register(thermal::ThermalErode);
     r.register(hydraulic::HydraulicErode);
     r.register(flow::FillSinks);
+    r.register(fluvial::Erosion);
 }
 
 /// Steps for a given age in years at the cook resolution. Transport per step is about one

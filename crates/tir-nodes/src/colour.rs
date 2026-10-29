@@ -12,6 +12,7 @@ pub fn register(r: &mut Registry) {
     r.register(GradientMap);
     r.register(Hillshade);
     r.register(SplatMixer);
+    r.register(SurfaceColour);
 }
 
 /// Simple named palettes; each is a list of (t, rgb) stops.
@@ -248,3 +249,239 @@ mod tests {
         assert_eq!(ramp(&s, 2.0), [1.0; 3]);
     }
 }
+
+/// Biome palette for `surface_colour`: sRGB colours converted to linear once.
+struct Palette {
+    low: [f32; 3],
+    mid: [f32; 3],
+    scree: [f32; 3],
+    rock: [f32; 3],
+    dark: [f32; 3],
+    wet: [f32; 3],
+    snow_share: f32,
+}
+
+fn lin(c: [f32; 3]) -> [f32; 3] {
+    [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2)]
+}
+
+fn biome_palette(name: &str) -> Palette {
+    let (low, mid, scree, rock, dark, wet, snow_share) = match name {
+        "alpine" => (
+            [0.30, 0.38, 0.17],
+            [0.47, 0.42, 0.26],
+            [0.50, 0.47, 0.43],
+            [0.36, 0.33, 0.30],
+            [0.20, 0.19, 0.18],
+            [0.25, 0.27, 0.22],
+            0.74,
+        ),
+        "desert" => (
+            [0.78, 0.66, 0.46],
+            [0.70, 0.50, 0.32],
+            [0.62, 0.42, 0.28],
+            [0.55, 0.30, 0.19],
+            [0.33, 0.20, 0.14],
+            [0.45, 0.36, 0.26],
+            2.0,
+        ),
+        "volcanic" => (
+            [0.26, 0.30, 0.16],
+            [0.30, 0.26, 0.20],
+            [0.22, 0.20, 0.18],
+            [0.15, 0.13, 0.12],
+            [0.08, 0.07, 0.07],
+            [0.10, 0.10, 0.09],
+            2.0,
+        ),
+        "arctic" => (
+            [0.55, 0.58, 0.60],
+            [0.45, 0.45, 0.44],
+            [0.40, 0.40, 0.40],
+            [0.28, 0.27, 0.27],
+            [0.15, 0.15, 0.16],
+            [0.22, 0.24, 0.26],
+            0.15,
+        ),
+        _ => (
+            [0.24, 0.36, 0.14],
+            [0.45, 0.42, 0.22],
+            [0.47, 0.44, 0.38],
+            [0.34, 0.31, 0.28],
+            [0.19, 0.18, 0.17],
+            [0.18, 0.22, 0.14],
+            2.0,
+        ),
+    };
+    Palette {
+        low: lin(low),
+        mid: lin(mid),
+        scree: lin(scree),
+        rock: lin(rock),
+        dark: lin(dark),
+        wet: lin(wet),
+        snow_share,
+    }
+}
+
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The slope / height / wetness colour model shared with the viewport's default look.
+/// `wear`, `deposit`, `flow` are optional 0..1 masks; `snow_line_m` of `None` uses the biome.
+#[allow(clippy::too_many_arguments)]
+pub fn surface_colour(
+    height: &tir_core::Field,
+    biome: &str,
+    snow_line_m: Option<f32>,
+    flow: Option<&tir_core::Field>,
+    deposit: Option<&tir_core::Field>,
+    wear: Option<&tir_core::Field>,
+    seed: u32,
+    variation: f32,
+) -> ColourField {
+    let pal = biome_palette(biome);
+    let (lo, hi) = height.min_max();
+    let span = (hi - lo).max(1.0);
+    let snow_line = snow_line_m.unwrap_or(if pal.snow_share > 1.0 {
+        1e9
+    } else {
+        lo + span * pal.snow_share
+    });
+    let snow = lin([0.90, 0.92, 0.96]);
+    let (w, h) = (height.w, height.h);
+    // Flow is a thin line per cell; a 3×3 mean keeps channels continuous at preview resolution.
+    let flow_soft = flow.map(|m| {
+        tir_core::Field::from_fn(m.w, m.h, m.extent, |x, y| {
+            let mut sum = 0.0;
+            for dy in -1..=1i64 {
+                for dx in -1..=1i64 {
+                    sum += m.get_clamped(x as i64 + dx, y as i64 + dy);
+                }
+            }
+            sum / 9.0
+        })
+    });
+    let flow = flow_soft.as_ref();
+    ColourField::from_fn(w, h, height.extent, |x, y| {
+        let p = height.extent.world_at(x, y, w, h);
+        let hm = height.get(x, y);
+        let slope = height.slope_deg(x, y).to_radians();
+        let t = (hm - lo) / span;
+        let n1 = (crate::noise::gradient(p[0] * 0.004, p[1] * 0.004, seed) * 0.6
+            + crate::noise::gradient(p[0] * 0.02, p[1] * 0.02, seed ^ 0x9e37) * 0.4)
+            * 0.5
+            + 0.5;
+        let fine = crate::noise::gradient(p[0] * 0.08, p[1] * 0.08, seed ^ 0x1234) * 0.5 + 0.5;
+        let dep = deposit.map(|m| m.get(x, y)).unwrap_or(0.0);
+        let wr = wear.map(|m| m.get(x, y)).unwrap_or(0.0);
+        let fl = flow.map(|m| m.get(x, y)).unwrap_or(0.0);
+        let mut c = mix3(
+            pal.low,
+            pal.mid,
+            smoothstep(0.15, 0.75, t + (n1 - 0.5) * 0.3 * variation),
+        );
+        // Deposits are soil: keep them in the low colour. Wear exposes rock.
+        c = mix3(c, pal.low, dep * 0.6);
+        c = mix3(
+            c,
+            pal.scree,
+            smoothstep(0.42, 0.62, slope + (n1 - 0.5) * 0.15 * variation),
+        );
+        c = mix3(c, pal.rock, smoothstep(0.60, 0.85, slope) + wr * 0.5);
+        c = mix3(c, pal.dark, smoothstep(0.95, 1.3, slope) * 0.5);
+        // Channels are darker and wetter; valley floors a little lusher.
+        let channel = smoothstep(0.55, 1.0, fl);
+        let floor = smoothstep(0.3, 0.6, fl) * (1.0 - smoothstep(0.3, 0.6, slope));
+        c = mix3(c, pal.low, floor * 0.5);
+        c = mix3(c, pal.wet, channel * 0.6);
+        if snow_line < 1e8 {
+            let line = snow_line + (n1 - 0.5) * 120.0 * variation;
+            let sh = smoothstep(line - 60.0, line + 60.0, hm);
+            let ss = 1.0 - smoothstep(0.65, 0.95, slope);
+            c = mix3(c, snow, sh * ss);
+        }
+        let v = 0.9 + 0.2 * fine * variation;
+        [c[0] * v, c[1] * v, c[2] * v, 1.0]
+    })
+}
+
+node!(
+    SurfaceColour,
+    NodeSchema::new(
+        "surface_colour",
+        "Surface Colour",
+        "Colour",
+        "Paints the land the way it would look from the air: grass on flats, rock on cliffs, snow up high, darker in the river channels."
+    )
+    .beginner()
+    .synonyms(&[
+        "texture",
+        "satellite",
+        "paint",
+        "colour",
+        "color",
+        "look",
+        "biome",
+        "material",
+        "realistic"
+    ])
+    .input(PinSchema::new("height", DataKind::Height))
+    .input(PinSchema::optional("flow", DataKind::Mask))
+    .input(PinSchema::optional("deposit", DataKind::Mask))
+    .input(PinSchema::optional("wear", DataKind::Mask))
+    .output(PinSchema::new("colour", DataKind::Colour))
+    .param(ParamSchema::enumeration(
+        "biome",
+        "Biome",
+        "Which climate the colours come from.",
+        &["temperate", "alpine", "desert", "volcanic", "arctic"],
+        0
+    ))
+    .param(ParamSchema::float(
+        "snow_line",
+        "Snow line",
+        "Height above which snow lies on gentle slopes. 9000 means no snow.",
+        Unit::Metres,
+        -1000.0,
+        9000.0,
+        9000.0
+    ))
+    .param(ParamSchema::float(
+        "variation",
+        "Variation",
+        "How much the colours are broken up by patches and streaks.",
+        Unit::Ratio,
+        0.0,
+        2.0,
+        1.0
+    ))
+    .param(ParamSchema::int("seed", "Seed", "Pattern of the colour patches.", 0, 9999, 7)),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let snow = p_f32(p, "snow_line");
+        let snow = if snow >= 8999.0 { None } else { Some(snow) };
+        let c = surface_colour(
+            src,
+            p_str(p, "biome"),
+            snow,
+            opt_field(inputs, 1).map(|f| &**f),
+            opt_field(inputs, 2).map(|f| &**f),
+            opt_field(inputs, 3).map(|f| &**f),
+            p_seed(p, "seed"),
+            p_f32(p, "variation"),
+        );
+        Ok(vec![Value::Colour(Arc::new(c))])
+    }
+);

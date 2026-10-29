@@ -1,9 +1,19 @@
+// Terrain preview shading. One uniform block shared by the sky, terrain and water passes.
+//
+// Lighting: sun (Lambert × ray-marched soft shadow) + sky ambient (hemisphere, × horizon AO)
+// + ground bounce, aerial perspective fog, ACES tone map, sRGB output. Colour comes from a
+// cooked colour field when one exists, otherwise from slope, height, flow-free AO and a biome
+// palette, which is the same model as the Surface Colour node.
+
 struct Uniforms {
     view_proj: mat4x4<f32>,
-    sun: vec4<f32>,          // xyz direction (towards sun), w = ambient
+    inv_view_proj: mat4x4<f32>,
+    sun: vec4<f32>,          // xyz direction (towards sun), w = ambient strength
     extent: vec4<f32>,       // size_x, size_y, height_min, height_max
     params: vec4<f32>,       // grid_n, overlay_mode, contour_interval_m, water_level_m
     flags: vec4<f32>,        // use_colour, is_2d, mask_present, exaggeration
+    eye: vec4<f32>,          // camera position, w = fog density (per metre)
+    look: vec4<f32>,         // biome, snow_line_m, shadows (0/1), ao (0/1)
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var height_tex: texture_2d<f32>;
@@ -11,6 +21,7 @@ struct Uniforms {
 @group(0) @binding(3) var mask_tex: texture_2d<f32>;
 @group(0) @binding(4) var samp: sampler;
 @group(0) @binding(5) var csamp: sampler;
+@group(0) @binding(6) var ao_tex: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -22,9 +33,67 @@ fn height_at(uv: vec2<f32>) -> f32 {
     return textureSampleLevel(height_tex, samp, uv, 0.0).r;
 }
 
+// Bilinear height from the (non-filterable) R32 texture, for normals and shadows.
+fn height_lin(uv: vec2<f32>) -> f32 {
+    let dims = vec2<f32>(textureDimensions(height_tex));
+    let p = uv * dims - 0.5;
+    let f = fract(p);
+    let b = (floor(p) + 0.5) / dims;
+    let t = 1.0 / dims;
+    let h00 = height_at(b);
+    let h10 = height_at(b + vec2<f32>(t.x, 0.0));
+    let h01 = height_at(b + vec2<f32>(0.0, t.y));
+    let h11 = height_at(b + t);
+    return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
+}
+
+fn world_to_uv(p: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(p.x / u.extent.x, p.z / u.extent.y);
+}
+
+// ---------- sky ----------
+
+@vertex
+fn vs_sky(@builtin(vertex_index) vi: u32) -> VsOut {
+    var o: VsOut;
+    let x = f32(i32(vi & 1u) * 4 - 1);
+    let y = f32(i32(vi >> 1u) * 4 - 1);
+    o.pos = vec4<f32>(x, y, 0.999999, 1.0);
+    o.uv = vec2<f32>(x, y);
+    o.world = vec3<f32>(0.0);
+    return o;
+}
+
+fn sky_colour(dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    let up = clamp(dir.y, -0.1, 1.0);
+    let horizon = vec3<f32>(0.46, 0.58, 0.78);
+    let zenith = vec3<f32>(0.12, 0.28, 0.62);
+    var c = mix(horizon, zenith, pow(max(up, 0.0), 0.55));
+    let sd = max(dot(dir, sun), 0.0);
+    c += vec3<f32>(1.0, 0.85, 0.6) * (pow(sd, 48.0) * 0.6 + pow(sd, 6.0) * 0.08);
+    // Below the horizon: a neutral ground haze so the slab of terrain sits on something.
+    if (dir.y < 0.0) {
+        c = mix(c, vec3<f32>(0.46, 0.52, 0.60), clamp(-dir.y * 3.0, 0.0, 1.0));
+    }
+    return c;
+}
+
+@fragment
+fn fs_sky(i: VsOut) -> @location(0) vec4<f32> {
+    if (u.flags.y > 0.5) {
+        return vec4<f32>(0.11, 0.12, 0.14, 1.0);
+    }
+    let near = u.inv_view_proj * vec4<f32>(i.uv, 0.0, 1.0);
+    let far = u.inv_view_proj * vec4<f32>(i.uv, 1.0, 1.0);
+    let dir = normalize(far.xyz / far.w - near.xyz / near.w);
+    let c = sky_colour(dir, normalize(u.sun.xyz));
+    return vec4<f32>(to_srgb(aces(c)), 1.0);
+}
+
+// ---------- terrain ----------
+
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
-    // Two triangles per cell over an n×n grid; derive grid coords from the vertex index.
     let n = u32(u.params.x);
     let cell = vi / 6u;
     let corner = vi % 6u;
@@ -42,7 +111,7 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     let gx = f32(cx + ox) / f32(n);
     let gy = f32(cy + oy) / f32(n);
     let uv = vec2<f32>(gx, gy);
-    let h = height_at(uv) * u.flags.w;
+    let h = height_lin(uv) * u.flags.w;
     let world = vec3<f32>(gx * u.extent.x, h, gy * u.extent.y);
     var o: VsOut;
     o.pos = u.view_proj * vec4<f32>(world, 1.0);
@@ -51,15 +120,145 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     return o;
 }
 
-fn palette(t: f32) -> vec3<f32> {
-    // Default look: a terrain ramp by normalised height.
-    let c0 = vec3<f32>(0.20, 0.42, 0.20);
-    let c1 = vec3<f32>(0.48, 0.44, 0.32);
-    let c2 = vec3<f32>(0.62, 0.60, 0.58);
-    let c3 = vec3<f32>(0.97, 0.97, 1.0);
-    if (t < 0.33) { return mix(c0, c1, t / 0.33); }
-    if (t < 0.66) { return mix(c1, c2, (t - 0.33) / 0.33); }
-    return mix(c2, c3, (t - 0.66) / 0.34);
+fn hash2(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(0.1031, 0.1030));
+    let r = q + dot(q, q.yx + 33.33);
+    return fract((r.x + r.y) * r.x);
+}
+
+// Value noise, used only to break up flat colour.
+fn vnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let s = f * f * (3.0 - 2.0 * f);
+    let a = hash2(i);
+    let b = hash2(i + vec2<f32>(1.0, 0.0));
+    let c = hash2(i + vec2<f32>(0.0, 1.0));
+    let d = hash2(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
+// Soft shadow: march towards the sun over the height field (Quilez-style penumbra).
+fn sun_shadow(p: vec3<f32>, l: vec3<f32>) -> f32 {
+    if (u.look.z < 0.5 || l.y <= 0.02) { return 1.0; }
+    let mpp = u.extent.x / f32(textureDimensions(height_tex).x);
+    var t = mpp * 1.5;
+    var s = 1.0;
+    let hmax = u.extent.w * u.flags.w;
+    for (var k = 0; k < 64; k++) {
+        let q = p + l * t;
+        if (q.y > hmax) { break; }
+        let uv = world_to_uv(q);
+        if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { break; }
+        let d = q.y - height_lin(uv) * u.flags.w;
+        if (d < 0.0) { return 0.0; }
+        s = min(s, 6.0 * d / t);
+        t += clamp(d * 0.6, mpp, mpp * 24.0);
+    }
+    return clamp(s, 0.0, 1.0);
+}
+
+struct Biome {
+    low: vec3<f32>,    // flat, low ground (grass / sand / ash)
+    mid: vec3<f32>,    // dry upland
+    scree: vec3<f32>,
+    rock: vec3<f32>,
+    dark: vec3<f32>,   // wet / shaded rock
+    snow_line: f32,    // metres; <= -1e8 disables snow
+};
+
+fn biome(id: u32, hmin: f32, hmax: f32) -> Biome {
+    var b: Biome;
+    let span = max(hmax - hmin, 1.0);
+    switch id {
+        case 1u: { // alpine
+            b.low = vec3<f32>(0.30, 0.38, 0.17);
+            b.mid = vec3<f32>(0.47, 0.42, 0.26);
+            b.scree = vec3<f32>(0.50, 0.47, 0.43);
+            b.rock = vec3<f32>(0.36, 0.33, 0.30);
+            b.dark = vec3<f32>(0.20, 0.19, 0.18);
+            b.snow_line = hmin + span * 0.74;
+        }
+        case 2u: { // desert
+            b.low = vec3<f32>(0.78, 0.66, 0.46);
+            b.mid = vec3<f32>(0.70, 0.50, 0.32);
+            b.scree = vec3<f32>(0.62, 0.42, 0.28);
+            b.rock = vec3<f32>(0.55, 0.30, 0.19);
+            b.dark = vec3<f32>(0.33, 0.20, 0.14);
+            b.snow_line = -1e9;
+        }
+        case 3u: { // volcanic
+            b.low = vec3<f32>(0.26, 0.30, 0.16);
+            b.mid = vec3<f32>(0.30, 0.26, 0.20);
+            b.scree = vec3<f32>(0.22, 0.20, 0.18);
+            b.rock = vec3<f32>(0.15, 0.13, 0.12);
+            b.dark = vec3<f32>(0.08, 0.07, 0.07);
+            b.snow_line = -1e9;
+        }
+        case 4u: { // arctic
+            b.low = vec3<f32>(0.55, 0.58, 0.60);
+            b.mid = vec3<f32>(0.45, 0.45, 0.44);
+            b.scree = vec3<f32>(0.40, 0.40, 0.40);
+            b.rock = vec3<f32>(0.28, 0.27, 0.27);
+            b.dark = vec3<f32>(0.15, 0.15, 0.16);
+            b.snow_line = hmin + span * 0.15;
+        }
+        default: { // temperate
+            b.low = vec3<f32>(0.24, 0.36, 0.14);
+            b.mid = vec3<f32>(0.45, 0.42, 0.22);
+            b.scree = vec3<f32>(0.47, 0.44, 0.38);
+            b.rock = vec3<f32>(0.34, 0.31, 0.28);
+            b.dark = vec3<f32>(0.19, 0.18, 0.17);
+            b.snow_line = -1e9;
+        }
+    }
+    if (u.look.y > -1e8) { b.snow_line = u.look.y; }
+    // Palette entries are sRGB; light in linear.
+    b.low = pow(b.low, vec3<f32>(2.2));
+    b.mid = pow(b.mid, vec3<f32>(2.2));
+    b.scree = pow(b.scree, vec3<f32>(2.2));
+    b.rock = pow(b.rock, vec3<f32>(2.2));
+    b.dark = pow(b.dark, vec3<f32>(2.2));
+    return b;
+}
+
+fn surface_albedo(h: f32, n: vec3<f32>, ao: f32, world: vec3<f32>) -> vec3<f32> {
+    let b = biome(u32(u.look.x), u.extent.z, u.extent.w);
+    let slope = acos(clamp(n.y, 0.0, 1.0));
+    let t = clamp((h - u.extent.z) / max(u.extent.w - u.extent.z, 1.0), 0.0, 1.0);
+    let n1 = vnoise(world.xz * 0.004) * 0.6 + vnoise(world.xz * 0.02) * 0.4;
+    // Flats: low colour grading to the dry upland with height, broken by noise.
+    var c = mix(b.low, b.mid, smoothstep(0.15, 0.75, t + (n1 - 0.5) * 0.3));
+    c = mix(c, b.scree, smoothstep(0.42, 0.62, slope + (n1 - 0.5) * 0.15));   // ~24°..36°
+    c = mix(c, b.rock, smoothstep(0.60, 0.85, slope));                        // ~34°..49°
+    c = mix(c, b.dark, (1.0 - ao) * 0.6);
+    // Snow: above the line, not on steep faces, feathered by noise.
+    if (b.snow_line > -1e8) {
+        let line = b.snow_line + (n1 - 0.5) * 120.0;
+        let sh = smoothstep(line - 60.0, line + 60.0, h);
+        let ss = 1.0 - smoothstep(0.65, 0.95, slope);
+        c = mix(c, pow(vec3<f32>(0.90, 0.92, 0.96), vec3<f32>(2.2)), sh * ss);
+    }
+    return c * (0.9 + 0.2 * vnoise(world.xz * 0.08));
+}
+
+fn aces(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51; let b = 0.03; let c = 2.43; let d = 0.59; let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {
+    return pow(c, vec3<f32>(1.0 / 2.2));
+}
+
+fn fog(col: vec3<f32>, p: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    if (u.flags.y > 0.5) { return col; }
+    let d = length(p - u.eye.xyz);
+    let ext = exp(-d * u.eye.w);
+    let v = normalize(p - u.eye.xyz);
+    let sunamt = pow(max(dot(v, sun), 0.0), 8.0);
+    let fogc = mix(vec3<f32>(0.50, 0.60, 0.76), vec3<f32>(0.90, 0.80, 0.65), sunamt);
+    return mix(fogc, col, ext);
 }
 
 @fragment
@@ -67,43 +266,102 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(height_tex));
     let texel = 1.0 / dims;
     let mpp = u.extent.x / dims.x;
-    let hl = height_at(i.uv - vec2<f32>(texel.x, 0.0));
-    let hr = height_at(i.uv + vec2<f32>(texel.x, 0.0));
-    let hd = height_at(i.uv - vec2<f32>(0.0, texel.y));
-    let hu = height_at(i.uv + vec2<f32>(0.0, texel.y));
+    let ex = u.flags.w;
+    let hl = height_lin(i.uv - vec2<f32>(texel.x, 0.0)) * ex;
+    let hr = height_lin(i.uv + vec2<f32>(texel.x, 0.0)) * ex;
+    let hd = height_lin(i.uv - vec2<f32>(0.0, texel.y)) * ex;
+    let hu = height_lin(i.uv + vec2<f32>(0.0, texel.y)) * ex;
     let dx = (hr - hl) / (2.0 * mpp);
     let dy = (hu - hd) / (2.0 * mpp);
     let n = normalize(vec3<f32>(-dx, 1.0, -dy));
-    let light = max(dot(n, normalize(u.sun.xyz)), 0.0);
-    let shade = u.sun.w + (1.0 - u.sun.w) * light;
-    let h = height_at(i.uv);
-    let range = max(u.extent.w - u.extent.z, 1e-3);
-    let t = clamp((h - u.extent.z) / range, 0.0, 1.0);
-    var base = palette(t);
-    if (u.flags.x > 0.5) { base = textureSample(colour_tex, csamp, i.uv).rgb; }
-    var col = base * shade;
+    let h = height_lin(i.uv);
+    let sun = normalize(u.sun.xyz);
+    let ao = select(1.0, textureSample(ao_tex, csamp, i.uv).r, u.look.w > 0.5);
+
+    var albedo: vec3<f32>;
+    if (u.flags.x > 0.5) {
+        let c = textureSample(colour_tex, csamp, i.uv).rgb;
+        albedo = pow(c, vec3<f32>(2.2));
+    } else {
+        albedo = surface_albedo(h, n, ao, i.world);
+    }
+
+    let shadow = sun_shadow(i.world + n * mpp * 0.5, sun);
+    let ndl = max(dot(n, sun), 0.0);
+    let sun_col = vec3<f32>(1.0, 0.96, 0.88) * 2.6;
+    let sky_amb = vec3<f32>(0.36, 0.50, 0.74) * (0.5 + 0.5 * n.y) * 0.9;
+    let ground_amb = vec3<f32>(0.26, 0.22, 0.17) * (0.5 - 0.5 * n.y) * 0.6;
+    let ambient = (sky_amb + ground_amb) * mix(1.0, ao, 0.9) * (0.6 + 1.6 * u.sun.w);
+    var col = albedo * (sun_col * ndl * shadow + ambient);
+
     let overlay = u32(u.params.y);
     if (overlay == 1u) {
-        // slope overlay: steeper = redder
         let s = atan(sqrt(dx * dx + dy * dy)) / 1.5708;
         col = mix(col, vec3<f32>(1.0, 0.2, 0.1), clamp(s * 1.3, 0.0, 1.0) * 0.8);
     } else if (overlay == 2u && u.flags.z > 0.5) {
         let m = textureSample(mask_tex, samp, i.uv).r;
         col = mix(col, vec3<f32>(1.0, 0.85, 0.1), m * 0.85);
     } else if (overlay == 3u) {
-        col = vec3<f32>(shade);
+        col = vec3<f32>(0.9) * (ndl * shadow * 0.85 + 0.15 * ao);
     }
-    // Contours (2D view, or when interval > 0).
     if (u.params.z > 0.0) {
         let f = fract(h / u.params.z);
         let wline = fwidth(h / u.params.z) * 1.5;
         let line = 1.0 - smoothstep(0.0, wline, min(f, 1.0 - f));
-        col = mix(col, vec3<f32>(0.1, 0.1, 0.1), line * 0.6);
+        col = mix(col, vec3<f32>(0.08, 0.08, 0.08), line * 0.6);
     }
-    // Water plane tint below the water level.
+    // Under water: darken with depth; the water pass draws the surface.
     if (h < u.params.w) {
-        let depth = clamp((u.params.w - h) / 50.0, 0.0, 1.0);
-        col = mix(col, vec3<f32>(0.05, 0.25, 0.45), 0.35 + 0.5 * depth);
+        let depth = clamp((u.params.w - h) / 60.0, 0.0, 1.0);
+        col = mix(col, vec3<f32>(0.02, 0.07, 0.10), 0.3 + 0.6 * depth);
     }
-    return vec4<f32>(col, 1.0);
+    col = fog(col, i.world, sun);
+    return vec4<f32>(to_srgb(aces(col)), 1.0);
+}
+
+// ---------- water ----------
+
+@vertex
+fn vs_water(@builtin(vertex_index) vi: u32) -> VsOut {
+    var ox = 0.0; var oy = 0.0;
+    switch vi {
+        case 0u: { ox = 0.0; oy = 0.0; }
+        case 1u: { ox = 1.0; oy = 0.0; }
+        case 2u: { ox = 0.0; oy = 1.0; }
+        case 3u: { ox = 1.0; oy = 0.0; }
+        case 4u: { ox = 1.0; oy = 1.0; }
+        default: { ox = 0.0; oy = 1.0; }
+    }
+    let world = vec3<f32>(ox * u.extent.x, u.params.w * u.flags.w, oy * u.extent.y);
+    var o: VsOut;
+    o.pos = u.view_proj * vec4<f32>(world, 1.0);
+    o.uv = vec2<f32>(ox, oy);
+    o.world = world;
+    return o;
+}
+
+@fragment
+fn fs_water(i: VsOut) -> @location(0) vec4<f32> {
+    let ground = height_lin(i.uv) * u.flags.w;
+    let depth = max(u.params.w * u.flags.w - ground, 0.0);
+    if (depth <= 0.0) { discard; }
+    let sun = normalize(u.sun.xyz);
+    let v = normalize(u.eye.xyz - i.world);
+    // Small ripples via noise-perturbed normal.
+    let r = vnoise(i.world.xz * 0.05) - 0.5;
+    let n = normalize(vec3<f32>(r * 0.06, 1.0, (vnoise(i.world.xz * 0.05 + 7.3) - 0.5) * 0.06));
+    let fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    let refl = reflect(-v, n);
+    let sky = sky_colour(refl, sun);
+    let deep = vec3<f32>(0.02, 0.09, 0.13);
+    let shallow = vec3<f32>(0.10, 0.32, 0.34);
+    let body = mix(shallow, deep, 1.0 - exp(-depth * 0.08));
+    let spec = pow(max(dot(refl, sun), 0.0), 200.0) * 1.5;
+    var col = mix(body, sky, fres) + vec3<f32>(spec);
+    let alpha = clamp(0.55 + depth * 0.1, 0.55, 0.92);
+    // Shoreline foam.
+    let foam = (1.0 - smoothstep(0.0, 1.5, depth)) * 0.5;
+    col = mix(col, vec3<f32>(0.85), foam);
+    col = fog(col, i.world, sun);
+    return vec4<f32>(to_srgb(aces(col)), select(alpha, 1.0, u.flags.y > 0.5));
 }

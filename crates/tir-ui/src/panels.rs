@@ -1,6 +1,6 @@
 //! Menus, status bar, parameter panel, Simple view, Replay bar and the Build dialog.
 
-use crate::{ReplayState, TirApp};
+use crate::{Mode, ReplayState, TirApp};
 use egui::Ui;
 use tir_core::{ParamKind, ParamValue, Unit};
 use tir_project::Promoted;
@@ -76,13 +76,31 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                 }
             });
             ui.menu_button("View", |ui| {
-                if ui
-                    .button(if app.show_graph {
-                        "Simple view"
-                    } else {
-                        "Graph view"
-                    })
-                    .clicked()
+                ui.label("Mode");
+                for m in [Mode::Learning, Mode::Standard] {
+                    let help = match m {
+                        Mode::Learning => "Simple view, lessons, Replay and the beginner node palette.",
+                        Mode::Standard => "Straight to the node graph with the full node library; the teaching layer is hidden.",
+                    };
+                    if ui
+                        .radio(app.core.mode == m, m.label())
+                        .on_hover_text(help)
+                        .clicked()
+                    {
+                        app.core.set_mode(m);
+                        app.show_graph = true;
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if app.core.mode == Mode::Learning
+                    && ui
+                        .button(if app.show_graph {
+                            "Simple view"
+                        } else {
+                            "Graph view"
+                        })
+                        .clicked()
                 {
                     app.show_graph = !app.show_graph;
                     ui.close();
@@ -102,6 +120,44 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     }
                 }
                 ui.separator();
+                ui.label("Look (when no colour node is wired)");
+                for b in tir_viewport::Biome::ALL {
+                    if ui.radio(app.viewport.settings.biome == b, b.label()).clicked() {
+                        app.viewport.settings.biome = b;
+                    }
+                }
+                let mut snow = app.viewport.settings.snow_line_m.is_finite();
+                if ui.checkbox(&mut snow, "Snow line").changed() {
+                    app.viewport.settings.snow_line_m = if snow {
+                        app.core.project.meta.extent.size_m[0] * 0.25
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                }
+                if snow {
+                    ui.add(
+                        egui::Slider::new(&mut app.viewport.settings.snow_line_m, 0.0..=6000.0)
+                            .text("Snow line (m)"),
+                    );
+                }
+                ui.separator();
+                ui.checkbox(&mut app.viewport.settings.shadows, "Sun shadows");
+                ui.checkbox(&mut app.viewport.settings.ambient_occlusion, "Ambient occlusion");
+                ui.add(
+                    egui::Slider::new(&mut app.viewport.settings.fog, 0.0..=0.0002)
+                        .text("Haze")
+                        .custom_formatter(|v, _| format!("{:.0}", v * 1e6)),
+                );
+                let mut water = app.viewport.settings.water_level_m.is_finite();
+                if ui.checkbox(&mut water, "Water").changed() {
+                    app.viewport.settings.water_level_m = if water { 0.0 } else { f32::NEG_INFINITY };
+                }
+                if water {
+                    ui.add(
+                        egui::Slider::new(&mut app.viewport.settings.water_level_m, -500.0..=3000.0)
+                            .text("Water level (m)"),
+                    );
+                }
                 ui.add(
                     egui::Slider::new(&mut app.viewport.settings.sun_azimuth_deg, 0.0..=360.0)
                         .text("Sun direction"),
@@ -120,6 +176,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                 );
                 app.viewport.dirty = true;
             });
+            if app.core.mode == Mode::Learning {
             ui.menu_button("Learn", |ui| {
                 if ui.button("How is this made?").clicked() {
                     app.show_graph = true;
@@ -136,11 +193,26 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     ui.close();
                 }
             });
+            }
             ui.separator();
             ui.label(egui::RichText::new(&app.core.project.meta.name).strong());
-            if !app.core.project.meta.grade.is_empty() {
+            if app.core.mode == Mode::Learning && !app.core.project.meta.grade.is_empty() {
                 ui.label(format!("· {} Recipe", app.core.project.meta.grade));
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let other = match app.core.mode {
+                    Mode::Learning => Mode::Standard,
+                    Mode::Standard => Mode::Learning,
+                };
+                if ui
+                    .small_button(format!("{} mode ▾", app.core.mode.label()))
+                    .on_hover_text(format!("Switch to {} mode", other.label()))
+                    .clicked()
+                {
+                    app.core.set_mode(other);
+                    app.show_graph = true;
+                }
+            });
         });
     });
 }
@@ -189,11 +261,19 @@ pub fn right_panel(app: &mut TirApp, ui: &mut Ui) {
                     replay_bar(app, ui);
                     ui.separator();
                 }
-                ui.collapsing("Simple view sliders", |ui| promoted_sliders(app, ui));
-                ui.separator();
+                let sliders = match app.core.mode {
+                    Mode::Learning => "Simple view sliders",
+                    Mode::Standard => "Project sliders",
+                };
+                if !app.core.project.promoted.is_empty() || app.core.mode == Mode::Learning {
+                    ui.collapsing(sliders, |ui| promoted_sliders(app, ui));
+                    ui.separator();
+                }
                 params_panel(app, ui);
-                ui.separator();
-                if app.learn.visible || !app.learn.lessons.is_empty() {
+                if app.core.mode == Mode::Learning
+                    && (app.learn.visible || !app.learn.lessons.is_empty())
+                {
+                    ui.separator();
                     crate::learn::panel(app, ui);
                 }
             });

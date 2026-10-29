@@ -75,16 +75,34 @@ node!(
         0.0,
         1.0,
         0.8
+    ))
+    .param(ParamSchema::float(
+        "min_slope",
+        "Only on slopes over",
+        "Steps appear only where the ground is steeper than this, so flats stay flat. 0 = everywhere.",
+        Unit::Degrees,
+        0.0,
+        80.0,
+        0.0
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let (step, sharp) = (p_f32(p, "step").max(1e-3), p_f32(p, "sharpness"));
-        Ok(vec![height(src.map(|v| {
+        let min_slope = p_f32(p, "min_slope");
+        Ok(vec![height(Field::from_fn(src.w, src.h, src.extent, |x, y| {
+            let v = src.get(x, y);
             let k = (v / step).floor();
             let t = v / step - k;
             // Blend between a linear ramp and a smoothstep-pinched one.
             let pinched = smoothstep(0.5 - 0.5 * (1.0 - sharp), 0.5 + 0.5 * (1.0 - sharp), t);
-            (k + pinched) * step
+            let stepped = (k + pinched) * step;
+            // Only on slopes steeper than `min_slope`, so plains and plateau tops stay smooth.
+            let amount = if min_slope > 0.0 {
+                smoothstep(min_slope - 6.0, min_slope + 6.0, src.slope_deg(x, y))
+            } else {
+                1.0
+            };
+            v + (stepped - v) * amount
         }))])
     }
 );

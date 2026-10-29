@@ -26,6 +26,55 @@ pub fn run() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+/// Learning mode shows the Simple view, lessons, Replay and the beginner palette; Standard mode
+/// hides the teaching layer and opens straight into the node graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Learning,
+    Standard,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Learning => "Learning",
+            Mode::Standard => "Standard",
+        }
+    }
+}
+
+/// Per-user settings, kept outside any project (~/Documents/Tir/settings.toml).
+fn settings_path() -> PathBuf {
+    let home = std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    home.join("Documents").join("Tir").join("settings.toml")
+}
+
+pub fn load_mode() -> Mode {
+    if let Ok(v) = std::env::var("TIR_MODE") {
+        return if v == "standard" {
+            Mode::Standard
+        } else {
+            Mode::Learning
+        };
+    }
+    match std::fs::read_to_string(settings_path()) {
+        Ok(s) if s.contains("mode = \"standard\"") => Mode::Standard,
+        _ => Mode::Learning,
+    }
+}
+
+pub fn save_mode(mode: Mode) {
+    let p = settings_path();
+    let _ = std::fs::create_dir_all(p.parent().unwrap());
+    let name = match mode {
+        Mode::Learning => "learning",
+        Mode::Standard => "standard",
+    };
+    let _ = std::fs::write(p, format!("mode = \"{name}\"\n"));
+}
+
 /// Everything the canvas viewer and panels mutate. Kept separate from GPU state so the snarl
 /// viewer can borrow it mutably while the widget runs.
 pub struct Core {
@@ -42,6 +91,7 @@ pub struct Core {
     pub cook_rev: u64,
     pub status: String,
     pub beginner_palette: bool,
+    pub mode: Mode,
     pub search: String,
     pub replay: Option<ReplayState>,
     /// Bumps when a project is loaded, so the canvas view state starts fresh.
@@ -163,6 +213,12 @@ impl Core {
         }
     }
 
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.beginner_palette = mode == Mode::Learning;
+        save_mode(mode);
+    }
+
     pub fn load_project(&mut self, p: Project) {
         self.project = p;
         self.selected = None;
@@ -220,15 +276,18 @@ impl TirApp {
             cook_rev: 1,
             status: String::new(),
             beginner_palette: true,
+            mode: Mode::Learning,
             search: String::new(),
             replay: None,
             load_count: 0,
         };
+        core.set_mode(load_mode());
         // Open the first Recipe so the app never starts empty (TIR_RECIPE=<slug> overrides).
-        let slug = std::env::var("TIR_RECIPE").unwrap_or_else(|_| "rolling-hills".into());
+        let slug = std::env::var("TIR_RECIPE").unwrap_or_else(|_| "alpine-range".into());
         if let Ok(p) = open_recipe(&slug) {
             core.load_project(p);
         }
+        let standard = core.mode == Mode::Standard;
         let mut app = TirApp {
             core,
             engine,
@@ -241,7 +300,7 @@ impl TirApp {
             result: None,
             colour_result: None,
             viewport,
-            show_graph: false,
+            show_graph: standard,
             reveal_started: None,
             learn: learn::LearnState::default(),
             build: panels::BuildDialog::default(),
@@ -444,7 +503,7 @@ impl TirApp {
             Ok(p) => {
                 self.core.load_project(p);
                 self.learn.reload(&self.core.project);
-                self.show_graph = false;
+                self.show_graph = self.core.mode == Mode::Standard;
                 self.reveal_started = None;
                 self.viewport
                     .reset_camera(self.core.project.meta.extent.size_m[0]);
@@ -489,6 +548,9 @@ impl eframe::App for TirApp {
         panels::menu_bar(self, ui);
         panels::status_bar(self, ui);
 
+        if self.core.mode == Mode::Standard {
+            self.show_graph = true;
+        }
         if self.show_graph {
             panels::right_panel(self, ui);
             egui::Panel::bottom("canvas")
