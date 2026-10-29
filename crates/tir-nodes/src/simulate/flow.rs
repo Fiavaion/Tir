@@ -4,31 +4,25 @@
 
 use crate::shapes::node;
 use crate::util::*;
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 use tir_core::{
     CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
     Unit, Value,
 };
 
-#[derive(PartialEq)]
-struct Cell {
-    h: f32,
-    i: usize,
-}
-impl Eq for Cell {}
-impl PartialOrd for Cell {
-    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
-        Some(self.cmp(o))
-    }
-}
-impl Ord for Cell {
-    // Min-heap on height, ties by index for determinism.
-    fn cmp(&self, o: &Self) -> Ordering {
-        o.h.partial_cmp(&self.h)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| o.i.cmp(&self.i))
-    }
+/// Heap key for Priority-Flood: height in the high half (f32 bits mapped so integer order is
+/// numeric order), cell index in the low half. Popping the smallest key takes the lowest cell,
+/// ties by index, so the result is deterministic; an integer key keeps the heap small and fast.
+#[inline]
+fn flood_key(h: f32, i: usize) -> Reverse<u64> {
+    let b = h.to_bits();
+    let ordered = if b & 0x8000_0000 != 0 {
+        !b
+    } else {
+        b | 0x8000_0000
+    };
+    Reverse(((ordered as u64) << 32) | i as u64)
 }
 
 /// Fill every depression so water can always reach the border. `epsilon` > 0 adds a tiny
@@ -43,7 +37,7 @@ pub fn fill_sinks(f: &Field, epsilon: f32) -> Field {
             let i = y * w + x;
             if !done[i] {
                 done[i] = true;
-                heap.push(Cell { h: out[i], i });
+                heap.push(flood_key(out[i], i));
             }
         }
     }
@@ -52,11 +46,13 @@ pub fn fill_sinks(f: &Field, epsilon: f32) -> Field {
             let i = y * w + x;
             if !done[i] {
                 done[i] = true;
-                heap.push(Cell { h: out[i], i });
+                heap.push(flood_key(out[i], i));
             }
         }
     }
-    while let Some(Cell { h: ch, i }) = heap.pop() {
+    while let Some(Reverse(key)) = heap.pop() {
+        let i = (key & 0xffff_ffff) as usize;
+        let ch = out[i];
         let (x, y) = ((i % w) as i64, (i / w) as i64);
         for dy in -1..=1i64 {
             for dx in -1..=1i64 {
@@ -75,7 +71,7 @@ pub fn fill_sinks(f: &Field, epsilon: f32) -> Field {
                 if out[j] < ch + epsilon {
                     out[j] = ch + epsilon;
                 }
-                heap.push(Cell { h: out[j], i: j });
+                heap.push(flood_key(out[j], j));
             }
         }
     }

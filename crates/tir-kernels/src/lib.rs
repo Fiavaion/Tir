@@ -15,3 +15,21 @@ pub const HYDRAULIC: [&str; 4] = [
     include_str!("wgsl/hydraulic_2.wgsl"),
     include_str!("wgsl/hydraulic_3.wgsl"),
 ];
+
+macro_rules! fluvial {
+    ($file:literal) => {
+        concat!(
+            include_str!("wgsl/fluvial_common.wgsl"),
+            include_str!(concat!("wgsl/", $file))
+        )
+    };
+}
+/// Stream-power erosion kernels (mirroring `tir_nodes::simulate::fluvial`), each prefixed with
+/// the shared fluvial header.
+pub const FLUVIAL_RCV: &str = fluvial!("fluvial_rcv.wgsl");
+pub const FLUVIAL_AREA: &str = fluvial!("fluvial_area.wgsl");
+pub const FLUVIAL_COEF: &str = fluvial!("fluvial_coef.wgsl");
+pub const FLUVIAL_JUMP: &str = fluvial!("fluvial_jump.wgsl");
+pub const FLUVIAL_APPLY: &str = fluvial!("fluvial_apply.wgsl");
+pub const FLUVIAL_DIFFUSE: &str = fluvial!("fluvial_diffuse.wgsl");
+pub const FLUVIAL_ACCOUNT: &str = fluvial!("fluvial_account.wgsl");
