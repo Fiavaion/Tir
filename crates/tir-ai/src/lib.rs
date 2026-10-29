@@ -869,7 +869,58 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
             }
         }
     }
+    check_structure(&g, registry)?;
     Ok(out)
+}
+
+/// The graph the plan leaves behind must cook: every required input wired, every wire
+/// carrying a kind the input accepts (height into mask is fine; mask or colour into height is
+/// not). Errors here feed the correction round.
+fn check_structure(g: &Graph, registry: &Registry) -> Result<()> {
+    for (id, n) in &g.nodes {
+        let Some(schema) = registry.schema(&n.type_id) else {
+            continue;
+        };
+        for (i, pin) in schema.inputs.iter().enumerate() {
+            let wire = g.inputs_of(*id).find(|w| w.to.pin as usize == i);
+            match wire {
+                None if !pin.optional => bail!(
+                    "node {} ({}) has nothing wired into its required input {i} `{}`",
+                    id.0,
+                    n.type_id,
+                    pin.name
+                ),
+                None => {}
+                Some(w) => {
+                    let from_kind = g
+                        .nodes
+                        .get(&w.from.node)
+                        .and_then(|f| registry.schema(&f.type_id))
+                        .and_then(|s| s.outputs.get(w.from.pin as usize))
+                        .map(|o| o.kind);
+                    let ok = match from_kind {
+                        Some(k) if k == pin.kind => true,
+                        Some(DataKind::Height) if pin.kind == DataKind::Mask => true,
+                        _ => false,
+                    };
+                    if !ok {
+                        bail!(
+                            "wire {}.{} -> {}.{} carries {:?} but input `{}` of {} needs {:?}",
+                            w.from.node.0,
+                            w.from.pin,
+                            id.0,
+                            i,
+                            from_kind,
+                            pin.name,
+                            n.type_id,
+                            pin.kind
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Plain words for one action, for the plan list and the log.

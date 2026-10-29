@@ -18,6 +18,8 @@ Owner at the end of the afternoon: "dunes are still bad, we should be able to us
 
 **Assistant.** The prompt now carries `docs/ai/cookbook.md` (the field guide written from building the scenes: graph shape, extents and heights per landscape, node-by-node values, pitfalls) and the three Scenes/Recipes whose name and brief best match the request, as compact graphs to copy from. `tir corpus --out tir-corpus.jsonl` writes all 41 examples as brief → graph → edit list (the exact reply shape) for fine-tuning or evaluating local models. Verified with `qwen3.6:35b`: "Build a desert of big star dunes under a low evening sun, with small dunes in the gaps" on an empty project → star dunes + barchans + blend + thermal_erode + desert colour, applied and rendered.
 
+The planner now also rejects plans that leave the graph uncookable (a required input unwired, a mask or colour wired into a height input) and sea levels outside the terrain's height range; both feed the automatic correction round, which is what the local model needs most (its first answer to "turn the hills into a rocky coast" put the sea at 0 m under 150 m hills, then unwired the warp).
+
 **Scene verdicts at 505² (contact sheets in the session scratchpad).** Strong: Erg Sand Sea, Star Dune Field, Caldera, Monument Buttes, Karst Towers, Dolomite Towers, Table Mountain, Salt Flat and Ranges, Meteor Crater, Atoll Lagoon, Glacial Trough, Mountain Lakes, Icecap Nunataks, Wadi Canyon, Chalk Sea Cliffs, Shield Volcano Coast. Fine: Seif Corridors (still fairly regular), Scottish Glen, Appalachian Folds, Hoodoo Badlands, Crater Field, Rolling Farmland, Rainforest Hills, Tundra Lakes, River Delta, Estuary Marsh. Weakest: Alpine Massif (a flat filled basin floor in the middle), Coastal Dunes (foredunes read as plough lines), River Gorge (the gorge is subtle from the default camera), Terraced Hills (contour aliasing at 505; fine at 1024).
 
 **Rough edges**
@@ -25,6 +27,7 @@ Owner at the end of the afternoon: "dunes are still bad, we should be able to us
 - Dune crests are a slope discontinuity, so at 505 the small barchans' brinks show dotted; at 1024 they are clean.
 - The assistant still cannot see the picture; example retrieval is word overlap, not embeddings.
 - Scenes have no lessons or promoted sliders (Recipes do).
+- The screen was locked for the last part of the pass, so the 1024² progressive preview and the "refining…" status were not checked in the app window, only through the same renderer in `tir snapshot` and the unit tests.
 
 **How to look**
 ```bash
