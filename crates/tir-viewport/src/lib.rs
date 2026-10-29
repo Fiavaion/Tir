@@ -177,8 +177,8 @@ impl Default for ViewSettings {
     fn default() -> Self {
         ViewSettings {
             overlay: Overlay::None,
-            sun_azimuth_deg: 315.0,
-            sun_altitude_deg: 40.0,
+            sun_azimuth_deg: 300.0,
+            sun_altitude_deg: 30.0,
             contour_interval_m: 0.0,
             water_level_m: f32::NEG_INFINITY,
             exaggeration: 1.0,
@@ -197,6 +197,8 @@ pub struct TerrainRenderer {
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     ao_tex: wgpu::Texture,
+    water_tex: wgpu::Texture,
+    has_water: bool,
     uniforms: wgpu::Buffer,
     bind_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -282,6 +284,16 @@ impl TerrainRenderer {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -384,6 +396,7 @@ impl TerrainRenderer {
         let colour_tex = make_tex(device, 1, 1, wgpu::TextureFormat::Rgba8Unorm);
         let mask_tex = make_tex(device, 1, 1, wgpu::TextureFormat::R32Float);
         let ao_tex = make_tex(device, 1, 1, wgpu::TextureFormat::R8Unorm);
+        let water_tex = make_tex(device, 1, 1, wgpu::TextureFormat::R32Float);
         let bind_group = make_bind_group(
             device,
             &bind_layout,
@@ -392,6 +405,7 @@ impl TerrainRenderer {
             &colour_tex,
             &mask_tex,
             &ao_tex,
+            &water_tex,
             &sampler,
             &colour_sampler,
         );
@@ -400,6 +414,8 @@ impl TerrainRenderer {
             sky_pipeline,
             water_pipeline,
             ao_tex,
+            water_tex,
+            has_water: false,
             uniforms,
             bind_layout,
             sampler,
@@ -427,8 +443,20 @@ impl TerrainRenderer {
         height: &Field,
         colour: Option<&ColourField>,
         mask: Option<&Field>,
+        water: Option<&Field>,
     ) {
         self.height_tex = make_tex(device, height.w, height.h, wgpu::TextureFormat::R32Float);
+        self.has_water = water.is_some();
+        match water {
+            Some(wf) => {
+                self.water_tex = make_tex(device, wf.w, wf.h, wgpu::TextureFormat::R32Float);
+                write_f32(queue, &self.water_tex, wf.w, wf.h, &wf.data);
+            }
+            None => {
+                self.water_tex = make_tex(device, 1, 1, wgpu::TextureFormat::R32Float);
+                write_f32(queue, &self.water_tex, 1, 1, &[-1.0e9]);
+            }
+        }
         write_f32(queue, &self.height_tex, height.w, height.h, &height.data);
         self.extent_m = height.extent.size_m;
         self.height_range = height.min_max();
@@ -498,6 +526,7 @@ impl TerrainRenderer {
             &self.colour_tex,
             &self.mask_tex,
             &self.ao_tex,
+            &self.water_tex,
             &self.sampler,
             &self.colour_sampler,
         );
@@ -633,9 +662,9 @@ impl TerrainRenderer {
         pass.draw(0..3, 0..1);
         pass.set_pipeline(&self.pipeline);
         pass.draw(0..self.grid_n * self.grid_n * 6, 0..1);
-        if settings.water_level_m.is_finite() {
+        if settings.water_level_m.is_finite() || self.has_water {
             pass.set_pipeline(&self.water_pipeline);
-            pass.draw(0..6, 0..1);
+            pass.draw(0..self.grid_n * self.grid_n * 6, 0..1);
         }
     }
 
@@ -767,6 +796,7 @@ fn make_bind_group(
     colour: &wgpu::Texture,
     mask: &wgpu::Texture,
     ao: &wgpu::Texture,
+    water: &wgpu::Texture,
     sampler: &wgpu::Sampler,
     colour_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
@@ -807,6 +837,12 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 6,
                 resource: wgpu::BindingResource::TextureView(&ao.create_view(&Default::default())),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(
+                    &water.create_view(&Default::default()),
+                ),
             },
         ],
     })
@@ -893,7 +929,7 @@ mod tests {
         let f = Field::from_fn(128, 128, extent, |x, y| {
             ((x as f32 * 0.15).sin() + (y as f32 * 0.1).cos()) * 150.0 + 300.0
         });
-        r.upload(&gpu.device, &gpu.queue, &f, None, None);
+        r.upload(&gpu.device, &gpu.queue, &f, None, None, None);
         let cam = Camera::for_extent(2000.0);
         let img = r
             .render_to_image(

@@ -1,4 +1,44 @@
-# Tír — status after the overnight one-shot build (29 Oct 2026, morning hand-off)
+# Tír — status (29 Oct 2026, afternoon hand-off)
+
+## Afternoon pass (29 Oct): rivers, geology, six new Recipes, the Assistant
+
+Owner feedback at midday: Desert Mesas and Volcanic Island still bad, the others improving, more starter presets wanted, Gaea's gallery and tutorial playlist as the bar, and AI in the app with local and cloud options. Research notes from both are in `docs/research/` (node taxonomy and workflow; what the playlist teaches). Everything below is CI-green (`scripts/ci.sh`: fmt, clippy -D warnings, cargo deny, all tests).
+
+**New nodes** (all with schema, help, synonyms, CPU reference, tests)
+- `strata` (Shape): rock layers of varying thickness and hardness, tilt, roughness → `hardness` and `layer` masks. Wired into `erosion`'s hardness input it gives benched cliffs.
+- `plateau` (Shapes): mask → flat top, vertical caprock, scree apron at an angle, via an exact Euclidean distance transform (`geology::nearest_to`, Felzenszwalb).
+- `dunes` (Shapes): transverse dunes with a gentle windward slope and a steep slip face, wind direction, sinuosity.
+- `rivers` (Simulate): drainage area on a sink-filled copy, channels where area ≥ a catchment in km², width and depth growing with area, a flat valley floor option, `fill` (how full the channel is), outputs height / `water` (surface height field) / rivers mask / depth. Channels are blurred one cell to hide the D8 staircase.
+- `sea` (Simulate): flat `water` at a level, merged with an optional rivers water input; shore and depth masks.
+- `surface_colour` gained `sea_level` (beach band), per-biome vegetation height share and slope thresholds (volcanic flanks stay green at 30°).
+- `erosion`: incision rolls off on faces steeper than the scree angle (no more parallel rills on cliffs); the diffusion sub-step cap is gone (it produced NaN at 1009² with strong smoothing: Highland Moor rendered as sky).
+
+**Viewport**: any node with a `water` output is cooked and drawn as a water grid at its own height (binding 7, `water_lin`); the flat "Water" checkbox still works and the two merge. Sun lower (30°) and warmer, micro-relief bump on slopes, height-banded colour breakup on steep faces (stops stretched cliffs looking brushed). Palettes retuned (desert redder, alpine rock darker, temperate less yellow).
+
+**Recipes** (11): Rolling Hills, Archipelago, Sand Sea, Highland Moor (starter); Desert Mesas, Volcanic Island, Alpine Range, Canyonlands, Badlands (explorer); River Valley, Fjord Coast (builder). Mesas now come from a warped-noise footprint → `plateau` → `strata` → `erosion`; the volcano is a concave cone with a parasitic cone, ribs, a coastal dome, a shelf sea floor and `sea_level` colour. Every Recipe has predict / modify / wire-it-up lessons; the recipe test cooks all of them.
+
+**Assistant** (`crates/tir-ai`, panel via the "Assistant" button in the menu bar, `TIR_ASSISTANT=1` opens it at start; CLI `tir ask <project> "<request>" [--apply] [--provider local|claude] [--model …]`)
+- Prompt = node library (types, pins, params with ranges and units) + current graph + output height range + teaching voice in Learning mode.
+- The model answers JSON `{say, edits[]}`; `plan()` resolves aliases, validates types, params and pins, clamps values, and emits Actions (add/set/wire/unwire/remove/bypass/output). The panel shows the plan; Apply runs it through `Core::apply` so ⌘Z undoes it. One automatic correction round when a plan fails validation.
+- Providers: Ollama (`/api/chat`, `format: json`, `think: false`; model list from `/api/tags`) and the Claude API (raw Messages API, `anthropic-version 2026-10-21`, structured output via `output_config.format`, effort low, refusal stop reason surfaced). Settings in `~/Documents/Tir/settings.toml` under `[assistant]`.
+- Verified end to end with `qwen3.6:35b` on this Mac: "make the hills twice as tall and add a sea at 150 m…" → set height 1200, add sea wired after the detail blend, set colour sea_level 150, applied and saved. First call waits for Ollama to load the model (about 2½ min for a 22 GB model); later calls take seconds.
+
+**Rough edges, in priority order**
+- Canyon rims at 512² preview still show 45° steps from steepest-descent routing (the one-cell blur helps; a multiple-flow-direction router would fix it).
+- Erosion remains CPU-only (preview cook of a Recipe ≈ 1–1.4 s at 512²).
+- Sand Sea crests are soft; Badlands is pale; Alpine rock is still bright; no orographic rain, no sediment classes, no snow drift.
+- The assistant does not see the picture; it works from the graph and the height range only. The local model occasionally invents a parameter (now skipped with a warning instead of failing).
+- `tir snapshot` has no sun controls yet.
+
+**How to look**
+```bash
+cargo run --release -p tir-app                         # opens Alpine Range; File → Open Recipe for the other ten
+TIR_RECIPE=canyonlands TIR_MODE=standard TIR_ASSISTANT=1 cargo run --release -p tir-app
+cargo run --release -p tir-cli -- snapshot ~/Documents/Tir/Recipes/fjord-coast.tir --out x.png --res 1009 --pitch 24 --distance 0.9 --yaw 40
+cargo run --release -p tir-cli -- ask ~/Documents/Tir/Recipes/rolling-hills.tir "add a lake in the lowest valley" --model qwen3.6:35b
+```
+
+# Earlier: morning hand-off (29 Oct 2026)
 
 ## Morning pass (29 Oct): realism and Learning/Standard mode
 

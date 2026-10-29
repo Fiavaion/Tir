@@ -17,6 +17,7 @@ tir-project.workspace = true
 tir-io.workspace = true
 tir-ue.workspace = true
 tir-learn.workspace = true
+tir-ai.workspace = true
 tir-viewport.workspace = true
 png.workspace = true
 clap.workspace = true

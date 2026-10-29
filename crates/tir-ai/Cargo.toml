@@ -1,0 +1,17 @@
+[package]
+name = "tir-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tír assistant: natural-language graph editing through a local model (Ollama) or the Claude API"
+
+[dependencies]
+tir-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+toml.workspace = true
+ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
+
+[dev-dependencies]
+tir-nodes.workspace = true

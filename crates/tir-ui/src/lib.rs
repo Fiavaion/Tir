@@ -1,5 +1,6 @@
 //! Tír desktop shell: Simple view ⇄ node graph, viewport, Learn layer, Replay, Build.
 
+mod assistant;
 mod canvas;
 mod cook;
 mod learn;
@@ -44,7 +45,7 @@ impl Mode {
 }
 
 /// Per-user settings, kept outside any project (~/Documents/Tir/settings.toml).
-fn settings_path() -> PathBuf {
+pub(crate) fn settings_path() -> PathBuf {
     let home = std::env::var("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
@@ -72,7 +73,15 @@ pub fn save_mode(mode: Mode) {
         Mode::Learning => "learning",
         Mode::Standard => "standard",
     };
-    let _ = std::fs::write(p, format!("mode = \"{name}\"\n"));
+    let existing = std::fs::read_to_string(&p).unwrap_or_default();
+    let mut lines: Vec<String> = existing
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("mode ="))
+        .map(|l| l.to_string())
+        .collect();
+    // `mode` is a top-level key: it must come before any [table].
+    lines.insert(0, format!("mode = \"{name}\""));
+    let _ = std::fs::write(p, lines.join("\n") + "\n");
 }
 
 /// Everything the canvas viewer and panels mutate. Kept separate from GPU state so the snarl
@@ -242,6 +251,7 @@ pub struct TirApp {
     last_nodes_cooked: usize,
     result: Option<Vec<Value>>,
     colour_result: Option<Arc<tir_core::ColourField>>,
+    water_result: Option<Arc<tir_core::Field>>,
     viewport: viewport::ViewportWidget,
     show_graph: bool,
     reveal_started: Option<f64>,
@@ -249,6 +259,7 @@ pub struct TirApp {
     build: panels::BuildDialog,
     gpu_name: String,
     preview_res: u32,
+    pub assistant: assistant::AssistantState,
 }
 
 impl TirApp {
@@ -299,6 +310,7 @@ impl TirApp {
             last_nodes_cooked: 0,
             result: None,
             colour_result: None,
+            water_result: None,
             viewport,
             show_graph: standard,
             reveal_started: None,
@@ -306,6 +318,7 @@ impl TirApp {
             build: panels::BuildDialog::default(),
             gpu_name,
             preview_res: 512,
+            assistant: assistant::AssistantState::new(),
         };
         app.learn.reload(&app.core.project);
         // Unattended smoke tests: TIR_START=graph|replay|lessons opens that view at launch.
@@ -374,6 +387,13 @@ impl TirApp {
                         .is_some_and(|o| o.kind == tir_core::DataKind::Colour)
                 })
         });
+        let water_node = graph.topo_order().into_iter().rev().find_map(|id| {
+            self.core
+                .registry
+                .schema(&graph.nodes[&id].type_id)
+                .and_then(|s| s.outputs.iter().position(|o| o.name == "water"))
+                .map(|pin| (id, pin))
+        });
         self.worker.request(CookRequest {
             rev: self.core.cook_rev,
             graph,
@@ -383,6 +403,7 @@ impl TirApp {
             thumbs,
             thumb_res: 64,
             colour_node,
+            water_node,
         });
     }
 
@@ -408,6 +429,7 @@ impl TirApp {
                         Some(Value::Colour(c)) => Some(c),
                         _ => None,
                     };
+                    self.water_result = resp.water.as_ref().and_then(|v| v.field().cloned());
                     self.result = Some(v);
                     self.viewport.dirty = true;
                     self.core.status.clear();
@@ -498,6 +520,15 @@ impl TirApp {
         }
     }
 
+    /// Min and max of the last cooked output, for the assistant's prompt.
+    pub(crate) fn height_range(&self) -> Option<(f32, f32)> {
+        self.result
+            .as_ref()
+            .and_then(|v| v.first())
+            .and_then(|v| v.field())
+            .map(|f| f.min_max())
+    }
+
     fn open_recipe_ui(&mut self, slug: &str) {
         match open_recipe(slug) {
             Ok(p) => {
@@ -543,10 +574,12 @@ impl eframe::App for TirApp {
         self.handle_shortcuts(&ctx);
         self.step_replay(&ctx);
         self.poll_cook(&ctx);
+        assistant::poll(self, &ctx);
         self.sync_snarl();
 
         panels::menu_bar(self, ui);
         panels::status_bar(self, ui);
+        assistant::panel(self, ui);
 
         if self.core.mode == Mode::Standard {
             self.show_graph = true;
@@ -576,8 +609,14 @@ impl eframe::App for TirApp {
                     .and_then(|v| v.iter().find(|x| matches!(x, Value::Mask(_))))
                     .and_then(|v| v.field().cloned());
                 let colour = self.colour_result.clone();
-                self.viewport
-                    .show(ui, height.as_deref(), colour.as_deref(), mask.as_deref());
+                let water = self.water_result.clone();
+                self.viewport.show(
+                    ui,
+                    height.as_deref(),
+                    colour.as_deref(),
+                    mask.as_deref(),
+                    water.as_deref(),
+                );
             });
         panels::build_window(self, &ctx);
 

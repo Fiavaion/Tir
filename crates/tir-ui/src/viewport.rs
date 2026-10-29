@@ -57,6 +57,7 @@ impl ViewportWidget {
         height: Option<&Field>,
         colour: Option<&ColourField>,
         mask: Option<&Field>,
+        water: Option<&Field>,
     ) {
         let avail = ui.available_size();
         let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
@@ -102,10 +103,13 @@ impl ViewportWidget {
                 ^ colour
                     .map(|c| c as *const ColourField as usize)
                     .unwrap_or(0)
-                ^ mask.map(|m| m as *const Field as usize).unwrap_or(0);
+                ^ mask.map(|m| m as *const Field as usize).unwrap_or(0)
+                ^ water
+                    .map(|m| (m as *const Field as usize) << 1)
+                    .unwrap_or(0);
             if ptr != self.uploaded_ptr {
                 self.terrain
-                    .upload(&self.device, &self.queue, f, colour, mask);
+                    .upload(&self.device, &self.queue, f, colour, mask, water);
                 self.uploaded_ptr = ptr;
                 self.dirty = true;
                 if self.recentre {

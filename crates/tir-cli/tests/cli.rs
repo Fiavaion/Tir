@@ -108,14 +108,14 @@ fn overrides_change_the_output() {
             "--out",
             tmp.path().join("o").to_str().unwrap(),
             "--set",
-            "2.curve=1",
+            "4.top=1200",
             "--set",
-            "3.max=1200",
+            "4.floor=900",
         ])
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let s = tir_io::read_sidecar(&tmp.path().join("o").join("desert-mesas.json")).unwrap();
-    // Remap curve 1 keeps the raw plate height (~1000 m) instead of bending it under the 450 m clamp.
+    // A 1200 m plateau top instead of the Recipe's 420 m.
     assert!(s.height_max_m > 900.0, "{}", s.height_max_m);
 }

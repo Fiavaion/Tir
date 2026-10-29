@@ -14,6 +14,7 @@ pub fn register(r: &mut Registry) {
     r.register(Dome);
     r.register(SlopeRamp);
     r.register(IslandFalloff);
+    r.register(Dunes);
     r.register(ImageIn);
 }
 
@@ -550,3 +551,93 @@ mod tests {
         assert!((f.get(3, 3) - 1000.0).abs() < 1.0);
     }
 }
+
+node!(
+    Dunes,
+    NodeSchema::new(
+        "dunes",
+        "Dunes",
+        "Shapes",
+        "A field of sand dunes: a gentle windward slope, a sharp crest and a steep slip face, lined up across the wind."
+    )
+    .beginner()
+    .synonyms(&["sand", "desert", "erg", "dune sea", "barchan", "ripples", "wind"])
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(
+        ParamSchema::float(
+            "wavelength",
+            "Dune spacing",
+            "Distance from one crest to the next.",
+            Unit::Metres,
+            10.0,
+            5000.0,
+            300.0
+        )
+        .log()
+    )
+    .param(ParamSchema::float(
+        "height",
+        "Dune height",
+        "Height of a crest above the trough.",
+        Unit::Metres,
+        0.5,
+        500.0,
+        30.0
+    ))
+    .param(ParamSchema::float(
+        "direction",
+        "Wind direction",
+        "Compass direction the wind blows towards; the steep slip faces are on that side.",
+        Unit::Degrees,
+        0.0,
+        360.0,
+        90.0
+    ))
+    .param(ParamSchema::float(
+        "sinuosity",
+        "Sinuosity",
+        "0 = straight ridges, 1 = crests that wander and split.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.4
+    ))
+    .param(ParamSchema::int("seed", "Seed", "Which pattern of dunes.", 0, 9999, 1)),
+    |ctx, _inputs, p| {
+        let wl = p_f32(p, "wavelength").max(1.0);
+        let amp = p_f32(p, "height");
+        let dir = p_f32(p, "direction").to_radians();
+        let (dx, dy) = (dir.sin(), -dir.cos());
+        let sin = p_f32(p, "sinuosity");
+        let seed = p_seed(p, "seed");
+        let wander = crate::noise::Fractal {
+            octaves: 3,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed,
+        };
+        let size = crate::noise::Fractal {
+            octaves: 2,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: seed ^ 0x77,
+        };
+        Ok(vec![height(from_world(ctx, |x, y| {
+            let u = x * dx + y * dy;
+            let v = -x * dy + y * dx;
+            // Crests wander across the wind and drift along it.
+            let w = wander.fbm(v / (wl * 2.5), u / (wl * 6.0)) * sin * 1.2;
+            let t = (u / wl + w).rem_euclid(1.0);
+            // Windward rise to the crest at 0.72, then the slip face.
+            let prof = if t < 0.72 {
+                let a = t / 0.72;
+                a * a * (3.0 - 2.0 * a) * 0.5 + a * 0.5
+            } else {
+                1.0 - (t - 0.72) / 0.28
+            };
+            let scale = 0.55 + 0.45 * (size.fbm(x / (wl * 4.0), y / (wl * 4.0)) * 0.5 + 0.5);
+            let ripple = (u / (wl * 0.06)).sin() * 0.015;
+            amp * (prof * scale + ripple)
+        }))])
+    }
+);

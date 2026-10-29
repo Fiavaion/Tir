@@ -5,6 +5,7 @@
 pub mod flow;
 pub mod fluvial;
 pub mod hydraulic;
+pub mod rivers;
 pub mod thermal;
 
 use tir_core::Registry;
@@ -14,6 +15,8 @@ pub fn register(r: &mut Registry) {
     r.register(hydraulic::HydraulicErode);
     r.register(flow::FillSinks);
     r.register(fluvial::Erosion);
+    r.register(rivers::Rivers);
+    r.register(rivers::Sea);
 }
 
 /// Steps for a given age in years at the cook resolution. Transport per step is about one

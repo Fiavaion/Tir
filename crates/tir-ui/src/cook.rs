@@ -18,6 +18,8 @@ pub struct CookRequest {
     pub thumb_res: u32,
     /// A colour-producing node to cook at preview resolution for the viewport.
     pub colour_node: Option<NodeId>,
+    /// A node with a `water` output (rivers, lakes) and that output's pin index.
+    pub water_node: Option<(NodeId, usize)>,
 }
 
 pub struct CookResponse {
@@ -26,6 +28,7 @@ pub struct CookResponse {
     pub stats: EngineStats,
     pub thumbs: Vec<(NodeId, Value)>,
     pub colour: Option<Value>,
+    pub water: Option<Value>,
     pub millis: f64,
 }
 
@@ -79,6 +82,18 @@ impl CookWorker {
                                 .ok()
                         })
                         .and_then(|(v, _)| v.into_iter().find(|v| matches!(v, Value::Colour(_))));
+                    let water = req.water_node.and_then(|(wn, pin)| {
+                        engine
+                            .cook(
+                                &req.graph,
+                                wn,
+                                &req.target,
+                                &token,
+                                req.project_dir.as_deref(),
+                            )
+                            .ok()
+                            .and_then(|(v, _)| v.into_iter().nth(pin))
+                    });
                     let millis = t0.elapsed().as_secs_f64() * 1000.0;
                     let mut thumbs = Vec::new();
                     let tt = CookTarget::square(req.thumb_res, req.target.extent);
@@ -99,6 +114,7 @@ impl CookWorker {
                         stats,
                         thumbs,
                         colour,
+                        water,
                         millis,
                     });
                 }

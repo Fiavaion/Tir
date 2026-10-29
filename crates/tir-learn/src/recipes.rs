@@ -26,14 +26,14 @@ pub fn all_recipes() -> Vec<Recipe> {
         Recipe {
             slug: "desert-mesas",
             name: "Desert Mesas",
-            grade: "starter",
-            description: "Flat-topped mesas with layered cliffs, gullied by erosion.",
+            grade: "explorer",
+            description: "Flat-topped mesas: caprock cliffs over scree aprons, layered rock, washes across the plain.",
         },
         Recipe {
             slug: "volcanic-island",
             name: "Volcanic Island",
             grade: "explorer",
-            description: "A cone with a crater, faded to the sea by an island mask, then rained on.",
+            description: "A stratovolcano with parasitic cones and a crater, standing on a green coastal plain in a shallow sea.",
         },
         Recipe {
             slug: "alpine-range",
@@ -45,7 +45,43 @@ pub fn all_recipes() -> Vec<Recipe> {
             slug: "river-valley",
             name: "River Valley",
             grade: "builder",
-            description: "A tilted plain carved by long rain, with wetness driving the colours.",
+            description: "A tilted plain carved by long rain, with a river and lakes in the valley floor.",
+        },
+        Recipe {
+            slug: "archipelago",
+            name: "Archipelago",
+            grade: "starter",
+            description: "A scatter of green islands with beaches in a shallow sea.",
+        },
+        Recipe {
+            slug: "sand-sea",
+            name: "Sand Sea",
+            grade: "starter",
+            description: "Big dunes with smaller dunes riding on them, all lined up with the wind.",
+        },
+        Recipe {
+            slug: "highland-moor",
+            name: "Highland Moor",
+            grade: "starter",
+            description: "Rounded upland, dark wet hollows, becks running off the tops.",
+        },
+        Recipe {
+            slug: "canyonlands",
+            name: "Canyonlands",
+            grade: "explorer",
+            description: "A high desert plateau cut by deep gorges, with layered walls and a river at the bottom.",
+        },
+        Recipe {
+            slug: "badlands",
+            name: "Badlands",
+            grade: "explorer",
+            description: "Soft striped rock gullied into knife-edge ridges by heavy rain.",
+        },
+        Recipe {
+            slug: "fjord-coast",
+            name: "Fjord Coast",
+            grade: "builder",
+            description: "Glacier-cut valleys drowned by the sea, snow on the tops.",
         },
     ]
 }
@@ -63,6 +99,12 @@ pub fn build_recipe(slug: &str, dir: &Path) -> Result<Project> {
         "volcanic-island" => volcanic_island(&mut b),
         "alpine-range" => alpine_range(&mut b),
         "river-valley" => river_valley(&mut b),
+        "archipelago" => archipelago(&mut b),
+        "sand-sea" => sand_sea(&mut b),
+        "highland-moor" => highland_moor(&mut b),
+        "canyonlands" => canyonlands(&mut b),
+        "badlands" => badlands(&mut b),
+        "fjord-coast" => fjord_coast(&mut b),
         _ => unreachable!(),
     };
     let mut p = b.project;
@@ -234,17 +276,23 @@ fn param_check(node: NodeId, param: &str, min: Option<f32>, max: Option<f32>) ->
 /// Wire an Erosion node's height, flow and deposit outputs into a Surface Colour node.
 fn colour_from(
     b: &mut Builder,
+    height_node: NodeId,
     erosion: NodeId,
     biome: &str,
     snow_line: f32,
+    sea_level: f32,
     caption: &str,
 ) -> NodeId {
     let colour = b.add(
         "surface_colour",
-        &[("biome", e(biome)), ("snow_line", f(snow_line))],
+        &[
+            ("biome", e(biome)),
+            ("snow_line", f(snow_line)),
+            ("sea_level", f(sea_level)),
+        ],
         caption,
     );
-    b.wire(erosion, 0, colour, 0, "");
+    b.wire(height_node, 0, colour, 0, "");
     b.wire(
         erosion,
         1,
@@ -289,7 +337,7 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
         "fractal_noise",
         &[
             ("scale", f(2500.0)),
-            ("height", f(450.0)),
+            ("height", f(600.0)),
             ("octaves", ParamValue::Int(6)),
             ("roughness", f(0.5)),
         ],
@@ -310,9 +358,9 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
     let erosion = b.add(
         "erosion",
         &[
-            ("age", f(60000.0)),
-            ("strength", f(0.4)),
-            ("smoothing", f(0.5)),
+            ("age", f(150000.0)),
+            ("strength", f(0.6)),
+            ("smoothing", f(0.3)),
             ("talus", f(35.0)),
             ("deposition", f(0.5)),
             ("detail", f(0.6)),
@@ -320,12 +368,25 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
         "Erosion lets streams carve little valleys and rounds the hills, the way real land weathers.",
     );
     b.wire(warp, 0, erosion, 0, "");
-    let (_, blend) = fine_detail(b, erosion, 250.0, 6.0);
+    let rivers = b.add(
+        "rivers",
+        &[
+            ("min_area", f(2.0)),
+            ("width", f(20.0)),
+            ("depth", f(4.0)),
+            ("valley", f(0.5)),
+        ],
+        "Rivers finds where enough land drains through and gives those streams a real channel and water.",
+    );
+    b.wire(erosion, 0, rivers, 0, "");
+    let (_, blend) = fine_detail(b, rivers, 250.0, 6.0);
     let colour = colour_from(
         b,
+        rivers,
         erosion,
         "temperate",
         9000.0,
+        -9999.0,
         "Surface Colour paints grass on the flats and darker soil in the stream beds.",
     );
     let send = b.add(
@@ -454,84 +515,131 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
-    let cells = b.add(
-        "cells",
+    let base = b.add(
+        "fractal_noise",
         &[
-            ("scale", f(2600.0)),
-            ("height", f(1400.0)),
-            ("mode", e("inverted")),
-            ("jitter", f(0.9)),
+            ("scale", f(2800.0)),
+            ("height", f(1000.0)),
+            ("octaves", ParamValue::Int(3)),
+            ("seed", ParamValue::Int(5)),
         ],
-        "Cells makes a pattern of plates. Inverted, each plate is high in the middle.",
+        "Big soft noise decides where the plateau remnants will stand.",
     );
-    let remap = b.add(
-        "remap",
-        &[("low", f(0.0)), ("high", f(1400.0)), ("curve", f(3.0))],
-        "Remap bends the profile: a curve above 1 flattens the plains and makes the plate sides steep.",
-    );
-    b.wire(cells, 0, remap, 0, "");
-    let clamp = b.add(
-        "clamp",
-        &[("min", f(100.0)), ("max", f(450.0))],
-        "Clamp slices the tops off at 450 m: that is what makes a mesa flat.",
-    );
-    b.wire(remap, 0, clamp, 0, "");
-    let terrace = b.add(
-        "terrace",
+    let warp = b.add(
+        "warp",
         &[
-            ("step", f(40.0)),
-            ("sharpness", f(0.6)),
-            ("min_slope", f(25.0)),
+            ("strength", f(600.0)),
+            ("scale", f(1200.0)),
+            ("octaves", ParamValue::Int(3)),
         ],
-        "Terrace cuts the cliff faces into rock layers, but only where it is steep, so the plains stay flat.",
+        "Warp twists the blobs into irregular outlines with bays and headlands.",
     );
-    b.wire(clamp, 0, terrace, 0, "");
+    b.wire(base, 0, warp, 0, "");
+    let foot = b.add(
+        "height_select",
+        &[("min", f(560.0)), ("max", f(9000.0)), ("softness", f(1.0))],
+        "Height Select turns the high parts of the noise into a mask: the footprint of each mesa.",
+    );
+    b.wire(warp, 0, foot, 0, "");
+    let plateau = b.add(
+        "plateau",
+        &[
+            ("top", f(420.0)),
+            ("floor", f(100.0)),
+            ("cliff", f(0.4)),
+            ("apron", f(30.0)),
+        ],
+        "Plateau raises the footprint into a flat top with a vertical caprock cliff and a scree apron below it.",
+    );
+    b.wire(foot, 0, plateau, 0, "");
+    let plain = b.add_below(
+        "fractal_noise",
+        &[
+            ("scale", f(1200.0)),
+            ("height", f(90.0)),
+            ("octaves", ParamValue::Int(4)),
+            ("seed", ParamValue::Int(9)),
+        ],
+        "Gentle noise so the plain is not a snooker table.",
+    );
+    let sum1 = b.add("blend", &[("mode", e("add"))], "Add the plain noise.");
+    b.wire(plateau, 0, sum1, 0, "");
+    b.wire(plain, 0, sum1, 1, "");
+    let tilt = b.add_below(
+        "slope_ramp",
+        &[("rise", f(60.0)), ("angle", f(20.0))],
+        "A slight tilt across the whole scene gives rain somewhere to drain to.",
+    );
+    let sum2 = b.add("blend", &[("mode", e("add"))], "Add the tilt.");
+    b.wire(sum1, 0, sum2, 0, "");
+    b.wire(tilt, 0, sum2, 1, "");
+    let strata = b.add_below(
+        "strata",
+        &[
+            ("thickness", f(30.0)),
+            ("variation", f(0.6)),
+            ("contrast", f(0.7)),
+            ("roughness", f(0.3)),
+            ("seed", ParamValue::Int(3)),
+        ],
+        "Strata describes the rock layers: some hard, some soft. Erosion will carve the soft ones back into benches.",
+    );
+    b.wire(sum2, 0, strata, 0, "");
     let erosion = b.add(
         "erosion",
         &[
-            ("age", f(150000.0)),
-            ("strength", f(0.7)),
-            ("smoothing", f(0.06)),
-            ("talus", f(50.0)),
-            ("deposition", f(0.6)),
-            ("detail", f(0.8)),
+            ("age", f(160000.0)),
+            ("strength", f(0.9)),
+            ("smoothing", f(0.12)),
+            ("talus", f(33.0)),
+            ("deposition", f(0.5)),
+            ("detail", f(0.7)),
         ],
-        "Erosion gullies the cliffs and piles scree at their feet. A high scree angle keeps the cliffs steep.",
+        "Erosion gullies the cliffs, piles scree at their feet and cuts washes across the plain. The hardness pin comes from Strata.",
     );
-    b.wire(terrace, 0, erosion, 0, "");
-    let (_, blend) = fine_detail(b, erosion, 300.0, 10.0);
+    b.wire(sum2, 0, erosion, 0, "");
+    b.wire(
+        strata,
+        0,
+        erosion,
+        1,
+        "Hardness into Erosion: hard layers resist, soft ones crumble.",
+    );
+    let (_, blend) = fine_detail(b, erosion, 180.0, 5.0);
     colour_from(
         b,
         erosion,
+        erosion,
         "desert",
         9000.0,
+        -9999.0,
         "Desert colours: sand on the flats, red rock on the cliffs.",
     );
     b.output(blend, "");
     b.promote(
-        clamp,
-        "max",
+        plateau,
+        "top",
         "Mesa height",
-        150.0,
-        1200.0,
+        200.0,
+        900.0,
         Unit::Metres,
         "Height of the flat tops.",
     );
     b.promote(
-        cells,
+        base,
         "scale",
         "Mesa spacing",
-        800.0,
-        5000.0,
+        1200.0,
+        6000.0,
         Unit::Metres,
         "Distance between mesas.",
     );
     b.promote(
-        terrace,
-        "step",
+        strata,
+        "thickness",
         "Rock layer thickness",
-        10.0,
-        150.0,
+        8.0,
+        120.0,
         Unit::Metres,
         "Vertical distance between the rock layers.",
     );
@@ -551,26 +659,26 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
                 title: "Desert Mesas: predict".into(),
                 steps: vec![
                     predict(
-                        "What will happen if you bypass Clamp?",
+                        "What will happen if you bypass Plateau?",
                         &[
-                            "The flat tops vanish and the mesas become pointed hills",
+                            "The mesas vanish: the mask passes straight through as a flat sheet",
                             "The mesas become wider",
                             "The colour changes",
                         ],
                         0,
-                        "Clamp is what slices the tops flat.",
-                        bypass(clamp),
+                        "Plateau is what turns the footprint mask into tall flat-topped rock.",
+                        bypass(plateau),
                     ),
                     predict(
-                        "What will happen if you bypass Terrace?",
+                        "What will happen if you bypass Strata?",
                         &[
-                            "The rock layers on the cliffs disappear",
+                            "The benches on the cliffs disappear: every layer erodes the same way",
                             "The mesas become taller",
                             "The plains get bumpy",
                         ],
                         0,
-                        "Terrace only adds the layered steps on the steep faces.",
-                        bypass(terrace),
+                        "Strata only feeds hardness into Erosion; without it the rock is uniform.",
+                        bypass(strata),
                     ),
                 ],
             },
@@ -580,13 +688,13 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
             Lesson {
                 title: "Desert Mesas: modify".into(),
                 steps: vec![modify(
-                    "Make the rock layers thicker: 80 m or more.",
-                    &["Rock layer thickness is the Step height on Terrace."],
-                    param_check(terrace, "step", Some(80.0), None),
+                    "Make the rock layers thicker: 60 m or more.",
+                    &["Rock layer thickness is the Layer thickness on Strata."],
+                    param_check(strata, "thickness", Some(60.0), None),
                     Solution {
-                        node: terrace,
-                        param: "step".into(),
-                        value: f(90.0),
+                        node: strata,
+                        param: "thickness".into(),
+                        value: f(70.0),
                     },
                 )],
             },
@@ -602,88 +710,142 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.project.meta.extent = Extent::square(7000.0);
     let cone = b.add(
         "mountain",
         &[
-            ("height", f(2000.0)),
-            ("radius", f(3400.0)),
-            ("sharpness", f(0.85)),
+            ("height", f(1900.0)),
+            ("radius", f(3000.0)),
+            ("sharpness", f(0.7)),
         ],
         "One big cone in the middle: the volcano. Sharpness makes the profile concave like a real stratovolcano.",
     );
+    let side1 = b.add_below(
+        "mountain",
+        &[
+            ("height", f(350.0)),
+            ("radius", f(700.0)),
+            ("sharpness", f(0.4)),
+            ("x", f(34.0)),
+            ("y", f(62.0)),
+        ],
+        "A parasitic cone on the flank.",
+    );
+    let m1 = b.add("blend", &[("mode", e("add"))], "Add it to the main cone.");
+    b.wire(cone, 0, m1, 0, "");
+    b.wire(side1, 0, m1, 1, "");
+    let m2 = m1;
     let crater = b.add_below(
         "crater",
-        &[("depth", f(350.0)), ("rim", f(80.0)), ("radius", f(420.0))],
+        &[("depth", f(320.0)), ("rim", f(60.0)), ("radius", f(400.0))],
         "A crater dug at the summit.",
     );
-    let sum = b.add(
+    let cr = b.add(
         "blend",
         &[("mode", e("add"))],
         "Blend adds the crater (negative in the middle) onto the cone.",
     );
-    b.wire(cone, 0, sum, 0, "");
-    b.wire(crater, 0, sum, 1, "");
-    let noise = b.add_below(
+    b.wire(m2, 0, cr, 0, "");
+    b.wire(crater, 0, cr, 1, "");
+    let rough = b.add_below(
         "ridged_noise",
         &[
-            ("scale", f(1400.0)),
-            ("height", f(300.0)),
-            ("octaves", ParamValue::Int(6)),
+            ("scale", f(900.0)),
+            ("height", f(380.0)),
+            ("octaves", ParamValue::Int(5)),
+            ("seed", ParamValue::Int(4)),
         ],
-        "Ridged noise roughens the flanks so erosion has something to work on.",
+        "Ridged noise ribs the flanks so the rain has valleys to follow.",
     );
-    let rough = b.add(
+    let rg = b.add(
         "blend",
-        &[("mode", e("add")), ("amount", f(0.8))],
-        "Blend the noise onto the volcano.",
+        &[("mode", e("add")), ("amount", f(0.7))],
+        "Blend the ribs onto the volcano.",
     );
-    b.wire(sum, 0, rough, 0, "");
-    b.wire(noise, 0, rough, 1, "");
+    b.wire(cr, 0, rg, 0, "");
+    b.wire(rough, 0, rg, 1, "");
+    let warp = b.add(
+        "warp",
+        &[
+            ("strength", f(400.0)),
+            ("scale", f(2600.0)),
+            ("octaves", ParamValue::Int(2)),
+        ],
+        "A big slow warp so the island is not a perfect circle.",
+    );
+    b.wire(rg, 0, warp, 0, "");
+    let apron = b.add_below(
+        "dome",
+        &[("height", f(260.0)), ("radius", f(3600.0))],
+        "A wide low dome under everything: the coastal plain where people would live.",
+    );
+    let ap = b.add("blend", &[("mode", e("add"))], "");
+    b.wire(warp, 0, ap, 0, "");
+    b.wire(apron, 0, ap, 1, "");
     let sea = b.add_below(
         "plane",
-        &[("height", f(-120.0))],
-        "The sea floor: a flat plane below sea level.",
+        &[("height", f(-200.0))],
+        "Sink the whole island by 200 m so its foot is under the sea.",
     );
-    let island = b.add(
-        "island_falloff",
-        &[("radius", f(2600.0)), ("falloff", f(1200.0))],
-        "Island Falloff is a mask: white on the island, black at sea.",
+    let sink = b.add("blend", &[("mode", e("add"))], "");
+    b.wire(ap, 0, sink, 0, "");
+    b.wire(sea, 0, sink, 1, "");
+    let floor = b.add_below(
+        "fractal_noise",
+        &[
+            ("scale", f(1500.0)),
+            ("height", f(60.0)),
+            ("octaves", ParamValue::Int(3)),
+            ("seed", ParamValue::Int(8)),
+        ],
+        "The sea floor: shallow noise.",
     );
-    let layer = b.add(
-        "layer_with_mask",
-        &[],
-        "Layer With Mask shows the volcano where the mask is white and the sea floor elsewhere.",
+    let floor2 = b.add(
+        "remap",
+        &[("low", f(-90.0)), ("high", f(-15.0)), ("curve", f(1.0))],
+        "Remap keeps the sea floor between 90 m and 15 m deep: a shelf.",
     );
-    b.wire(sea, 0, layer, 0, "Sea floor into A.");
-    b.wire(rough, 0, layer, 1, "Volcano into B.");
-    b.wire(island, 0, layer, 2, "Mask decides which shows.");
+    b.wire(floor, 0, floor2, 0, "");
+    let land = b.add(
+        "blend",
+        &[("mode", e("max"))],
+        "Max keeps whichever is higher: island or sea floor.",
+    );
+    b.wire(sink, 0, land, 0, "");
+    b.wire(floor2, 0, land, 1, "");
     let erosion = b.add(
         "erosion",
         &[
-            ("age", f(60000.0)),
-            ("strength", f(0.6)),
-            ("smoothing", f(0.15)),
-            ("talus", f(36.0)),
-            ("deposition", f(0.4)),
-            ("detail", f(0.7)),
+            ("age", f(100000.0)),
+            ("strength", f(0.8)),
+            ("smoothing", f(0.05)),
+            ("talus", f(32.0)),
+            ("deposition", f(0.5)),
+            ("detail", f(0.8)),
         ],
-        "Rain carves radial gullies down the flanks.",
+        "Rain carves radial gullies down the flanks and spreads fans on the coastal plain.",
     );
-    b.wire(layer, 0, erosion, 0, "");
+    b.wire(land, 0, erosion, 0, "");
+    let (_, blend) = fine_detail(b, erosion, 160.0, 7.0);
     colour_from(
         b,
         erosion,
+        erosion,
         "volcanic",
         9000.0,
-        "Dark volcanic rock, with green where soil has settled.",
+        0.0,
+        "Green lowlands, dark rock up the cone, sand where the land meets the sea.",
     );
-    b.output(erosion, "Turn on Water in the viewport to see the sea.");
+    b.output(
+        blend,
+        "Turn on Water at 0 m in the viewport to see the sea.",
+    );
     b.promote(
         cone,
         "height",
         "Volcano height",
-        300.0,
-        4000.0,
+        600.0,
+        3500.0,
         Unit::Metres,
         "Height of the summit.",
     );
@@ -692,18 +854,18 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
         "radius",
         "Crater size",
         100.0,
-        1500.0,
+        1200.0,
         Unit::Metres,
         "Width of the crater.",
     );
     b.promote(
-        island,
+        apron,
         "radius",
         "Island size",
-        500.0,
-        3000.0,
+        2000.0,
+        5000.0,
         Unit::Metres,
-        "Where the land starts fading into the sea.",
+        "How far the coastal plain reaches.",
     );
     b.promote(
         erosion,
@@ -721,17 +883,6 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
                 title: "Volcanic Island: predict".into(),
                 steps: vec![
                     predict(
-                        "What will happen if you bypass Island Falloff?",
-                        &[
-                            "The sea floor shows everywhere: the island disappears",
-                            "The volcano gets taller",
-                            "The crater fills in",
-                        ],
-                        0,
-                        "With the mask bypassed, Layer With Mask shows only input A, the sea floor.",
-                        bypass(island),
-                    ),
-                    predict(
                         "What will happen if you bypass Crater?",
                         &[
                             "The summit becomes a plain peak",
@@ -741,6 +892,17 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
                         0,
                         "Crater only digs the summit.",
                         bypass(crater),
+                    ),
+                    predict(
+                        "What will happen if you bypass the Dome?",
+                        &[
+                            "The coastal plain drops under the sea and the island shrinks to the cone",
+                            "The volcano gets taller",
+                            "The crater fills in",
+                        ],
+                        0,
+                        "The dome is the low apron that holds the lowlands above sea level.",
+                        bypass(apron),
                     ),
                 ],
             },
@@ -761,13 +923,13 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
                         },
                     ),
                     modify(
-                        "Rain for longer: 150 000 years or more.",
+                        "Rain for longer: 200 000 years or more.",
                         &["Rain is the Age on Erosion."],
-                        param_check(erosion, "age", Some(150000.0), None),
+                        param_check(erosion, "age", Some(200000.0), None),
                         Solution {
                             node: erosion,
                             param: "age".into(),
-                            value: f(160000.0),
+                            value: f(220000.0),
                         },
                     ),
                 ],
@@ -814,12 +976,25 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
         "Erosion carves a branching valley network between the ridges: this is what makes mountains look real.",
     );
     b.wire(warp, 0, erosion, 0, "");
-    let (_, blend) = fine_detail(b, erosion, 200.0, 8.0);
+    let rivers = b.add(
+        "rivers",
+        &[
+            ("min_area", f(3.0)),
+            ("width", f(30.0)),
+            ("depth", f(6.0)),
+            ("valley", f(0.3)),
+        ],
+        "Rivers puts water in the valley bottoms.",
+    );
+    b.wire(erosion, 0, rivers, 0, "");
+    let (_, blend) = fine_detail(b, rivers, 200.0, 8.0);
     let colour = colour_from(
         b,
+        rivers,
         erosion,
         "alpine",
         1500.0,
+        -9999.0,
         "Alpine colours: meadow low down, scree and rock on the faces, snow above the snow line.",
     );
     let send = b.add(
@@ -972,15 +1147,28 @@ fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
         "Long erosion carves a valley network that drains downhill.",
     );
     b.wire(warp, 0, erosion, 0, "");
-    let (_, detail_blend) = fine_detail(b, erosion, 250.0, 6.0);
+    let rivers = b.add(
+        "rivers",
+        &[
+            ("min_area", f(1.0)),
+            ("width", f(40.0)),
+            ("depth", f(8.0)),
+            ("valley", f(0.5)),
+        ],
+        "Rivers turns the biggest flow lines into a river with water and a flat valley floor.",
+    );
+    b.wire(erosion, 0, rivers, 0, "");
+    let (_, blend) = fine_detail(b, rivers, 250.0, 6.0);
     colour_from(
         b,
+        rivers,
         erosion,
         "temperate",
         9000.0,
+        -9999.0,
         "Surface Colour uses the flow map to darken the rivers.",
     );
-    b.output(detail_blend, "");
+    b.output(blend, "");
     b.promote(
         ramp,
         "rise",
@@ -1084,6 +1272,714 @@ fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
             },
         ),
     ]
+}
+
+/// One predict question plus the wire-it-up lesson, for the shorter Recipes.
+/// `task` is (node, param, prompt, hint, minimum that passes, value the solution sets).
+fn short_lessons(
+    name: &str,
+    question: &str,
+    options: &[&str],
+    explain: &str,
+    node: NodeId,
+    task: (NodeId, &str, &str, &str, f32, f32),
+) -> Vec<(String, Lesson)> {
+    let (tn, param, prompt, hint, min, solution) = task;
+    vec![
+        (
+            "01-predict.toml".into(),
+            Lesson {
+                title: format!("{name}: predict"),
+                steps: vec![predict(question, options, 0, explain, bypass(node))],
+            },
+        ),
+        (
+            "02-modify.toml".into(),
+            Lesson {
+                title: format!("{name}: modify"),
+                steps: vec![modify(
+                    prompt,
+                    &[hint],
+                    param_check(tn, param, Some(min), None),
+                    Solution {
+                        node: tn,
+                        param: param.into(),
+                        value: f(solution),
+                    },
+                )],
+            },
+        ),
+        (
+            "03-wire.toml".into(),
+            Lesson {
+                title: format!("{name}: wire it up"),
+                steps: vec![wire_step()],
+            },
+        ),
+    ]
+}
+
+fn archipelago(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.project.meta.extent = Extent::square(8000.0);
+    let noise = b.add(
+        "fractal_noise",
+        &[
+            ("scale", f(2200.0)),
+            ("height", f(900.0)),
+            ("octaves", ParamValue::Int(5)),
+            ("roughness", f(0.5)),
+            ("seed", ParamValue::Int(11)),
+        ],
+        "Lumpy noise: the high lumps will be islands.",
+    );
+    let remap = b.add(
+        "remap",
+        &[("low", f(-260.0)), ("high", f(620.0)), ("curve", f(1.3))],
+        "Remap pushes most of the noise below sea level, so only the tops stay dry.",
+    );
+    b.wire(noise, 0, remap, 0, "");
+    let warp = b.add(
+        "warp",
+        &[("strength", f(400.0)), ("scale", f(1800.0))],
+        "Warp bends the coastlines.",
+    );
+    b.wire(remap, 0, warp, 0, "");
+    let erosion = b.add(
+        "erosion",
+        &[
+            ("age", f(80000.0)),
+            ("strength", f(0.6)),
+            ("smoothing", f(0.2)),
+            ("talus", f(34.0)),
+            ("deposition", f(0.5)),
+            ("detail", f(0.6)),
+        ],
+        "Rain carves the islands and spreads sand around their feet.",
+    );
+    b.wire(warp, 0, erosion, 0, "");
+    let (_, blend) = fine_detail(b, erosion, 150.0, 4.0);
+    let sea = b.add(
+        "sea",
+        &[("level", f(0.0)), ("shore", f(15.0))],
+        "Sea floods everything below 0 m. The viewport draws it.",
+    );
+    b.wire(blend, 0, sea, 0, "");
+    colour_from(
+        b,
+        blend,
+        erosion,
+        "temperate",
+        9000.0,
+        0.0,
+        "Green islands with sandy shores.",
+    );
+    b.output(blend, "");
+    b.promote(
+        remap,
+        "high",
+        "Island height",
+        100.0,
+        1500.0,
+        Unit::Metres,
+        "How tall the islands are.",
+    );
+    b.promote(
+        remap,
+        "low",
+        "Sea depth",
+        -800.0,
+        -50.0,
+        Unit::Metres,
+        "Lower is more sea and fewer islands.",
+    );
+    b.promote(
+        noise,
+        "scale",
+        "Island size",
+        800.0,
+        5000.0,
+        Unit::Metres,
+        "Size of each island.",
+    );
+    short_lessons(
+        "Archipelago",
+        "What will happen if you bypass Remap?",
+        &[
+            "The sea disappears: the noise sits above sea level and becomes one landmass",
+            "The islands shrink",
+            "The beaches get wider",
+        ],
+        "Remap is what sinks most of the noise under the water.",
+        remap,
+        (
+            remap,
+            "high",
+            "Make the islands taller: Island height 900 m or more.",
+            "Island height is the High value on Remap.",
+            900.0,
+            950.0,
+        ),
+    )
+}
+
+fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
+    let big = b.add(
+        "dunes",
+        &[
+            ("wavelength", f(1600.0)),
+            ("height", f(110.0)),
+            ("direction", f(60.0)),
+            ("sinuosity", f(0.35)),
+            ("seed", ParamValue::Int(2)),
+        ],
+        "Big dunes, over a kilometre apart, lined up across the wind.",
+    );
+    let small = b.add_below(
+        "dunes",
+        &[
+            ("wavelength", f(280.0)),
+            ("height", f(26.0)),
+            ("direction", f(75.0)),
+            ("sinuosity", f(0.55)),
+            ("seed", ParamValue::Int(5)),
+        ],
+        "Smaller dunes ride on the big ones.",
+    );
+    let sum = b.add("blend", &[("mode", e("add"))], "Add the two dune fields.");
+    b.wire(big, 0, sum, 0, "");
+    b.wire(small, 0, sum, 1, "");
+    let floor = b.add_below(
+        "fractal_noise",
+        &[
+            ("scale", f(3500.0)),
+            ("height", f(120.0)),
+            ("octaves", ParamValue::Int(3)),
+            ("seed", ParamValue::Int(8)),
+        ],
+        "Slow undulation under the whole sand sea.",
+    );
+    let sum2 = b.add("blend", &[("mode", e("add"))], "");
+    b.wire(sum, 0, sum2, 0, "");
+    b.wire(floor, 0, sum2, 1, "");
+    let settle = b.add(
+        "thermal_erode",
+        &[("angle", f(33.0)), ("age", f(120.0)), ("rate", f(0.5))],
+        "Thermal Erode lets the slip faces settle to the angle sand rests at.",
+    );
+    b.wire(sum2, 0, settle, 0, "");
+    let colour = b.add(
+        "surface_colour",
+        &[
+            ("biome", e("desert")),
+            ("snow_line", f(9000.0)),
+            ("variation", f(0.6)),
+        ],
+        "Sand colours.",
+    );
+    b.wire(settle, 0, colour, 0, "");
+    b.output(settle, "");
+    b.promote(
+        big,
+        "height",
+        "Dune height",
+        10.0,
+        300.0,
+        Unit::Metres,
+        "Height of the big dunes.",
+    );
+    b.promote(
+        big,
+        "direction",
+        "Wind direction",
+        0.0,
+        360.0,
+        Unit::Degrees,
+        "Which way the wind blows; the steep faces are downwind.",
+    );
+    b.promote(
+        small,
+        "wavelength",
+        "Small dune spacing",
+        50.0,
+        800.0,
+        Unit::Metres,
+        "Distance between the small dunes.",
+    );
+    short_lessons(
+        "Sand Sea",
+        "What will happen if you bypass the small Dunes node?",
+        &[
+            "Only the big smooth dunes remain",
+            "The dunes get taller",
+            "The wind changes direction",
+        ],
+        "The small dunes are a separate layer added on top.",
+        small,
+        (
+            big,
+            "height",
+            "Make the big dunes at least 200 m tall.",
+            "Dune height is the Height on the first Dunes node.",
+            200.0,
+            220.0,
+        ),
+    )
+}
+
+fn highland_moor(b: &mut Builder) -> Vec<(String, Lesson)> {
+    let noise = b.add(
+        "fractal_noise",
+        &[
+            ("scale", f(3200.0)),
+            ("height", f(700.0)),
+            ("octaves", ParamValue::Int(5)),
+            ("roughness", f(0.55)),
+            ("seed", ParamValue::Int(21)),
+        ],
+        "Broad upland noise.",
+    );
+    let warp = b.add(
+        "warp",
+        &[("strength", f(350.0)), ("scale", f(2500.0))],
+        "Warp breaks the grid.",
+    );
+    b.wire(noise, 0, warp, 0, "");
+    let erosion = b.add(
+        "erosion",
+        &[
+            ("age", f(250000.0)),
+            ("strength", f(0.5)),
+            ("smoothing", f(0.45)),
+            ("talus", f(33.0)),
+            ("deposition", f(0.7)),
+            ("detail", f(0.6)),
+        ],
+        "A long, gentle weathering: lots of smoothing rounds the tops the way ice and peat do.",
+    );
+    b.wire(warp, 0, erosion, 0, "");
+    let rivers = b.add(
+        "rivers",
+        &[
+            ("min_area", f(1.2)),
+            ("width", f(14.0)),
+            ("depth", f(3.0)),
+            ("valley", f(0.6)),
+        ],
+        "Becks in the hollows, with boggy flat floors.",
+    );
+    b.wire(erosion, 0, rivers, 0, "");
+    let (_, blend) = fine_detail(b, rivers, 180.0, 4.0);
+    let colour = colour_from(
+        b,
+        rivers,
+        erosion,
+        "temperate",
+        9000.0,
+        -9999.0,
+        "Moor colours: olive grass, darker in the wet hollows.",
+    );
+    b.project
+        .history
+        .apply_captioned(
+            &mut b.project.graph,
+            Action::SetParam {
+                node: colour,
+                name: "variation".into(),
+                old: None,
+                new: f(1.6),
+            },
+            "More variation breaks the grass into patches of heather and rush.",
+        )
+        .unwrap();
+    b.output(blend, "");
+    b.promote(
+        noise,
+        "height",
+        "Relief",
+        200.0,
+        1500.0,
+        Unit::Metres,
+        "Height difference between tops and valleys.",
+    );
+    b.promote(
+        erosion,
+        "smoothing",
+        "Roundness",
+        0.0,
+        1.0,
+        Unit::Ratio,
+        "How rounded the tops are.",
+    );
+    b.promote(
+        rivers,
+        "min_area",
+        "Becks",
+        0.2,
+        10.0,
+        Unit::Ratio,
+        "Smaller numbers mean more, smaller streams.",
+    );
+    short_lessons(
+        "Highland Moor",
+        "What will happen if you bypass Rivers?",
+        &[
+            "The becks and their water vanish; the hollows stay dry",
+            "The tops become pointed",
+            "The colours turn grey",
+        ],
+        "Rivers is the node that adds water and the flat floors.",
+        rivers,
+        (
+            erosion,
+            "smoothing",
+            "Make the tops rounder: Roundness 0.7 or more.",
+            "Roundness is the Smoothing on Erosion.",
+            0.7,
+            0.8,
+        ),
+    )
+}
+
+fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.project.meta.extent = Extent::square(8000.0);
+    let base = b.add(
+        "fractal_noise",
+        &[
+            ("scale", f(2600.0)),
+            ("height", f(160.0)),
+            ("octaves", ParamValue::Int(4)),
+            ("seed", ParamValue::Int(6)),
+        ],
+        "A high, almost flat plateau.",
+    );
+    let lift = b.add(
+        "remap",
+        &[("low", f(700.0)), ("high", f(860.0)), ("curve", f(1.0))],
+        "Remap puts the plateau between 700 m and 860 m.",
+    );
+    b.wire(base, 0, lift, 0, "");
+    let tilt = b.add_below(
+        "slope_ramp",
+        &[("rise", f(260.0)), ("angle", f(35.0))],
+        "A tilt so the rivers all run one way, off the plateau.",
+    );
+    let sum = b.add("blend", &[("mode", e("add"))], "");
+    b.wire(lift, 0, sum, 0, "");
+    b.wire(tilt, 0, sum, 1, "");
+    let rivers = b.add(
+        "rivers",
+        &[
+            ("min_area", f(0.6)),
+            ("width", f(45.0)),
+            ("depth", f(70.0)),
+            ("valley", f(0.12)),
+            ("fill", f(0.08)),
+        ],
+        "Rivers cuts the gorges: the bigger the catchment, the deeper and wider the canyon.",
+    );
+    b.wire(sum, 0, rivers, 0, "");
+    let strata = b.add_below(
+        "strata",
+        &[
+            ("thickness", f(45.0)),
+            ("variation", f(0.5)),
+            ("contrast", f(0.8)),
+            ("roughness", f(0.25)),
+            ("seed", ParamValue::Int(9)),
+        ],
+        "Rock layers for the canyon walls.",
+    );
+    b.wire(rivers, 0, strata, 0, "");
+    let erosion = b.add(
+        "erosion",
+        &[
+            ("age", f(80000.0)),
+            ("strength", f(0.5)),
+            ("smoothing", f(0.03)),
+            ("talus", f(42.0)),
+            ("deposition", f(0.3)),
+            ("detail", f(0.8)),
+        ],
+        "Erosion benches the walls along the hard layers and gullies the rim.",
+    );
+    b.wire(rivers, 0, erosion, 0, "");
+    b.wire(strata, 0, erosion, 1, "Hardness from Strata.");
+    let (_, blend) = fine_detail(b, erosion, 160.0, 4.0);
+    colour_from(
+        b,
+        erosion,
+        erosion,
+        "desert",
+        9000.0,
+        -9999.0,
+        "Red rock, pale sand on the rim.",
+    );
+    b.output(blend, "");
+    b.promote(
+        rivers,
+        "depth",
+        "Canyon depth",
+        10.0,
+        150.0,
+        Unit::Metres,
+        "Depth of the gorges where they start; the main canyon is several times deeper.",
+    );
+    b.promote(
+        rivers,
+        "min_area",
+        "Gorge density",
+        0.2,
+        5.0,
+        Unit::Ratio,
+        "Smaller numbers mean more side canyons.",
+    );
+    b.promote(
+        strata,
+        "thickness",
+        "Layer thickness",
+        10.0,
+        150.0,
+        Unit::Metres,
+        "Thickness of the rock layers in the walls.",
+    );
+    short_lessons(
+        "Canyonlands",
+        "What will happen if you bypass Rivers?",
+        &[
+            "The gorges vanish and only a gently tilted plateau is left",
+            "The canyons get deeper",
+            "The rock layers disappear",
+        ],
+        "Rivers carves the gorges; Strata and Erosion only dress their walls.",
+        rivers,
+        (
+            rivers,
+            "depth",
+            "Cut the canyons deeper: Canyon depth 100 m or more.",
+            "Canyon depth is the Depth on Rivers.",
+            100.0,
+            110.0,
+        ),
+    )
+}
+
+fn badlands(b: &mut Builder) -> Vec<(String, Lesson)> {
+    let base = b.add(
+        "fractal_noise",
+        &[
+            ("scale", f(1600.0)),
+            ("height", f(520.0)),
+            ("octaves", ParamValue::Int(4)),
+            ("seed", ParamValue::Int(14)),
+        ],
+        "Low soft hills of mudstone.",
+    );
+    let tilt = b.add_below(
+        "slope_ramp",
+        &[("rise", f(150.0)), ("angle", f(300.0))],
+        "A tilt gives the gullies somewhere to drain.",
+    );
+    let sum = b.add("blend", &[("mode", e("add"))], "");
+    b.wire(base, 0, sum, 0, "");
+    b.wire(tilt, 0, sum, 1, "");
+    let strata = b.add_below(
+        "strata",
+        &[
+            ("thickness", f(12.0)),
+            ("variation", f(0.4)),
+            ("contrast", f(0.45)),
+            ("roughness", f(0.2)),
+            ("seed", ParamValue::Int(4)),
+        ],
+        "Thin striped layers, some much softer than others.",
+    );
+    b.wire(sum, 0, strata, 0, "");
+    let erosion = b.add(
+        "erosion",
+        &[
+            ("age", f(300000.0)),
+            ("strength", f(1.0)),
+            ("smoothing", f(0.02)),
+            ("talus", f(40.0)),
+            ("deposition", f(0.1)),
+            ("detail", f(1.0)),
+        ],
+        "Heavy rain, almost no soil creep and little deposition: the gullies stay sharp.",
+    );
+    b.wire(sum, 0, erosion, 0, "");
+    b.wire(strata, 0, erosion, 1, "");
+    let (_, blend) = fine_detail(b, erosion, 120.0, 3.0);
+    colour_from(
+        b,
+        erosion,
+        erosion,
+        "desert",
+        9000.0,
+        -9999.0,
+        "Grey-red mudstone stripes.",
+    );
+    b.output(blend, "");
+    b.promote(
+        erosion,
+        "age",
+        "Rain",
+        0.0,
+        600000.0,
+        Unit::Years,
+        "How long it has rained.",
+    );
+    b.promote(
+        strata,
+        "thickness",
+        "Stripe thickness",
+        4.0,
+        60.0,
+        Unit::Metres,
+        "Thickness of the rock stripes.",
+    );
+    b.promote(
+        base,
+        "height",
+        "Relief",
+        100.0,
+        800.0,
+        Unit::Metres,
+        "Height of the hills before the rain.",
+    );
+    short_lessons(
+        "Badlands",
+        "What will happen if you bypass Strata?",
+        &[
+            "The stripes on the gully walls vanish and the rock erodes evenly",
+            "The gullies fill in",
+            "The hills get taller",
+        ],
+        "Strata only changes which layers erode fast.",
+        strata,
+        (
+            erosion,
+            "age",
+            "Rain for longer: 450 000 years or more.",
+            "Rain is the Age on Erosion.",
+            450000.0,
+            480000.0,
+        ),
+    )
+}
+
+fn fjord_coast(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.project.meta.extent = Extent::square(9000.0);
+    let ridges = b.add(
+        "ridged_noise",
+        &[
+            ("scale", f(3800.0)),
+            ("height", f(1900.0)),
+            ("octaves", ParamValue::Int(6)),
+            ("roughness", f(0.5)),
+            ("seed", ParamValue::Int(17)),
+        ],
+        "Sharp ridges.",
+    );
+    let warp = b.add(
+        "warp",
+        &[("strength", f(500.0)), ("scale", f(3000.0))],
+        "Warp.",
+    );
+    b.wire(ridges, 0, warp, 0, "");
+    let sink = b.add(
+        "remap",
+        &[("low", f(-350.0)), ("high", f(1500.0)), ("curve", f(1.0))],
+        "Remap drops the valley floors well below sea level: that is what makes a fjord.",
+    );
+    b.wire(warp, 0, sink, 0, "");
+    let erosion = b.add(
+        "erosion",
+        &[
+            ("age", f(150000.0)),
+            ("strength", f(0.9)),
+            ("smoothing", f(0.12)),
+            ("talus", f(40.0)),
+            ("deposition", f(0.3)),
+            ("detail", f(0.9)),
+        ],
+        "Erosion carves the valleys.",
+    );
+    b.wire(sink, 0, erosion, 0, "");
+    let rivers = b.add(
+        "rivers",
+        &[
+            ("min_area", f(2.0)),
+            ("width", f(60.0)),
+            ("depth", f(25.0)),
+            ("valley", f(0.8)),
+        ],
+        "Rivers with a very wide flat floor: the glacier's U-shaped trough.",
+    );
+    b.wire(erosion, 0, rivers, 0, "");
+    let (_, blend) = fine_detail(b, rivers, 200.0, 8.0);
+    let sea = b.add(
+        "sea",
+        &[("level", f(0.0)), ("shore", f(12.0))],
+        "The sea fills the troughs.",
+    );
+    b.wire(blend, 0, sea, 0, "");
+    b.wire(rivers, 1, sea, 1, "River water joins the sea.");
+    colour_from(
+        b,
+        blend,
+        erosion,
+        "alpine",
+        1000.0,
+        0.0,
+        "Alpine colours, snow above 1000 m.",
+    );
+    b.output(blend, "");
+    b.promote(
+        sink,
+        "low",
+        "Sea depth",
+        -900.0,
+        -50.0,
+        Unit::Metres,
+        "How far the valley floors sit below the sea.",
+    );
+    b.promote(
+        ridges,
+        "height",
+        "Mountain height",
+        600.0,
+        3500.0,
+        Unit::Metres,
+        "Height of the ridges.",
+    );
+    b.promote(
+        erosion,
+        "age",
+        "Weathering",
+        0.0,
+        400000.0,
+        Unit::Years,
+        "How long rain and ice have worked.",
+    );
+    short_lessons(
+        "Fjord Coast",
+        "What will happen if you bypass Remap?",
+        &[
+            "The sea drains away: nothing sits below 0 m any more",
+            "The mountains get sharper",
+            "The snow line rises",
+        ],
+        "Remap is what sinks the valley floors under the sea.",
+        sink,
+        (
+            ridges,
+            "height",
+            "Raise the mountains to 2500 m or more.",
+            "Mountain height is the Height on Ridged Noise.",
+            2500.0,
+            2600.0,
+        ),
+    )
 }
 
 #[cfg(test)]

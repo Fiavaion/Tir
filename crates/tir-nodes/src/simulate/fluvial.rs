@@ -29,7 +29,7 @@ const NB: [(i64, i64); 8] = [
 
 /// Steepest-descent receiver of every cell (its own index when it has no lower neighbour),
 /// and the distance to it in metres.
-fn receivers(h: &[f32], w: usize, hh: usize, mpp: f32) -> (Vec<u32>, Vec<f32>) {
+pub(crate) fn receivers(h: &[f32], w: usize, hh: usize, mpp: f32) -> (Vec<u32>, Vec<f32>) {
     let mut rcv = vec![0u32; w * hh];
     let mut dist = vec![mpp; w * hh];
     rcv.par_chunks_mut(w)
@@ -68,7 +68,7 @@ fn receivers(h: &[f32], w: usize, hh: usize, mpp: f32) -> (Vec<u32>, Vec<f32>) {
 }
 
 /// Topological order: every cell appears after its receiver (Braun & Willett's stack).
-fn stack(rcv: &[u32]) -> Vec<u32> {
+pub(crate) fn stack(rcv: &[u32]) -> Vec<u32> {
     let n = rcv.len();
     // CSR donor lists.
     let mut count = vec![0u32; n + 1];
@@ -152,6 +152,11 @@ pub fn fluvial(
         None => vec![1.0; n],
     };
     let tan_talus = p.talus_deg.to_radians().tan();
+    let talus_rad = if p.talus_deg > 0.0 {
+        p.talus_deg.to_radians()
+    } else {
+        1.2
+    };
     let mut sed = vec![0.0f32; n];
     for _ in 0..steps {
         tick()?;
@@ -176,7 +181,12 @@ pub fn fluvial(
                 h[i] += p.uplift * dt;
                 continue;
             }
-            let f = p.k * hard[i] * area[i].powf(p.m) * dt / dist[i];
+            // Stream power acts in channels. On free faces steeper than the scree angle rockfall
+            // takes over, so incision rolls off there (this also stops D8 routing scoring
+            // every cliff with parallel rills).
+            let face = ((before[i] - before[r]) / dist[i]).atan();
+            let roll = 1.0 - smoothstep(talus_rad + 0.09, talus_rad + 0.44, face);
+            let f = p.k * hard[i] * roll * area[i].powf(p.m) * dt / dist[i];
             let target = h[r];
             let new = (before[i] + p.uplift * dt + f * target) / (1.0 + f);
             let removed = (before[i] - new).max(0.0);
@@ -199,7 +209,9 @@ pub fn fluvial(
         // Hillslope diffusion: explicit, sub-stepped for stability.
         if p.diffusion > 0.0 {
             let c_total = p.diffusion * dt / cell_area;
-            let sub = (c_total / 0.2).ceil().clamp(1.0, 6.0) as u32;
+            // Explicit 2-D diffusion is stable for c <= 0.25 per sub-step; never cap the
+            // sub-step count or fine grids (small cells, large c_total) blow up to NaN.
+            let sub = (c_total / 0.2).ceil().clamp(1.0, 400.0) as u32;
             let c = c_total / sub as f32;
             for _ in 0..sub {
                 let prev = h.clone();
@@ -431,5 +443,30 @@ mod tests {
         let max_area = r.area.iter().cloned().fold(0.0f32, f32::max);
         assert!(max_area > 100.0 * cell, "max area {max_area}");
         assert!(r.wear.iter().any(|&v| v > 1.0));
+    }
+}
+
+#[cfg(test)]
+mod stability_tests {
+    use super::*;
+    use tir_core::Extent;
+
+    #[test]
+    fn strong_diffusion_on_a_fine_grid_stays_finite() {
+        // 6 km over 1009 cells with the Highland Moor settings used to produce NaN because the
+        // explicit diffusion sub-step count was capped.
+        let f = Field::from_fn(1009, 64, Extent::square(6000.0), |x, y| {
+            ((x as f32) * 0.05).sin() * 200.0 + (y as f32) * 2.0
+        });
+        let p = FluvialParams {
+            k: 0.5 * 4e-5,
+            m: 0.5,
+            diffusion: 0.45 * 0.05,
+            talus_deg: 33.0,
+            deposition: 0.7,
+            uplift: 0.0,
+        };
+        let r = fluvial(&f, &p, 250000.0, 4, None, || Ok(())).unwrap();
+        assert!(r.height.iter().all(|v| v.is_finite()));
     }
 }

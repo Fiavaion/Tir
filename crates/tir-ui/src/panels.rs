@@ -200,6 +200,13 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                 ui.label(format!("· {} Recipe", app.core.project.meta.grade));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button(if app.assistant.open { "Assistant ▾" } else { "Assistant" })
+                    .on_hover_text("Ask for changes in plain language")
+                    .clicked()
+                {
+                    app.assistant.open = !app.assistant.open;
+                }
                 let other = match app.core.mode {
                     Mode::Learning => Mode::Standard,
                     Mode::Standard => Mode::Learning,

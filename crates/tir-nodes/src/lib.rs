@@ -4,6 +4,7 @@
 
 pub mod colour;
 pub mod combine;
+pub mod geology;
 pub mod gpu;
 pub mod masks;
 pub mod modify;
@@ -24,6 +25,7 @@ pub fn registry() -> Registry {
     noise_nodes::register(&mut r);
     combine::register(&mut r);
     modify::register(&mut r);
+    geology::register(&mut r);
     masks::register(&mut r);
     colour::register(&mut r);
     simulate::register(&mut r);

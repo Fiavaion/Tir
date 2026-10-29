@@ -22,6 +22,7 @@ struct Uniforms {
 @group(0) @binding(4) var samp: sampler;
 @group(0) @binding(5) var csamp: sampler;
 @group(0) @binding(6) var ao_tex: texture_2d<f32>;
+@group(0) @binding(7) var water_tex: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -45,6 +46,22 @@ fn height_lin(uv: vec2<f32>) -> f32 {
     let h01 = height_at(b + vec2<f32>(0.0, t.y));
     let h11 = height_at(b + t);
     return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
+}
+
+// Water surface height (bilinear) from the rivers/lakes field; the flat level, if any, wins.
+fn water_lin(uv: vec2<f32>) -> f32 {
+    let dims = vec2<f32>(textureDimensions(water_tex));
+    let p = uv * dims - 0.5;
+    let p0 = floor(p);
+    let f = p - p0;
+    let i0 = vec2<i32>(clamp(p0, vec2<f32>(0.0), dims - 1.0));
+    let i1 = vec2<i32>(clamp(p0 + 1.0, vec2<f32>(0.0), dims - 1.0));
+    let a = textureLoad(water_tex, vec2<i32>(i0.x, i0.y), 0).r;
+    let b = textureLoad(water_tex, vec2<i32>(i1.x, i0.y), 0).r;
+    let c = textureLoad(water_tex, vec2<i32>(i0.x, i1.y), 0).r;
+    let d = textureLoad(water_tex, vec2<i32>(i1.x, i1.y), 0).r;
+    let w = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    return max(w, u.params.w);
 }
 
 fn world_to_uv(p: vec3<f32>) -> vec2<f32> {
@@ -228,7 +245,7 @@ fn surface_albedo(h: f32, n: vec3<f32>, ao: f32, world: vec3<f32>) -> vec3<f32> 
     let t = clamp((h - u.extent.z) / max(u.extent.w - u.extent.z, 1.0), 0.0, 1.0);
     let n1 = vnoise(world.xz * 0.004) * 0.6 + vnoise(world.xz * 0.02) * 0.4;
     // Flats: low colour grading to the dry upland with height, broken by noise.
-    var c = mix(b.low, b.mid, smoothstep(0.15, 0.75, t + (n1 - 0.5) * 0.3));
+    var c = mix(b.low, b.mid, smoothstep(0.15, 0.75, t + (n1 - 0.5) * 0.18));
     c = mix(c, b.scree, smoothstep(0.42, 0.62, slope + (n1 - 0.5) * 0.15));   // ~24°..36°
     c = mix(c, b.rock, smoothstep(0.60, 0.85, slope));                        // ~34°..49°
     c = mix(c, b.dark, (1.0 - ao) * 0.6);
@@ -271,10 +288,22 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     let hr = height_lin(i.uv + vec2<f32>(texel.x, 0.0)) * ex;
     let hd = height_lin(i.uv - vec2<f32>(0.0, texel.y)) * ex;
     let hu = height_lin(i.uv + vec2<f32>(0.0, texel.y)) * ex;
-    let dx = (hr - hl) / (2.0 * mpp);
-    let dy = (hu - hd) / (2.0 * mpp);
-    let n = normalize(vec3<f32>(-dx, 1.0, -dy));
+    var dx = (hr - hl) / (2.0 * mpp);
+    var dy = (hu - hd) / (2.0 * mpp);
     let h = height_lin(i.uv);
+    // Micro-relief: procedural bump that grows with slope, so rock faces read as rock at any
+    // heightmap resolution while plains stay smooth.
+    let g0 = sqrt(dx * dx + dy * dy);
+    let rough = smoothstep(0.25, 1.0, g0) * 0.35 + 0.03;
+    let e = 1.5;
+    let q = i.world.xz;
+    let b1 = (vnoise((q + vec2<f32>(e, 0.0)) * 0.12) - vnoise((q - vec2<f32>(e, 0.0)) * 0.12)) / (2.0 * e);
+    let b2 = (vnoise((q + vec2<f32>(0.0, e)) * 0.12) - vnoise((q - vec2<f32>(0.0, e)) * 0.12)) / (2.0 * e);
+    let c1 = (vnoise((q + vec2<f32>(e, 0.0)) * 0.035) - vnoise((q - vec2<f32>(e, 0.0)) * 0.035)) / (2.0 * e);
+    let c2 = (vnoise((q + vec2<f32>(0.0, e)) * 0.035) - vnoise((q - vec2<f32>(0.0, e)) * 0.035)) / (2.0 * e);
+    dx += (b1 * 2.5 + c1 * 6.0) * rough;
+    dy += (b2 * 2.5 + c2 * 6.0) * rough;
+    let n = normalize(vec3<f32>(-dx, 1.0, -dy));
     let sun = normalize(u.sun.xyz);
     let ao = select(1.0, textureSample(ao_tex, csamp, i.uv).r, u.look.w > 0.5);
 
@@ -285,10 +314,21 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     } else {
         albedo = surface_albedo(h, n, ao, i.world);
     }
+    // Steep faces: the colour texture is stretched over the cliff, so break it up with
+    // horizontal bedding bands and 3-D grain keyed to height. This is what stops cliffs
+    // looking brushed.
+    {
+        let steep = smoothstep(0.55, 1.1, acos(clamp(n.y, 0.0, 1.0)));
+        let band = vnoise(vec2<f32>(h * 0.11, (i.world.x + i.world.z) * 0.006)) * 0.5
+                 + vnoise(vec2<f32>(h * 0.35, (i.world.x - i.world.z) * 0.02)) * 0.5;
+        let grain = vnoise(vec2<f32>(i.world.x * 0.09 + h * 0.05, i.world.z * 0.09 - h * 0.05));
+        let tone = 1.0 + (band - 0.5) * 0.7 + (grain - 0.5) * 0.35;
+        albedo = albedo * mix(1.0, tone, steep);
+    }
 
     let shadow = sun_shadow(i.world + n * mpp * 0.5, sun);
     let ndl = max(dot(n, sun), 0.0);
-    let sun_col = vec3<f32>(1.0, 0.96, 0.88) * 2.6;
+    let sun_col = vec3<f32>(1.0, 0.96, 0.88) * 2.3;
     let sky_amb = vec3<f32>(0.36, 0.50, 0.74) * (0.5 + 0.5 * n.y) * 0.9;
     let ground_amb = vec3<f32>(0.26, 0.22, 0.17) * (0.5 - 0.5 * n.y) * 0.6;
     let ambient = (sky_amb + ground_amb) * mix(1.0, ao, 0.9) * (0.6 + 1.6 * u.sun.w);
@@ -311,8 +351,9 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         col = mix(col, vec3<f32>(0.08, 0.08, 0.08), line * 0.6);
     }
     // Under water: darken with depth; the water pass draws the surface.
-    if (h < u.params.w) {
-        let depth = clamp((u.params.w - h) / 60.0, 0.0, 1.0);
+    let wl = water_lin(i.uv);
+    if (h < wl) {
+        let depth = clamp((wl - h) / 60.0, 0.0, 1.0);
         col = mix(col, vec3<f32>(0.02, 0.07, 0.10), 0.3 + 0.6 * depth);
     }
     col = fog(col, i.world, sun);
@@ -323,19 +364,28 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
 
 @vertex
 fn vs_water(@builtin(vertex_index) vi: u32) -> VsOut {
-    var ox = 0.0; var oy = 0.0;
-    switch vi {
-        case 0u: { ox = 0.0; oy = 0.0; }
-        case 1u: { ox = 1.0; oy = 0.0; }
-        case 2u: { ox = 0.0; oy = 1.0; }
-        case 3u: { ox = 1.0; oy = 0.0; }
-        case 4u: { ox = 1.0; oy = 1.0; }
-        default: { ox = 0.0; oy = 1.0; }
+    let n = u32(u.params.x);
+    let cell = vi / 6u;
+    let corner = vi % 6u;
+    let cx = cell % n;
+    let cy = cell / n;
+    var ox = 0u; var oy = 0u;
+    switch corner {
+        case 0u: { ox = 0u; oy = 0u; }
+        case 1u: { ox = 1u; oy = 0u; }
+        case 2u: { ox = 0u; oy = 1u; }
+        case 3u: { ox = 1u; oy = 0u; }
+        case 4u: { ox = 1u; oy = 1u; }
+        default: { ox = 0u; oy = 1u; }
     }
-    let world = vec3<f32>(ox * u.extent.x, u.params.w * u.flags.w, oy * u.extent.y);
+    let gx = f32(cx + ox) / f32(n);
+    let gy = f32(cy + oy) / f32(n);
+    let uv = vec2<f32>(gx, gy);
+    let wl = water_lin(uv) * u.flags.w;
+    let world = vec3<f32>(gx * u.extent.x, wl, gy * u.extent.y);
     var o: VsOut;
     o.pos = u.view_proj * vec4<f32>(world, 1.0);
-    o.uv = vec2<f32>(ox, oy);
+    o.uv = uv;
     o.world = world;
     return o;
 }
@@ -343,7 +393,7 @@ fn vs_water(@builtin(vertex_index) vi: u32) -> VsOut {
 @fragment
 fn fs_water(i: VsOut) -> @location(0) vec4<f32> {
     let ground = height_lin(i.uv) * u.flags.w;
-    let depth = max(u.params.w * u.flags.w - ground, 0.0);
+    let depth = max(i.world.y - ground, 0.0);
     if (depth <= 0.0) { discard; }
     let sun = normalize(u.sun.xyz);
     let v = normalize(u.eye.xyz - i.world);

@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use tir_cli::{BuildOptions, build, lesson_check, make_engine, parse_override};
-use tir_core::{CancelToken, CookTarget};
+use tir_core::{CancelToken, CookTarget, Engine};
 use tir_project::Project;
 
 #[derive(Parser)]
@@ -55,6 +55,21 @@ enum Cmd {
     UeScript { dir: PathBuf },
     /// Print the node library.
     Nodes,
+    /// Ask the assistant to change a project in plain language (local Ollama by default).
+    Ask {
+        project: PathBuf,
+        /// What to do, e.g. "add erosion after the warp and make the valleys deeper".
+        request: String,
+        /// Apply the plan to the project and save it (otherwise just print it).
+        #[arg(long)]
+        apply: bool,
+        /// Provider: local | claude. Defaults to the saved assistant settings.
+        #[arg(long)]
+        provider: Option<String>,
+        /// Model name (an Ollama tag or a Claude model id).
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// Render a project with the viewport renderer to a PNG (headless screenshot).
     Snapshot {
         project: PathBuf,
@@ -150,7 +165,29 @@ fn main() -> Result<()> {
                 device,
                 tir_viewport::wgpu::TextureFormat::Rgba8Unorm,
             );
-            r.upload(device, queue, field, colour.as_deref(), None);
+            let water_node = graph.topo_order().into_iter().rev().find(|id| {
+                engine
+                    .registry
+                    .schema(&graph.nodes[id].type_id)
+                    .is_some_and(|s| s.outputs.iter().any(|o| o.name == "water"))
+            });
+            let water_field = water_node.and_then(|wn| {
+                let schema = engine.registry.schema(&graph.nodes[&wn].type_id)?;
+                let pin = schema.outputs.iter().position(|o| o.name == "water")?;
+                engine
+                    .cook(&graph, wn, &target, &cancel, p.dir.as_deref())
+                    .ok()
+                    .and_then(|(v, _)| v.into_iter().nth(pin))
+                    .and_then(|v| v.field().cloned())
+            });
+            r.upload(
+                device,
+                queue,
+                field,
+                colour.as_deref(),
+                None,
+                water_field.as_deref(),
+            );
             let size = p.meta.extent.size_m[0];
             let (lo, hi) = field.min_max();
             let mut cam = tir_viewport::Camera::for_terrain(size, (lo + hi) * 0.5);
@@ -273,6 +310,82 @@ fn main() -> Result<()> {
         Cmd::UeScript { dir } => {
             std::fs::create_dir_all(&dir)?;
             println!("wrote {}", tir_ue::write_python_fallback(&dir)?.display());
+        }
+        Cmd::Ask {
+            project,
+            request,
+            apply,
+            provider,
+            model,
+        } => {
+            let mut p = Project::load(&project)?;
+            let reg = tir_nodes::shared_registry();
+            let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_default();
+            let mut settings =
+                tir_ai::AiSettings::load(&home.join("Documents").join("Tir").join("settings.toml"));
+            if let Some(pr) = provider {
+                settings.provider = match pr.as_str() {
+                    "claude" => tir_ai::ProviderKind::Claude,
+                    _ => tir_ai::ProviderKind::Local,
+                };
+            }
+            if settings.provider == tir_ai::ProviderKind::Claude
+                && let Ok(k) = std::env::var("ANTHROPIC_API_KEY")
+                && settings.claude_api_key.is_empty()
+            {
+                settings.claude_api_key = k;
+            }
+            if let Some(m) = model {
+                match settings.provider {
+                    tir_ai::ProviderKind::Local => settings.ollama_model = m,
+                    tir_ai::ProviderKind::Claude => settings.claude_model = m,
+                }
+            }
+            if settings.provider == tir_ai::ProviderKind::Local && settings.ollama_model.is_empty()
+            {
+                let models = tir_ai::ollama_models(&settings.ollama_url)?;
+                settings.ollama_model = models
+                    .first()
+                    .cloned()
+                    .context("Ollama has no models; `ollama pull` one first")?;
+            }
+            eprintln!("asking {}…", tir_ai::provider(&settings).name());
+            let history = vec![tir_ai::ChatMessage {
+                role: "user".into(),
+                content: request,
+            }];
+            let extent = p.meta.extent.size_m[0];
+            // A quick low-resolution cook gives the model the height range it is working in.
+            let range = p.graph.output.and_then(|out| {
+                let engine = Engine::new(reg.clone());
+                engine
+                    .cook(
+                        &p.graph,
+                        out,
+                        &CookTarget::square(129, p.meta.extent),
+                        &CancelToken::new(),
+                        p.dir.as_deref(),
+                    )
+                    .ok()
+                    .and_then(|(v, _)| v.first().and_then(|x| x.field().map(|f| f.min_max())))
+            });
+            let (reply, plan) =
+                tir_ai::ask(&settings, &reg, &p.graph, extent, range, false, &history)?;
+            println!("{}", reply.say);
+            for w in &plan.warnings {
+                println!("warning: {w}");
+            }
+            for a in &plan.actions {
+                println!("  {}", tir_ai::describe(a));
+            }
+            if apply {
+                for a in plan.actions {
+                    p.history.apply(&mut p.graph, a)?;
+                }
+                let dir = p.dir.clone().context("project has no directory")?;
+                p.save(&dir)?;
+                println!("applied and saved {}", dir.display());
+            }
         }
         Cmd::Nodes => {
             let reg = tir_nodes::registry();

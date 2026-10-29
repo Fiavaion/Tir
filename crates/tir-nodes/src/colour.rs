@@ -259,6 +259,11 @@ struct Palette {
     dark: [f32; 3],
     wet: [f32; 3],
     snow_share: f32,
+    /// Share of the height span over which the low (vegetated/soil) colour fades to the upland colour.
+    veg: (f32, f32),
+    /// Slope (radians) where scree starts and where bare rock starts.
+    scree_at: f32,
+    rock_at: f32,
 }
 
 fn lin(c: [f32; 3]) -> [f32; 3] {
@@ -268,30 +273,30 @@ fn lin(c: [f32; 3]) -> [f32; 3] {
 fn biome_palette(name: &str) -> Palette {
     let (low, mid, scree, rock, dark, wet, snow_share) = match name {
         "alpine" => (
-            [0.30, 0.38, 0.17],
-            [0.47, 0.42, 0.26],
-            [0.50, 0.47, 0.43],
-            [0.36, 0.33, 0.30],
+            [0.28, 0.37, 0.16],
+            [0.44, 0.40, 0.25],
+            [0.42, 0.39, 0.35],
+            [0.30, 0.28, 0.26],
             [0.20, 0.19, 0.18],
             [0.25, 0.27, 0.22],
             0.74,
         ),
         "desert" => (
-            [0.78, 0.66, 0.46],
-            [0.70, 0.50, 0.32],
-            [0.62, 0.42, 0.28],
-            [0.55, 0.30, 0.19],
-            [0.33, 0.20, 0.14],
-            [0.45, 0.36, 0.26],
+            [0.72, 0.55, 0.36],
+            [0.66, 0.44, 0.27],
+            [0.58, 0.36, 0.22],
+            [0.52, 0.26, 0.15],
+            [0.30, 0.16, 0.11],
+            [0.42, 0.32, 0.22],
             2.0,
         ),
         "volcanic" => (
-            [0.26, 0.30, 0.16],
-            [0.30, 0.26, 0.20],
-            [0.22, 0.20, 0.18],
-            [0.15, 0.13, 0.12],
-            [0.08, 0.07, 0.07],
-            [0.10, 0.10, 0.09],
+            [0.22, 0.32, 0.13],
+            [0.27, 0.22, 0.16],
+            [0.24, 0.17, 0.13],
+            [0.14, 0.12, 0.11],
+            [0.07, 0.06, 0.06],
+            [0.12, 0.11, 0.09],
             2.0,
         ),
         "arctic" => (
@@ -304,8 +309,8 @@ fn biome_palette(name: &str) -> Palette {
             0.15,
         ),
         _ => (
-            [0.24, 0.36, 0.14],
-            [0.45, 0.42, 0.22],
+            [0.22, 0.36, 0.12],
+            [0.40, 0.41, 0.19],
             [0.47, 0.44, 0.38],
             [0.34, 0.31, 0.28],
             [0.19, 0.18, 0.17],
@@ -313,7 +318,20 @@ fn biome_palette(name: &str) -> Palette {
             2.0,
         ),
     };
+    let (scree_at, rock_at) = match name {
+        // Volcanic flanks are vegetated at 30°: soil holds on ash.
+        "volcanic" => (0.68f32, 0.88f32),
+        _ => (0.42, 0.60),
+    };
+    let veg = match name {
+        "volcanic" => (0.25, 0.55),
+        "desert" => (0.1, 0.9),
+        _ => (0.15, 0.75),
+    };
     Palette {
+        veg,
+        scree_at,
+        rock_at,
         low: lin(low),
         mid: lin(mid),
         scree: lin(scree),
@@ -350,8 +368,11 @@ pub fn surface_colour(
     wear: Option<&tir_core::Field>,
     seed: u32,
     variation: f32,
+    sea_level_m: Option<f32>,
 ) -> ColourField {
     let pal = biome_palette(biome);
+    let sand = lin([0.80, 0.72, 0.56]);
+    let wet_sand = lin([0.52, 0.44, 0.33]);
     let (lo, hi) = height.min_max();
     let span = (hi - lo).max(1.0);
     let snow_line = snow_line_m.unwrap_or(if pal.snow_share > 1.0 {
@@ -390,16 +411,24 @@ pub fn surface_colour(
         let mut c = mix3(
             pal.low,
             pal.mid,
-            smoothstep(0.15, 0.75, t + (n1 - 0.5) * 0.3 * variation),
+            smoothstep(pal.veg.0, pal.veg.1, t + (n1 - 0.5) * 0.18 * variation),
         );
         // Deposits are soil: keep them in the low colour. Wear exposes rock.
         c = mix3(c, pal.low, dep * 0.6);
         c = mix3(
             c,
             pal.scree,
-            smoothstep(0.42, 0.62, slope + (n1 - 0.5) * 0.15 * variation),
+            smoothstep(
+                pal.scree_at,
+                pal.scree_at + 0.2,
+                slope + (n1 - 0.5) * 0.15 * variation,
+            ),
         );
-        c = mix3(c, pal.rock, smoothstep(0.60, 0.85, slope) + wr * 0.5);
+        c = mix3(
+            c,
+            pal.rock,
+            smoothstep(pal.rock_at, pal.rock_at + 0.25, slope) + wr * 0.5,
+        );
         c = mix3(c, pal.dark, smoothstep(0.95, 1.3, slope) * 0.5);
         // Channels are darker and wetter; valley floors a little lusher.
         let channel = smoothstep(0.55, 1.0, fl);
@@ -411,6 +440,16 @@ pub fn surface_colour(
             let sh = smoothstep(line - 60.0, line + 60.0, hm);
             let ss = 1.0 - smoothstep(0.65, 0.95, slope);
             c = mix3(c, snow, sh * ss);
+        }
+        if let Some(sea) = sea_level_m {
+            // Beach: a sand band just above the water, wider on gentle ground; wet at the edge.
+            let gentle = 1.0 - smoothstep(0.15, 0.4, slope);
+            let width = 6.0 + 18.0 * gentle;
+            let beach = smoothstep(sea - 2.0, sea + 1.0, hm)
+                * (1.0 - smoothstep(sea + width, sea + width * 2.0, hm));
+            let b = beach * (0.4 + 0.6 * gentle);
+            c = mix3(c, sand, b);
+            c = mix3(c, wet_sand, smoothstep(sea + 3.0, sea - 1.0, hm) * beach);
         }
         let v = 0.9 + 0.2 * fine * variation;
         [c[0] * v, c[1] * v, c[2] * v, 1.0]
@@ -467,7 +506,16 @@ node!(
         2.0,
         1.0
     ))
-    .param(ParamSchema::int("seed", "Seed", "Pattern of the colour patches.", 0, 9999, 7)),
+    .param(ParamSchema::int("seed", "Seed", "Pattern of the colour patches.", 0, 9999, 7))
+    .param(ParamSchema::float(
+        "sea_level",
+        "Sea level",
+        "Height of the sea, for a sandy shore just above it. -9999 means no sea.",
+        Unit::Metres,
+        -9999.0,
+        9000.0,
+        -9999.0
+    )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let snow = p_f32(p, "snow_line");
@@ -481,6 +529,7 @@ node!(
             opt_field(inputs, 3).map(|f| &**f),
             p_seed(p, "seed"),
             p_f32(p, "variation"),
+            Some(p_f32(p, "sea_level")).filter(|v| *v > -9998.0),
         );
         Ok(vec![Value::Colour(Arc::new(c))])
     }
