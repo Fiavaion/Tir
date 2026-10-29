@@ -264,6 +264,8 @@ struct Palette {
     /// Slope (radians) where scree starts and where bare rock starts.
     scree_at: f32,
     rock_at: f32,
+    /// Patchwork of fields and woods on the lowlands.
+    fields: bool,
 }
 
 fn lin(c: [f32; 3]) -> [f32; 3] {
@@ -274,9 +276,9 @@ fn biome_palette(name: &str) -> Palette {
     let (low, mid, scree, rock, dark, wet, snow_share) = match name {
         "alpine" => (
             [0.28, 0.37, 0.16],
-            [0.44, 0.40, 0.25],
-            [0.42, 0.39, 0.35],
-            [0.30, 0.28, 0.26],
+            [0.42, 0.38, 0.24],
+            [0.35, 0.32, 0.28],
+            [0.25, 0.23, 0.21],
             [0.20, 0.19, 0.18],
             [0.25, 0.27, 0.22],
             0.74,
@@ -332,6 +334,7 @@ fn biome_palette(name: &str) -> Palette {
         veg,
         scree_at,
         rock_at,
+        fields: matches!(name, "temperate" | "alpine"),
         low: lin(low),
         mid: lin(mid),
         scree: lin(scree),
@@ -380,7 +383,7 @@ pub fn surface_colour(
     } else {
         lo + span * pal.snow_share
     });
-    let snow = lin([0.90, 0.92, 0.96]);
+    let snow = lin([0.85, 0.87, 0.92]);
     let (w, h) = (height.w, height.h);
     // Flow is a thin line per cell; a 3×3 mean keeps channels continuous at preview resolution.
     let flow_soft = flow.map(|m| {
@@ -413,6 +416,37 @@ pub fn surface_colour(
             pal.mid,
             smoothstep(pal.veg.0, pal.veg.1, t + (n1 - 0.5) * 0.18 * variation),
         );
+        // Lowland patchwork: fields and woods of slightly different greens and ochres on
+        // gentle ground, with a soft edge so it reads as land use, not tiles.
+        if pal.fields {
+            // Cell edges are softened with a wobble so no straight borders show.
+            let wob = crate::noise::gradient(p[0] / 150.0, p[1] / 150.0, seed ^ 0x5a) * 110.0;
+            // Patch strength saturates: "variation" above 1 breaks up grass, not land use.
+            let variation = variation.min(1.0);
+            let (id, _) =
+                crate::noise::cell_id((p[0] + wob) / 520.0, (p[1] - wob) / 520.0, seed ^ 0x77, 0.9);
+            let (id2, _) = crate::noise::cell_id(
+                (p[0] - wob) / 1500.0,
+                (p[1] + wob) / 1500.0,
+                seed ^ 0x99,
+                0.8,
+            );
+            let gentle = 1.0 - smoothstep(0.25, 0.45, slope);
+            let ochre = lin([0.50, 0.45, 0.22]);
+            let dark = lin([0.15, 0.27, 0.10]);
+            let shade = 0.94 + 0.12 * id * variation;
+            c = [c[0] * shade, c[1] * shade, c[2] * shade];
+            c = mix3(
+                c,
+                ochre,
+                smoothstep(0.7, 0.85, id2) * 0.3 * gentle * variation,
+            );
+            c = mix3(
+                c,
+                dark,
+                smoothstep(0.8, 0.92, id) * 0.45 * gentle * variation,
+            );
+        }
         // Deposits are soil: keep them in the low colour. Wear exposes rock.
         c = mix3(c, pal.low, dep * 0.6);
         c = mix3(

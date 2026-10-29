@@ -81,7 +81,26 @@ pub fn rivers(
             level[i] = level[i].max(level[r]);
         }
     }
-    let (dist, idx) = nearest_to(&inside, w, hh);
+    // Parameters come from the nearest true river cell; the distance comes from a smoothed
+    // outline of the channel, so the 45° steps of steepest-descent routing round off.
+    let (_, idx) = nearest_to(&inside, w, hh);
+    let outline = gaussian_blur(
+        &Field {
+            w: src.w,
+            h: src.h,
+            extent: src.extent,
+            data: inside.iter().map(|&b| if b { 1.0 } else { 0.0 }).collect(),
+        },
+        1.6,
+    );
+    // Union with the true cells so one-cell streams survive the blur.
+    let rounded: Vec<bool> = outline
+        .data
+        .iter()
+        .zip(&inside)
+        .map(|(&v, &b)| b || v >= 0.42)
+        .collect();
+    let (dist, _) = nearest_to(&rounded, w, hh);
     let hmin = src.min_max().0;
     let bank = 20.0f32.to_radians().tan();
     let mut height = src.data.clone();

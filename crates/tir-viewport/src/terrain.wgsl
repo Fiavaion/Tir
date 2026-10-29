@@ -294,7 +294,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     // Micro-relief: procedural bump that grows with slope, so rock faces read as rock at any
     // heightmap resolution while plains stay smooth.
     let g0 = sqrt(dx * dx + dy * dy);
-    let rough = smoothstep(0.25, 1.0, g0) * 0.35 + 0.03;
+    let rough = smoothstep(0.25, 1.0, g0) * 0.35 + 0.02;
     let e = 1.5;
     let q = i.world.xz;
     let b1 = (vnoise((q + vec2<f32>(e, 0.0)) * 0.12) - vnoise((q - vec2<f32>(e, 0.0)) * 0.12)) / (2.0 * e);
@@ -322,7 +322,9 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         let band = vnoise(vec2<f32>(h * 0.11, (i.world.x + i.world.z) * 0.006)) * 0.5
                  + vnoise(vec2<f32>(h * 0.35, (i.world.x - i.world.z) * 0.02)) * 0.5;
         let grain = vnoise(vec2<f32>(i.world.x * 0.09 + h * 0.05, i.world.z * 0.09 - h * 0.05));
-        let tone = 1.0 + (band - 0.5) * 0.7 + (grain - 0.5) * 0.35;
+        // Bedding shows in patches, not everywhere, or every cliff reads as brushed metal.
+        let bedding = smoothstep(0.35, 0.75, vnoise(i.world.xz * 0.0025 + vec2<f32>(h * 0.001, 0.0)));
+        let tone = 1.0 + ((band - 0.5) * 0.55 * bedding + (grain - 0.5) * 0.3);
         albedo = albedo * mix(1.0, tone, steep);
     }
 

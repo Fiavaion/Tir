@@ -337,7 +337,7 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
         "fractal_noise",
         &[
             ("scale", f(2500.0)),
-            ("height", f(600.0)),
+            ("height", f(800.0)),
             ("octaves", ParamValue::Int(6)),
             ("roughness", f(0.5)),
         ],
@@ -360,7 +360,7 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
         &[
             ("age", f(150000.0)),
             ("strength", f(0.6)),
-            ("smoothing", f(0.3)),
+            ("smoothing", f(0.2)),
             ("talus", f(35.0)),
             ("deposition", f(0.5)),
             ("detail", f(0.6)),
@@ -371,7 +371,7 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
     let rivers = b.add(
         "rivers",
         &[
-            ("min_area", f(2.0)),
+            ("min_area", f(1.0)),
             ("width", f(20.0)),
             ("depth", f(4.0)),
             ("valley", f(0.5)),
@@ -1426,10 +1426,10 @@ fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
     let big = b.add(
         "dunes",
         &[
-            ("wavelength", f(1600.0)),
-            ("height", f(110.0)),
+            ("wavelength", f(1400.0)),
+            ("height", f(120.0)),
             ("direction", f(60.0)),
-            ("sinuosity", f(0.35)),
+            ("sinuosity", f(0.6)),
             ("seed", ParamValue::Int(2)),
         ],
         "Big dunes, over a kilometre apart, lined up across the wind.",
@@ -1437,10 +1437,10 @@ fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
     let small = b.add_below(
         "dunes",
         &[
-            ("wavelength", f(280.0)),
-            ("height", f(26.0)),
-            ("direction", f(75.0)),
-            ("sinuosity", f(0.55)),
+            ("wavelength", f(300.0)),
+            ("height", f(30.0)),
+            ("direction", f(72.0)),
+            ("sinuosity", f(0.8)),
             ("seed", ParamValue::Int(5)),
         ],
         "Smaller dunes ride on the big ones.",
@@ -1463,7 +1463,7 @@ fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
     b.wire(floor, 0, sum2, 1, "");
     let settle = b.add(
         "thermal_erode",
-        &[("angle", f(33.0)), ("age", f(120.0)), ("rate", f(0.5))],
+        &[("angle", f(34.0)), ("age", f(60.0)), ("rate", f(0.5))],
         "Thermal Erode lets the slip faces settle to the angle sand rests at.",
     );
     b.wire(sum2, 0, settle, 0, "");
@@ -1647,7 +1647,7 @@ fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
         &[
             ("scale", f(2600.0)),
             ("height", f(160.0)),
-            ("octaves", ParamValue::Int(4)),
+            ("octaves", ParamValue::Int(5)),
             ("seed", ParamValue::Int(6)),
         ],
         "A high, almost flat plateau.",
@@ -1672,7 +1672,7 @@ fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
             ("min_area", f(0.6)),
             ("width", f(45.0)),
             ("depth", f(70.0)),
-            ("valley", f(0.12)),
+            ("valley", f(0.2)),
             ("fill", f(0.08)),
         ],
         "Rivers cuts the gorges: the bigger the catchment, the deeper and wider the canyon.",
@@ -1697,14 +1697,14 @@ fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
             ("strength", f(0.5)),
             ("smoothing", f(0.03)),
             ("talus", f(42.0)),
-            ("deposition", f(0.3)),
+            ("deposition", f(0.5)),
             ("detail", f(0.8)),
         ],
         "Erosion benches the walls along the hard layers and gullies the rim.",
     );
     b.wire(rivers, 0, erosion, 0, "");
     b.wire(strata, 0, erosion, 1, "Hardness from Strata.");
-    let (_, blend) = fine_detail(b, erosion, 160.0, 4.0);
+    let (_, blend) = fine_detail(b, erosion, 160.0, 8.0);
     colour_from(
         b,
         erosion,
@@ -1768,7 +1768,7 @@ fn badlands(b: &mut Builder) -> Vec<(String, Lesson)> {
         "fractal_noise",
         &[
             ("scale", f(1600.0)),
-            ("height", f(520.0)),
+            ("height", f(700.0)),
             ("octaves", ParamValue::Int(4)),
             ("seed", ParamValue::Int(14)),
         ],
@@ -1800,7 +1800,7 @@ fn badlands(b: &mut Builder) -> Vec<(String, Lesson)> {
             ("age", f(300000.0)),
             ("strength", f(1.0)),
             ("smoothing", f(0.02)),
-            ("talus", f(40.0)),
+            ("talus", f(45.0)),
             ("deposition", f(0.1)),
             ("detail", f(1.0)),
         ],

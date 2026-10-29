@@ -23,6 +23,13 @@ Owner feedback at midday: Desert Mesas and Volcanic Island still bad, the others
 - Providers: Ollama (`/api/chat`, `format: json`, `think: false`; model list from `/api/tags`) and the Claude API (raw Messages API, `anthropic-version 2026-10-21`, structured output via `output_config.format`, effort low, refusal stop reason surfaced). Settings in `~/Documents/Tir/settings.toml` under `[assistant]`.
 - Verified end to end with `qwen3.6:35b` on this Mac: "make the hills twice as tall and add a sea at 150 m…" → set height 1200, add sea wired after the detail blend, set colour sea_level 150, applied and saved. First call waits for Ollama to load the model (about 2½ min for a 22 GB model); later calls take seconds.
 
+**Second afternoon round (owner: Sand Sea repetitive, the rest "not good enough", judged at the 512² preview)**
+- Rivers carve against a blurred channel outline (union with the true cells), which removes the 45° staircase walls on Canyonlands and the ragged river banks.
+- Dunes rebuilt: crest trains that swell and die (so trains end and join), a second train at an angle, a short steep slip face; Sand Sea retuned.
+- Lowland patchwork colour (fields and woods on gentle ground, wobbled Worley cells, saturating with variation) for temperate and alpine; the moor and hills stop reading as one flat green.
+- Cliff bedding shows in patches, rock and snow darker; Rolling Hills more relief, Badlands more relief and a steeper scree angle, Canyonlands wider valley floors and more deposition.
+- Every Recipe is now checked at `--res 505`, the same as the app preview, not only at 1009.
+
 **Rough edges, in priority order**
 - Canyon rims at 512² preview still show 45° steps from steepest-descent routing (the one-cell blur helps; a multiple-flow-direction router would fix it).
 - Erosion remains CPU-only (preview cook of a Recipe ≈ 1–1.4 s at 512²).

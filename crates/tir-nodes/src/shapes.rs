@@ -611,33 +611,50 @@ node!(
         let sin = p_f32(p, "sinuosity");
         let seed = p_seed(p, "seed");
         let wander = crate::noise::Fractal {
-            octaves: 3,
+            octaves: 4,
             lacunarity: 2.0,
-            gain: 0.5,
+            gain: 0.55,
             seed,
         };
         let size = crate::noise::Fractal {
-            octaves: 2,
+            octaves: 3,
             lacunarity: 2.0,
             gain: 0.5,
             seed: seed ^ 0x77,
         };
+        let cross = crate::noise::Fractal {
+            octaves: 2,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: seed ^ 0x3c1,
+        };
+        // A single dune train: crest lines wander across the wind and drift along it,
+        // their height swells and dies along the crest so trains end and join.
+        let train = |u: f32, v: f32, x: f32, y: f32, wl: f32, warp: f32, amp_seed: f32| -> f32 {
+            let w = wander.fbm(v / (wl * 2.2), u / (wl * 5.0) + amp_seed) * warp;
+            let t = (u / wl + w).rem_euclid(1.0);
+            // Long windward rise, short steep slip face (about a sixth of the spacing).
+            let prof = if t < 0.86 {
+                let a = t / 0.86;
+                a * a * (3.0 - 2.0 * a) * 0.35 + a.powf(1.8) * 0.65
+            } else {
+                1.0 - (t - 0.86) / 0.14
+            };
+            let m = size.fbm(x / (wl * 3.5) + amp_seed, y / (wl * 3.5)) * 0.5 + 0.5;
+            let m = (m * 1.35 - 0.2).clamp(0.0, 1.0);
+            prof * (0.25 + 0.75 * m * m)
+        };
         Ok(vec![height(from_world(ctx, |x, y| {
             let u = x * dx + y * dy;
             let v = -x * dy + y * dx;
-            // Crests wander across the wind and drift along it.
-            let w = wander.fbm(v / (wl * 2.5), u / (wl * 6.0)) * sin * 1.2;
-            let t = (u / wl + w).rem_euclid(1.0);
-            // Windward rise to the crest at 0.72, then the slip face.
-            let prof = if t < 0.72 {
-                let a = t / 0.72;
-                a * a * (3.0 - 2.0 * a) * 0.5 + a * 0.5
-            } else {
-                1.0 - (t - 0.72) / 0.28
-            };
-            let scale = 0.55 + 0.45 * (size.fbm(x / (wl * 4.0), y / (wl * 4.0)) * 0.5 + 0.5);
-            let ripple = (u / (wl * 0.06)).sin() * 0.015;
-            amp * (prof * scale + ripple)
+            let main = train(u, v, x, y, wl, sin * 2.4, 0.0);
+            // A second, shorter train at an angle links the crests into a network.
+            let a2 = 0.55f32;
+            let (u2, v2) = (u * a2.cos() + v * a2.sin(), -u * a2.sin() + v * a2.cos());
+            let side = train(u2, v2, x, y, wl * 0.62, sin * 2.0 + 0.4, 3.7) * 0.3 * sin;
+            // Sand ripples on the windward slopes.
+            let ripple = ((u + cross.fbm(x / 40.0, y / 40.0) * 6.0) / (wl * 0.05)).sin() * 0.012;
+            amp * (main + side + ripple)
         }))])
     }
 );
