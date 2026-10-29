@@ -181,26 +181,33 @@ pub fn fluvial(
         1.2
     };
     let mut sed = vec![0.0f32; n];
-    // Water leaves closed hollows: routing runs over a sink-filled copy of the surface so
-    // basins drain through their lowest sill and the sill is cut down over time, instead of
-    // every hollow becoming a lake with nothing flowing out. The fill is refreshed every few
-    // steps; between refreshes the lake surface is carried along.
+    // Water leaves closed hollows: routing runs over the drainage surface (a sink-filled copy
+    // of the ground whose hollows and flats drain along natural courses) so basins drain
+    // through their lowest sill and the sill is cut down over time, instead of every hollow
+    // becoming a lake with nothing flowing out. The surface is refreshed every few steps;
+    // between refreshes its offset from the ground (`lake`) is carried along.
     let mut lake = vec![0.0f32; n];
+    let noise = crate::simulate::flow::DrainageNoise::new(
+        src.w,
+        src.h,
+        src.extent,
+        crate::simulate::flow::DRAINAGE_SEED,
+    );
     for step in 0..steps {
         tick()?;
         if step % 16 == 0 {
-            let filled = crate::simulate::flow::fill_sinks(
+            let filled = crate::simulate::flow::drainage_surface_with(
                 &Field {
                     w: src.w,
                     h: src.h,
                     extent: src.extent,
                     data: h.clone(),
                 },
-                0.01,
+                &noise,
             );
             lake.iter_mut()
                 .zip(filled.data.iter().zip(&h))
-                .for_each(|(l, (&f, &hh))| *l = (f - hh).max(0.0));
+                .for_each(|(l, (&f, &hh))| *l = f - hh);
         }
         let routed: Vec<f32> = h.iter().zip(&lake).map(|(&v, &l)| v + l).collect();
         let (rcv, dist) = receivers(&routed, w, hh, mpp);

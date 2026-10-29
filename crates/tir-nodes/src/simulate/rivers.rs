@@ -3,7 +3,7 @@
 
 use crate::geology::nearest_to;
 use crate::shapes::node;
-use crate::simulate::flow::fill_sinks;
+use crate::simulate::flow::{DRAINAGE_SEED, drainage_surface, fill_sinks};
 use crate::simulate::fluvial::{receivers, stack};
 use crate::util::*;
 use tir_core::{
@@ -81,10 +81,11 @@ pub fn rivers(
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
     let mpp = src.extent.metres_per_px(src.w).max(1e-6);
-    // A small gradient across filled hollows keeps the routing moving; without it every flat
-    // cell is a sink and drainage area never adds up along the valley floor.
-    let filled = fill_sinks(src, 0.02);
-    let (rcv, _) = receivers(&filled.data, w, hh, mpp);
+    // Water levels come from the plainly filled surface (lakes stay flat); routing runs over the
+    // drainage surface, which carries courses across hollows and flats in meanders, not grid lines.
+    let filled = fill_sinks(src, 0.0);
+    let route = drainage_surface(src, DRAINAGE_SEED);
+    let (rcv, _) = receivers(&route.data, w, hh, mpp);
     let order = stack(&rcv);
     let mut area = vec![mpp * mpp; n];
     for &i in order.iter().rev() {
@@ -366,6 +367,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_river_meanders_across_a_flat_floor() {
+        // The river used to cross this floor as one straight line up from the outlet.
+        let f = crate::simulate::flow::tests::flat_basin();
+        let r = rivers(&f, 200.0 * 200.0, 2.0, 1.0, 0.0, 0.85, 0.0);
+        let chan: Vec<bool> = r.rivers.data.iter().map(|&v| v >= 0.99).collect();
+        assert!(chan.iter().filter(|&&c| c).count() > 100, "a river forms");
+        let run = crate::simulate::flow::tests::longest_grid_line(&chan, 200, 200);
+        assert!(run < 30, "straight run of {run} cells across the flat");
     }
 
     #[test]

@@ -18,3 +18,5 @@ png.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
