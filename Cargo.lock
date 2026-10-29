@@ -3589,6 +3589,7 @@ dependencies = [
  "pollster 1.0.1",
  "rayon",
  "tempfile",
+ "tiff",
  "tir-core",
  "tir-hal",
  "tir-io",

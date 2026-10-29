@@ -4,6 +4,7 @@
 
 pub mod colour;
 pub mod combine;
+pub mod dem;
 pub mod geology;
 pub mod gpu;
 pub mod masks;
@@ -28,6 +29,7 @@ pub fn registry() -> Registry {
     modify::register(&mut r);
     geology::register(&mut r);
     unreal::register(&mut r);
+    dem::register(&mut r);
     masks::register(&mut r);
     colour::register(&mut r);
     simulate::register(&mut r);

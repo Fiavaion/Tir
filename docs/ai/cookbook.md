@@ -51,6 +51,7 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 - **fractal_noise / ridged_noise / billow**: `scale` is the largest feature; `height` is the
   peak-to-trough span. ridged_noise makes sharp crests and deep closed basins: tilt it with a
   slope_ramp (700–1200 m rise) or add fill_sinks so basins drain.
+- **dem_in**: a real place from a `.hgt` (SRTM), single-band GeoTIFF or `.asc` file in the project folder, heights in metres, voids filled, north up; the log line gives the file's true size, so set the project extent to match.
 - **warp**: strength 250–700 m at scale ≈ 0.3 × extent turns noise into geography. More than
   that smears cliffs.
 - **remap**: `low`/`high` set the output range; `curve` > 1 sharpens peaks and deepens basins,
