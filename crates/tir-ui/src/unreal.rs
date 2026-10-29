@@ -196,7 +196,7 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                 ui.label(&app.unreal.last);
             }
             ui.separator();
-            ui.label("In Unreal (once per session): Edit → Execute Python Script, or paste this into the Output Log's Python console:");
+            ui.label("In Unreal, once per session: open Window → Output Log, switch the box at the bottom from Cmd to Python, paste this line and press Enter:");
             let cmd = tir_ue::console_command(&dir);
             ui.horizontal(|ui| {
                 ui.add(
