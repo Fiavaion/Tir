@@ -89,6 +89,7 @@ node!(
         let src = input_field(inputs, 0, "height")?;
         let (step, sharp) = (p_f32(p, "step").max(1e-3), p_f32(p, "sharpness"));
         let min_slope = p_f32(p, "min_slope");
+        let mpp = src.extent.metres_per_px(src.w);
         Ok(vec![height(Field::from_fn(src.w, src.h, src.extent, |x, y| {
             let v = src.get(x, y);
             let k = (v / step).floor();
@@ -96,12 +97,19 @@ node!(
             // Blend between a linear ramp and a smoothstep-pinched one.
             let pinched = smoothstep(0.5 - 0.5 * (1.0 - sharp), 0.5 + 0.5 * (1.0 - sharp), t);
             let stepped = (k + pinched) * step;
+            let slope = src.slope_deg(x, y);
             // Only on slopes steeper than `min_slope`, so plains and plateau tops stay smooth.
-            let amount = if min_slope > 0.0 {
-                smoothstep(min_slope - 6.0, min_slope + 6.0, src.slope_deg(x, y))
+            let mut amount = if min_slope > 0.0 {
+                smoothstep(min_slope - 6.0, min_slope + 6.0, slope)
             } else {
                 1.0
             };
+            // Anti-aliasing: where one step is narrower than about two cells the grid cannot
+            // draw it and the steps break into stripes and dots, so leave the slope smooth there.
+            // A finer grid keeps more of the steps.
+            let gradient = slope.to_radians().tan().max(1e-6);
+            let cells_per_step = step / (gradient * mpp);
+            amount *= smoothstep(1.0, 2.5, cells_per_step);
             v + (stepped - v) * amount
         }))])
     }
@@ -430,6 +438,40 @@ mod tests {
         let out = Terrace.cook(&ctx, &[Some(src)], &p).unwrap();
         for v in &out[0].field().unwrap().data {
             assert!((v / 100.0 - (v / 100.0).round()).abs() < 1e-4, "{v}");
+        }
+    }
+
+    #[test]
+    fn terrace_fades_where_steps_are_too_narrow_for_the_grid() {
+        let cancel = CancelToken::new();
+        // 64 cells over 640 m: 10 m per cell. A 100 m step on a 1:1 slope is 10 cells wide
+        // and is kept; a 10 m step on the same slope is one cell wide and is left smooth.
+        let e = Extent::square(640.0);
+        let ctx = CookCtx {
+            w: 64,
+            h: 1,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mpp = e.metres_per_px(64);
+        let src = Field::from_fn(64, 1, e, |x, _| x as f32 * mpp + 3.0);
+        let cook = |step: f32| {
+            let mut p = Terrace.schema().default_params();
+            p.insert("sharpness".into(), tir_core::ParamValue::Float(1.0));
+            p.insert("step".into(), tir_core::ParamValue::Float(step));
+            let out = Terrace
+                .cook(&ctx, &[Some(Value::Height(Arc::new(src.clone())))], &p)
+                .unwrap();
+            out[0].field().unwrap().clone()
+        };
+        let wide = cook(100.0);
+        let changed = (2..62).filter(|&x| (wide.get(x, 0) - src.get(x, 0)).abs() > 1.0);
+        assert!(changed.count() > 30, "wide steps are drawn");
+        let narrow = cook(10.0);
+        for x in 2..62 {
+            assert!((narrow.get(x, 0) - src.get(x, 0)).abs() < 1e-3, "x={x}");
         }
     }
 

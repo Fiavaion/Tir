@@ -28,6 +28,10 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 | Landscape | Extent | Relief | Notes |
 |---|---|---|---|
 | Alpine range | 8–10 km | 1600–2600 m | ridged_noise scale ≈ 0.4 × extent, warp 450–600 at scale 2800–3500 |
+| Alpine massif | 10 km | 2200 m + 1300 m dome | ridged_noise 2800 + `dome` radius 6500 so valleys drain outwards; erosion 500k, smoothing 0.1; no fill_sinks |
+| River gorge | 9 km | uplands 650–1260 m, cut 200–550 m | a carved cutter (see gorge below), then fill_sinks → erosion → rivers min_area 2.5 |
+| Coastal dunes | 3 km | 30–36 m dunes on a 40 m ramp | ridged_noise 420 m warped 200 at 650, masked to 0.5–15 m above sea; sand mask (see colour) |
+| Rice terraces | 2 km | 460 m | fractal_noise scale 750, terrace step 9, sharpness 0.5–0.6, min_slope 6 |
 | Rolling hills, farmland | 5–6 km | 200–300 m | fractal_noise scale 1500, warp 300, heavy smoothing (0.5), fields via variation 2 |
 | Mesa / butte desert | 6 km | 300–450 m | cells or warped noise → height_select → plateau; strata 20–45 m thick |
 | Canyon / wadi | 7–8 km | plateau 500–700 m, cut 90–260 m | rivers *before* erosion with fill 0.05 (dry) or 0.7 |
@@ -69,13 +73,27 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   into its second input so river and sea water join.
 - **strata**: `thickness` 9–12 badlands, 22–45 mesas, 50–60 dolomite walls; `contrast` 0.8–0.9
   for strong benches. Wire the hardness (out 0) into erosion in 1.
-- **terrace**: rice terraces step 9–10 m, sharpness 0.7–0.85, min_slope 6°.
+- **terrace**: rice terraces step 9–10 m, sharpness 0.5–0.6, min_slope 6°, on a 2 km extent so
+  a step spans several cells. Steps narrower than about two cells are left smooth (anti-aliasing),
+  so a finer preview shows more of them. Feed surface_colour the height *before* terrace
+  (erosion out 0 → colour in 0): the steps then show by light alone, without the pale scree
+  stripe on every riser that flickers into a hatch pattern in the distance.
+- **gorge** (no gorge node; `rivers` depth stops at 100 m): cutter = `plane` (floor + depth) +
+  `slope_ramp` falling downstream − `remap`(`ridge_line` depth/width 650/800, curve 0.8 for steep
+  walls) → `warp` strength 2200 at scale 2600 for meanders; `blend min` of uplands and cutter.
+  Give the uplands the same slope_ramp as the cutter so the gorge is equally deep along its length.
+- **warp** moves points by only about a third of `strength`; to bend a straight shape into
+  meanders use 2000+ m at a 9 km extent.
 - **thermal_erode**: settles slopes to `angle`; use after dunes and craters, not instead of
   erosion.
 - **surface_colour** biomes: temperate (green, fields), alpine (grey rock, meadows, snow),
   desert (sand, red rock), volcanic (dark rock, green flanks), arctic (pale), barren (grey
   regolith, no life: moon, ash). `variation` 0.3–0.6 for deserts and uniform ground, 1–2 for
-  farmland patchwork.
+  farmland patchwork. Input 4 `sand` paints bare sand wherever a mask is white, in any biome.
+  Masks cannot be blended, but heights can and a height wires into a mask input: for coastal
+  dunes, `blend multiply` a `slope_ramp` (rise 1, rising towards the sea) by the dune height,
+  then `remap` low −1.3 high 1.25 → sand on the seaward crests, marram in the hollows,
+  pasture inland.
 
 ## Pitfalls seen
 
@@ -85,6 +103,18 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   60 m or the sea a few metres below it.
 - A sea scene with no green: colour bands span the sea floor; set `sea_level` on surface_colour.
 - Dunes that look like plough lines: too high a sun, too little sinuosity; use sun 18–22°.
+  Small barchans (260 m) seen across 5 km also read as furrows: shrink the extent or use
+  warped ridged_noise for hummocky coastal dunes.
+- A flat featureless basin floor in mountains: `fill_sinks` (max_depth 9000) before erosion on a
+  ridged base with basins kilometres wide. Use a smaller ridged scale plus a `dome` and let
+  erosion drain them; a few lakes are better than a flat floor.
+- Green dunes or green everything near a sea: relief is too small for the beach band; paint
+  sand with the `sand` mask instead.
+- A feature that is in the graph but not in the picture (a 100 m gorge under 9 km of view): make
+  it at least a fifth of the relief and point the camera along it.
+- Lit from behind the camera's far side (sun opposite the view) mountains go near-black; try
+  three sun azimuths with `tir snapshot --sun-az` before saving the view.
+- Erosion and snow differ between 505 and 1009 (more snow at 1009 on the massif); check both.
 - Rills on every cliff: erosion too strong with smoothing 0; raise talus or lower strength.
 - Preview is 1024² (set in View); features under 2 cells (12–18 m at 505) vanish in the
   preview and come back in the build.

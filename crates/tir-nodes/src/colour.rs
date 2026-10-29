@@ -243,6 +243,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sand_mask_paints_bare_sand_and_absent_mask_changes_nothing() {
+        let e = tir_core::Extent::square(1000.0);
+        let h = tir_core::Field::from_fn(16, 16, e, |x, y| (x * 7 + y * 3) as f32);
+        let none = surface_colour(&h, "temperate", None, None, None, None, None, 7, 1.0, None);
+        let zero = tir_core::Field::from_fn(16, 16, e, |_, _| 0.0);
+        let with_zero = surface_colour(
+            &h,
+            "temperate",
+            None,
+            None,
+            None,
+            None,
+            Some(&zero),
+            7,
+            1.0,
+            None,
+        );
+        assert_eq!(none.data, with_zero.data);
+        let one = tir_core::Field::from_fn(16, 16, e, |_, _| 1.0);
+        let sandy = surface_colour(
+            &h,
+            "temperate",
+            None,
+            None,
+            None,
+            None,
+            Some(&one),
+            7,
+            1.0,
+            None,
+        );
+        let c = sandy.data[8 * 16 + 8];
+        // Sand is warm and pale: red above green above blue, unlike grass.
+        assert!(c[0] > c[1] && c[1] > c[2], "{c:?}");
+        let g = none.data[8 * 16 + 8];
+        assert!(g[1] > g[0], "grass is green: {g:?}");
+    }
+
+    #[test]
     fn ramp_interpolates() {
         let s = palette("greyscale");
         assert_eq!(ramp(&s, 0.5), [0.5; 3]);
@@ -379,6 +418,7 @@ pub fn surface_colour(
     flow: Option<&tir_core::Field>,
     deposit: Option<&tir_core::Field>,
     wear: Option<&tir_core::Field>,
+    bare_sand: Option<&tir_core::Field>,
     seed: u32,
     variation: f32,
     sea_level_m: Option<f32>,
@@ -487,6 +527,12 @@ pub fn surface_colour(
             let ss = 1.0 - smoothstep(0.65, 0.95, slope);
             c = mix3(c, snow, sh * ss);
         }
+        // Bare sand where the caller says so (dune crests, blowouts), whatever the biome.
+        if let Some(m) = bare_sand {
+            let s = m.get(x, y).clamp(0.0, 1.0);
+            let tone = 0.92 + 0.16 * n1;
+            c = mix3(c, [sand[0] * tone, sand[1] * tone, sand[2] * tone], s);
+        }
         if let Some(sea) = sea_level_m {
             // Beach: a sand band just above the water, wider on gentle ground; wet at the edge.
             let gentle = 1.0 - smoothstep(0.15, 0.4, slope);
@@ -527,6 +573,7 @@ node!(
     .input(PinSchema::optional("flow", DataKind::Mask))
     .input(PinSchema::optional("deposit", DataKind::Mask))
     .input(PinSchema::optional("wear", DataKind::Mask))
+    .input(PinSchema::optional("sand", DataKind::Mask))
     .output(PinSchema::new("colour", DataKind::Colour))
     .param(ParamSchema::enumeration(
         "biome",
@@ -575,6 +622,7 @@ node!(
             opt_field(inputs, 1).map(|f| &**f),
             opt_field(inputs, 2).map(|f| &**f),
             opt_field(inputs, 3).map(|f| &**f),
+            opt_field(inputs, 4).map(|f| &**f),
             p_seed(p, "seed"),
             p_f32(p, "variation"),
             Some(p_f32(p, "sea_level")).filter(|v| *v > -9998.0),

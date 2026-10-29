@@ -4,16 +4,16 @@
  "extent": 10000,
  "output": "detail",
  "camera": {
-  "pitch": 24,
-  "yaw": 40,
+  "pitch": 26,
+  "yaw": 310,
   "distance": 0.9
  },
  "nodes": {
   "ridges": [
    "ridged_noise",
    {
-    "scale": 4200,
-    "height": 2600,
+    "scale": 2800,
+    "height": 2200,
     "octaves": 6,
     "roughness": 0.5,
     "seed": 25
@@ -29,16 +29,16 @@
   "remap": [
    "remap",
    {
-    "low": 300,
-    "high": 2600,
-    "curve": 1.2
+    "low": 200,
+    "high": 2200,
+    "curve": 1.0
    }
   ],
   "tilt": [
-   "slope_ramp",
+   "dome",
    {
-    "rise": 1000,
-    "angle": 45
+    "height": 1300,
+    "radius": 6500
    }
   ],
   "base": [
@@ -47,18 +47,12 @@
     "mode": "add"
    }
   ],
-  "drain": [
-   "fill_sinks",
-   {
-    "max_depth": 9000
-   }
-  ],
   "erosion": [
    "erosion",
    {
-    "age": 200000,
-    "strength": 0.8,
-    "smoothing": 0.15,
+    "age": 500000,
+    "strength": 0.85,
+    "smoothing": 0.1,
     "talus": 40,
     "deposition": 0.3,
     "detail": 0.9
@@ -93,7 +87,7 @@
    "surface_colour",
    {
     "biome": "alpine",
-    "snow_line": 2150,
+    "snow_line": 2250,
     "variation": 1.0
    }
   ]
@@ -162,19 +156,13 @@
   [
    "base",
    0,
-   "drain",
-   0
-  ],
-  [
-   "drain",
-   0,
    "erosion",
    0
   ]
  ],
  "sun": {
-  "altitude": 24,
-  "azimuth": 290,
+  "altitude": 30,
+  "azimuth": 330,
   "haze": 1.1
  }
 }

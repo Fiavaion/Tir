@@ -9,16 +9,16 @@ grade = "scene"
 
 [extent]
 origin_m = [0.0, 0.0]
-size_m = [5000.0, 5000.0]
+size_m = [3000.0, 3000.0]
 
 [ue]
 edit_layer = "Tir"
 landscape_size = 2017
 
 [view]
-yaw = 200.0
-pitch = 16.0
-distance = 0.7
-sun_altitude = 26.0
-sun_azimuth = 250.0
-haze = 1.0
+yaw = 90.0
+pitch = 22.0
+distance = 0.72
+sun_altitude = 18.0
+sun_azimuth = 330.0
+haze = 0.8
