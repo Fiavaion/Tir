@@ -22,10 +22,28 @@ pub fn run() -> anyhow::Result<()> {
             .with_inner_size([1440.0, 900.0])
             .with_title("Tír"),
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options: gpu_options(),
         ..Default::default()
     };
     eframe::run_native("Tír", options, Box::new(|cc| Ok(Box::new(TirApp::new(cc)))))
         .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// The cook engine shares the window's GPU device, so it needs the adapter's full limits, as
+/// the CLI asks for: wgpu's defaults allow 8 storage buffers per stage and the erosion kernels
+/// bind up to 11, which left erosion empty in the app while `tir build` was fine.
+fn gpu_options() -> egui_wgpu::WgpuConfiguration {
+    egui_wgpu::WgpuConfiguration {
+        wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(egui_wgpu::WgpuSetupCreateNew {
+            device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
+                label: Some("tir device"),
+                required_limits: adapter.limits(),
+                ..Default::default()
+            }),
+            ..egui_wgpu::WgpuSetupCreateNew::without_display_handle()
+        }),
+        ..Default::default()
+    }
 }
 
 /// Learning mode shows the Simple view, lessons, Replay and the beginner palette; Standard mode
