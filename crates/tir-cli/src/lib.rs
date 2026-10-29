@@ -7,6 +7,8 @@ use std::time::Instant;
 use tir_core::{CancelToken, CookTarget, Engine, NodeId, ParamValue, Value};
 use tir_project::Project;
 
+pub mod water;
+
 pub struct BuildOptions {
     pub res: u32,
     pub out: PathBuf,

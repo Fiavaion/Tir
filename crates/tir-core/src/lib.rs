@@ -9,6 +9,7 @@ pub mod cook;
 pub mod field;
 pub mod graph;
 pub mod hash;
+pub mod lint;
 pub mod node;
 pub mod schema;
 

@@ -870,6 +870,13 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
         }
     }
     check_structure(&g, registry)?;
+    // Graph lints the edits introduce (ones already there are not the plan's doing).
+    let before = tir_core::lint::lint(graph, registry);
+    out.warnings.extend(
+        tir_core::lint::lint(&g, registry)
+            .into_iter()
+            .filter(|w| !before.contains(w)),
+    );
     Ok(out)
 }
 

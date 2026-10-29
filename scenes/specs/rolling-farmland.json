@@ -2,7 +2,7 @@
  "name": "Rolling Farmland",
  "description": "Gentle rolling farmland: low green hills in a patchwork of fields and woods, small streams in the valley bottoms, nothing steep.",
  "extent": 6000,
- "output": "detail",
+ "output": "rivers",
  "camera": {
   "pitch": 22,
   "yaw": 40,
@@ -42,17 +42,6 @@
     "detail": 0.6
    }
   ],
-  "rivers": [
-   "rivers",
-   {
-    "min_area": 2.5,
-    "width": 15,
-    "depth": 3,
-    "valley": 0.4,
-    "fill": 0.9,
-    "lake_depth": 2.0
-   }
-  ],
   "fine": [
    "fractal_noise",
    {
@@ -66,6 +55,17 @@
    "blend",
    {
     "mode": "add"
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 2.5,
+    "width": 15,
+    "depth": 3,
+    "valley": 0.4,
+    "fill": 0.9,
+    "lake_depth": 2.0
    }
   ],
   "colour": [
@@ -93,13 +93,13 @@
   [
    "erosion",
    0,
-   "rivers",
+   "detail",
    0
   ],
   [
-   "rivers",
-   0,
    "detail",
+   0,
+   "rivers",
    0
   ],
   [
@@ -109,7 +109,7 @@
    1
   ],
   [
-   "detail",
+   "rivers",
    0,
    "colour",
    0

@@ -2,7 +2,7 @@
  "name": "Appalachian Folds",
  "description": "Long parallel forested ridges and valleys, like the folded Appalachians: three even ridges running diagonally across the land, cut by water gaps.",
  "extent": 10000,
- "output": "detail",
+ "output": "rivers",
  "camera": {
   "pitch": 24,
   "yaw": 120,
@@ -87,17 +87,6 @@
     "detail": 0.8
    }
   ],
-  "rivers": [
-   "rivers",
-   {
-    "min_area": 3,
-    "width": 30,
-    "depth": 6,
-    "valley": 0.5,
-    "fill": 0.9,
-    "lake_depth": 2.0
-   }
-  ],
   "fine": [
    "fractal_noise",
    {
@@ -111,6 +100,17 @@
    "blend",
    {
     "mode": "add"
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 3,
+    "width": 30,
+    "depth": 6,
+    "valley": 0.5,
+    "fill": 0.9,
+    "lake_depth": 2.0
    }
   ],
   "colour": [
@@ -174,13 +174,13 @@
   [
    "erosion",
    0,
-   "rivers",
+   "detail",
    0
   ],
   [
-   "rivers",
-   0,
    "detail",
+   0,
+   "rivers",
    0
   ],
   [
@@ -190,7 +190,7 @@
    1
   ],
   [
-   "detail",
+   "rivers",
    0,
    "colour",
    0

@@ -1,12 +1,138 @@
-{"name": "Glacial Trough", "description": "A U-shaped glacial valley: a wide flat valley floor with a braided river, steep rock walls, hanging side valleys and snowy peaks above.",
- "extent": 9000, "output": "detail", "camera": {"pitch": 22, "yaw": 55, "distance": 0.85},
+{
+ "name": "Glacial Trough",
+ "description": "A U-shaped glacial valley: a wide flat valley floor with a braided river, steep rock walls, hanging side valleys and snowy peaks above.",
+ "extent": 9000,
+ "output": "trough",
+ "camera": {
+  "pitch": 22,
+  "yaw": 55,
+  "distance": 0.85
+ },
  "nodes": {
-  "ridges": ["ridged_noise", {"scale": 3200, "height": 1900, "octaves": 6, "roughness": 0.5, "seed": 23}],
-  "warp": ["warp", {"strength": 500, "scale": 3000}],
-  "remap": ["remap", {"low": 200, "high": 1900, "curve": 1.0}],
-  "erosion": ["erosion", {"age": 150000, "strength": 0.8, "smoothing": 0.12, "talus": 42, "deposition": 0.3, "detail": 0.9}],
-  "trough": ["rivers", {"min_area": 12, "width": 500, "depth": 160, "valley": 1.0, "fill": 0.1}],
-  "fine": ["fractal_noise", {"height": 8, "octaves": 4, "scale": 200, "seed": 31}],
-  "detail": ["blend", {"mode": "add"}],
-  "colour": ["surface_colour", {"biome": "alpine", "snow_line": 1500, "variation": 1.0}]},
- "wires": [["ridges",0,"warp",0],["warp",0,"remap",0],["remap",0,"erosion",0],["erosion",0,"trough",0],["trough",0,"detail",0],["fine",0,"detail",1],["detail",0,"colour",0],["erosion",1,"colour",1],["erosion",3,"colour",2]]}
+  "ridges": [
+   "ridged_noise",
+   {
+    "scale": 3200,
+    "height": 1900,
+    "octaves": 6,
+    "roughness": 0.5,
+    "seed": 23
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 500,
+    "scale": 3000
+   }
+  ],
+  "remap": [
+   "remap",
+   {
+    "low": 200,
+    "high": 1900,
+    "curve": 1.0
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 150000,
+    "strength": 0.8,
+    "smoothing": 0.12,
+    "talus": 42,
+    "deposition": 0.3,
+    "detail": 0.9
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 8,
+    "octaves": 4,
+    "scale": 200,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "trough": [
+   "rivers",
+   {
+    "min_area": 12,
+    "width": 500,
+    "depth": 160,
+    "valley": 1.0,
+    "fill": 0.1
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "alpine",
+    "snow_line": 1500,
+    "variation": 1.0
+   }
+  ]
+ },
+ "wires": [
+  [
+   "ridges",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "remap",
+   0
+  ],
+  [
+   "remap",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "detail",
+   0,
+   "trough",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "trough",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

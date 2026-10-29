@@ -2,7 +2,7 @@
  "name": "Wadi Canyon",
  "description": "A dry desert canyon: a deep winding gorge with a flat sandy dry riverbed, layered rock walls and a gravel plateau above.",
  "extent": 7000,
- "output": "detail",
+ "output": "bed",
  "camera": {
   "pitch": 22,
   "yaw": 35,
@@ -90,6 +90,16 @@
     "mode": "add"
    }
   ],
+  "bed": [
+   "rivers",
+   {
+    "min_area": 1,
+    "width": 60,
+    "depth": 4,
+    "valley": 0.6,
+    "fill": 0.15
+   }
+  ],
   "colour": [
    "surface_colour",
    {
@@ -155,12 +165,6 @@
    1
   ],
   [
-   "detail",
-   0,
-   "colour",
-   0
-  ],
-  [
    "erosion",
    1,
    "colour",
@@ -171,6 +175,18 @@
    3,
    "colour",
    2
+  ],
+  [
+   "detail",
+   0,
+   "bed",
+   0
+  ],
+  [
+   "bed",
+   0,
+   "colour",
+   0
   ]
  ]
 }

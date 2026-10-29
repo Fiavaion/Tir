@@ -2,7 +2,7 @@
  "name": "Scottish Glen",
  "description": "A Highland glen: a long flat-floored valley with a loch, bare rounded mountains of grey rock and heather either side, becks running down the slopes.",
  "extent": 8000,
- "output": "detail",
+ "output": "glen",
  "camera": {
   "pitch": 18,
   "yaw": 60,
@@ -49,17 +49,6 @@
     "detail": 0.8
    }
   ],
-  "glen": [
-   "rivers",
-   {
-    "min_area": 6,
-    "width": 120,
-    "depth": 30,
-    "valley": 0.9,
-    "fill": 0.6,
-    "lake_depth": 300.0
-   }
-  ],
   "fine": [
    "fractal_noise",
    {
@@ -73,6 +62,17 @@
    "blend",
    {
     "mode": "add"
+   }
+  ],
+  "glen": [
+   "rivers",
+   {
+    "min_area": 6,
+    "width": 120,
+    "depth": 30,
+    "valley": 0.9,
+    "fill": 0.6,
+    "lake_depth": 300.0
    }
   ],
   "colour": [
@@ -106,13 +106,13 @@
   [
    "erosion",
    0,
-   "glen",
+   "detail",
    0
   ],
   [
-   "glen",
-   0,
    "detail",
+   0,
+   "glen",
    0
   ],
   [
@@ -122,7 +122,7 @@
    1
   ],
   [
-   "detail",
+   "glen",
    0,
    "colour",
    0

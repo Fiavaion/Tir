@@ -282,6 +282,10 @@ pub fn status_bar(app: &mut TirApp, ui: &mut Ui) {
             }
             ui.separator();
             ui.label(&app.core.status);
+            for w in tir_core::lint::lint(app.core.graph(), &app.core.registry) {
+                ui.separator();
+                ui.colored_label(egui::Color32::from_rgb(200, 150, 60), format!("! {w}"));
+            }
         });
     });
 }

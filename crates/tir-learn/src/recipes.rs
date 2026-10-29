@@ -332,7 +332,7 @@ fn fine_detail(b: &mut Builder, from: NodeId, scale: f32, height: f32) -> (NodeI
             ("octaves", ParamValue::Int(4)),
             ("seed", ParamValue::Int(31)),
         ],
-        "A little fine noise so the surface is not perfectly smooth. It goes in after erosion, or the rivers would wash it away.",
+        "A little fine noise so the surface is not perfectly smooth. It goes in after erosion, which would wash it away, and before Rivers.",
     );
     let blend = b.add(
         "blend",
@@ -381,6 +381,7 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
         "Erosion lets streams carve little valleys and rounds the hills, the way real land weathers.",
     );
     b.wire(warp, 0, erosion, 0, "");
+    let (_, blend) = fine_detail(b, erosion, 250.0, 6.0);
     let rivers = b.add(
         "rivers",
         &[
@@ -391,8 +392,7 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
         ],
         "Rivers finds where enough land drains through and gives those streams a real channel and water.",
     );
-    b.wire(erosion, 0, rivers, 0, "");
-    let (_, blend) = fine_detail(b, rivers, 250.0, 6.0);
+    b.wire(blend, 0, rivers, 0, "Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.");
     let colour = colour_from(
         b,
         rivers,
@@ -407,8 +407,8 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
         &[],
         "Send to Unreal pushes the height to a landscape. 1 m here is 1 m there.",
     );
-    b.wire(blend, 0, send, 0, "");
-    b.output(blend, "The viewport shows the eroded hills.");
+    b.wire(rivers, 0, send, 0, "");
+    b.output(rivers, "The viewport shows the eroded hills.");
     let _ = colour;
     b.promote(
         noise,
@@ -992,6 +992,7 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
         "Erosion carves a branching valley network between the ridges: this is what makes mountains look real.",
     );
     b.wire(warp, 0, erosion, 0, "");
+    let (_, blend) = fine_detail(b, erosion, 200.0, 8.0);
     let rivers = b.add(
         "rivers",
         &[
@@ -1002,8 +1003,7 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
         ],
         "Rivers puts water in the valley bottoms.",
     );
-    b.wire(erosion, 0, rivers, 0, "");
-    let (_, blend) = fine_detail(b, rivers, 200.0, 8.0);
+    b.wire(blend, 0, rivers, 0, "Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.");
     let colour = colour_from(
         b,
         rivers,
@@ -1018,8 +1018,8 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
         &[("resolution", ParamValue::Int(2017))],
         "Send the range to Unreal.",
     );
-    b.wire(blend, 0, send, 0, "");
-    b.output(blend, "");
+    b.wire(rivers, 0, send, 0, "");
+    b.output(rivers, "");
     b.promote(
         ridges,
         "height",
@@ -1164,6 +1164,7 @@ fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
         "Long erosion carves a valley network that drains downhill.",
     );
     b.wire(warp, 0, erosion, 0, "");
+    let (_, blend) = fine_detail(b, erosion, 250.0, 6.0);
     let rivers = b.add(
         "rivers",
         &[
@@ -1174,8 +1175,7 @@ fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
         ],
         "Rivers turns the biggest flow lines into a river with water and a flat valley floor.",
     );
-    b.wire(erosion, 0, rivers, 0, "");
-    let (_, blend) = fine_detail(b, rivers, 250.0, 6.0);
+    b.wire(blend, 0, rivers, 0, "Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.");
     colour_from(
         b,
         rivers,
@@ -1185,7 +1185,7 @@ fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
         -9999.0,
         "Surface Colour uses the flow map to darken the rivers.",
     );
-    b.output(blend, "");
+    b.output(rivers, "");
     b.promote(
         ramp,
         "rise",
@@ -1580,6 +1580,7 @@ fn highland_moor(b: &mut Builder) -> Vec<(String, Lesson)> {
         "A long, gentle weathering: lots of smoothing rounds the tops the way ice and peat do.",
     );
     b.wire(warp, 0, erosion, 0, "");
+    let (_, blend) = fine_detail(b, erosion, 180.0, 4.0);
     let rivers = b.add(
         "rivers",
         &[
@@ -1590,8 +1591,7 @@ fn highland_moor(b: &mut Builder) -> Vec<(String, Lesson)> {
         ],
         "Becks in the hollows, with boggy flat floors.",
     );
-    b.wire(erosion, 0, rivers, 0, "");
-    let (_, blend) = fine_detail(b, rivers, 180.0, 4.0);
+    b.wire(blend, 0, rivers, 0, "Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.");
     let colour = colour_from(
         b,
         rivers,
@@ -1614,7 +1614,7 @@ fn highland_moor(b: &mut Builder) -> Vec<(String, Lesson)> {
             "More variation breaks the grass into patches of heather and rush.",
         )
         .unwrap();
-    b.output(blend, "");
+    b.output(rivers, "");
     b.promote(
         noise,
         "height",
@@ -1729,16 +1729,28 @@ fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
     b.wire(rivers, 0, erosion, 0, "");
     b.wire(strata, 0, erosion, 1, "Hardness from Strata.");
     let (_, blend) = fine_detail(b, erosion, 160.0, 8.0);
+    let river = b.add(
+        "rivers",
+        &[
+            ("min_area", f(0.6)),
+            ("width", f(30.0)),
+            ("depth", f(3.0)),
+            ("valley", f(0.3)),
+            ("fill", f(0.6)),
+        ],
+        "A second Rivers lays the river on the finished canyon floor. Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.",
+    );
+    b.wire(blend, 0, river, 0, "");
     colour_from(
         b,
-        erosion,
+        river,
         erosion,
         "desert",
         9000.0,
         -9999.0,
         "Red rock, pale sand on the rim.",
     );
-    b.output(blend, "");
+    b.output(river, "");
     b.promote(
         rivers,
         "depth",
@@ -1931,6 +1943,7 @@ fn fjord_coast(b: &mut Builder) -> Vec<(String, Lesson)> {
         "Erosion carves the valleys.",
     );
     b.wire(sink, 0, erosion, 0, "");
+    let (_, blend) = fine_detail(b, erosion, 200.0, 8.0);
     let rivers = b.add(
         "rivers",
         &[
@@ -1941,25 +1954,24 @@ fn fjord_coast(b: &mut Builder) -> Vec<(String, Lesson)> {
         ],
         "Rivers with a very wide flat floor: the glacier's U-shaped trough.",
     );
-    b.wire(erosion, 0, rivers, 0, "");
-    let (_, blend) = fine_detail(b, rivers, 200.0, 8.0);
+    b.wire(blend, 0, rivers, 0, "Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.");
     let sea = b.add(
         "sea",
         &[("level", f(0.0)), ("shore", f(12.0))],
         "The sea fills the troughs.",
     );
-    b.wire(blend, 0, sea, 0, "");
+    b.wire(rivers, 0, sea, 0, "");
     b.wire(rivers, 1, sea, 1, "River water joins the sea.");
     colour_from(
         b,
-        blend,
+        rivers,
         erosion,
         "alpine",
         1000.0,
         0.0,
         "Alpine colours, snow above 1000 m.",
     );
-    b.output(blend, "");
+    b.output(rivers, "");
     b.promote(
         sink,
         "low",

@@ -2,7 +2,7 @@
  "name": "Rainforest Hills",
  "description": "Dense tropical hill country: steep, closely packed forested ridges and knife-edge spurs, deep narrow valleys with streams, everything green under haze.",
  "extent": 6000,
- "output": "detail",
+ "output": "rivers",
  "camera": {
   "pitch": 20,
   "yaw": 40,
@@ -42,16 +42,6 @@
     "detail": 0.9
    }
   ],
-  "rivers": [
-   "rivers",
-   {
-    "min_area": 1.2,
-    "width": 12,
-    "depth": 3,
-    "valley": 0.2,
-    "fill": 0.9
-   }
-  ],
   "fine": [
    "fractal_noise",
    {
@@ -65,6 +55,17 @@
    "blend",
    {
     "mode": "add"
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 1.2,
+    "width": 12,
+    "depth": 3,
+    "valley": 0.2,
+    "fill": 0.9,
+    "lake_depth": 6.0
    }
   ],
   "colour": [
@@ -92,13 +93,13 @@
   [
    "erosion",
    0,
-   "rivers",
+   "detail",
    0
   ],
   [
-   "rivers",
-   0,
    "detail",
+   0,
+   "rivers",
    0
   ],
   [
@@ -108,7 +109,7 @@
    1
   ],
   [
-   "detail",
+   "rivers",
    0,
    "colour",
    0

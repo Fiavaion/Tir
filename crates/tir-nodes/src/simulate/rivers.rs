@@ -3,9 +3,10 @@
 
 use crate::geology::nearest_to;
 use crate::shapes::node;
-use crate::simulate::flow::{DRAINAGE_SEED, drainage_surface, fill_sinks};
+use crate::simulate::flow::{DRAINAGE_SEED, breached_surface, fill_sinks};
 use crate::simulate::fluvial::{receivers, stack};
 use crate::util::*;
+use rayon::prelude::*;
 use tir_core::{
     CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
     Unit, Value,
@@ -15,9 +16,14 @@ fn vw_of(half_width: f32, valley: f32) -> f32 {
     half_width * (1.0 + 12.0 * valley)
 }
 
-/// Hollows a river runs through, no deeper than `max_depth`: the connected cells the sink fill
-/// raised, seeded from river cells. They hold a lake up to the spill level, with the terrain as
-/// its shore. Deeper basins are folds in the relief, not lakes; the river runs along their floor.
+/// No lake at this cell (see [`lakes`]).
+const NO_LAKE: u32 = u32::MAX;
+
+/// Lakes in the hollows a river runs through: the connected cells the sink fill raised, seeded
+/// from river cells. A hollow no deeper than `max_depth` fills to its spill level, with the
+/// terrain as its shore. A deeper one holds a lake `max_depth` deep on its floor, and the river
+/// leaves it through a gorge cut in the rim down to that lake. Returns each cell's lake (or
+/// [`NO_LAKE`]) and each lake's surface height.
 fn lakes(
     filled: &[f32],
     src: &[f32],
@@ -25,19 +31,20 @@ fn lakes(
     max_depth: f32,
     w: usize,
     h: usize,
-) -> Vec<bool> {
+) -> (Vec<u32>, Vec<f32>) {
     let wet = |i: usize| filled[i] - src[i] > 0.5;
-    let mut lake = vec![false; w * h];
+    let mut lake = vec![NO_LAKE; w * h];
+    let mut surface = Vec::new();
     let mut seen = vec![false; w * h];
     for seed in 0..w * h {
         if seen[seed] || !inside[seed] || !wet(seed) {
             continue;
         }
         seen[seed] = true;
-        let (mut todo, mut cells, mut deepest) = (vec![seed], vec![], 0.0f32);
+        let (mut todo, mut cells, mut floor) = (vec![seed], vec![], f32::INFINITY);
         while let Some(i) = todo.pop() {
             cells.push(i);
-            deepest = deepest.max(filled[i] - src[i]);
+            floor = floor.min(src[i]);
             let (x, y) = (i % w, i / w);
             for (ok, j) in [
                 (x > 0, i.wrapping_sub(1)),
@@ -51,13 +58,80 @@ fn lakes(
                 }
             }
         }
-        if deepest <= max_depth {
-            for i in cells {
-                lake[i] = true;
+        let top = filled[seed].min(floor + max_depth);
+        if max_depth <= 0.0 || top <= floor + 0.5 {
+            continue;
+        }
+        let id = surface.len() as u32;
+        for i in cells {
+            if src[i] < top || top >= filled[seed] {
+                lake[i] = id;
             }
         }
+        surface.push(top);
     }
-    lake
+    (lake, surface)
+}
+
+/// Topological order (receivers first), drainage area and river cells for receivers `rcv`.
+fn drain(rcv: &[u32], mpp: f32, a0: f32) -> (Vec<u32>, Vec<f32>, Vec<bool>) {
+    let order = stack(rcv);
+    let mut area = vec![mpp * mpp; rcv.len()];
+    for &i in order.iter().rev() {
+        let r = rcv[i as usize] as usize;
+        if r != i as usize {
+            area[r] += area[i as usize];
+        }
+    }
+    let inside = area.iter().map(|&a| a >= a0).collect();
+    (order, area, inside)
+}
+
+/// Course slope above which the banks are not checked (see [`bank_floor`]).
+const BANK_SLOPE: f32 = 0.05;
+
+/// Lowest ground across the channel at river cell `i`, out to `reach` metres either side:
+/// sampled along the perpendicular to the course a few cells downstream.
+fn bank_floor(src: &Field, rcv: &[u32], i: usize, reach: f32, mpp: f32) -> f32 {
+    let w = src.w as usize;
+    let mut k = i;
+    for _ in 0..3 {
+        k = rcv[k] as usize;
+    }
+    let (dx, dy) = (
+        (k % w) as f32 - (i % w) as f32,
+        (k / w) as f32 - (i / w) as f32,
+    );
+    let len = (dx * dx + dy * dy).sqrt();
+    // On a steep reach the banks stand above the water anyway, and a sideways step off a
+    // course that runs in 45° steps lands downstream, not on a bank.
+    if len == 0.0 || (src.data[i] - src.data[k]) / (len * mpp) > BANK_SLOPE {
+        return f32::INFINITY;
+    }
+    let (px, py) = (-dy / len, dx / len);
+    let (x, y) = ((i % w) as f32, (i / w) as f32);
+    let steps = (reach / mpp).ceil().max(1.0) as i32;
+    let mut lo = f32::INFINITY;
+    for t in 1..=steps {
+        for side in [-1.0f32, 1.0] {
+            let d = t as f32 * side;
+            let sx = (x + px * d).round().clamp(0.0, src.w as f32 - 1.0) as u32;
+            let sy = (y + py * d).round().clamp(0.0, src.h as f32 - 1.0) as u32;
+            lo = lo.min(src.get(sx, sy));
+        }
+    }
+    lo
+}
+
+/// Running minimum of the water level from upstream to downstream along the river courses:
+/// water never climbs. `order` lists receivers before donors.
+fn settle_downstream(level: &mut [f32], inside: &[bool], rcv: &[u32], order: &[u32]) {
+    for &i in order.iter().rev() {
+        let (i, r) = (i as usize, rcv[i as usize] as usize);
+        if r != i && inside[i] && inside[r] {
+            level[r] = level[r].min(level[i]);
+        }
+    }
 }
 
 pub struct RiverResult {
@@ -65,6 +139,12 @@ pub struct RiverResult {
     pub water: Field,
     pub rivers: Field,
     pub depth: Field,
+    /// River cells: enough land drains through them.
+    pub course: Vec<bool>,
+    /// Each cell's downstream neighbour along the courses (its own index at the border).
+    pub receiver: Vec<u32>,
+    /// Cells inside a lake.
+    pub lake: Vec<bool>,
 }
 
 /// `min_area_m2`: drainage area at which a stream counts as a river. `width`/`depth` apply at
@@ -81,21 +161,14 @@ pub fn rivers(
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
     let mpp = src.extent.metres_per_px(src.w).max(1e-6);
-    // Water levels come from the plainly filled surface (lakes stay flat); routing runs over the
-    // drainage surface, which carries courses across hollows and flats in meanders, not grid lines.
+    // Hollows are measured on the plainly filled surface. Courses follow the real ground
+    // downhill and leave every hollow through a cut in its rim; across flats they meander
+    // instead of ruling grid lines.
     let filled = fill_sinks(src, 0.0);
-    let route = drainage_surface(src, DRAINAGE_SEED);
+    let route = breached_surface(src, DRAINAGE_SEED);
     let (rcv, _) = receivers(&route.data, w, hh, mpp);
-    let order = stack(&rcv);
-    let mut area = vec![mpp * mpp; n];
-    for &i in order.iter().rev() {
-        let r = rcv[i as usize] as usize;
-        if r != i as usize {
-            area[r] += area[i as usize];
-        }
-    }
     let a0 = min_area_m2.max(mpp * mpp);
-    let inside: Vec<bool> = area.iter().map(|&a| a >= a0).collect();
+    let (order, area, inside) = drain(&rcv, mpp, a0);
     let none = Field {
         w: src.w,
         h: src.h,
@@ -108,9 +181,16 @@ pub fn rivers(
             water: none,
             rivers: Field::new(src.w, src.h, src.extent),
             depth: Field::new(src.w, src.h, src.extent),
+            course: inside,
+            receiver: rcv,
+            lake: vec![false; n],
         };
     }
-    // Per river cell: half width, channel depth, water level (monotone downstream).
+    let (lake, surface) = lakes(&filled.data, &src.data, &inside, lake_depth, w, hh);
+    // Per river cell: half width, channel depth and water level. The level sits below the
+    // ground at the cell and below the lowest bank across the channel, so the banks hold the
+    // water; downstream it never rises, so where a course climbs out of a hollow over its rim
+    // the channel is cut down through the rim instead of the water running uphill.
     let mut half = vec![0.0f32; n];
     let mut dep = vec![0.0f32; n];
     let mut level = vec![0.0f32; n];
@@ -119,21 +199,51 @@ pub fn rivers(
             let s = (area[i] / a0).powf(0.35);
             half[i] = (width * 0.5 * s).max(mpp * 0.75);
             dep[i] = (depth * s.sqrt()).min(depth * 4.0);
-            level[i] = filled.data[i] - dep[i] * (1.0 - fill);
+            level[i] = if lake[i] != NO_LAKE {
+                surface[lake[i] as usize] - depth * (1.0 - fill)
+            } else {
+                let own = src.data[i] - dep[i] * (1.0 - fill);
+                own.min(bank_floor(src, &rcv, i, half[i] + mpp, mpp) - 0.25)
+            };
         }
     }
-    for &i in &order {
-        let (i, r) = (i as usize, rcv[i as usize] as usize);
-        if inside[i] && inside[r] && r != i {
-            level[i] = level[i].max(level[r]);
-        }
-    }
-    // Outside lakes the surface keeps to the ground: filling a deep basin to its spill level
-    // would leave a river hanging hundreds of metres above the basin floor.
-    let lake = lakes(&filled.data, &src.data, &inside, lake_depth, w, hh);
+    settle_downstream(&mut level, &inside, &rcv, &order);
+    // A lake is flat: its surface is the lowest level any river cell in it reached.
+    let mut lake_level: Vec<f32> = surface.iter().map(|s| s - depth * (1.0 - fill)).collect();
     for i in 0..n {
-        if inside[i] && !lake[i] {
-            level[i] = level[i].min(src.data[i] - dep[i] * (1.0 - fill));
+        if lake[i] != NO_LAKE && inside[i] {
+            let l = &mut lake_level[lake[i] as usize];
+            *l = l.min(level[i]);
+        }
+    }
+    for i in 0..n {
+        if inside[i] && lake[i] != NO_LAKE {
+            level[i] = lake_level[lake[i] as usize];
+        }
+    }
+    settle_downstream(&mut level, &inside, &rcv, &order);
+    // Below its spill a hollow can hold several pools; only those the river runs through hold
+    // water, so no pond is left standing below a dry sill.
+    let mut pool = vec![NO_LAKE; n];
+    let mut todo: Vec<usize> = (0..n)
+        .filter(|&i| inside[i] && lake[i] != NO_LAKE)
+        .collect();
+    for &i in &todo {
+        pool[i] = lake[i];
+    }
+    while let Some(i) = todo.pop() {
+        let l = lake[i];
+        let (x, y) = (i % w, i / w);
+        for (ok, j) in [
+            (x > 0, i.wrapping_sub(1)),
+            (x + 1 < w, i + 1),
+            (y > 0, i.wrapping_sub(w)),
+            (y + 1 < hh, i + w),
+        ] {
+            if ok && pool[j] == NO_LAKE && lake[j] == l && src.data[j] < lake_level[l as usize] {
+                pool[j] = l;
+                todo.push(j);
+            }
         }
     }
     // Parameters come from the nearest true river cell; the distance comes from a smoothed
@@ -156,17 +266,59 @@ pub fn rivers(
         .map(|(&v, &b)| b || v >= 0.42)
         .collect();
     let (dist, _) = nearest_to(&rounded, w, hh);
+    // Across a channel the water is level: a cell takes the mean level of the course cells
+    // within the channel's half width of it (on a steep reach, the single nearest course cell
+    // can sit a step up- or downstream of a neighbour across the channel). Only courses at least
+    // half as big count, so a small stream joining a river does not lift the river; and never
+    // above the nearest course cell, so where a river steps down (below a confluence or a
+    // lake's outlet) the mean does not lift the water above what flows into it.
+    let cross: Vec<f32> = (0..n)
+        .into_par_iter()
+        .map(|c| {
+            let s = idx[c] as usize;
+            let reach = half[s] + mpp;
+            if dist[c] * mpp > reach {
+                return level[s];
+            }
+            let r = (reach / mpp).ceil() as i64;
+            let (cx, cy) = ((c % w) as i64, (c / w) as i64);
+            let (mut sum, mut cnt) = (0.0f64, 0u32);
+            for y in (cy - r).max(0)..=(cy + r).min(hh as i64 - 1) {
+                for x in (cx - r).max(0)..=(cx + r).min(w as i64 - 1) {
+                    let j = y as usize * w + x as usize;
+                    let (dx, dy) = ((x - cx) as f32, (y - cy) as f32);
+                    if inside[j]
+                        && area[j] >= 0.5 * area[s]
+                        && (dx * dx + dy * dy).sqrt() * mpp <= reach
+                    {
+                        sum += level[j] as f64;
+                        cnt += 1;
+                    }
+                }
+            }
+            if cnt == 0 {
+                level[s]
+            } else {
+                ((sum / cnt as f64) as f32).min(level[s])
+            }
+        })
+        .collect();
     let hmin = src.min_max().0;
     let bank = 20.0f32.to_radians().tan();
+    // Where the channel is cut deeper than its banks reach (through a rim), steep walls rise
+    // from the top of the banks to the ground: a gorge, not a slot with vertical sides.
+    let wall = 60.0f32.to_radians().tan();
     let mut height = src.data.clone();
     let mut water = vec![0.0f32; n];
     let mut outside = vec![0.0f32; n];
+    let mut drop = vec![0.0f32; n];
+    let mut gorge = vec![0.0f32; n];
     let mut rmask = vec![0.0f32; n];
     for c in 0..n {
         let s = idx[c] as usize;
         let d = dist[c] * mpp;
         let hw = half[s];
-        let lv = level[s];
+        let lv = cross[c];
         let bed = lv - dep[s] * fill;
         if d <= hw {
             let t = d / hw;
@@ -174,22 +326,33 @@ pub fn rivers(
             rmask[c] = 1.0;
         } else {
             let vw = vw_of(hw, valley);
+            let top = lv + 0.3 + (vw - hw) * bank;
+            // Only where the level was lowered below the cell's own (out of a hollow, over a
+            // rim) is the channel a cut through the ground; a channel as deep as its Depth asks
+            // keeps its own banks.
+            let lowered = src.data[s] - dep[s] * (1.0 - fill) - level[s] > 0.5;
+            let cut = if lowered { src.data[s] - top } else { 0.0 };
             if d < vw {
                 height[c] = height[c].min(lv + 0.3 + (d - hw) * bank);
+            } else if cut > 0.0 && d < vw + 1.5 * cut / wall {
+                height[c] = height[c].min(top + (d - vw) * wall);
             }
             rmask[c] = (1.0 - (d - hw) / hw.max(1.0)).clamp(0.0, 1.0);
+            // A cut through a rim keeps its whole cross-section: banks and walls up to the
+            // ground, not just the channel.
+            if cut > 0.0 && d < vw + 1.5 * cut / wall {
+                gorge[c] = 1.0;
+            }
         }
-        // The water surface is extrapolated away from the channel, sloping down so it stays
-        // hidden under the banks instead of flooding the next valley.
+        // How far the water surface is extrapolated away from the channel; it slopes down
+        // there (below) so it stays hidden under the banks instead of flooding the next valley.
         let out = (d - hw).max(0.0);
         outside[c] = out;
-        let far = (d - vw_of(hw, valley) * 2.0).max(0.0);
-        // Never far below the terrain: the viewport draws the water as a grid, and vertices
-        // kilometres underground make triangles that cover the screen.
-        water[c] = (lv - out * 0.12 - far * far * 0.05).max(hmin - 50.0);
-        if lake[c] {
-            water[c] = water[c].max(filled.data[c] - depth * (1.0 - fill));
+        drop[c] = out * 0.12 + (d - vw_of(hw, valley) * 2.0).max(0.0).powi(2) * 0.05;
+        water[c] = lv;
+        if pool[c] != NO_LAKE {
             outside[c] = 0.0;
+            drop[c] = 0.0;
         }
     }
     let mk = |data: Vec<f32>| Field {
@@ -201,21 +364,54 @@ pub fn rivers(
     // Steepest-descent paths turn in 45° steps; a one-cell blur inside the channel takes the
     // staircase off the banks and the water surface.
     let rmask = mk(rmask);
-    let carved = gaussian_blur(&mk(height), 1.0);
-    let height = zip3(&mk(src.data.clone()), &carved, &rmask, |s, c, m| {
+    let raw = mk(height);
+    let carved = gaussian_blur(&raw, 1.0);
+    let keep = zip(&rmask, &gaussian_blur(&mk(gorge), 1.0), f32::max);
+    let height = zip3(&mk(src.data.clone()), &carved, &keep, |s, c, m| {
         s + (c - s) * m
     });
     let height = zip(&height, &carved, |h, c| h.min(c.max(h - 1.0)));
-    let water = gaussian_blur(&mk(water), 1.0);
-    // Off the channel and its lakes the ground decides: where the land beside a river is lower
-    // than the river, the extrapolated surface would stand above it as a slab with sheer sides.
-    let water = zip3(&water, &height, &mk(outside), |w, h, out| {
-        if out > 0.0 {
-            w.min(h - 2.0 - out * 0.5).max(hmin - 50.0)
-        } else {
-            w
-        }
-    });
+    // Under the water the blur must not lift the bed: in a narrow cut through steep ground it
+    // would dam the channel. The bed there is hidden, so its staircase does not show.
+    let height = zip3(
+        &height,
+        &raw,
+        &rmask,
+        |h, r, m| if m >= 1.0 { h.min(r) } else { h },
+    );
+    // The level is smoothed before the surface drops away beside the channel: blurring the
+    // dropped surface would pull the water at the channel's edges below the level. Smoothing
+    // only ever lowers it, so a step down (below a confluence) is not lifted into a sill that
+    // the water upstream would have to climb.
+    let level_field = mk(water);
+    let water = zip(&gaussian_blur(&level_field, 1.0), &level_field, f32::min);
+    // Never far below the terrain: the viewport draws the water as a grid, and vertices
+    // kilometres underground make triangles that cover the screen. Off the channel and its
+    // lakes the ground decides: where the land beside a river is lower than the river, the
+    // extrapolated surface would stand above it as a slab with sheer sides. The rest of a lake's
+    // hollow keeps the lake's surface where the ground covers it, so the drawn surface meets the
+    // shore flat instead of dropping away under it.
+    let water = Field {
+        data: (0..n)
+            .map(|c| {
+                let v = (water.data[c] - drop[c]).max(hmin - 50.0);
+                if pool[c] != NO_LAKE {
+                    return v.max(lake_level[pool[c] as usize]);
+                }
+                let h = height.data[c];
+                if lake[c] != NO_LAKE && h >= lake_level[lake[c] as usize] {
+                    return lake_level[lake[c] as usize];
+                }
+                let out = outside[c];
+                if out > 0.0 {
+                    v.min(h - 2.0 - out * 0.5).max(hmin - 50.0)
+                } else {
+                    v
+                }
+            })
+            .collect(),
+        ..water
+    };
     let depth = zip(&water, &height, |w, h| (w - h).max(0.0));
     let dmax = depth.data.iter().cloned().fold(0.0f32, f32::max).max(1e-6);
     RiverResult {
@@ -223,7 +419,23 @@ pub fn rivers(
         water,
         rivers: rmask,
         depth: depth.map(|v| v / dmax),
+        course: inside,
+        receiver: rcv,
+        lake: lake.iter().map(|&l| l != NO_LAKE).collect(),
     }
+}
+
+/// [`rivers`] with a Rivers node's parameters (filled in to their defaults).
+pub fn rivers_with(src: &Field, p: &Params) -> RiverResult {
+    rivers(
+        src,
+        p_f32(p, "min_area") * 1.0e6,
+        p_f32(p, "width"),
+        p_f32(p, "depth"),
+        p_f32(p, "valley"),
+        p_f32(p, "fill"),
+        p_f32(p, "lake_depth"),
+    )
 }
 
 node!(
@@ -292,7 +504,7 @@ node!(
     .param(ParamSchema::float(
         "lake_depth",
         "Lakes up to",
-        "Hollows a river runs through fill as lakes when they are no deeper than this; deeper basins keep just the river.",
+        "Hollows a river runs through fill as lakes up to this deep. A deeper hollow keeps a lake this deep on its floor, and the river cuts a gorge through the rim down to it.",
         Unit::Metres,
         0.0,
         500.0,
@@ -300,15 +512,7 @@ node!(
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
-        let r = rivers(
-            src,
-            p_f32(p, "min_area") * 1.0e6,
-            p_f32(p, "width"),
-            p_f32(p, "depth"),
-            p_f32(p, "valley"),
-            p_f32(p, "fill"),
-            p_f32(p, "lake_depth"),
-        );
+        let r = rivers_with(src, p);
         let _ = ctx;
         Ok(vec![height(r.height), height(r.water), mask(r.rivers), mask(r.depth)])
     }
@@ -380,27 +584,75 @@ mod tests {
         assert!(run < 30, "straight run of {run} cells across the flat");
     }
 
+    /// The tilted valley of `river_runs_down_a_tilted_valley` with a round hollow `pit` metres
+    /// deep and `radius` cells across on the trough at x = 48.
+    fn valley(pit: f32, radius: f32) -> Field {
+        Field::from_fn(96, 64, Extent::square(960.0), move |x, y| {
+            let r = ((x as f32 - 48.0).powi(2) + (y as f32 - 32.0).powi(2)).sqrt();
+            let v = x as f32 * 0.5 + (y as f32 - 32.0).abs() * 2.0 + 100.0;
+            v - pit * (1.0 - r / radius).max(0.0)
+        })
+    }
+
     #[test]
-    fn shallow_hollows_become_lakes_and_deep_basins_keep_the_river() {
-        // The tilted valley with a round hollow of the given depth on the trough at x = 48.
-        let valley = |pit: f32| {
-            Field::from_fn(96, 64, Extent::square(960.0), move |x, y| {
-                let r = ((x as f32 - 48.0).powi(2) + (y as f32 - 32.0).powi(2)).sqrt();
-                let v = x as f32 * 0.5 + (y as f32 - 32.0).abs() * 2.0 + 100.0;
-                v - pit * (1.0 - r / 8.0).max(0.0)
-            })
-        };
+    fn a_river_leaves_a_deep_basin_through_a_cut_in_its_rim() {
+        // The river runs down into a 200 m hollow 600 m across and must leave it over the rim.
+        // It used to run down to the floor and climb back out, the water surface climbing too.
+        let f = valley(200.0, 30.0);
+        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0);
+        let w = 96usize;
+        let mut i = 32 * w + 90;
+        assert!(r.course[i], "a river starts upstream");
+        let mut steps = 0;
+        let mut cut = 0.0f32;
+        while r.receiver[i] as usize != i {
+            let k = r.receiver[i] as usize;
+            assert!(r.course[k]);
+            assert!(
+                r.water.data[k] <= r.water.data[i] + 0.01,
+                "water climbs {:.2} m from {},{} to {},{}",
+                r.water.data[k] - r.water.data[i],
+                i % w,
+                i / w,
+                k % w,
+                k / w
+            );
+            assert!(
+                r.water.data[k] > r.height.data[k],
+                "wet at {},{}",
+                k % w,
+                k / w
+            );
+            cut = cut.max(f.data[k] - r.height.data[k]);
+            i = k;
+            steps += 1;
+        }
+        assert!(
+            i.is_multiple_of(w),
+            "the river reaches the outlet at x = 0, ends at {}",
+            i % w
+        );
+        assert!(steps > 80);
+        // The rim (about 120 m) is cut down to the lake on the floor (about -45 m).
+        assert!(cut > 100.0, "rim cut by {cut} m");
+    }
+
+    #[test]
+    fn shallow_hollows_become_lakes_and_deep_basins_keep_a_lake_on_their_floor() {
         let centre = (32 * 96 + 48) as usize;
-        let shallow = valley(15.0);
+        let shallow = valley(15.0, 8.0);
         let r = rivers(&shallow, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0);
         assert!(
             r.water.data[centre] - r.height.data[centre] > 5.0,
             "hollow fills"
         );
-        let deep = valley(200.0);
+        let deep = valley(200.0, 30.0);
         let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0);
         let d = r.water.data[centre] - r.height.data[centre];
-        assert!(d > 0.0 && d < 20.0, "river on the basin floor, {d} m deep");
+        assert!(
+            d > 15.0 && d < 45.0,
+            "a lake about 30 m deep on the floor, {d} m"
+        );
         let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 500.0);
         assert!(
             r.water.data[centre] - r.height.data[centre] > 100.0,

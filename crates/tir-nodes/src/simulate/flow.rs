@@ -29,10 +29,19 @@ fn flood_key(h: f32, i: usize) -> Reverse<u64> {
 /// Fill every depression so water can always reach the border. `epsilon` > 0 adds a tiny
 /// gradient across filled areas so flow routing has a direction.
 pub fn fill_sinks(f: &Field, epsilon: f32) -> Field {
+    fill_sinks_to(f, epsilon, &[])
+}
+
+/// [`fill_sinks`] where water also leaves at the `outlets` cells (true there), as at the border.
+pub fn fill_sinks_to(f: &Field, epsilon: f32, outlets: &[bool]) -> Field {
     let (w, h) = (f.w as usize, f.h as usize);
     let mut out = f.data.clone();
     let mut done = vec![false; w * h];
     let mut heap = BinaryHeap::new();
+    for (i, _) in outlets.iter().enumerate().filter(|(_, o)| **o) {
+        done[i] = true;
+        heap.push(flood_key(out[i], i));
+    }
     for x in 0..w {
         for &y in &[0, h - 1] {
             let i = y * w + x;
@@ -160,16 +169,95 @@ pub fn drainage_surface(f: &Field, seed: u32) -> Field {
 
 /// [`drainage_surface`] with the noise built in advance.
 pub fn drainage_surface_with(f: &Field, noise: &DrainageNoise) -> Field {
-    let (w, h) = (f.w as usize, f.h as usize);
-    let n = w * h;
-    let pot = &noise.pot;
     let ground: Vec<f32> = f
         .data
         .iter()
         .zip(&noise.relief)
         .map(|(a, b)| a + b)
         .collect();
+    let (out, _, _) = flood(&ground, f.w as usize, f.h as usize, &noise.pot, false);
+    Field {
+        w: f.w,
+        h: f.h,
+        extent: f.extent,
+        data: out,
+    }
+}
+
+/// Ground slope (rise over run) below which the low relief steers breached routing; above it
+/// the relief fades out, so on real slopes water follows the ground.
+const BREACH_RELIEF_SLOPE: f32 = 0.03;
+
+/// Surface for steepest-descent routing that follows the real ground downhill and breaches
+/// hollows instead of filling them: Priority-Flood with carving (Soille 2004, "Optimal removal
+/// of spurious pits in grid digital elevation models"; Barnes et al. 2014 describe the same
+/// flood order), implemented from the papers.
+///
+/// The flood starts at the border and always takes the lowest open cell. Where it reaches
+/// lower ground than the cell it came from, it runs down into the hollow along the lowest
+/// course instead of laying a lid at the spill height, so every cell keeps its own height.
+/// Each cell drains to the cell that flooded it; afterwards every cell on the course from a
+/// hollow's floor back to its spill point is lowered just below the cell upstream of it. That
+/// course is the cut through the rim (a gorge, once Rivers carves it); everywhere else the
+/// surface is the ground. Flats are drained as in [`drainage_surface`], meandering by a few
+/// centimetres per cell, and the low relief that steers water across gentle slopes fades out
+/// by a ground slope of `BREACH_RELIEF_SLOPE`, so it never sends water across a real hillside.
+pub fn breached_surface(f: &Field, seed: u32) -> Field {
+    let noise = DrainageNoise::new(f.w, f.h, f.extent, seed);
+    let (w, h) = (f.w as usize, f.h as usize);
+    let mpp = f.extent.metres_per_px(f.w).max(1e-6);
+    let at = |x: usize, y: usize| f.data[y.min(h - 1) * w + x.min(w - 1)];
+    let ground: Vec<f32> = (0..w * h)
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let gx = (at(x + 1, y) - at(x.saturating_sub(1), y)) / (2.0 * mpp);
+            let gy = (at(x, y + 1) - at(x, y.saturating_sub(1))) / (2.0 * mpp);
+            let s = (gx * gx + gy * gy).sqrt();
+            let k = (1.0 - s / BREACH_RELIEF_SLOPE).clamp(0.0, 1.0);
+            f.data[i] + noise.relief[i] * k * k
+        })
+        .collect();
+    let (mut out, parent, order) = flood(&ground, w, h, &noise.pot, true);
+    // Children are flooded after their parents: walking the flood order backwards lowers each
+    // parent below every cell that drains into it, which only changes the courses out of hollows.
+    for &i in order.iter().rev() {
+        let p = parent[i as usize];
+        if p != u32::MAX {
+            let below = just_below(out[i as usize]);
+            let q = &mut out[p as usize];
+            *q = q.min(below);
+        }
+    }
+    Field {
+        w: f.w,
+        h: f.h,
+        extent: f.extent,
+        data: out,
+    }
+}
+
+/// A height a little below `x`, by more than f32 resolves at any terrain height.
+#[inline]
+fn just_below(x: f32) -> f32 {
+    x - (x.abs() * 4.0e-7).max(1.0e-4)
+}
+
+/// The Priority-Flood shared by [`drainage_surface`] and [`breached_surface`]: the flooded
+/// heights, each cell's parent (the cell that flooded it; `u32::MAX` on the border) and the
+/// order cells were flooded in. `breach`: cells below the flood level keep their own height
+/// instead of being raised to it.
+fn flood(
+    ground: &[f32],
+    w: usize,
+    h: usize,
+    pot: &[f32],
+    breach: bool,
+) -> (Vec<f32>, Vec<u32>, Vec<u32>) {
+    let n = w * h;
     let mut out = vec![f32::INFINITY; n];
+    let mut parent = vec![u32::MAX; if breach { n } else { 0 }];
+    let mut order = Vec::with_capacity(if breach { n } else { 0 });
     let mut done = vec![false; n];
     let mut heap = BinaryHeap::new();
     for i in 0..n {
@@ -182,6 +270,9 @@ pub fn drainage_surface_with(f: &Field, noise: &DrainageNoise) -> Field {
     }
     while let Some(Reverse(key)) = heap.pop() {
         let i = (key & 0xffff_ffff) as usize;
+        if breach {
+            order.push(i as u32);
+        }
         let ch = out[i];
         let (x, y) = ((i % w) as i64, (i / w) as i64);
         for dy in -1..=1i64 {
@@ -211,27 +302,27 @@ pub fn drainage_surface_with(f: &Field, noise: &DrainageNoise) -> Field {
                 let r = step + pot[j] - pot[i];
                 let knee = 0.5 * step;
                 // The eased rise never exceeds max(r, knee): ground above that wins outright.
-                let cand = if ground[j] >= ch + FLAT_RISE * r.max(knee) {
-                    ground[j]
-                } else {
-                    let rise = if r >= knee {
-                        r
+                // Breaching, ground below the flood level keeps its height.
+                let cand =
+                    if (breach && ground[j] < ch) || ground[j] >= ch + FLAT_RISE * r.max(knee) {
+                        ground[j]
                     } else {
-                        (knee * ((r - knee) / knee).exp()).max(0.15 * step)
+                        let rise = if r >= knee {
+                            r
+                        } else {
+                            (knee * ((r - knee) / knee).exp()).max(0.15 * step)
+                        };
+                        ground[j].max(ch + FLAT_RISE * rise)
                     };
-                    ground[j].max(ch + FLAT_RISE * rise)
-                };
+                if breach {
+                    parent[j] = i as u32;
+                }
                 out[j] = cand;
                 heap.push(flood_key(cand, j));
             }
         }
     }
-    Field {
-        w: f.w,
-        h: f.h,
-        extent: f.extent,
-        data: out,
-    }
+    (out, parent, order)
 }
 
 /// Contributing area in cells (each cell contributes 1 plus everything upstream).
@@ -445,6 +536,34 @@ pub(crate) mod tests {
         }
         // Deterministic and a function of world position only.
         assert_eq!(r.data, drainage_surface(&f, DRAINAGE_SEED).data);
+    }
+
+    #[test]
+    fn breached_surface_cuts_one_course_out_of_a_hollow_and_keeps_the_ground() {
+        // A cone-shaped pit, 30% slopes: filling it would lay a lid over the whole cone.
+        let f = Field::from_fn(64, 64, Extent::square(640.0), |x, y| {
+            let r = ((x as f32 - 32.0).powi(2) + (y as f32 - 32.0).powi(2)).sqrt();
+            100.0 + 3.0 * r
+        });
+        let r = breached_surface(&f, DRAINAGE_SEED);
+        let w = 64usize;
+        for y in 1..63usize {
+            for x in 1..63usize {
+                let c = r.data[y * w + x];
+                let lower = (-1..=1i64).any(|dy| {
+                    (-1..=1i64).any(|dx| {
+                        r.data[(y as i64 + dy) as usize * w + (x as i64 + dx) as usize] < c
+                    })
+                });
+                assert!(lower, "pit at {x},{y}");
+            }
+        }
+        // Only the course from the floor out to the border is lowered (and the dead-flat apex
+        // gets its few metres of low relief); the rest is the ground.
+        let changed = r.data.iter().zip(&f.data).filter(|(a, b)| a != b).count();
+        assert!(changed < 40, "{changed} cells changed");
+        assert!(r.data.iter().zip(&f.data).all(|(a, b)| a - b <= RELIEF_M));
+        assert_eq!(r.data, breached_surface(&f, DRAINAGE_SEED).data);
     }
 
     #[test]

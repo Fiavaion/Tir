@@ -2,7 +2,7 @@
  "name": "River Gorge",
  "description": "A big river in a deep gorge through forested uplands: a wide green river at the bottom of steep wooded walls, side streams joining it, rolling country above.",
  "extent": 9000,
- "output": "detail",
+ "output": "streams",
  "camera": {
   "pitch": 24,
   "yaw": 60,
@@ -117,16 +117,6 @@
     "detail": 0.8
    }
   ],
-  "streams": [
-   "rivers",
-   {
-    "min_area": 2.5,
-    "width": 70,
-    "depth": 8,
-    "valley": 0.2,
-    "fill": 0.9
-   }
-  ],
   "fine": [
    "fractal_noise",
    {
@@ -140,6 +130,16 @@
    "blend",
    {
     "mode": "add"
+   }
+  ],
+  "streams": [
+   "rivers",
+   {
+    "min_area": 2.5,
+    "width": 70,
+    "depth": 8,
+    "valley": 0.2,
+    "fill": 0.9
    }
   ],
   "colour": [
@@ -219,9 +219,9 @@
    1
   ],
   [
-   "streams",
-   0,
    "detail",
+   0,
+   "streams",
    0
   ],
   [
@@ -231,7 +231,7 @@
    1
   ],
   [
-   "detail",
+   "streams",
    0,
    "colour",
    0
@@ -263,7 +263,7 @@
   [
    "erosion",
    0,
-   "streams",
+   "detail",
    0
   ]
  ]

@@ -46,21 +46,8 @@ detail = 0.8
 
 [[nodes]]
 id = 5
-type = "rivers"
-pos = [300.0, 320.0]
-
-[nodes.params]
-min_area = 6
-width = 120
-depth = 30
-valley = 0.9
-fill = 0.6
-lake_depth = 300.0
-
-[[nodes]]
-id = 6
 type = "fractal_noise"
-pos = [300.0, 540.0]
+pos = [300.0, 320.0]
 
 [nodes.params]
 height = 5
@@ -69,12 +56,25 @@ scale = 160
 seed = 31
 
 [[nodes]]
-id = 7
+id = 6
 type = "blend"
-pos = [560.0, 100.0]
+pos = [300.0, 540.0]
 
 [nodes.params]
 mode = "add"
+
+[[nodes]]
+id = 7
+type = "rivers"
+pos = [560.0, 100.0]
+
+[nodes.params]
+min_area = 6
+width = 120
+depth = 30
+valley = 0.9
+fill = 0.6
+lake_depth = 300.0
 
 [[nodes]]
 id = 8
@@ -115,15 +115,7 @@ pin = 0
 node = 4
 pin = 0
 [wires.to]
-node = 5
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 5
-pin = 0
-[wires.to]
-node = 7
+node = 6
 pin = 0
 
 [[wires]]
@@ -132,6 +124,14 @@ node = 6
 pin = 0
 [wires.to]
 node = 7
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 6
 pin = 1
 
 [[wires]]

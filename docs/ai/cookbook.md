@@ -12,11 +12,17 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 2. **Drainage and relief.** `erosion` is what makes land read as real. Feed `strata` hardness
    into its second input for layered cliffs and benches. Put `fill_sinks` before erosion when
    the base has deep closed basins (ridged noise does), or the hollows stay as lakes.
-3. **Water.** `rivers` after erosion carves channels and gives a `water` surface; `sea` floods
-   below a level and merges the rivers' water. The viewport draws the last node with a `water`
-   output, so the sea or rivers node must be in the graph even if the output node is elsewhere.
-4. **Fine detail after erosion.** `blend add` a `fractal_noise` of height 4–8 m, scale 120–200
-   m, octaves 4, as the very last height step (Gaea does the same).
+3. **Fine detail after erosion.** `blend add` a `fractal_noise` of height 4–8 m, scale 120–200
+   m, octaves 4, after erosion and before rivers.
+4. **Water, last.** `rivers` is the last node that changes the height: nothing that changes the
+   ground (noise, blend, strata, erosion, terrace) goes between it and the output. Rivers lays
+   its water on the ground it is given; change the ground afterwards and the water floats,
+   sinks or runs uphill (the app shows a warning in the status bar). To cut canyons and still
+   dress their walls, use a first `rivers` to cut, then strata/erosion, then a second `rivers`
+   last for the water. `sea` floods below a level and merges the rivers' water (it does not
+   change the height, so it may follow rivers). The viewport draws the last node with a
+   `water` output, so the sea or rivers node must be in the graph even if the output node is
+   elsewhere.
 5. **Colour.** `surface_colour` takes height (in 0), erosion `flow` (out 1 → in 1) and
    `deposit` (out 3 → in 2). Set `sea_level` to the sea node's level so beaches appear and
    height bands are measured from the shore. `snow_line` 9000 means no snow.
@@ -34,7 +40,7 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 | Rice terraces | 2 km | 460 m | fractal_noise scale 750, terrace step 9, sharpness 0.5–0.6, min_slope 6 |
 | Rolling hills, farmland | 5–6 km | 200–300 m | fractal_noise scale 1500, warp 300, heavy smoothing (0.5), fields via variation 2 |
 | Mesa / butte desert | 6 km | 300–450 m | cells or warped noise → height_select → plateau; strata 20–45 m thick |
-| Canyon / wadi | 7–8 km | plateau 500–700 m, cut 90–260 m | rivers *before* erosion with fill 0.05 (dry) or 0.7 |
+| Canyon / wadi | 7–8 km | plateau 500–700 m, cut 90–260 m | rivers (cuts the gorge, fill 0.05) → strata → erosion → fine detail → a second rivers last (depth 3–4) for the water |
 | Sand sea | 8–9 km | 100–260 m dunes | dunes wavelength 1500–1700; small barchans 320 m / 18 m on top |
 | Delta, estuary, tundra | 8 km | 60–120 m | shallow slope_ramp + noise, erosion deposition 0.8–0.9, sea 2–5 m above floor |
 | Island / atoll | 7–9 km | – | plane below sea + crater or dome; sea at 0 |
@@ -68,9 +74,11 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   `deposition` 0.3 mountains, 0.5 desert plains, 0.8–0.9 deltas and tundra. `detail` 0.6–0.9.
 - **rivers**: `min_area` in km² (0.3 dense streams, 1–3 rivers, 5–12 one trunk). `width` and
   `depth` grow with catchment. `valley` 0 narrow gorge … 1 flat valley floor (glacial trough,
-  glen). `fill` 0.05 dry wadi, 0.7–0.95 full. `lake_depth` (m): hollows a river passes
-  through fill as lakes up to this depth (default 30); 2 for streams only, 200–300 for a loch
-  or ribbon lake in a deep glacial basin.
+  glen). `fill` 0.05 dry wadi, 0.7–0.95 full. Courses follow the real ground downhill.
+  `lake_depth` (m): hollows a river passes through fill as lakes up to this depth (default
+  30); a deeper hollow keeps a lake that deep on its floor and the river cuts a gorge through
+  the rim down to it. 2–6 for streams with small ponds, 200–300 for a loch or ribbon lake in a
+  deep glacial basin.
 - **sea**: `level` in metres; `shore` is the beach width mask. Wire rivers' `water` (out 1)
   into its second input so river and sea water join.
 - **strata**: `thickness` 9–12 badlands, 22–45 mesas, 50–60 dolomite walls; `contrast` 0.8–0.9
@@ -101,6 +109,10 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 
 - Giant lakes in mountains = closed basins in the base shape. Tilt, fill_sinks, lower
   `curve`, or lower the rivers' `lake_depth`.
+- Deep cuts (gorges) through rims = rivers leaving closed basins deeper than `lake_depth`;
+  a dome or tilt, or fill_sinks before erosion, gives the land somewhere to drain instead.
+- Water floating above the ground or running uphill = a height-changing node after rivers.
+  Move rivers last.
 - Everything white on a flat coastal plain = the beach band; keep the plain's relief above
   60 m or the sea a few metres below it.
 - A sea scene with no green: colour bands span the sea floor; set `sea_level` on surface_colour.
