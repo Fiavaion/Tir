@@ -8,7 +8,7 @@
 
 use crate::shapes::node;
 use crate::util::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tir_core::{
     CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
     Registry, Value,
@@ -106,10 +106,25 @@ fn fill_voids(w: usize, h: usize, data: &mut [f32]) -> anyhow::Result<usize> {
     Ok(total)
 }
 
+/// Largest DEM we will load, in samples: about 800 MB as f32, far beyond any student need.
+const MAX_SAMPLES: u64 = 200_000_000;
+
+fn check_size(what: &str, samples: u64) -> anyhow::Result<()> {
+    if samples > MAX_SAMPLES {
+        anyhow::bail!(
+            "this {what} is too big to load ({} million samples; the limit is {} million). Crop or downsample it first",
+            samples / 1_000_000,
+            MAX_SAMPLES / 1_000_000
+        );
+    }
+    Ok(())
+}
+
 /// SRTM `.hgt`: big-endian i16, square, -32768 = void. Latitude comes from the file name
 /// (`N45E006`); without it the equator is assumed.
 pub fn read_hgt(bytes: &[u8], file_name: &str) -> anyhow::Result<Dem> {
     let samples = bytes.len() / 2;
+    check_size("elevation tile", samples as u64)?;
     let n = (samples as f64).sqrt().round() as usize;
     if !bytes.len().is_multiple_of(2) || n < 2 || n * n != samples {
         anyhow::bail!(
@@ -182,6 +197,7 @@ pub fn read_asc(text: &str) -> anyhow::Result<Dem> {
     if ncols < 2 || nrows < 2 || cell <= 0.0 {
         anyhow::bail!("not an ESRI ASCII grid (needs ncols, nrows and cellsize)");
     }
+    check_size("grid", (ncols as u64).saturating_mul(nrows as u64))?;
     let mut data = Vec::with_capacity(ncols * nrows);
     for line in first_data.into_iter().chain(lines) {
         for tok in line.split_whitespace() {
@@ -226,6 +242,12 @@ pub fn read_geotiff(bytes: &[u8]) -> anyhow::Result<Dem> {
         tiff::ColorType::RGBA(_) | tiff::ColorType::CMYK(_) => 4,
         other => anyhow::bail!("unsupported TIFF layout {other:?}"),
     };
+    check_size(
+        "GeoTIFF",
+        (w as u64)
+            .saturating_mul(h as u64)
+            .saturating_mul(channels as u64),
+    )?;
     let nodata: Option<f64> = dec
         .get_tag_ascii_string(Tag::GdalNodata)
         .ok()
@@ -330,28 +352,6 @@ fn to_field(dem: &Dem, extent: tir_core::Extent) -> Field {
     }
 }
 
-/// Resolve `path` against the project folder; a shared project must not read outside it.
-fn resolve(ctx: &CookCtx, path: &str) -> Result<PathBuf, CookError> {
-    match ctx.project_dir {
-        Some(d) if !Path::new(path).is_absolute() => {
-            let full = d.join(path);
-            let inside = full
-                .canonicalize()
-                .ok()
-                .zip(d.canonicalize().ok())
-                .is_some_and(|(f, d)| f.starts_with(d));
-            if inside {
-                Ok(full)
-            } else {
-                Err(CookError::Node(format!(
-                    "DEM In: `{path}` is missing or outside the project folder"
-                )))
-            }
-        }
-        _ => Ok(PathBuf::from(path)),
-    }
-}
-
 node!(
     DemIn,
     NodeSchema::new(
@@ -373,9 +373,8 @@ node!(
         if path.is_empty() {
             return Ok(vec![height(Field::new(ctx.w, ctx.h, ctx.extent))]);
         }
-        let full = resolve(ctx, path)?;
+        let full = crate::util::resolve_project_path(ctx.project_dir, path, "DEM In")?;
         let dem = read_dem(&full).map_err(|e| CookError::Node(format!("DEM In: {e}")))?;
-        eprintln!("DEM In `{path}`: {}", dem.describe());
         Ok(vec![height(fit(ctx, &to_field(&dem, ctx.extent)))])
     }
 );
@@ -389,6 +388,12 @@ mod tests {
         (0..n * n)
             .flat_map(|i| f(i % n, i / n).to_be_bytes())
             .collect()
+    }
+
+    #[test]
+    fn oversized_grids_are_refused_before_allocating() {
+        let e = read_asc("ncols 100000\nnrows 100000\ncellsize 1\n").unwrap_err();
+        assert!(e.to_string().contains("too big"), "{e}");
     }
 
     #[test]

@@ -73,7 +73,7 @@ node!(
     .param(ParamSchema::int(
         "resolution",
         "Landscape size",
-        "Vertices per side; Unreal needs particular sizes such as 505, 1009, 2017, 4033 or 8129.",
+        "How many sample points the landscape has along each side; more means finer detail but a slower editor. Unreal only accepts certain sizes: 505, 1009, 2017, 4033 or 8129.",
         505,
         8129,
         2017
