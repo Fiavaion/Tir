@@ -8,3 +8,5 @@
 /docs/spikes/ue-headless/Intermediate/
 /docs/spikes/ue-headless/Saved/
 /docs/spikes/ue-headless/DerivedDataCache/
+/docs/spikes/ue-headless/Content/
+__pycache__/

@@ -6,6 +6,7 @@ mod cook;
 mod learn;
 mod panels;
 mod picker;
+mod recent;
 pub mod unreal;
 mod viewport;
 
@@ -26,8 +27,12 @@ pub fn run() -> anyhow::Result<()> {
         wgpu_options: gpu_options(),
         ..Default::default()
     };
-    eframe::run_native("Tír", options, Box::new(|cc| Ok(Box::new(TirApp::new(cc)))))
-        .map_err(|e| anyhow::anyhow!("{e}"))
+    eframe::run_native(
+        "Tír",
+        options,
+        Box::new(|cc| TirApp::new(cc).map(|a| Box::new(a) as Box<dyn eframe::App>)),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// The cook engine shares the window's GPU device, so it needs the adapter's full limits, as
@@ -72,6 +77,21 @@ pub(crate) fn settings_path() -> PathBuf {
     home.join("Documents").join("Tir").join("settings.toml")
 }
 
+/// Read the settings file as a TOML table; a missing or malformed file reads as empty.
+fn read_settings(path: &std::path::Path) -> toml::Table {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.parse::<toml::Table>().ok())
+        .unwrap_or_default()
+}
+
+fn mode_from(table: &toml::Table) -> Mode {
+    match table.get("mode").and_then(|v| v.as_str()) {
+        Some("standard") => Mode::Standard,
+        _ => Mode::Learning,
+    }
+}
+
 pub fn load_mode() -> Mode {
     if let Ok(v) = std::env::var("TIR_MODE") {
         return if v == "standard" {
@@ -80,10 +100,7 @@ pub fn load_mode() -> Mode {
             Mode::Learning
         };
     }
-    match std::fs::read_to_string(settings_path()) {
-        Ok(s) if s.contains("mode = \"standard\"") => Mode::Standard,
-        _ => Mode::Learning,
-    }
+    mode_from(&read_settings(&settings_path()))
 }
 
 pub fn save_mode(mode: Mode) {
@@ -94,35 +111,59 @@ pub fn save_mode(mode: Mode) {
     save_setting("mode", &format!("\"{name}\""));
 }
 
-/// Write one top-level `key = value` line into the settings file, keeping everything else.
+/// Set one top-level key (`value` is a TOML literal such as `"standard"` in quotes, `true` or
+/// `1024`), keeping every other key and table. A file that cannot be parsed is copied to
+/// `settings.toml.bak` before it is replaced, so nothing is lost.
 pub(crate) fn save_setting(key: &str, value: &str) {
-    let p = settings_path();
-    let _ = std::fs::create_dir_all(p.parent().unwrap());
-    let existing = std::fs::read_to_string(&p).unwrap_or_default();
-    let prefix = format!("{key} =");
-    let mut lines: Vec<String> = existing
-        .lines()
-        .filter(|l| !l.trim_start().starts_with(&prefix))
-        .map(|l| l.to_string())
-        .collect();
-    // Top-level keys must come before any [table].
-    lines.insert(0, format!("{key} = {value}"));
-    let _ = std::fs::write(p, lines.join("\n") + "\n");
+    save_setting_at(&settings_path(), key, value);
+}
+
+fn save_setting_at(p: &std::path::Path, key: &str, value: &str) {
+    let Ok(parsed) = format!("v = {value}").parse::<toml::Table>() else {
+        return;
+    };
+    let Some(new_value) = parsed.get("v").cloned() else {
+        return;
+    };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut table = match std::fs::read_to_string(p) {
+        Ok(s) => match s.parse::<toml::Table>() {
+            Ok(t) => {
+                // Rewriting drops comments, so keep the first original too.
+                backup(p, false);
+                t
+            }
+            Err(_) => {
+                backup(p, true);
+                toml::Table::new()
+            }
+        },
+        Err(_) => toml::Table::new(),
+    };
+    table.insert(key.to_string(), new_value);
+    if let Ok(text) = toml::to_string(&table) {
+        let _ = std::fs::write(p, text);
+    }
+}
+
+fn backup(p: &std::path::Path, overwrite: bool) {
+    let mut name = p.as_os_str().to_owned();
+    name.push(".bak");
+    let bak = PathBuf::from(name);
+    if overwrite || !bak.exists() {
+        let _ = std::fs::copy(p, bak);
+    }
 }
 
 /// The preview resolution saved in the settings file (default 1024, the size this Mac cooks a
 /// Recipe at in a couple of seconds; a 256² pass shows first).
 pub fn load_preview_res() -> u32 {
-    std::fs::read_to_string(settings_path())
-        .ok()
-        .and_then(|s| {
-            s.lines().find_map(|l| {
-                l.trim()
-                    .strip_prefix("preview_res =")
-                    .map(|v| v.trim().to_string())
-            })
-        })
-        .and_then(|v| v.parse::<u32>().ok())
+    read_settings(&settings_path())
+        .get("preview_res")
+        .and_then(|v| v.as_integer())
+        .and_then(|v| u32::try_from(v).ok())
         .filter(|r| [256, 512, 1024, 2048].contains(r))
         .unwrap_or(1024)
 }
@@ -307,11 +348,18 @@ pub struct TirApp {
     pub assistant: assistant::AssistantState,
     pub unreal: unreal::UnrealState,
     picker: picker::PickerState,
+    /// Recently opened or saved project folders, newest first.
+    recent: Vec<PathBuf>,
 }
 
 impl TirApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let rs = cc.wgpu_render_state.as_ref().expect("wgpu renderer");
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let rs = cc.wgpu_render_state.as_ref().ok_or(
+            "Tír needs a graphics card that supports Metal/wgpu, but none was found. \
+             Update macOS or try another Mac.",
+        )?;
         let registry = tir_nodes::shared_registry();
         let gpu = tir_hal::GpuBackend::from_device(
             rs.device.clone(),
@@ -340,10 +388,23 @@ impl TirApp {
             load_count: 0,
         };
         core.set_mode(load_mode());
-        // Open the first Recipe so the app never starts empty (TIR_RECIPE=<slug> overrides).
-        let slug = std::env::var("TIR_RECIPE").unwrap_or_else(|_| "alpine-range".into());
-        if let Ok(p) = open_recipe(&slug) {
-            core.load_project(p);
+        // Reopen the last project that is still on disk. TIR_RECIPE=<slug> overrides (scripted
+        // runs), and the Alpine Range Recipe is the fallback so the app never starts empty.
+        let mut recent = recent::load_recent();
+        recent.retain(|d| d.join("project.toml").is_file());
+        let scripted = std::env::var("TIR_RECIPE").ok();
+        let last = match &scripted {
+            None => recent::first_existing(&recent).and_then(|d| Project::load(d).ok()),
+            Some(_) => None,
+        };
+        match last {
+            Some(p) => core.load_project(p),
+            None => {
+                let slug = scripted.unwrap_or_else(|| "alpine-range".into());
+                if let Ok(p) = open_recipe(&slug) {
+                    core.load_project(p);
+                }
+            }
         }
         let standard = core.mode == Mode::Standard;
         let mut app = TirApp {
@@ -369,6 +430,7 @@ impl TirApp {
             assistant: assistant::AssistantState::new(),
             unreal: unreal::UnrealState::default(),
             picker: picker::PickerState::new(),
+            recent,
         };
         app.learn.reload(&app.core.project);
         app.apply_project_view();
@@ -391,7 +453,7 @@ impl TirApp {
             }
             _ => {}
         }
-        app
+        Ok(app)
     }
 
     fn request_cook(&mut self) {
@@ -551,7 +613,10 @@ impl TirApp {
                 d.set_extension("tir");
             }
             match self.core.project.save(&d) {
-                Ok(()) => self.core.status = format!("Saved {}", d.display()),
+                Ok(()) => {
+                    self.core.status = format!("Saved {}", d.display());
+                    self.recent = recent::remember(&d);
+                }
                 Err(e) => self.core.status = format!("Save failed: {e}"),
             }
         }
@@ -562,15 +627,34 @@ impl TirApp {
             .set_title("Open a .tir project folder")
             .pick_folder()
         {
-            match Project::load(&d) {
-                Ok(p) => {
-                    self.core.load_project(p);
-                    self.learn.reload(&self.core.project);
-                    self.show_graph = true;
-                    self.apply_project_view();
-                }
-                Err(e) => self.core.status = format!("Open failed: {e}"),
+            self.open_path(&d);
+        }
+    }
+
+    /// Open a project folder as it is on disk (nothing is rebuilt) and remember it.
+    fn open_path(&mut self, d: &std::path::Path) {
+        match Project::load(d) {
+            Ok(p) => {
+                self.core.load_project(p);
+                self.learn.reload(&self.core.project);
+                self.show_graph = true;
+                self.apply_project_view();
+                self.recent = recent::remember(d);
             }
+            Err(e) => {
+                self.core.status = format!("Open failed: {e}");
+                if !d.join("project.toml").is_file() {
+                    self.core.status = format!("{} is no longer there", d.display());
+                    self.recent = recent::forget(d);
+                }
+            }
+        }
+    }
+
+    /// Remember the project that was just opened from the picker or a menu.
+    fn remember_open_project(&mut self) {
+        if let Some(d) = self.core.project.dir.clone() {
+            self.recent = recent::remember(&d);
         }
     }
 
@@ -598,6 +682,7 @@ impl TirApp {
                 self.show_graph = self.core.mode == Mode::Standard;
                 self.reveal_started = None;
                 self.apply_project_view();
+                self.remember_open_project();
             }
             Err(e) => self.core.status = format!("Recipe failed: {e}"),
         }
@@ -612,6 +697,7 @@ impl TirApp {
                 self.show_graph = true;
                 self.reveal_started = None;
                 self.apply_project_view();
+                self.remember_open_project();
             }
             Err(e) => self.core.status = format!("Scene failed: {e}"),
         }
@@ -760,6 +846,44 @@ impl eframe::App for TirApp {
 }
 
 /// Write a Scene into ~/Documents/Tir/Scenes/<slug>.tir and load it.
+/// Rebuild a shipped Recipe or Scene into `dir`. A copy the student has changed (its graph or
+/// project settings differ from a fresh build) is kept beside it as "<slug> (your edits N).tir"
+/// instead of being deleted. Returns where the edits were kept, if anywhere.
+pub fn refresh_shipped(
+    dir: &std::path::Path,
+    build: impl FnOnce(&std::path::Path) -> anyhow::Result<()>,
+) -> anyhow::Result<Option<PathBuf>> {
+    use anyhow::Context as _;
+    let parent = dir.parent().context("project folder has no parent")?;
+    std::fs::create_dir_all(parent)?;
+    let name = dir
+        .file_name()
+        .context("project folder has no name")?
+        .to_string_lossy();
+    let stem = name.trim_end_matches(".tir").to_string();
+    let fresh = parent.join(format!(".{stem}.fresh"));
+    if fresh.exists() {
+        std::fs::remove_dir_all(&fresh)?;
+    }
+    build(&fresh)?;
+    let mut kept = None;
+    if dir.exists() {
+        let same = |f: &str| std::fs::read(dir.join(f)).ok() == std::fs::read(fresh.join(f)).ok();
+        if same("graph.toml") && same("project.toml") {
+            std::fs::remove_dir_all(dir)?;
+        } else {
+            let to = (1..)
+                .map(|n| parent.join(format!("{stem} (your edits {n}).tir")))
+                .find(|p| !p.exists())
+                .expect("a free name");
+            std::fs::rename(dir, &to)?;
+            kept = Some(to);
+        }
+    }
+    std::fs::rename(&fresh, dir)?;
+    Ok(kept)
+}
+
 pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
     let home = std::env::var("HOME")
         .map(PathBuf::from)
@@ -769,11 +893,10 @@ pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
         .join("Tir")
         .join("Scenes")
         .join(format!("{slug}.tir"));
-    std::fs::create_dir_all(dir.parent().unwrap())?;
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir)?;
+    if let Some(kept) = refresh_shipped(&dir, |d| tir_learn::build_scene(slug, d).map(|_| ()))? {
+        // The student's changed copy stays reachable from File > Open Recent and the picker.
+        recent::remember(&kept);
     }
-    tir_learn::build_scene(slug, &dir)?;
     Project::load(&dir)
 }
 
@@ -787,10 +910,88 @@ pub fn open_recipe(slug: &str) -> anyhow::Result<Project> {
         .join("Tir")
         .join("Recipes")
         .join(format!("{slug}.tir"));
-    std::fs::create_dir_all(dir.parent().unwrap())?;
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir)?;
+    if let Some(kept) = refresh_shipped(&dir, |d| tir_learn::build_recipe(slug, d).map(|_| ()))? {
+        // The student's changed copy stays reachable from File > Open Recent and the picker.
+        recent::remember(&kept);
     }
-    tir_learn::build_recipe(slug, &dir)?;
     Project::load(&dir)
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::refresh_shipped;
+
+    #[test]
+    fn a_changed_shipped_copy_is_kept_and_an_untouched_one_is_replaced() {
+        let root = std::env::temp_dir().join(format!("tir-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("rolling-hills.tir");
+        let build = |d: &std::path::Path| tir_learn::build_recipe("rolling-hills", d).map(|_| ());
+        assert_eq!(refresh_shipped(&dir, build).unwrap(), None);
+        // Opening it again without changes keeps nothing extra.
+        assert_eq!(refresh_shipped(&dir, build).unwrap(), None);
+        // A student's edit survives the next open.
+        let g = dir.join("graph.toml");
+        let edited = std::fs::read_to_string(&g).unwrap() + "\n# edited\n";
+        std::fs::write(&g, &edited).unwrap();
+        let kept = refresh_shipped(&dir, build).unwrap().expect("edits kept");
+        assert!(kept.ends_with("rolling-hills (your edits 1).tir"));
+        assert_eq!(
+            std::fs::read_to_string(kept.join("graph.toml")).unwrap(),
+            edited
+        );
+        assert_ne!(std::fs::read_to_string(&g).unwrap(), edited);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    const SAMPLE: &str = "recent = [\"/a/one.tir\", \"/b/two.tir\"]\nmode = \"learning\"\n\n[assistant]\nmode = \"local\"\nmodel = \"llama\"\n";
+
+    #[test]
+    fn save_keeps_other_keys_tables_and_recent() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.toml");
+        std::fs::write(&p, SAMPLE).unwrap();
+        save_setting_at(&p, "mode", "\"standard\"");
+        save_setting_at(&p, "preview_res", "512");
+        let t = read_settings(&p);
+        assert_eq!(mode_from(&t), Mode::Standard);
+        assert_eq!(t["preview_res"].as_integer(), Some(512));
+        assert_eq!(t["recent"].as_array().unwrap().len(), 2);
+        assert_eq!(t["assistant"]["mode"].as_str(), Some("local"));
+        assert_eq!(t["assistant"]["model"].as_str(), Some("llama"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("settings.toml.bak")).unwrap(),
+            SAMPLE
+        );
+    }
+
+    #[test]
+    fn malformed_file_falls_back_and_is_backed_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.toml");
+        std::fs::write(&p, "mode = [oops\n").unwrap();
+        assert_eq!(mode_from(&read_settings(&p)), Mode::Learning);
+        save_setting_at(&p, "mode", "\"standard\"");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("settings.toml.bak")).unwrap(),
+            "mode = [oops\n"
+        );
+        assert_eq!(mode_from(&read_settings(&p)), Mode::Standard);
+    }
+
+    #[test]
+    fn missing_file_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("sub/settings.toml");
+        save_setting_at(&p, "show_scene_picker", "false");
+        assert_eq!(
+            read_settings(&p)["show_scene_picker"].as_bool(),
+            Some(false)
+        );
+    }
 }

@@ -10,6 +10,8 @@ pub struct UnrealState {
     pub layer: String,
     pub res: u32,
     pub fit: bool,
+    /// Send the paint layers (weightmaps) for the landscape material with the height.
+    pub layers: bool,
     /// Push again after every change, once the preview cook has settled.
     pub auto: bool,
     running: Option<Receiver<Result<tir_cli::PushReport, String>>>,
@@ -33,6 +35,7 @@ impl Default for UnrealState {
             layer: "Tir".into(),
             res: 1009,
             fit: false,
+            layers: true,
             auto: false,
             running: None,
             last: String::new(),
@@ -60,7 +63,12 @@ fn start_push(app: &mut TirApp) {
     }
     let project = app.core.project.clone();
     let engine = app.engine.clone();
-    let (res, layer, fit) = (app.unreal.res, app.unreal.layer.clone(), app.unreal.fit);
+    let (res, layer, fit, layers) = (
+        app.unreal.res,
+        app.unreal.layer.clone(),
+        app.unreal.fit,
+        app.unreal.layers,
+    );
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let r = tir_cli::push(
@@ -69,6 +77,7 @@ fn start_push(app: &mut TirApp) {
             res,
             &layer,
             fit,
+            layers,
             &tir_core::CancelToken::new(),
         )
         .map_err(|e| e.to_string());
@@ -170,6 +179,8 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                 &mut app.unreal.fit,
                 "Fit the landscape to the terrain (moves and scales the Landscape actor)",
             );
+            ui.checkbox(&mut app.unreal.layers, "Send material layers")
+                .on_hover_text("Grass, rock, snow, sand… as landscape paint layers, from this graph's surface colours");
             ui.checkbox(&mut app.unreal.auto, "Send after every change");
             ui.horizontal(|ui| {
                 let busy = app.unreal.busy();
@@ -185,7 +196,7 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                 ui.label(&app.unreal.last);
             }
             ui.separator();
-            ui.label("In Unreal (once per session): Edit → Execute Python Script, or paste this into the Output Log's Python console:");
+            ui.label("In Unreal, once per session: open Window → Output Log, switch the box at the bottom from Cmd to Python, paste this line and press Enter:");
             let cmd = tir_ue::console_command(&dir);
             ui.horizontal(|ui| {
                 ui.add(
@@ -238,6 +249,9 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                     }
                     for w in &a.warnings {
                         ui.colored_label(egui::Color32::from_rgb(220, 160, 60), format!("⚠ {w}"));
+                    }
+                    if !a.paint_layers.is_empty() {
+                        ui.label(format!("Material layers: {}", a.paint_layers.join(", ")));
                     }
                     if !a.layers.is_empty() {
                         ui.small(format!("Edit layers in the level: {}", a.layers.join(", ")));

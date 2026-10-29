@@ -262,13 +262,11 @@ impl Project {
         };
         let mut history = History::new();
         if let Ok(s) = std::fs::read_to_string(dir.join("history.jsonl")) {
-            for (i, line) in s.lines().enumerate() {
-                if line.trim().is_empty() {
-                    continue;
+            // A torn or hand-edited line must not lock the student out of their project.
+            for line in s.lines().filter(|l| !l.trim().is_empty()) {
+                if let Ok(e) = serde_json::from_str::<LogEntry>(line) {
+                    history.log.push(e);
                 }
-                let e: LogEntry = serde_json::from_str(line)
-                    .with_context(|| format!("history.jsonl line {}", i + 1))?;
-                history.log.push(e);
             }
         }
         Ok(Project {
@@ -401,6 +399,23 @@ mod tests {
         q.save(dir.path()).unwrap();
         let g2 = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
         assert_eq!(g1, g2);
+    }
+
+    #[test]
+    fn bad_history_lines_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.save(dir.path()).unwrap();
+        let good = std::fs::read_to_string(dir.path().join("history.jsonl")).unwrap();
+        let n = p.history.log.len();
+        assert!(n > 0);
+        std::fs::write(
+            dir.path().join("history.jsonl"),
+            format!("{{not json\n{good}\n{{\"half\": \n"),
+        )
+        .unwrap();
+        let q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.history.log.len(), n);
     }
 
     #[test]

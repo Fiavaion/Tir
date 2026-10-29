@@ -1,8 +1,49 @@
 # Tír
 
-Planning documents for an open-source, node-based heightmap/terrain generator: Apple Silicon first, CUDA-ready, with a live Unreal Engine 5.8 Landscape bridge and a learn-first UX for students new to node-based workflows.
+Tír is an open-source, node-based terrain generator written in Rust. It is built for students and Apple Silicon Macs first. You shape a landscape with a few sliders, or open the node graph behind it to see and change how it is made. The terrain can be sent to an Unreal Engine 5.8 Landscape. Everything runs on your Mac: no accounts, no telemetry, no internet needed.
 
-- `RESEARCH.md` — market, algorithms, UE 5.8 integration, Apple Silicon / cross-platform compute, learning design.
-- `PRD.md` — decisions (all Proposed), requirements, node library, performance targets, milestones M0–M6.
+![Alpine massif, one of the shipped Scenes](scenes/thumbs/alpine-massif.jpg)
 
-This is a separate product from Atidarla. It lives here until its own repository is created (PRD §12 Q3).
+## Install
+
+Open the `Tir-<version>-arm64.dmg` you were given and drag **Tír** onto **Applications**. The app is signed and notarised. It needs an Apple Silicon Mac. Tír keeps its files in `Documents/Tir`.
+
+## Command line
+
+The `tir` tool builds and checks projects without the app.
+
+```
+tir recipes                      list Recipes
+tir scenes                       list Scenes
+tir new my.tir --recipe sand-sea
+tir new my.tir --scene caldera
+tir build my.tir --res 2017 --out out
+tir lesson-check my.tir
+tir snapshot my.tir --out shot.png
+```
+
+Run `tir --help` for the rest (`push`, `pull`, `nodes`, `ask` and more).
+
+## Guides
+
+- [Getting started](docs/guide/getting-started.md): install, the start picker, sliders, the node graph, the assistant, DEM import and sending terrain to Unreal. For students.
+- [Teacher's guide](docs/guide/teachers-guide.md): what Tír teaches, a session plan, lessons, classroom setup, assessment and troubleshooting.
+- [Scene gallery](docs/guide/scenes.md): every Recipe and Scene with its picture and something to try.
+
+Design documents: [PRD.md](PRD.md) and [RESEARCH.md](RESEARCH.md).
+
+## Building from source
+
+Install Rust with rustup (the repository pins nothing beyond Rust 1.90 or newer), then:
+
+```
+cargo build --release          # target/release/tir-app and target/release/tir
+scripts/ci.sh                  # fmt, clippy -D warnings, cargo deny and tests
+scripts/package-mac.sh         # sign and build the DMG (set TIR_NOTARY_PROFILE to notarise)
+```
+
+GPU tests skip when no wgpu adapter is found.
+
+## Licence
+
+MIT OR Apache-2.0. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

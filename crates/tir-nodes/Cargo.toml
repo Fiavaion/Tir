@@ -15,6 +15,7 @@ tir-io.workspace = true
 tir-ue.workspace = true
 anyhow.workspace = true
 png.workspace = true
+tiff.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

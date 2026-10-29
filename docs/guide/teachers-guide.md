@@ -1,0 +1,210 @@
+# Teacher's guide
+
+Tír is a terrain generator that shows its working. Every landscape is a short graph of nodes, and students can open it and take it apart. This guide helps you plan lessons, set up a lab and check work.
+
+Related guides: [Getting started](getting-started.md) (for students) · [Scene gallery](scenes.md)
+
+## What Tír teaches
+
+Two things at once:
+
+1. **How land forms.** Each node stands for a process: rivers cutting, rock crumbling, wind piling sand, water filling a hollow.
+2. **How node graphs work.** Students move from sliders, to reading a graph, to rewiring one, to building their own.
+
+All parameters are in world units: metres, degrees and years. A student sets erosion *age* to 150 000 years, not "100 iterations". That keeps the geography in view.
+
+### Concepts by Recipe and Scene
+
+| Concept | Node(s) | Where to see it |
+|---|---|---|
+| Noise gives a shape, erosion makes it real | `fractal_noise`, `ridged_noise`, `erosion` | Rolling Hills, Alpine Range, Highland Moor |
+| Rivers obey gravity: they follow the ground downhill and grow as more land drains into them | `erosion`, `rivers` | River Valley, Alpine Massif, Rolling Farmland |
+| Time matters: young land is rough, old land is worn down | `erosion` age | Meteor Crater (20 000 years) against Appalachian Folds (300 000 years) |
+| Hard and soft rock erode differently | `strata`, `plateau` | Desert Mesas, Monument Buttes, Table Mountain, Dolomite Towers |
+| Canyons: a river cutting down through layered rock | `rivers`, `strata` | Canyonlands, Wadi Canyon, River Gorge |
+| Closed basins and lakes: water fills a hollow, then spills over the lowest point | `fill_sinks`, `rivers` lake depth, `sea` | Mountain Lakes, Scottish Glen, Tundra Lakes |
+| Deposition: rivers drop sediment where they slow down | `erosion` deposition | River Delta, Estuary Marsh |
+| Sea level and shorelines | `sea`, `surface_colour` sea level | Archipelago, Atoll Lagoon, Chalk Sea Cliffs, Fjord Coast |
+| Glacial shapes: wide flat floors and steep walls | `rivers` with a wide valley floor | Glacial Trough, Scottish Glen, Fjord Coast, Icecap Nunataks |
+| Dunes and wind | `dunes` (transverse, barchan, linear, star) | Sand Sea, Erg Sand Sea, Seif Corridors, Star Dune Field |
+| Volcanoes and impacts | `mountain`, `dome`, `crater` | Volcanic Island, Caldera, Shield Volcano Coast, Crater Field, Meteor Crater |
+| Folding and tilt | `ridge_line`, `slope_ramp` | Appalachian Folds, Salt Flat and Ranges |
+| Limestone and karst | `cells`, `plateau` with a steep apron | Karst Towers |
+| Human landscapes | `terrace`, `surface_colour` variation | Terraced Hills, Rolling Farmland |
+| Real places | `dem_in` | See [DEM import](getting-started.md#9-use-a-real-place-dem-import) |
+
+Be honest with students about the limits:
+
+- **Glaciers are not simulated.** The glacial Scenes copy the *shape* of a glaciated valley with a wide river valley floor. They do not model ice.
+- **Erosion is a model.** It is a stream-power river model with soil creep and scree. It is good for the look of the land and for talking about process. It is not a research tool.
+- **Dunes are shaped forms**, not a simulation of wind and sand.
+
+## A suggested plan: six sessions
+
+About 60 to 90 minutes each. Cut it to four by merging sessions 2 and 3, and 5 and 6.
+
+### Session 1: Sliders and the viewport
+
+- Install Tír. Open **Rolling Hills**.
+- Use the Simple view sliders. Orbit, zoom, and switch between Colour, Shade and Slope.
+- Press **How is this made?** and look at the graph. Name the nodes together.
+- Finish with the first lesson (Predict). See [Lessons](#lessons).
+
+**Goal:** a student can say what noise, warp and erosion do in plain words.
+
+### Session 2: Erosion and rivers
+
+- Open **River Valley**, then **Alpine Range**.
+- Bypass `erosion` and compare. Change its *age* and *River cutting*.
+- Discuss why rivers join up and never run uphill.
+- Do the Modify lesson.
+
+**Goal:** explain why erosion is what turns noise into land.
+
+### Session 3: Rock, time and climate
+
+- Open **Desert Mesas**, **Canyonlands** and **Badlands**.
+- Vary `strata` thickness and contrast. Compare hard caprock to soft striped rock.
+- Compare young and old land with erosion age.
+- Do the Wire-it-up lesson.
+
+**Goal:** link rock type and time to landform.
+
+### Session 4: Water, coast and wind
+
+- Open **Archipelago**, **Fjord Coast**, then **Sand Sea**.
+- Move the sea level. Watch islands appear and vanish.
+- Change dune `form` through all four types.
+- Move the sun low (View ▸ Sun height). Dunes need a low sun to read well.
+
+**Goal:** explain how sea level and wind change a landscape.
+
+### Session 5: Take a Scene apart
+
+- Each pair picks one **Scene** from the [gallery](scenes.md).
+- They open the graph, use solo on each node, and write a one-sentence job for every node.
+- They change one thing and predict the result before they look.
+
+**Goal:** read an unfamiliar graph.
+
+### Session 6: Build your own and send it to Unreal
+
+- Each student builds a landscape of their own, starting from **Start empty** or from a Recipe.
+- Build it, then push it into Unreal with the [bridge](getting-started.md#11-send-to-unreal).
+- Pull it back, add detail, and compare.
+
+**Goal:** a finished terrain in Unreal that the student can explain.
+
+## Lessons
+
+Every Recipe has three lessons. Scenes have none yet.
+
+- **Predict.** The student answers a question such as "What will happen if you bypass Warp?" and presses **Commit and see what happens**. Tír applies the change. **Undo the change** puts it back.
+- **Modify.** A task such as "Make the hills about twice as tall". The student changes the graph or a slider until the check passes. A hint ladder shows hints one at a time. **Show me the node** points to the right node.
+- **Wire it up.** Tír removes all the wires. The student reconnects them. Tír compares the result with the original and shows a match percentage. Any wiring that gives the same result counts. **Give up: restore the wires** is always there.
+
+Lessons never block the canvas. A student can hide them with **I know this ✕** and bring them back with **Show lessons**. Lessons appear only in Learning mode.
+
+### Writing or checking lessons
+
+A lesson is a TOML file in the project's `lessons` folder, for example `01-predict.toml`. Each file has a `title` and a list of `[[steps]]`. A step is `predict`, `modify` or `wire`.
+
+To check that lessons still match the graph:
+
+```
+tir lesson-check my.tir
+```
+
+It prints `ok` or an error for each lesson file. A Scene prints "This project has no lessons yet." and exits normally; add `--require` to make that an error. Run it after you edit a graph, because a lesson points at nodes by number.
+
+Lessons travel with the project. To get a project with lessons to study or copy, start from a Recipe:
+
+```
+tir new my.tir --recipe rolling-hills
+```
+
+## Classroom setup
+
+- **Offline.** Tír needs no internet, no account and sends no usage data. It works in a locked-down lab.
+- **Hardware.** Apple Silicon Macs only. Teach on the machines students will use. A 1024² preview is smooth on a modern MacBook Pro. If a Mac is slow, set **View ▸ Preview resolution** to 512².
+- **Install.** Put the DMG on a shared drive or USB stick. Each student copies Tír to Applications. On first launch each user clicks **Allow** for Documents access.
+- **Files.** Everything lives in `~/Documents/Tir`: `Recipes`, `Scenes`, `Bridge` and `settings.toml`. If your lab wipes or redirects home folders, tell students to save projects somewhere they keep.
+- **Settings.** `~/Documents/Tir/settings.toml` is a plain text file. It holds the mode (`mode = "learning"` or `"standard"`), the preview size (`preview_res`), whether the picker shows at start (`show_scene_picker`), recent projects and the assistant (`[assistant]`). To give a class the same start, copy a prepared `settings.toml` into each account before first launch.
+- **Assistant.** Off by default until a student opens it. It works only if the Ollama app and a model are installed. The Claude option needs the student's own key, stored in plain text in `settings.toml`. For a shared lab, leave it on the local model and do not enter keys.
+- **Handing out and collecting work.** A project is a folder ending in `.tir` with text files in it. Zip it, share it by a learning platform, or keep it in Git. The file `history.jsonl` in the folder records how the student built the graph.
+
+### Unreal requirements
+
+- **Unreal Engine 5.8** on the same Mac. Tír was tested with 5.8.4 from the Epic launcher.
+- A level with a **Landscape** in it.
+- The Python and landscape plugins on. The test project had **Python Editor Script Plugin**, **Editor Scripting Utilities** and **Landscape Patch** enabled. If the Python line fails in Unreal, check these in Edit ▸ Plugins and restart the editor.
+- Students run one Python line in the Output Log, once per Unreal session. The **Send to Unreal** window shows it with a Copy button.
+- Terrain is imported at "1 m = 1 m". A student's landscape needs a Z range that fits the terrain, or Unreal clips it. Tick **Fit the landscape to the terrain** on the first push to fix scale and position. It changes the landscape, so tell students first.
+- Tír writes to its own edit layer (called `Tir` unless changed). A student's sculpting on other layers stays.
+- Material layers and weightmap export are **coming**. At the moment Tír sends heights only. The `splat_mixer` node previews paint layers in Tír, but they are not exported to Unreal.
+
+## Assessment ideas
+
+- **Explain the graph.** Give a Scene. The student writes one sentence per node saying what it does to the land. Mark accuracy, not length.
+- **Predict, then check.** Before changing a parameter, the student writes what they expect. They test it and write what happened. Mark the reasoning.
+- **Break and fix.** Hand out a graph with a deliberate fault, such as a river carved before the last noise node, so water runs uphill. The student finds and fixes it. (A warning shows in the status bar when water no longer fits the ground.)
+- **Match the brief.** "Make a dry canyon with a flat sandy floor." Compare with Canyonlands or Wadi Canyon.
+- **Replay as evidence.** Use **Replay how it was built** on a student's project to see the order they worked in.
+- **Landform report.** The student picks a real place, finds a DEM, loads it with `dem_in`, and compares it with a Scene that looks similar.
+- **Unreal hand-in.** A screenshot of the terrain in Unreal plus the `.tir` folder, with a short note on the three most important nodes.
+
+Rubric idea, four marks each: correct use of world units, use of erosion that fits the geology, a clear and tidy graph, and an explanation in the student's own words.
+
+## Troubleshooting
+
+### Documents permission
+
+**Symptom:** Tír cannot save, or recipes and scenes do not appear.
+**Fix:** Open System Settings ▸ Privacy & Security ▸ Files and Folders (or Documents Folder). Turn on Documents for Tír, then restart Tír. If macOS never asked, remove Tír from that list and open it again.
+
+### The preview is slow or blank
+
+- Lower **View ▸ Preview resolution** to 512² or 256².
+- Tír uses the Mac's graphics chip (through Metal). If no suitable chip is found, it uses the CPU and is slower. Close other heavy apps.
+- A full-size build of 4033² or 8129² uses a lot of memory. Use a smaller size on 16 GB Macs. On the command line, `--cpu` forces the reference code and gives the same shape.
+
+### Erosion or builds look different at different sizes
+
+The preview and the build are different resolutions. Fine features can disappear in the preview and come back in a build. Check the final size before judging.
+
+### "No answer from Unreal yet"
+
+The Python line has not run in Unreal. Start the watcher (see [Send to Unreal](getting-started.md#11-send-to-unreal)), then press **Send now** again. Check that the folder in the line is the **Bridge folder** shown in the window. If a student changes the Edit layer name, copy the line again.
+
+### Unreal says the push FAILED
+
+Read the message in the Send to Unreal window. Common causes:
+
+- **No Landscape in the level.** Create one first.
+- **The landscape's Z range is too small.** The warning says what to set, or tick **Fit the landscape to the terrain**.
+- **The landscape is not square, or has fewer vertices than the push.** Choose a smaller **Landscape size** or make a matching landscape.
+- **Python plugins off.** Enable them and restart Unreal.
+
+### A dialog about edit layers
+
+Unreal can ask about creating a new edit layer. Tír turns that dialog off for its import and puts the setting back afterwards. If a dialog is still open, close it, then press **Send now** again.
+
+### Pull gives the wrong landscape
+
+Pull takes the **first Landscape** in the level, with all layers merged. If a level has several landscapes, hide or remove the extras. A rotated landscape is not handled yet.
+
+### Nothing changes in Unreal after Send
+
+Wait a second or two. Tír shows "waiting for the editor to pick up the latest push" until Unreal answers. Large sizes take longer. A 1009² push takes a few seconds.
+
+### The assistant says "no model" or does not answer
+
+Start the Ollama app and pull a model. Press **Refresh models** in the Assistant settings. The first answer can take minutes while a big model loads.
+
+### Water floats or runs uphill
+
+A node that changes the height sits after `rivers`. Move `rivers` to the end of the height chain, just before colour and output.
+
+### Real data will not load
+
+`dem_in` reads `.hgt`, one-band GeoTIFF and `.asc` only. The file must be inside the project folder and the path must be relative to it.

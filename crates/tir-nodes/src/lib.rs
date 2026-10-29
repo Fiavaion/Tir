@@ -4,6 +4,7 @@
 
 pub mod colour;
 pub mod combine;
+pub mod dem;
 pub mod geology;
 pub mod gpu;
 pub mod masks;
@@ -28,6 +29,7 @@ pub fn registry() -> Registry {
     modify::register(&mut r);
     geology::register(&mut r);
     unreal::register(&mut r);
+    dem::register(&mut r);
     masks::register(&mut r);
     colour::register(&mut r);
     simulate::register(&mut r);
@@ -141,6 +143,11 @@ mod tests {
             }
             // Every parameter has help text and a label; every node has help and a family.
             assert!(!schema.help.is_empty(), "{}: no help", schema.type_id);
+            assert!(
+                !schema.synonyms.is_empty(),
+                "{}: no synonyms",
+                schema.type_id
+            );
             for p in &schema.params {
                 assert!(
                     !p.label.is_empty() && !p.help.is_empty(),

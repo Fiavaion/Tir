@@ -8,6 +8,9 @@
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub mod look;
+pub mod retrieve;
+
 use tir_core::{
     Action, DataKind, Graph, Node, NodeId, ParamKind, ParamValue, PinRef, Registry, Wire,
 };
@@ -20,15 +23,25 @@ pub enum ProviderKind {
     Claude,
 }
 
-/// Saved in `~/Documents/Tir/settings.toml` under `[assistant]`.
+/// Saved in `~/Documents/Tir/settings.toml` under `[assistant]`, except the Claude API key,
+/// which lives in the macOS Keychain (see [`secrets`]).
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AiSettings {
     pub provider: ProviderKind,
     pub ollama_url: String,
     pub ollama_model: String,
     pub claude_model: String,
-    /// Stored locally only; sent only to the Claude API when the Claude provider is chosen.
+    /// Held in memory only. Never written to the settings file; a key found there (older
+    /// versions stored it in plain text) is moved to the Keychain on load.
+    #[serde(skip_serializing)]
     pub claude_api_key: String,
+    /// Render the result after a plan and let a vision model judge it.
+    pub look: bool,
+    /// Ollama model that looks at renders; empty picks one automatically.
+    pub vision_model: String,
+    /// Ollama model for example retrieval by meaning; empty picks one automatically.
+    pub embed_model: String,
 }
 
 impl Default for AiSettings {
@@ -39,19 +52,47 @@ impl Default for AiSettings {
             ollama_model: String::new(),
             claude_model: "claude-opus-5-5".into(),
             claude_api_key: String::new(),
+            look: true,
+            vision_model: String::new(),
+            embed_model: String::new(),
         }
     }
 }
 
 impl AiSettings {
-    /// Read the `[assistant]` table of a settings file; defaults when absent.
+    /// Read the `[assistant]` table of a settings file (defaults when absent) and the Claude
+    /// key from the Keychain.
     pub fn load(path: &std::path::Path) -> AiSettings {
-        std::fs::read_to_string(path)
+        Self::load_with(path, &secrets::Keychain)
+    }
+
+    /// [`AiSettings::load`] with a chosen key store. A plain-text key left in the file by an
+    /// older version is moved into the store and removed from the file.
+    pub fn load_with(path: &std::path::Path, store: &dyn secrets::SecretStore) -> AiSettings {
+        let mut s: AiSettings = std::fs::read_to_string(path)
             .ok()
             .and_then(|s| s.parse::<toml::Table>().ok())
             .and_then(|t| t.get("assistant").cloned())
             .and_then(|v| v.try_into().ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !s.claude_api_key.is_empty() {
+            match store.set(&s.claude_api_key) {
+                // `save` never writes the key, so this rewrite drops it from the file.
+                Ok(()) => {
+                    if let Err(e) = s.save(path) {
+                        eprintln!("assistant settings: could not rewrite {path:?}: {e:#}");
+                    }
+                }
+                Err(e) => eprintln!(
+                    "assistant settings: could not move the Claude key to the Keychain ({e:#}); it stays in {path:?}"
+                ),
+            }
+            return s;
+        }
+        if let Ok(Some(k)) = store.get() {
+            s.claude_api_key = k;
+        }
+        s
     }
 
     /// Write the `[assistant]` table, keeping whatever else the file holds.
@@ -73,6 +114,160 @@ impl AiSettings {
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    /// PNG images attached to this message, base64. Only sent to models that can see.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+}
+
+impl ChatMessage {
+    pub fn user(text: impl Into<String>) -> Self {
+        ChatMessage {
+            role: "user".into(),
+            content: text.into(),
+            images: vec![],
+        }
+    }
+    pub fn assistant(text: impl Into<String>) -> Self {
+        ChatMessage {
+            role: "assistant".into(),
+            content: text.into(),
+            images: vec![],
+        }
+    }
+    /// Attach a PNG.
+    pub fn with_png(mut self, png: &[u8]) -> Self {
+        use base64::Engine as _;
+        self.images
+            .push(base64::engine::general_purpose::STANDARD.encode(png));
+        self
+    }
+}
+
+/// The local model server must be on this machine: a settings file shared between students
+/// must not be able to send prompts somewhere else.
+pub fn check_local_url(url: &str) -> Result<()> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .ok_or_else(|| anyhow!("the Ollama address `{url}` must start with http://"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        bail!("the Ollama address `{url}` must not contain a user name");
+    }
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    match host.to_ascii_lowercase().as_str() {
+        "localhost" | "127.0.0.1" | "::1" => Ok(()),
+        _ => bail!(
+            "the Ollama address `{url}` is not on this computer. The local assistant only talks to localhost, 127.0.0.1 or [::1], so nothing leaves the machine; use the Claude option to work in the cloud."
+        ),
+    }
+}
+
+/// Storage for the Claude API key, outside the settings file.
+pub mod secrets {
+    use anyhow::{Result, bail};
+
+    pub trait SecretStore {
+        fn get(&self) -> Result<Option<String>>;
+        fn set(&self, secret: &str) -> Result<()>;
+        fn delete(&self) -> Result<()>;
+    }
+
+    const SERVICE: &str = "Tir Claude API key";
+    const ACCOUNT: &str = "tir";
+
+    /// The login Keychain, through `/usr/bin/security`. The key goes to the tool on stdin
+    /// (its interactive mode), never on the command line where `ps` could see it.
+    pub struct Keychain;
+
+    fn security(args: &[&str], stdin: Option<&str>) -> Result<std::process::Output> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        if !cfg!(target_os = "macos") {
+            bail!("no Keychain on this system; set ANTHROPIC_API_KEY instead");
+        }
+        let mut child = Command::new("/usr/bin/security")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(input) = stdin
+            && let Some(mut s) = child.stdin.take()
+        {
+            s.write_all(input.as_bytes())?;
+        }
+        Ok(child.wait_with_output()?)
+    }
+
+    impl SecretStore for Keychain {
+        fn get(&self) -> Result<Option<String>> {
+            let out = security(
+                &["find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"],
+                None,
+            )?;
+            if !out.status.success() {
+                return Ok(None);
+            }
+            let k = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Ok((!k.is_empty()).then_some(k))
+        }
+        fn set(&self, secret: &str) -> Result<()> {
+            let secret = secret.trim();
+            if secret.is_empty() {
+                return self.delete();
+            }
+            // API keys are letters, digits, '-' and '_'; anything else could break out of
+            // the quoted command line `security -i` reads.
+            if !secret
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                bail!("that does not look like an API key (letters, digits, - and _ only)");
+            }
+            let cmd = format!(
+                "add-generic-password -U -s \"{SERVICE}\" -a \"{ACCOUNT}\" -w \"{secret}\"\n"
+            );
+            let out = security(&["-i"], Some(&cmd))?;
+            if !out.status.success() || !out.stderr.is_empty() {
+                bail!(
+                    "Keychain refused the key: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(())
+        }
+        fn delete(&self) -> Result<()> {
+            // Missing is fine.
+            security(
+                &["delete-generic-password", "-s", SERVICE, "-a", ACCOUNT],
+                None,
+            )?;
+            Ok(())
+        }
+    }
+
+    /// In-memory store for tests.
+    #[derive(Default)]
+    pub struct Memory(pub std::sync::Mutex<Option<String>>);
+
+    impl SecretStore for Memory {
+        fn get(&self) -> Result<Option<String>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn set(&self, secret: &str) -> Result<()> {
+            *self.0.lock().unwrap() = Some(secret.to_string());
+            Ok(())
+        }
+        fn delete(&self) -> Result<()> {
+            *self.0.lock().unwrap() = None;
+            Ok(())
+        }
+    }
 }
 
 /// One edit the model asked for. Node references are either a numeric id from the graph
@@ -329,17 +524,15 @@ pub fn pick_examples<'a>(examples: &'a [Example], request: &str, n: usize) -> Ve
     scored.into_iter().take(n).map(|(_, e)| e).collect()
 }
 
-/// The examples section of the prompt for one request (empty when nothing matches).
-pub fn examples_prompt(request: &str) -> String {
-    let all = examples();
-    let picked = pick_examples(&all, request, 3);
+/// The examples section of the prompt (empty when nothing was picked).
+pub fn examples_prompt(picked: &[&Example]) -> String {
     if picked.is_empty() {
         return String::new();
     }
     let mut out = String::from(
         "\n\nWORKED EXAMPLES (finished scenes from the library: copy their structure and values when the request is similar; node ids here are only for the example)\n",
     );
-    for e in picked {
+    for e in picked.iter() {
         out.push_str(&format!(
             "# {} ({} m across): {}\n{}",
             e.name, e.extent_m, e.description, e.graph
@@ -402,7 +595,15 @@ NODE LIBRARY\n{}\n\nFIELD GUIDE\n{}{}\n\nCURRENT GRAPH\n{}",
 }
 
 pub trait Provider {
-    fn chat(&self, system: &str, history: &[ChatMessage]) -> Result<String>;
+    /// One JSON reply. `schema` is the reply's JSON schema (used where the API can enforce
+    /// it). Images on messages are sent as given; callers only attach them for models that
+    /// can see.
+    fn chat(
+        &self,
+        system: &str,
+        history: &[ChatMessage],
+        schema: &serde_json::Value,
+    ) -> Result<String>;
     fn name(&self) -> String;
 }
 
@@ -415,13 +616,21 @@ impl Provider for Ollama {
     fn name(&self) -> String {
         format!("{} (local)", self.model)
     }
-    fn chat(&self, system: &str, history: &[ChatMessage]) -> Result<String> {
+    fn chat(
+        &self,
+        system: &str,
+        history: &[ChatMessage],
+        _schema: &serde_json::Value,
+    ) -> Result<String> {
+        check_local_url(&self.url)?;
         let mut messages = vec![serde_json::json!({"role": "system", "content": system})];
-        messages.extend(
-            history
-                .iter()
-                .map(|m| serde_json::json!({"role": m.role, "content": m.content})),
-        );
+        messages.extend(history.iter().map(|m| {
+            let mut j = serde_json::json!({"role": m.role, "content": m.content});
+            if !m.images.is_empty() {
+                j["images"] = serde_json::json!(m.images);
+            }
+            j
+        }));
         let body = serde_json::json!({
             "model": self.model,
             "messages": messages,
@@ -459,8 +668,42 @@ impl Provider for Ollama {
     }
 }
 
-/// Models available on the local Ollama server.
-pub fn ollama_models(url: &str) -> Result<Vec<String>> {
+/// A model on the local Ollama server and what it can do ("completion", "vision",
+/// "embedding", …).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OllamaModel {
+    pub name: String,
+    pub capabilities: Vec<String>,
+}
+
+impl OllamaModel {
+    /// Older Ollama versions do not list capabilities; fall back to well-known names.
+    pub fn can(&self, what: &str) -> bool {
+        if !self.capabilities.is_empty() {
+            return self.capabilities.iter().any(|c| c == what);
+        }
+        let n = self.name.to_lowercase();
+        match what {
+            "vision" => [
+                "llava",
+                "vl",
+                "vision",
+                "gemma3",
+                "gemma4",
+                "moondream",
+                "minicpm-v",
+            ]
+            .iter()
+            .any(|k| n.contains(k)),
+            "embedding" => n.contains("embed"),
+            _ => !n.contains("embed"),
+        }
+    }
+}
+
+/// Models on the local Ollama server, with capabilities.
+pub fn ollama_model_list(url: &str) -> Result<Vec<OllamaModel>> {
+    check_local_url(url)?;
     let u = format!("{}/api/tags", url.trim_end_matches('/'));
     let v: serde_json::Value = ureq::get(&u)
         .config()
@@ -474,10 +717,31 @@ pub fn ollama_models(url: &str) -> Result<Vec<String>> {
         .as_array()
         .map(|a| {
             a.iter()
-                .filter_map(|m| m["name"].as_str().map(|s| s.to_string()))
+                .filter_map(|m| {
+                    Some(OllamaModel {
+                        name: m["name"].as_str()?.to_string(),
+                        capabilities: m["capabilities"]
+                            .as_array()
+                            .map(|c| {
+                                c.iter()
+                                    .filter_map(|x| x.as_str().map(String::from))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    })
+                })
                 .collect()
         })
         .unwrap_or_default())
+}
+
+/// Chat models on the local Ollama server (embedding-only models left out).
+pub fn ollama_models(url: &str) -> Result<Vec<String>> {
+    Ok(ollama_model_list(url)?
+        .into_iter()
+        .filter(|m| m.can("completion"))
+        .map(|m| m.name)
+        .collect())
 }
 
 pub struct Claude {
@@ -489,14 +753,16 @@ impl Provider for Claude {
     fn name(&self) -> String {
         format!("{} (Claude API)", self.model)
     }
-    fn chat(&self, system: &str, history: &[ChatMessage]) -> Result<String> {
+    fn chat(
+        &self,
+        system: &str,
+        history: &[ChatMessage],
+        schema: &serde_json::Value,
+    ) -> Result<String> {
         if self.api_key.trim().is_empty() {
             bail!("no Claude API key set (View → Assistant settings)");
         }
-        let messages: Vec<_> = history
-            .iter()
-            .map(|m| serde_json::json!({"role": m.role, "content": m.content}))
-            .collect();
+        let messages: Vec<_> = history.iter().map(claude_message).collect();
         // Structured output pins the reply to the edit-plan schema; thinking stays at its
         // default (adaptive) and effort low keeps the loop snappy.
         let body = serde_json::json!({
@@ -508,7 +774,7 @@ impl Provider for Claude {
                 "effort": "low",
                 "format": {
                     "type": "json_schema",
-                    "schema": reply_schema()
+                    "schema": schema
                 }
             }
         });
@@ -553,7 +819,27 @@ impl Provider for Claude {
     }
 }
 
-fn reply_schema() -> serde_json::Value {
+/// A message in Messages API form: plain text, or image blocks (base64 PNG) followed by the
+/// text when pictures are attached.
+fn claude_message(m: &ChatMessage) -> serde_json::Value {
+    if m.images.is_empty() {
+        return serde_json::json!({"role": m.role, "content": m.content});
+    }
+    let mut blocks: Vec<serde_json::Value> = m
+        .images
+        .iter()
+        .map(|data| {
+            serde_json::json!({
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": data}
+            })
+        })
+        .collect();
+    blocks.push(serde_json::json!({"type": "text", "text": m.content}));
+    serde_json::json!({"role": m.role, "content": blocks})
+}
+
+pub fn reply_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "additionalProperties": false,
@@ -986,26 +1272,18 @@ pub fn describe(a: &Action) -> String {
     }
 }
 
-/// One round trip: build the prompt, ask, parse, plan.
-pub fn ask(
-    settings: &AiSettings,
+/// One planning round against `graph`: ask, parse, plan, and on a plan that fails validation
+/// one automatic correction round with the error shown to the model.
+pub fn plan_round(
+    p: &dyn Provider,
+    system: &str,
     registry: &Registry,
     graph: &Graph,
-    extent_m: f32,
     height_range: Option<(f32, f32)>,
-    teaching: bool,
     history: &[ChatMessage],
 ) -> Result<(Reply, Plan)> {
-    let p = provider(settings);
-    let request = history
-        .iter()
-        .rev()
-        .find(|m| m.role == "user")
-        .map(|m| m.content.as_str())
-        .unwrap_or("");
-    let examples = examples_prompt(request);
-    let system = system_prompt_with(registry, graph, extent_m, height_range, teaching, &examples);
-    let text = p.chat(&system, history)?;
+    let schema = reply_schema();
+    let text = p.chat(system, history, &schema)?;
     let (reply, err) = match parse_reply(&text) {
         Ok(r) => match plan(&r.edits, graph, registry).and_then(|pl| {
             sanity(&pl, height_range)?;
@@ -1016,25 +1294,165 @@ pub fn ask(
         },
         Err(e) => (None, e),
     };
-    // One correction round: show the model what went wrong and ask again.
     let mut again = history.to_vec();
-    again.push(ChatMessage {
-        role: "assistant".into(),
-        content: reply
+    again.push(ChatMessage::assistant(
+        reply
             .as_ref()
             .and_then(|r| serde_json::to_string(r).ok())
             .unwrap_or(text),
-    });
-    again.push(ChatMessage {
-        role: "user".into(),
-        content: format!(
-            "That plan could not be applied: {err:#}. Reply again with a corrected JSON plan that uses only node types and parameter names from the library."
-        ),
-    });
-    let text = p.chat(&system, &again)?;
+    ));
+    again.push(ChatMessage::user(format!(
+        "That plan could not be applied: {err:#}. Reply again with a corrected JSON plan that uses only node types and parameter names from the library."
+    )));
+    let text = p.chat(system, &again, &schema)?;
     let reply = parse_reply(&text)?;
     let plan = plan(&reply.edits, graph, registry)?;
     Ok((reply, plan))
+}
+
+/// The provider that plans, the provider that looks (if any), and whether the planner can
+/// take pictures itself, chosen from the settings and what the local server offers.
+pub struct Models {
+    pub planner: Box<dyn Provider + Send>,
+    pub eye: Option<Box<dyn Provider + Send>>,
+    pub planner_sees: bool,
+    pub embedder: Option<retrieve::OllamaEmbedder>,
+    /// Why looking is off, in plain words.
+    pub notes: Vec<String>,
+}
+
+/// The vision model to suggest when none is installed.
+pub const VISION_PULL: &str = "ollama pull qwen2.5vl:7b";
+
+pub fn choose_models(settings: &AiSettings) -> Models {
+    let mut notes = Vec::new();
+    // Embeddings always come from the local server (localhost only), whichever provider plans.
+    let local = ollama_model_list(&settings.ollama_url);
+    let list: &[OllamaModel] = local.as_ref().map(|l| l.as_slice()).unwrap_or(&[]);
+    let embedder = if !settings.embed_model.is_empty() {
+        list.iter().find(|m| m.name == settings.embed_model)
+    } else {
+        list.iter().find(|m| m.can("embedding"))
+    }
+    .map(|m| retrieve::OllamaEmbedder {
+        url: settings.ollama_url.clone(),
+        model: m.name.clone(),
+    });
+    let planner = provider(settings);
+    let (eye, planner_sees): (Option<Box<dyn Provider + Send>>, bool) = match settings.provider {
+        ProviderKind::Claude if settings.look => (
+            Some(Box::new(Claude {
+                api_key: settings.claude_api_key.clone(),
+                model: settings.claude_model.clone(),
+            })),
+            true,
+        ),
+        ProviderKind::Claude => (None, false),
+        ProviderKind::Local => {
+            let planner_sees = list
+                .iter()
+                .any(|m| m.name == settings.ollama_model && m.can("vision"));
+            let eye_name = if !settings.vision_model.is_empty() {
+                list.iter()
+                    .find(|m| m.name == settings.vision_model)
+                    .map(|m| m.name.clone())
+            } else if planner_sees {
+                Some(settings.ollama_model.clone())
+            } else {
+                list.iter()
+                    .find(|m| m.can("vision"))
+                    .map(|m| m.name.clone())
+            };
+            match (settings.look, eye_name) {
+                (false, _) => (None, false),
+                (true, Some(name)) => (
+                    Some(Box::new(Ollama {
+                        url: settings.ollama_url.clone(),
+                        model: name,
+                    })),
+                    planner_sees,
+                ),
+                (true, None) => {
+                    notes.push(format!(
+                        "No vision model is installed, so the assistant cannot look at the result. `{VISION_PULL}` adds one (about 6 GB)."
+                    ));
+                    (None, false)
+                }
+            }
+        }
+    };
+    Models {
+        planner,
+        eye,
+        planner_sees,
+        embedder,
+        notes,
+    }
+}
+
+/// Everything about the project one request needs.
+pub struct Job<'a> {
+    pub registry: &'a Registry,
+    pub graph: &'a Graph,
+    pub extent_m: f32,
+    pub height_range: Option<(f32, f32)>,
+    pub teaching: bool,
+}
+
+/// The whole request: pick examples (by meaning when a local embedding model exists), plan,
+/// and, when a renderer and a vision model are available, look at the result and correct it
+/// once. `render` turns a graph into a PNG of the lit terrain; it runs on the caller's
+/// (background) thread.
+pub fn ask(
+    settings: &AiSettings,
+    job: &Job,
+    history: &[ChatMessage],
+    render: Option<&look::Render<'_>>,
+) -> Result<look::Outcome> {
+    let models = choose_models(settings);
+    let request = history
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.as_str())
+        .unwrap_or("");
+    let t = std::time::Instant::now();
+    let all = examples();
+    let (picked, how) = retrieve::pick(
+        &all,
+        request,
+        3,
+        models
+            .embedder
+            .as_ref()
+            .map(|e| e as &dyn retrieve::Embedder),
+        retrieve::default_cache_dir().as_deref(),
+    );
+    let examples = examples_prompt(&picked);
+    let names = picked
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut notes = models.notes;
+    notes.push(match how {
+        retrieve::Retrieval::Meaning(m) => format!("examples by meaning ({m}): {names}"),
+        retrieve::Retrieval::Words(why) => format!("examples by word overlap ({why}): {names}"),
+    });
+    let retrieval_s = t.elapsed().as_secs_f32();
+    let mut out = look::run(
+        models.planner.as_ref(),
+        models.eye.as_deref().map(|e| e as &dyn Provider),
+        models.planner_sees,
+        render,
+        job,
+        &examples,
+        history,
+    )?;
+    out.timings.insert(0, ("examples".into(), retrieval_s));
+    notes.append(&mut out.notes);
+    out.notes = notes;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1097,8 +1515,9 @@ mod tests {
             ..Default::default()
         };
         s.save(&p).unwrap();
-        let back = AiSettings::load(&p);
+        let back = AiSettings::load_with(&p, &secrets::Memory::default());
         assert_eq!(back.ollama_model, "qwen");
+        assert!(back.look, "looking defaults to on");
         assert!(
             std::fs::read_to_string(&p)
                 .unwrap()
@@ -1108,9 +1527,334 @@ mod tests {
     }
 
     #[test]
+    fn plaintext_key_moves_to_the_store_and_leaves_the_file() {
+        let dir = std::env::temp_dir().join(format!("tir-ai-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.toml");
+        std::fs::write(
+            &p,
+            "mode = \"standard\"\n[assistant]\nprovider = \"claude\"\nollama_url = \"http://localhost:11434\"\nollama_model = \"\"\nclaude_model = \"claude-opus-5-5\"\nclaude_api_key = \"sk-ant-test_123\"\n",
+        )
+        .unwrap();
+        use secrets::SecretStore;
+        let store = secrets::Memory::default();
+        let s = AiSettings::load_with(&p, &store);
+        assert_eq!(s.claude_api_key, "sk-ant-test_123");
+        assert_eq!(s.provider, ProviderKind::Claude);
+        assert_eq!(store.get().unwrap().as_deref(), Some("sk-ant-test_123"));
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(!text.contains("sk-ant"), "key still in the file:\n{text}");
+        assert!(text.contains("mode = \"standard\""));
+        // Next load reads it from the store; saving never writes it.
+        let again = AiSettings::load_with(&p, &store);
+        assert_eq!(again.claude_api_key, "sk-ant-test_123");
+        again.save(&p).unwrap();
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("sk-ant"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ollama_must_be_on_this_machine() {
+        for ok in [
+            "http://localhost:11434",
+            "http://127.0.0.1:11434/",
+            "http://[::1]:11434",
+            "https://LOCALHOST",
+        ] {
+            assert!(check_local_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://192.168.1.20:11434",
+            "http://ollama.example.com",
+            "http://localhost.evil.com:11434",
+            "http://localhost@evil.com",
+            "http://127.0.0.1.nip.io",
+            "ftp://localhost",
+            "localhost:11434",
+        ] {
+            let e = check_local_url(bad).unwrap_err().to_string();
+            assert!(!e.is_empty(), "{bad}");
+        }
+        // The providers refuse before any request is made.
+        let o = Ollama {
+            url: "http://10.0.0.5:11434".into(),
+            model: "x".into(),
+        };
+        let err = o
+            .chat("s", &[ChatMessage::user("hi")], &reply_schema())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not on this computer"), "{err}");
+        assert!(ollama_model_list("http://10.0.0.5:11434").is_err());
+    }
+
+    #[test]
+    fn claude_messages_carry_images_before_the_text() {
+        let m = ChatMessage::user("look").with_png(&[1, 2, 3]);
+        let j = claude_message(&m);
+        assert_eq!(j["content"][0]["type"], "image");
+        assert_eq!(j["content"][0]["source"]["type"], "base64");
+        assert_eq!(j["content"][0]["source"]["media_type"], "image/png");
+        assert_eq!(j["content"][0]["source"]["data"], "AQID");
+        assert_eq!(j["content"][1]["text"], "look");
+        assert_eq!(claude_message(&ChatMessage::user("x"))["content"], "x");
+    }
+
+    #[test]
     fn parses_a_reply_with_text_around_it() {
         let r = parse_reply("Sure. {\"say\":\"ok\",\"edits\":[{\"op\":\"set\",\"node\":\"3\",\"param\":\"age\",\"value\":5000}]} done").unwrap();
         assert_eq!(r.say, "ok");
         assert_eq!(r.edits.len(), 1);
+    }
+
+    /// Scripted model: returns its replies in order (the last one repeats) and counts calls.
+    struct Scripted {
+        replies: Vec<String>,
+        calls: std::sync::Mutex<Vec<Vec<ChatMessage>>>,
+    }
+
+    impl Scripted {
+        fn new(replies: &[&str]) -> Self {
+            Scripted {
+                replies: replies.iter().map(|s| s.to_string()).collect(),
+                calls: Default::default(),
+            }
+        }
+        fn count(&self) -> usize {
+            self.calls.lock().unwrap().len()
+        }
+    }
+
+    impl Provider for Scripted {
+        fn chat(
+            &self,
+            _system: &str,
+            history: &[ChatMessage],
+            _schema: &serde_json::Value,
+        ) -> Result<String> {
+            let mut c = self.calls.lock().unwrap();
+            let i = c.len().min(self.replies.len() - 1);
+            c.push(history.to_vec());
+            Ok(self.replies[i].clone())
+        }
+        fn name(&self) -> String {
+            "scripted".into()
+        }
+    }
+
+    fn one_noise() -> (std::sync::Arc<Registry>, Graph) {
+        let reg = tir_nodes::shared_registry();
+        let mut g = Graph::new();
+        let id = g.alloc_id();
+        g.nodes.insert(
+            id,
+            Node {
+                id,
+                type_id: "fractal_noise".into(),
+                params: reg.schema("fractal_noise").unwrap().default_params(),
+                pos: [0.0, 0.0],
+                bypass: false,
+                note: String::new(),
+            },
+        );
+        g.output = Some(id);
+        (reg, g)
+    }
+
+    const SET_HEIGHT: &str =
+        r#"{"say":"taller","edits":[{"op":"set","node":"1","param":"height","value":900}]}"#;
+
+    #[test]
+    fn correction_runs_at_most_one_extra_round() {
+        let (reg, g) = one_noise();
+        let job = Job {
+            registry: &reg,
+            graph: &g,
+            extent_m: 4000.0,
+            height_range: None,
+            teaching: false,
+        };
+        let planner = Scripted::new(&[SET_HEIGHT]);
+        // The eye is never satisfied.
+        let eye = Scripted::new(&[
+            r#"{"matches":false,"verdict":"the hills are still low","fix":"raise the height"}"#,
+        ]);
+        let renders = std::sync::Mutex::new(0usize);
+        let render = |_: &Graph| -> Result<Vec<u8>> {
+            *renders.lock().unwrap() += 1;
+            Ok(vec![0x89, b'P', b'N', b'G'])
+        };
+        let out = look::run(
+            &planner,
+            Some(&eye),
+            true,
+            Some(&render),
+            &job,
+            "",
+            &[ChatMessage::user("make the hills taller")],
+        )
+        .unwrap();
+        assert_eq!(planner.count(), 2, "first plan + exactly one correction");
+        assert_eq!(
+            eye.count(),
+            2,
+            "look at the first result and at the corrected one"
+        );
+        // Before-picture for a planner that sees, then one per look.
+        assert_eq!(*renders.lock().unwrap(), 3);
+        let l = out.look.unwrap();
+        assert!(l.corrected && !l.verdict.matches);
+        assert_eq!(out.plan.actions.len(), 2, "both rounds' actions, in order");
+        // The correction request carried the verdict and the picture.
+        let calls = planner.calls.lock().unwrap();
+        let last = calls[1].last().unwrap();
+        assert!(last.content.contains("the hills are still low"));
+        assert_eq!(last.images.len(), 1);
+        assert_eq!(
+            calls[0][0].images.len(),
+            1,
+            "planner saw the before picture"
+        );
+        // Every eye call got exactly one picture.
+        assert!(
+            eye.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|h| h.len() == 1 && h[0].images.len() == 1)
+        );
+    }
+
+    #[test]
+    fn a_good_verdict_needs_no_correction_and_no_eye_means_no_look() {
+        let (reg, g) = one_noise();
+        let job = Job {
+            registry: &reg,
+            graph: &g,
+            extent_m: 4000.0,
+            height_range: None,
+            teaching: false,
+        };
+        let render = |_: &Graph| -> Result<Vec<u8>> { Ok(vec![1]) };
+        let planner = Scripted::new(&[SET_HEIGHT]);
+        let eye = Scripted::new(&[r#"{"matches":true,"verdict":"taller hills","fix":""}"#]);
+        let hist = [ChatMessage::user("taller")];
+        let out = look::run(&planner, Some(&eye), false, Some(&render), &job, "", &hist).unwrap();
+        assert_eq!((planner.count(), eye.count()), (1, 1));
+        assert!(planner.calls.lock().unwrap()[0][0].images.is_empty());
+        let l = out.look.unwrap();
+        assert!(l.verdict.matches && !l.corrected);
+        assert!(look::verdict_line(&l).contains("taller hills"));
+
+        let planner = Scripted::new(&[SET_HEIGHT]);
+        let out = look::run(&planner, None, false, Some(&render), &job, "", &hist).unwrap();
+        assert!(out.look.is_none());
+        assert_eq!(out.plan.actions.len(), 1);
+
+        // A renderer that fails leaves the plan standing with a note.
+        let planner = Scripted::new(&[SET_HEIGHT]);
+        let eye = Scripted::new(&[r#"{"matches":true,"verdict":"ok","fix":""}"#]);
+        let broken = |_: &Graph| -> Result<Vec<u8>> { Err(anyhow!("no GPU")) };
+        let out = look::run(&planner, Some(&eye), false, Some(&broken), &job, "", &hist).unwrap();
+        assert!(out.look.is_none() && eye.count() == 0);
+        assert!(out.notes.iter().any(|n| n.contains("no GPU")));
+    }
+
+    struct FakeEmbed {
+        calls: std::sync::Mutex<usize>,
+    }
+
+    impl retrieve::Embedder for FakeEmbed {
+        /// Three axes: sand, ice, water.
+        fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            *self.calls.lock().unwrap() += 1;
+            Ok(texts
+                .iter()
+                .map(|t| {
+                    let t = t.to_lowercase();
+                    let has = |ws: &[&str]| ws.iter().filter(|w| t.contains(*w)).count() as f32;
+                    vec![
+                        has(&["dune", "sand", "desert", "erg"]) + 0.01,
+                        has(&["glacier", "ice", "snow", "frozen"]) + 0.01,
+                        has(&["sea", "coast", "lagoon", "ocean", "beach"]) + 0.01,
+                    ]
+                })
+                .collect())
+        }
+        fn model(&self) -> String {
+            "fake".into()
+        }
+    }
+
+    fn ex(name: &str, description: &str) -> Example {
+        Example {
+            name: name.into(),
+            description: description.into(),
+            extent_m: 1000.0,
+            graph: String::new(),
+            graph_obj: Graph::new(),
+        }
+    }
+
+    #[test]
+    fn retrieval_by_meaning_finds_the_nearest_brief_and_caches_it() {
+        let all = vec![
+            ex("Erg", "an ocean of sand dunes"),
+            ex("Icecap", "a frozen glacier plateau"),
+            ex("Atoll", "a ring reef around a lagoon"),
+        ];
+        let dir = std::env::temp_dir().join(format!("tir-ai-emb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let e = FakeEmbed {
+            calls: Default::default(),
+        };
+        // No word in common with "Icecap"/"frozen glacier plateau": word overlap cannot find it.
+        let req = "put snow and ice on everything";
+        assert!(pick_examples(&all, req, 1).is_empty());
+        let got = retrieve::nearest(&all, req, 1, &e, Some(&dir)).unwrap();
+        assert_eq!(got[0].name, "Icecap");
+        assert_eq!(
+            *e.calls.lock().unwrap(),
+            2,
+            "documents once, then the query"
+        );
+        // Second request: documents come from the disk cache, only the query is embedded.
+        let e2 = FakeEmbed {
+            calls: Default::default(),
+        };
+        let got = retrieve::nearest(&all, "a sandy desert", 2, &e2, Some(&dir)).unwrap();
+        assert_eq!(got[0].name, "Erg");
+        assert_eq!(*e2.calls.lock().unwrap(), 1);
+        assert!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .any(|f| f.unwrap().file_name() == "embeddings-fake.json")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn without_ollama_retrieval_falls_back_to_words_and_nothing_looks() {
+        let all = vec![ex("Erg Sand Sea", "dunes"), ex("Fjord", "a sea inlet")];
+        // Port 9 on this machine: nothing listens, nothing leaves the computer.
+        let dead = retrieve::OllamaEmbedder {
+            url: "http://127.0.0.1:9".into(),
+            model: "nomic-embed-text".into(),
+        };
+        let (got, how) = retrieve::pick(&all, "a fjord", 1, Some(&dead), None);
+        assert_eq!(got[0].name, "Fjord");
+        assert!(matches!(how, retrieve::Retrieval::Words(_)));
+        let (got, how) = retrieve::pick(&all, "sand", 1, None, None);
+        assert_eq!(got[0].name, "Erg Sand Sea");
+        assert!(matches!(how, retrieve::Retrieval::Words(_)));
+
+        let s = AiSettings {
+            ollama_url: "http://127.0.0.1:9".into(),
+            ollama_model: "qwen".into(),
+            ..Default::default()
+        };
+        let m = choose_models(&s);
+        assert!(m.eye.is_none() && m.embedder.is_none() && !m.planner_sees);
+        assert!(m.notes.iter().any(|n| n.contains(VISION_PULL)));
     }
 }

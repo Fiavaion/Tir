@@ -132,19 +132,24 @@ pub fn export_exr(f: &Field, path: &Path) -> Result<()> {
 
 /// 0..1 mask to 8-bit grayscale PNG.
 pub fn export_mask_png8(f: &Field, path: &Path) -> Result<()> {
-    check_dims(f.w, f.h, f.data.len())?;
     let bytes: Vec<u8> = f
         .data
         .iter()
         .map(|&v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
         .collect();
+    export_gray8(f.w, f.h, &bytes, path)
+}
+
+/// Row-major 8-bit grayscale pixels to PNG (weightmaps).
+pub fn export_gray8(w: u32, h: u32, bytes: &[u8], path: &Path) -> Result<()> {
+    check_dims(w, h, bytes.len())?;
     write_png(
         path,
-        f.w,
-        f.h,
+        w,
+        h,
         png::ColorType::Grayscale,
         png::BitDepth::Eight,
-        &bytes,
+        bytes,
     )
 }
 

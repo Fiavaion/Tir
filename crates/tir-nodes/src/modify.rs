@@ -411,9 +411,6 @@ node!(
     }
 );
 
-#[allow(dead_code)]
-fn _assert_field_used(_: &Field) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
