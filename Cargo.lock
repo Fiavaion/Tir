@@ -3641,6 +3641,7 @@ dependencies = [
  "tir-project",
  "tir-ue",
  "tir-viewport",
+ "toml",
  "wgpu",
 ]
 
