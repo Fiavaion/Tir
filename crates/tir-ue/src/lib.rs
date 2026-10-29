@@ -90,6 +90,22 @@ pub struct UeImport {
     pub raw_zero_m: f32,
     /// Default "Tir".
     pub edit_layer: String,
+    /// Paint-layer weightmaps written next to the heightmap (none when not exported).
+    #[serde(default)]
+    pub layers: Vec<PaintLayer>,
+}
+
+/// One paint layer (weightmap) for the landscape material: an 8-bit greyscale PNG the size of
+/// the heightmap, 255 = fully this layer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaintLayer {
+    /// Unreal target-layer name, e.g. "Grass"; the landscape material's layer names must match.
+    pub name: String,
+    /// File name, in the same folder as the heightmap.
+    pub file: String,
+    /// True for the surface layers, whose weights add up to 1 everywhere. False for extra
+    /// masks (water flow, deposits) that a material reads on top.
+    pub weight_blend: bool,
 }
 
 pub fn plan_import(
@@ -113,6 +129,7 @@ pub fn plan_import(
         height_max_m,
         raw_zero_m: mid,
         edit_layer: edit_layer.to_string(),
+        layers: Vec::new(),
     }
 }
 
@@ -159,7 +176,7 @@ Heights run from {min:.2} m to {max:.2} m.\n\n\
 6. Set **Scale** X to **{xy:.2}**, Y to **{xy:.2}**, Z to **{z:.2}**.\n\
 7. Tick **Enable Edit Layers**, then click **Import**.\n\
 8. In the Layers panel, create an edit layer named **{layer}**.\n\n\
-Check: the landscape should span {span:.0} m on each side and rise {range:.2} m from lowest to highest point.\n",
+Check: the landscape should span {span:.0} m on each side and rise {range:.2} m from lowest to highest point.\n{layers}",
         min = imp.height_min_m,
         max = imp.height_max_m,
         png = png_path,
@@ -173,6 +190,46 @@ Check: the landscape should span {span:.0} m on each side and rise {range:.2} m 
         layer = imp.edit_layer,
         span = imp.xy_scale / 100.0 * (l.vertices - 1) as f32,
         range = imp.height_max_m - imp.height_min_m,
+        layers = layers_section(&imp.layers),
+    )
+}
+
+/// The material-layers part of the cheat sheet; empty when no weightmaps were written.
+fn layers_section(layers: &[PaintLayer]) -> String {
+    if layers.is_empty() {
+        return String::new();
+    }
+    let list = |blend: bool| {
+        layers
+            .iter()
+            .filter(|l| l.weight_blend == blend)
+            .map(|l| format!("- **{}**: `{}`\n", l.name, l.file))
+            .collect::<String>()
+    };
+    let extras = list(false);
+    let extras = if extras.is_empty() {
+        extras
+    } else {
+        format!(
+            "\nExtra masks, not weight-blended (read them in the material with a \
+**Landscape Layer Sample** node, for example to darken wet ground):\n\n{extras}"
+        )
+    };
+    format!(
+        "\n## Material layers\n\n\
+These weightmaps paint the landscape: white is fully that layer. The layers below add up to 1 \
+everywhere, so a material with these layers shows what Tír's colour preview shows.\n\n{blended}{extras}\n\
+**With the Tír bridge** (`tir_bridge.py`) they are applied for you on the Tír edit layer, with a \
+simple material (`/Game/Tir/M_TirLayers`, one colour per layer) when the landscape has none.\n\n\
+**By hand:**\n\n\
+1. Your landscape material needs a **Landscape Layer Blend** node with one *Weight Blend* layer per \
+name above, spelled exactly the same.\n\
+2. In **Landscape** mode, open **Paint**. Under **Target Layers**, click **+** next to each layer and \
+create a *Weight-Blended Layer (normal)* layer info.\n\
+3. Right-click each layer, choose **Import**, and pick its PNG.\n\
+4. Or, when you make a new landscape with **Import from file**, pick each layer's PNG in the \
+Layers list before clicking **Import**.\n",
+        blended = list(true),
     )
 }
 
@@ -253,11 +310,40 @@ mod tests {
         assert!(s.contains(&format!("{:.2}", i.z_scale)));
         assert!(s.contains("Tir"));
         assert!(s.contains("1 m in Tír = 1 m in Unreal"));
+        assert!(!s.contains("Material layers"));
+        let mut i = imp();
+        i.layers = vec![
+            PaintLayer {
+                name: "Grass".into(),
+                file: "t.layer-Grass.png".into(),
+                weight_blend: true,
+            },
+            PaintLayer {
+                name: "Flow".into(),
+                file: "t.layer-Flow.png".into(),
+                weight_blend: false,
+            },
+        ];
+        let s = cheat_sheet(&i, "t.png");
+        assert!(s.contains("## Material layers") && s.contains("`t.layer-Grass.png`"));
+        assert!(s.contains("Extra masks") && s.contains("**Flow**"));
+        // Sidecars written before paint layers existed still read.
+        let mut old = serde_json::to_value(imp()).unwrap();
+        old.as_object_mut().unwrap().remove("layers");
+        assert!(
+            serde_json::from_value::<UeImport>(old)
+                .unwrap()
+                .layers
+                .is_empty()
+        );
     }
 
     #[test]
     fn python_fallback() {
         assert!(PYTHON_FALLBACK.contains("landscape_import_heightmap_from_render_target"));
+        // Material layers go in as weight patches on named target layers.
+        assert!(PYTHON_FALLBACK.contains("create_weight_patch"));
+        assert!(PYTHON_FALLBACK.contains("LevelFactory"));
         let d = std::env::temp_dir().join(format!("tir_ue_test_{}", std::process::id()));
         let p = write_python_fallback(&d).unwrap();
         let s = std::fs::read_to_string(&p).unwrap();

@@ -752,7 +752,7 @@ pub fn build_window(app: &mut TirApp, ctx: &egui::Context) {
         if ui.add_enabled(!busy && app.build.out.is_some(), egui::Button::new("Build")).clicked() {
             let project = app.core.project.clone();
             let engine = app.engine.clone();
-            let opts = tir_cli::BuildOptions { res: app.build.res, out: app.build.out.clone().unwrap(), format: app.build.format.clone(), overrides: vec![], cpu: false, name: None };
+            let opts = tir_cli::BuildOptions { res: app.build.res, out: app.build.out.clone().unwrap(), format: app.build.format.clone(), overrides: vec![], cpu: false, name: None, layers: true };
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let r = tir_cli::build(&project, &engine, &opts, &tir_core::CancelToken::new()).map(|rep| format!("Built {} in {:.1} s on {}. Notes: {}", rep.height_path.display(), rep.seconds, rep.backend, rep.cheat_sheet_path.display())).map_err(|e| e.to_string());

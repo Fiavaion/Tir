@@ -46,6 +46,9 @@ enum Cmd {
         cpu: bool,
         #[arg(long)]
         name: Option<String>,
+        /// Skip the material-layer weightmaps (`<name>.layer-<layer>.png`).
+        #[arg(long)]
+        no_layers: bool,
     },
     /// Build and hand the terrain to a running Unreal editor through the file bridge
     /// (~/Documents/Tir/Bridge/<layer>; run tir_bridge.py in Unreal to receive it).
@@ -60,6 +63,9 @@ enum Cmd {
         /// Move and scale the landscape to the terrain (changes the landscape's transform).
         #[arg(long)]
         fit: bool,
+        /// Send the height only, without the material layers (paint-layer weightmaps).
+        #[arg(long)]
+        no_layers: bool,
     },
     /// Ask the running Unreal editor for its landscape heights (answered through the bridge;
     /// read with an Unreal Landscape In node or `tir pull-show`).
@@ -324,6 +330,7 @@ fn main() -> Result<()> {
             set,
             cpu,
             name,
+            no_layers,
         } => {
             let p = Project::load(&project)?;
             let engine = make_engine(cpu);
@@ -341,6 +348,7 @@ fn main() -> Result<()> {
                     overrides,
                     cpu,
                     name,
+                    layers: !no_layers,
                 },
                 &CancelToken::new(),
             )?;
@@ -355,6 +363,9 @@ fn main() -> Result<()> {
             if let Some(c) = rep.colour_path {
                 println!("colour  {}", c.display());
             }
+            if !rep.layers.is_empty() {
+                println!("layers  {}", rep.layers.join(", "));
+            }
             println!("notes   {}", rep.cheat_sheet_path.display());
             println!("python  {}", rep.python_path.display());
         }
@@ -363,6 +374,7 @@ fn main() -> Result<()> {
             res,
             layer,
             fit,
+            no_layers,
         } => {
             let p = Project::load(&project)?;
             let engine = make_engine(false);
@@ -370,7 +382,15 @@ fn main() -> Result<()> {
                 unreal_node_settings(&p).unwrap_or_else(|| ("Tir".into(), 1009));
             let layer = layer.unwrap_or(node_layer);
             let res = res.unwrap_or(node_res);
-            let rep = push(&p, &engine, res, &layer, fit, &CancelToken::new())?;
+            let rep = push(
+                &p,
+                &engine,
+                res,
+                &layer,
+                fit,
+                !no_layers,
+                &CancelToken::new(),
+            )?;
             println!(
                 "push {} ({}²) written in {:.1} s to {}",
                 rep.seq,
@@ -378,6 +398,9 @@ fn main() -> Result<()> {
                 rep.seconds,
                 rep.bridge_dir.display()
             );
+            if !rep.layers.is_empty() {
+                println!("material layers: {}", rep.layers.join(", "));
+            }
             println!("in Unreal's Python console once:");
             println!("  {}", tir_ue::console_command(&rep.bridge_dir));
         }

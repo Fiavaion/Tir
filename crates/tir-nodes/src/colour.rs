@@ -281,6 +281,69 @@ mod tests {
         assert!(g[1] > g[0], "grass is green: {g:?}");
     }
 
+    fn layer(name: &str) -> usize {
+        SURFACE_LAYERS.iter().position(|n| *n == name).unwrap()
+    }
+
+    #[test]
+    fn paint_layers_sum_to_one_and_land_where_the_colours_do() {
+        let e = tir_core::Extent::square(1000.0);
+        // Left half: flat lowland at 0 m. Right half: a cliff far steeper than the rock angle.
+        let h = tir_core::Field::from_fn(32, 32, e, |x, _| {
+            if x < 16 { 0.0 } else { (x - 15) as f32 * 200.0 }
+        });
+        let flow =
+            tir_core::Field::from_fn(32, 32, e, |x, y| f32::from((3..=5).contains(&x) && y > 2));
+        let sand = tir_core::Field::from_fn(32, 32, e, |x, y| f32::from(x < 8 && y > 24));
+        let l = surface_layers(
+            &h,
+            "temperate",
+            Some(1.0e9),
+            Some(&flow),
+            None,
+            None,
+            Some(&sand),
+            7,
+            1.0,
+            None,
+        );
+        assert_eq!(l.len(), SURFACE_LAYERS.len());
+        for i in 0..32 * 32 {
+            let sum: u32 = l.iter().map(|m| u32::from(m[i])).sum();
+            assert!((251..=259).contains(&sum), "pixel {i}: {sum}");
+        }
+        let at = |name: &str, x: usize, y: usize| l[layer(name)][y * 32 + x];
+        assert!(at("Grass", 10, 10) > 200, "flat lowland is grass");
+        assert!(at("Rock", 24, 10) > 128, "the cliff is rock");
+        assert!(at("Sand", 3, 28) > 200, "the sand mask is sand");
+        assert!(at("Riverbed", 4, 10) > 30, "the channel is wet");
+        assert!(at("Riverbed", 10, 10) == 0 && at("Snow", 10, 10) == 0);
+    }
+
+    #[test]
+    fn snow_layer_follows_the_snow_line_and_the_node_settings() {
+        let e = tir_core::Extent::square(1000.0);
+        let h = tir_core::Field::from_fn(16, 16, e, |x, y| 3000.0 + (x + y) as f32 * 0.01);
+        let snowy = surface_layers(
+            &h,
+            "alpine",
+            Some(1000.0),
+            None,
+            None,
+            None,
+            None,
+            7,
+            1.0,
+            None,
+        );
+        assert!(snowy[layer("Snow")].iter().all(|&v| v > 240));
+        // The node's default snow line (9000) means no snow at all.
+        let reg = crate::registry();
+        let p = reg.schema("surface_colour").unwrap().default_params();
+        let none = surface_layers_for_node(&h, &p, [None; 4]);
+        assert!(none[layer("Snow")].iter().all(|&v| v == 0));
+    }
+
     #[test]
     fn ramp_interpolates() {
         let s = palette("greyscale");
@@ -408,63 +471,144 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The slope / height / wetness colour model shared with the viewport's default look.
-/// `wear`, `deposit`, `flow` are optional 0..1 masks; `snow_line_m` of `None` uses the biome.
-#[allow(clippy::too_many_arguments)]
-pub fn surface_colour(
-    height: &tir_core::Field,
-    biome: &str,
-    snow_line_m: Option<f32>,
-    flow: Option<&tir_core::Field>,
-    deposit: Option<&tir_core::Field>,
-    wear: Option<&tir_core::Field>,
-    bare_sand: Option<&tir_core::Field>,
+/// Paint layers of the surface model, as Unreal paint-layer (weightmap) names. Every pixel's
+/// weights over these layers sum to 1.
+pub const SURFACE_LAYERS: [&str; 7] =
+    ["Grass", "Soil", "Scree", "Rock", "Riverbed", "Snow", "Sand"];
+const GRASS: usize = 0;
+const SOIL: usize = 1;
+const SCREE: usize = 2;
+const ROCK: usize = 3;
+const RIVERBED: usize = 4;
+const SNOW: usize = 5;
+const SAND: usize = 6;
+
+/// What the surface model does at a pixel: pull the surface `t` of the way towards a layer's
+/// colour, or shade it. The colour brush mixes colours; the weight brush tracks how much of
+/// each layer is showing, so paint layers and colours come from one model.
+trait Brush {
+    fn mix(&mut self, layer: usize, colour: [f32; 3], t: f32);
+    fn shade(&mut self, f: f32);
+}
+
+struct ColourBrush([f32; 3]);
+
+impl Brush for ColourBrush {
+    fn mix(&mut self, _layer: usize, colour: [f32; 3], t: f32) {
+        self.0 = mix3(self.0, colour, t);
+    }
+    fn shade(&mut self, f: f32) {
+        self.0 = [self.0[0] * f, self.0[1] * f, self.0[2] * f];
+    }
+}
+
+/// Starts as all Grass (the colour brush starts at the low colour).
+struct WeightBrush([f32; SURFACE_LAYERS.len()]);
+
+impl Brush for WeightBrush {
+    fn mix(&mut self, layer: usize, _colour: [f32; 3], t: f32) {
+        let t = t.clamp(0.0, 1.0);
+        for w in self.0.iter_mut() {
+            *w *= 1.0 - t;
+        }
+        self.0[layer] += t;
+    }
+    fn shade(&mut self, _f: f32) {}
+}
+
+/// The slope / height / wetness surface model, set up once per field.
+struct SurfaceModel<'a> {
+    height: &'a tir_core::Field,
+    pal: Palette,
+    sand: [f32; 3],
+    wet_sand: [f32; 3],
+    snow: [f32; 3],
+    span: f32,
+    lo: f32,
+    snow_line: f32,
+    flow: Option<tir_core::Field>,
+    deposit: Option<&'a tir_core::Field>,
+    wear: Option<&'a tir_core::Field>,
+    bare_sand: Option<&'a tir_core::Field>,
     seed: u32,
     variation: f32,
     sea_level_m: Option<f32>,
-) -> ColourField {
-    let pal = biome_palette(biome);
-    let sand = lin([0.80, 0.72, 0.56]);
-    let wet_sand = lin([0.52, 0.44, 0.33]);
-    let (lo, hi) = height.min_max();
-    // Height bands are measured from the shore when there is a sea: the sea floor is not land.
-    let lo = sea_level_m.map_or(lo, |s| lo.max(s).min(hi));
-    let span = (hi - lo).max(1.0);
-    let snow_line = snow_line_m.unwrap_or(if pal.snow_share > 1.0 {
-        1e9
-    } else {
-        lo + span * pal.snow_share
-    });
-    let snow = lin([0.85, 0.87, 0.92]);
-    let (w, h) = (height.w, height.h);
-    // Flow is a thin line per cell; a 3×3 mean keeps channels continuous at preview resolution.
-    let flow_soft = flow.map(|m| {
-        tir_core::Field::from_fn(m.w, m.h, m.extent, |x, y| {
-            let mut sum = 0.0;
-            for dy in -1..=1i64 {
-                for dx in -1..=1i64 {
-                    sum += m.get_clamped(x as i64 + dx, y as i64 + dy);
+}
+
+impl<'a> SurfaceModel<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        height: &'a tir_core::Field,
+        biome: &str,
+        snow_line_m: Option<f32>,
+        flow: Option<&tir_core::Field>,
+        deposit: Option<&'a tir_core::Field>,
+        wear: Option<&'a tir_core::Field>,
+        bare_sand: Option<&'a tir_core::Field>,
+        seed: u32,
+        variation: f32,
+        sea_level_m: Option<f32>,
+    ) -> Self {
+        let pal = biome_palette(biome);
+        let (lo, hi) = height.min_max();
+        // Height bands are measured from the shore when there is a sea: the sea floor is not land.
+        let lo = sea_level_m.map_or(lo, |s| lo.max(s).min(hi));
+        let span = (hi - lo).max(1.0);
+        let snow_line = snow_line_m.unwrap_or(if pal.snow_share > 1.0 {
+            1e9
+        } else {
+            lo + span * pal.snow_share
+        });
+        // Flow is a thin line per cell; a 3×3 mean keeps channels continuous at preview resolution.
+        let flow = flow.map(|m| {
+            tir_core::Field::from_fn(m.w, m.h, m.extent, |x, y| {
+                let mut sum = 0.0;
+                for dy in -1..=1i64 {
+                    for dx in -1..=1i64 {
+                        sum += m.get_clamped(x as i64 + dx, y as i64 + dy);
+                    }
                 }
-            }
-            sum / 9.0
-        })
-    });
-    let flow = flow_soft.as_ref();
-    ColourField::from_fn(w, h, height.extent, |x, y| {
+                sum / 9.0
+            })
+        });
+        SurfaceModel {
+            height,
+            pal,
+            sand: lin([0.80, 0.72, 0.56]),
+            wet_sand: lin([0.52, 0.44, 0.33]),
+            snow: lin([0.85, 0.87, 0.92]),
+            span,
+            lo,
+            snow_line,
+            flow,
+            deposit,
+            wear,
+            bare_sand,
+            seed,
+            variation,
+            sea_level_m,
+        }
+    }
+
+    /// One pixel, in painting order. `b` starts at the low (Grass) colour.
+    fn paint<B: Brush>(&self, x: u32, y: u32, b: &mut B) {
+        let (pal, seed, variation) = (&self.pal, self.seed, self.variation);
+        let height = self.height;
+        let (w, h) = (height.w, height.h);
         let p = height.extent.world_at(x, y, w, h);
         let hm = height.get(x, y);
         let slope = height.slope_deg(x, y).to_radians();
-        let t = (hm - lo) / span;
+        let t = (hm - self.lo) / self.span;
         let n1 = (crate::noise::gradient(p[0] * 0.004, p[1] * 0.004, seed) * 0.6
             + crate::noise::gradient(p[0] * 0.02, p[1] * 0.02, seed ^ 0x9e37) * 0.4)
             * 0.5
             + 0.5;
         let fine = crate::noise::gradient(p[0] * 0.08, p[1] * 0.08, seed ^ 0x1234) * 0.5 + 0.5;
-        let dep = deposit.map(|m| m.get(x, y)).unwrap_or(0.0);
-        let wr = wear.map(|m| m.get(x, y)).unwrap_or(0.0);
-        let fl = flow.map(|m| m.get(x, y)).unwrap_or(0.0);
-        let mut c = mix3(
-            pal.low,
+        let dep = self.deposit.map(|m| m.get(x, y)).unwrap_or(0.0);
+        let wr = self.wear.map(|m| m.get(x, y)).unwrap_or(0.0);
+        let fl = self.flow.as_ref().map(|m| m.get(x, y)).unwrap_or(0.0);
+        b.mix(
+            SOIL,
             pal.mid,
             smoothstep(pal.veg.0, pal.veg.1, t + (n1 - 0.5) * 0.18 * variation),
         );
@@ -486,23 +630,22 @@ pub fn surface_colour(
             let gentle = 1.0 - smoothstep(0.25, 0.45, slope);
             let ochre = lin([0.50, 0.45, 0.22]);
             let dark = lin([0.15, 0.27, 0.10]);
-            let shade = 0.94 + 0.12 * id * variation;
-            c = [c[0] * shade, c[1] * shade, c[2] * shade];
-            c = mix3(
-                c,
+            b.shade(0.94 + 0.12 * id * variation);
+            b.mix(
+                GRASS,
                 ochre,
                 smoothstep(0.7, 0.85, id2) * 0.3 * gentle * variation,
             );
-            c = mix3(
-                c,
+            b.mix(
+                GRASS,
                 dark,
                 smoothstep(0.8, 0.92, id) * 0.45 * gentle * variation,
             );
         }
         // Deposits are soil: keep them in the low colour. Wear exposes rock.
-        c = mix3(c, pal.low, dep * 0.6);
-        c = mix3(
-            c,
+        b.mix(GRASS, pal.low, dep * 0.6);
+        b.mix(
+            SCREE,
             pal.scree,
             smoothstep(
                 pal.scree_at,
@@ -510,43 +653,158 @@ pub fn surface_colour(
                 slope + (n1 - 0.5) * 0.15 * variation,
             ),
         );
-        c = mix3(
-            c,
+        b.mix(
+            ROCK,
             pal.rock,
             smoothstep(pal.rock_at, pal.rock_at + 0.25, slope) + wr * 0.5,
         );
-        c = mix3(c, pal.dark, smoothstep(0.95, 1.3, slope) * 0.5);
+        b.mix(ROCK, pal.dark, smoothstep(0.95, 1.3, slope) * 0.5);
         // Channels are darker and wetter; valley floors a little lusher.
         let channel = smoothstep(0.55, 1.0, fl);
         let floor = smoothstep(0.3, 0.6, fl) * (1.0 - smoothstep(0.3, 0.6, slope));
-        c = mix3(c, pal.low, floor * 0.5);
-        c = mix3(c, pal.wet, channel * 0.6);
-        if snow_line < 1e8 {
-            let line = snow_line + (n1 - 0.5) * 120.0 * variation;
+        b.mix(GRASS, pal.low, floor * 0.5);
+        b.mix(RIVERBED, pal.wet, channel * 0.6);
+        if self.snow_line < 1e8 {
+            let line = self.snow_line + (n1 - 0.5) * 120.0 * variation;
             let sh = smoothstep(line - 60.0, line + 60.0, hm);
             let ss = 1.0 - smoothstep(0.65, 0.95, slope);
-            c = mix3(c, snow, sh * ss);
+            b.mix(SNOW, self.snow, sh * ss);
         }
         // Bare sand where the caller says so (dune crests, blowouts), whatever the biome.
-        if let Some(m) = bare_sand {
+        if let Some(m) = self.bare_sand {
             let s = m.get(x, y).clamp(0.0, 1.0);
             let tone = 0.92 + 0.16 * n1;
-            c = mix3(c, [sand[0] * tone, sand[1] * tone, sand[2] * tone], s);
+            let sand = self.sand;
+            b.mix(SAND, [sand[0] * tone, sand[1] * tone, sand[2] * tone], s);
         }
-        if let Some(sea) = sea_level_m {
+        if let Some(sea) = self.sea_level_m {
             // Beach: a sand band just above the water, wider on gentle ground; wet at the edge.
             let gentle = 1.0 - smoothstep(0.15, 0.4, slope);
             // Scaled by the relief so a flat plain is not all beach.
-            let width = (span * 0.006).clamp(2.0, 12.0) * (0.4 + 0.6 * gentle);
+            let width = (self.span * 0.006).clamp(2.0, 12.0) * (0.4 + 0.6 * gentle);
             let beach = smoothstep(sea - 2.0, sea + 1.0, hm)
                 * (1.0 - smoothstep(sea + width, sea + width * 2.0, hm));
-            let b = beach * (0.4 + 0.6 * gentle);
-            c = mix3(c, sand, b);
-            c = mix3(c, wet_sand, smoothstep(sea + 3.0, sea - 1.0, hm) * beach);
+            let bb = beach * (0.4 + 0.6 * gentle);
+            b.mix(SAND, self.sand, bb);
+            b.mix(
+                SAND,
+                self.wet_sand,
+                smoothstep(sea + 3.0, sea - 1.0, hm) * beach,
+            );
         }
-        let v = 0.9 + 0.2 * fine * variation;
-        [c[0] * v, c[1] * v, c[2] * v, 1.0]
+        b.shade(0.9 + 0.2 * fine * variation);
+    }
+}
+
+/// The slope / height / wetness colour model shared with the viewport's default look.
+/// `wear`, `deposit`, `flow` are optional 0..1 masks; `snow_line_m` of `None` uses the biome.
+#[allow(clippy::too_many_arguments)]
+pub fn surface_colour(
+    height: &tir_core::Field,
+    biome: &str,
+    snow_line_m: Option<f32>,
+    flow: Option<&tir_core::Field>,
+    deposit: Option<&tir_core::Field>,
+    wear: Option<&tir_core::Field>,
+    bare_sand: Option<&tir_core::Field>,
+    seed: u32,
+    variation: f32,
+    sea_level_m: Option<f32>,
+) -> ColourField {
+    let m = SurfaceModel::new(
+        height,
+        biome,
+        snow_line_m,
+        flow,
+        deposit,
+        wear,
+        bare_sand,
+        seed,
+        variation,
+        sea_level_m,
+    );
+    ColourField::from_fn(height.w, height.h, height.extent, |x, y| {
+        let mut b = ColourBrush(m.pal.low);
+        m.paint(x, y, &mut b);
+        [b.0[0], b.0[1], b.0[2], 1.0]
     })
+}
+
+/// The same model as `surface_colour`, as paint-layer weights: one 8-bit image per entry of
+/// `SURFACE_LAYERS` (row-major, the height's size). Weights at a pixel sum to 255 give or
+/// take rounding, so a game engine's weight blending shows what the colour preview shows.
+#[allow(clippy::too_many_arguments)]
+pub fn surface_layers(
+    height: &tir_core::Field,
+    biome: &str,
+    snow_line_m: Option<f32>,
+    flow: Option<&tir_core::Field>,
+    deposit: Option<&tir_core::Field>,
+    wear: Option<&tir_core::Field>,
+    bare_sand: Option<&tir_core::Field>,
+    seed: u32,
+    variation: f32,
+    sea_level_m: Option<f32>,
+) -> Vec<Vec<u8>> {
+    use rayon::prelude::*;
+    const N: usize = SURFACE_LAYERS.len();
+    let m = SurfaceModel::new(
+        height,
+        biome,
+        snow_line_m,
+        flow,
+        deposit,
+        wear,
+        bare_sand,
+        seed,
+        variation,
+        sea_level_m,
+    );
+    let w = height.w as usize;
+    let mut px = vec![[0u8; N]; w * height.h as usize];
+    px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, out) in row.iter_mut().enumerate() {
+            let mut b = WeightBrush([0.0; N]);
+            b.0[GRASS] = 1.0;
+            m.paint(x as u32, y as u32, &mut b);
+            for (o, v) in out.iter_mut().zip(b.0) {
+                *o = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    });
+    (0..N).map(|k| px.iter().map(|p| p[k]).collect()).collect()
+}
+
+/// `surface_colour` node settings: (biome, snow line, seed, variation, sea level).
+fn surface_settings(p: &Params) -> (&str, Option<f32>, u32, f32, Option<f32>) {
+    let snow = p_f32(p, "snow_line");
+    // 9000 means no snow at all (the biome default only applies to the viewport's look).
+    let snow = if snow >= 8999.0 {
+        Some(1.0e9)
+    } else {
+        Some(snow)
+    };
+    (
+        p_str(p, "biome"),
+        snow,
+        p_seed(p, "seed"),
+        p_f32(p, "variation"),
+        Some(p_f32(p, "sea_level")).filter(|v| *v > -9998.0),
+    )
+}
+
+/// Paint layers for a `surface_colour` node with these parameters and inputs (the node's
+/// optional masks in pin order: flow, deposit, wear, sand).
+pub fn surface_layers_for_node(
+    height: &tir_core::Field,
+    p: &Params,
+    masks: [Option<&tir_core::Field>; 4],
+) -> Vec<Vec<u8>> {
+    let (biome, snow, seed, variation, sea) = surface_settings(p);
+    let [flow, deposit, wear, sand] = masks;
+    surface_layers(
+        height, biome, snow, flow, deposit, wear, sand, seed, variation, sea,
+    )
 }
 
 node!(
@@ -612,20 +870,18 @@ node!(
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
-        let snow = p_f32(p, "snow_line");
-        // 9000 means no snow at all (the biome default only applies to the viewport's look).
-        let snow = if snow >= 8999.0 { Some(1.0e9) } else { Some(snow) };
+        let (biome, snow, seed, variation, sea) = surface_settings(p);
         let c = surface_colour(
             src,
-            p_str(p, "biome"),
+            biome,
             snow,
             opt_field(inputs, 1).map(|f| &**f),
             opt_field(inputs, 2).map(|f| &**f),
             opt_field(inputs, 3).map(|f| &**f),
             opt_field(inputs, 4).map(|f| &**f),
-            p_seed(p, "seed"),
-            p_f32(p, "variation"),
-            Some(p_f32(p, "sea_level")).filter(|v| *v > -9998.0),
+            seed,
+            variation,
+            sea,
         );
         Ok(vec![Value::Colour(Arc::new(c))])
     }

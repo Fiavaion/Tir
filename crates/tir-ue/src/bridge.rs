@@ -25,6 +25,9 @@ pub struct PushManifest {
     pub project: String,
     /// Seconds since the Unix epoch.
     pub time: u64,
+    /// Paint layers sent with this push (their files are listed in the sidecar).
+    #[serde(default)]
+    pub paint_layers: Vec<String>,
 }
 
 /// What Unreal answered.
@@ -38,6 +41,9 @@ pub struct Ack {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub layers: Vec<String>,
+    /// Paint layers the editor applied to the landscape (material layers).
+    #[serde(default)]
+    pub paint_layers: Vec<String>,
     #[serde(default)]
     pub time: u64,
 }
@@ -217,6 +223,7 @@ mod tests {
             fit: false,
             project: "x".into(),
             time: 0,
+            paint_layers: vec!["Grass".into()],
         };
         write_latest(&d, &m).unwrap();
         assert_eq!(read_latest(&d).unwrap(), m);
@@ -230,11 +237,12 @@ mod tests {
         assert!(d.join("push-3").exists() && d.join("push-4").exists());
         std::fs::write(
             d.join("ack.json"),
-            r#"{"seq": 1, "ok": true, "message": "m", "warnings": ["w"], "layers": ["a"]}"#,
+            r#"{"seq": 1, "ok": true, "message": "m", "warnings": ["w"], "layers": ["a"], "paint_layers": ["Grass", "Rock"]}"#,
         )
         .unwrap();
         let a = read_ack(&d).unwrap();
         assert!(a.ok && a.seq == 1 && a.warnings == vec!["w"]);
+        assert_eq!(a.paint_layers, vec!["Grass", "Rock"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

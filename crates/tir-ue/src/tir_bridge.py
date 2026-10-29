@@ -58,16 +58,18 @@ def process_once(folder=None, force=False):
     if not force and seq == STATE["seq"]:
         return None
     STATE["seq"] = seq
-    sidecar = os.path.join(folder, latest["sidecar"])
-    log("push %s: %s (fit=%s)" % (seq, sidecar, latest.get("fit")))
-    ack = {"seq": seq, "ok": False, "message": "", "warnings": [], "layers": []}
+    ack = {"seq": seq, "ok": False, "message": "", "warnings": [], "layers": [], "paint_layers": []}
     try:
         del tir_import.LOG[:]
+        # latest.json is untrusted input: its sidecar must be a file inside the bridge folder.
+        sidecar = tir_import.inside(folder, str(latest.get("sidecar", "")))
+        log("push %s: %s (fit=%s)" % (seq, sidecar, latest.get("fit")))
         info = tir_import.do_import(sidecar, os.path.join(folder, "tir_import.log"), fit=bool(latest.get("fit")))
         ack["ok"] = bool(info.get("ok"))
         ack["message"] = info.get("message", "")
         ack["warnings"] = info.get("warnings", [])
         ack["layers"] = info.get("layers", [])
+        ack["paint_layers"] = info.get("paint_layers", [])
     except Exception:
         ack["message"] = "exception: " + traceback.format_exc().splitlines()[-1]
         log(traceback.format_exc())
