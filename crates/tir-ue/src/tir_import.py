@@ -182,18 +182,80 @@ def warn_z_range(land, meta):
     return None
 
 
+def landscape_quads(land):
+    """Quads per side (X, Y) of the landscape, from its bounds and scale. Student landscapes are
+    often not the push size and not square."""
+    _, ext = land.get_actor_bounds(False)
+    s = land.get_actor_transform().scale3d
+    return max(1, int(round(ext.x * 2.0 / s.x))), max(1, int(round(ext.y * 2.0 / s.y)))
+
+
 def fit_landscape(land, meta):
-    """Move and scale the landscape to the sidecar's recommended transform (explicit choice)."""
+    """Move and scale the landscape so it covers exactly the terrain's extent and Z range (explicit
+    choice). Each axis is scaled from the landscape's own vertex count, since the patch is sampled
+    in world space. Returns warnings for the ack."""
     ue = meta["ue"]
+    size = [float(v) * 100.0 for v in meta["extent"]["size_m"]]
+    qx, qy = landscape_quads(land)
     loc = land.get_actor_location()
     land.set_actor_transform(unreal.Transform(
         unreal.Vector(loc.x, loc.y, float(ue["location_z_cm"])), unreal.Rotator(0, 0, 0),
-        unreal.Vector(float(ue["xy_scale"]), float(ue["xy_scale"]), float(ue["z_scale"]))), False, False)
-    log("fitted landscape to the terrain: %s" % land.get_actor_transform())
+        unreal.Vector(size[0] / qx, size[1] / qy, float(ue["z_scale"]))), False, False)
+    log("fitted landscape (%d x %d quads) to the terrain: %s" % (qx, qy, land.get_actor_transform()))
+    warnings = []
+    push = int(ue["layout"]["vertices"]) - 1
+    if qx != qy:
+        warnings.append("the landscape is %d x %d vertices, not square; it was stretched to cover the "
+                        "terrain (cells %.1f x %.1f m)" % (qx + 1, qy + 1, size[0] / qx / 100.0, size[1] / qy / 100.0))
+    if min(qx, qy) < push:
+        warnings.append("the landscape has %d x %d vertices but the terrain was sent at %d x %d; Unreal keeps "
+                        "only its own vertices, so detail is lost. Make a %d x %d landscape for full detail"
+                        % (qx + 1, qy + 1, push + 1, push + 1, push + 1, push + 1))
+    for w in warnings:
+        log("WARNING: " + w)
+    return warnings
+
+
+def frame_camera(land, meta):
+    """Point the editor camera at the fitted terrain from a high oblique corner, since a fitted
+    landscape is usually kilometres from wherever the camera was."""
+    size = [float(v) * 100.0 for v in meta["extent"]["size_m"]]
+    lo, hi = float(meta["height_min_m"]) * 100.0, float(meta["height_max_m"]) * 100.0
+    o = land.get_actor_location()
+    centre = unreal.Vector(o.x + size[0] / 2.0, o.y + size[1] / 2.0, (lo + hi) / 2.0)
+    d = max(size[0], size[1])
+    eye = unreal.Vector(centre.x - d * 0.75, centre.y - d * 0.75, hi + d * 0.45)
+    rot = unreal.MathLibrary.find_look_at_rotation(eye, centre)
+    unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).set_level_viewport_camera_info(eye, rot)
+    log("framed the camera on the terrain")
+
+
+def no_layer_dialog():
+    """In the windowed editor, creating the patch's edit layer opens a modal "Insert New Landscape
+    Edit Layer" dialog that blocks the bridge until someone clicks Complete. Switch the setting off
+    for the import and return a function that restores the user's value."""
+    try:
+        # LandscapeSettings is not a Python class and the property only answers to its C++ name.
+        cdo = unreal.find_object(None, "/Script/Landscape.Default__LandscapeSettings")
+        key = "bShowDialogForAutomaticLayerCreation"
+        was = cdo.get_editor_property(key)
+        cdo.set_editor_property(key, False)
+        return lambda: cdo.set_editor_property(key, was)
+    except Exception as e:
+        log("could not switch off the edit-layer dialog: %s" % e)
+        return lambda: None
 
 
 def apply_patch(land, tex, meta, world):
     """Primary path: a LandscapeTexturePatch on its own edit layer (non-destructive)."""
+    restore = no_layer_dialog()
+    try:
+        _apply_patch(land, tex, meta, world)
+    finally:
+        restore()
+
+
+def _apply_patch(land, tex, meta, world):
     ext_cm = [float(v) * 100.0 for v in meta["extent"]["size_m"]]
     lo, hi = float(meta["height_min_m"]), float(meta["height_max_m"])
     span = max(hi - lo, 1e-6)
@@ -307,7 +369,8 @@ def do_import(sidecar, log_path, fit=False):
     land = lands[0]
     log("using landscape %s" % land.get_name())
     if fit:
-        step("fit landscape", lambda: fit_landscape(land, meta))
+        info["warnings"] += step("fit landscape", lambda: fit_landscape(land, meta), []) or []
+        step("frame camera", lambda: frame_camera(land, meta))
     w = warn_z_range(land, meta)
     if w:
         info["warnings"].append(w)

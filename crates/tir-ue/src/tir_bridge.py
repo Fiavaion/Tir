@@ -101,7 +101,14 @@ def export_landscape(folder, req):
         land.force_layers_full_update()
     except Exception as e:
         log("force_layers_full_update: %s" % e)
-    rt = unreal.RenderingLibrary.create_render_target2d(world, res, res, unreal.TextureRenderTargetFormat.RTF_RGBA16F)
+    # The export fills the render target with the whole landscape, so keep its aspect: `res` is the long side.
+    size_m, origin_m = landscape_size_m(land)
+    w, h = res, res
+    if size_m[0] > size_m[1]:
+        h = max(2, int(round(res * size_m[1] / size_m[0])))
+    elif size_m[1] > size_m[0]:
+        w = max(2, int(round(res * size_m[0] / size_m[1])))
+    rt = unreal.RenderingLibrary.create_render_target2d(world, w, h, unreal.TextureRenderTargetFormat.RTF_RGBA16F)
     ok = False
     for attempt in range(4):
         ok = land.landscape_export_heightmap_to_render_target(rt, True)
@@ -115,9 +122,8 @@ def export_landscape(folder, req):
             pass
     unreal.RenderingLibrary.export_render_target(world, rt, out, "landscape.exr")
     t = land.get_actor_transform()
-    size_m, origin_m = landscape_size_m(land)
     side = {
-        "generator": "unreal-landscape", "format": "exr-rg16", "width": res, "height": res,
+        "generator": "unreal-landscape", "format": "exr-rg16", "width": w, "height": h,
         "extent": {"origin_m": origin_m, "size_m": size_m},
         "z_cm": t.translation.z, "scale_z": t.scale3d.z, "xy_scale": t.scale3d.x,
         "landscape": land.get_name(), "seq": req.get("seq"), "layers": tir_import.layer_names(land),
@@ -125,7 +131,7 @@ def export_landscape(folder, req):
     with open(os.path.join(out, "landscape.json"), "w") as fh:
         json.dump(side, fh, indent=1)
     info["ok"] = bool(ok) and os.path.exists(os.path.join(out, "landscape.exr"))
-    info["message"] = ("exported %s at %d x %d" % (land.get_name(), res, res)) if info["ok"] else "export failed"
+    info["message"] = ("exported %s at %d x %d" % (land.get_name(), w, h)) if info["ok"] else "export failed"
     return info
 
 
