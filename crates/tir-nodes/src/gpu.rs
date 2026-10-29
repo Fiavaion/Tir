@@ -253,20 +253,31 @@ pub fn hydraulic(
 /// Steps between lake refreshes, as in the CPU reference.
 const LAKE_EVERY: u32 = 16;
 
-/// Depth of standing water over `h`: the sink-filled surface minus the ground.
-fn lake_depth(w: u32, h: u32, extent: tir_core::Extent, ground: Vec<f32>) -> Vec<f32> {
+/// Most storage buffers one fluvial kernel binds (fluvial_coef).
+const FLUVIAL_STORAGE_BUFFERS: u32 = 11;
+
+/// Routing offset over `h`: the drainage surface (hollows and flats drained along natural
+/// courses, low relief laid over gentle ground) minus the ground. Negative where the relief
+/// dips below the ground.
+fn lake_depth(
+    w: u32,
+    h: u32,
+    extent: tir_core::Extent,
+    ground: Vec<f32>,
+    noise: &crate::simulate::flow::DrainageNoise,
+) -> Vec<f32> {
     let f = Field {
         w,
         h,
         extent,
         data: ground,
     };
-    let filled = crate::simulate::flow::fill_sinks(&f, 0.01);
+    let filled = crate::simulate::flow::drainage_surface_with(&f, noise);
     filled
         .data
         .iter()
         .zip(&f.data)
-        .map(|(&a, &b)| (a - b).max(0.0))
+        .map(|(&a, &b)| a - b)
         .collect()
 }
 
@@ -291,6 +302,12 @@ pub fn erosion(
     let gpu = tir_hal::gpu(ctx)?;
     let n = src.data.len();
     if steps == 0 || (n as u64) * 4 > max_buffer_bytes(gpu) {
+        return None;
+    }
+    // A device made with wgpu's default limits (8 storage buffers per stage) cannot build the
+    // fluvial pipelines: the dispatches fail validation and the read-backs return buffers no
+    // kernel wrote. Refuse up front so the caller runs the CPU reference.
+    if gpu.device.limits().max_storage_buffers_per_shader_stage < FLUVIAL_STORAGE_BUFFERS {
         return None;
     }
     let (w, hh) = (src.w, src.h);
@@ -356,15 +373,21 @@ pub fn erosion(
     let deposit = s.zeros(n);
     // Doubling levels needed last step: flow paths change slowly, so it is a good first guess.
     let mut guess = 8u32;
+    let noise = crate::simulate::flow::DrainageNoise::new(
+        w,
+        hh,
+        src.extent,
+        crate::simulate::flow::DRAINAGE_SEED,
+    );
     for step in 0..steps {
         if ctx.cancel.is_cancelled() {
             return None;
         }
-        // Water leaves closed hollows: routing runs over the sink-filled surface, refreshed
+        // Water leaves closed hollows: routing runs over the drainage surface, refreshed
         // every few steps from the current heights exactly as in the reference.
         if step % LAKE_EVERY == 0 {
             let cur = s.read(&h_a).ok()?;
-            s.write(&lake, &lake_depth(w, hh, src.extent, cur));
+            s.write(&lake, &lake_depth(w, hh, src.extent, cur, &noise));
         }
         s.dispatch(
             "fluvial_rcv",
@@ -716,6 +739,40 @@ mod tests {
         assert!(cut_corr > 0.95, "erosion pattern correlation {cut_corr}");
         assert!(area_corr > 0.75, "drainage area correlation {area_corr}");
         assert!(wear_corr > 0.95, "wear correlation {wear_corr}");
+    }
+
+    #[test]
+    fn erosion_declines_a_device_with_default_limits() {
+        // The app once made its device with wgpu's default limits; erosion must hand back None
+        // (CPU fallback) rather than buffers no kernel wrote.
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits::default(),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(device.limits().max_storage_buffers_per_shader_stage < FLUVIAL_STORAGE_BUFFERS);
+        let be: Arc<dyn tir_core::node::Backend> = Arc::new(tir_hal::GpuBackend::from_device(
+            device,
+            queue,
+            "default limits".into(),
+        ));
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 64,
+            h: 64,
+            extent: Extent::square(4000.0),
+            cancel: &cancel,
+            backend: Some(&be),
+            project_dir: None,
+        };
+        let (src, p) = erosion_case(&ctx);
+        assert!(erosion(&ctx, &src, &p, 10_000.0, 4, None).is_none());
     }
 
     #[test]

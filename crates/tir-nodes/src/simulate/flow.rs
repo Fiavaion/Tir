@@ -4,11 +4,12 @@
 
 use crate::shapes::node;
 use crate::util::*;
+use rayon::prelude::*;
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 use tir_core::{
-    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
-    Unit, Value,
+    CookCtx, CookError, DataKind, Extent, Field, NodeImpl, NodeSchema, ParamSchema, Params,
+    PinSchema, Unit, Value,
 };
 
 /// Heap key for Priority-Flood: height in the high half (f32 bits mapped so integer order is
@@ -83,9 +84,159 @@ pub fn fill_sinks(f: &Field, epsilon: f32) -> Field {
     }
 }
 
+/// Seed of the noise that steers water across flat ground. Fixed, so a terrain always drains
+/// the same way; the noise is a function of world position only.
+pub const DRAINAGE_SEED: u32 = 0x7269_7672;
+
+/// Wavelength of the meanders water takes across flats (metres).
+const MEANDER_M: f32 = 500.0;
+/// Height of the low relief laid over the ground for routing (metres).
+const RELIEF_M: f32 = 6.0;
+/// Rise of a drained flat per cell of distance from its outlet (metres).
+const FLAT_RISE: f32 = 0.02;
+
+/// The world-position noise [`drainage_surface`] lays over a grid. It depends only on the grid,
+/// so a simulation that drains the same grid many times builds it once.
+pub struct DrainageNoise {
+    relief: Vec<f32>,
+    pot: Vec<f32>,
+}
+
+impl DrainageNoise {
+    pub fn new(w: u32, h: u32, extent: Extent, seed: u32) -> Self {
+        let mpp = extent.metres_per_px(w).max(1e-6);
+        let fr = |seed| crate::noise::Fractal {
+            octaves: 2,
+            lacunarity: 2.0,
+            gain: 0.4,
+            seed,
+        };
+        let (relief, flat) = (fr(seed), fr(seed ^ 0x5bd1_e995));
+        // Potential in cells. Its slope often exceeds the distance's one cell per cell: the
+        // noise, not the grid, has to decide the course.
+        let amp = MEANDER_M / mpp * 3.0;
+        let at = |i: usize| {
+            let p = extent.world_at(i as u32 % w, i as u32 / w, w, h);
+            (p[0] / MEANDER_M, p[1] / MEANDER_M)
+        };
+        let n = (w * h) as usize;
+        DrainageNoise {
+            relief: (0..n)
+                .into_par_iter()
+                .map(|i| {
+                    let (u, v) = at(i);
+                    RELIEF_M * relief.fbm(u, v)
+                })
+                .collect(),
+            pot: (0..n)
+                .into_par_iter()
+                .map(|i| {
+                    let (u, v) = at(i);
+                    amp * flat.fbm(u, v)
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Surface for steepest-descent (D8) routing that drains every hollow and flat along a natural
+/// course: the ground with a few metres of low relief laid over it, with every hollow and flat
+/// raised very slightly towards its outlet.
+///
+/// Priority-Flood with a constant epsilon (Barnes et al. 2014) raises a flat by one step per
+/// cell of distance from its outlet. Steepest descent on that distance runs in straight lines
+/// along the grid axes and diagonals, joined by 45° and 90° turns, whatever the shape of the
+/// ground: the long ruled lines across valley floors and through hollows. Here each step's rise
+/// is the step length plus the change in a smooth noise potential (world coordinates, seeded by
+/// the noise's seed), eased towards a small floor where the noise falls faster than the
+/// distance rises. The flat's surface is then roughly distance + noise: every cell still drains
+/// to the outlet through the cell that flooded it, but the gradient swings smoothly, and water
+/// crossing the flat meanders instead of ruling lines. The low relief (`RELIEF_M`) does the
+/// same on slopes of a degree or two, where steepest descent on a smooth plane also rules
+/// straight lines; on steeper ground it changes nothing.
+pub fn drainage_surface(f: &Field, seed: u32) -> Field {
+    drainage_surface_with(f, &DrainageNoise::new(f.w, f.h, f.extent, seed))
+}
+
+/// [`drainage_surface`] with the noise built in advance.
+pub fn drainage_surface_with(f: &Field, noise: &DrainageNoise) -> Field {
+    let (w, h) = (f.w as usize, f.h as usize);
+    let n = w * h;
+    let pot = &noise.pot;
+    let ground: Vec<f32> = f
+        .data
+        .iter()
+        .zip(&noise.relief)
+        .map(|(a, b)| a + b)
+        .collect();
+    let mut out = vec![f32::INFINITY; n];
+    let mut done = vec![false; n];
+    let mut heap = BinaryHeap::new();
+    for i in 0..n {
+        let (x, y) = (i % w, i / w);
+        if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+            out[i] = ground[i];
+            done[i] = true;
+            heap.push(flood_key(out[i], i));
+        }
+    }
+    while let Some(Reverse(key)) = heap.pop() {
+        let i = (key & 0xffff_ffff) as usize;
+        let ch = out[i];
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        for dy in -1..=1i64 {
+            for dx in -1..=1i64 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                    continue;
+                }
+                let j = ny as usize * w + nx as usize;
+                if done[j] {
+                    continue;
+                }
+                done[j] = true;
+                let step = if dx != 0 && dy != 0 {
+                    std::f32::consts::SQRT_2
+                } else {
+                    1.0
+                };
+                // Where the noise falls faster than the distance rises, the rise eases smoothly
+                // towards a floor instead of being clipped: a clipped rise is a constant, and a
+                // constant rise brings the ruled lines back. The floor keeps every cell strictly
+                // above the cell it drains to (FLAT_RISE * 0.15 is 3 mm; f32 resolves that at
+                // 9 km).
+                let r = step + pot[j] - pot[i];
+                let knee = 0.5 * step;
+                // The eased rise never exceeds max(r, knee): ground above that wins outright.
+                let cand = if ground[j] >= ch + FLAT_RISE * r.max(knee) {
+                    ground[j]
+                } else {
+                    let rise = if r >= knee {
+                        r
+                    } else {
+                        (knee * ((r - knee) / knee).exp()).max(0.15 * step)
+                    };
+                    ground[j].max(ch + FLAT_RISE * rise)
+                };
+                out[j] = cand;
+                heap.push(flood_key(cand, j));
+            }
+        }
+    }
+    Field {
+        w: f.w,
+        h: f.h,
+        extent: f.extent,
+        data: out,
+    }
+}
+
 /// Contributing area in cells (each cell contributes 1 plus everything upstream).
 pub fn flow_accumulation(f: &Field, multi: bool) -> Field {
-    let filled = fill_sinks(f, 1e-4);
+    let filled = drainage_surface(f, DRAINAGE_SEED);
     let (w, h) = (filled.w as usize, filled.h as usize);
     let n = w * h;
     let mut order: Vec<usize> = (0..n).collect();
@@ -201,7 +352,7 @@ node!(
 );
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tir_core::Extent;
 
@@ -215,6 +366,85 @@ mod tests {
         assert_eq!(out.get(3, 3), 10.0);
         assert_eq!(out.get(4, 3), 10.0);
         assert_eq!(out.get(0, 0), 10.0);
+    }
+
+    /// Longest run of `chan` cells along one grid axis or diagonal.
+    pub(crate) fn longest_grid_line(chan: &[bool], w: usize, h: usize) -> usize {
+        let mut best = 0;
+        for (dx, dy) in [(1i64, 0i64), (0, 1), (1, 1), (1, -1)] {
+            for i in 0..w * h {
+                let (x, y) = ((i % w) as i64, (i / w) as i64);
+                let (px, py) = (x - dx, y - dy);
+                let starts = px < 0
+                    || py < 0
+                    || px >= w as i64
+                    || py >= h as i64
+                    || !chan[py as usize * w + px as usize];
+                if !chan[i] || !starts {
+                    continue;
+                }
+                let (mut x, mut y, mut n) = (x, y, 0);
+                while x >= 0 && y >= 0 && x < w as i64 && y < h as i64 {
+                    if !chan[y as usize * w + x as usize] {
+                        break;
+                    }
+                    n += 1;
+                    x += dx;
+                    y += dy;
+                }
+                best = best.max(n);
+            }
+        }
+        best
+    }
+
+    /// A 4 km basin with a dead-flat floor (a filled hollow or a valley floor) draining through
+    /// a gap in its rim at the bottom edge.
+    pub(crate) fn flat_basin() -> Field {
+        Field::from_fn(200, 200, Extent::square(4000.0), |x, y| {
+            let (fx, fy) = (x as f32 / 200.0 - 0.5, y as f32 / 200.0 - 0.5);
+            let gap = (95..105).contains(&x) && y > 150;
+            if (fx * fx + fy * fy).sqrt() > 0.45 && !gap {
+                150.0
+            } else {
+                100.0
+            }
+        })
+    }
+
+    #[test]
+    fn water_crosses_a_flat_without_ruling_straight_lines() {
+        // Constant-epsilon filling drained this floor along dead-straight grid lines: a trunk
+        // running 80+ cells straight up from the outlet, fed by 45° diagonals.
+        let f = flat_basin();
+        let acc = flow_accumulation(&f, false);
+        let chan: Vec<bool> = acc.data.iter().map(|&a| a >= 300.0).collect();
+        assert!(chan.iter().filter(|&&c| c).count() > 100, "a channel forms");
+        let run = longest_grid_line(&chan, 200, 200);
+        assert!(run < 30, "straight run of {run} cells across the flat");
+        // Everything still drains: the outlet gathers most of the basin.
+        let outlet = (100..200).map(|y| acc.get(100, y)).fold(0.0f32, f32::max);
+        assert!(outlet > 15_000.0, "outlet drains {outlet} cells");
+    }
+
+    #[test]
+    fn drainage_surface_leads_every_cell_downhill() {
+        let f = flat_basin();
+        let r = drainage_surface(&f, DRAINAGE_SEED);
+        let w = 200usize;
+        for y in 1..199usize {
+            for x in 1..199usize {
+                let c = r.data[y * w + x];
+                let lower = (-1..=1i64).any(|dy| {
+                    (-1..=1i64).any(|dx| {
+                        r.data[(y as i64 + dy) as usize * w + (x as i64 + dx) as usize] < c
+                    })
+                });
+                assert!(lower, "pit at {x},{y}");
+            }
+        }
+        // Deterministic and a function of world position only.
+        assert_eq!(r.data, drainage_surface(&f, DRAINAGE_SEED).data);
     }
 
     #[test]

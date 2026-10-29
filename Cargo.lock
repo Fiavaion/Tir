@@ -3586,6 +3586,7 @@ dependencies = [
  "anyhow",
  "image",
  "png",
+ "pollster 1.0.1",
  "rayon",
  "tempfile",
  "tir-core",
@@ -3593,6 +3594,7 @@ dependencies = [
  "tir-io",
  "tir-kernels",
  "tir-ue",
+ "wgpu",
 ]
 
 [[package]]
