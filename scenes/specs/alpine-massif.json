@@ -87,7 +87,7 @@
    "surface_colour",
    {
     "biome": "alpine",
-    "snow_line": 2250,
+    "snow_line": 2050,
     "variation": 1.0
    }
   ]

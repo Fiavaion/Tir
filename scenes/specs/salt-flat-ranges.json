@@ -64,7 +64,7 @@
   "pan": [
    "clamp",
    {
-    "min": 120,
+    "min": 220,
     "max": 9000
    }
   ],
@@ -97,7 +97,7 @@
   "salt": [
    "sea",
    {
-    "level": 121,
+    "level": 221,
     "shore": 2
    }
   ],
@@ -107,7 +107,7 @@
     "biome": "desert",
     "snow_line": 9000,
     "variation": 0.8,
-    "sea_level": 121
+    "sea_level": 221
    }
   ]
  },

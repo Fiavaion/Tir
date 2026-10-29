@@ -67,6 +67,64 @@ pub(crate) fn receivers(h: &[f32], w: usize, hh: usize, mpp: f32) -> (Vec<u32>, 
     (rcv, dist)
 }
 
+/// Receiver of every cell for a simulation that routes over a surface refreshed only every
+/// few steps: steepest descent over `routed` (the current ground plus the routing offset from
+/// the last refresh) among the neighbours that came before the cell on the refreshed surface
+/// `key` (lower, ties by index). On the refresh step this is plain steepest descent over the
+/// refreshed surface, which has no pits. Between refreshes the ground moves a little: steepest
+/// descent alone then finds thousands of new pits (a lake's routing surface falls a couple of
+/// centimetres per cell, so any deposit on its floor makes one), every pit ends its drainage
+/// tree, and the outlet of a hollow stops seeing the hollow's water. Ordered by `key`, every
+/// cell keeps a way out (the neighbour it drained to at the refresh), the receivers can never
+/// form a loop, and a receiver may stand higher than the cell, which the incision treats as
+/// still water.
+pub(crate) fn receivers_ordered(
+    routed: &[f32],
+    key: &[f32],
+    w: usize,
+    hh: usize,
+    mpp: f32,
+) -> (Vec<u32>, Vec<f32>) {
+    let mut rcv = vec![0u32; w * hh];
+    let mut dist = vec![mpp; w * hh];
+    rcv.par_chunks_mut(w)
+        .zip(dist.par_chunks_mut(w))
+        .enumerate()
+        .for_each(|(y, (rrow, drow))| {
+            for x in 0..w {
+                let i = y * w + x;
+                let (hc, kc) = (routed[i], key[i]);
+                let mut best = i;
+                let mut best_s = f32::NEG_INFINITY;
+                let mut best_d = mpp;
+                for (dx, dy) in NB {
+                    let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= hh as i64 {
+                        continue;
+                    }
+                    let j = ny as usize * w + nx as usize;
+                    if key[j] > kc || (key[j] == kc && j > i) {
+                        continue;
+                    }
+                    let d = if dx != 0 && dy != 0 {
+                        mpp * std::f32::consts::SQRT_2
+                    } else {
+                        mpp
+                    };
+                    let s = (hc - routed[j]) / d;
+                    if s > best_s {
+                        best_s = s;
+                        best = j;
+                        best_d = d;
+                    }
+                }
+                rrow[x] = best as u32;
+                drow[x] = best_d;
+            }
+        });
+    (rcv, dist)
+}
+
 /// Topological order: every cell appears after its receiver (Braun & Willett's stack).
 pub(crate) fn stack(rcv: &[u32]) -> Vec<u32> {
     stack_segments(rcv).0
@@ -126,6 +184,14 @@ impl<T> SharedMut<T> {
     }
 }
 
+/// Steps between refreshes of the routing surface (Priority-Flood is serial and costs more
+/// than a step of the rest).
+pub const ROUTE_EVERY: u32 = 16;
+
+/// A hollow whose lowest way out is over the map edge drains off the map to its floor once the
+/// edge stands this far above it (more than the routing surface's low relief).
+pub const EDGE_SPILL_M: f32 = 12.0;
+
 pub struct FluvialParams {
     /// Incision coefficient K (m^(1−2m)/yr).
     pub k: f32,
@@ -181,12 +247,15 @@ pub fn fluvial(
         1.2
     };
     let mut sed = vec![0.0f32; n];
-    // Water leaves closed hollows: routing runs over the drainage surface (a sink-filled copy
-    // of the ground whose hollows and flats drain along natural courses) so basins drain
-    // through their lowest sill and the sill is cut down over time, instead of every hollow
-    // becoming a lake with nothing flowing out. The surface is refreshed every few steps;
-    // between refreshes its offset from the ground (`lake`) is carried along.
+    // Water leaves closed hollows: routing runs over the breached surface (the real ground,
+    // with each hollow draining along the lowest course out over its rim and flats draining
+    // along natural courses), so all of a basin's water reaches its outlet and the outlet is
+    // cut down over time while the slopes inside the basin are eroded like any other, instead
+    // of every hollow becoming a lake with nothing flowing out or a lid under which nothing is
+    // cut. The surface is refreshed every few steps; between refreshes its offset from the
+    // ground (`lake`) is carried along and the refreshed surface (`key`) orders the receivers.
     let mut lake = vec![0.0f32; n];
+    let mut key = vec![0.0f32; n];
     let noise = crate::simulate::flow::DrainageNoise::new(
         src.w,
         src.h,
@@ -195,8 +264,8 @@ pub fn fluvial(
     );
     for step in 0..steps {
         tick()?;
-        if step % 16 == 0 {
-            let filled = crate::simulate::flow::drainage_surface_with(
+        if step % ROUTE_EVERY == 0 {
+            let route = crate::simulate::flow::breached_surface_with(
                 &Field {
                     w: src.w,
                     h: src.h,
@@ -206,11 +275,12 @@ pub fn fluvial(
                 &noise,
             );
             lake.iter_mut()
-                .zip(filled.data.iter().zip(&h))
+                .zip(route.data.iter().zip(&h))
                 .for_each(|(l, (&f, &hh))| *l = f - hh);
+            key = route.data;
         }
         let routed: Vec<f32> = h.iter().zip(&lake).map(|(&v, &l)| v + l).collect();
-        let (rcv, dist) = receivers(&routed, w, hh, mpp);
+        let (rcv, dist) = receivers_ordered(&routed, &key, w, hh, mpp);
         let (order, segments) = stack_segments(&rcv);
         // Drainage area: donors before receivers.
         area.iter_mut().for_each(|a| *a = cell_area);
@@ -236,7 +306,21 @@ pub fn fluvial(
                 // SAFETY: `i` and `r` belong to this tree only; trees never share a cell, and
                 // `i != r` below so no two references alias.
                 if r == i {
-                    unsafe { *hp.at(i) += p.uplift * dt };
+                    // An outlet on the map edge. Where a hollow spills over the edge, the edge
+                    // cell is its sill, and the land beyond is taken to fall to the hollow's
+                    // floor (the height the breached surface gives the course there): the sill
+                    // is cut down by the hollow's water as an inside sill is. Without this the
+                    // edge would hold every such hollow at its spill height for ever.
+                    let (x, y) = (i % w, i / w);
+                    let edge = x == 0 || y == 0 || x == w - 1 || y == hh - 1;
+                    let up = before[i] + p.uplift * dt;
+                    let new = if edge && before[i] - key[i] > EDGE_SPILL_M {
+                        let f = p.k * hard[i] * area[i].powf(p.m) * dt / mpp;
+                        (up + f * key[i]) / (1.0 + f)
+                    } else {
+                        up
+                    };
+                    unsafe { *hp.at(i) = new };
                     continue;
                 }
                 let (hi, hr, si, sr, di) =
@@ -251,8 +335,9 @@ pub fn fluvial(
                 let roll =
                     1.0 - (1.0 - channel) * smoothstep(talus_rad + 0.09, talus_rad + 0.44, face);
                 let f = p.k * hard[i] * roll * area[i].powf(p.m) * dt / dist[i];
-                // Under a lake the receiver can stand higher than the cell: the water is
-                // still and nothing is cut, but sediment still passes through.
+                // In a hollow the receiver can stand higher than the cell (the course climbs
+                // to the outlet): the water is still and nothing is cut, but sediment still
+                // passes through.
                 let target = hr.min(before[i]);
                 let new = (before[i] + p.uplift * dt + f * target) / (1.0 + f);
                 let removed = (before[i] - new).max(0.0);
@@ -541,5 +626,90 @@ mod stability_tests {
         };
         let r = fluvial(&f, &p, 250000.0, 4, None, || Ok(())).unwrap();
         assert!(r.height.iter().all(|v| v.is_finite()));
+    }
+}
+
+#[cfg(test)]
+mod basin_tests {
+    use super::*;
+    use crate::simulate::flow::fill_sinks;
+    use tir_core::Extent;
+
+    fn params() -> FluvialParams {
+        FluvialParams {
+            k: 0.5 * 4e-5,
+            m: 0.5,
+            diffusion: 0.005,
+            talus_deg: 38.0,
+            deposition: 0.4,
+            uplift: 0.0,
+        }
+    }
+
+    fn deepest_hollow(f: &Field, h: &[f32]) -> f32 {
+        let f = Field {
+            data: h.to_vec(),
+            ..f.clone()
+        };
+        let filled = fill_sinks(&f, 0.0);
+        filled
+            .data
+            .iter()
+            .zip(&f.data)
+            .map(|(a, b)| a - b)
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_hollow_spilling_over_the_map_edge_is_cut_down_and_drains() {
+        // A cone-shaped hollow, 50 m cells, floor at 100 m; its lowest way out is over the
+        // north edge at 340 m. A fixed edge held it 240 m deep for ever.
+        let f = Field::from_fn(96, 96, Extent::square(4800.0), |x, y| {
+            let r = ((x as f32 - 48.0).powi(2) + (y as f32 - 40.0).powi(2)).sqrt();
+            100.0 + 6.0 * r
+        });
+        let before = deepest_hollow(&f, &f.data);
+        assert!(before > 230.0);
+        let r = fluvial(&f, &params(), 100_000.0, 60, None, || Ok(())).unwrap();
+        let after = deepest_hollow(&f, &r.height);
+        assert!(after < 0.5 * before, "hollow {before:.0} m -> {after:.0} m");
+        let sill = 48;
+        assert!(
+            f.data[sill] - r.height[sill] > 100.0,
+            "edge sill {} -> {}",
+            f.data[sill],
+            r.height[sill]
+        );
+    }
+
+    #[test]
+    fn the_outlet_of_a_dammed_valley_sees_all_its_water_and_is_cut() {
+        // A valley falling to the y = 0 edge at 6 %, dammed by a 200 m ridge across it at y = 40. With the
+        // routing surface refreshed only every 16 steps, deposits on the lake floor made pits
+        // that ended the drainage trees short of the dam, so on most steps the sill saw almost
+        // none of the valley's water.
+        let f = Field::from_fn(128, 128, Extent::square(6400.0), |x, y| {
+            let v = (x as f32 - 64.0).abs() * 50.0 * 0.15;
+            let base = y as f32 * 50.0 * 0.06 + v;
+            base + 200.0 * (-((y as f32 - 40.0) / 3.0).powi(2)).exp()
+        });
+        let mut p = params();
+        p.deposition = 0.7;
+        // 20 steps: the last is not a refresh step.
+        let r = fluvial(&f, &p, 20_000.0, 20, None, || Ok(())).unwrap();
+        let cell = 50.0f32 * 50.0;
+        // Everything above the dam drains through it.
+        let upstream = (87 * 128) as f32 * cell;
+        let through = (0..128)
+            .map(|x| r.area[36 * 128 + x])
+            .fold(0.0f32, f32::max);
+        assert!(
+            through > 0.9 * upstream,
+            "{:.0} of {:.0} cells pass the dam",
+            through / cell,
+            upstream / cell
+        );
+        let (sill0, sill1) = (f.get(64, 40), r.height[40 * 128 + 64]);
+        assert!(sill0 - sill1 > 50.0, "sill {sill0:.0} -> {sill1:.0}");
     }
 }

@@ -65,7 +65,7 @@ width = 12
 depth = 3
 valley = 0.2
 fill = 0.9
-lake_depth = 6.0
+lake_depth = 2.0
 
 [[nodes]]
 id = 7

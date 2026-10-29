@@ -9,7 +9,7 @@
   "ribs": ["ridged_noise", {"scale": 800, "height": 260, "octaves": 5, "seed": 4}],
   "sum3": ["blend", {"mode": "add", "amount": 0.7}],
   "warp": ["warp", {"strength": 350, "scale": 2600, "octaves": 2}],
-  "erosion": ["erosion", {"age": 80000, "strength": 0.8, "smoothing": 0.05, "talus": 33, "deposition": 0.5, "detail": 0.8}],
+  "erosion": ["erosion", {"age": 40000, "strength": 0.8, "smoothing": 0.05, "talus": 33, "deposition": 0.5, "detail": 0.8}],
   "fine": ["fractal_noise", {"height": 7, "octaves": 4, "scale": 160, "seed": 31}],
   "detail": ["blend", {"mode": "add"}],
   "colour": ["surface_colour", {"biome": "volcanic", "snow_line": 9000, "variation": 1.0}]},

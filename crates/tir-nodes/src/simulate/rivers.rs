@@ -3,7 +3,7 @@
 
 use crate::geology::nearest_to;
 use crate::shapes::node;
-use crate::simulate::flow::{DRAINAGE_SEED, breached_surface, fill_sinks};
+use crate::simulate::flow::{DRAINAGE_SEED, breached_surface, fill_sinks, fill_sinks_to};
 use crate::simulate::fluvial::{receivers, stack};
 use crate::util::*;
 use rayon::prelude::*;
@@ -15,6 +15,12 @@ use tir_core::{
 fn vw_of(half_width: f32, valley: f32) -> f32 {
     half_width * (1.0 + 12.0 * valley)
 }
+
+/// Walls of a cut through a rim rise this much steeper than the land around it (smoothed
+/// slope), between `WALL_MIN` and `WALL_MAX` (radians).
+const WALL_OVER_LAND: f32 = 1.5;
+const WALL_MIN: f32 = 0.24; // 14°
+const WALL_MAX: f32 = 1.05; // 60°
 
 /// No lake at this cell (see [`lakes`]).
 const NO_LAKE: u32 = u32::MAX;
@@ -132,6 +138,37 @@ fn settle_downstream(level: &mut [f32], inside: &[bool], rcv: &[u32], order: &[u
             level[r] = level[r].min(level[i]);
         }
     }
+}
+
+/// Deepest dent in a river's water that [`settle_dents`] fills (metres).
+const DENT_M: f32 = 1.0;
+/// Deepest hole beside a river that the sea may leave below the river's water (metres).
+const SEA_DENT_M: f32 = 5.0;
+
+/// Smoothing the water along a course and holding a lake flat can leave a few wet cells a few
+/// centimetres below every way out (a channel cell just upstream of a lake, a channel cell
+/// beside a lake's shore): water that would have to climb to leave. Such a dent, up to `max`
+/// deep, fills to its spill height and stands there as a tiny pool. The way out is over the
+/// top surface (the water where wet, else the ground) to the border or an `outlets` cell (a
+/// lake). `only`: the cells that may be filled (all wet cells when `None`).
+fn settle_dents(
+    mut water: Field,
+    ground: &Field,
+    outlets: &[bool],
+    only: Option<&[bool]>,
+    max: f32,
+) -> Field {
+    let wet = |w: f32, g: f32| w > g + 0.05;
+    let top = zip(&water, ground, f32::max);
+    let out = fill_sinks_to(&top, 0.0, outlets);
+    for (i, v) in water.data.iter_mut().enumerate() {
+        let climb = out.data[i] - top.data[i];
+        let may = only.is_none_or(|o| o[i]);
+        if may && wet(*v, ground.data[i]) && climb > 0.0 && climb <= max {
+            *v = out.data[i];
+        }
+    }
+    water
 }
 
 pub struct RiverResult {
@@ -305,9 +342,18 @@ pub fn rivers(
         .collect();
     let hmin = src.min_max().0;
     let bank = 20.0f32.to_radians().tan();
-    // Where the channel is cut deeper than its banks reach (through a rim), steep walls rise
-    // from the top of the banks to the ground: a gorge, not a slot with vertical sides.
-    let wall = 60.0f32.to_radians().tan();
+    // Where the channel is cut deeper than its banks reach (through a rim), walls rise from the
+    // top of the banks to the ground, as steep as the land around the cut and no steeper: a
+    // gorge among cliffs, a soft-sided cut through grassy hills (a 60° wall there reads as a
+    // dug trench). The land's steepness is the slope of the ground smoothed over a few cells.
+    let smooth = gaussian_blur(src, 3.0);
+    let wall_of = |s: usize| -> f32 {
+        let (x, y) = (s % w, s / w);
+        let at = |x: usize, y: usize| smooth.data[y.min(hh - 1) * w + x.min(w - 1)];
+        let gx = (at(x + 1, y) - at(x.saturating_sub(1), y)) / (2.0 * mpp);
+        let gy = (at(x, y + 1) - at(x, y.saturating_sub(1))) / (2.0 * mpp);
+        ((gx * gx + gy * gy).sqrt() * WALL_OVER_LAND).clamp(WALL_MIN.tan(), WALL_MAX.tan())
+    };
     let mut height = src.data.clone();
     let mut water = vec![0.0f32; n];
     let mut outside = vec![0.0f32; n];
@@ -326,11 +372,13 @@ pub fn rivers(
             rmask[c] = 1.0;
         } else {
             let vw = vw_of(hw, valley);
-            let top = lv + 0.3 + (vw - hw) * bank;
             // Only where the level was lowered below the cell's own (out of a hollow, over a
             // rim) is the channel a cut through the ground; a channel as deep as its Depth asks
-            // keeps its own banks.
+            // keeps its own banks. In a cut the banks are no steeper than its walls.
             let lowered = src.data[s] - dep[s] * (1.0 - fill) - level[s] > 0.5;
+            let wall = if lowered { wall_of(s) } else { 1.0 };
+            let bank = if lowered { bank.min(wall) } else { bank };
+            let top = lv + 0.3 + (vw - hw) * bank;
             let cut = if lowered { src.data[s] - top } else { 0.0 };
             if d < vw {
                 height[c] = height[c].min(lv + 0.3 + (d - hw) * bank);
@@ -412,6 +460,8 @@ pub fn rivers(
             .collect(),
         ..water
     };
+    let in_pool: Vec<bool> = pool.iter().map(|&p| p != NO_LAKE).collect();
+    let water = settle_dents(water, &height, &in_pool, None, DENT_M);
     let depth = zip(&water, &height, |w, h| (w - h).max(0.0));
     let dmax = depth.data.iter().cloned().fold(0.0f32, f32::max).max(1e-6);
     RiverResult {
@@ -699,7 +749,14 @@ node!(
         let level = p_f32(p, "level");
         let shore = p_f32(p, "shore").max(0.01);
         let water = match opt_field(inputs, 1) {
-            Some(w) => w.map(|v| v.max(level)),
+            Some(w) => {
+                // Where a river cut below sea level runs into the sea above it, a hole in its
+                // banks would hold the sea below the river beside it: fill it to the river.
+                let merged = w.map(|v| v.max(level));
+                let flooded: Vec<bool> = w.data.iter().map(|&v| v < level).collect();
+                let none = vec![false; flooded.len()];
+                settle_dents(merged, src, &none, Some(&flooded), SEA_DENT_M)
+            }
             None => src.map(|_| level),
         };
         let shore = src.map(|h| 1.0 - smoothstep(level, level + shore, h));

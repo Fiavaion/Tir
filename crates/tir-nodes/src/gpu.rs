@@ -250,46 +250,45 @@ pub fn hydraulic(
     Some((t, d, f))
 }
 
-/// Steps between lake refreshes, as in the CPU reference.
-const LAKE_EVERY: u32 = 16;
-
 /// Most storage buffers one fluvial kernel binds (fluvial_coef).
-const FLUVIAL_STORAGE_BUFFERS: u32 = 11;
+const FLUVIAL_STORAGE_BUFFERS: u32 = 12;
 
-/// Routing offset over `h`: the drainage surface (hollows and flats drained along natural
-/// courses, low relief laid over gentle ground) minus the ground. Negative where the relief
-/// dips below the ground.
-fn lake_depth(
+/// The routing surface over `ground` (the breached surface: hollows drained along their
+/// lowest course out, flats along natural courses, low relief laid over gentle ground) and its
+/// offset from the ground, as in the CPU reference.
+fn route_surface(
     w: u32,
     h: u32,
     extent: tir_core::Extent,
     ground: Vec<f32>,
     noise: &crate::simulate::flow::DrainageNoise,
-) -> Vec<f32> {
+) -> (Vec<f32>, Vec<f32>) {
     let f = Field {
         w,
         h,
         extent,
         data: ground,
     };
-    let filled = crate::simulate::flow::drainage_surface_with(&f, noise);
-    filled
+    let route = crate::simulate::flow::breached_surface_with(&f, noise);
+    let lake = route
         .data
         .iter()
         .zip(&f.data)
         .map(|(&a, &b)| a - b)
-        .collect()
+        .collect();
+    (route.data, lake)
 }
 
 /// Stream-power erosion on the GPU; the CPU reference is `simulate::fluvial::fluvial`.
 ///
-/// Per step: D8 receivers over the lake-filled surface; drainage area by pointer doubling
+/// Per step: D8 receivers over the breached surface, ordered by the last refresh of it (see
+/// `fluvial::receivers_ordered`); drainage area by pointer doubling
 /// (integer atomics, so the sum is order-independent); the implicit n = 1 update
 /// h_i = (h0_i + F_i·min(h_rcv, h0_i)) / (1 + F_i) written as h_i = a_i + min(c_i·h_rcv, g_i),
 /// a form that survives composition, so it is solved by pointer jumping in log2(longest flow
 /// path) gather passes (after Jain et al., FastFlow, 2024); diffusion and talus as stencils.
-/// Sink filling stays on the CPU (Priority-Flood is inherently serial; it is a small share of
-/// the time). The one difference from the reference: a donor sees its receiver's solved
+/// The breached surface is built on the CPU every `ROUTE_EVERY` steps (Priority-Flood is
+/// inherently serial; it is a small share of the time). The one difference from the reference: a donor sees its receiver's solved
 /// height before the receiver's own deposit is added.
 pub fn erosion(
     ctx: &CookCtx,
@@ -358,6 +357,7 @@ pub fn erosion(
     let mut h_a = s.buffer(&src.data);
     let mut h_b = s.zeros(n);
     let lake = s.zeros(n);
+    let key = s.zeros(n);
     let rcv = s.zeros(n);
     let dist = s.zeros(n);
     let cnt = s.zeros(n);
@@ -383,11 +383,13 @@ pub fn erosion(
         if ctx.cancel.is_cancelled() {
             return None;
         }
-        // Water leaves closed hollows: routing runs over the drainage surface, refreshed
+        // Water leaves closed hollows: routing runs over the breached surface, refreshed
         // every few steps from the current heights exactly as in the reference.
-        if step % LAKE_EVERY == 0 {
+        if step % crate::simulate::fluvial::ROUTE_EVERY == 0 {
             let cur = s.read(&h_a).ok()?;
-            s.write(&lake, &lake_depth(w, hh, src.extent, cur, &noise));
+            let (route, offset) = route_surface(w, hh, src.extent, cur, &noise);
+            s.write(&key, &route);
+            s.write(&lake, &offset);
         }
         s.dispatch(
             "fluvial_rcv",
@@ -396,7 +398,7 @@ pub fn erosion(
             hh,
             &params(0, 0.0),
             &[
-                &h_a, &lake, &rcv, &dist, &cnt, &d[0], &d[1], &up[0], &len[0], &counter,
+                &h_a, &lake, &rcv, &dist, &cnt, &d[0], &d[1], &up[0], &len[0], &counter, &key,
             ],
         );
         // Drainage area: double until no flow path is longer than 2^levels. Extra levels are
@@ -439,7 +441,7 @@ pub fn erosion(
             hh,
             &params(0, 0.0),
             &[
-                &h_a, &rcv, &dist, &hard, &cnt, g[1], &area, &a[0], &len[0], g[0], &up[0],
+                &h_a, &rcv, &dist, &hard, &cnt, g[1], &area, &a[0], &len[0], g[0], &up[0], &key,
             ],
         );
         for j in 0..levels {
@@ -729,7 +731,7 @@ mod tests {
              cut corr {cut_corr:.3}, log-area corr {area_corr:.3}, wear corr {wear_corr:.3}",
             rel * 100.0
         );
-        // Measured on M5 Pro: 0.11 %, 1.000, 0.85, 0.999. Per-cell log area is the loosest
+        // Measured on M5 Pro: 0.065 %, 1.000, 0.98, 1.000. Per-cell log area is the loosest
         // because a channel that moves by one cell on a flat decorrelates both cells.
         assert!(
             rel < 0.01,

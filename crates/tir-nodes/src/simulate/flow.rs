@@ -104,7 +104,7 @@ const RELIEF_M: f32 = 6.0;
 /// Rise of a drained flat per cell of distance from its outlet (metres).
 const FLAT_RISE: f32 = 0.02;
 
-/// The world-position noise [`drainage_surface`] lays over a grid. It depends only on the grid,
+/// The world-position noise [`breached_surface`] lays over a grid. It depends only on the grid,
 /// so a simulation that drains the same grid many times builds it once.
 pub struct DrainageNoise {
     relief: Vec<f32>,
@@ -148,42 +148,6 @@ impl DrainageNoise {
     }
 }
 
-/// Surface for steepest-descent (D8) routing that drains every hollow and flat along a natural
-/// course: the ground with a few metres of low relief laid over it, with every hollow and flat
-/// raised very slightly towards its outlet.
-///
-/// Priority-Flood with a constant epsilon (Barnes et al. 2014) raises a flat by one step per
-/// cell of distance from its outlet. Steepest descent on that distance runs in straight lines
-/// along the grid axes and diagonals, joined by 45° and 90° turns, whatever the shape of the
-/// ground: the long ruled lines across valley floors and through hollows. Here each step's rise
-/// is the step length plus the change in a smooth noise potential (world coordinates, seeded by
-/// the noise's seed), eased towards a small floor where the noise falls faster than the
-/// distance rises. The flat's surface is then roughly distance + noise: every cell still drains
-/// to the outlet through the cell that flooded it, but the gradient swings smoothly, and water
-/// crossing the flat meanders instead of ruling lines. The low relief (`RELIEF_M`) does the
-/// same on slopes of a degree or two, where steepest descent on a smooth plane also rules
-/// straight lines; on steeper ground it changes nothing.
-pub fn drainage_surface(f: &Field, seed: u32) -> Field {
-    drainage_surface_with(f, &DrainageNoise::new(f.w, f.h, f.extent, seed))
-}
-
-/// [`drainage_surface`] with the noise built in advance.
-pub fn drainage_surface_with(f: &Field, noise: &DrainageNoise) -> Field {
-    let ground: Vec<f32> = f
-        .data
-        .iter()
-        .zip(&noise.relief)
-        .map(|(a, b)| a + b)
-        .collect();
-    let (out, _, _) = flood(&ground, f.w as usize, f.h as usize, &noise.pot, false);
-    Field {
-        w: f.w,
-        h: f.h,
-        extent: f.extent,
-        data: out,
-    }
-}
-
 /// Ground slope (rise over run) below which the low relief steers breached routing; above it
 /// the relief fades out, so on real slopes water follows the ground.
 const BREACH_RELIEF_SLOPE: f32 = 0.03;
@@ -199,11 +163,25 @@ const BREACH_RELIEF_SLOPE: f32 = 0.03;
 /// Each cell drains to the cell that flooded it; afterwards every cell on the course from a
 /// hollow's floor back to its spill point is lowered just below the cell upstream of it. That
 /// course is the cut through the rim (a gorge, once Rivers carves it); everywhere else the
-/// surface is the ground. Flats are drained as in [`drainage_surface`], meandering by a few
-/// centimetres per cell, and the low relief that steers water across gentle slopes fades out
-/// by a ground slope of `BREACH_RELIEF_SLOPE`, so it never sends water across a real hillside.
+/// surface is the ground.
+///
+/// Flats drain along natural courses. Priority-Flood with a constant epsilon (Barnes et al.
+/// 2014) raises a flat by one step per cell of distance from its outlet, and steepest descent on
+/// that distance runs in straight lines along the grid axes and diagonals, joined by 45° and
+/// 90° turns: the long ruled lines across valley floors. Here each step's rise is the step
+/// length plus the change in a smooth noise potential (world coordinates, seeded by the noise's
+/// seed), eased towards a small floor where the noise falls faster than the distance rises, so
+/// every cell still drains to the outlet but the gradient swings smoothly and water crossing a
+/// flat meanders by a few centimetres per cell. A few metres of low relief (`RELIEF_M`) does the
+/// same on slopes of a degree or two, where steepest descent on a smooth plane also rules
+/// straight lines; it fades out by a ground slope of `BREACH_RELIEF_SLOPE`, so it never sends
+/// water across a real hillside.
 pub fn breached_surface(f: &Field, seed: u32) -> Field {
-    let noise = DrainageNoise::new(f.w, f.h, f.extent, seed);
+    breached_surface_with(f, &DrainageNoise::new(f.w, f.h, f.extent, seed))
+}
+
+/// [`breached_surface`] with the noise built in advance.
+pub fn breached_surface_with(f: &Field, noise: &DrainageNoise) -> Field {
     let (w, h) = (f.w as usize, f.h as usize);
     let mpp = f.extent.metres_per_px(f.w).max(1e-6);
     let at = |x: usize, y: usize| f.data[y.min(h - 1) * w + x.min(w - 1)];
@@ -218,7 +196,7 @@ pub fn breached_surface(f: &Field, seed: u32) -> Field {
             f.data[i] + noise.relief[i] * k * k
         })
         .collect();
-    let (mut out, parent, order) = flood(&ground, w, h, &noise.pot, true);
+    let (mut out, parent, order) = flood(&ground, w, h, &noise.pot);
     // Children are flooded after their parents: walking the flood order backwards lowers each
     // parent below every cell that drains into it, which only changes the courses out of hollows.
     for &i in order.iter().rev() {
@@ -243,21 +221,14 @@ fn just_below(x: f32) -> f32 {
     x - (x.abs() * 4.0e-7).max(1.0e-4)
 }
 
-/// The Priority-Flood shared by [`drainage_surface`] and [`breached_surface`]: the flooded
-/// heights, each cell's parent (the cell that flooded it; `u32::MAX` on the border) and the
-/// order cells were flooded in. `breach`: cells below the flood level keep their own height
-/// instead of being raised to it.
-fn flood(
-    ground: &[f32],
-    w: usize,
-    h: usize,
-    pot: &[f32],
-    breach: bool,
-) -> (Vec<f32>, Vec<u32>, Vec<u32>) {
+/// The Priority-Flood of [`breached_surface`]: the flooded heights (cells below the flood level
+/// keep their own height instead of being raised to it), each cell's parent (the cell that
+/// flooded it; `u32::MAX` on the border) and the order cells were flooded in.
+fn flood(ground: &[f32], w: usize, h: usize, pot: &[f32]) -> (Vec<f32>, Vec<u32>, Vec<u32>) {
     let n = w * h;
     let mut out = vec![f32::INFINITY; n];
-    let mut parent = vec![u32::MAX; if breach { n } else { 0 }];
-    let mut order = Vec::with_capacity(if breach { n } else { 0 });
+    let mut parent = vec![u32::MAX; n];
+    let mut order = Vec::with_capacity(n);
     let mut done = vec![false; n];
     let mut heap = BinaryHeap::new();
     for i in 0..n {
@@ -270,9 +241,7 @@ fn flood(
     }
     while let Some(Reverse(key)) = heap.pop() {
         let i = (key & 0xffff_ffff) as usize;
-        if breach {
-            order.push(i as u32);
-        }
+        order.push(i as u32);
         let ch = out[i];
         let (x, y) = ((i % w) as i64, (i / w) as i64);
         for dy in -1..=1i64 {
@@ -302,21 +271,18 @@ fn flood(
                 let r = step + pot[j] - pot[i];
                 let knee = 0.5 * step;
                 // The eased rise never exceeds max(r, knee): ground above that wins outright.
-                // Breaching, ground below the flood level keeps its height.
-                let cand =
-                    if (breach && ground[j] < ch) || ground[j] >= ch + FLAT_RISE * r.max(knee) {
-                        ground[j]
+                // Ground below the flood level keeps its height.
+                let cand = if ground[j] < ch || ground[j] >= ch + FLAT_RISE * r.max(knee) {
+                    ground[j]
+                } else {
+                    let rise = if r >= knee {
+                        r
                     } else {
-                        let rise = if r >= knee {
-                            r
-                        } else {
-                            (knee * ((r - knee) / knee).exp()).max(0.15 * step)
-                        };
-                        ground[j].max(ch + FLAT_RISE * rise)
+                        (knee * ((r - knee) / knee).exp()).max(0.15 * step)
                     };
-                if breach {
-                    parent[j] = i as u32;
-                }
+                    ground[j].max(ch + FLAT_RISE * rise)
+                };
+                parent[j] = i as u32;
                 out[j] = cand;
                 heap.push(flood_key(cand, j));
             }
@@ -325,9 +291,11 @@ fn flood(
     (out, parent, order)
 }
 
-/// Contributing area in cells (each cell contributes 1 plus everything upstream).
+/// Contributing area in cells (each cell contributes 1 plus everything upstream), routed over
+/// the [`breached_surface`] as Erosion and Rivers route: down the real ground, and out of
+/// hollows along their carved course.
 pub fn flow_accumulation(f: &Field, multi: bool) -> Field {
-    let filled = drainage_surface(f, DRAINAGE_SEED);
+    let filled = breached_surface(f, DRAINAGE_SEED);
     let (w, h) = (filled.w as usize, filled.h as usize);
     let n = w * h;
     let mut order: Vec<usize> = (0..n).collect();
@@ -519,9 +487,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn drainage_surface_leads_every_cell_downhill() {
+    fn breached_surface_leads_every_cell_of_a_flat_downhill() {
         let f = flat_basin();
-        let r = drainage_surface(&f, DRAINAGE_SEED);
+        let r = breached_surface(&f, DRAINAGE_SEED);
         let w = 200usize;
         for y in 1..199usize {
             for x in 1..199usize {
@@ -535,7 +503,7 @@ pub(crate) mod tests {
             }
         }
         // Deterministic and a function of world position only.
-        assert_eq!(r.data, drainage_surface(&f, DRAINAGE_SEED).data);
+        assert_eq!(r.data, breached_surface(&f, DRAINAGE_SEED).data);
     }
 
     #[test]

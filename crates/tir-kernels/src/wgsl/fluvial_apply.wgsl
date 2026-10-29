@@ -19,7 +19,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.y * p.w + id.x;
     let b = hgt[i];
     let r = rcv[i];
-    if (r == i) { hout[i] = b + p.uplift * p.dt; return; }
+    if (r == i) {
+        // An outlet: its own map (uplift, or a hollow's edge sill cut towards its floor).
+        let o = solved_at(i);
+        if (b > o) { wear[i] += b - o; }
+        hout[i] = o;
+        return;
+    }
     let target_h = min(solved_at(r), b);
     let solved = solved_at(i);
     let removed = max(b - solved, 0.0);
