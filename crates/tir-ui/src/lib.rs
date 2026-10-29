@@ -801,6 +801,44 @@ impl eframe::App for TirApp {
 }
 
 /// Write a Scene into ~/Documents/Tir/Scenes/<slug>.tir and load it.
+/// Rebuild a shipped Recipe or Scene into `dir`. A copy the student has changed (its graph or
+/// project settings differ from a fresh build) is kept beside it as "<slug> (your edits N).tir"
+/// instead of being deleted. Returns where the edits were kept, if anywhere.
+pub fn refresh_shipped(
+    dir: &std::path::Path,
+    build: impl FnOnce(&std::path::Path) -> anyhow::Result<()>,
+) -> anyhow::Result<Option<PathBuf>> {
+    use anyhow::Context as _;
+    let parent = dir.parent().context("project folder has no parent")?;
+    std::fs::create_dir_all(parent)?;
+    let name = dir
+        .file_name()
+        .context("project folder has no name")?
+        .to_string_lossy();
+    let stem = name.trim_end_matches(".tir").to_string();
+    let fresh = parent.join(format!(".{stem}.fresh"));
+    if fresh.exists() {
+        std::fs::remove_dir_all(&fresh)?;
+    }
+    build(&fresh)?;
+    let mut kept = None;
+    if dir.exists() {
+        let same = |f: &str| std::fs::read(dir.join(f)).ok() == std::fs::read(fresh.join(f)).ok();
+        if same("graph.toml") && same("project.toml") {
+            std::fs::remove_dir_all(dir)?;
+        } else {
+            let to = (1..)
+                .map(|n| parent.join(format!("{stem} (your edits {n}).tir")))
+                .find(|p| !p.exists())
+                .expect("a free name");
+            std::fs::rename(dir, &to)?;
+            kept = Some(to);
+        }
+    }
+    std::fs::rename(&fresh, dir)?;
+    Ok(kept)
+}
+
 pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
     let home = std::env::var("HOME")
         .map(PathBuf::from)
@@ -810,11 +848,10 @@ pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
         .join("Tir")
         .join("Scenes")
         .join(format!("{slug}.tir"));
-    std::fs::create_dir_all(dir.parent().unwrap())?;
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir)?;
+    if let Some(kept) = refresh_shipped(&dir, |d| tir_learn::build_scene(slug, d).map(|_| ()))? {
+        // The student's changed copy stays reachable from File > Open Recent and the picker.
+        recent::remember(&kept);
     }
-    tir_learn::build_scene(slug, &dir)?;
     Project::load(&dir)
 }
 
@@ -828,10 +865,37 @@ pub fn open_recipe(slug: &str) -> anyhow::Result<Project> {
         .join("Tir")
         .join("Recipes")
         .join(format!("{slug}.tir"));
-    std::fs::create_dir_all(dir.parent().unwrap())?;
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir)?;
+    if let Some(kept) = refresh_shipped(&dir, |d| tir_learn::build_recipe(slug, d).map(|_| ()))? {
+        // The student's changed copy stays reachable from File > Open Recent and the picker.
+        recent::remember(&kept);
     }
-    tir_learn::build_recipe(slug, &dir)?;
     Project::load(&dir)
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::refresh_shipped;
+
+    #[test]
+    fn a_changed_shipped_copy_is_kept_and_an_untouched_one_is_replaced() {
+        let root = std::env::temp_dir().join(format!("tir-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("rolling-hills.tir");
+        let build = |d: &std::path::Path| tir_learn::build_recipe("rolling-hills", d).map(|_| ());
+        assert_eq!(refresh_shipped(&dir, build).unwrap(), None);
+        // Opening it again without changes keeps nothing extra.
+        assert_eq!(refresh_shipped(&dir, build).unwrap(), None);
+        // A student's edit survives the next open.
+        let g = dir.join("graph.toml");
+        let edited = std::fs::read_to_string(&g).unwrap() + "\n# edited\n";
+        std::fs::write(&g, &edited).unwrap();
+        let kept = refresh_shipped(&dir, build).unwrap().expect("edits kept");
+        assert!(kept.ends_with("rolling-hills (your edits 1).tir"));
+        assert_eq!(
+            std::fs::read_to_string(kept.join("graph.toml")).unwrap(),
+            edited
+        );
+        assert_ne!(std::fs::read_to_string(&g).unwrap(), edited);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
