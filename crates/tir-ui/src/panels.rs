@@ -10,9 +10,15 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
         egui::containers::menu::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if ui.button("New project").clicked() {
-                    app.core.load_project(tir_project::Project::new("Untitled"));
-                    app.learn.reload(&app.core.project);
-                    app.show_graph = true;
+                    app.new_project();
+                    ui.close();
+                }
+                if ui
+                    .button("Browse scenes…")
+                    .on_hover_text("Pick a Recipe or Scene from pictures")
+                    .clicked()
+                {
+                    app.picker.open = true;
                     ui.close();
                 }
                 ui.menu_button("Open Recipe", |ui| {

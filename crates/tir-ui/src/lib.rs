@@ -5,6 +5,7 @@ mod canvas;
 mod cook;
 mod learn;
 mod panels;
+mod picker;
 pub mod unreal;
 mod viewport;
 
@@ -305,6 +306,7 @@ pub struct TirApp {
     cook_partial: bool,
     pub assistant: assistant::AssistantState,
     pub unreal: unreal::UnrealState,
+    picker: picker::PickerState,
 }
 
 impl TirApp {
@@ -366,6 +368,7 @@ impl TirApp {
             cook_partial: false,
             assistant: assistant::AssistantState::new(),
             unreal: unreal::UnrealState::default(),
+            picker: picker::PickerState::new(),
         };
         app.learn.reload(&app.core.project);
         app.apply_project_view();
@@ -580,6 +583,13 @@ impl TirApp {
             .map(|f| f.min_max())
     }
 
+    /// Replace the open project with an empty one.
+    fn new_project(&mut self) {
+        self.core.load_project(Project::new("Untitled"));
+        self.learn.reload(&self.core.project);
+        self.show_graph = true;
+    }
+
     fn open_recipe_ui(&mut self, slug: &str) {
         match open_recipe(slug) {
             Ok(p) => {
@@ -730,6 +740,7 @@ impl eframe::App for TirApp {
             });
         panels::build_window(self, &ctx);
         unreal::window(self, &ctx);
+        picker::show(self, &ctx);
 
         // Apply actions queued by the canvas viewer, then sync.
         let pending = std::mem::take(&mut self.core.pending);

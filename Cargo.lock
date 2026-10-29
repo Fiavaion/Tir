@@ -3626,6 +3626,7 @@ dependencies = [
  "egui",
  "egui-snarl",
  "egui-wgpu",
+ "image",
  "rfd",
  "serde_json",
  "tir-ai",
