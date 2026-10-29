@@ -36,7 +36,7 @@ fn water_never_runs_uphill_or_lies_on_a_hillside() {
         let Some(r): Option<WaterReport> = water_check(&engine, &p, RES).unwrap() else {
             continue;
         };
-        if r.uphill > 0 || r.sheet as f32 > SHEET_SHARE * r.wet as f32 {
+        if r.uphill > 0 || r.sea_above > 0 || r.sheet as f32 > SHEET_SHARE * r.wet as f32 {
             bad.push(format!("{name}: {r}"));
         }
     }

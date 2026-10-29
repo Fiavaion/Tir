@@ -798,4 +798,115 @@ mod tests {
         assert_eq!(bits(&a.wear), bits(&b.wear));
         assert_eq!(bits(&a.deposit), bits(&b.deposit));
     }
+
+    #[test]
+    fn erosion_cuts_an_edge_sill_like_the_cpu() {
+        // The cone-shaped hollow of fluvial's basin tests: its lowest way out is over the map
+        // edge, which only the edge-spill rule lets erosion cut.
+        let Some(be) = backend() else { return };
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 96,
+            h: 96,
+            extent: Extent::square(4800.0),
+            cancel: &cancel,
+            backend: Some(&be),
+            project_dir: None,
+        };
+        let src = Field::from_fn(96, 96, ctx.extent, |x, y| {
+            let r = ((x as f32 - 48.0).powi(2) + (y as f32 - 40.0).powi(2)).sqrt();
+            100.0 + 6.0 * r
+        });
+        let p = FluvialParams {
+            k: 0.5 * 4e-5,
+            m: 0.5,
+            diffusion: 0.005,
+            talus_deg: 38.0,
+            deposition: 0.4,
+            uplift: 0.0,
+        };
+        let cpu =
+            crate::simulate::fluvial::fluvial(&src, &p, 100_000.0, 60, None, || Ok(())).unwrap();
+        let gpu = erosion(&ctx, &src, &p, 100_000.0, 60, None).unwrap();
+        let sill = 48;
+        let (c, g) = (cpu.height[sill], gpu.height[sill]);
+        assert!(
+            src.data[sill] - g > 100.0,
+            "GPU edge sill {} -> {g}",
+            src.data[sill]
+        );
+        assert!((c - g).abs() < 1.0, "edge sill: CPU {c}, GPU {g}");
+    }
+
+    #[test]
+    fn ordered_receivers_match_the_cpu_on_exact_ties() {
+        // Terraced heights and a terraced ordering key: whole rows and pairs of columns tie
+        // exactly, so the tie rules (neighbour order, index order on equal keys) decide.
+        let Some(be) = backend() else { return };
+        let cancel = CancelToken::new();
+        let (w, h) = (48u32, 40u32);
+        let ctx = CookCtx {
+            w,
+            h,
+            extent: Extent::square(480.0),
+            cancel: &cancel,
+            backend: Some(&be),
+            project_dir: None,
+        };
+        let gpu = tir_hal::gpu(&ctx).unwrap();
+        let n = (w * h) as usize;
+        let mpp = ctx.extent.metres_per_px(w);
+        let terrace = |x: u32, y: u32| ((x / 2) as f32 * 3.0 + (y / 4) as f32 * 2.0).min(40.0);
+        let hgt: Vec<f32> = (0..n as u32).map(|i| terrace(i % w, i / w)).collect();
+        let key: Vec<f32> = (0..n as u32)
+            .map(|i| terrace(i % w, i / w) + if (i / w) % 3 == 0 { 0.0 } else { 1.0 })
+            .collect();
+        let (rcv_cpu, _) =
+            crate::simulate::fluvial::receivers_ordered(&hgt, &key, w as usize, h as usize, mpp);
+        let mut s = Session::new(gpu);
+        let (hb, lake, kb) = (s.buffer(&hgt), s.zeros(n), s.buffer(&key));
+        let rcv = s.zeros(n);
+        let bufs = [
+            s.zeros(n),
+            s.zeros(n),
+            s.zeros(n),
+            s.zeros(n),
+            s.zeros(n),
+            s.zeros(n),
+        ];
+        let counter = s.zeros(64);
+        let params = pack_params(&[
+            U(w),
+            U(h),
+            U(0),
+            U(0),
+            F(mpp),
+            F(mpp * mpp),
+            F(0.0),
+            F(0.5),
+            F(1.0),
+            F(0.0),
+            F(1.0),
+            F(0.0),
+            F(0.0),
+            U(0),
+            U(0),
+            U(0),
+        ]);
+        s.dispatch(
+            "fluvial_rcv",
+            tir_kernels::FLUVIAL_RCV,
+            w,
+            h,
+            &params,
+            &[
+                &hb, &lake, &rcv, &bufs[0], &bufs[1], &bufs[2], &bufs[3], &bufs[4], &bufs[5],
+                &counter, &kb,
+            ],
+        );
+        let rcv_gpu: Vec<u32> = s.read(&rcv).unwrap().iter().map(|v| v.to_bits()).collect();
+        let ties = (0..n).filter(|&i| rcv_cpu[i] as usize != i).count();
+        assert!(ties > n / 2, "most cells have a receiver");
+        assert_eq!(rcv_cpu, rcv_gpu);
+    }
 }

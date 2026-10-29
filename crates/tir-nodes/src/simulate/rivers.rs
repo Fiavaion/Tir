@@ -26,6 +26,22 @@ const WALL_MAX: f32 = 1.05; // 60°
 /// Cells either side over which the land's slope is measured for a cut's walls.
 const WALL_REACH: usize = 4;
 
+/// Rise over run of the walls of a cut `deep` metres below the ground at cell `s` (see
+/// `WALL_OVER_LAND`).
+fn wall_slope(src: &Field, s: usize, deep: f32) -> f32 {
+    let (w, hh) = (src.w as usize, src.h as usize);
+    let mpp = src.extent.metres_per_px(src.w).max(1e-6);
+    let (x, y) = (s % w, s / w);
+    let at = |x: usize, y: usize| src.data[y.min(hh - 1) * w + x.min(w - 1)];
+    let (x0, x1) = (x.saturating_sub(WALL_REACH), (x + WALL_REACH).min(w - 1));
+    let (y0, y1) = (y.saturating_sub(WALL_REACH), (y + WALL_REACH).min(hh - 1));
+    let gx = (at(x1, y) - at(x0, y)) / ((x1 - x0).max(1) as f32 * mpp);
+    let gy = (at(x, y1) - at(x, y0)) / ((y1 - y0).max(1) as f32 * mpp);
+    ((gx * gx + gy * gy).sqrt() * WALL_OVER_LAND)
+        .max(deep / WALL_DEEP_M)
+        .clamp(WALL_MIN.tan(), WALL_MAX.tan())
+}
+
 /// No lake at this cell (see [`lakes`]).
 const NO_LAKE: u32 = u32::MAX;
 
@@ -173,6 +189,79 @@ fn settle_dents(
         }
     }
     water
+}
+
+/// The Sea's water surface: `level` everywhere, merged with the river water where that stands
+/// higher. Where a river cut below sea level runs into the sea above it, a hole in its banks
+/// would hold the sea below the river beside it: such a hole fills to the river. The sea itself
+/// never rises above its level.
+pub fn sea_water(ground: &Field, river: Option<&Field>, level: f32) -> Field {
+    let Some(river) = river else {
+        return ground.map(|_| level);
+    };
+    let merged = river.map(|v| v.max(level));
+    let holes = sea_holes(ground, river, level);
+    let sea: Vec<bool> = (0..holes.len())
+        .map(|i| ground.data[i] < level && river.data[i] < level && !holes[i])
+        .collect();
+    settle_dents(merged, ground, &sea, Some(&holes), SEA_DENT_M)
+}
+
+/// Cells the Sea may lift above its level: small pools of sea (ground below `level`, no river
+/// water above it) cut off from the open sea and lying against river water that stands above
+/// the level, such as a hole in the bank of a river cut below sea level. The open sea (a pool
+/// touching the border, or the largest pool) and pools nowhere near such a river keep the
+/// level exactly.
+pub fn sea_holes(ground: &Field, river: &Field, level: f32) -> Vec<bool> {
+    let (w, h) = (ground.w as usize, ground.h as usize);
+    let n = w * h;
+    let sea: Vec<bool> = (0..n)
+        .map(|i| ground.data[i] < level && river.data[i] < level)
+        .collect();
+    let above = |j: usize| river.data[j] >= level && river.data[j] > ground.data[j] + 0.05;
+    let mut comp = vec![u32::MAX; n];
+    // (cells, touches the border, lies against river water above the level)
+    let mut comps: Vec<(Vec<usize>, bool, bool)> = Vec::new();
+    for s in 0..n {
+        if !sea[s] || comp[s] != u32::MAX {
+            continue;
+        }
+        let id = comps.len() as u32;
+        let (mut cells, mut border, mut river_side) = (Vec::new(), false, false);
+        comp[s] = id;
+        let mut todo = vec![s];
+        while let Some(i) = todo.pop() {
+            cells.push(i);
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            border |= x == 0 || y == 0 || x == w as i64 - 1 || y == h as i64 - 1;
+            for dy in -1..=1i64 {
+                for dx in -1..=1i64 {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                        continue;
+                    }
+                    let j = ny as usize * w + nx as usize;
+                    if sea[j] && comp[j] == u32::MAX {
+                        comp[j] = id;
+                        todo.push(j);
+                    } else if !sea[j] && above(j) {
+                        river_side = true;
+                    }
+                }
+            }
+        }
+        comps.push((cells, border, river_side));
+    }
+    let largest = (0..comps.len()).max_by_key(|&c| (comps[c].0.len(), usize::MAX - c));
+    let mut out = vec![false; n];
+    for (c, (cells, border, river_side)) in comps.iter().enumerate() {
+        if *river_side && !*border && Some(c) != largest {
+            for &i in cells {
+                out[i] = true;
+            }
+        }
+    }
+    out
 }
 
 pub struct RiverResult {
@@ -350,17 +439,7 @@ pub fn rivers(
     // top of the banks to the ground, as steep as the land around the cut and no steeper: a
     // gorge among cliffs, a soft-sided cut through grassy hills (a 60° wall there reads as a
     // dug trench). The land's steepness is the slope of the ground across a few cells.
-    let wall_of = |s: usize, deep: f32| -> f32 {
-        let (x, y) = (s % w, s / w);
-        let at = |x: usize, y: usize| src.data[y.min(hh - 1) * w + x.min(w - 1)];
-        let (x0, x1) = (x.saturating_sub(WALL_REACH), (x + WALL_REACH).min(w - 1));
-        let (y0, y1) = (y.saturating_sub(WALL_REACH), (y + WALL_REACH).min(hh - 1));
-        let gx = (at(x1, y) - at(x0, y)) / ((x1 - x0).max(1) as f32 * mpp);
-        let gy = (at(x, y1) - at(x, y0)) / ((y1 - y0).max(1) as f32 * mpp);
-        ((gx * gx + gy * gy).sqrt() * WALL_OVER_LAND)
-            .max(deep / WALL_DEEP_M)
-            .clamp(WALL_MIN.tan(), WALL_MAX.tan())
-    };
+    let wall_of = |s: usize, deep: f32| wall_slope(src, s, deep);
     let mut height = src.data.clone();
     let mut water = vec![0.0f32; n];
     let mut outside = vec![0.0f32; n];
@@ -759,20 +838,75 @@ node!(
         let src = input_field(inputs, 0, "height")?;
         let level = p_f32(p, "level");
         let shore = p_f32(p, "shore").max(0.01);
-        let water = match opt_field(inputs, 1) {
-            Some(w) => {
-                // Where a river cut below sea level runs into the sea above it, a hole in its
-                // banks would hold the sea below the river beside it: fill it to the river.
-                let merged = w.map(|v| v.max(level));
-                let flooded: Vec<bool> = w.data.iter().map(|&v| v < level).collect();
-                let none = vec![false; flooded.len()];
-                settle_dents(merged, src, &none, Some(&flooded), SEA_DENT_M)
-            }
-            None => src.map(|_| level),
-        };
+        let water = sea_water(src, opt_field(inputs, 1).map(|f| &**f), level);
         let shore = src.map(|h| 1.0 - smoothstep(level, level + shore, h));
         let depth = src.map(|h| ((level - h) / 100.0).clamp(0.0, 1.0));
         let _ = ctx;
         Ok(vec![height(water), mask(shore), mask(depth)])
     }
 );
+
+#[cfg(test)]
+mod sea_and_wall_tests {
+    use super::*;
+    use tir_core::Extent;
+
+    #[test]
+    fn an_inland_sea_keeps_its_level_exactly() {
+        // A shallow closed bowl (rim about 13 m), flooded by a Sea at 10 m. A river runs in
+        // from the edge in a channel cut to 9 m, its water at 10.5 m, and a small pool lies cut
+        // off beside it. Over the river the sea could "spill" at 10.5 m, so filling every
+        // flooded cell to its spill lifted the whole sea to 10.5 m. The open sea stays at
+        // exactly 10 m; only river water, and the pool beside the river (`sea_holes`), stand
+        // higher, the pool by no more than `SEA_DENT_M`.
+        let (w, h) = (128u32, 128u32);
+        let chan = |x: u32, y: u32| (62..66).contains(&x) && y < 40;
+        let pool = |x: u32, y: u32| (66..69).contains(&x) && (10..13).contains(&y);
+        let ground = Field::from_fn(w, h, Extent::square(1280.0), |x, y| {
+            let r = ((x as f32 - 64.0).powi(2) + (y as f32 - 64.0).powi(2)).sqrt();
+            if chan(x, y) {
+                9.0
+            } else if pool(x, y) {
+                9.5
+            } else {
+                0.2 * r
+            }
+        });
+        let river = Field::from_fn(w, h, Extent::square(1280.0), |x, y| {
+            if chan(x, y) { 10.5 } else { -1.0e9 }
+        });
+        let level = 10.0;
+        let sea = sea_water(&ground, Some(&river), level);
+        let holes = sea_holes(&ground, &river, level);
+        let (mut sea_cells, mut lifted) = (0, 0);
+        for (i, &v) in sea.data.iter().enumerate() {
+            if v > level && v != river.data[i] {
+                assert!(holes[i], "sea above its level at cell {i}: {v}");
+                assert!(v <= level + SEA_DENT_M);
+                lifted += 1;
+            }
+            if ground.data[i] < level && river.data[i] < level && !holes[i] {
+                assert_eq!(v, level, "sea not at its level at cell {i}");
+                sea_cells += 1;
+            }
+        }
+        assert!(sea_cells > 1000, "{sea_cells} sea cells");
+        assert_eq!(lifted, 9, "the pool beside the river fills to it");
+        assert!(sea_cells > 500, "{sea_cells} sea cells");
+    }
+
+    #[test]
+    fn cut_walls_follow_the_land_and_deep_cuts_stay_steep() {
+        let gentle = Field::from_fn(64, 64, Extent::square(640.0), |x, _| 0.5 * x as f32);
+        let steep = Field::from_fn(64, 64, Extent::square(640.0), |x, _| 12.0 * x as f32);
+        let c = 32 * 64 + 32;
+        let tan = |deg: f32| deg.to_radians().tan();
+        // A shallow cut through gentle land: soft, grassy walls.
+        assert!(wall_slope(&gentle, c, 10.0) < tan(20.0));
+        // The same cut through steep land: as steep as the land asks, up to 60°.
+        assert!(wall_slope(&steep, c, 10.0) > tan(55.0));
+        // A deep cut is a gorge even where the land beside its floor is gentle.
+        assert!(wall_slope(&gentle, c, 500.0) > tan(55.0));
+        assert!(wall_slope(&steep, c, 500.0) <= WALL_MAX.tan() + 1e-6);
+    }
+}

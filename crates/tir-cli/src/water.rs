@@ -20,7 +20,10 @@
 //! - deepest cut: how far below the ground the Rivers node was given the drawn ground lies on
 //!   a course (a gorge through a rim),
 //! - perched: course cells more than [`PERCHED_M`] above the lowest drawn ground within
-//!   [`FLOOR_REACH_M`] across the course (a river running along a valley side, not its floor).
+//!   [`FLOOR_REACH_M`] across the course (a river running along a valley side, not its floor),
+//! - sea above level: when the drawn water is a Sea's, wet cells standing above the Sea's level
+//!   that are neither river water nor a pool cut off beside a river (`sea_holes`): the sea
+//!   lifted off its own level.
 
 use anyhow::{Context, Result};
 use tir_core::{CancelToken, CookTarget, Engine, Field};
@@ -49,6 +52,8 @@ pub struct WaterReport {
     pub perched: usize,
     /// Deepest the drawn ground lies below the Rivers node's input along a course (metres).
     pub cut_max: f32,
+    /// Sea cells drawn above the Sea's level (see the module notes).
+    pub sea_above: usize,
 }
 
 impl WaterReport {
@@ -65,7 +70,7 @@ impl std::fmt::Display for WaterReport {
         write!(
             f,
             "wet {:>7}  uphill {:>6} ({:>5.2}%) climb total {:>8.0} m max {:>6.1} m  sheet {:>6}  \
-             steps {:>6} climbs {:>5} cuts {:>5}  perched {:>5} ({:>5.2}%)  deepest cut {:>6.1} m",
+             steps {:>6} climbs {:>5} cuts {:>5}  perched {:>5} ({:>5.2}%)  deepest cut {:>6.1} m  sea above {}",
             self.wet,
             self.uphill,
             100.0 * self.uphill_share(),
@@ -78,6 +83,7 @@ impl std::fmt::Display for WaterReport {
             self.perched,
             100.0 * self.perched_share(),
             self.cut_max,
+            self.sea_above,
         )
     }
 }
@@ -103,6 +109,35 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
     };
     let ground = cook(out, 0)?;
     let water = cook(wn, pin)?;
+    let mut sea_above = 0;
+    if p.graph.nodes[&wn].type_id == "sea" {
+        let schema = engine.registry.schema("sea").context("sea schema")?;
+        let params = schema.normalise_params(&p.graph.nodes[&wn].params);
+        let level = match params.get("level") {
+            Some(tir_core::ParamValue::Float(v)) => *v,
+            _ => 0.0,
+        };
+        let sea_in = |pin: u16| p.graph.inputs_of(wn).find(|wi| wi.to.pin == pin).copied();
+        let river = match sea_in(1) {
+            Some(wi) => Some(cook(wi.from.node, wi.from.pin as usize)?),
+            None => None,
+        };
+        let sea_ground = match sea_in(0) {
+            Some(wi) => cook(wi.from.node, wi.from.pin as usize)?,
+            None => water.clone(),
+        };
+        let holes = river
+            .as_ref()
+            .map(|r| tir_nodes::simulate::rivers::sea_holes(&sea_ground, r, level));
+        for i in 0..water.data.len() {
+            let v = water.data[i];
+            let from_river = river.as_ref().is_some_and(|r| r.data[i] == v);
+            let hole = holes.as_ref().is_some_and(|h| h[i]);
+            if v > level && v > ground.data[i] + 0.05 && !from_river && !hole {
+                sea_above += 1;
+            }
+        }
+    }
     let rivers_node = order
         .iter()
         .rev()
@@ -110,7 +145,10 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
         .copied();
     let (w, h) = (ground.w as usize, ground.h as usize);
     let mpp = ground.extent.metres_per_px(ground.w);
-    let mut rep = WaterReport::default();
+    let mut rep = WaterReport {
+        sea_above,
+        ..Default::default()
+    };
     let mut mask = None;
     if let Some(id) = rivers_node {
         mask = Some(cook(id, 2)?);
