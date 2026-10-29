@@ -147,6 +147,96 @@ pub fn build(
     })
 }
 
+pub struct PushReport {
+    pub seq: u64,
+    pub bridge_dir: PathBuf,
+    pub height_path: PathBuf,
+    pub seconds: f64,
+    pub res: u32,
+}
+
+/// The `send_to_unreal` node's settings, if the graph has one: (layer, resolution).
+pub fn unreal_node_settings(project: &Project) -> Option<(String, u32)> {
+    project.graph.nodes.values().find_map(|n| {
+        if n.type_id != "send_to_unreal" {
+            return None;
+        }
+        let layer = match n.params.get("layer") {
+            Some(ParamValue::Text(s)) if !s.is_empty() => s.clone(),
+            _ => "Tir".to_string(),
+        };
+        let res = match n.params.get("resolution") {
+            Some(ParamValue::Int(r)) => *r as u32,
+            Some(ParamValue::Float(r)) => *r as u32,
+            _ => 1009,
+        };
+        Some((layer, res))
+    })
+}
+
+/// Build the terrain at `res` and hand it to a running Unreal editor through the file bridge
+/// (`tir_ue::bridge`). The UE side picks it up within a second when `tir_bridge.py` is
+/// running there.
+pub fn push(
+    project: &Project,
+    engine: &Engine,
+    res: u32,
+    layer: &str,
+    fit: bool,
+    cancel: &CancelToken,
+) -> Result<PushReport> {
+    let t0 = Instant::now();
+    let dir = tir_ue::bridge_dir(layer);
+    std::fs::create_dir_all(&dir)?;
+    let seq = tir_ue::next_seq(&dir);
+    let sub = format!("push-{seq}");
+    let out = dir.join(&sub);
+    let rep = build(
+        project,
+        engine,
+        &BuildOptions {
+            res,
+            out: out.clone(),
+            format: "png16".into(),
+            overrides: vec![],
+            cpu: false,
+            name: Some("terrain".into()),
+        },
+        cancel,
+    )?;
+    tir_ue::write_bridge_scripts(&dir)?;
+    let rel = |p: &Path| {
+        p.strip_prefix(&dir)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .into_owned()
+    };
+    tir_ue::write_latest(
+        &dir,
+        &tir_ue::PushManifest {
+            seq,
+            dir: sub,
+            png: rel(&rep.height_path),
+            sidecar: rel(&rep.sidecar_path),
+            layer: layer.to_string(),
+            fit,
+            project: project.meta.name.clone(),
+            time: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        },
+    )?;
+    tir_ue::prune_pushes(&dir, 3);
+    Ok(PushReport {
+        seq,
+        bridge_dir: dir,
+        height_path: rep.height_path,
+        seconds: t0.elapsed().as_secs_f64(),
+        res,
+    })
+}
+
 pub fn slug(name: &str) -> String {
     let s: String = name
         .chars()

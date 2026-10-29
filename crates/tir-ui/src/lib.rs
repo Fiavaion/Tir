@@ -5,6 +5,7 @@ mod canvas;
 mod cook;
 mod learn;
 mod panels;
+pub mod unreal;
 mod viewport;
 
 use cook::{CookRequest, CookWorker};
@@ -285,6 +286,7 @@ pub struct TirApp {
     /// The view currently shows the quick low-resolution pass; the full one is still cooking.
     cook_partial: bool,
     pub assistant: assistant::AssistantState,
+    pub unreal: unreal::UnrealState,
 }
 
 impl TirApp {
@@ -345,6 +347,7 @@ impl TirApp {
             preview_res: load_preview_res(),
             cook_partial: false,
             assistant: assistant::AssistantState::new(),
+            unreal: unreal::UnrealState::default(),
         };
         app.learn.reload(&app.core.project);
         app.apply_project_view();
@@ -662,6 +665,7 @@ impl eframe::App for TirApp {
         self.handle_shortcuts(&ctx);
         self.step_replay(&ctx);
         self.poll_cook(&ctx);
+        unreal::tick(self, &ctx);
         assistant::poll(self, &ctx);
         self.sync_snarl();
 
@@ -707,6 +711,7 @@ impl eframe::App for TirApp {
                 );
             });
         panels::build_window(self, &ctx);
+        unreal::window(self, &ctx);
 
         // Apply actions queued by the canvas viewer, then sync.
         let pending = std::mem::take(&mut self.core.pending);

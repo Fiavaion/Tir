@@ -267,6 +267,22 @@ pub fn import_exr(path: &Path, extent: Extent) -> Result<Field> {
     Ok(field)
 }
 
+/// Every channel of the first flat layer of an EXR, by name (`R`, `G`, …), row-major.
+pub fn import_exr_channels(path: &Path) -> Result<(u32, u32, Vec<(String, Vec<f32>)>)> {
+    use exr::prelude::*;
+    let image = read_first_flat_layer_from_file(path)
+        .with_context(|| format!("reading {}", path.display()))?;
+    let layer = image.layer_data;
+    let (w, h) = (layer.size.width() as u32, layer.size.height() as u32);
+    let mut out = Vec::new();
+    for ch in &layer.channel_data.list {
+        let data: Vec<f32> = ch.sample_data.values_as_f32().collect();
+        check_dims(w, h, data.len())?;
+        out.push((ch.name.to_string(), data));
+    }
+    Ok((w, h, out))
+}
+
 /// Same stem as the image, extension replaced with `.json`.
 pub fn sidecar_path(image_path: &Path) -> PathBuf {
     image_path.with_extension("json")

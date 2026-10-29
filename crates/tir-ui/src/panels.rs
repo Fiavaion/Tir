@@ -226,6 +226,13 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
+                    .small_button(if app.unreal.auto { "Unreal ●" } else { "Unreal" })
+                    .on_hover_text("Send the terrain to a running Unreal editor")
+                    .clicked()
+                {
+                    app.unreal.open = !app.unreal.open;
+                }
+                if ui
                     .small_button(if app.assistant.open { "Assistant ▾" } else { "Assistant" })
                     .on_hover_text("Ask for changes in plain language")
                     .clicked()

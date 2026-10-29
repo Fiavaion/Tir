@@ -1,0 +1,106 @@
+//! Reading the Unreal landscape back through the file bridge (PRD FR-U6, "UE Landscape In").
+
+use crate::shapes::node;
+use crate::util::*;
+use std::path::Path;
+use tir_core::{
+    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
+    Registry, Value,
+};
+
+pub fn register(r: &mut Registry) {
+    r.register(UnrealLandscapeIn);
+}
+
+/// Decode the editor's last pull (`<bridge>/pull/landscape.exr` + `landscape.json`) into a
+/// height field in metres, with the landscape's own extent.
+pub fn decode_pull(bridge_dir: &Path) -> anyhow::Result<Field> {
+    let side = tir_ue::read_landscape_sidecar(bridge_dir)?;
+    let (w, h, channels) =
+        tir_io::import_exr_channels(&bridge_dir.join("pull").join("landscape.exr"))?;
+    let find = |name: &str| {
+        channels
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, d)| d)
+    };
+    let (r, g) = match (find("R"), find("G")) {
+        (Some(r), Some(g)) => (r, g),
+        _ => anyhow::bail!("landscape.exr has no R and G channels"),
+    };
+    let data: Vec<f32> = r
+        .iter()
+        .zip(g)
+        .map(|(&r, &g)| tir_ue::decode_ue_height_m(r, g, &side))
+        .collect();
+    Ok(Field {
+        w,
+        h,
+        extent: side.extent,
+        data,
+    })
+}
+
+node!(
+    UnrealLandscapeIn,
+    NodeSchema::new(
+        "unreal_landscape_in",
+        "Unreal Landscape In",
+        "Shapes",
+        "The landscape as it is in Unreal right now (after Pull in the Send to Unreal window), stretched over this project's extent, in metres. Sculpt there, erode here, send it back on its own layer."
+    )
+    .synonyms(&["unreal", "ue", "landscape", "pull", "import", "read back", "sculpt"])
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(ParamSchema::text(
+        "layer",
+        "Bridge",
+        "Which bridge folder to read (the edit layer name used when sending).",
+        "Tir"
+    )),
+    |ctx, _inputs, p| {
+        let layer = p_str(p, "layer");
+        let dir = tir_ue::bridge_dir(if layer.is_empty() { "Tir" } else { layer });
+        if !dir.join("pull").join("landscape.json").exists() {
+            return Ok(vec![height(Field::new(ctx.w, ctx.h, ctx.extent))]);
+        }
+        let src = decode_pull(&dir)
+            .map_err(|e| CookError::Node(format!("Unreal Landscape In: {e}")))?;
+        let src = Field {
+            extent: ctx.extent,
+            ..src
+        };
+        Ok(vec![height(fit(ctx, &src))])
+    }
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::{CancelToken, Extent};
+
+    #[test]
+    fn without_a_pull_the_node_is_flat_and_registered() {
+        let dir = std::env::temp_dir().join(format!("tir-no-pull-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // SAFETY: tests in this module are the only readers of this variable.
+        unsafe { std::env::set_var("TIR_BRIDGE_DIR", &dir) };
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 9,
+            h: 9,
+            extent: Extent::square(900.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let out = UnrealLandscapeIn
+            .cook(&ctx, &[], &UnrealLandscapeIn.schema().default_params())
+            .unwrap();
+        let f = out[0].field().unwrap();
+        assert!(f.data.iter().all(|&v| v == 0.0));
+        let reg = crate::registry();
+        let s = reg.schema("unreal_landscape_in").expect("registered");
+        assert!(!s.help.is_empty() && !s.synonyms.is_empty());
+        unsafe { std::env::remove_var("TIR_BRIDGE_DIR") };
+    }
+}

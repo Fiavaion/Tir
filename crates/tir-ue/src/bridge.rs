@@ -1,0 +1,296 @@
+//! The file bridge between Tír and a running Unreal editor (PRD §7.5, fallback (b), made live).
+//!
+//! Tír writes each push into `<bridge>/push-<seq>/` (height PNG16, sidecar, colour) and then
+//! replaces `<bridge>/latest.json` atomically. Inside Unreal, `tir_bridge.py` polls that file
+//! from the editor tick, imports a new sequence number onto the Tír edit layer through a
+//! `LandscapeTexturePatch`, and answers with `<bridge>/ack.json`. Nothing is compiled and
+//! nothing but files crosses between the two programs.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// What Tír wrote last. The UE side acts when `seq` changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PushManifest {
+    pub seq: u64,
+    /// Folder of this push, relative to the bridge folder.
+    pub dir: String,
+    pub png: String,
+    pub sidecar: String,
+    pub layer: String,
+    /// Move and scale the landscape so it spans the terrain's extent and height range
+    /// (an explicit choice: it changes the student's landscape transform).
+    pub fit: bool,
+    pub project: String,
+    /// Seconds since the Unix epoch.
+    pub time: u64,
+}
+
+/// What Unreal answered.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ack {
+    pub seq: u64,
+    pub ok: bool,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub layers: Vec<String>,
+    #[serde(default)]
+    pub time: u64,
+}
+
+/// Ask the editor for its current landscape heights.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub seq: u64,
+    /// Vertices per side of the export.
+    pub res: u32,
+    pub time: u64,
+}
+
+/// The editor's answer to a pull; the files are in `<bridge>/pull/`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PullAck {
+    pub seq: u64,
+    pub ok: bool,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub res: u32,
+    #[serde(default)]
+    pub time: u64,
+}
+
+/// Sidecar the editor writes next to `landscape.exr`: Unreal's own R/G 16-bit height encoding
+/// plus the actor transform, so Tír can decode metres.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LandscapeSidecar {
+    pub width: u32,
+    pub height: u32,
+    pub extent: tir_core::Extent,
+    pub z_cm: f32,
+    pub scale_z: f32,
+    pub xy_scale: f32,
+    #[serde(default)]
+    pub landscape: String,
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default)]
+    pub layers: Vec<String>,
+}
+
+/// Unreal stores landscape height as a 16-bit value split over R (high byte) and G (low
+/// byte), 0..1 each; 32768 is the actor's Z and 128 steps are one unit of Z scale (cm).
+pub fn decode_ue_height_m(r: f32, g: f32, side: &LandscapeSidecar) -> f32 {
+    let raw = r * 255.0 * 256.0 + g * 255.0;
+    (side.z_cm + (raw - 32768.0) / 128.0 * side.scale_z) / 100.0
+}
+
+pub fn write_pull_request(dir: &Path, seq: u64, res: u32) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let req = PullRequest {
+        seq,
+        res,
+        time: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    };
+    let tmp = dir.join("pull.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&req)?)?;
+    std::fs::rename(&tmp, dir.join("pull.json"))?;
+    Ok(())
+}
+
+pub fn read_pull_request(dir: &Path) -> Option<PullRequest> {
+    serde_json::from_str(&std::fs::read_to_string(dir.join("pull.json")).ok()?).ok()
+}
+
+pub fn read_pull_ack(dir: &Path) -> Option<PullAck> {
+    serde_json::from_str(&std::fs::read_to_string(dir.join("pull-ack.json")).ok()?).ok()
+}
+
+pub fn read_landscape_sidecar(dir: &Path) -> Result<LandscapeSidecar> {
+    let p = dir.join("pull").join("landscape.json");
+    let s = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+    serde_json::from_str(&s).context("landscape.json")
+}
+
+pub const BRIDGE_SCRIPT: &str = include_str!("tir_bridge.py");
+
+/// `~/Documents/Tir/Bridge/<layer>` (or `$TIR_BRIDGE_DIR/<layer>` for tests).
+pub fn bridge_dir(layer: &str) -> PathBuf {
+    let root = std::env::var("TIR_BRIDGE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| std::env::temp_dir());
+            home.join("Documents").join("Tir").join("Bridge")
+        });
+    let slug: String = layer
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect();
+    root.join(if slug.is_empty() { "Tir".into() } else { slug })
+}
+
+pub fn read_latest(dir: &Path) -> Option<PushManifest> {
+    let s = std::fs::read_to_string(dir.join("latest.json")).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
+pub fn next_seq(dir: &Path) -> u64 {
+    read_latest(dir).map(|m| m.seq + 1).unwrap_or(1)
+}
+
+/// Replace `latest.json` in one step so the watcher never sees a half-written file.
+pub fn write_latest(dir: &Path, m: &PushManifest) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join("latest.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(m)?)
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::fs::rename(&tmp, dir.join("latest.json"))?;
+    Ok(())
+}
+
+pub fn read_ack(dir: &Path) -> Option<Ack> {
+    let s = std::fs::read_to_string(dir.join("ack.json")).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
+/// Write both Unreal-side scripts next to the pushes, so the student only has to point the
+/// editor at one folder.
+pub fn write_bridge_scripts(dir: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    super::write_python_fallback(dir)?;
+    let p = dir.join("tir_bridge.py");
+    std::fs::write(&p, BRIDGE_SCRIPT).with_context(|| format!("writing {}", p.display()))?;
+    Ok(p)
+}
+
+/// Keep the newest `keep` push folders; older pushes are deleted.
+pub fn prune_pushes(dir: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut pushes: Vec<(u64, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let seq: u64 = name.strip_prefix("push-")?.parse().ok()?;
+            Some((seq, e.path()))
+        })
+        .collect();
+    pushes.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+    for (_, p) in pushes.into_iter().skip(keep) {
+        let _ = std::fs::remove_dir_all(p);
+    }
+}
+
+/// The one line to paste into Unreal's Python console.
+pub fn console_command(dir: &Path) -> String {
+    format!(
+        "import sys; sys.path.insert(0, r\"{}\"); import tir_bridge; tir_bridge.start()",
+        dir.display()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_round_trip_and_sequence() {
+        let d = std::env::temp_dir().join(format!("tir-bridge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(next_seq(&d), 1);
+        let m = PushManifest {
+            seq: 1,
+            dir: "push-1".into(),
+            png: "push-1/terrain.png".into(),
+            sidecar: "push-1/terrain.json".into(),
+            layer: "Tir".into(),
+            fit: false,
+            project: "x".into(),
+            time: 0,
+        };
+        write_latest(&d, &m).unwrap();
+        assert_eq!(read_latest(&d).unwrap(), m);
+        assert_eq!(next_seq(&d), 2);
+        assert!(!d.join("latest.json.tmp").exists());
+        for s in [1u64, 2, 3, 4] {
+            std::fs::create_dir_all(d.join(format!("push-{s}"))).unwrap();
+        }
+        prune_pushes(&d, 2);
+        assert!(!d.join("push-1").exists() && !d.join("push-2").exists());
+        assert!(d.join("push-3").exists() && d.join("push-4").exists());
+        std::fs::write(
+            d.join("ack.json"),
+            r#"{"seq": 1, "ok": true, "message": "m", "warnings": ["w"], "layers": ["a"]}"#,
+        )
+        .unwrap();
+        let a = read_ack(&d).unwrap();
+        assert!(a.ok && a.seq == 1 && a.warnings == vec!["w"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn pull_round_trip_and_decoding() {
+        let d = std::env::temp_dir().join(format!("tir-pull-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        write_pull_request(&d, 3, 505).unwrap();
+        let r = read_pull_request(&d).unwrap();
+        assert_eq!((r.seq, r.res), (3, 505));
+        let side = LandscapeSidecar {
+            width: 4,
+            height: 4,
+            extent: tir_core::Extent::square(100.0),
+            z_cm: 41243.67,
+            scale_z: 43.2056,
+            xy_scale: 1190.0,
+            landscape: "L".into(),
+            seq: 3,
+            layers: vec![],
+        };
+        // raw 32768 is the actor's Z; one Z-scale unit is 128 raw steps.
+        let mid = decode_ue_height_m(128.0 / 255.0, 0.0, &side);
+        assert!((mid - 412.4367).abs() < 0.01, "{mid}");
+        let up = decode_ue_height_m(128.0 / 255.0, 128.0 / 255.0, &side);
+        assert!((up - (412.4367 + 43.2056 / 100.0)).abs() < 0.01, "{up}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn scripts_and_names() {
+        assert!(BRIDGE_SCRIPT.contains("register_slate_post_tick_callback"));
+        assert!(BRIDGE_SCRIPT.contains("process_once"));
+        assert!(BRIDGE_SCRIPT.contains("process_pull"));
+        assert!(bridge_dir("Tir").ends_with("Tir"));
+        assert!(bridge_dir("my layer").ends_with("my-layer"));
+        let d = std::env::temp_dir().join(format!("tir-bridge-s-{}", std::process::id()));
+        let p = write_bridge_scripts(&d).unwrap();
+        assert!(p.exists() && d.join("tir_import.py").exists());
+        assert!(console_command(&d).contains("tir_bridge.start()"));
+        // Both scripts must at least parse as Python when an interpreter is around.
+        for py in ["python3", "/opt/homebrew/bin/python3"] {
+            if let Ok(out) = std::process::Command::new(py)
+                .args(["-m", "py_compile"])
+                .arg(&p)
+                .arg(d.join("tir_import.py"))
+                .output()
+            {
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

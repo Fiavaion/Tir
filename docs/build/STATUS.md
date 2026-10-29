@@ -1,4 +1,31 @@
-# Tír — status (29 Oct 2026, evening hand-off)
+# Tír — status (29 Oct 2026, night hand-off)
+
+## Night pass (29 Oct): the Unreal bridge, live, both ways, no plugin
+
+Owner: "move on" (to Unreal integration) after the Scenes pass. CI-green; headless round trip proven on this Mac with UE 5.8 (`scripts/ue-bridge-test.sh`, ~70 s).
+
+**How it works.** Files, not sockets, so nothing has to be compiled or installed in Unreal:
+- **Push.** Tír builds the terrain at the chosen size (505…8129) into `~/Documents/Tir/Bridge/<layer>/push-<n>/` (PNG16 + sidecar + colour + the two Python scripts) and then replaces `latest.json` in one rename. In the editor, `tir_bridge.py` (one line in the Python console, shown in the window with a Copy button) polls that file every half second from the editor tick and imports a new sequence number through a `LandscapeTexturePatch` onto its own edit layer. It answers `ack.json`: ok/failed, message, a warning when the landscape's Z range cannot hold the terrain, the level's edit layers. The window shows the answer within a second.
+- **Fit.** "Fit the landscape to the terrain" moves and scales the Landscape actor to the sidecar's transform (1 m = 1 m). Off by default because it changes the student's landscape; without it the Z-range warning says what to set.
+- **Send after every change.** When ticked, every settled preview cook (one second after the last change, one push in flight) is built and pushed. Builds at 1009² take a few seconds on this Mac, so the loop is "edit, look, it is in Unreal".
+- **Pull.** "Pull landscape from Unreal" writes `pull.json`; the editor exports its merged landscape (`landscape_export_heightmap_to_render_target` → EXR) with a sidecar carrying the actor transform and bounds. The new `unreal_landscape_in` node (Shapes) decodes Unreal's R/G 16-bit encoding into metres and stretches it over the project extent; the app clears the cook cache when a pull answer arrives so the node refreshes. Sculpt in Unreal, erode in Tír, push back on the Tír layer.
+- **CLI.** `tir push <proj> [--res --layer --fit]`, `tir pull [--layer --res]`, `tir pull-show`. `scripts/ue-bridge-test.sh` pushes Rolling Hills at 505², asks for a pull, runs `UnrealEditor-Cmd` once on the probe project with `docs/spikes/ue-headless/run_bridge.py`, and checks both acks; last run: imported onto `LandscapePatchEditLayer_0`, pulled back as 505×505 over 3024 m, heights 301.8–446.2 m (inside the pushed 301.8–523 m).
+
+**Not done / caveats**
+- The C++ plugin (PRD T9: TCP or shared memory, patch bound by name, bake) is deferred; the file bridge covers FR-U2 and FR-U6. World Partition tiled pushes (FR-U8) are not started.
+- The pull takes the first Landscape actor and the merged result of all layers; choosing a layer or a landscape by name is not exposed.
+- The pulled extent comes from the actor's bounds; a rotated landscape would be wrong.
+- Not watched in the editor window (screen locked): the live tick path (`register_slate_post_tick_callback`) is exercised only by its `process_once`/`process_pull` functions in the headless run.
+- Lines in the UE log appear twice (print and unreal.log both reach stdout); cosmetic.
+
+**How to look**
+```bash
+cargo run --release -p tir-cli -- push ~/Documents/Tir/Scenes/alpine-massif.tir --res 1009 --fit
+# in Unreal's Output Log (Python): the one-liner printed above, then watch the layer appear
+scripts/ue-bridge-test.sh                       # headless proof, needs UE 5.8
+```
+
+# Earlier: evening hand-off (29 Oct 2026)
 
 ## Evening pass (29 Oct): thirty Scenes, 1024² preview, dune forms, the assistant's field guide
 

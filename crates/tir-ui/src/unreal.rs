@@ -1,0 +1,252 @@
+//! The "Send to Unreal" window: pushes through the file bridge, optionally after every change,
+//! and shows what the editor answered.
+
+use crate::TirApp;
+use egui::Context;
+use std::sync::mpsc::Receiver;
+
+pub struct UnrealState {
+    pub open: bool,
+    pub layer: String,
+    pub res: u32,
+    pub fit: bool,
+    /// Push again after every change, once the preview cook has settled.
+    pub auto: bool,
+    running: Option<Receiver<Result<tir_cli::PushReport, String>>>,
+    last: String,
+    last_seq: Option<u64>,
+    /// The cook revision the last push was made from.
+    pushed_rev: u64,
+    /// When the current revision first became pushable (debounce).
+    settled_at: Option<f64>,
+    ack: Option<tir_ue::Ack>,
+    ack_checked: f64,
+    pull_seq: u64,
+    pull_ack: Option<tir_ue::PullAck>,
+    pull_seen: u64,
+}
+
+impl Default for UnrealState {
+    fn default() -> Self {
+        UnrealState {
+            open: false,
+            layer: "Tir".into(),
+            res: 1009,
+            fit: false,
+            auto: false,
+            running: None,
+            last: String::new(),
+            last_seq: None,
+            pushed_rev: 0,
+            settled_at: None,
+            ack: None,
+            ack_checked: 0.0,
+            pull_seq: 0,
+            pull_ack: None,
+            pull_seen: 0,
+        }
+    }
+}
+
+impl UnrealState {
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
+    }
+}
+
+fn start_push(app: &mut TirApp) {
+    if app.unreal.running.is_some() {
+        return;
+    }
+    let project = app.core.project.clone();
+    let engine = app.engine.clone();
+    let (res, layer, fit) = (app.unreal.res, app.unreal.layer.clone(), app.unreal.fit);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = tir_cli::push(
+            &project,
+            &engine,
+            res,
+            &layer,
+            fit,
+            &tir_core::CancelToken::new(),
+        )
+        .map_err(|e| e.to_string());
+        let _ = tx.send(r);
+    });
+    app.unreal.running = Some(rx);
+    app.unreal.pushed_rev = app.core.cook_rev;
+    app.unreal.settled_at = None;
+}
+
+/// Called every frame: finishes pushes, runs auto-push, polls the editor's answer.
+pub fn tick(app: &mut TirApp, ctx: &Context) {
+    let now = ctx.input(|i| i.time);
+    if let Some(rx) = &app.unreal.running
+        && let Ok(r) = rx.try_recv()
+    {
+        app.unreal.running = None;
+        match r {
+            Ok(rep) => {
+                app.unreal.last = format!(
+                    "Push {} ({}²) written in {:.1} s",
+                    rep.seq, rep.res, rep.seconds
+                );
+                app.unreal.last_seq = Some(rep.seq);
+            }
+            Err(e) => app.unreal.last = format!("Push failed: {e}"),
+        }
+        ctx.request_repaint();
+    }
+    if app.unreal.auto && app.unreal.running.is_none() {
+        let settled = app.cooked_rev == app.core.cook_rev && !app.cook_partial;
+        if app.core.cook_rev != app.unreal.pushed_rev && settled {
+            match app.unreal.settled_at {
+                None => app.unreal.settled_at = Some(now),
+                Some(t) if now - t > 1.0 => start_push(app),
+                _ => {}
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+    if (app.unreal.open || app.unreal.auto) && now - app.unreal.ack_checked > 1.0 {
+        app.unreal.ack_checked = now;
+        let dir = tir_ue::bridge_dir(&app.unreal.layer);
+        app.unreal.ack = tir_ue::read_ack(&dir);
+        app.unreal.pull_ack = tir_ue::read_pull_ack(&dir);
+        // A new pull answer: the Unreal Landscape In node must read the new file.
+        if let Some(pa) = &app.unreal.pull_ack
+            && pa.ok
+            && pa.seq > app.unreal.pull_seen
+            && pa.seq == app.unreal.pull_seq
+        {
+            app.unreal.pull_seen = pa.seq;
+            app.engine.clear_cache();
+            app.core.cook_rev += 1;
+            app.core.status = format!(
+                "Unreal landscape pulled ({}²); Unreal Landscape In nodes updated",
+                pa.res
+            );
+        }
+        if app.unreal.open {
+            ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+        }
+    }
+}
+
+pub fn window(app: &mut TirApp, ctx: &Context) {
+    if !app.unreal.open {
+        return;
+    }
+    // Take the node's settings the first time the window opens with a graph that has one.
+    if let Some((layer, res)) = tir_cli::unreal_node_settings(&app.core.project)
+        && app.unreal.last_seq.is_none()
+        && app.unreal.running.is_none()
+    {
+        app.unreal.layer = layer;
+        app.unreal.res = res;
+    }
+    let mut open = app.unreal.open;
+    let dir = tir_ue::bridge_dir(&app.unreal.layer);
+    egui::Window::new("Send to Unreal")
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(520.0)
+        .show(ctx, |ui| {
+            ui.label("1 m in Tír = 1 m in Unreal. The terrain goes onto its own edit layer; your sculpting stays untouched.");
+            ui.horizontal(|ui| {
+                ui.label("Edit layer");
+                ui.text_edit_singleline(&mut app.unreal.layer);
+                ui.label("Landscape size");
+                egui::ComboBox::from_id_salt("ue-res")
+                    .selected_text(format!("{}²", app.unreal.res))
+                    .show_ui(ui, |ui| {
+                        for s in tir_ue::common_sizes() {
+                            ui.selectable_value(&mut app.unreal.res, s, format!("{s}²"));
+                        }
+                    });
+            });
+            ui.checkbox(
+                &mut app.unreal.fit,
+                "Fit the landscape to the terrain (moves and scales the Landscape actor)",
+            );
+            ui.checkbox(&mut app.unreal.auto, "Send after every change");
+            ui.horizontal(|ui| {
+                let busy = app.unreal.busy();
+                if ui.add_enabled(!busy, egui::Button::new("Send now")).clicked() {
+                    start_push(app);
+                }
+                if busy {
+                    ui.spinner();
+                    ui.label("building and writing…");
+                }
+            });
+            if !app.unreal.last.is_empty() {
+                ui.label(&app.unreal.last);
+            }
+            ui.separator();
+            ui.label("In Unreal (once per session): Edit → Execute Python Script, or paste this into the Output Log's Python console:");
+            let cmd = tir_ue::console_command(&dir);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut cmd.clone())
+                        .desired_width(420.0)
+                        .interactive(false),
+                );
+                if ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(cmd.clone());
+                }
+            });
+            ui.small(format!("Bridge folder: {}", dir.display()));
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Pull landscape from Unreal")
+                    .on_hover_text("Asks the editor for its current heights; an Unreal Landscape In node reads them")
+                    .clicked()
+                {
+                    let dir = tir_ue::bridge_dir(&app.unreal.layer);
+                    app.unreal.pull_seq = tir_ue::read_pull_request(&dir)
+                        .map(|r| r.seq + 1)
+                        .unwrap_or(1);
+                    match tir_ue::write_pull_request(&dir, app.unreal.pull_seq, app.unreal.res) {
+                        Ok(()) => app.unreal.last = format!("Pull {} requested", app.unreal.pull_seq),
+                        Err(e) => app.unreal.last = format!("Pull failed: {e}"),
+                    }
+                }
+                if let Some(pa) = &app.unreal.pull_ack {
+                    ui.label(format!(
+                        "Unreal: pull {} {} — {}",
+                        pa.seq,
+                        if pa.ok { "done" } else { "FAILED" },
+                        pa.message
+                    ));
+                }
+            });
+            ui.separator();
+            match &app.unreal.ack {
+                Some(a) => {
+                    let fresh = app.unreal.last_seq.is_none_or(|s| a.seq >= s);
+                    ui.label(format!(
+                        "Unreal: push {} {} — {}",
+                        a.seq,
+                        if a.ok { "imported" } else { "FAILED" },
+                        a.message
+                    ));
+                    if !fresh {
+                        ui.small("(waiting for the editor to pick up the latest push)");
+                    }
+                    for w in &a.warnings {
+                        ui.colored_label(egui::Color32::from_rgb(220, 160, 60), format!("⚠ {w}"));
+                    }
+                    if !a.layers.is_empty() {
+                        ui.small(format!("Edit layers in the level: {}", a.layers.join(", ")));
+                    }
+                }
+                None => {
+                    ui.small("No answer from Unreal yet. Start the watcher there, then send.");
+                }
+            }
+        });
+    app.unreal.open = open;
+}

@@ -3583,13 +3583,16 @@ dependencies = [
 name = "tir-nodes"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "image",
  "png",
  "rayon",
  "tempfile",
  "tir-core",
  "tir-hal",
+ "tir-io",
  "tir-kernels",
+ "tir-ue",
 ]
 
 [[package]]

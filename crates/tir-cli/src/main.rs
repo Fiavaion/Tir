@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
-use tir_cli::{BuildOptions, build, lesson_check, make_engine, parse_override};
+use tir_cli::{
+    BuildOptions, build, lesson_check, make_engine, parse_override, push, unreal_node_settings,
+};
 use tir_core::{CancelToken, CookTarget, Engine};
 use tir_project::Project;
 
@@ -44,6 +46,33 @@ enum Cmd {
         cpu: bool,
         #[arg(long)]
         name: Option<String>,
+    },
+    /// Build and hand the terrain to a running Unreal editor through the file bridge
+    /// (~/Documents/Tir/Bridge/<layer>; run tir_bridge.py in Unreal to receive it).
+    Push {
+        project: PathBuf,
+        /// Landscape vertices per side (default: the Send to Unreal node's setting, else 1009).
+        #[arg(long)]
+        res: Option<u32>,
+        /// Edit layer name (default: the node's setting, else Tir).
+        #[arg(long)]
+        layer: Option<String>,
+        /// Move and scale the landscape to the terrain (changes the landscape's transform).
+        #[arg(long)]
+        fit: bool,
+    },
+    /// Ask the running Unreal editor for its landscape heights (answered through the bridge;
+    /// read with an Unreal Landscape In node or `tir pull-show`).
+    Pull {
+        #[arg(long, default_value = "Tir")]
+        layer: String,
+        #[arg(long, default_value_t = 1009)]
+        res: u32,
+    },
+    /// Decode the last pulled landscape and print its size and height range.
+    PullShow {
+        #[arg(long, default_value = "Tir")]
+        layer: String,
     },
     /// Time every Recipe at preview and build resolution; writes JSON.
     Bench {
@@ -328,6 +357,47 @@ fn main() -> Result<()> {
             }
             println!("notes   {}", rep.cheat_sheet_path.display());
             println!("python  {}", rep.python_path.display());
+        }
+        Cmd::Push {
+            project,
+            res,
+            layer,
+            fit,
+        } => {
+            let p = Project::load(&project)?;
+            let engine = make_engine(false);
+            let (node_layer, node_res) =
+                unreal_node_settings(&p).unwrap_or_else(|| ("Tir".into(), 1009));
+            let layer = layer.unwrap_or(node_layer);
+            let res = res.unwrap_or(node_res);
+            let rep = push(&p, &engine, res, &layer, fit, &CancelToken::new())?;
+            println!(
+                "push {} ({}²) written in {:.1} s to {}",
+                rep.seq,
+                rep.res,
+                rep.seconds,
+                rep.bridge_dir.display()
+            );
+            println!("in Unreal's Python console once:");
+            println!("  {}", tir_ue::console_command(&rep.bridge_dir));
+        }
+        Cmd::Pull { layer, res } => {
+            let dir = tir_ue::bridge_dir(&layer);
+            let seq = tir_ue::read_pull_request(&dir)
+                .map(|r| r.seq + 1)
+                .unwrap_or(1);
+            tir_ue::write_pull_request(&dir, seq, res)?;
+            println!("pull request {seq} ({res}²) written to {}", dir.display());
+        }
+        Cmd::PullShow { layer } => {
+            let dir = tir_ue::bridge_dir(&layer);
+            let f = tir_nodes::unreal::decode_pull(&dir)?;
+            let (lo, hi) = f.min_max();
+            let mean = f.data.iter().sum::<f32>() / f.data.len().max(1) as f32;
+            println!(
+                "landscape {}x{} over {:.0} m, heights {lo:.1}..{hi:.1} m (mean {mean:.1})",
+                f.w, f.h, f.extent.size_m[0]
+            );
         }
         Cmd::Bench { out, cpu, res } => {
             let engine = make_engine(cpu);

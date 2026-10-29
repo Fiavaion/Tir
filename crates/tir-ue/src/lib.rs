@@ -1,6 +1,9 @@
 //! Unreal Engine landscape maths: valid sizes, Z scale, 16-bit encoding, naming and import help.
 //! Everything is in metres on the Tír side so students never do Z-scale maths.
 
+pub mod bridge;
+pub use bridge::*;
+
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

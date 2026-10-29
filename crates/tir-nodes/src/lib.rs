@@ -13,6 +13,7 @@ pub mod noise_nodes;
 pub mod output;
 pub mod shapes;
 pub mod simulate;
+pub mod unreal;
 pub mod util;
 
 use std::sync::Arc;
@@ -26,6 +27,7 @@ pub fn registry() -> Registry {
     combine::register(&mut r);
     modify::register(&mut r);
     geology::register(&mut r);
+    unreal::register(&mut r);
     masks::register(&mut r);
     colour::register(&mut r);
     simulate::register(&mut r);

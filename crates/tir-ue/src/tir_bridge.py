@@ -1,0 +1,201 @@
+# Tir -> Unreal live bridge (zero-install). Runs inside the UE 5.8 editor.
+#
+# In the editor's Python console (the folder is shown in Tir's "Send to Unreal" window):
+#   import sys; sys.path.insert(0, r"<bridge folder>"); import tir_bridge; tir_bridge.start()
+# Then every push from Tir lands on the Tir edit layer within a second. tir_bridge.stop() ends it.
+#
+# Headless (tests): UnrealEditor-Cmd Proj.uproject -ExecutePythonScript="tir_bridge.py --once <bridge folder>"
+import json
+import os
+import sys
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+try:
+    import unreal
+except ImportError:  # syntax checks outside the editor
+    unreal = None
+
+import tir_import
+
+STATE = {"dir": HERE, "seq": None, "handle": None, "last_poll": 0.0, "busy": False}
+
+
+def log(msg):
+    tir_import.log("bridge: " + str(msg))
+
+
+def read_json(path):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+def write_ack(folder, ack):
+    ack["time"] = int(time.time())
+    tmp = os.path.join(folder, "ack.json.tmp")
+    with open(tmp, "w") as fh:
+        json.dump(ack, fh, indent=1)
+    os.replace(tmp, os.path.join(folder, "ack.json"))
+
+
+def process_once(folder=None, force=False):
+    """Import the latest push if it is new. Returns the ack dict, or None when nothing changed."""
+    folder = folder or STATE["dir"]
+    latest = read_json(os.path.join(folder, "latest.json"))
+    if not latest:
+        return None
+    seq = latest.get("seq")
+    if STATE["seq"] is None:
+        done = read_json(os.path.join(folder, "ack.json"))
+        STATE["seq"] = done.get("seq") if done else None
+    if not force and seq == STATE["seq"]:
+        return None
+    STATE["seq"] = seq
+    sidecar = os.path.join(folder, latest["sidecar"])
+    log("push %s: %s (fit=%s)" % (seq, sidecar, latest.get("fit")))
+    ack = {"seq": seq, "ok": False, "message": "", "warnings": [], "layers": []}
+    try:
+        del tir_import.LOG[:]
+        info = tir_import.do_import(sidecar, os.path.join(folder, "tir_import.log"), fit=bool(latest.get("fit")))
+        ack["ok"] = bool(info.get("ok"))
+        ack["message"] = info.get("message", "")
+        ack["warnings"] = info.get("warnings", [])
+        ack["layers"] = info.get("layers", [])
+    except Exception:
+        ack["message"] = "exception: " + traceback.format_exc().splitlines()[-1]
+        log(traceback.format_exc())
+    tir_import.flush(os.path.join(folder, "tir_import.log"))
+    write_ack(folder, ack)
+    log("ack %s ok=%s %s" % (seq, ack["ok"], ack["message"]))
+    return ack
+
+
+def landscape_size_m(land):
+    """World size of the landscape in metres from its bounds (XY only)."""
+    origin, extent = land.get_actor_bounds(False)
+    return [extent.x * 2.0 / 100.0, extent.y * 2.0 / 100.0], [
+        (origin.x - extent.x) / 100.0, (origin.y - extent.y) / 100.0]
+
+
+def export_landscape(folder, req):
+    """Answer a pull request: the merged landscape heights as an EXR (Unreal's own R/G 16-bit
+    encoding) plus a sidecar in metres, into <folder>/pull/."""
+    out = os.path.join(folder, "pull")
+    os.makedirs(out, exist_ok=True)
+    res = int(req.get("res", 1009))
+    lands = [l for l in tir_import.find_landscapes() if isinstance(l, unreal.Landscape)]
+    info = {"seq": req.get("seq"), "ok": False, "message": "", "res": res}
+    if not lands:
+        info["message"] = "no Landscape actor in the level"
+        return info
+    land = lands[0]
+    world = tir_import.get_world()
+    try:
+        land.force_layers_full_update()
+    except Exception as e:
+        log("force_layers_full_update: %s" % e)
+    rt = unreal.RenderingLibrary.create_render_target2d(world, res, res, unreal.TextureRenderTargetFormat.RTF_RGBA16F)
+    ok = False
+    for attempt in range(4):
+        ok = land.landscape_export_heightmap_to_render_target(rt, True)
+        c = unreal.RenderingLibrary.read_render_target_raw_uv(world, rt, 0.5, 0.5)
+        if ok and (c.r != 0.0 or c.g != 0.0):
+            break
+    for old in ("landscape.exr",):
+        try:
+            os.remove(os.path.join(out, old))
+        except OSError:
+            pass
+    unreal.RenderingLibrary.export_render_target(world, rt, out, "landscape.exr")
+    t = land.get_actor_transform()
+    size_m, origin_m = landscape_size_m(land)
+    side = {
+        "generator": "unreal-landscape", "format": "exr-rg16", "width": res, "height": res,
+        "extent": {"origin_m": origin_m, "size_m": size_m},
+        "z_cm": t.translation.z, "scale_z": t.scale3d.z, "xy_scale": t.scale3d.x,
+        "landscape": land.get_name(), "seq": req.get("seq"), "layers": tir_import.layer_names(land),
+    }
+    with open(os.path.join(out, "landscape.json"), "w") as fh:
+        json.dump(side, fh, indent=1)
+    info["ok"] = bool(ok) and os.path.exists(os.path.join(out, "landscape.exr"))
+    info["message"] = ("exported %s at %d x %d" % (land.get_name(), res, res)) if info["ok"] else "export failed"
+    return info
+
+
+def process_pull(folder=None, force=False):
+    folder = folder or STATE["dir"]
+    req = read_json(os.path.join(folder, "pull.json"))
+    if not req:
+        return None
+    done = read_json(os.path.join(folder, "pull-ack.json"))
+    if not force and done and done.get("seq") == req.get("seq"):
+        return None
+    log("pull %s" % req.get("seq"))
+    try:
+        ack = export_landscape(folder, req)
+    except Exception:
+        ack = {"seq": req.get("seq"), "ok": False, "message": "exception: " + traceback.format_exc().splitlines()[-1]}
+        log(traceback.format_exc())
+    ack["time"] = int(time.time())
+    tmp = os.path.join(folder, "pull-ack.json.tmp")
+    with open(tmp, "w") as fh:
+        json.dump(ack, fh, indent=1)
+    os.replace(tmp, os.path.join(folder, "pull-ack.json"))
+    tir_import.flush(os.path.join(folder, "tir_import.log"))
+    log("pull ack %s ok=%s %s" % (ack.get("seq"), ack["ok"], ack["message"]))
+    return ack
+
+
+def _tick(delta_seconds):
+    now = time.time()
+    if STATE["busy"] or now - STATE["last_poll"] < 0.5:
+        return
+    STATE["last_poll"] = now
+    STATE["busy"] = True
+    try:
+        process_once()
+        process_pull()
+    except Exception:
+        log(traceback.format_exc())
+    finally:
+        STATE["busy"] = False
+
+
+def start(folder=None):
+    """Watch the bridge folder from the editor tick."""
+    if unreal is None:
+        print("[tir] start() must run inside the Unreal editor")
+        return
+    if folder:
+        STATE["dir"] = folder
+    stop()
+    STATE["handle"] = unreal.register_slate_post_tick_callback(_tick)
+    log("watching %s" % STATE["dir"])
+
+
+def stop():
+    if unreal is not None and STATE["handle"] is not None:
+        try:
+            unreal.unregister_slate_post_tick_callback(STATE["handle"])
+        except Exception:
+            pass
+        STATE["handle"] = None
+
+
+if __name__ == "__main__":
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    folder = args[0] if args else HERE
+    if "--once" in sys.argv:
+        ack = process_once(folder, force="--force" in sys.argv)
+        print("[tir] bridge once: %s" % json.dumps(ack))
+        pull = process_pull(folder, force="--force" in sys.argv)
+        print("[tir] bridge pull: %s" % json.dumps(pull))
+    else:
+        start(folder)

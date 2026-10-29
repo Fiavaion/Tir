@@ -11,6 +11,9 @@ tir-hal.workspace = true
 tir-kernels.workspace = true
 rayon.workspace = true
 image.workspace = true
+tir-io.workspace = true
+tir-ue.workspace = true
+anyhow.workspace = true
 png.workspace = true
 
 [dev-dependencies]

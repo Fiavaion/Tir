@@ -163,7 +163,8 @@ def find_patch(label):
 
 def warn_z_range(land, meta):
     """The patch writes absolute metres; warn when the landscape's Z range cannot hold them.
-    A landscape at Z scale S and location z0 spans z0 - 2.56 m*S .. z0 + 2.56 m*S."""
+    A landscape at Z scale S and location z0 spans z0 - 2.56 m*S .. z0 + 2.56 m*S.
+    Returns the warning text, or None."""
     try:
         lo, hi = float(meta["height_min_m"]), float(meta["height_max_m"])
         t = land.get_actor_transform()
@@ -171,11 +172,24 @@ def warn_z_range(land, meta):
         half = 256.0 * t.scale3d.z / 100.0
         if lo < z0 - half or hi > z0 + half:
             need = (hi - lo) * 100.0 / 512.0 * 1.0001
-            log("WARNING: landscape Z range %.0f..%.0f m cannot hold the export %.0f..%.0f m; heights will clamp. "
-                "Set the landscape Location Z to %.0f cm and Scale Z to %.2f (see the .unreal-import.md)."
-                % (z0 - half, z0 + half, lo, hi, (lo + hi) / 2.0 * 100.0, need))
+            msg = ("landscape Z range %.0f..%.0f m cannot hold the terrain %.0f..%.0f m; heights will clamp. "
+                   "Tick 'Fit the landscape' in Tir, or set Location Z to %.0f cm and Scale Z to %.2f."
+                   % (z0 - half, z0 + half, lo, hi, (lo + hi) / 2.0 * 100.0, need))
+            log("WARNING: " + msg)
+            return msg
     except Exception as e:
         log("z-range check skipped: %s" % e)
+    return None
+
+
+def fit_landscape(land, meta):
+    """Move and scale the landscape to the sidecar's recommended transform (explicit choice)."""
+    ue = meta["ue"]
+    loc = land.get_actor_location()
+    land.set_actor_transform(unreal.Transform(
+        unreal.Vector(loc.x, loc.y, float(ue["location_z_cm"])), unreal.Rotator(0, 0, 0),
+        unreal.Vector(float(ue["xy_scale"]), float(ue["xy_scale"]), float(ue["z_scale"]))), False, False)
+    log("fitted landscape to the terrain: %s" % land.get_actor_transform())
 
 
 def apply_patch(land, tex, meta, world):
@@ -272,7 +286,9 @@ def verify(land, world):
     step("verify export", sample)
 
 
-def do_import(sidecar, log_path):
+def do_import(sidecar, log_path, fit=False):
+    """Import one sidecar+png. Returns {ok, message, warnings, layers}."""
+    info = {"ok": False, "message": "", "warnings": [], "layers": []}
     with open(sidecar) as fh:
         meta = json.load(fh)
     ue = meta["ue"]
@@ -280,36 +296,46 @@ def do_import(sidecar, log_path):
     png = os.path.splitext(sidecar)[0] + ".png"
     log("sidecar=%s png=%s size=%d" % (sidecar, png, size))
     if not os.path.exists(png):
-        log("FAILED: png not found")
-        return False
+        info["message"] = "png not found: %s" % png
+        log("FAILED: " + info["message"])
+        return info
     lands = [l for l in step("find landscapes", find_landscapes, []) if isinstance(l, unreal.Landscape)]
     if not lands:
-        log("FAILED: no Landscape actor in the level; create one first")
-        return False
+        info["message"] = "no Landscape actor in the level; create one first (Landscape mode > Manage > New)"
+        log("FAILED: " + info["message"])
+        return info
     land = lands[0]
     log("using landscape %s" % land.get_name())
-    warn_z_range(land, meta)
+    if fit:
+        step("fit landscape", lambda: fit_landscape(land, meta))
+    w = warn_z_range(land, meta)
+    if w:
+        info["warnings"].append(w)
     world = get_world()
     tex = step("import png", lambda: unreal.RenderingLibrary.import_file_as_texture2d(world, png))
     if tex is None:
-        log("FAILED: could not import png as texture")
-        return False
+        info["message"] = "could not import the png as a texture"
+        log("FAILED: " + info["message"])
+        return info
 
-    ok = False
     try:
         apply_patch(land, tex, meta, world)
+        info["message"] = "imported %d x %d onto the texture-patch edit layer" % (size, size)
+        info["ok"] = True
         log("import via TEXTURE PATCH (non-destructive edit layer) SUCCEEDED")
-        ok = True
     except Exception as exc:
         log("STEP FAILED: texture patch path: %s" % exc)
         try:
             apply_render_target(land, tex, size, ue, world)
+            info["message"] = "imported %d x %d via the render-target fallback (into an existing layer)" % (size, size)
+            info["ok"] = True
             log("import via RENDER TARGET fallback SUCCEEDED")
-            ok = True
         except Exception as exc2:
+            info["message"] = "texture patch failed (%s); render target fallback failed (%s)" % (exc, exc2)
             log("STEP FAILED: render target fallback: %s" % exc2)
     verify(land, world)
-    return ok
+    info["layers"] = step("layer names", lambda: layer_names(land), [])
+    return info
 
 
 def main():
@@ -328,11 +354,12 @@ def main():
     path = os.path.join(folder, "tir_import.log")
     ok = False
     try:
-        ok = do_import(sidecar, path)
+        ok = do_import(sidecar, path, fit=bool(os.environ.get("TIR_FIT")))["ok"]
     except Exception as exc:
         log("FAILED: %s" % exc)
     flush(path)
     return 0 if ok else 1
 
 
-main()
+if __name__ == "__main__":
+    main()
