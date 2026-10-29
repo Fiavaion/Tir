@@ -1,0 +1,24 @@
+format = 1
+name = "Atoll Lagoon"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "A coral atoll: a thin ring of low sandy land around a shallow turquoise lagoon, open ocean outside."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [7000.0, 7000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 30.0
+pitch = 30.0
+distance = 0.9
+sun_altitude = 45.0
+sun_azimuth = 300.0
+haze = 0.9

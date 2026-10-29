@@ -1,0 +1,217 @@
+{
+ "name": "Dolomite Towers",
+ "description": "Dolomite-style massifs: sheer pale limestone walls and towers rising from green alpine meadows and scree, flat benches in the cliffs.",
+ "extent": 7000,
+ "output": "detail",
+ "camera": {
+  "pitch": 16,
+  "yaw": 35,
+  "distance": 0.75
+ },
+ "sun": {
+  "altitude": 30,
+  "azimuth": 280,
+  "haze": 1.0
+ },
+ "nodes": {
+  "noise": [
+   "fractal_noise",
+   {
+    "scale": 2800,
+    "height": 900,
+    "octaves": 5,
+    "seed": 21
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 400,
+    "scale": 2200
+   }
+  ],
+  "mask": [
+   "height_select",
+   {
+    "min": 520,
+    "max": 9000,
+    "softness": 80
+   }
+  ],
+  "massif": [
+   "plateau",
+   {
+    "top": 1900,
+    "floor": 1100,
+    "cliff": 0.6,
+    "apron": 34
+   }
+  ],
+  "tops": [
+   "ridged_noise",
+   {
+    "scale": 1200,
+    "height": 350,
+    "octaves": 5,
+    "seed": 4
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "meadow": [
+   "fractal_noise",
+   {
+    "scale": 1500,
+    "height": 120,
+    "octaves": 5,
+    "seed": 9
+   }
+  ],
+  "sum2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "strata": [
+   "strata",
+   {
+    "thickness": 60,
+    "variation": 0.5,
+    "contrast": 0.8,
+    "roughness": 0.2,
+    "seed": 5
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 120000,
+    "strength": 0.6,
+    "smoothing": 0.1,
+    "talus": 40,
+    "deposition": 0.4,
+    "detail": 0.8
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 7,
+    "octaves": 4,
+    "scale": 160,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "alpine",
+    "snow_line": 2400,
+    "variation": 1.2
+   }
+  ]
+ },
+ "wires": [
+  [
+   "noise",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "mask",
+   0
+  ],
+  [
+   "mask",
+   0,
+   "massif",
+   0
+  ],
+  [
+   "massif",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "tops",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "sum2",
+   0
+  ],
+  [
+   "meadow",
+   0,
+   "sum2",
+   1
+  ],
+  [
+   "sum2",
+   0,
+   "strata",
+   0
+  ],
+  [
+   "sum2",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "strata",
+   0,
+   "erosion",
+   1
+  ],
+  [
+   "erosion",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

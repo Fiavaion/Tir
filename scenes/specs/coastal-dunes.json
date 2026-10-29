@@ -1,0 +1,169 @@
+{
+ "name": "Coastal Dunes",
+ "description": "A sandy coast: a wide beach, a belt of grassy foredunes and taller blown dunes behind it, flat marshy pasture inland, the sea along one side.",
+ "extent": 5000,
+ "output": "settle",
+ "camera": {
+  "pitch": 16,
+  "yaw": 200,
+  "distance": 0.7
+ },
+ "sun": {
+  "altitude": 26,
+  "azimuth": 250,
+  "haze": 1.0
+ },
+ "nodes": {
+  "ramp": [
+   "slope_ramp",
+   {
+    "rise": 90,
+    "angle": 0
+   }
+  ],
+  "drop": [
+   "plane",
+   {
+    "height": -14
+   }
+  ],
+  "land": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "belt": [
+   "dunes",
+   {
+    "wavelength": 260,
+    "height": 16,
+    "direction": 15,
+    "sinuosity": 0.9,
+    "form": "barchan",
+    "seed": 3
+   }
+  ],
+  "where": [
+   "height_select",
+   {
+    "min": 4,
+    "max": 30,
+    "softness": 6
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "wobble": [
+   "fractal_noise",
+   {
+    "scale": 700,
+    "height": 10,
+    "octaves": 4,
+    "seed": 5
+   }
+  ],
+  "sum2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "settle": [
+   "thermal_erode",
+   {
+    "age": 40,
+    "angle": 33,
+    "rate": 0.5
+   }
+  ],
+  "sea": [
+   "sea",
+   {
+    "level": 0,
+    "shore": 6
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 1.0,
+    "sea_level": 0
+   }
+  ]
+ },
+ "wires": [
+  [
+   "ramp",
+   0,
+   "land",
+   0
+  ],
+  [
+   "drop",
+   0,
+   "land",
+   1
+  ],
+  [
+   "land",
+   0,
+   "where",
+   0
+  ],
+  [
+   "land",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "belt",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "where",
+   0,
+   "sum",
+   2
+  ],
+  [
+   "sum",
+   0,
+   "sum2",
+   0
+  ],
+  [
+   "wobble",
+   0,
+   "sum2",
+   1
+  ],
+  [
+   "sum2",
+   0,
+   "settle",
+   0
+  ],
+  [
+   "settle",
+   0,
+   "sea",
+   0
+  ],
+  [
+   "settle",
+   0,
+   "colour",
+   0
+  ]
+ ]
+}

@@ -1,0 +1,24 @@
+format = 1
+name = "Meteor Crater"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "A single fresh impact crater in a flat desert: a deep bowl with a raised, broken rim and a skirt of ejecta, gullies down the inner walls."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [5000.0, 5000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 30.0
+pitch = 26.0
+distance = 0.8
+sun_altitude = 24.0
+sun_azimuth = 290.0
+haze = 0.6

@@ -1,0 +1,139 @@
+//! Shipped Scenes: finished landscapes as plain project files, grouped by kind. Unlike Recipes
+//! they carry no lessons or captions; they are worked examples of what the nodes can do, the
+//! starting points for new projects, and the worked examples the assistant learns from.
+//!
+//! The source of truth is `scenes/<slug>.tir/` at the repository root (built from
+//! `scenes/specs/<slug>.json` by `scripts/mkscene.py`); the files are compiled in.
+
+use anyhow::{Context, Result};
+use std::path::Path;
+use tir_project::{Project, ProjectMeta};
+
+#[derive(Clone, Debug)]
+pub struct Scene {
+    pub slug: &'static str,
+    pub name: &'static str,
+    /// Which menu group it sits in.
+    pub group: &'static str,
+    /// The plain-language brief the scene answers.
+    pub description: &'static str,
+    pub graph_toml: &'static str,
+    pub project_toml: &'static str,
+}
+
+macro_rules! scenes {
+    ($( $group:literal : [ $( $slug:literal => $name:literal ),* $(,)? ] ),* $(,)?) => {
+        fn raw_scenes() -> Vec<(&'static str, &'static str, &'static str, &'static str, &'static str)> {
+            vec![$($( (
+                $slug,
+                $name,
+                $group,
+                include_str!(concat!("../../../scenes/", $slug, ".tir/graph.toml")),
+                include_str!(concat!("../../../scenes/", $slug, ".tir/project.toml")),
+            ), )*)*]
+        }
+    };
+}
+
+scenes! {
+    "Mountains": [
+        "alpine-massif" => "Alpine Massif",
+        "glacial-trough" => "Glacial Trough",
+        "dolomite-towers" => "Dolomite Towers",
+        "icecap-nunataks" => "Icecap Nunataks",
+        "mountain-lakes" => "Mountain Lakes",
+        "scottish-glen" => "Scottish Glen",
+        "appalachian-folds" => "Appalachian Folds",
+    ],
+    "Volcanic and craters": [
+        "caldera" => "Caldera",
+        "shield-volcano-coast" => "Shield Volcano Coast",
+        "crater-field" => "Crater Field",
+        "meteor-crater" => "Meteor Crater",
+    ],
+    "Desert": [
+        "erg-sand-sea" => "Erg Sand Sea",
+        "seif-corridors" => "Seif Corridors",
+        "star-dune-field" => "Star Dune Field",
+        "monument-buttes" => "Monument Buttes",
+        "wadi-canyon" => "Wadi Canyon",
+        "hoodoo-badlands" => "Hoodoo Badlands",
+        "salt-flat-ranges" => "Salt Flat and Ranges",
+    ],
+    "Coast and water": [
+        "chalk-sea-cliffs" => "Chalk Sea Cliffs",
+        "river-delta" => "River Delta",
+        "estuary-marsh" => "Estuary Marsh",
+        "atoll-lagoon" => "Atoll Lagoon",
+        "coastal-dunes" => "Coastal Dunes",
+        "river-gorge" => "River Gorge",
+    ],
+    "Temperate and tropical": [
+        "rolling-farmland" => "Rolling Farmland",
+        "karst-towers" => "Karst Towers",
+        "table-mountain" => "Table Mountain",
+        "terraced-hills" => "Terraced Hills",
+        "rainforest-hills" => "Rainforest Hills",
+        "tundra-lakes" => "Tundra Lakes",
+    ],
+}
+
+pub fn all_scenes() -> Vec<Scene> {
+    raw_scenes()
+        .into_iter()
+        .map(|(slug, name, group, graph_toml, project_toml)| {
+            let description = toml::from_str::<ProjectMeta>(project_toml)
+                .map(|m| &*Box::leak(m.description.into_boxed_str()))
+                .unwrap_or("");
+            Scene {
+                slug,
+                name,
+                group,
+                description,
+                graph_toml,
+                project_toml,
+            }
+        })
+        .collect()
+}
+
+pub fn scene(slug: &str) -> Option<Scene> {
+    all_scenes().into_iter().find(|s| s.slug == slug)
+}
+
+/// Write a Scene into `dir` (a `*.tir/` folder) and return the loaded project.
+pub fn build_scene(slug: &str, dir: &Path) -> Result<Project> {
+    let s = scene(slug).with_context(|| format!("no scene named {slug}"))?;
+    std::fs::create_dir_all(dir)?;
+    for sub in ["assets", "cache", "lessons"] {
+        std::fs::create_dir_all(dir.join(sub))?;
+    }
+    std::fs::write(dir.join("graph.toml"), s.graph_toml)?;
+    std::fs::write(dir.join("project.toml"), s.project_toml)?;
+    std::fs::write(dir.join("promoted.toml"), "sliders = []\n")?;
+    Project::load(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::{CancelToken, CookTarget, Engine};
+
+    #[test]
+    fn every_scene_loads_and_cooks() {
+        let reg = tir_nodes::shared_registry();
+        let engine = Engine::new(reg.clone());
+        for s in all_scenes() {
+            let dir = tempfile::tempdir().unwrap();
+            let p = build_scene(s.slug, dir.path()).unwrap();
+            assert!(!s.description.is_empty(), "{} has no description", s.slug);
+            let node = p.graph.result_node().expect("output node");
+            let target = CookTarget::square(65, p.meta.extent);
+            let (v, _) = engine
+                .cook(&p.graph, node, &target, &CancelToken::new(), None)
+                .unwrap_or_else(|e| panic!("{} failed to cook: {e}", s.slug));
+            let f = v[0].field().expect("height output");
+            assert!(f.data.iter().all(|x| x.is_finite()), "{} has NaN", s.slug);
+        }
+    }
+}

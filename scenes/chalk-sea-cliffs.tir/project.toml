@@ -1,0 +1,24 @@
+format = 1
+name = "Chalk Sea Cliffs"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "Rolling green downland ending in sheer white chalk cliffs above a calm sea, with a narrow wave-cut beach at their foot."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [7000.0, 7000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 20.0
+pitch = 12.0
+distance = 0.7
+sun_altitude = 30.0
+sun_azimuth = 40.0
+haze = 0.9

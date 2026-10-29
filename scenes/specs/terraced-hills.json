@@ -1,0 +1,99 @@
+{
+ "name": "Terraced Hills",
+ "description": "Steep green hills cut into rice terraces: narrow flat steps following the contours all the way up, a stream in the valley.",
+ "extent": 4000,
+ "output": "terrace",
+ "camera": {
+  "pitch": 22,
+  "yaw": 40,
+  "distance": 0.8
+ },
+ "sun": {
+  "altitude": 35,
+  "azimuth": 300,
+  "haze": 1.0
+ },
+ "nodes": {
+  "noise": [
+   "fractal_noise",
+   {
+    "scale": 1500,
+    "height": 420,
+    "octaves": 5,
+    "seed": 12
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 250,
+    "scale": 1200
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 80000,
+    "strength": 0.4,
+    "smoothing": 0.4,
+    "talus": 35,
+    "deposition": 0.5,
+    "detail": 0.6
+   }
+  ],
+  "terrace": [
+   "terrace",
+   {
+    "step": 10,
+    "sharpness": 0.7,
+    "min_slope": 6
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 1.6
+   }
+  ]
+ },
+ "wires": [
+  [
+   "noise",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "terrace",
+   0
+  ],
+  [
+   "terrace",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

@@ -1,0 +1,88 @@
+{
+ "name": "Star Dune Field",
+ "description": "A field of huge star dunes: pyramid-shaped sand mountains with three or more sharp arms, where the wind comes from several directions; small dunes in between.",
+ "extent": 9000,
+ "output": "settle",
+ "camera": {
+  "pitch": 14,
+  "yaw": 35,
+  "distance": 0.7
+ },
+ "nodes": {
+  "star": [
+   "dunes",
+   {
+    "wavelength": 1700,
+    "height": 260,
+    "direction": 0,
+    "sinuosity": 0.5,
+    "form": "star",
+    "seed": 6
+   }
+  ],
+  "small": [
+   "dunes",
+   {
+    "wavelength": 280,
+    "height": 10,
+    "direction": 120,
+    "sinuosity": 0.6,
+    "form": "transverse",
+    "seed": 2
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "settle": [
+   "thermal_erode",
+   {
+    "age": 8,
+    "angle": 33,
+    "rate": 0.5
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "desert",
+    "snow_line": 9000,
+    "variation": 0.5
+   }
+  ]
+ },
+ "wires": [
+  [
+   "star",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "small",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "settle",
+   0
+  ],
+  [
+   "settle",
+   0,
+   "colour",
+   0
+  ]
+ ],
+ "sun": {
+  "altitude": 18,
+  "azimuth": 250,
+  "haze": 0.8
+ }
+}

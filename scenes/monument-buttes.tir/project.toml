@@ -1,0 +1,21 @@
+format = 1
+name = "Monument Buttes"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "Isolated buttes and towers of red layered rock standing on a flat desert plain, each with a vertical caprock cliff over a scree skirt."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [6000.0, 6000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 35.0
+pitch = 18.0
+distance = 0.9

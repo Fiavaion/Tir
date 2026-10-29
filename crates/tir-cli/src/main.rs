@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tir_cli::{BuildOptions, build, lesson_check, make_engine, parse_override};
 use tir_core::{CancelToken, CookTarget, Engine};
 use tir_project::Project;
@@ -19,9 +19,14 @@ enum Cmd {
         dir: PathBuf,
         #[arg(long)]
         recipe: Option<String>,
+        /// Start from a shipped Scene (see `tir scenes`).
+        #[arg(long)]
+        scene: Option<String>,
     },
     /// List shipped Recipes.
     Recipes,
+    /// List shipped Scenes (finished landscapes, grouped by kind).
+    Scenes,
     /// Build a project headless: height image + sidecar + Unreal import notes.
     Build {
         project: PathBuf,
@@ -53,8 +58,30 @@ enum Cmd {
     LessonCheck { project: PathBuf },
     /// Write the zero-install Unreal Python script to a folder.
     UeScript { dir: PathBuf },
-    /// Print the node library.
-    Nodes,
+    /// Tile PNGs into one contact sheet (for reviewing many renders at once).
+    Contact {
+        #[arg(long)]
+        out: PathBuf,
+        /// Width of each tile in pixels.
+        #[arg(long, default_value_t = 800)]
+        tile: u32,
+        #[arg(long, default_value_t = 2)]
+        columns: u32,
+        images: Vec<PathBuf>,
+    },
+    /// Print a project's graph in the assistant's compact form.
+    Graph { project: PathBuf },
+    /// Write every Scene and Recipe as brief → graph → edit-list examples (JSON lines) for
+    /// fine-tuning or evaluating assistant models.
+    Corpus {
+        #[arg(long, default_value = "tir-corpus.jsonl")]
+        out: PathBuf,
+    },
+    /// Print the node library (`--full` adds pins and parameters with their ranges).
+    Nodes {
+        #[arg(long)]
+        full: bool,
+    },
     /// Ask the assistant to change a project in plain language (local Ollama by default).
     Ask {
         project: PathBuf,
@@ -84,15 +111,24 @@ enum Cmd {
         /// temperate | alpine | desert | volcanic | arctic (used when no colour node exists).
         #[arg(long)]
         biome: Option<String>,
-        /// Camera yaw in degrees around the centre.
-        #[arg(long, default_value_t = 45.0)]
-        yaw: f32,
-        /// Camera pitch in degrees above the horizon.
-        #[arg(long, default_value_t = 30.0)]
-        pitch: f32,
-        /// Camera distance as a multiple of the extent.
-        #[arg(long, default_value_t = 1.1)]
-        distance: f32,
+        /// Camera yaw in degrees around the centre (default: the project's view, else 45).
+        #[arg(long)]
+        yaw: Option<f32>,
+        /// Camera pitch in degrees above the horizon (default: the project's view, else 30).
+        #[arg(long)]
+        pitch: Option<f32>,
+        /// Camera distance as a multiple of the extent (default: the project's view, else 1.1).
+        #[arg(long)]
+        distance: Option<f32>,
+        /// Sun height above the horizon in degrees (default: the project's view, else 30).
+        #[arg(long)]
+        sun_alt: Option<f32>,
+        /// Compass direction the sun shines from (default: the project's view, else 300).
+        #[arg(long)]
+        sun_az: Option<f32>,
+        /// Haze: 0 clear, 1 default, 2 thick (default: the project's view, else 1).
+        #[arg(long)]
+        haze: Option<f32>,
         #[arg(long)]
         water: Option<f32>,
         #[arg(long)]
@@ -114,11 +150,21 @@ fn main() -> Result<()> {
             yaw,
             pitch,
             distance,
+            sun_alt,
+            sun_az,
+            haze,
             water,
             no_colour,
             set,
         } => {
             let p = Project::load(&project)?;
+            let view = &p.meta.view;
+            let yaw = yaw.or(view.yaw).unwrap_or(45.0);
+            let pitch = pitch.or(view.pitch).unwrap_or(30.0);
+            let distance = distance.or(view.distance).unwrap_or(1.1);
+            let sun_alt = sun_alt.or(view.sun_altitude).unwrap_or(30.0);
+            let sun_az = sun_az.or(view.sun_azimuth).unwrap_or(300.0);
+            let haze = haze.or(view.haze).unwrap_or(1.0);
             let engine = make_engine(false);
             let mut graph = p.graph.clone();
             for s in &set {
@@ -194,7 +240,12 @@ fn main() -> Result<()> {
             cam.yaw = yaw.to_radians();
             cam.pitch = pitch.to_radians();
             cam.distance = size * distance;
-            let mut settings = tir_viewport::ViewSettings::default();
+            let mut settings = tir_viewport::ViewSettings {
+                sun_altitude_deg: sun_alt,
+                sun_azimuth_deg: sun_az,
+                ..Default::default()
+            };
+            settings.fog *= haze;
             if let Some(b) = biome {
                 settings.biome = tir_viewport::Biome::ALL
                     .into_iter()
@@ -210,9 +261,11 @@ fn main() -> Result<()> {
             enc.write_header()?.write_image_data(&img)?;
             println!("wrote {}", out.display());
         }
-        Cmd::New { dir, recipe } => {
+        Cmd::New { dir, recipe, scene } => {
             if let Some(r) = recipe {
                 tir_learn::build_recipe(&r, &dir)?;
+            } else if let Some(sc) = scene {
+                tir_learn::build_scene(&sc, &dir)?;
             } else {
                 Project::new(
                     dir.file_stem()
@@ -223,6 +276,11 @@ fn main() -> Result<()> {
                 .save(&dir)?;
             }
             println!("created {}", dir.display());
+        }
+        Cmd::Scenes => {
+            for s in tir_learn::all_scenes() {
+                println!("{:<20} {:<16} {}", s.slug, s.group, s.description);
+            }
         }
         Cmd::Recipes => {
             for r in tir_learn::all_recipes() {
@@ -387,8 +445,42 @@ fn main() -> Result<()> {
                 println!("applied and saved {}", dir.display());
             }
         }
-        Cmd::Nodes => {
+        Cmd::Corpus { out } => {
+            let mut lines = Vec::new();
+            for e in tir_ai::examples() {
+                let edits = tir_ai::edits_for_graph(&e.graph_obj);
+                let row = serde_json::json!({
+                    "name": e.name,
+                    "brief": e.description,
+                    "extent_m": e.extent_m,
+                    "graph": e.graph,
+                    "reply": {"say": format!("Built {}.", e.name), "edits": edits},
+                });
+                lines.push(row.to_string());
+            }
+            std::fs::write(&out, lines.join("\n") + "\n")?;
+            println!("wrote {} examples to {}", lines.len(), out.display());
+        }
+        Cmd::Graph { project } => {
+            let p = Project::load(&project)?;
+            println!(
+                "extent {} m, output {:?}",
+                p.meta.extent.size_m[0], p.graph.output
+            );
+            print!("{}", tir_ai::graph_prompt(&p.graph));
+        }
+        Cmd::Contact {
+            out,
+            tile,
+            columns,
+            images,
+        } => contact_sheet(&out, tile, columns, &images)?,
+        Cmd::Nodes { full } => {
             let reg = tir_nodes::registry();
+            if full {
+                print!("{}", tir_ai::library_prompt(&reg));
+                return Ok(());
+            }
             for s in reg.schemas() {
                 println!(
                     "{}{:<18} {:<10} {}",
@@ -400,5 +492,50 @@ fn main() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// Tile PNG files into a grid, each scaled to `tile` pixels wide (nearest neighbour).
+fn contact_sheet(out: &Path, tile: u32, columns: u32, images: &[PathBuf]) -> Result<()> {
+    let mut tiles: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+    for path in images {
+        let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path)?));
+        let mut reader = decoder.read_info()?;
+        let mut buf = vec![0; reader.output_buffer_size().unwrap_or(0)];
+        let info = reader.next_frame(&mut buf)?;
+        let bpp = info.color_type.samples();
+        let (w, h) = (info.width, info.height);
+        let th = (tile as u64 * h as u64 / w as u64) as u32;
+        let mut px = vec![0u8; (tile * th * 3) as usize];
+        for y in 0..th {
+            let sy = (y as u64 * h as u64 / th as u64) as usize;
+            for x in 0..tile {
+                let sx = (x as u64 * w as u64 / tile as u64) as usize;
+                let s = (sy * w as usize + sx) * bpp;
+                let d = ((y * tile + x) * 3) as usize;
+                px[d..d + 3].copy_from_slice(&buf[s..s + 3]);
+            }
+        }
+        tiles.push((tile, th, px));
+    }
+    let columns = columns.max(1);
+    let rows = (tiles.len() as u32).div_ceil(columns);
+    let th = tiles.iter().map(|t| t.1).max().unwrap_or(1);
+    let (sw, sh) = (tile * columns, th * rows);
+    let mut sheet = vec![0u8; (sw * sh * 3) as usize];
+    for (i, (tw, h, px)) in tiles.iter().enumerate() {
+        let (cx, cy) = ((i as u32 % columns) * tile, (i as u32 / columns) * th);
+        for y in 0..*h {
+            let s = (y * tw * 3) as usize;
+            let d = (((cy + y) * sw + cx) * 3) as usize;
+            sheet[d..d + (*tw * 3) as usize].copy_from_slice(&px[s..s + (*tw * 3) as usize]);
+        }
+    }
+    let file = std::fs::File::create(out)?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), sw, sh);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()?.write_image_data(&sheet)?;
+    println!("wrote {}", out.display());
     Ok(())
 }

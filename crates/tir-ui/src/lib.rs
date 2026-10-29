@@ -67,21 +67,44 @@ pub fn load_mode() -> Mode {
 }
 
 pub fn save_mode(mode: Mode) {
-    let p = settings_path();
-    let _ = std::fs::create_dir_all(p.parent().unwrap());
     let name = match mode {
         Mode::Learning => "learning",
         Mode::Standard => "standard",
     };
+    save_setting("mode", &format!("\"{name}\""));
+}
+
+/// Write one top-level `key = value` line into the settings file, keeping everything else.
+pub(crate) fn save_setting(key: &str, value: &str) {
+    let p = settings_path();
+    let _ = std::fs::create_dir_all(p.parent().unwrap());
     let existing = std::fs::read_to_string(&p).unwrap_or_default();
+    let prefix = format!("{key} =");
     let mut lines: Vec<String> = existing
         .lines()
-        .filter(|l| !l.trim_start().starts_with("mode ="))
+        .filter(|l| !l.trim_start().starts_with(&prefix))
         .map(|l| l.to_string())
         .collect();
-    // `mode` is a top-level key: it must come before any [table].
-    lines.insert(0, format!("mode = \"{name}\""));
+    // Top-level keys must come before any [table].
+    lines.insert(0, format!("{key} = {value}"));
     let _ = std::fs::write(p, lines.join("\n") + "\n");
+}
+
+/// The preview resolution saved in the settings file (default 1024, the size this Mac cooks a
+/// Recipe at in a couple of seconds; a 256² pass shows first).
+pub fn load_preview_res() -> u32 {
+    std::fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|l| {
+                l.trim()
+                    .strip_prefix("preview_res =")
+                    .map(|v| v.trim().to_string())
+            })
+        })
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|r| [256, 512, 1024, 2048].contains(r))
+        .unwrap_or(1024)
 }
 
 /// Everything the canvas viewer and panels mutate. Kept separate from GPU state so the snarl
@@ -259,6 +282,8 @@ pub struct TirApp {
     build: panels::BuildDialog,
     gpu_name: String,
     preview_res: u32,
+    /// The view currently shows the quick low-resolution pass; the full one is still cooking.
+    cook_partial: bool,
     pub assistant: assistant::AssistantState,
 }
 
@@ -317,10 +342,12 @@ impl TirApp {
             learn: learn::LearnState::default(),
             build: panels::BuildDialog::default(),
             gpu_name,
-            preview_res: 512,
+            preview_res: load_preview_res(),
+            cook_partial: false,
             assistant: assistant::AssistantState::new(),
         };
         app.learn.reload(&app.core.project);
+        app.apply_project_view();
         // Unattended smoke tests: TIR_START=graph|replay|lessons opens that view at launch.
         match std::env::var("TIR_START").as_deref() {
             Ok("graph") => app.show_graph = true,
@@ -404,6 +431,7 @@ impl TirApp {
             thumb_res: 64,
             colour_node,
             water_node,
+            coarse_res: (self.preview_res > 256).then_some(256),
         });
     }
 
@@ -423,6 +451,7 @@ impl TirApp {
             self.cooked_rev = resp.rev;
             self.last_cook_ms = resp.millis;
             self.last_nodes_cooked = resp.stats.cooked;
+            self.cook_partial = resp.partial;
             match resp.result {
                 Ok(v) => {
                     self.colour_result = match resp.colour {
@@ -514,6 +543,7 @@ impl TirApp {
                     self.core.load_project(p);
                     self.learn.reload(&self.core.project);
                     self.show_graph = true;
+                    self.apply_project_view();
                 }
                 Err(e) => self.core.status = format!("Open failed: {e}"),
             }
@@ -536,11 +566,69 @@ impl TirApp {
                 self.learn.reload(&self.core.project);
                 self.show_graph = self.core.mode == Mode::Standard;
                 self.reveal_started = None;
-                self.viewport
-                    .reset_camera(self.core.project.meta.extent.size_m[0]);
+                self.apply_project_view();
             }
             Err(e) => self.core.status = format!("Recipe failed: {e}"),
         }
+    }
+
+    /// Open one of the shipped Scenes (written to ~/Documents/Tir/Scenes/<slug>.tir first).
+    fn open_scene_ui(&mut self, slug: &str) {
+        match open_scene(slug) {
+            Ok(p) => {
+                self.core.load_project(p);
+                self.learn.reload(&self.core.project);
+                self.show_graph = true;
+                self.reveal_started = None;
+                self.apply_project_view();
+            }
+            Err(e) => self.core.status = format!("Scene failed: {e}"),
+        }
+    }
+
+    /// Reset the camera for the project's extent, then apply its saved light and camera
+    /// (`[view]` in project.toml) where given.
+    fn apply_project_view(&mut self) {
+        let meta = self.core.project.meta.clone();
+        self.viewport.reset_camera(meta.extent.size_m[0]);
+        let v = &meta.view;
+        let s = &mut self.viewport.settings;
+        if let Some(a) = v.sun_altitude {
+            s.sun_altitude_deg = a;
+        }
+        if let Some(a) = v.sun_azimuth {
+            s.sun_azimuth_deg = a;
+        }
+        if let Some(h) = v.haze {
+            s.fog = tir_viewport::ViewSettings::default().fog * h;
+        }
+        let cam = &mut self.viewport.camera;
+        if let Some(y) = v.yaw {
+            cam.yaw = y.to_radians();
+        }
+        if let Some(p) = v.pitch {
+            cam.pitch = p.to_radians();
+        }
+        if let Some(d) = v.distance {
+            cam.distance = meta.extent.size_m[0] * d;
+        }
+        self.viewport.dirty = true;
+    }
+
+    /// Store the current light and camera in the project so it opens the same way next time.
+    pub(crate) fn remember_view(&mut self) {
+        let s = &self.viewport.settings;
+        let cam = &self.viewport.camera;
+        let size = self.core.project.meta.extent.size_m[0].max(1.0);
+        self.core.project.meta.view = tir_project::ViewMeta {
+            sun_altitude: Some(s.sun_altitude_deg),
+            sun_azimuth: Some(s.sun_azimuth_deg),
+            haze: Some(s.fog / tir_viewport::ViewSettings::default().fog),
+            yaw: Some(cam.yaw.to_degrees()),
+            pitch: Some(cam.pitch.to_degrees()),
+            distance: Some(cam.distance / size),
+        };
+        self.core.status = "Light and camera saved with the project (save to keep them)".into();
     }
 
     fn step_replay(&mut self, ctx: &egui::Context) {
@@ -635,6 +723,24 @@ impl eframe::App for TirApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
     }
+}
+
+/// Write a Scene into ~/Documents/Tir/Scenes/<slug>.tir and load it.
+pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
+    let home = std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = home
+        .join("Documents")
+        .join("Tir")
+        .join("Scenes")
+        .join(format!("{slug}.tir"));
+    std::fs::create_dir_all(dir.parent().unwrap())?;
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    tir_learn::build_scene(slug, &dir)?;
+    Project::load(&dir)
 }
 
 /// Write a Recipe into ~/Documents/Tir/Recipes/<slug>.tir and load it.

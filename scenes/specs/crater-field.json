@@ -1,0 +1,225 @@
+{
+ "name": "Crater Field",
+ "description": "An airless cratered plain like the Moon: overlapping impact craters of many sizes with raised rims and ejecta, grey dust, no water and no vegetation.",
+ "extent": 8000,
+ "output": "settle",
+ "camera": {
+  "pitch": 24,
+  "yaw": 25,
+  "distance": 0.85
+ },
+ "nodes": {
+  "ground": [
+   "fractal_noise",
+   {
+    "height": 120,
+    "octaves": 5,
+    "scale": 2500,
+    "seed": 21
+   }
+  ],
+  "c1": [
+   "crater",
+   {
+    "depth": 420,
+    "rim": 140,
+    "radius": 1500,
+    "x": 38,
+    "y": 58
+   }
+  ],
+  "s1": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "c2": [
+   "crater",
+   {
+    "depth": 260,
+    "rim": 90,
+    "radius": 800,
+    "x": 70,
+    "y": 30
+   }
+  ],
+  "s2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "c3": [
+   "crater",
+   {
+    "depth": 160,
+    "rim": 60,
+    "radius": 450,
+    "x": 62,
+    "y": 72
+   }
+  ],
+  "s3": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "c4": [
+   "crater",
+   {
+    "depth": 110,
+    "rim": 40,
+    "radius": 300,
+    "x": 22,
+    "y": 25
+   }
+  ],
+  "s4": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "c5": [
+   "crater",
+   {
+    "depth": 80,
+    "rim": 30,
+    "radius": 220,
+    "x": 48,
+    "y": 40
+   }
+  ],
+  "s5": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "pits": [
+   "cells",
+   {
+    "scale": 500,
+    "height": 15,
+    "mode": "inverted",
+    "jitter": 1.0,
+    "seed": 6
+   }
+  ],
+  "s6": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "settle": [
+   "thermal_erode",
+   {
+    "age": 400,
+    "angle": 34,
+    "rate": 0.6
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "barren",
+    "snow_line": 9000,
+    "variation": 0.3
+   }
+  ]
+ },
+ "wires": [
+  [
+   "ground",
+   0,
+   "s1",
+   0
+  ],
+  [
+   "c1",
+   0,
+   "s1",
+   1
+  ],
+  [
+   "s1",
+   0,
+   "s2",
+   0
+  ],
+  [
+   "c2",
+   0,
+   "s2",
+   1
+  ],
+  [
+   "s2",
+   0,
+   "s3",
+   0
+  ],
+  [
+   "c3",
+   0,
+   "s3",
+   1
+  ],
+  [
+   "s3",
+   0,
+   "s4",
+   0
+  ],
+  [
+   "c4",
+   0,
+   "s4",
+   1
+  ],
+  [
+   "s4",
+   0,
+   "s5",
+   0
+  ],
+  [
+   "c5",
+   0,
+   "s5",
+   1
+  ],
+  [
+   "s5",
+   0,
+   "s6",
+   0
+  ],
+  [
+   "pits",
+   0,
+   "s6",
+   1
+  ],
+  [
+   "s6",
+   0,
+   "settle",
+   0
+  ],
+  [
+   "settle",
+   0,
+   "colour",
+   0
+  ]
+ ],
+ "sun": {
+  "altitude": 16,
+  "azimuth": 280,
+  "haze": 0.3
+ }
+}

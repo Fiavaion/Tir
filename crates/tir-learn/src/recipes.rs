@@ -128,6 +128,18 @@ fn e(s: &str) -> ParamValue {
 }
 
 impl Builder {
+    /// The light and camera the Recipe opens with (sun altitude and azimuth in degrees, haze
+    /// multiplier, camera pitch and yaw in degrees, distance as a multiple of the extent).
+    fn view(&mut self, alt: f32, az: f32, haze: f32, pitch: f32, yaw: f32, dist: f32) {
+        self.project.meta.view = tir_project::ViewMeta {
+            sun_altitude: Some(alt),
+            sun_azimuth: Some(az),
+            haze: Some(haze),
+            yaw: Some(yaw),
+            pitch: Some(pitch),
+            distance: Some(dist),
+        };
+    }
     fn new(r: &Recipe) -> Self {
         let mut project = Project::new(r.name);
         project.meta.description = r.description.into();
@@ -333,6 +345,7 @@ fn fine_detail(b: &mut Builder, from: NodeId, scale: f32, height: f32) -> (NodeI
 }
 
 fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.view(32.0, 300.0, 1.1, 22.0, 40.0, 0.85);
     let noise = b.add(
         "fractal_noise",
         &[
@@ -515,6 +528,7 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.view(30.0, 300.0, 0.8, 20.0, 35.0, 0.85);
     let base = b.add(
         "fractal_noise",
         &[
@@ -710,6 +724,7 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.view(30.0, 300.0, 1.0, 26.0, 30.0, 0.9);
     b.project.meta.extent = Extent::square(7000.0);
     let cone = b.add(
         "mountain",
@@ -946,6 +961,7 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.view(26.0, 290.0, 1.1, 24.0, 40.0, 0.9);
     b.project.meta.extent = Extent::square(8000.0);
     let ridges = b.add(
         "ridged_noise",
@@ -1110,6 +1126,7 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.view(30.0, 300.0, 1.1, 24.0, 40.0, 0.85);
     let noise = b.add(
         "fractal_noise",
         &[
@@ -1320,6 +1337,7 @@ fn short_lessons(
 }
 
 fn archipelago(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.view(40.0, 300.0, 0.9, 28.0, 30.0, 0.9);
     b.project.meta.extent = Extent::square(8000.0);
     let noise = b.add(
         "fractal_noise",
@@ -1423,27 +1441,31 @@ fn archipelago(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.view(20.0, 240.0, 0.8, 16.0, 30.0, 0.75);
+    b.project.meta.extent = Extent::square(8000.0);
     let big = b.add(
         "dunes",
         &[
-            ("wavelength", f(1400.0)),
-            ("height", f(120.0)),
+            ("wavelength", f(1500.0)),
+            ("height", f(110.0)),
             ("direction", f(60.0)),
-            ("sinuosity", f(0.6)),
+            ("sinuosity", f(0.5)),
+            ("form", e("transverse")),
             ("seed", ParamValue::Int(2)),
         ],
-        "Big dunes, over a kilometre apart, lined up across the wind.",
+        "Big transverse dunes, over a kilometre apart, lined up across the wind.",
     );
     let small = b.add_below(
         "dunes",
         &[
-            ("wavelength", f(300.0)),
-            ("height", f(30.0)),
-            ("direction", f(72.0)),
-            ("sinuosity", f(0.8)),
+            ("wavelength", f(320.0)),
+            ("height", f(18.0)),
+            ("direction", f(70.0)),
+            ("sinuosity", f(0.6)),
+            ("form", e("barchan")),
             ("seed", ParamValue::Int(5)),
         ],
-        "Smaller dunes ride on the big ones.",
+        "Small crescent dunes climb the backs of the big ones.",
     );
     let sum = b.add("blend", &[("mode", e("add"))], "Add the two dune fields.");
     b.wire(big, 0, sum, 0, "");
@@ -1451,8 +1473,8 @@ fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
     let floor = b.add_below(
         "fractal_noise",
         &[
-            ("scale", f(3500.0)),
-            ("height", f(120.0)),
+            ("scale", f(4000.0)),
+            ("height", f(60.0)),
             ("octaves", ParamValue::Int(3)),
             ("seed", ParamValue::Int(8)),
         ],
@@ -1463,7 +1485,7 @@ fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
     b.wire(floor, 0, sum2, 1, "");
     let settle = b.add(
         "thermal_erode",
-        &[("angle", f(34.0)), ("age", f(60.0)), ("rate", f(0.5))],
+        &[("angle", f(33.0)), ("age", f(60.0)), ("rate", f(0.5))],
         "Thermal Erode lets the slip faces settle to the angle sand rests at.",
     );
     b.wire(sum2, 0, settle, 0, "");
@@ -1527,6 +1549,7 @@ fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 fn highland_moor(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.view(24.0, 280.0, 1.3, 22.0, 40.0, 0.85);
     let noise = b.add(
         "fractal_noise",
         &[
@@ -1641,6 +1664,7 @@ fn highland_moor(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.view(34.0, 300.0, 0.8, 22.0, 35.0, 0.8);
     b.project.meta.extent = Extent::square(8000.0);
     let base = b.add(
         "fractal_noise",
@@ -1764,6 +1788,7 @@ fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 fn badlands(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.view(28.0, 290.0, 0.8, 20.0, 40.0, 0.8);
     let base = b.add(
         "fractal_noise",
         &[
@@ -1868,6 +1893,7 @@ fn badlands(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 fn fjord_coast(b: &mut Builder) -> Vec<(String, Lesson)> {
+    b.view(26.0, 290.0, 1.1, 20.0, 40.0, 0.9);
     b.project.meta.extent = Extent::square(9000.0);
     let ridges = b.add(
         "ridged_noise",

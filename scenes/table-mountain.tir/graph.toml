@@ -1,0 +1,220 @@
+next_id = 12
+output = 10
+
+[[nodes]]
+id = 1
+type = "fractal_noise"
+pos = [40.0, 100.0]
+
+[nodes.params]
+scale = 3000
+height = 1000
+octaves = 4
+seed = 8
+
+[[nodes]]
+id = 2
+type = "warp"
+pos = [40.0, 320.0]
+
+[nodes.params]
+strength = 500
+scale = 2600
+
+[[nodes]]
+id = 3
+type = "height_select"
+pos = [40.0, 540.0]
+
+[nodes.params]
+min = 560
+max = 9000
+softness = 60
+
+[[nodes]]
+id = 4
+type = "plateau"
+pos = [300.0, 100.0]
+
+[nodes.params]
+top = 1250
+floor = 250
+cliff = 0.7
+apron = 30
+
+[[nodes]]
+id = 5
+type = "fractal_noise"
+pos = [300.0, 320.0]
+
+[nodes.params]
+scale = 1800
+height = 200
+octaves = 5
+seed = 3
+
+[[nodes]]
+id = 6
+type = "blend"
+pos = [300.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 7
+type = "strata"
+pos = [560.0, 100.0]
+
+[nodes.params]
+thickness = 50
+variation = 0.4
+contrast = 0.8
+roughness = 0.2
+seed = 7
+
+[[nodes]]
+id = 8
+type = "erosion"
+pos = [560.0, 320.0]
+
+[nodes.params]
+age = 150000
+strength = 0.6
+smoothing = 0.15
+talus = 42
+deposition = 0.4
+detail = 0.8
+
+[[nodes]]
+id = 9
+type = "fractal_noise"
+pos = [560.0, 540.0]
+
+[nodes.params]
+height = 7
+octaves = 4
+scale = 160
+seed = 31
+
+[[nodes]]
+id = 10
+type = "blend"
+pos = [820.0, 100.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 11
+type = "surface_colour"
+pos = [820.0, 320.0]
+
+[nodes.params]
+biome = "temperate"
+snow_line = 9000
+variation = 1.0
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 0
+[wires.to]
+node = 2
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 3
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 4
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 6
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 6
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 0
+[wires.to]
+node = 7
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 0
+[wires.to]
+node = 8
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 8
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 10
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 10
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 1
+[wires.to]
+node = 11
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 3
+[wires.to]
+node = 11
+pin = 2

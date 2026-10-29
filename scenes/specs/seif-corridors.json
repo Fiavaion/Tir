@@ -1,0 +1,115 @@
+{
+ "name": "Seif Corridors",
+ "description": "Long linear seif dunes running with the wind, kilometres long with sharp crests, separated by flat gravel corridors; small barchans drift along the corridors.",
+ "extent": 9000,
+ "output": "settle",
+ "camera": {
+  "pitch": 16,
+  "yaw": 15,
+  "distance": 0.8
+ },
+ "nodes": {
+  "seif": [
+   "dunes",
+   {
+    "wavelength": 1700,
+    "height": 120,
+    "direction": 20,
+    "sinuosity": 0.6,
+    "form": "linear",
+    "seed": 4
+   }
+  ],
+  "small": [
+   "dunes",
+   {
+    "wavelength": 420,
+    "height": 9,
+    "direction": 25,
+    "sinuosity": 0.5,
+    "form": "barchan",
+    "seed": 9
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "sheet": [
+   "fractal_noise",
+   {
+    "height": 35,
+    "octaves": 3,
+    "scale": 3500,
+    "seed": 3
+   }
+  ],
+  "sum2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "settle": [
+   "thermal_erode",
+   {
+    "age": 60,
+    "angle": 33,
+    "rate": 0.5
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "desert",
+    "snow_line": 9000,
+    "variation": 0.5
+   }
+  ]
+ },
+ "wires": [
+  [
+   "seif",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "small",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "sum2",
+   0
+  ],
+  [
+   "sheet",
+   0,
+   "sum2",
+   1
+  ],
+  [
+   "sum2",
+   0,
+   "settle",
+   0
+  ],
+  [
+   "settle",
+   0,
+   "colour",
+   0
+  ]
+ ],
+ "sun": {
+  "altitude": 18,
+  "azimuth": 260,
+  "haze": 0.8
+ }
+}

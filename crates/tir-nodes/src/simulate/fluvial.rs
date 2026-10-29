@@ -69,6 +69,12 @@ pub(crate) fn receivers(h: &[f32], w: usize, hh: usize, mpp: f32) -> (Vec<u32>, 
 
 /// Topological order: every cell appears after its receiver (Braun & Willett's stack).
 pub(crate) fn stack(rcv: &[u32]) -> Vec<u32> {
+    stack_segments(rcv).0
+}
+
+/// The stack plus the range of each root's tree in it. Trees are disjoint, so they can be
+/// solved in parallel.
+pub(crate) fn stack_segments(rcv: &[u32]) -> (Vec<u32>, Vec<(usize, usize)>) {
     let n = rcv.len();
     // CSR donor lists.
     let mut count = vec![0u32; n + 1];
@@ -89,18 +95,35 @@ pub(crate) fn stack(rcv: &[u32]) -> Vec<u32> {
         }
     }
     let mut order = Vec::with_capacity(n);
+    let mut segments = Vec::new();
     let mut todo: Vec<u32> = Vec::new();
     for (i, &r) in rcv.iter().enumerate() {
         if r as usize == i {
+            let start = order.len();
             todo.push(i as u32);
             while let Some(c) = todo.pop() {
                 order.push(c);
                 let (a, b) = (count[c as usize] as usize, count[c as usize + 1] as usize);
                 todo.extend_from_slice(&donors[a..b]);
             }
+            segments.push((start, order.len()));
         }
     }
-    order
+    (order, segments)
+}
+
+/// A raw pointer that may be shared across threads. Used to write disjoint drainage trees of
+/// one array from parallel tasks; every caller must guarantee the index sets never overlap.
+#[derive(Clone, Copy)]
+struct SharedMut<T>(*mut T);
+unsafe impl<T> Sync for SharedMut<T> {}
+unsafe impl<T> Send for SharedMut<T> {}
+impl<T> SharedMut<T> {
+    /// # Safety
+    /// `i` must be in bounds and no other thread may touch index `i` at the same time.
+    unsafe fn at(self, i: usize) -> &'static mut T {
+        unsafe { &mut *self.0.add(i) }
+    }
 }
 
 pub struct FluvialParams {
@@ -158,10 +181,30 @@ pub fn fluvial(
         1.2
     };
     let mut sed = vec![0.0f32; n];
-    for _ in 0..steps {
+    // Water leaves closed hollows: routing runs over a sink-filled copy of the surface so
+    // basins drain through their lowest sill and the sill is cut down over time, instead of
+    // every hollow becoming a lake with nothing flowing out. The fill is refreshed every few
+    // steps; between refreshes the lake surface is carried along.
+    let mut lake = vec![0.0f32; n];
+    for step in 0..steps {
         tick()?;
-        let (rcv, dist) = receivers(&h, w, hh, mpp);
-        let order = stack(&rcv);
+        if step % 16 == 0 {
+            let filled = crate::simulate::flow::fill_sinks(
+                &Field {
+                    w: src.w,
+                    h: src.h,
+                    extent: src.extent,
+                    data: h.clone(),
+                },
+                0.01,
+            );
+            lake.iter_mut()
+                .zip(filled.data.iter().zip(&h))
+                .for_each(|(l, (&f, &hh))| *l = (f - hh).max(0.0));
+        }
+        let routed: Vec<f32> = h.iter().zip(&lake).map(|(&v, &l)| v + l).collect();
+        let (rcv, dist) = receivers(&routed, w, hh, mpp);
+        let (order, segments) = stack_segments(&rcv);
         // Drainage area: donors before receivers.
         area.iter_mut().for_each(|a| *a = cell_area);
         for &i in order.iter().rev() {
@@ -174,32 +217,49 @@ pub fn fluvial(
         // cell removes is handed to its receiver as sediment and dropped where capacity falls.
         let before = h.clone();
         sed.iter_mut().for_each(|s| *s = 0.0);
-        for &i in &order {
-            let i = i as usize;
-            let r = rcv[i] as usize;
-            if r == i {
-                h[i] += p.uplift * dt;
-                continue;
+        // Each root's tree is independent of every other tree, so the trees are solved in
+        // parallel. Within a tree the order is receivers first.
+        let hp = SharedMut(h.as_mut_ptr());
+        let sp = SharedMut(sed.as_mut_ptr());
+        let dp = SharedMut(deposit.as_mut_ptr());
+        segments.par_iter().for_each(|&(a, b)| {
+            for &i in &order[a..b] {
+                let i = i as usize;
+                let r = rcv[i] as usize;
+                // SAFETY: `i` and `r` belong to this tree only; trees never share a cell, and
+                // `i != r` below so no two references alias.
+                if r == i {
+                    unsafe { *hp.at(i) += p.uplift * dt };
+                    continue;
+                }
+                let (hi, hr, si, sr, di) =
+                    unsafe { (hp.at(i), hp.at(r), sp.at(i), sp.at(r), dp.at(i)) };
+                // Stream power acts in channels. On free faces steeper than the scree angle
+                // rockfall takes over, so incision rolls off there (this also stops D8 routing
+                // scoring every cliff with parallel rills).
+                let face = ((before[i] - before[r]) / dist[i]).atan();
+                // A real channel keeps cutting through a steep rim (a gorge, a waterfall); only
+                // hillslope cells with little water give up on free faces.
+                let channel = smoothstep(20.0, 200.0, area[i] / cell_area);
+                let roll =
+                    1.0 - (1.0 - channel) * smoothstep(talus_rad + 0.09, talus_rad + 0.44, face);
+                let f = p.k * hard[i] * roll * area[i].powf(p.m) * dt / dist[i];
+                // Under a lake the receiver can stand higher than the cell: the water is
+                // still and nothing is cut, but sediment still passes through.
+                let target = hr.min(before[i]);
+                let new = (before[i] + p.uplift * dt + f * target) / (1.0 + f);
+                let removed = (before[i] - new).max(0.0);
+                *hi = new.max(target);
+                // Sediment: receive from donors (accumulated in `sed`), carry on to the receiver.
+                let carry = (*si + removed) * p.deposition;
+                // Capacity falls where the slope to the receiver is gentle: drop a share.
+                let slope = ((*hi - target) / dist[i]).max(0.0);
+                let drop = carry * (1.0 - (slope / 0.08).min(1.0));
+                *hi += drop * 0.25;
+                *di += drop * 0.25;
+                *sr += carry - drop;
             }
-            // Stream power acts in channels. On free faces steeper than the scree angle rockfall
-            // takes over, so incision rolls off there (this also stops D8 routing scoring
-            // every cliff with parallel rills).
-            let face = ((before[i] - before[r]) / dist[i]).atan();
-            let roll = 1.0 - smoothstep(talus_rad + 0.09, talus_rad + 0.44, face);
-            let f = p.k * hard[i] * roll * area[i].powf(p.m) * dt / dist[i];
-            let target = h[r];
-            let new = (before[i] + p.uplift * dt + f * target) / (1.0 + f);
-            let removed = (before[i] - new).max(0.0);
-            h[i] = new.max(target);
-            // Sediment: receive from donors (accumulated in `sed`), carry on to the receiver.
-            let carry = (sed[i] + removed) * p.deposition;
-            // Capacity falls where the slope to the receiver is gentle: drop a share.
-            let slope = ((h[i] - target) / dist[i]).max(0.0);
-            let drop = carry * (1.0 - (slope / 0.08).min(1.0));
-            h[i] += drop * 0.25;
-            deposit[i] += drop * 0.25;
-            sed[r] += carry - drop;
-        }
+        });
         for i in 0..n {
             let d = before[i] - h[i];
             if d > 0.0 {

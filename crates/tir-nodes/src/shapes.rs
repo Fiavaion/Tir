@@ -602,6 +602,13 @@ node!(
         1.0,
         0.4
     ))
+    .param(ParamSchema::enumeration(
+        "form",
+        "Dune form",
+        "Transverse: linked sinuous ridges across the wind. Barchan: isolated crescents with horns pointing downwind. Linear: long seif ridges along the wind. Star: peaks with arms, where winds come from several directions.",
+        &["transverse", "barchan", "linear", "star"],
+        0
+    ))
     .param(ParamSchema::int("seed", "Seed", "Which pattern of dunes.", 0, 9999, 1)),
     |ctx, _inputs, p| {
         let wl = p_f32(p, "wavelength").max(1.0);
@@ -610,51 +617,161 @@ node!(
         let (dx, dy) = (dir.sin(), -dir.cos());
         let sin = p_f32(p, "sinuosity");
         let seed = p_seed(p, "seed");
-        let wander = crate::noise::Fractal {
-            octaves: 4,
-            lacunarity: 2.0,
-            gain: 0.55,
-            seed,
-        };
-        let size = crate::noise::Fractal {
-            octaves: 3,
-            lacunarity: 2.0,
-            gain: 0.5,
-            seed: seed ^ 0x77,
-        };
-        let cross = crate::noise::Fractal {
-            octaves: 2,
-            lacunarity: 2.0,
-            gain: 0.5,
-            seed: seed ^ 0x3c1,
-        };
-        // A single dune train: crest lines wander across the wind and drift along it,
-        // their height swells and dies along the crest so trains end and join.
-        let train = |u: f32, v: f32, x: f32, y: f32, wl: f32, warp: f32, amp_seed: f32| -> f32 {
-            let w = wander.fbm(v / (wl * 2.2), u / (wl * 5.0) + amp_seed) * warp;
-            let t = (u / wl + w).rem_euclid(1.0);
-            // Long windward rise, short steep slip face (about a sixth of the spacing).
-            let prof = if t < 0.86 {
-                let a = t / 0.86;
-                a * a * (3.0 - 2.0 * a) * 0.35 + a.powf(1.8) * 0.65
-            } else {
-                1.0 - (t - 0.86) / 0.14
-            };
-            let m = size.fbm(x / (wl * 3.5) + amp_seed, y / (wl * 3.5)) * 0.5 + 0.5;
-            let m = (m * 1.35 - 0.2).clamp(0.0, 1.0);
-            prof * (0.25 + 0.75 * m * m)
-        };
-        Ok(vec![height(from_world(ctx, |x, y| {
-            let u = x * dx + y * dy;
-            let v = -x * dy + y * dx;
-            let main = train(u, v, x, y, wl, sin * 2.4, 0.0);
-            // A second, shorter train at an angle links the crests into a network.
-            let a2 = 0.55f32;
-            let (u2, v2) = (u * a2.cos() + v * a2.sin(), -u * a2.sin() + v * a2.cos());
-            let side = train(u2, v2, x, y, wl * 0.62, sin * 2.0 + 0.4, 3.7) * 0.3 * sin;
-            // Sand ripples on the windward slopes.
-            let ripple = ((u + cross.fbm(x / 40.0, y / 40.0) * 6.0) / (wl * 0.05)).sin() * 0.012;
-            amp * (main + side + ripple)
-        }))])
+        let form = p_str(p, "form").to_string();
+        Ok(vec![height(dunes_field(
+            ctx, wl, amp, dx, dy, sin, &form, seed,
+        ))])
     }
 );
+
+/// Angle of repose of dry sand: every slip face falls at this angle.
+const SLIP_DEG: f32 = 32.0;
+
+/// A sand sea as a function of world space. `wl` is the crest spacing, `amp` the height of a
+/// full-grown dune, `(dx, dy)` the unit wind vector (towards), `sin` the crest sinuosity.
+#[allow(clippy::too_many_arguments)]
+fn dunes_field(
+    ctx: &CookCtx,
+    wl: f32,
+    amp: f32,
+    dx: f32,
+    dy: f32,
+    sin: f32,
+    form: &str,
+    seed: u32,
+) -> Field {
+    let wander = crate::noise::Fractal {
+        octaves: 3,
+        lacunarity: 2.1,
+        gain: 0.5,
+        seed,
+    };
+    let envelope = crate::noise::Fractal {
+        octaves: 3,
+        lacunarity: 2.0,
+        gain: 0.5,
+        seed: seed ^ 0x77,
+    };
+    // Crest spacing stretches and squeezes across the field, so ridges drift apart, pinch
+    // together and end against each other instead of running parallel.
+    let stretch = crate::noise::Fractal {
+        octaves: 2,
+        lacunarity: 2.0,
+        gain: 0.5,
+        seed: seed ^ 0x1a2b,
+    };
+    let spacing = |x: f32, y: f32| -> f32 {
+        stretch.fbm(x / (wl * 3.2), y / (wl * 3.2)) * wl * (0.6 + 1.0 * sin)
+    };
+    let contrast = |e: f32| (e * 1.7 - 0.35).clamp(0.0, 1.0);
+    let tan_slip = SLIP_DEG.to_radians().tan();
+    // Windward back: a gentle rise that steepens towards the brink.
+    let windward = |s: f32| -> f32 {
+        let s = s.clamp(0.0, 1.0);
+        let a = (s * std::f32::consts::FRAC_PI_2).sin();
+        a * a * (0.55 + 0.45 * s)
+    };
+    // One train of crests across the wind. `u` runs with the wind, `v` across it. Returns the
+    // height in units of `amp`.
+    let transverse = |u: f32, v: f32, x: f32, y: f32, isolated: bool| -> f32 {
+        // How big the dune is here: slow noise across the field. Tall where the envelope is high,
+        // fading to a sand sheet (or, for barchans, to bare interdune) where it is low.
+        // The envelope is stretched along the crests so dunes swell and die along their
+        // length and whole trains fade out.
+        let e = contrast(envelope.fbm(u / (wl * 1.3), v / (wl * 2.8)) * 0.5 + 0.5);
+        let size = if isolated {
+            smoothstep(0.3, 0.62, e)
+        } else {
+            0.12 + 0.88 * smoothstep(0.0, 1.0, e)
+        };
+        if size <= 0.001 {
+            return 0.0;
+        }
+        let u = u + spacing(x, y);
+        // Crests wander across the wind; each successive crest wanders differently. Where the
+        // dune is tall the crest lags upwind, so low sections run ahead as horns and the ridge
+        // bows into linked crescents (barchanoid).
+        let w = wander.fbm(v / (wl * 2.4), u / (wl * 6.0)) * sin * 0.9;
+        let bow = -0.32 * size * (1.0 + 0.8 * sin);
+        let t = (u / wl + w + bow).rem_euclid(1.0);
+        // Along the wind: interdune flat, windward back, brink, slip face at the angle of repose.
+        let h = amp * size;
+        let slip = (h / (tan_slip * wl)).min(0.3);
+        let flat = if isolated { 0.3 } else { 0.08 };
+        let back = (1.0 - slip - flat).max(0.2);
+        let prof = if t < flat {
+            0.0
+        } else if t < flat + back {
+            windward((t - flat) / back)
+        } else {
+            (1.0 - (t - flat - back) / slip).max(0.0)
+        };
+        prof * size
+    };
+    // A ridge along the wind with a sharp crest and slip faces on both sides.
+    let linear = |u: f32, v: f32, x: f32, y: f32| -> f32 {
+        let e = contrast(envelope.fbm(u / (wl * 3.0), v / (wl * 0.9)) * 0.5 + 0.5);
+        let size = smoothstep(0.08, 0.9, e);
+        let w = wander.fbm(u / (wl * 3.0), v / (wl * 8.0)) * sin * 0.7;
+        let v = v + spacing(y, x);
+        let t = (v / wl + w).rem_euclid(1.0);
+        let half = (amp * size / (tan_slip * wl)).clamp(0.08, 0.35);
+        let d = (t - 0.5).abs();
+        let prof = if d < half { 1.0 - d / half } else { 0.0 };
+        // Soften the toe so the ridge sits on a sand sheet rather than a plane.
+        prof.powf(1.15) * size
+    };
+    // Star dunes: a peak in each cell of a jittered lattice, with three sharp ridges running
+    // through it (six arms), on a low sand sheet.
+    let star = |x: f32, y: f32| -> f32 {
+        use tir_core::hash::hash2;
+        let cell = wl * 0.95;
+        let (ix, iy) = ((x / cell).floor() as i32, (y / cell).floor() as i32);
+        let mut best = 0.0f32;
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let (cx, cy) = (ix + ox, iy + oy);
+                let jx = hash2(cx, cy, seed);
+                let jy = hash2(cx, cy, seed ^ 0x5bd1e995);
+                let id = hash2(cx, cy, seed ^ 0x2545f491);
+                let px = (cx as f32 + 0.5 + (jx - 0.5) * 0.8) * cell;
+                let py = (cy as f32 + 0.5 + (jy - 0.5) * 0.8) * cell;
+                let (rx, ry) = (x - px, y - py);
+                let d = (rx * rx + ry * ry).sqrt();
+                let radius = wl * (0.45 + 0.2 * id);
+                if d >= radius {
+                    continue;
+                }
+                let size = 0.5 + 0.5 * hash2(cx, cy, seed ^ 0x9e37);
+                let rot = id * std::f32::consts::PI
+                    + wander.fbm(x / (wl * 0.9), y / (wl * 0.9)) * sin * 0.45;
+                let ang = ry.atan2(rx) - rot;
+                let mut ridge = 0.0f32;
+                for k in 0..3 {
+                    let a = k as f32 * std::f32::consts::FRAC_PI_3;
+                    let perp = (d * (ang - a).sin()).abs();
+                    let half = (size * amp / tan_slip).max(wl * 0.08);
+                    ridge = ridge.max(1.0 - perp / half);
+                }
+                let cone = (1.0 - d / radius).max(0.0).powf(0.85);
+                let h = size * cone * (0.45 + 0.55 * ridge.max(0.0));
+                best = best.max(h);
+            }
+        }
+        let e = contrast(envelope.fbm(x / (wl * 3.0), y / (wl * 3.0)) * 0.5 + 0.5);
+        best.max(0.12 * e)
+    };
+    Field::from_fn(ctx.w, ctx.h, ctx.extent, |px, py| {
+        let pt = ctx.extent.world_at(px, py, ctx.w, ctx.h);
+        let (x, y) = (pt[0], pt[1]);
+        let u = x * dx + y * dy;
+        let v = -x * dy + y * dx;
+        let value = match form {
+            "barchan" => transverse(u, v, x, y, true),
+            "linear" => linear(u, v, x, y),
+            "star" => star(x, y),
+            _ => transverse(u, v, x, y, false),
+        };
+        amp * value
+    })
+}

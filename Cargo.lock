@@ -3491,7 +3491,9 @@ dependencies = [
  "serde",
  "serde_json",
  "tir-core",
+ "tir-learn",
  "tir-nodes",
+ "tir-project",
  "toml",
  "ureq",
 ]

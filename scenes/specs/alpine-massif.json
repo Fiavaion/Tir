@@ -1,0 +1,180 @@
+{
+ "name": "Alpine Massif",
+ "description": "A high alpine massif: sharp ridged peaks to 2600 m, deep river-cut valleys with scree, snow above 2000 m, streams in the valley floors.",
+ "extent": 10000,
+ "output": "detail",
+ "camera": {
+  "pitch": 24,
+  "yaw": 40,
+  "distance": 0.9
+ },
+ "nodes": {
+  "ridges": [
+   "ridged_noise",
+   {
+    "scale": 4200,
+    "height": 2600,
+    "octaves": 6,
+    "roughness": 0.5,
+    "seed": 25
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 600,
+    "scale": 3500
+   }
+  ],
+  "remap": [
+   "remap",
+   {
+    "low": 300,
+    "high": 2600,
+    "curve": 1.2
+   }
+  ],
+  "tilt": [
+   "slope_ramp",
+   {
+    "rise": 1000,
+    "angle": 45
+   }
+  ],
+  "base": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "drain": [
+   "fill_sinks",
+   {
+    "max_depth": 9000
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 200000,
+    "strength": 0.8,
+    "smoothing": 0.15,
+    "talus": 40,
+    "deposition": 0.3,
+    "detail": 0.9
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 3,
+    "width": 30,
+    "depth": 8,
+    "valley": 0.3,
+    "fill": 0.85
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 8,
+    "octaves": 4,
+    "scale": 200,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "alpine",
+    "snow_line": 2150,
+    "variation": 1.0
+   }
+  ]
+ },
+ "wires": [
+  [
+   "ridges",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "remap",
+   0
+  ],
+  [
+   "remap",
+   0,
+   "base",
+   0
+  ],
+  [
+   "tilt",
+   0,
+   "base",
+   1
+  ],
+  [
+   "erosion",
+   0,
+   "rivers",
+   0
+  ],
+  [
+   "rivers",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ],
+  [
+   "base",
+   0,
+   "drain",
+   0
+  ],
+  [
+   "drain",
+   0,
+   "erosion",
+   0
+  ]
+ ],
+ "sun": {
+  "altitude": 24,
+  "azimuth": 290,
+  "haze": 1.1
+ }
+}

@@ -1,0 +1,24 @@
+format = 1
+name = "Table Mountain"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "One huge flat-topped tepui: a sheer-walled table mountain rising a kilometre above forested lowlands, waterfalls of gullies down its cliffs."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [9000.0, 9000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 40.0
+pitch = 14.0
+distance = 0.8
+sun_altitude = 28.0
+sun_azimuth = 290.0
+haze = 1.3

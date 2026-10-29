@@ -1,0 +1,90 @@
+# Tír terrain cookbook
+
+What works when building landscapes from Tír's nodes, learned by building the thirty shipped
+Scenes and eleven Recipes and judging every one in the lit viewport. This file is compiled into
+the assistant's prompt, so keep it dense and factual. Units are metres, degrees and years.
+
+## The shape of every good graph
+
+1. **Base shape, low detail.** One generator (fractal_noise, ridged_noise, cells, mountain,
+   dome, ridge_line, plateau, dunes) plus at most a warp and a remap. Keep octaves at 4–6; fine
+   detail added here is destroyed by erosion anyway.
+2. **Drainage and relief.** `erosion` is what makes land read as real. Feed `strata` hardness
+   into its second input for layered cliffs and benches. Put `fill_sinks` before erosion when
+   the base has deep closed basins (ridged noise does), or the hollows stay as lakes.
+3. **Water.** `rivers` after erosion carves channels and gives a `water` surface; `sea` floods
+   below a level and merges the rivers' water. The viewport draws the last node with a `water`
+   output, so the sea or rivers node must be in the graph even if the output node is elsewhere.
+4. **Fine detail after erosion.** `blend add` a `fractal_noise` of height 4–8 m, scale 120–200
+   m, octaves 4, as the very last height step (Gaea does the same).
+5. **Colour.** `surface_colour` takes height (in 0), erosion `flow` (out 1 → in 1) and
+   `deposit` (out 3 → in 2). Set `sea_level` to the sea node's level so beaches appear and
+   height bands are measured from the shore. `snow_line` 9000 means no snow.
+6. **Light and camera.** Save a `[view]` (sun altitude, azimuth, haze, camera) with the
+   project. A low sun (16–24°) across the wind is what makes dunes read; mountains like 24–32°.
+
+## Extents and heights that look right
+
+| Landscape | Extent | Relief | Notes |
+|---|---|---|---|
+| Alpine range | 8–10 km | 1600–2600 m | ridged_noise scale ≈ 0.4 × extent, warp 450–600 at scale 2800–3500 |
+| Rolling hills, farmland | 5–6 km | 200–300 m | fractal_noise scale 1500, warp 300, heavy smoothing (0.5), fields via variation 2 |
+| Mesa / butte desert | 6 km | 300–450 m | cells or warped noise → height_select → plateau; strata 20–45 m thick |
+| Canyon / wadi | 7–8 km | plateau 500–700 m, cut 90–260 m | rivers *before* erosion with fill 0.05 (dry) or 0.7 |
+| Sand sea | 8–9 km | 100–260 m dunes | dunes wavelength 1500–1700; small barchans 320 m / 18 m on top |
+| Delta, estuary, tundra | 8 km | 60–120 m | shallow slope_ramp + noise, erosion deposition 0.8–0.9, sea 2–5 m above floor |
+| Island / atoll | 7–9 km | – | plane below sea + crater or dome; sea at 0 |
+| Volcano | 7–9 km | 1300–1900 m | mountain sharpness 0.4–0.7 + crater + ridged ribs (amount 0.6–0.7) + warp |
+
+## Node notes
+
+- **fractal_noise / ridged_noise / billow**: `scale` is the largest feature; `height` is the
+  peak-to-trough span. ridged_noise makes sharp crests and deep closed basins: tilt it with a
+  slope_ramp (700–1200 m rise) or add fill_sinks so basins drain.
+- **warp**: strength 250–700 m at scale ≈ 0.3 × extent turns noise into geography. More than
+  that smears cliffs.
+- **remap**: `low`/`high` set the output range; `curve` > 1 sharpens peaks and deepens basins,
+  < 1 flattens tops.
+- **cells**: `centres` mode gives rounded cones per cell (karst, buttes); `inverted` gives pits.
+- **height_select → plateau**: the standard way to make flat-topped forms. `cliff` is the share
+  of the rise that is vertical (0.35 mesa, 0.6 massif, 0.9 sea cliff); `apron` is the scree
+  slope angle (15° beach platform, 30–34° desert, 50° karst).
+- **ridge_line**: a straight ridge; `offset` ±36% places it off centre. Three with the same
+  angle = folded Appalachian ridges; a negative height = a straight valley (estuary).
+- **crater**: `depth` and `rim` in metres, `radius` the bowl. A plane at −25..−42 plus a crater
+  with rim 45–50 and the sea at 0 is an atoll.
+- **dunes**: `form` transverse (linked sinuous ridges), barchan (isolated crescents), linear
+  (seif ridges along the wind), star (pyramids with arms). Height ≈ wavelength / 8–15. Add a
+  second small dunes node (barchan, wavelength 260–420, height 9–18) on top, a sand-sheet
+  fractal_noise (40–60 m at 3500–4000 m) and `thermal_erode` angle 33°, age 60, rate 0.5.
+  Star dunes: skip the thermal step or keep age ≤ 10, it flattens the arms.
+- **erosion**: `age` 40k (young, soft) – 300k (old, dissected). `strength` 0.3 chalk/soft hills,
+  0.5–0.8 mountains, 1.0 badlands. `smoothing` 0.03–0.12 keeps cliffs and ridges sharp,
+  0.3–0.6 rounds hills and moors. `talus` 33 sand, 36–42 rock, 50–60 limestone towers.
+  `deposition` 0.3 mountains, 0.5 desert plains, 0.8–0.9 deltas and tundra. `detail` 0.6–0.9.
+- **rivers**: `min_area` in km² (0.3 dense streams, 1–3 rivers, 5–12 one trunk). `width` and
+  `depth` grow with catchment. `valley` 0 narrow gorge … 1 flat valley floor (glacial trough,
+  glen). `fill` 0.05 dry wadi, 0.7–0.95 full.
+- **sea**: `level` in metres; `shore` is the beach width mask. Wire rivers' `water` (out 1)
+  into its second input so river and sea water join.
+- **strata**: `thickness` 9–12 badlands, 22–45 mesas, 50–60 dolomite walls; `contrast` 0.8–0.9
+  for strong benches. Wire the hardness (out 0) into erosion in 1.
+- **terrace**: rice terraces step 9–10 m, sharpness 0.7–0.85, min_slope 6°.
+- **thermal_erode**: settles slopes to `angle`; use after dunes and craters, not instead of
+  erosion.
+- **surface_colour** biomes: temperate (green, fields), alpine (grey rock, meadows, snow),
+  desert (sand, red rock), volcanic (dark rock, green flanks), arctic (pale), barren (grey
+  regolith, no life: moon, ash). `variation` 0.3–0.6 for deserts and uniform ground, 1–2 for
+  farmland patchwork.
+
+## Pitfalls seen
+
+- Giant lakes in mountains = closed basins in the base shape. Tilt, fill_sinks, or lower
+  `curve`.
+- Everything white on a flat coastal plain = the beach band; keep the plain's relief above
+  60 m or the sea a few metres below it.
+- A sea scene with no green: colour bands span the sea floor; set `sea_level` on surface_colour.
+- Dunes that look like plough lines: too high a sun, too little sinuosity; use sun 18–22°.
+- Rills on every cliff: erosion too strong with smoothing 0; raise talus or lower strength.
+- Preview is 1024² (set in View); features under 2 cells (12–18 m at 505) vanish in the
+  preview and come back in the build.

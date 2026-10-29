@@ -1,0 +1,15 @@
+{"name": "Monument Buttes", "description": "Isolated buttes and towers of red layered rock standing on a flat desert plain, each with a vertical caprock cliff over a scree skirt.",
+ "extent": 6000, "output": "detail", "camera": {"pitch": 18, "yaw": 35, "distance": 0.9},
+ "nodes": {
+  "cells": ["cells", {"scale": 1100, "height": 600, "mode": "centres", "jitter": 1.0, "seed": 5}],
+  "warp": ["warp", {"strength": 200, "scale": 900, "octaves": 3}],
+  "mask": ["height_select", {"min": 430, "max": 9000, "softness": 40}],
+  "butte": ["plateau", {"top": 320, "floor": 60, "cliff": 0.45, "apron": 32}],
+  "plain": ["fractal_noise", {"height": 25, "octaves": 4, "scale": 1500, "seed": 3}],
+  "sum": ["blend", {"mode": "add"}],
+  "strata": ["strata", {"thickness": 22, "variation": 0.5, "contrast": 0.8, "roughness": 0.25, "seed": 9}],
+  "erosion": ["erosion", {"age": 120000, "strength": 0.7, "smoothing": 0.08, "talus": 36, "deposition": 0.5, "detail": 0.8}],
+  "fine": ["fractal_noise", {"height": 6, "octaves": 4, "scale": 160, "seed": 31}],
+  "detail": ["blend", {"mode": "add"}],
+  "colour": ["surface_colour", {"biome": "desert", "snow_line": 9000, "variation": 0.8}]},
+ "wires": [["cells",0,"warp",0],["warp",0,"mask",0],["mask",0,"butte",0],["butte",0,"sum",0],["plain",0,"sum",1],["sum",0,"strata",0],["sum",0,"erosion",0],["strata",0,"erosion",1],["erosion",0,"detail",0],["fine",0,"detail",1],["detail",0,"colour",0],["erosion",1,"colour",1],["erosion",3,"colour",2]]}

@@ -1,0 +1,24 @@
+format = 1
+name = "Shield Volcano Coast"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "A broad, gently sloping shield volcano meeting the sea, its flanks scored by deep radial gullies, black rock and green ridges, a rough coast."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [9000.0, 9000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 120.0
+pitch = 20.0
+distance = 0.85
+sun_altitude = 32.0
+sun_azimuth = 300.0
+haze = 1.0

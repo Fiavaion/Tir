@@ -1,0 +1,24 @@
+format = 1
+name = "Wadi Canyon"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "A dry desert canyon: a deep winding gorge with a flat sandy dry riverbed, layered rock walls and a gravel plateau above."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [7000.0, 7000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 35.0
+pitch = 22.0
+distance = 0.8
+sun_altitude = 40.0
+sun_azimuth = 300.0
+haze = 0.7

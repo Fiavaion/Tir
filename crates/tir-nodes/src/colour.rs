@@ -301,6 +301,16 @@ fn biome_palette(name: &str) -> Palette {
             [0.12, 0.11, 0.09],
             2.0,
         ),
+        // Bare regolith: the Moon, Mars, ash plains. No soil, no vegetation, no snow.
+        "barren" => (
+            [0.40, 0.38, 0.35],
+            [0.36, 0.34, 0.31],
+            [0.30, 0.28, 0.26],
+            [0.24, 0.22, 0.20],
+            [0.12, 0.11, 0.10],
+            [0.28, 0.26, 0.24],
+            2.0,
+        ),
         "arctic" => (
             [0.55, 0.58, 0.60],
             [0.45, 0.45, 0.44],
@@ -377,6 +387,8 @@ pub fn surface_colour(
     let sand = lin([0.80, 0.72, 0.56]);
     let wet_sand = lin([0.52, 0.44, 0.33]);
     let (lo, hi) = height.min_max();
+    // Height bands are measured from the shore when there is a sea: the sea floor is not land.
+    let lo = sea_level_m.map_or(lo, |s| lo.max(s).min(hi));
     let span = (hi - lo).max(1.0);
     let snow_line = snow_line_m.unwrap_or(if pal.snow_share > 1.0 {
         1e9
@@ -478,7 +490,8 @@ pub fn surface_colour(
         if let Some(sea) = sea_level_m {
             // Beach: a sand band just above the water, wider on gentle ground; wet at the edge.
             let gentle = 1.0 - smoothstep(0.15, 0.4, slope);
-            let width = 6.0 + 18.0 * gentle;
+            // Scaled by the relief so a flat plain is not all beach.
+            let width = (span * 0.006).clamp(2.0, 12.0) * (0.4 + 0.6 * gentle);
             let beach = smoothstep(sea - 2.0, sea + 1.0, hm)
                 * (1.0 - smoothstep(sea + width, sea + width * 2.0, hm));
             let b = beach * (0.4 + 0.6 * gentle);
@@ -519,7 +532,7 @@ node!(
         "biome",
         "Biome",
         "Which climate the colours come from.",
-        &["temperate", "alpine", "desert", "volcanic", "arctic"],
+        &["temperate", "alpine", "desert", "volcanic", "arctic", "barren"],
         0
     ))
     .param(ParamSchema::float(
@@ -553,7 +566,8 @@ node!(
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let snow = p_f32(p, "snow_line");
-        let snow = if snow >= 8999.0 { None } else { Some(snow) };
+        // 9000 means no snow at all (the biome default only applies to the viewport's look).
+        let snow = if snow >= 8999.0 { Some(1.0e9) } else { Some(snow) };
         let c = surface_colour(
             src,
             p_str(p, "biome"),

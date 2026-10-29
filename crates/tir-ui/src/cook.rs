@@ -20,6 +20,9 @@ pub struct CookRequest {
     pub colour_node: Option<NodeId>,
     /// A node with a `water` output (rivers, lakes) and that output's pin index.
     pub water_node: Option<(NodeId, usize)>,
+    /// Cook a quick low-resolution pass first and send it as a partial response, so the view
+    /// moves at once while the full-resolution cook runs.
+    pub coarse_res: Option<u32>,
 }
 
 pub struct CookResponse {
@@ -30,6 +33,8 @@ pub struct CookResponse {
     pub colour: Option<Value>,
     pub water: Option<Value>,
     pub millis: f64,
+    /// True for the quick low-resolution pass; the full result follows with the same `rev`.
+    pub partial: bool,
 }
 
 pub struct CookWorker {
@@ -55,45 +60,66 @@ impl CookWorker {
                     let token = CancelToken::new();
                     *cur2.lock().unwrap() = Some(token.clone());
                     let t0 = Instant::now();
-                    let (result, stats) = match engine.cook(
-                        &req.graph,
-                        req.node,
-                        &req.target,
-                        &token,
-                        req.project_dir.as_deref(),
-                    ) {
-                        Ok((v, s)) => (Ok(v), s),
-                        Err(e) => (Err(e), EngineStats::default()),
-                    };
-                    if matches!(result, Err(CookError::Cancelled)) {
-                        continue;
-                    }
-                    let colour = req
-                        .colour_node
-                        .and_then(|cn| {
+                    // Height, colour and water for one target resolution.
+                    let pass = |target: &CookTarget| {
+                        let (result, stats) = match engine.cook(
+                            &req.graph,
+                            req.node,
+                            target,
+                            &token,
+                            req.project_dir.as_deref(),
+                        ) {
+                            Ok((v, s)) => (Ok(v), s),
+                            Err(e) => (Err(e), EngineStats::default()),
+                        };
+                        if matches!(result, Err(CookError::Cancelled)) {
+                            return None;
+                        }
+                        let colour = req
+                            .colour_node
+                            .and_then(|cn| {
+                                engine
+                                    .cook(
+                                        &req.graph,
+                                        cn,
+                                        target,
+                                        &token,
+                                        req.project_dir.as_deref(),
+                                    )
+                                    .ok()
+                            })
+                            .and_then(|(v, _)| {
+                                v.into_iter().find(|v| matches!(v, Value::Colour(_)))
+                            });
+                        let water = req.water_node.and_then(|(wn, pin)| {
                             engine
-                                .cook(
-                                    &req.graph,
-                                    cn,
-                                    &req.target,
-                                    &token,
-                                    req.project_dir.as_deref(),
-                                )
+                                .cook(&req.graph, wn, target, &token, req.project_dir.as_deref())
                                 .ok()
-                        })
-                        .and_then(|(v, _)| v.into_iter().find(|v| matches!(v, Value::Colour(_))));
-                    let water = req.water_node.and_then(|(wn, pin)| {
-                        engine
-                            .cook(
-                                &req.graph,
-                                wn,
-                                &req.target,
-                                &token,
-                                req.project_dir.as_deref(),
-                            )
-                            .ok()
-                            .and_then(|(v, _)| v.into_iter().nth(pin))
-                    });
+                                .and_then(|(v, _)| v.into_iter().nth(pin))
+                        });
+                        Some((result, stats, colour, water))
+                    };
+                    if let Some(c) = req.coarse_res.filter(|&c| c < req.target.w) {
+                        let coarse = CookTarget::square(c, req.target.extent);
+                        match pass(&coarse) {
+                            None => continue,
+                            Some((result, stats, colour, water)) => {
+                                let _ = resp_tx.send(CookResponse {
+                                    rev: req.rev,
+                                    result,
+                                    stats,
+                                    thumbs: Vec::new(),
+                                    colour,
+                                    water,
+                                    millis: t0.elapsed().as_secs_f64() * 1000.0,
+                                    partial: true,
+                                });
+                            }
+                        }
+                    }
+                    let Some((result, stats, colour, water)) = pass(&req.target) else {
+                        continue;
+                    };
                     let millis = t0.elapsed().as_secs_f64() * 1000.0;
                     let mut thumbs = Vec::new();
                     let tt = CookTarget::square(req.thumb_res, req.target.extent);
@@ -116,6 +142,7 @@ impl CookWorker {
                         colour,
                         water,
                         millis,
+                        partial: false,
                     });
                 }
             })
@@ -131,9 +158,15 @@ impl CookWorker {
     }
 
     pub fn poll(&self) -> Option<CookResponse> {
-        let mut last = None;
+        let mut last: Option<CookResponse> = None;
         while let Ok(r) = self.rx.try_recv() {
-            last = Some(r);
+            // A partial pass never replaces a complete result of the same revision.
+            let keep_old = last
+                .as_ref()
+                .is_some_and(|l| l.rev == r.rev && !l.partial && r.partial);
+            if !keep_old {
+                last = Some(r);
+            }
         }
         last
     }

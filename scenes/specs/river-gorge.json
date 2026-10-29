@@ -1,0 +1,170 @@
+{
+ "name": "River Gorge",
+ "description": "A big river in a deep gorge through forested uplands: a wide green river at the bottom of steep wooded walls, side streams joining it, rolling country above.",
+ "extent": 9000,
+ "output": "detail",
+ "camera": {
+  "pitch": 16,
+  "yaw": 60,
+  "distance": 0.65
+ },
+ "sun": {
+  "altitude": 30,
+  "azimuth": 290,
+  "haze": 1.2
+ },
+ "nodes": {
+  "noise": [
+   "fractal_noise",
+   {
+    "scale": 3000,
+    "height": 400,
+    "octaves": 5,
+    "seed": 11
+   }
+  ],
+  "lift": [
+   "remap",
+   {
+    "low": 500,
+    "high": 900,
+    "curve": 1.0
+   }
+  ],
+  "tilt": [
+   "slope_ramp",
+   {
+    "rise": 200,
+    "angle": 60
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "gorge": [
+   "rivers",
+   {
+    "min_area": 5,
+    "width": 300,
+    "depth": 320,
+    "valley": 0.1,
+    "fill": 0.7
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 120000,
+    "strength": 0.6,
+    "smoothing": 0.2,
+    "talus": 42,
+    "deposition": 0.4,
+    "detail": 0.8
+   }
+  ],
+  "streams": [
+   "rivers",
+   {
+    "min_area": 2,
+    "width": 30,
+    "depth": 10,
+    "valley": 0.3,
+    "fill": 0.8
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 6,
+    "octaves": 4,
+    "scale": 160,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 1.0
+   }
+  ]
+ },
+ "wires": [
+  [
+   "noise",
+   0,
+   "lift",
+   0
+  ],
+  [
+   "lift",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "tilt",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "gorge",
+   0
+  ],
+  [
+   "gorge",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "streams",
+   0
+  ],
+  [
+   "streams",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

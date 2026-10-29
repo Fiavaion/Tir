@@ -1,0 +1,133 @@
+{
+ "name": "River Delta",
+ "description": "A low, flat river delta: many shallow channels fanning out across a green floodplain into a calm sea, with sandbars and marshy ground between them.",
+ "extent": 8000,
+ "output": "rivers",
+ "camera": {
+  "pitch": 28,
+  "yaw": 180,
+  "distance": 0.85
+ },
+ "nodes": {
+  "tilt": [
+   "slope_ramp",
+   {
+    "rise": 70,
+    "angle": 0
+   }
+  ],
+  "noise": [
+   "fractal_noise",
+   {
+    "height": 45,
+    "octaves": 4,
+    "scale": 1500,
+    "seed": 14
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 40000,
+    "strength": 0.5,
+    "smoothing": 0.4,
+    "talus": 35,
+    "deposition": 0.9,
+    "detail": 0.6
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 2.5,
+    "width": 70,
+    "depth": 5,
+    "valley": 0.8,
+    "fill": 0.95
+   }
+  ],
+  "sea": [
+   "sea",
+   {
+    "level": 3,
+    "shore": 4
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 1.4,
+    "sea_level": 3
+   }
+  ]
+ },
+ "wires": [
+  [
+   "tilt",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "noise",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "rivers",
+   0
+  ],
+  [
+   "rivers",
+   0,
+   "sea",
+   0
+  ],
+  [
+   "rivers",
+   1,
+   "sea",
+   1
+  ],
+  [
+   "rivers",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ],
+ "sun": {
+  "altitude": 35,
+  "azimuth": 300,
+  "haze": 1.0
+ }
+}

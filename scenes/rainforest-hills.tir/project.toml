@@ -1,0 +1,24 @@
+format = 1
+name = "Rainforest Hills"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "Dense tropical hill country: steep, closely packed forested ridges and knife-edge spurs, deep narrow valleys with streams, everything green under haze."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [6000.0, 6000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 40.0
+pitch = 20.0
+distance = 0.8
+sun_altitude = 40.0
+sun_azimuth = 300.0
+haze = 1.6

@@ -1,0 +1,133 @@
+next_id = 9
+output = 6
+
+[[nodes]]
+id = 1
+type = "plane"
+pos = [40.0, 100.0]
+
+[nodes.params]
+height = -42
+
+[[nodes]]
+id = 2
+type = "crater"
+pos = [40.0, 320.0]
+
+[nodes.params]
+depth = 8
+rim = 50
+radius = 2200
+
+[[nodes]]
+id = 3
+type = "blend"
+pos = [40.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 4
+type = "warp"
+pos = [300.0, 100.0]
+
+[nodes.params]
+strength = 300
+scale = 2000
+octaves = 2
+
+[[nodes]]
+id = 5
+type = "fractal_noise"
+pos = [300.0, 320.0]
+
+[nodes.params]
+scale = 1500
+height = 14
+octaves = 4
+seed = 6
+
+[[nodes]]
+id = 6
+type = "blend"
+pos = [300.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 7
+type = "sea"
+pos = [560.0, 100.0]
+
+[nodes.params]
+level = 0
+shore = 5
+
+[[nodes]]
+id = 8
+type = "surface_colour"
+pos = [560.0, 320.0]
+
+[nodes.params]
+biome = "temperate"
+snow_line = 9000
+variation = 1.0
+sea_level = 0
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 0
+[wires.to]
+node = 3
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 3
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 4
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 6
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 6
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 0
+[wires.to]
+node = 7
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 0
+[wires.to]
+node = 8
+pin = 0

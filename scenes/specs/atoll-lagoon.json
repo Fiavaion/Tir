@@ -1,0 +1,121 @@
+{
+ "name": "Atoll Lagoon",
+ "description": "A coral atoll: a thin ring of low sandy land around a shallow turquoise lagoon, open ocean outside.",
+ "extent": 7000,
+ "output": "sum2",
+ "camera": {
+  "pitch": 30,
+  "yaw": 30,
+  "distance": 0.9
+ },
+ "sun": {
+  "altitude": 45,
+  "azimuth": 300,
+  "haze": 0.9
+ },
+ "nodes": {
+  "base": [
+   "plane",
+   {
+    "height": -42
+   }
+  ],
+  "ring": [
+   "crater",
+   {
+    "depth": 8,
+    "rim": 50,
+    "radius": 2200
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 300,
+    "scale": 2000,
+    "octaves": 2
+   }
+  ],
+  "wobble": [
+   "fractal_noise",
+   {
+    "scale": 1500,
+    "height": 14,
+    "octaves": 4,
+    "seed": 6
+   }
+  ],
+  "sum2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "sea": [
+   "sea",
+   {
+    "level": 0,
+    "shore": 5
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 1.0,
+    "sea_level": 0
+   }
+  ]
+ },
+ "wires": [
+  [
+   "base",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "ring",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "sum2",
+   0
+  ],
+  [
+   "wobble",
+   0,
+   "sum2",
+   1
+  ],
+  [
+   "sum2",
+   0,
+   "sea",
+   0
+  ],
+  [
+   "sum2",
+   0,
+   "colour",
+   0
+  ]
+ ]
+}

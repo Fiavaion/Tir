@@ -1,0 +1,24 @@
+format = 1
+name = "Terraced Hills"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "Steep green hills cut into rice terraces: narrow flat steps following the contours all the way up, a stream in the valley."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [4000.0, 4000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 40.0
+pitch = 22.0
+distance = 0.8
+sun_altitude = 35.0
+sun_azimuth = 300.0
+haze = 1.0

@@ -1,0 +1,147 @@
+next_id = 8
+output = 5
+
+[[nodes]]
+id = 1
+type = "slope_ramp"
+pos = [40.0, 100.0]
+
+[nodes.params]
+rise = 70
+angle = 0
+
+[[nodes]]
+id = 2
+type = "fractal_noise"
+pos = [40.0, 320.0]
+
+[nodes.params]
+height = 45
+octaves = 4
+scale = 1500
+seed = 14
+
+[[nodes]]
+id = 3
+type = "blend"
+pos = [40.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 4
+type = "erosion"
+pos = [300.0, 100.0]
+
+[nodes.params]
+age = 40000
+strength = 0.5
+smoothing = 0.4
+talus = 35
+deposition = 0.9
+detail = 0.6
+
+[[nodes]]
+id = 5
+type = "rivers"
+pos = [300.0, 320.0]
+
+[nodes.params]
+min_area = 2.5
+width = 70
+depth = 5
+valley = 0.8
+fill = 0.95
+
+[[nodes]]
+id = 6
+type = "sea"
+pos = [300.0, 540.0]
+
+[nodes.params]
+level = 3
+shore = 4
+
+[[nodes]]
+id = 7
+type = "surface_colour"
+pos = [560.0, 100.0]
+
+[nodes.params]
+biome = "temperate"
+snow_line = 9000
+variation = 1.4
+sea_level = 3
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 0
+[wires.to]
+node = 3
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 3
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 4
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 5
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 6
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 1
+[wires.to]
+node = 6
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 7
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 1
+[wires.to]
+node = 7
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 3
+[wires.to]
+node = 7
+pin = 2

@@ -1,0 +1,182 @@
+{
+ "name": "Karst Towers",
+ "description": "Tower karst: a forest of steep, rounded limestone towers rising from a flat green plain, like Guilin, with narrow gaps between them.",
+ "extent": 5000,
+ "output": "detail",
+ "camera": {
+  "pitch": 16,
+  "yaw": 40,
+  "distance": 0.75
+ },
+ "nodes": {
+  "cells": [
+   "cells",
+   {
+    "scale": 380,
+    "height": 600,
+    "mode": "centres",
+    "jitter": 1.0,
+    "seed": 11
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 80,
+    "scale": 400,
+    "octaves": 3
+   }
+  ],
+  "mask": [
+   "height_select",
+   {
+    "min": 330,
+    "max": 9000,
+    "softness": 40
+   }
+  ],
+  "tower": [
+   "plateau",
+   {
+    "top": 240,
+    "floor": 0,
+    "cliff": 0.55,
+    "apron": 50
+   }
+  ],
+  "round": [
+   "blur",
+   {
+    "radius": 35
+   }
+  ],
+  "plain": [
+   "fractal_noise",
+   {
+    "height": 110,
+    "octaves": 4,
+    "scale": 1400,
+    "seed": 3
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 40000,
+    "strength": 0.3,
+    "smoothing": 0.05,
+    "talus": 60,
+    "deposition": 0.2,
+    "detail": 0.6
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 5,
+    "octaves": 4,
+    "scale": 120,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 1.0
+   }
+  ]
+ },
+ "wires": [
+  [
+   "cells",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "mask",
+   0
+  ],
+  [
+   "mask",
+   0,
+   "tower",
+   0
+  ],
+  [
+   "tower",
+   0,
+   "round",
+   0
+  ],
+  [
+   "round",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "plain",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ],
+ "sun": {
+  "altitude": 32,
+  "azimuth": 300,
+  "haze": 1.2
+ }
+}

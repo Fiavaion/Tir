@@ -55,6 +55,9 @@ pub struct ProjectMeta {
     /// Recipe difficulty: "starter" | "explorer" | "builder" | "" for user projects.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub grade: String,
+    /// Preferred light and camera.
+    #[serde(default, skip_serializing_if = "ViewMeta::is_empty")]
+    pub view: ViewMeta,
 }
 
 fn default_units() -> String {
@@ -80,7 +83,38 @@ impl Default for ProjectMeta {
             attribution: vec![],
             description: String::new(),
             grade: String::new(),
+            view: ViewMeta::default(),
         }
+    }
+}
+
+/// How the project likes to be looked at: light and camera. Every field is optional so a
+/// project without a `[view]` table keeps the viewer's defaults.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ViewMeta {
+    /// Sun height above the horizon, degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_altitude: Option<f32>,
+    /// Compass direction the sun shines from, degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_azimuth: Option<f32>,
+    /// Haze density, 0 = clear, 1 = the viewer's default, 2 = thick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub haze: Option<f32>,
+    /// Camera yaw around the centre, degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yaw: Option<f32>,
+    /// Camera pitch above the horizon, degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<f32>,
+    /// Camera distance as a multiple of the extent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance: Option<f32>,
+}
+
+impl ViewMeta {
+    pub fn is_empty(&self) -> bool {
+        *self == ViewMeta::default()
     }
 }
 
@@ -119,6 +153,12 @@ impl From<&Graph> for GraphDoc {
             wires: g.wires.iter().copied().collect(),
         }
     }
+}
+
+/// Parse a `graph.toml` string into a graph (used for the compiled-in Scenes).
+pub fn graph_from_toml(text: &str) -> Result<Graph> {
+    let doc: GraphDoc = toml::from_str(text).context("graph.toml")?;
+    Ok(doc.into())
 }
 
 impl From<GraphDoc> for Graph {

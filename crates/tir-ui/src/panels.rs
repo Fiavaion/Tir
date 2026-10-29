@@ -27,6 +27,22 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                         }
                     }
                 });
+                ui.menu_button("Open Scene", |ui| {
+                    let mut group = "";
+                    for sc in tir_learn::all_scenes() {
+                        if sc.group != group {
+                            if !group.is_empty() {
+                                ui.separator();
+                            }
+                            ui.label(egui::RichText::new(sc.group).small().weak());
+                            group = sc.group;
+                        }
+                        if ui.button(sc.name).on_hover_text(sc.description).clicked() {
+                            app.open_scene_ui(sc.slug);
+                            ui.close();
+                        }
+                    }
+                });
                 if ui.button("Open…").clicked() {
                     app.open();
                     ui.close();
@@ -110,11 +126,20 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                         .reset_camera(app.core.project.meta.extent.size_m[0]);
                     ui.close();
                 }
+                if ui
+                    .button("Remember light & camera")
+                    .on_hover_text("Store the current sun, haze and camera in the project")
+                    .clicked()
+                {
+                    app.remember_view();
+                    ui.close();
+                }
                 ui.separator();
                 ui.label("Preview resolution");
-                for r in [256u32, 512, 1024] {
+                for r in [256u32, 512, 1024, 2048] {
                     if ui.radio(app.preview_res == r, format!("{r}²")).clicked() {
                         app.preview_res = r;
+                        crate::save_setting("preview_res", &r.to_string());
                         app.core.cook_rev += 1;
                         ui.close();
                     }
@@ -234,9 +259,13 @@ pub fn status_bar(app: &mut TirApp, ui: &mut Ui) {
                 app.preview_res, app.last_cook_ms, app.last_nodes_cooked
             ));
             ui.separator();
-            if app.cooked_rev != app.core.cook_rev {
+            if app.cooked_rev != app.core.cook_rev || app.cook_partial {
                 ui.spinner();
-                ui.label("cooking…");
+                ui.label(if app.cook_partial {
+                    "refining…"
+                } else {
+                    "cooking…"
+                });
             }
             ui.separator();
             ui.label(&app.core.status);

@@ -1,0 +1,176 @@
+{
+ "name": "Wadi Canyon",
+ "description": "A dry desert canyon: a deep winding gorge with a flat sandy dry riverbed, layered rock walls and a gravel plateau above.",
+ "extent": 7000,
+ "output": "detail",
+ "camera": {
+  "pitch": 22,
+  "yaw": 35,
+  "distance": 0.8
+ },
+ "sun": {
+  "altitude": 40,
+  "azimuth": 300,
+  "haze": 0.7
+ },
+ "nodes": {
+  "noise": [
+   "fractal_noise",
+   {
+    "scale": 2600,
+    "height": 260,
+    "octaves": 5,
+    "seed": 6
+   }
+  ],
+  "remap": [
+   "remap",
+   {
+    "low": 520,
+    "high": 680,
+    "curve": 1.0
+   }
+  ],
+  "tilt": [
+   "slope_ramp",
+   {
+    "rise": 220,
+    "angle": 30
+   }
+  ],
+  "base": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "wadi": [
+   "rivers",
+   {
+    "min_area": 1,
+    "width": 120,
+    "depth": 120,
+    "valley": 0.5,
+    "fill": 0.05
+   }
+  ],
+  "strata": [
+   "strata",
+   {
+    "thickness": 35,
+    "variation": 0.5,
+    "contrast": 0.8,
+    "roughness": 0.25,
+    "seed": 9
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 60000,
+    "strength": 0.5,
+    "smoothing": 0.03,
+    "talus": 42,
+    "deposition": 0.4,
+    "detail": 0.8
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 7,
+    "octaves": 4,
+    "scale": 160,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "desert",
+    "snow_line": 9000,
+    "variation": 0.9
+   }
+  ]
+ },
+ "wires": [
+  [
+   "noise",
+   0,
+   "remap",
+   0
+  ],
+  [
+   "remap",
+   0,
+   "base",
+   0
+  ],
+  [
+   "tilt",
+   0,
+   "base",
+   1
+  ],
+  [
+   "base",
+   0,
+   "wadi",
+   0
+  ],
+  [
+   "wadi",
+   0,
+   "strata",
+   0
+  ],
+  [
+   "wadi",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "strata",
+   0,
+   "erosion",
+   1
+  ],
+  [
+   "erosion",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

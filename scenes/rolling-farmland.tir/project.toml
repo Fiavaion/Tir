@@ -1,0 +1,24 @@
+format = 1
+name = "Rolling Farmland"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "Gentle rolling farmland: low green hills in a patchwork of fields and woods, small streams in the valley bottoms, nothing steep."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [6000.0, 6000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 40.0
+pitch = 22.0
+distance = 0.85
+sun_altitude = 35.0
+sun_azimuth = 300.0
+haze = 1.1

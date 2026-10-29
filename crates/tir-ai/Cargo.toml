@@ -7,6 +7,8 @@ description = "Tír assistant: natural-language graph editing through a local mo
 
 [dependencies]
 tir-core.workspace = true
+tir-project.workspace = true
+tir-learn.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

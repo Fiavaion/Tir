@@ -1,0 +1,21 @@
+format = 1
+name = "Glacial Trough"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "A U-shaped glacial valley: a wide flat valley floor with a braided river, steep rock walls, hanging side valleys and snowy peaks above."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [9000.0, 9000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 55.0
+pitch = 22.0
+distance = 0.85

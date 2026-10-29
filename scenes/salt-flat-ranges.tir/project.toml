@@ -1,0 +1,24 @@
+format = 1
+name = "Salt Flat and Ranges"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "Basin and range: a dead-flat white salt pan filling a desert basin, bare rocky mountain ranges rising abruptly along both sides with alluvial fans at their feet."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [12000.0, 12000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 90.0
+pitch = 18.0
+distance = 0.8
+sun_altitude = 30.0
+sun_azimuth = 300.0
+haze = 0.8

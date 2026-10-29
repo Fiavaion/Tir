@@ -1,0 +1,126 @@
+{
+ "name": "Icecap Nunataks",
+ "description": "An ice cap with black rock peaks poking through: smooth snow over everything but the steep summits and ridges.",
+ "extent": 8000,
+ "output": "detail",
+ "camera": {
+  "pitch": 20,
+  "yaw": 40,
+  "distance": 0.85
+ },
+ "sun": {
+  "altitude": 22,
+  "azimuth": 300,
+  "haze": 0.9
+ },
+ "nodes": {
+  "ridges": [
+   "ridged_noise",
+   {
+    "scale": 3000,
+    "height": 1800,
+    "octaves": 6,
+    "seed": 13
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 450,
+    "scale": 2800
+   }
+  ],
+  "remap": [
+   "remap",
+   {
+    "low": 400,
+    "high": 1800,
+    "curve": 1.1
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 100000,
+    "strength": 0.6,
+    "smoothing": 0.2,
+    "talus": 45,
+    "deposition": 0.3,
+    "detail": 0.8
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 6,
+    "octaves": 4,
+    "scale": 200,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "alpine",
+    "snow_line": 500,
+    "variation": 0.8
+   }
+  ]
+ },
+ "wires": [
+  [
+   "ridges",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "remap",
+   0
+  ],
+  [
+   "remap",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

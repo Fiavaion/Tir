@@ -1,0 +1,24 @@
+format = 1
+name = "Star Dune Field"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "A field of huge star dunes: pyramid-shaped sand mountains with three or more sharp arms, where the wind comes from several directions; small dunes in between."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [9000.0, 9000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 35.0
+pitch = 14.0
+distance = 0.7
+sun_altitude = 18.0
+sun_azimuth = 250.0
+haze = 0.8

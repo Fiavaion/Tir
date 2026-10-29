@@ -1,0 +1,210 @@
+{
+ "name": "Appalachian Folds",
+ "description": "Long parallel forested ridges and valleys, like the folded Appalachians: three even ridges running diagonally across the land, cut by water gaps.",
+ "extent": 10000,
+ "output": "detail",
+ "camera": {
+  "pitch": 24,
+  "yaw": 120,
+  "distance": 0.85
+ },
+ "sun": {
+  "altitude": 30,
+  "azimuth": 300,
+  "haze": 1.3
+ },
+ "nodes": {
+  "r1": [
+   "ridge_line",
+   {
+    "height": 520,
+    "width": 1500,
+    "angle": 30,
+    "offset": -30
+   }
+  ],
+  "r2": [
+   "ridge_line",
+   {
+    "height": 480,
+    "width": 1400,
+    "angle": 32,
+    "offset": 0
+   }
+  ],
+  "s1": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "r3": [
+   "ridge_line",
+   {
+    "height": 450,
+    "width": 1500,
+    "angle": 28,
+    "offset": 30
+   }
+  ],
+  "s2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "noise": [
+   "fractal_noise",
+   {
+    "scale": 2000,
+    "height": 160,
+    "octaves": 5,
+    "seed": 9
+   }
+  ],
+  "s3": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 400,
+    "scale": 3000,
+    "octaves": 3
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 300000,
+    "strength": 0.6,
+    "smoothing": 0.3,
+    "talus": 35,
+    "deposition": 0.4,
+    "detail": 0.8
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 3,
+    "width": 30,
+    "depth": 6,
+    "valley": 0.5,
+    "fill": 0.9
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 5,
+    "octaves": 4,
+    "scale": 160,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 1.0
+   }
+  ]
+ },
+ "wires": [
+  [
+   "r1",
+   0,
+   "s1",
+   0
+  ],
+  [
+   "r2",
+   0,
+   "s1",
+   1
+  ],
+  [
+   "s1",
+   0,
+   "s2",
+   0
+  ],
+  [
+   "r3",
+   0,
+   "s2",
+   1
+  ],
+  [
+   "s2",
+   0,
+   "s3",
+   0
+  ],
+  [
+   "noise",
+   0,
+   "s3",
+   1
+  ],
+  [
+   "s3",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "rivers",
+   0
+  ],
+  [
+   "rivers",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

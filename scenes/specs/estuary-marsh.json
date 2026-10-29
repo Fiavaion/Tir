@@ -1,0 +1,174 @@
+{
+ "name": "Estuary Marsh",
+ "description": "A wide tidal estuary: a broad river widening into the sea between flat salt marshes cut by winding creeks, low wooded hills on either side.",
+ "extent": 8000,
+ "output": "rivers",
+ "camera": {
+  "pitch": 22,
+  "yaw": 270,
+  "distance": 0.8
+ },
+ "sun": {
+  "altitude": 30,
+  "azimuth": 300,
+  "haze": 1.2
+ },
+ "nodes": {
+  "valley": [
+   "ridge_line",
+   {
+    "height": -260,
+    "width": 2600,
+    "angle": 90,
+    "offset": 0
+   }
+  ],
+  "hills": [
+   "fractal_noise",
+   {
+    "scale": 2200,
+    "height": 260,
+    "octaves": 5,
+    "seed": 7
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "tilt": [
+   "slope_ramp",
+   {
+    "rise": 40,
+    "angle": 0
+   }
+  ],
+  "sum2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "lift": [
+   "remap",
+   {
+    "low": -20,
+    "high": 260,
+    "curve": 1.0
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 80000,
+    "strength": 0.5,
+    "smoothing": 0.4,
+    "talus": 35,
+    "deposition": 0.8,
+    "detail": 0.6
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 1.5,
+    "width": 90,
+    "depth": 6,
+    "valley": 0.9,
+    "fill": 0.95
+   }
+  ],
+  "sea": [
+   "sea",
+   {
+    "level": 2,
+    "shore": 3
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 1.3,
+    "sea_level": 2
+   }
+  ]
+ },
+ "wires": [
+  [
+   "valley",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "hills",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "sum2",
+   0
+  ],
+  [
+   "tilt",
+   0,
+   "sum2",
+   1
+  ],
+  [
+   "sum2",
+   0,
+   "lift",
+   0
+  ],
+  [
+   "lift",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "rivers",
+   0
+  ],
+  [
+   "rivers",
+   0,
+   "sea",
+   0
+  ],
+  [
+   "rivers",
+   1,
+   "sea",
+   1
+  ],
+  [
+   "rivers",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

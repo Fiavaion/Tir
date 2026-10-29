@@ -1,0 +1,24 @@
+format = 1
+name = "Tundra Lakes"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "Flat arctic tundra scattered with hundreds of shallow lakes and ponds, low rounded rises between them, no trees, pale ground under a low sun."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [8000.0, 8000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 40.0
+pitch = 26.0
+distance = 0.85
+sun_altitude = 18.0
+sun_azimuth = 320.0
+haze = 1.0

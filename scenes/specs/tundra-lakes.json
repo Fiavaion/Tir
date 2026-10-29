@@ -1,0 +1,86 @@
+{
+ "name": "Tundra Lakes",
+ "description": "Flat arctic tundra scattered with hundreds of shallow lakes and ponds, low rounded rises between them, no trees, pale ground under a low sun.",
+ "extent": 8000,
+ "output": "erosion",
+ "camera": {
+  "pitch": 26,
+  "yaw": 40,
+  "distance": 0.85
+ },
+ "sun": {
+  "altitude": 18,
+  "azimuth": 320,
+  "haze": 1.0
+ },
+ "nodes": {
+  "noise": [
+   "fractal_noise",
+   {
+    "scale": 2500,
+    "height": 120,
+    "octaves": 5,
+    "seed": 2
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 80000,
+    "strength": 0.3,
+    "smoothing": 0.6,
+    "talus": 30,
+    "deposition": 0.8,
+    "detail": 0.5
+   }
+  ],
+  "lakes": [
+   "sea",
+   {
+    "level": 55,
+    "shore": 3
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 0.6,
+    "sea_level": 55
+   }
+  ]
+ },
+ "wires": [
+  [
+   "noise",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "lakes",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

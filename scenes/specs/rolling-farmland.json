@@ -1,0 +1,129 @@
+{
+ "name": "Rolling Farmland",
+ "description": "Gentle rolling farmland: low green hills in a patchwork of fields and woods, small streams in the valley bottoms, nothing steep.",
+ "extent": 6000,
+ "output": "detail",
+ "camera": {
+  "pitch": 22,
+  "yaw": 40,
+  "distance": 0.85
+ },
+ "sun": {
+  "altitude": 35,
+  "azimuth": 300,
+  "haze": 1.1
+ },
+ "nodes": {
+  "noise": [
+   "fractal_noise",
+   {
+    "scale": 1500,
+    "height": 300,
+    "octaves": 5,
+    "seed": 4
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 300,
+    "scale": 1200,
+    "octaves": 3
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 120000,
+    "strength": 0.5,
+    "smoothing": 0.5,
+    "talus": 35,
+    "deposition": 0.6,
+    "detail": 0.6
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 2.5,
+    "width": 15,
+    "depth": 3,
+    "valley": 0.4,
+    "fill": 0.9
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 4,
+    "octaves": 4,
+    "scale": 150,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 2.0
+   }
+  ]
+ },
+ "wires": [
+  [
+   "noise",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "rivers",
+   0
+  ],
+  [
+   "rivers",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

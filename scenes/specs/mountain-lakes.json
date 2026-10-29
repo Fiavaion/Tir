@@ -1,0 +1,140 @@
+{
+ "name": "Mountain Lakes",
+ "description": "A lake district: steep wooded mountains with snow on the highest tops, long lakes filling the valleys between them.",
+ "extent": 8000,
+ "output": "detail",
+ "camera": {
+  "pitch": 20,
+  "yaw": 50,
+  "distance": 0.85
+ },
+ "sun": {
+  "altitude": 28,
+  "azimuth": 290,
+  "haze": 1.2
+ },
+ "nodes": {
+  "ridges": [
+   "ridged_noise",
+   {
+    "scale": 3000,
+    "height": 1600,
+    "octaves": 6,
+    "seed": 5
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 500,
+    "scale": 2800
+   }
+  ],
+  "remap": [
+   "remap",
+   {
+    "low": 200,
+    "high": 1600,
+    "curve": 1.0
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 150000,
+    "strength": 0.8,
+    "smoothing": 0.2,
+    "talus": 40,
+    "deposition": 0.3,
+    "detail": 0.8
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 6,
+    "octaves": 4,
+    "scale": 180,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "lakes": [
+   "sea",
+   {
+    "level": 420,
+    "shore": 6
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "alpine",
+    "snow_line": 1300,
+    "variation": 1.2,
+    "sea_level": 420
+   }
+  ]
+ },
+ "wires": [
+  [
+   "ridges",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "remap",
+   0
+  ],
+  [
+   "remap",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "lakes",
+   0
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

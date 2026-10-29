@@ -1,0 +1,194 @@
+next_id = 11
+output = 9
+
+[[nodes]]
+id = 1
+type = "fractal_noise"
+pos = [40.0, 100.0]
+
+[nodes.params]
+scale = 3000
+height = 400
+octaves = 5
+seed = 11
+
+[[nodes]]
+id = 2
+type = "remap"
+pos = [40.0, 320.0]
+
+[nodes.params]
+low = 500
+high = 900
+curve = 1.0
+
+[[nodes]]
+id = 3
+type = "slope_ramp"
+pos = [40.0, 540.0]
+
+[nodes.params]
+rise = 200
+angle = 60
+
+[[nodes]]
+id = 4
+type = "blend"
+pos = [300.0, 100.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 5
+type = "rivers"
+pos = [300.0, 320.0]
+
+[nodes.params]
+min_area = 5
+width = 300
+depth = 320
+valley = 0.1
+fill = 0.7
+
+[[nodes]]
+id = 6
+type = "erosion"
+pos = [300.0, 540.0]
+
+[nodes.params]
+age = 120000
+strength = 0.6
+smoothing = 0.2
+talus = 42
+deposition = 0.4
+detail = 0.8
+
+[[nodes]]
+id = 7
+type = "rivers"
+pos = [560.0, 100.0]
+
+[nodes.params]
+min_area = 2
+width = 30
+depth = 10
+valley = 0.3
+fill = 0.8
+
+[[nodes]]
+id = 8
+type = "fractal_noise"
+pos = [560.0, 320.0]
+
+[nodes.params]
+height = 6
+octaves = 4
+scale = 160
+seed = 31
+
+[[nodes]]
+id = 9
+type = "blend"
+pos = [560.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 10
+type = "surface_colour"
+pos = [820.0, 100.0]
+
+[nodes.params]
+biome = "temperate"
+snow_line = 9000
+variation = 1.0
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 0
+[wires.to]
+node = 2
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 4
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 4
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 5
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 6
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 0
+[wires.to]
+node = 7
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 9
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 10
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 1
+[wires.to]
+node = 10
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 3
+[wires.to]
+node = 10
+pin = 2

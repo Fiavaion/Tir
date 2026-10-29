@@ -1,0 +1,115 @@
+{
+ "name": "Erg Sand Sea",
+ "description": "A vast sand sea: big transverse dunes over a kilometre apart with small crescent dunes climbing their backs, on a gently undulating sand sheet. No rock, no water.",
+ "extent": 8000,
+ "output": "settle",
+ "camera": {
+  "pitch": 16,
+  "yaw": 30,
+  "distance": 0.75
+ },
+ "nodes": {
+  "big": [
+   "dunes",
+   {
+    "wavelength": 1500,
+    "height": 110,
+    "direction": 60,
+    "sinuosity": 0.5,
+    "form": "transverse",
+    "seed": 2
+   }
+  ],
+  "small": [
+   "dunes",
+   {
+    "wavelength": 320,
+    "height": 18,
+    "direction": 70,
+    "sinuosity": 0.6,
+    "form": "barchan",
+    "seed": 5
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "sheet": [
+   "fractal_noise",
+   {
+    "height": 60,
+    "octaves": 3,
+    "scale": 4000,
+    "seed": 8
+   }
+  ],
+  "sum2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "settle": [
+   "thermal_erode",
+   {
+    "age": 60,
+    "angle": 33,
+    "rate": 0.5
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "desert",
+    "snow_line": 9000,
+    "variation": 0.5
+   }
+  ]
+ },
+ "wires": [
+  [
+   "big",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "small",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "sum2",
+   0
+  ],
+  [
+   "sheet",
+   0,
+   "sum2",
+   1
+  ],
+  [
+   "sum2",
+   0,
+   "settle",
+   0
+  ],
+  [
+   "settle",
+   0,
+   "colour",
+   0
+  ]
+ ],
+ "sun": {
+  "altitude": 20,
+  "azimuth": 240,
+  "haze": 0.8
+ }
+}

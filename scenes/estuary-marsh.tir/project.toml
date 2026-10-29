@@ -1,0 +1,24 @@
+format = 1
+name = "Estuary Marsh"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "A wide tidal estuary: a broad river widening into the sea between flat salt marshes cut by winding creeks, low wooded hills on either side."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [8000.0, 8000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 270.0
+pitch = 22.0
+distance = 0.8
+sun_altitude = 30.0
+sun_azimuth = 300.0
+haze = 1.2

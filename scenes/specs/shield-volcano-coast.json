@@ -1,0 +1,202 @@
+{
+ "name": "Shield Volcano Coast",
+ "description": "A broad, gently sloping shield volcano meeting the sea, its flanks scored by deep radial gullies, black rock and green ridges, a rough coast.",
+ "extent": 9000,
+ "output": "detail",
+ "camera": {
+  "pitch": 20,
+  "yaw": 120,
+  "distance": 0.85
+ },
+ "sun": {
+  "altitude": 32,
+  "azimuth": 300,
+  "haze": 1.0
+ },
+ "nodes": {
+  "shield": [
+   "dome",
+   {
+    "height": 950,
+    "radius": 4200
+   }
+  ],
+  "ribs": [
+   "ridged_noise",
+   {
+    "scale": 1500,
+    "height": 520,
+    "octaves": 5,
+    "seed": 7
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add",
+    "amount": 0.6
+   }
+  ],
+  "tilt": [
+   "slope_ramp",
+   {
+    "rise": -250,
+    "angle": 180
+   }
+  ],
+  "sum2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "drop": [
+   "plane",
+   {
+    "height": -160
+   }
+  ],
+  "sum3": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 350,
+    "scale": 2500,
+    "octaves": 2
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 80000,
+    "strength": 1.0,
+    "smoothing": 0.08,
+    "talus": 34,
+    "deposition": 0.4,
+    "detail": 0.8
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 7,
+    "octaves": 4,
+    "scale": 160,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "sea": [
+   "sea",
+   {
+    "level": 0,
+    "shore": 8
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "volcanic",
+    "snow_line": 9000,
+    "variation": 1.0,
+    "sea_level": 0
+   }
+  ]
+ },
+ "wires": [
+  [
+   "shield",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "ribs",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "sum2",
+   0
+  ],
+  [
+   "tilt",
+   0,
+   "sum2",
+   1
+  ],
+  [
+   "warp",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "sea",
+   0
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ],
+  [
+   "sum2",
+   0,
+   "sum3",
+   0
+  ],
+  [
+   "drop",
+   0,
+   "sum3",
+   1
+  ],
+  [
+   "sum3",
+   0,
+   "warp",
+   0
+  ]
+ ]
+}

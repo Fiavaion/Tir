@@ -1,0 +1,200 @@
+{
+ "name": "Chalk Sea Cliffs",
+ "description": "Rolling green downland ending in sheer white chalk cliffs above a calm sea, with a narrow wave-cut beach at their foot.",
+ "extent": 7000,
+ "output": "detail",
+ "camera": {
+  "pitch": 12,
+  "yaw": 20,
+  "distance": 0.7
+ },
+ "nodes": {
+  "ramp": [
+   "slope_ramp",
+   {
+    "rise": 1000,
+    "angle": 180
+   }
+  ],
+  "wobble": [
+   "fractal_noise",
+   {
+    "height": 500,
+    "octaves": 4,
+    "scale": 2200,
+    "seed": 12
+   }
+  ],
+  "coast": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "land": [
+   "height_select",
+   {
+    "min": 600,
+    "max": 9000,
+    "softness": 30
+   }
+  ],
+  "cliff": [
+   "plateau",
+   {
+    "top": 150,
+    "floor": -40,
+    "cliff": 0.9,
+    "apron": 15
+   }
+  ],
+  "downs": [
+   "fractal_noise",
+   {
+    "height": 140,
+    "octaves": 5,
+    "scale": 2600,
+    "seed": 5
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 40000,
+    "strength": 0.3,
+    "smoothing": 0.35,
+    "talus": 60,
+    "deposition": 0.4,
+    "detail": 0.6
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 5,
+    "octaves": 4,
+    "scale": 160,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "sea": [
+   "sea",
+   {
+    "level": 0,
+    "shore": 8
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 1.2,
+    "sea_level": 0
+   }
+  ]
+ },
+ "wires": [
+  [
+   "ramp",
+   0,
+   "coast",
+   0
+  ],
+  [
+   "wobble",
+   0,
+   "coast",
+   1
+  ],
+  [
+   "coast",
+   0,
+   "land",
+   0
+  ],
+  [
+   "land",
+   0,
+   "cliff",
+   0
+  ],
+  [
+   "cliff",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "downs",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "sea",
+   0
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ],
+  [
+   "land",
+   0,
+   "sum",
+   2
+  ]
+ ],
+ "sun": {
+  "altitude": 30,
+  "azimuth": 40,
+  "haze": 0.9
+ }
+}

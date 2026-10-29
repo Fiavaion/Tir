@@ -1,0 +1,86 @@
+next_id = 5
+output = 2
+
+[[nodes]]
+id = 1
+type = "fractal_noise"
+pos = [40.0, 100.0]
+
+[nodes.params]
+scale = 2500
+height = 120
+octaves = 5
+seed = 2
+
+[[nodes]]
+id = 2
+type = "erosion"
+pos = [40.0, 320.0]
+
+[nodes.params]
+age = 80000
+strength = 0.3
+smoothing = 0.6
+talus = 30
+deposition = 0.8
+detail = 0.5
+
+[[nodes]]
+id = 3
+type = "sea"
+pos = [40.0, 540.0]
+
+[nodes.params]
+level = 55
+shore = 3
+
+[[nodes]]
+id = 4
+type = "surface_colour"
+pos = [300.0, 100.0]
+
+[nodes.params]
+biome = "temperate"
+snow_line = 9000
+variation = 0.6
+sea_level = 55
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 0
+[wires.to]
+node = 2
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 3
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 4
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 1
+[wires.to]
+node = 4
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 3
+[wires.to]
+node = 4
+pin = 2

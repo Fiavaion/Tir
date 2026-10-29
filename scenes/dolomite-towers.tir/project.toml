@@ -1,0 +1,24 @@
+format = 1
+name = "Dolomite Towers"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "Dolomite-style massifs: sheer pale limestone walls and towers rising from green alpine meadows and scree, flat benches in the cliffs."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [7000.0, 7000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 35.0
+pitch = 16.0
+distance = 0.75
+sun_altitude = 30.0
+sun_azimuth = 280.0
+haze = 1.0

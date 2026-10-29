@@ -1,0 +1,21 @@
+format = 1
+name = "Caldera"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "A collapsed volcano: a broad cone with a wide flat-floored caldera, a small resurgent cone inside it, radial gullies down the outer flanks, dark volcanic ground."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [9000.0, 9000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 30.0
+pitch = 28.0
+distance = 0.9

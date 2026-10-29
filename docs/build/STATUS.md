@@ -1,4 +1,42 @@
-# Tír — status (29 Oct 2026, afternoon hand-off)
+# Tír — status (29 Oct 2026, evening hand-off)
+
+## Evening pass (29 Oct): thirty Scenes, 1024² preview, dune forms, the assistant's field guide
+
+Owner at the end of the afternoon: "dunes are still bad, we should be able to use over 512 on this laptop, I want to be able to be excited about this application … make 30 scene files of varying landscapes and use this phase to learn how the application works; this information will feed into the AI functionality". Everything below is CI-green.
+
+**Preview resolution.** Default is now 1024² (View → Preview resolution: 256/512/1024/2048, saved in `~/Documents/Tir/settings.toml`). Every cook runs a 256² pass first and shows it at once ("refining…" in the status bar), then the full pass replaces it. The erosion's implicit solve now runs per drainage tree in parallel (`stack_segments` + a shared-pointer write into disjoint trees), so a Recipe cooks in 2.8–4.1 s at 1024² and 0.7–1.1 s at 512² on this Mac.
+
+**Dunes.** `dunes` has a `form`: transverse (linked sinuous ridges with a barchanoid bow), barchan (isolated crescents, horns downwind), linear (seif ridges along the wind, ending and pinching), star (packed pyramids with three sharp ridges each). Crest spacing stretches across the field, the envelope swells and dies along the crests, slip faces fall at 32°. Sand Sea is now big transverse dunes with small barchans climbing their backs, lit by a 20° sun from the south-west. What made the difference in the end was the light: dunes need a sun at 16–24° across the wind.
+
+**Per-project view.** `project.toml` has an optional `[view]` (sun_altitude, sun_azimuth, haze, yaw, pitch, distance). The app applies it on open (Recipes and Scenes all carry one); View → "Remember light & camera" writes the current one back; `tir snapshot` uses it unless `--yaw/--pitch/--distance/--sun-alt/--sun-az/--haze` override.
+
+**Scenes.** Thirty finished landscapes in `scenes/<slug>.tir/`, built from `scenes/specs/<slug>.json` by `scripts/mkscene.py` and compiled into `tir-learn` (`all_scenes`, `build_scene`). File → Open Scene (grouped: Mountains, Volcanic and craters, Desert, Coast and water, Temperate and tropical); `tir scenes`; `tir new x.tir --scene <slug>`. `scripts/scene-shots.py [slugs…]` rebuilds, renders every scene with its own view and tiles them into a contact sheet (`tir contact`), which is how they were judged, at `--res 505`. The test cooks all thirty at 65².
+
+**Erosion.** Drainage is routed over a sink-filled copy of the surface (refreshed every 16 steps), so closed basins drain through their sill instead of trapping every stream; under a lake nothing is cut. Channels with a real catchment keep cutting through faces steeper than the scree angle (gorges through rims); only hillslope cells roll off. Deep closed basins in ridged noise still leave lakes or, with `fill_sinks` before erosion, flat floors: tilt the base or use fill_sinks (see the cookbook).
+
+**Colour.** `barren` biome (regolith, no life). Beach band width scales with relief (a flat delta is no longer all beach). With `sea_level` set, height bands start at the shore, so a volcano in the sea is green at its foot. `snow_line` 9000 is now truly no snow.
+
+**Assistant.** The prompt now carries `docs/ai/cookbook.md` (the field guide written from building the scenes: graph shape, extents and heights per landscape, node-by-node values, pitfalls) and the three Scenes/Recipes whose name and brief best match the request, as compact graphs to copy from. `tir corpus --out tir-corpus.jsonl` writes all 41 examples as brief → graph → edit list (the exact reply shape) for fine-tuning or evaluating local models. Verified with `qwen3.6:35b`: "Build a desert of big star dunes under a low evening sun, with small dunes in the gaps" on an empty project → star dunes + barchans + blend + thermal_erode + desert colour, applied and rendered.
+
+**Scene verdicts at 505² (contact sheets in the session scratchpad).** Strong: Erg Sand Sea, Star Dune Field, Caldera, Monument Buttes, Karst Towers, Dolomite Towers, Table Mountain, Salt Flat and Ranges, Meteor Crater, Atoll Lagoon, Glacial Trough, Mountain Lakes, Icecap Nunataks, Wadi Canyon, Chalk Sea Cliffs, Shield Volcano Coast. Fine: Seif Corridors (still fairly regular), Scottish Glen, Appalachian Folds, Hoodoo Badlands, Crater Field, Rolling Farmland, Rainforest Hills, Tundra Lakes, River Delta, Estuary Marsh. Weakest: Alpine Massif (a flat filled basin floor in the middle), Coastal Dunes (foredunes read as plough lines), River Gorge (the gorge is subtle from the default camera), Terraced Hills (contour aliasing at 505; fine at 1024).
+
+**Rough edges**
+- `fill_sinks` inside erosion costs ~0.3 s per 1024² cook; a GPU port of erosion is still the next real speed step and the enabler for 4k builds.
+- Dune crests are a slope discontinuity, so at 505 the small barchans' brinks show dotted; at 1024 they are clean.
+- The assistant still cannot see the picture; example retrieval is word overlap, not embeddings.
+- Scenes have no lessons or promoted sliders (Recipes do).
+
+**How to look**
+```bash
+TIR_RECIPE=sand-sea TIR_MODE=standard cargo run --release -p tir-app      # 1024² preview, saved light
+cargo run --release -p tir-cli -- scenes
+cargo run --release -p tir-cli -- snapshot scenes/star-dune-field.tir --out x.png --res 1009
+/opt/homebrew/bin/python3 scripts/scene-shots.py --out target/shots erg-sand-sea star-dune-field
+cargo run --release -p tir-cli -- ask x.tir "add a sea at 200 m" --model qwen3.6:35b --apply
+cargo run --release -p tir-cli -- corpus --out tir-corpus.jsonl
+```
+
+# Earlier: afternoon hand-off (29 Oct 2026)
 
 ## Afternoon pass (29 Oct): rivers, geology, six new Recipes, the Assistant
 

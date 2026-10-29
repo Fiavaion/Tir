@@ -1,0 +1,129 @@
+{
+ "name": "Rainforest Hills",
+ "description": "Dense tropical hill country: steep, closely packed forested ridges and knife-edge spurs, deep narrow valleys with streams, everything green under haze.",
+ "extent": 6000,
+ "output": "detail",
+ "camera": {
+  "pitch": 20,
+  "yaw": 40,
+  "distance": 0.8
+ },
+ "sun": {
+  "altitude": 40,
+  "azimuth": 300,
+  "haze": 1.6
+ },
+ "nodes": {
+  "noise": [
+   "fractal_noise",
+   {
+    "scale": 1400,
+    "height": 600,
+    "octaves": 6,
+    "roughness": 0.55,
+    "seed": 19
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 250,
+    "scale": 1000
+   }
+  ],
+  "erosion": [
+   "erosion",
+   {
+    "age": 250000,
+    "strength": 0.8,
+    "smoothing": 0.25,
+    "talus": 40,
+    "deposition": 0.3,
+    "detail": 0.9
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 1.2,
+    "width": 12,
+    "depth": 3,
+    "valley": 0.2,
+    "fill": 0.9
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 5,
+    "octaves": 4,
+    "scale": 120,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "snow_line": 9000,
+    "variation": 0.5
+   }
+  ]
+ },
+ "wires": [
+  [
+   "noise",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
+   0,
+   "rivers",
+   0
+  ],
+  [
+   "rivers",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "erosion",
+   3,
+   "colour",
+   2
+  ]
+ ]
+}

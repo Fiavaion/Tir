@@ -218,12 +218,154 @@ pub fn graph_prompt(graph: &Graph) -> String {
     out
 }
 
+/// The field guide compiled into every prompt: what works, with numbers.
+pub const COOKBOOK: &str = include_str!("../../../docs/ai/cookbook.md");
+
+/// A finished scene the model can copy from, in the prompt's compact graph form.
+pub struct Example {
+    pub name: String,
+    pub description: String,
+    pub extent_m: f32,
+    /// The graph in the prompt's compact form.
+    pub graph: String,
+    pub graph_obj: Graph,
+}
+
+/// The edit list that builds `graph` from an empty project: the reply a model should give to
+/// the example's brief. Node ids become aliases `n<id>`.
+pub fn edits_for_graph(graph: &Graph) -> Vec<serde_json::Value> {
+    let mut edits = Vec::new();
+    for id in graph.topo_order() {
+        let n = &graph.nodes[&id];
+        let params: serde_json::Map<String, serde_json::Value> = n
+            .params
+            .iter()
+            .map(|(k, v)| {
+                let v = match v {
+                    ParamValue::Float(x) => serde_json::json!(x),
+                    ParamValue::Int(x) => serde_json::json!(x),
+                    ParamValue::Bool(x) => serde_json::json!(x),
+                    ParamValue::Enum(s) | ParamValue::Text(s) => serde_json::json!(s),
+                };
+                (k.clone(), v)
+            })
+            .collect();
+        edits.push(serde_json::json!({
+            "op": "add", "id": format!("n{}", id.0), "type": n.type_id, "params": params
+        }));
+    }
+    for w in &graph.wires {
+        edits.push(serde_json::json!({
+            "op": "wire", "from": format!("n{}", w.from.node.0), "out": w.from.pin,
+            "to": format!("n{}", w.to.node.0), "input": w.to.pin
+        }));
+    }
+    if let Some(o) = graph.output {
+        edits.push(serde_json::json!({"op": "output", "node": format!("n{}", o.0)}));
+    }
+    edits
+}
+
+/// Every shipped Scene and Recipe as a worked example.
+pub fn examples() -> Vec<Example> {
+    let mut out = Vec::new();
+    for sc in tir_learn::all_scenes() {
+        let Ok(graph) = tir_project::graph_from_toml(sc.graph_toml) else {
+            continue;
+        };
+        let extent = toml::from_str::<tir_project::ProjectMeta>(sc.project_toml)
+            .map(|m| m.extent.size_m[0])
+            .unwrap_or(6000.0);
+        out.push(Example {
+            name: sc.name.to_string(),
+            description: sc.description.to_string(),
+            extent_m: extent,
+            graph: graph_prompt(&graph),
+            graph_obj: graph,
+        });
+    }
+    for r in tir_learn::all_recipes() {
+        let dir = std::env::temp_dir().join(format!("tir-example-{}", r.slug));
+        if let Ok(p) = tir_learn::build_recipe(r.slug, &dir) {
+            out.push(Example {
+                name: r.name.to_string(),
+                description: r.description.to_string(),
+                extent_m: p.meta.extent.size_m[0],
+                graph: graph_prompt(&p.graph),
+                graph_obj: p.graph,
+            });
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    out
+}
+
+fn words(s: &str) -> Vec<String> {
+    s.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 2)
+        .map(|w| w.trim_end_matches('s').to_string())
+        .collect()
+}
+
+/// The `n` examples whose name and description share the most words with `request`
+/// (a cheap retrieval with no model involved). Ties keep library order.
+pub fn pick_examples<'a>(examples: &'a [Example], request: &str, n: usize) -> Vec<&'a Example> {
+    let q = words(request);
+    let mut scored: Vec<(usize, &Example)> = examples
+        .iter()
+        .map(|e| {
+            let text = words(&format!("{} {}", e.name, e.description));
+            let name = words(&e.name);
+            let score = q
+                .iter()
+                .map(|w| (name.contains(w) as usize) * 3 + (text.contains(w) as usize))
+                .sum();
+            (score, e)
+        })
+        .filter(|(s, _)| *s > 0)
+        .collect();
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    scored.into_iter().take(n).map(|(_, e)| e).collect()
+}
+
+/// The examples section of the prompt for one request (empty when nothing matches).
+pub fn examples_prompt(request: &str) -> String {
+    let all = examples();
+    let picked = pick_examples(&all, request, 3);
+    if picked.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\n\nWORKED EXAMPLES (finished scenes from the library: copy their structure and values when the request is similar; node ids here are only for the example)\n",
+    );
+    for e in picked {
+        out.push_str(&format!(
+            "# {} ({} m across): {}\n{}",
+            e.name, e.extent_m, e.description, e.graph
+        ));
+    }
+    out
+}
+
 pub fn system_prompt(
     registry: &Registry,
     graph: &Graph,
     extent_m: f32,
     height_range: Option<(f32, f32)>,
     teaching: bool,
+) -> String {
+    system_prompt_with(registry, graph, extent_m, height_range, teaching, "")
+}
+
+/// `examples` is the text from [`examples_prompt`] for the current request.
+pub fn system_prompt_with(
+    registry: &Registry,
+    graph: &Graph,
+    extent_m: f32,
+    height_range: Option<(f32, f32)>,
+    teaching: bool,
+    examples: &str,
 ) -> String {
     let voice = if teaching {
         "The user is a student learning how terrain is made. Explain what each edit does and why, in one or two plain sentences, before listing the edits. Prefer small, understandable steps."
@@ -245,7 +387,7 @@ Rules: existing nodes are referred to by their numeric id as a string (\"5\"). N
 Terrain practice: keep the base shape low in detail; erosion (type erosion) is what makes land look real, and fine noise goes after erosion; surface_colour takes the erosion's flow (out 1) and deposit (out 3) pins; rivers go after erosion; strata hardness goes into erosion's hardness input; sea needs a level and the viewport draws it.\n\
 {voice}\n\n\
 The project is {extent_m} m across.{}\n\n\
-NODE LIBRARY\n{}\n\nCURRENT GRAPH\n{}",
+NODE LIBRARY\n{}\n\nFIELD GUIDE\n{}{}\n\nCURRENT GRAPH\n{}",
         match height_range {
             Some((lo, hi)) => format!(
                 " The current output ranges from {lo:.0} m to {hi:.0} m; a sea needs a level inside that range to show."
@@ -253,6 +395,8 @@ NODE LIBRARY\n{}\n\nCURRENT GRAPH\n{}",
             None => String::new(),
         },
         library_prompt(registry),
+        COOKBOOK,
+        examples,
         graph_prompt(graph)
     )
 }
@@ -495,6 +639,42 @@ fn json_to_param(kind: &ParamKind, v: &serde_json::Value) -> Option<ParamValue> 
     }
 }
 
+/// Checks that a valid plan still makes sense for this terrain, so the correction round can
+/// catch the common misses (a sea or lake level outside the height range floods nothing or
+/// everything).
+fn sanity(plan: &Plan, height_range: Option<(f32, f32)>) -> Result<()> {
+    let Some((lo, hi)) = height_range else {
+        return Ok(());
+    };
+    for a in &plan.actions {
+        let (type_id, level) = match a {
+            Action::AddNode { node } if node.type_id == "sea" => (
+                node.type_id.clone(),
+                node.params.get("level").and_then(|v| match v {
+                    ParamValue::Float(x) => Some(*x),
+                    _ => None,
+                }),
+            ),
+            Action::SetParam { name, new, .. } if name == "level" => (
+                "sea".to_string(),
+                match new {
+                    ParamValue::Float(x) => Some(*x),
+                    _ => None,
+                },
+            ),
+            _ => continue,
+        };
+        if let Some(level) = level
+            && (level <= lo || level >= hi)
+        {
+            bail!(
+                "{type_id} level {level:.0} m is outside the terrain's range ({lo:.0} m to {hi:.0} m): it would flood nothing or everything. Pick a level inside the range."
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Turn edits into actions against `graph`. Aliases from `add` edits resolve within the plan;
 /// the graph itself is not modified (a scratch copy tracks ids and wires).
 pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> {
@@ -502,13 +682,17 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
     let mut aliases: BTreeMap<String, NodeId> = BTreeMap::new();
     let mut out = Plan::default();
     let resolve = |s: &str, aliases: &BTreeMap<String, NodeId>, g: &Graph| -> Result<NodeId> {
-        if let Some(id) = aliases.get(s) {
+        // Models write "e1", "e1.0" (with a pin), "node 5", "n5" or "#5": accept all of them.
+        let key = s.trim();
+        let key = match key.rsplit_once('.') {
+            Some((a, b)) if !a.is_empty() && b.chars().all(|c| c.is_ascii_digit()) => a,
+            _ => key,
+        };
+        if let Some(id) = aliases.get(key) {
             return Ok(*id);
         }
-        let n: u64 = s
-            .trim()
-            .parse()
-            .map_err(|_| anyhow!("unknown node `{s}`"))?;
+        let digits = key.trim_start_matches(|c: char| !c.is_ascii_digit());
+        let n: u64 = digits.parse().map_err(|_| anyhow!("unknown node `{s}`"))?;
         let id = NodeId(n);
         if g.nodes.contains_key(&id) {
             Ok(id)
@@ -691,7 +875,27 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
 /// Plain words for one action, for the plan list and the log.
 pub fn describe(a: &Action) -> String {
     match a {
-        Action::AddNode { node } => format!("add {} (node {})", node.type_id, node.id.0),
+        Action::AddNode { node } => {
+            let params: Vec<String> = node
+                .params
+                .iter()
+                .map(|(k, v)| {
+                    let v = match v {
+                        ParamValue::Float(x) => format!("{x}"),
+                        ParamValue::Int(x) => format!("{x}"),
+                        ParamValue::Bool(x) => format!("{x}"),
+                        ParamValue::Enum(s) | ParamValue::Text(s) => s.clone(),
+                    };
+                    format!("{k}={v}")
+                })
+                .collect();
+            format!(
+                "add {} (node {}) {}",
+                node.type_id,
+                node.id.0,
+                params.join(" ")
+            )
+        }
         Action::RemoveNode { node, .. } => format!("remove {} (node {})", node.type_id, node.id.0),
         Action::Connect { wire } => format!(
             "wire {}.{} → {}.{}",
@@ -735,10 +939,20 @@ pub fn ask(
     history: &[ChatMessage],
 ) -> Result<(Reply, Plan)> {
     let p = provider(settings);
-    let system = system_prompt(registry, graph, extent_m, height_range, teaching);
+    let request = history
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.as_str())
+        .unwrap_or("");
+    let examples = examples_prompt(request);
+    let system = system_prompt_with(registry, graph, extent_m, height_range, teaching, &examples);
     let text = p.chat(&system, history)?;
     let (reply, err) = match parse_reply(&text) {
-        Ok(r) => match plan(&r.edits, graph, registry) {
+        Ok(r) => match plan(&r.edits, graph, registry).and_then(|pl| {
+            sanity(&pl, height_range)?;
+            Ok(pl)
+        }) {
             Ok(pl) => return Ok((r, pl)),
             Err(e) => (Some(r), e),
         },

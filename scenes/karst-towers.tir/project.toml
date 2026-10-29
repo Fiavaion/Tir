@@ -1,0 +1,24 @@
+format = 1
+name = "Karst Towers"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "Tower karst: a forest of steep, rounded limestone towers rising from a flat green plain, like Guilin, with narrow gaps between them."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [5000.0, 5000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 40.0
+pitch = 16.0
+distance = 0.75
+sun_altitude = 32.0
+sun_azimuth = 300.0
+haze = 1.2

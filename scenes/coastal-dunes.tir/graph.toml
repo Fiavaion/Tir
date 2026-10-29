@@ -1,0 +1,195 @@
+next_id = 12
+output = 9
+
+[[nodes]]
+id = 1
+type = "slope_ramp"
+pos = [40.0, 100.0]
+
+[nodes.params]
+rise = 90
+angle = 0
+
+[[nodes]]
+id = 2
+type = "plane"
+pos = [40.0, 320.0]
+
+[nodes.params]
+height = -14
+
+[[nodes]]
+id = 3
+type = "blend"
+pos = [40.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 4
+type = "dunes"
+pos = [300.0, 100.0]
+
+[nodes.params]
+wavelength = 260
+height = 16
+direction = 15
+sinuosity = 0.9
+form = "barchan"
+seed = 3
+
+[[nodes]]
+id = 5
+type = "height_select"
+pos = [300.0, 320.0]
+
+[nodes.params]
+min = 4
+max = 30
+softness = 6
+
+[[nodes]]
+id = 6
+type = "blend"
+pos = [300.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 7
+type = "fractal_noise"
+pos = [560.0, 100.0]
+
+[nodes.params]
+scale = 700
+height = 10
+octaves = 4
+seed = 5
+
+[[nodes]]
+id = 8
+type = "blend"
+pos = [560.0, 320.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 9
+type = "thermal_erode"
+pos = [560.0, 540.0]
+
+[nodes.params]
+age = 40
+angle = 33
+rate = 0.5
+
+[[nodes]]
+id = 10
+type = "sea"
+pos = [820.0, 100.0]
+
+[nodes.params]
+level = 0
+shore = 6
+
+[[nodes]]
+id = 11
+type = "surface_colour"
+pos = [820.0, 320.0]
+
+[nodes.params]
+biome = "temperate"
+snow_line = 9000
+variation = 1.0
+sea_level = 0
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 0
+[wires.to]
+node = 3
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 3
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 5
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 6
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 6
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 6
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 0
+[wires.to]
+node = 8
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 8
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 10
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 11
+pin = 0

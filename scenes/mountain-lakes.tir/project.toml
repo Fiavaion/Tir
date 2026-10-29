@@ -1,0 +1,24 @@
+format = 1
+name = "Mountain Lakes"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "A lake district: steep wooded mountains with snow on the highest tops, long lakes filling the valleys between them."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [8000.0, 8000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 50.0
+pitch = 20.0
+distance = 0.85
+sun_altitude = 28.0
+sun_azimuth = 290.0
+haze = 1.2

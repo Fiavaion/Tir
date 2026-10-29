@@ -1,0 +1,103 @@
+next_id = 6
+output = 4
+
+[[nodes]]
+id = 1
+type = "fractal_noise"
+pos = [40.0, 100.0]
+
+[nodes.params]
+scale = 1500
+height = 420
+octaves = 5
+seed = 12
+
+[[nodes]]
+id = 2
+type = "warp"
+pos = [40.0, 320.0]
+
+[nodes.params]
+strength = 250
+scale = 1200
+
+[[nodes]]
+id = 3
+type = "erosion"
+pos = [40.0, 540.0]
+
+[nodes.params]
+age = 80000
+strength = 0.4
+smoothing = 0.4
+talus = 35
+deposition = 0.5
+detail = 0.6
+
+[[nodes]]
+id = 4
+type = "terrace"
+pos = [300.0, 100.0]
+
+[nodes.params]
+step = 10
+sharpness = 0.7
+min_slope = 6
+
+[[nodes]]
+id = 5
+type = "surface_colour"
+pos = [300.0, 320.0]
+
+[nodes.params]
+biome = "temperate"
+snow_line = 9000
+variation = 1.6
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 0
+[wires.to]
+node = 2
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 3
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 4
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 5
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 1
+[wires.to]
+node = 5
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 3
+[wires.to]
+node = 5
+pin = 2
