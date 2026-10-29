@@ -108,9 +108,11 @@ By default the assistant is **local and offline**. It uses a model on your Mac t
 2. In the Assistant panel press **Settings**.
 3. Choose **on this Mac (Ollama)** and pick the model from the list.
 
-Nothing leaves your computer.
+Nothing leaves your computer. The assistant only talks to Ollama on this Mac.
 
-You can choose **in the cloud (Claude API)** instead. This is opt-in. It needs your own API key. Tír sends your request, the node list and the graph to Anthropic. It does not send the terrain. The key is saved as plain text in `Documents/Tir/settings.toml`, so only use it on a Mac that is yours.
+The assistant can look at a render of its result and correct itself once. Use the **Let the assistant look at the result** switch. This needs a model that can see. If none is installed, the assistant suggests `ollama pull qwen2.5vl:7b` (about 6 GB).
+
+You can choose **in the cloud (Claude API)** instead. This is opt-in. It needs your own API key. Tír sends your request, the node list and the graph to Anthropic. It does not send the terrain. If you turn on looking at the result, it also sends small pictures of the terrain. The key is kept in the macOS Keychain (item "Tir Claude API key"). It is never written to `settings.toml`.
 
 On the command line: `tir ask <project> "<request>" [--apply]`.
 
@@ -154,7 +156,7 @@ Tír talks to Unreal Engine 5.8 through files in `Documents/Tir/Bridge`. You do 
 1. Open a level in Unreal 5.8 that has a **Landscape**. (Teachers: see the [Unreal requirements](teachers-guide.md#unreal-requirements).)
 2. In Tír press **Unreal** in the menu bar. The **Send to Unreal** window opens.
 3. Press **Copy** next to the Python line.
-4. In Unreal open the **Output Log**. Change its input box from Cmd to **Python**, paste the line and press Enter.
+4. In Unreal choose **Window ▸ Output Log**. Switch the box at the bottom from **Cmd** to **Python**, paste the line and press Enter.
 
 The line looks like this:
 
@@ -167,10 +169,12 @@ Unreal now checks for new terrain every half second.
 ### Push, fit, pull
 
 - **Push:** choose the **Edit layer** name and the **Landscape size**, then press **Send now**. Tír builds the terrain and Unreal imports it. The window shows Unreal's answer within a second or so. Tick **Send after every change** to push each time you stop editing.
-- **Fit:** tick **Fit the landscape to the terrain** to move and scale the Landscape actor to match. This changes your landscape, so it is off by default. If it is off and the landscape cannot hold the heights, the window shows a warning that says what to set.
+- **Paint layers:** **Send material layers** is on by default. A push sends Grass, Soil, Scree, Rock, Riverbed, Snow and Sand as weightmaps, plus Flow and Deposit when your graph has them. They go onto Tír's edit layer, so nothing of yours is overwritten. If the landscape has no material, Tír assigns a ready-made one (`/Game/Tir/M_TirLayers`). If you keep your own material, Unreal's answer lists the layer names it needs. Use a Landscape Layer Blend with matching names. The names are fixed, so a desert's lowland layer is still called "Grass".
+- **Saving:** the Tír layer survives saving and reopening the level. Its textures are saved as assets under `/Game/Tir/Patches/<layer>/`.
+- **Fit:** tick **Fit the landscape to the terrain** to move and scale the Landscape actor to match. It also works when the landscape's components do not start at the actor origin. This changes your landscape, so it is off by default. The answer warns you if the landscape is not square or has fewer vertices than the push. If it is off and the landscape cannot hold the heights, the window shows a warning that says what to set.
 - **Pull:** press **Pull landscape from Unreal** to bring the Unreal landscape back. Add an **unreal_landscape_in** node to use it. Sculpt in Unreal, erode in Tír, then push back.
 
-Command line: `tir push <project> --res 1009 --fit`, `tir pull`, `tir pull-show`.
+Command line: `tir push <project> --res 1009 --fit`, `tir pull`, `tir pull-show`. Add `--no-layers` to `tir build` or `tir push` to send heights only.
 
 If something fails, see [Troubleshooting](teachers-guide.md#troubleshooting).
 

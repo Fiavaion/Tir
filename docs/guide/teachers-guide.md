@@ -130,7 +130,7 @@ tir new my.tir --recipe rolling-hills
 - **Install.** Put the DMG on a shared drive or USB stick. Each student copies Tír to Applications. On first launch each user clicks **Allow** for Documents access.
 - **Files.** Everything lives in `~/Documents/Tir`: `Recipes`, `Scenes`, `Bridge` and `settings.toml`. If your lab wipes or redirects home folders, tell students to save projects somewhere they keep.
 - **Settings.** `~/Documents/Tir/settings.toml` is a plain text file. It holds the mode (`mode = "learning"` or `"standard"`), the preview size (`preview_res`), whether the picker shows at start (`show_scene_picker`), recent projects and the assistant (`[assistant]`). To give a class the same start, copy a prepared `settings.toml` into each account before first launch.
-- **Assistant.** Off by default until a student opens it. It works only if the Ollama app and a model are installed. The Claude option needs the student's own key, stored in plain text in `settings.toml`. For a shared lab, leave it on the local model and do not enter keys.
+- **Assistant.** Off by default until a student opens it. It works only if the Ollama app and a model are installed. The Claude option needs the student's own key, which is kept in the macOS Keychain and not in `settings.toml`. The local option only talks to Ollama on this Mac. For a shared lab, leave it on the local model and do not enter keys.
 - **Handing out and collecting work.** A project is a folder ending in `.tir` with text files in it. Zip it, share it by a learning platform, or keep it in Git. The file `history.jsonl` in the folder records how the student built the graph.
 
 ### Unreal requirements
@@ -138,10 +138,11 @@ tir new my.tir --recipe rolling-hills
 - **Unreal Engine 5.8** on the same Mac. Tír was tested with 5.8.4 from the Epic launcher.
 - A level with a **Landscape** in it.
 - The Python and landscape plugins on. The test project had **Python Editor Script Plugin**, **Editor Scripting Utilities** and **Landscape Patch** enabled. If the Python line fails in Unreal, check these in Edit ▸ Plugins and restart the editor.
-- Students run one Python line in the Output Log, once per Unreal session. The **Send to Unreal** window shows it with a Copy button.
+- Students choose Window ▸ Output Log, switch the box at the bottom from Cmd to Python, and run one line, once per Unreal session. The **Send to Unreal** window shows it with a Copy button.
 - Terrain is imported at "1 m = 1 m". A student's landscape needs a Z range that fits the terrain, or Unreal clips it. Tick **Fit the landscape to the terrain** on the first push to fix scale and position. It changes the landscape, so tell students first.
 - Tír writes to its own edit layer (called `Tir` unless changed). A student's sculpting on other layers stays.
-- Material layers and weightmap export are **coming**. At the moment Tír sends heights only. The `splat_mixer` node previews paint layers in Tír, but they are not exported to Unreal.
+- Paint layers are sent as weightmaps (Grass, Soil, Scree, Rock, Riverbed, Snow, Sand, plus Flow and Deposit when the graph has them). They land on Tír's edit layer, so nothing is overwritten. With no landscape material, Tír assigns a ready-made one (`/Game/Tir/M_TirLayers`). The **Send material layers** box is on by default; `--no-layers` turns it off on the command line. Layer names are fixed, so a desert's lowland layer is still called "Grass".
+- The Tír layer survives saving and reopening the level. Its textures are saved under `/Game/Tir/Patches/<layer>/`.
 
 ## Assessment ideas
 
@@ -184,6 +185,7 @@ Read the message in the Send to Unreal window. Common causes:
 - **The landscape's Z range is too small.** The warning says what to set, or tick **Fit the landscape to the terrain**.
 - **The landscape is not square, or has fewer vertices than the push.** Choose a smaller **Landscape size** or make a matching landscape.
 - **Python plugins off.** Enable them and restart Unreal.
+- **Paint layers do not show.** Check that the landscape material has a Landscape Layer Blend with the layer names Unreal's answer lists.
 
 ### A dialog about edit layers
 
@@ -199,7 +201,7 @@ Wait a second or two. Tír shows "waiting for the editor to pick up the latest p
 
 ### The assistant says "no model" or does not answer
 
-Start the Ollama app and pull a model. Press **Refresh models** in the Assistant settings. The first answer can take minutes while a big model loads.
+Start the Ollama app and pull a model. To let the assistant check its own result, a vision model is needed. Without one it suggests `ollama pull qwen2.5vl:7b` (about 6 GB). Press **Refresh models** in the Assistant settings. The first answer can take minutes while a big model loads.
 
 ### Water floats or runs uphill
 
