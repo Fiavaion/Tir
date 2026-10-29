@@ -267,8 +267,11 @@ pub fn import_exr(path: &Path, extent: Extent) -> Result<Field> {
     Ok(field)
 }
 
-/// Every channel of the first flat layer of an EXR, by name (`R`, `G`, …), row-major.
-pub fn import_exr_channels(path: &Path) -> Result<(u32, u32, Vec<(String, Vec<f32>)>)> {
+/// Named EXR channels (`R`, `G`, …), each row-major.
+pub type ExrChannels = Vec<(String, Vec<f32>)>;
+
+/// Every channel of the first flat layer of an EXR, by name, with the image size.
+pub fn import_exr_channels(path: &Path) -> Result<(u32, u32, ExrChannels)> {
     use exr::prelude::*;
     let image = read_first_flat_layer_from_file(path)
         .with_context(|| format!("reading {}", path.display()))?;
