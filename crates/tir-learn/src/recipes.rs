@@ -1154,8 +1154,8 @@ fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
     let erosion = b.add(
         "erosion",
         &[
-            ("age", f(200000.0)),
-            ("strength", f(0.7)),
+            ("age", f(120000.0)),
+            ("strength", f(0.4)),
             ("smoothing", f(0.25)),
             ("talus", f(38.0)),
             ("deposition", f(0.6)),

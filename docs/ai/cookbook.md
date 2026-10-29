@@ -10,8 +10,11 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
    dome, ridge_line, plateau, dunes) plus at most a warp and a remap. Keep octaves at 4–6; fine
    detail added here is destroyed by erosion anyway.
 2. **Drainage and relief.** `erosion` is what makes land read as real. Feed `strata` hardness
-   into its second input for layered cliffs and benches. Put `fill_sinks` before erosion when
-   the base has deep closed basins (ridged noise does), or the hollows stay as lakes.
+   into its second input for layered cliffs and benches. Erosion drains closed basins itself:
+   their water runs out over the lowest sill (or the map edge) and cuts it down, and the
+   slopes inside are eroded like any other. A basin a few hundred metres deep behind a long
+   gentle river still needs a few hundred thousand years; a tilt or `dome` drains it sooner.
+   To keep a basin (a crater, a caldera, a salt pan), keep the age short or flatten it after.
 3. **Fine detail after erosion.** `blend add` a `fractal_noise` of height 4–8 m, scale 120–200
    m, octaves 4, after erosion and before rivers.
 4. **Water, last.** `rivers` is the last node that changes the height: nothing that changes the
@@ -108,10 +111,16 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 
 ## Pitfalls seen
 
-- Giant lakes in mountains = closed basins in the base shape. Tilt, fill_sinks, lower
-  `curve`, or lower the rivers' `lake_depth`.
-- Deep cuts (gorges) through rims = rivers leaving closed basins deeper than `lake_depth`;
-  a dome or tilt, or fill_sinks before erosion, gives the land somewhere to drain instead.
+- Giant lakes in mountains = closed basins erosion has not yet drained. Older erosion, a
+  tilt or dome, lower `curve`, or lower the rivers' `lake_depth`. Erosion fills a basin's
+  floor with sediment, so it is flat: a lake on it covers the whole floor whatever its depth.
+- Deep cuts through rims = rivers leaving closed basins deeper than `lake_depth`; the cut's
+  walls are as steep as the land around (soft in hills, cliffs in mountains). Give erosion
+  more age or a tilt so it cuts the outlet itself.
+- A crater or caldera breached by a valley: erosion drains it through its rim. Shorter age
+  (caldera 40k years) keeps it closed.
+- A salt pan or playa with gullies: erosion now cuts into it. Clamp the pan above its
+  basin's spill height (Salt Flat: clamp 220 m, salt 221 m) so the floor stays flat.
 - Water floating above the ground or running uphill = a height-changing node after rivers.
   Move rivers last.
 - Everything white on a flat coastal plain = the beach band; keep the plain's relief above
@@ -121,8 +130,8 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   Small barchans (260 m) seen across 5 km also read as furrows: shrink the extent or use
   warped ridged_noise for hummocky coastal dunes.
 - A flat featureless basin floor in mountains: `fill_sinks` (max_depth 9000) before erosion on a
-  ridged base with basins kilometres wide. Use a smaller ridged scale plus a `dome` and let
-  erosion drain them; a few lakes are better than a flat floor.
+  ridged base with basins kilometres wide. Leave it out and let erosion drain the basins
+  (a `dome` helps); a few lakes are better than a flat floor.
 - Green dunes or green everything near a sea: relief is too small for the beach band; paint
   sand with the `sand` mask instead.
 - A feature that is in the graph but not in the picture (a 100 m gorge under 9 km of view): make

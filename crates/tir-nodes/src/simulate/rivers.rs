@@ -16,11 +16,15 @@ fn vw_of(half_width: f32, valley: f32) -> f32 {
     half_width * (1.0 + 12.0 * valley)
 }
 
-/// Walls of a cut through a rim rise this much steeper than the land around it (smoothed
-/// slope), between `WALL_MIN` and `WALL_MAX` (radians).
+/// Walls of a cut through a rim rise this much steeper than the land around it, and at least
+/// as steep as reaching the cut's depth within `WALL_DEEP_M` (a deep cut is a gorge whatever
+/// the land beside its floor), between `WALL_MIN` and `WALL_MAX` (radians).
 const WALL_OVER_LAND: f32 = 1.5;
+const WALL_DEEP_M: f32 = 150.0;
 const WALL_MIN: f32 = 0.24; // 14°
 const WALL_MAX: f32 = 1.05; // 60°
+/// Cells either side over which the land's slope is measured for a cut's walls.
+const WALL_REACH: usize = 4;
 
 /// No lake at this cell (see [`lakes`]).
 const NO_LAKE: u32 = u32::MAX;
@@ -345,14 +349,17 @@ pub fn rivers(
     // Where the channel is cut deeper than its banks reach (through a rim), walls rise from the
     // top of the banks to the ground, as steep as the land around the cut and no steeper: a
     // gorge among cliffs, a soft-sided cut through grassy hills (a 60° wall there reads as a
-    // dug trench). The land's steepness is the slope of the ground smoothed over a few cells.
-    let smooth = gaussian_blur(src, 3.0);
-    let wall_of = |s: usize| -> f32 {
+    // dug trench). The land's steepness is the slope of the ground across a few cells.
+    let wall_of = |s: usize, deep: f32| -> f32 {
         let (x, y) = (s % w, s / w);
-        let at = |x: usize, y: usize| smooth.data[y.min(hh - 1) * w + x.min(w - 1)];
-        let gx = (at(x + 1, y) - at(x.saturating_sub(1), y)) / (2.0 * mpp);
-        let gy = (at(x, y + 1) - at(x, y.saturating_sub(1))) / (2.0 * mpp);
-        ((gx * gx + gy * gy).sqrt() * WALL_OVER_LAND).clamp(WALL_MIN.tan(), WALL_MAX.tan())
+        let at = |x: usize, y: usize| src.data[y.min(hh - 1) * w + x.min(w - 1)];
+        let (x0, x1) = (x.saturating_sub(WALL_REACH), (x + WALL_REACH).min(w - 1));
+        let (y0, y1) = (y.saturating_sub(WALL_REACH), (y + WALL_REACH).min(hh - 1));
+        let gx = (at(x1, y) - at(x0, y)) / ((x1 - x0).max(1) as f32 * mpp);
+        let gy = (at(x, y1) - at(x, y0)) / ((y1 - y0).max(1) as f32 * mpp);
+        ((gx * gx + gy * gy).sqrt() * WALL_OVER_LAND)
+            .max(deep / WALL_DEEP_M)
+            .clamp(WALL_MIN.tan(), WALL_MAX.tan())
     };
     let mut height = src.data.clone();
     let mut water = vec![0.0f32; n];
@@ -376,7 +383,11 @@ pub fn rivers(
             // rim) is the channel a cut through the ground; a channel as deep as its Depth asks
             // keeps its own banks. In a cut the banks are no steeper than its walls.
             let lowered = src.data[s] - dep[s] * (1.0 - fill) - level[s] > 0.5;
-            let wall = if lowered { wall_of(s) } else { 1.0 };
+            let wall = if lowered {
+                wall_of(s, src.data[s] - lv)
+            } else {
+                1.0
+            };
             let bank = if lowered { bank.min(wall) } else { bank };
             let top = lv + 0.3 + (vw - hw) * bank;
             let cut = if lowered { src.data[s] - top } else { 0.0 };
