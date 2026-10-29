@@ -8,6 +8,7 @@ use tir_core::{CancelToken, CookTarget, Engine, NodeId, ParamValue, Value};
 use tir_project::Project;
 
 pub mod layers;
+pub mod snapshot;
 pub mod water;
 
 pub struct BuildOptions {
