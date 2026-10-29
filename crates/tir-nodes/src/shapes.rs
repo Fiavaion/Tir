@@ -429,8 +429,8 @@ impl NodeImpl for ImageIn {
                 .synonyms(&["load", "import", "picture", "png", "heightmap", "file"])
                 .output(PinSchema::new("height", DataKind::Height))
                 .param(ParamSchema::text("path", "File", "PNG file, relative to the project folder.", ""))
-                .param(ParamSchema::float("low", "Black height", "Height of the darkest pixel.", Unit::Metres, -5000.0, 9000.0, 0.0))
-                .param(ParamSchema::float("high", "White height", "Height of the brightest pixel.", Unit::Metres, -5000.0, 9000.0, 1000.0))
+                .param(ParamSchema::float("low", "Black height", "Height of the darkest part of the picture.", Unit::Metres, -5000.0, 9000.0, 0.0))
+                .param(ParamSchema::float("high", "White height", "Height of the brightest part of the picture.", Unit::Metres, -5000.0, 9000.0, 1000.0))
         })
     }
     fn cook(
@@ -444,24 +444,7 @@ impl NodeImpl for ImageIn {
         if path.is_empty() {
             return Ok(vec![height(Field::new(ctx.w, ctx.h, ctx.extent))]);
         }
-        let full = match ctx.project_dir {
-            Some(d) if !std::path::Path::new(path).is_absolute() => {
-                let full = d.join(path);
-                // A shared project must not read outside its own folder.
-                let inside = full
-                    .canonicalize()
-                    .ok()
-                    .zip(d.canonicalize().ok())
-                    .is_some_and(|(f, d)| f.starts_with(d));
-                if !inside {
-                    return Err(CookError::Node(format!(
-                        "Image In: `{path}` is outside the project folder"
-                    )));
-                }
-                full
-            }
-            _ => std::path::PathBuf::from(path),
-        };
+        let full = crate::util::resolve_project_path(ctx.project_dir, path, "Image In")?;
         let img = image::open(&full).map_err(|e| CookError::Node(format!("Image In: {e}")))?;
         let (w, h) = (img.width(), img.height());
         let data: Vec<f32> = match img {

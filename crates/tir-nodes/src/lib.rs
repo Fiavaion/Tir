@@ -143,6 +143,11 @@ mod tests {
             }
             // Every parameter has help text and a label; every node has help and a family.
             assert!(!schema.help.is_empty(), "{}: no help", schema.type_id);
+            assert!(
+                !schema.synonyms.is_empty(),
+                "{}: no synonyms",
+                schema.type_id
+            );
             for p in &schema.params {
                 assert!(
                     !p.label.is_empty() && !p.help.is_empty(),

@@ -20,6 +20,53 @@ pub fn p_seed(p: &Params, name: &str) -> u32 {
     p_i32(p, name) as u32
 }
 
+/// Resolve a user-supplied file path against the project folder. Absolute paths and any
+/// path that ends up outside the project folder are refused, so a shared project cannot
+/// make a node read arbitrary files. With no project folder only plain relative paths
+/// (no `..`) are accepted, resolved against the working directory.
+pub fn resolve_project_path(
+    project_dir: Option<&std::path::Path>,
+    path: &str,
+    node: &str,
+) -> Result<std::path::PathBuf, CookError> {
+    use std::path::{Component, Path};
+    let rel = Path::new(path);
+    let outside = || {
+        CookError::Node(format!(
+            "{node}: `{path}` must be a file inside the project folder"
+        ))
+    };
+    if rel.is_absolute() || rel.has_root() {
+        return Err(outside());
+    }
+    match project_dir {
+        Some(d) => {
+            let full = d.join(rel);
+            let inside = full
+                .canonicalize()
+                .ok()
+                .zip(d.canonicalize().ok())
+                .is_some_and(|(f, d)| f.starts_with(d));
+            if inside {
+                Ok(full)
+            } else {
+                Err(CookError::Node(format!(
+                    "{node}: `{path}` is missing or outside the project folder"
+                )))
+            }
+        }
+        None => {
+            if rel
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+            {
+                return Err(outside());
+            }
+            Ok(rel.to_path_buf())
+        }
+    }
+}
+
 /// Required scalar input.
 pub fn input_field<'a>(
     inputs: &'a [Option<Value>],
@@ -168,5 +215,56 @@ pub fn fit(ctx: &CookCtx, src: &Field) -> Field {
         src.clone()
     } else {
         src.resampled(ctx.w, ctx.h)
+    }
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::resolve_project_path as r;
+    use std::path::Path;
+
+    #[test]
+    fn accepts_files_inside_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub/a.png"), b"x").unwrap();
+        assert!(r(Some(dir.path()), "sub/a.png", "T").is_ok());
+        assert!(r(Some(dir.path()), "sub/../sub/a.png", "T").is_ok());
+    }
+
+    #[test]
+    fn rejects_absolute_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(r(Some(dir.path()), "/etc/hosts", "T").is_err());
+        assert!(r(None, "/etc/hosts", "T").is_err());
+    }
+
+    #[test]
+    fn rejects_escapes_and_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("outer.png");
+        std::fs::write(&outer, b"x").unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        assert!(r(Some(&proj), "../outer.png", "T").is_err());
+        assert!(r(Some(&proj), "nope.png", "T").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn rejects_symlink_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir(&proj).unwrap();
+        std::fs::write(dir.path().join("secret.png"), b"x").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("secret.png"), proj.join("l.png")).unwrap();
+        assert!(r(Some(&proj), "l.png", "T").is_err());
+    }
+
+    #[test]
+    fn without_a_project_folder_only_plain_relative_paths() {
+        assert!(r(None, "../x.png", "T").is_err());
+        assert!(r(None, "a/../../x.png", "T").is_err());
+        assert_eq!(r(None, "a/x.png", "T").unwrap(), Path::new("a/x.png"));
     }
 }

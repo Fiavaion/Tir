@@ -3632,6 +3632,7 @@ dependencies = [
  "image",
  "rfd",
  "serde_json",
+ "tempfile",
  "tir-ai",
  "tir-cli",
  "tir-core",

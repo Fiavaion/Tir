@@ -13,6 +13,8 @@ VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}
 APP="dist/Tír.app"
 DMG="dist/Tir-$VERSION-arm64.dmg"
 ICON="packaging/macos/Tir.icns"
+# CFBundleVersion must only ever go up; the commit count does.
+BUILD="$(git rev-list --count HEAD)"
 
 echo "== build (release) =="
 cargo build --release -p tir-app -p tir-cli
@@ -34,10 +36,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>Tir</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
-  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSDocumentsFolderUsageDescription</key><string>Tír saves your projects, scenes and settings in Documents/Tir.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Tír opens and saves the projects and files you choose on your Desktop.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Tír opens and saves the projects and files you choose in Downloads.</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
 </plist>
