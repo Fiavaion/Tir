@@ -1,8 +1,9 @@
 #!/bin/zsh
 # End-to-end check of the Unreal file bridge, headless. Needs UE 5.8 at /Users/Shared/Epic Games/UE_5.8.
 # 1. `tir push` a Recipe into a temporary bridge folder.
-# 2. Run the editor once with run_bridge.py, which imports the push onto a texture-patch layer.
-# 3. Print ack.json. Exit 0 when the ack says ok.
+# 2. Run the editor once with run_bridge.py, which imports the push (height and material layers)
+#    onto a texture-patch layer and reads the paint layers back.
+# 3. Print ack.json and layer-check.json. Exit 0 when both acks and the layer check say ok.
 set -e
 export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,8 +24,11 @@ export TIR_BRIDGE="$WORK/Tir"
 grep -E "TIRBR|\[tir\]" "$WORK/ue.log" | sed 's/^.*LogPython: //' | tail -40
 echo "--- ack.json"
 cat "$TIR_BRIDGE/ack.json"
+echo "--- layer-check.json (material layers read back from the landscape)"
+cat "$TIR_BRIDGE/layer-check.json"
 echo "--- pull-ack.json"
 cat "$TIR_BRIDGE/pull-ack.json"
 echo "--- pulled landscape, decoded by Tir"
 "$ROOT/target/release/tir" pull-show --layer Tir
-grep -q '"ok": true' "$TIR_BRIDGE/ack.json" && grep -q '"ok": true' "$TIR_BRIDGE/pull-ack.json"
+grep -q '"ok": true' "$TIR_BRIDGE/ack.json" && grep -q '"ok": true' "$TIR_BRIDGE/pull-ack.json" \
+  && grep -q '"ok": true' "$TIR_BRIDGE/layer-check.json"

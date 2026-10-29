@@ -60,7 +60,7 @@ def process_once(folder=None, force=False):
     STATE["seq"] = seq
     sidecar = os.path.join(folder, latest["sidecar"])
     log("push %s: %s (fit=%s)" % (seq, sidecar, latest.get("fit")))
-    ack = {"seq": seq, "ok": False, "message": "", "warnings": [], "layers": []}
+    ack = {"seq": seq, "ok": False, "message": "", "warnings": [], "layers": [], "paint_layers": []}
     try:
         del tir_import.LOG[:]
         info = tir_import.do_import(sidecar, os.path.join(folder, "tir_import.log"), fit=bool(latest.get("fit")))
@@ -68,6 +68,7 @@ def process_once(folder=None, force=False):
         ack["message"] = info.get("message", "")
         ack["warnings"] = info.get("warnings", [])
         ack["layers"] = info.get("layers", [])
+        ack["paint_layers"] = info.get("paint_layers", [])
     except Exception:
         ack["message"] = "exception: " + traceback.format_exc().splitlines()[-1]
         log(traceback.format_exc())

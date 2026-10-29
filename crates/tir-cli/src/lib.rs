@@ -7,6 +7,7 @@ use std::time::Instant;
 use tir_core::{CancelToken, CookTarget, Engine, NodeId, ParamValue, Value};
 use tir_project::Project;
 
+pub mod layers;
 pub mod water;
 
 pub struct BuildOptions {
@@ -16,6 +17,8 @@ pub struct BuildOptions {
     pub overrides: Vec<(NodeId, String, ParamValue)>,
     pub cpu: bool,
     pub name: Option<String>,
+    /// Also write paint-layer weightmaps for the landscape material.
+    pub layers: bool,
 }
 
 pub struct BuildReport {
@@ -24,6 +27,8 @@ pub struct BuildReport {
     pub colour_path: Option<PathBuf>,
     pub cheat_sheet_path: PathBuf,
     pub python_path: PathBuf,
+    /// Paint layers written as `<name>.layer-<layer>.png` (empty when not asked for).
+    pub layers: Vec<String>,
     pub seconds: f64,
     pub backend: String,
     pub nodes_cooked: usize,
@@ -97,7 +102,7 @@ pub fn build(
         &opts.out.join(&base),
         &project.meta.attribution,
     )?;
-    let imp = tir_ue::plan_import(
+    let mut imp = tir_ue::plan_import(
         height.w,
         height.h,
         project.meta.extent.size_m[0],
@@ -105,6 +110,34 @@ pub fn build(
         sidecar.height_max_m,
         &project.meta.ue.edit_layer,
     );
+    let colour_node = graph.topo_order().into_iter().rev().find(|id| {
+        let n = &graph.nodes[id];
+        engine.registry.schema(&n.type_id).is_some_and(|s| {
+            s.outputs
+                .first()
+                .is_some_and(|o| o.kind == tir_core::DataKind::Colour)
+        })
+    });
+    if opts.layers {
+        let images = layers::paint_layers(
+            &graph,
+            engine,
+            &target,
+            cancel,
+            project.dir.as_deref(),
+            colour_node,
+            height,
+        )?;
+        for l in images {
+            let file = format!("{base}.layer-{}.png", l.name);
+            tir_io::export_gray8(height.w, height.h, &l.bytes, &opts.out.join(&file))?;
+            imp.layers.push(tir_ue::PaintLayer {
+                name: l.name,
+                file,
+                weight_blend: l.weight_blend,
+            });
+        }
+    }
     sidecar.ue = Some(serde_json::to_value(&imp)?);
     let sidecar_path = tir_io::sidecar_path(&height_path);
     tir_io::write_sidecar(&sidecar, &sidecar_path)?;
@@ -117,14 +150,6 @@ pub fn build(
 
     // Colour preview: cook the first Colour-producing node if there is one.
     let mut colour_path = None;
-    let colour_node = graph.topo_order().into_iter().rev().find(|id| {
-        let n = &graph.nodes[id];
-        engine.registry.schema(&n.type_id).is_some_and(|s| {
-            s.outputs
-                .first()
-                .is_some_and(|o| o.kind == tir_core::DataKind::Colour)
-        })
-    });
     if let Some(cn) = colour_node
         && let Ok((cv, _)) = engine.cook(&graph, cn, &target, cancel, project.dir.as_deref())
         && let Some(Value::Colour(c)) = cv.first()
@@ -139,6 +164,7 @@ pub fn build(
         colour_path,
         cheat_sheet_path,
         python_path,
+        layers: imp.layers.iter().map(|l| l.name.clone()).collect(),
         seconds: t0.elapsed().as_secs_f64(),
         backend: engine
             .backend
@@ -155,6 +181,8 @@ pub struct PushReport {
     pub height_path: PathBuf,
     pub seconds: f64,
     pub res: u32,
+    /// Paint layers sent with the push.
+    pub layers: Vec<String>,
 }
 
 /// The `send_to_unreal` node's settings, if the graph has one: (layer, resolution).
@@ -178,13 +206,14 @@ pub fn unreal_node_settings(project: &Project) -> Option<(String, u32)> {
 
 /// Build the terrain at `res` and hand it to a running Unreal editor through the file bridge
 /// (`tir_ue::bridge`). The UE side picks it up within a second when `tir_bridge.py` is
-/// running there.
+/// running there. With `paint_layers`, the material layers (weightmaps) go too.
 pub fn push(
     project: &Project,
     engine: &Engine,
     res: u32,
     layer: &str,
     fit: bool,
+    paint_layers: bool,
     cancel: &CancelToken,
 ) -> Result<PushReport> {
     let t0 = Instant::now();
@@ -203,6 +232,7 @@ pub fn push(
             overrides: vec![],
             cpu: false,
             name: Some("terrain".into()),
+            layers: paint_layers,
         },
         cancel,
     )?;
@@ -227,6 +257,7 @@ pub fn push(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
+            paint_layers: rep.layers.clone(),
         },
     )?;
     tir_ue::prune_pushes(&dir, 3);
@@ -236,6 +267,7 @@ pub fn push(
         height_path: rep.height_path,
         seconds: t0.elapsed().as_secs_f64(),
         res,
+        layers: rep.layers,
     })
 }
 
