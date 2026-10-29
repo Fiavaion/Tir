@@ -318,6 +318,15 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Overwrite a buffer from the CPU. Work recorded so far is submitted first, so it sees the
+    /// old contents and everything recorded afterwards sees the new ones.
+    pub fn write(&mut self, buf: &Buf, data: &[f32]) {
+        self.flush();
+        self.gpu
+            .queue
+            .write_buffer(&buf.buffer, 0, bytemuck::cast_slice(data));
+    }
+
     fn flush(&mut self) {
         let enc = self.encoder.take().expect("session finished");
         self.gpu.queue.submit([enc.finish()]);

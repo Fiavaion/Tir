@@ -442,9 +442,15 @@ node!(
             deposition: p_f32(p, "deposition"),
             uplift: 0.0,
         };
-        let r = fluvial(src, &params, age, if age > 0.0 { steps } else { 0 }, hardness.as_ref(), || {
-            ctx.cancel.check()
-        })?;
+        let steps = if age > 0.0 { steps } else { 0 };
+        let r = match crate::gpu::erosion(ctx, src, &params, age, steps, hardness.as_ref()) {
+            Some(r) => r,
+            None => {
+                // No GPU, GPU refused (e.g. buffer too large) or cancelled: CPU reference.
+                ctx.cancel.check()?;
+                fluvial(src, &params, age, steps, hardness.as_ref(), || ctx.cancel.check())?
+            }
+        };
         let height_out = Field {
             w: ctx.w,
             h: ctx.h,

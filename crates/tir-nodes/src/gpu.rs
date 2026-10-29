@@ -1,6 +1,7 @@
 //! GPU dispatch for the ★ nodes. Every function returns `None` when no GPU backend is attached
 //! or the dispatch fails, so callers fall back to the CPU reference.
 
+use crate::simulate::fluvial::{FluvialParams, FluvialResult};
 use crate::simulate::hydraulic::{PipeParams, SLIP_EVERY, SLIP_RATE, SLIP_TALUS};
 use tir_core::{CookCtx, Field};
 use tir_hal::{ParamBytes::F, ParamBytes::U, Session, pack_params};
@@ -249,6 +250,237 @@ pub fn hydraulic(
     Some((t, d, f))
 }
 
+/// Steps between lake refreshes, as in the CPU reference.
+const LAKE_EVERY: u32 = 16;
+
+/// Depth of standing water over `h`: the sink-filled surface minus the ground.
+fn lake_depth(w: u32, h: u32, extent: tir_core::Extent, ground: Vec<f32>) -> Vec<f32> {
+    let f = Field {
+        w,
+        h,
+        extent,
+        data: ground,
+    };
+    let filled = crate::simulate::flow::fill_sinks(&f, 0.01);
+    filled
+        .data
+        .iter()
+        .zip(&f.data)
+        .map(|(&a, &b)| (a - b).max(0.0))
+        .collect()
+}
+
+/// Stream-power erosion on the GPU; the CPU reference is `simulate::fluvial::fluvial`.
+///
+/// Per step: D8 receivers over the lake-filled surface; drainage area by pointer doubling
+/// (integer atomics, so the sum is order-independent); the implicit n = 1 update
+/// h_i = (h0_i + F_i·min(h_rcv, h0_i)) / (1 + F_i) written as h_i = a_i + min(c_i·h_rcv, g_i),
+/// a form that survives composition, so it is solved by pointer jumping in log2(longest flow
+/// path) gather passes (after Jain et al., FastFlow, 2024); diffusion and talus as stencils.
+/// Sink filling stays on the CPU (Priority-Flood is inherently serial; it is a small share of
+/// the time). The one difference from the reference: a donor sees its receiver's solved
+/// height before the receiver's own deposit is added.
+pub fn erosion(
+    ctx: &CookCtx,
+    src: &Field,
+    p: &FluvialParams,
+    years: f32,
+    steps: u32,
+    hardness: Option<&Field>,
+) -> Option<FluvialResult> {
+    let gpu = tir_hal::gpu(ctx)?;
+    let n = src.data.len();
+    if steps == 0 || (n as u64) * 4 > max_buffer_bytes(gpu) {
+        return None;
+    }
+    let (w, hh) = (src.w, src.h);
+    let mpp = src.extent.metres_per_px(src.w).max(1e-6);
+    let cell_area = mpp * mpp;
+    let dt = years / steps as f32;
+    let talus_rad = if p.talus_deg > 0.0 {
+        p.talus_deg.to_radians()
+    } else {
+        1.2
+    };
+    let params = |level: u32, c: f32| {
+        pack_params(&[
+            U(w),
+            U(hh),
+            U(level),
+            U(hardness.is_some() as u32),
+            F(mpp),
+            F(cell_area),
+            F(p.k),
+            F(p.m),
+            F(dt),
+            F(p.uplift),
+            F(talus_rad),
+            F(p.deposition),
+            F(c),
+            U(0),
+            U(0),
+            U(0),
+        ])
+    };
+    let thermal_params = pack_params(&[
+        U(w),
+        U(hh),
+        F(p.talus_deg.to_radians().tan() * mpp),
+        F(0.5),
+        U(hardness.is_some() as u32),
+        U(0),
+        U(0),
+        U(0),
+    ]);
+    // Explicit diffusion sub-steps, as in the reference.
+    let c_total = p.diffusion * dt / cell_area;
+    let sub = (c_total / 0.2).ceil().clamp(1.0, 400.0) as u32;
+    let diffuse_params = params(0, c_total / sub as f32);
+
+    let mut s = Session::new(gpu);
+    let mut h_a = s.buffer(&src.data);
+    let mut h_b = s.zeros(n);
+    let lake = s.zeros(n);
+    let rcv = s.zeros(n);
+    let dist = s.zeros(n);
+    let cnt = s.zeros(n);
+    let d = [s.zeros(n), s.zeros(n)];
+    // Ancestor pointers; during the solve the `len` pair holds the recurrence coefficients c.
+    let up = [s.zeros(n), s.zeros(n)];
+    let len = [s.zeros(n), s.zeros(n)];
+    let a = [s.zeros(n), s.zeros(n)];
+    let counter = s.zeros(64);
+    let hard = s.buffer(hardness.map(|f| f.data.as_slice()).unwrap_or(&[]));
+    let area = s.zeros(n);
+    let wear = s.zeros(n);
+    let deposit = s.zeros(n);
+    // Doubling levels needed last step: flow paths change slowly, so it is a good first guess.
+    let mut guess = 8u32;
+    for step in 0..steps {
+        if ctx.cancel.is_cancelled() {
+            return None;
+        }
+        // Water leaves closed hollows: routing runs over the sink-filled surface, refreshed
+        // every few steps from the current heights exactly as in the reference.
+        if step % LAKE_EVERY == 0 {
+            let cur = s.read(&h_a).ok()?;
+            s.write(&lake, &lake_depth(w, hh, src.extent, cur));
+        }
+        s.dispatch(
+            "fluvial_rcv",
+            tir_kernels::FLUVIAL_RCV,
+            w,
+            hh,
+            &params(0, 0.0),
+            &[
+                &h_a, &lake, &rcv, &dist, &cnt, &d[0], &d[1], &up[0], &len[0], &counter,
+            ],
+        );
+        // Drainage area: double until no flow path is longer than 2^levels. Extra levels are
+        // no-ops, so the result does not depend on the guess.
+        let mut level = 0u32;
+        let levels = loop {
+            while level < guess {
+                let (i, o) = ((level % 2) as usize, (1 - level % 2) as usize);
+                s.dispatch(
+                    "fluvial_area",
+                    tir_kernels::FLUVIAL_AREA,
+                    w,
+                    hh,
+                    &params(level, 0.0),
+                    &[
+                        &cnt, &d[o], &d[i], &up[i], &len[i], &up[o], &len[o], &counter,
+                    ],
+                );
+                level += 1;
+            }
+            let longer = s.read(&counter).ok()?;
+            match longer[..level as usize]
+                .iter()
+                .position(|v| v.to_bits() == 0)
+            {
+                Some(first_done) => break first_done as u32 + 1,
+                None if level >= 30 => return None,
+                None => guess = level + 2,
+            }
+        };
+        guess = levels;
+        // The incision solve reuses the area buffers: `len` holds the coefficient c and the
+        // two `d` buffers hold the clamp term g (the last one is read by the coef pass).
+        let last = ((level - 1) % 2) as usize;
+        let g = [&d[1 - last], &d[last]];
+        s.dispatch(
+            "fluvial_coef",
+            tir_kernels::FLUVIAL_COEF,
+            w,
+            hh,
+            &params(0, 0.0),
+            &[
+                &h_a, &rcv, &dist, &hard, &cnt, g[1], &area, &a[0], &len[0], g[0], &up[0],
+            ],
+        );
+        for j in 0..levels {
+            let (i, o) = ((j % 2) as usize, (1 - j % 2) as usize);
+            s.dispatch(
+                "fluvial_jump",
+                tir_kernels::FLUVIAL_JUMP,
+                w,
+                hh,
+                &params(0, 0.0),
+                &[&a[i], &len[i], g[i], &up[i], &a[o], &len[o], g[o], &up[o]],
+            );
+        }
+        let fin = (levels % 2) as usize;
+        s.dispatch(
+            "fluvial_apply",
+            tir_kernels::FLUVIAL_APPLY,
+            w,
+            hh,
+            &params(0, 0.0),
+            &[&h_a, &a[fin], g[fin], &rcv, &dist, &h_b, &wear, &deposit],
+        );
+        std::mem::swap(&mut h_a, &mut h_b);
+        if p.diffusion > 0.0 {
+            for _ in 0..sub {
+                s.dispatch(
+                    "fluvial_diffuse",
+                    tir_kernels::FLUVIAL_DIFFUSE,
+                    w,
+                    hh,
+                    &diffuse_params,
+                    &[&h_a, &h_b, &wear, &deposit],
+                );
+                std::mem::swap(&mut h_a, &mut h_b);
+            }
+        }
+        if p.talus_deg > 0.0 {
+            s.dispatch(
+                "thermal",
+                tir_kernels::THERMAL,
+                w,
+                hh,
+                &thermal_params,
+                &[&h_a, &hard, &h_b],
+            );
+            s.dispatch(
+                "fluvial_account",
+                tir_kernels::FLUVIAL_ACCOUNT,
+                w,
+                hh,
+                &params(0, 0.0),
+                &[&h_a, &h_b, &wear, &deposit],
+            );
+            std::mem::swap(&mut h_a, &mut h_b);
+        }
+    }
+    Some(FluvialResult {
+        height: s.read(&h_a).ok()?,
+        area: s.read(&area).ok()?,
+        wear: s.read(&wear).ok()?,
+        deposit: s.read(&deposit).ok()?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,5 +629,114 @@ mod tests {
             t.iter().zip(&src.data).any(|(a, b)| (a - b).abs() > 1e-3),
             "nothing eroded"
         );
+    }
+
+    /// A 256² ridged massif on a tilted plain, the shape of the alpine Scene, and that
+    /// Scene's erosion settings.
+    fn erosion_case(ctx: &CookCtx) -> (Field, FluvialParams) {
+        let f = crate::noise::Fractal {
+            octaves: 6,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 25,
+        };
+        let src = crate::util::from_world(ctx, |x, y| {
+            f.ridged(x / 4200.0, y / 4200.0) * 2300.0 + 300.0 + y * 0.08
+        });
+        let p = FluvialParams {
+            k: 0.8 * 4e-5,
+            m: 0.5,
+            diffusion: 0.15 * 0.05,
+            talus_deg: 40.0,
+            deposition: 0.3,
+            uplift: 0.0,
+        };
+        (src, p)
+    }
+
+    fn correlation(a: &[f32], b: &[f32]) -> f64 {
+        let n = a.len() as f64;
+        let ma = a.iter().map(|&v| v as f64).sum::<f64>() / n;
+        let mb = b.iter().map(|&v| v as f64).sum::<f64>() / n;
+        let (mut sab, mut saa, mut sbb) = (0.0, 0.0, 0.0);
+        for (&x, &y) in a.iter().zip(b) {
+            let (dx, dy) = (x as f64 - ma, y as f64 - mb);
+            sab += dx * dy;
+            saa += dx * dx;
+            sbb += dy * dy;
+        }
+        sab / (saa * sbb).sqrt()
+    }
+
+    #[test]
+    fn erosion_resembles_cpu() {
+        let Some(be) = backend() else { return };
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 256,
+            h: 256,
+            extent: Extent::square(12000.0),
+            cancel: &cancel,
+            backend: Some(&be),
+            project_dir: None,
+        };
+        let (src, p) = erosion_case(&ctx);
+        let (age, steps) = (200_000.0, 110);
+        let cpu = crate::simulate::fluvial::fluvial(&src, &p, age, steps, None, || Ok(())).unwrap();
+        let gpu = erosion(&ctx, &src, &p, age, steps, None).unwrap();
+        assert!(gpu.height.iter().all(|v| v.is_finite()));
+        let (lo, hi) = src.min_max();
+        let relief = hi - lo;
+        let mean_diff = cpu
+            .height
+            .iter()
+            .zip(&gpu.height)
+            .map(|(a, b)| (a - b).abs() as f64)
+            .sum::<f64>()
+            / src.data.len() as f64;
+        let rel = mean_diff / relief as f64;
+        // What erosion did, on each backend.
+        let cut = |h: &[f32]| -> Vec<f32> { h.iter().zip(&src.data).map(|(a, b)| a - b).collect() };
+        let cut_corr = correlation(&cut(&cpu.height), &cut(&gpu.height));
+        let log_area = |a: &[f32]| -> Vec<f32> { a.iter().map(|v| v.max(1.0).ln()).collect() };
+        let area_corr = correlation(&log_area(&cpu.area), &log_area(&gpu.area));
+        let wear_corr = correlation(&cpu.wear, &gpu.wear);
+        eprintln!(
+            "erosion GPU vs CPU: mean |dh| {mean_diff:.2} m = {:.3}% of relief, \
+             cut corr {cut_corr:.3}, log-area corr {area_corr:.3}, wear corr {wear_corr:.3}",
+            rel * 100.0
+        );
+        // Measured on M5 Pro: 0.11 %, 1.000, 0.85, 0.999. Per-cell log area is the loosest
+        // because a channel that moves by one cell on a flat decorrelates both cells.
+        assert!(
+            rel < 0.01,
+            "mean height difference {:.2}% of relief",
+            rel * 100.0
+        );
+        assert!(cut_corr > 0.95, "erosion pattern correlation {cut_corr}");
+        assert!(area_corr > 0.75, "drainage area correlation {area_corr}");
+        assert!(wear_corr > 0.95, "wear correlation {wear_corr}");
+    }
+
+    #[test]
+    fn erosion_is_deterministic() {
+        let Some(be) = backend() else { return };
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 200,
+            h: 150,
+            extent: Extent::square(9000.0),
+            cancel: &cancel,
+            backend: Some(&be),
+            project_dir: None,
+        };
+        let (src, p) = erosion_case(&ctx);
+        let a = erosion(&ctx, &src, &p, 150_000.0, 40, None).unwrap();
+        let b = erosion(&ctx, &src, &p, 150_000.0, 40, None).unwrap();
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&a.height), bits(&b.height));
+        assert_eq!(bits(&a.area), bits(&b.area));
+        assert_eq!(bits(&a.wear), bits(&b.wear));
+        assert_eq!(bits(&a.deposit), bits(&b.deposit));
     }
 }
