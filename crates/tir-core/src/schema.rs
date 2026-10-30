@@ -1,6 +1,7 @@
 //! Node and parameter schemas. Every parameter is in world units (PRD T8).
 
 use crate::field::DataKind;
+use crate::paths::PathList;
 use crate::strokes::StrokeList;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -60,6 +61,8 @@ pub enum ParamKind {
     },
     /// Painted strokes in world metres (Paint Mask); edited in the viewport, not by a widget.
     Strokes,
+    /// Drawn paths in world metres (Path); edited in the viewport, not by a widget.
+    Paths,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -185,6 +188,16 @@ impl ParamSchema {
             display_only: false,
         }
     }
+    pub fn paths(name: &str, label: &str, help: &str) -> Self {
+        ParamSchema {
+            name: name.into(),
+            label: label.into(),
+            help: help.into(),
+            unit: Unit::None,
+            kind: ParamKind::Paths,
+            display_only: false,
+        }
+    }
     /// Mark as a setting that never changes what the node makes (see `display_only`).
     pub fn display_only(mut self) -> Self {
         self.display_only = true;
@@ -200,6 +213,7 @@ impl ParamSchema {
             ParamKind::Seed { default } => ParamValue::Int(*default as i32),
             ParamKind::Text { default } => ParamValue::Text(default.clone()),
             ParamKind::Strokes => ParamValue::Strokes(StrokeList::default()),
+            ParamKind::Paths => ParamValue::Paths(PathList::default()),
         }
     }
 
@@ -235,6 +249,7 @@ impl ParamSchema {
                 ParamValue::Enum(s)
             }
             (ParamKind::Strokes, ParamValue::Strokes(l)) => ParamValue::Strokes(l.sanitised()),
+            (ParamKind::Paths, ParamValue::Paths(l)) => ParamValue::Paths(l.sanitised()),
             _ => self.default_value(),
         }
     }
@@ -250,6 +265,9 @@ pub enum ParamValue {
     Text(String),
     /// Painted strokes (a list of tables in graph.toml, so it never reads as another kind).
     Strokes(StrokeList),
+    /// Drawn paths (a table holding a list of tables in graph.toml, so it never reads as
+    /// strokes or any other kind).
+    Paths(PathList),
 }
 
 impl ParamValue {
@@ -284,8 +302,15 @@ impl ParamValue {
             _ => None,
         }
     }
-    /// The value in plain words for the assistant and the plan list; strokes are counted,
-    /// never listed point by point.
+    /// The paths, or none for any other kind of value.
+    pub fn paths(&self) -> Option<&PathList> {
+        match self {
+            ParamValue::Paths(l) => Some(l),
+            _ => None,
+        }
+    }
+    /// The value in plain words for the assistant and the plan list; strokes and paths are
+    /// counted, never listed point by point.
     pub fn describe(&self) -> String {
         match self {
             ParamValue::Float(x) => format!("{x}"),
@@ -293,6 +318,7 @@ impl ParamValue {
             ParamValue::Bool(x) => format!("{x}"),
             ParamValue::Enum(s) | ParamValue::Text(s) => s.clone(),
             ParamValue::Strokes(l) => l.summary(),
+            ParamValue::Paths(l) => l.summary(),
         }
     }
     pub fn as_str(&self) -> &str {
@@ -328,6 +354,10 @@ impl ParamValue {
             }
             ParamValue::Strokes(l) => {
                 out.push(5);
+                l.hash_bytes(out)
+            }
+            ParamValue::Paths(l) => {
+                out.push(6);
                 l.hash_bytes(out)
             }
         }
@@ -537,6 +567,39 @@ mod tests {
         assert!(s.search_score("rain") > 0);
         assert!(s.search_score("hyd") > s.search_score("rain"));
         assert_eq!(s.search_score("zzz"), 0);
+    }
+
+    #[test]
+    fn paths_and_strokes_read_back_as_their_own_kinds() {
+        use crate::paths::{Path, PathPoint};
+        use crate::strokes::Stroke;
+        let paths = ParamValue::Paths(PathList::new(vec![Path {
+            name: "Ridge".into(),
+            points: vec![PathPoint::new([1.0, 2.0], 300.0, 400.0)],
+        }]));
+        let strokes = ParamValue::Strokes(StrokeList::new(vec![
+            serde_json::from_str::<Stroke>(r#"{"points":"1,2"}"#).unwrap(),
+        ]));
+        for v in [
+            paths,
+            strokes,
+            ParamValue::Paths(PathList::default()),
+            ParamValue::Strokes(StrokeList::default()),
+        ] {
+            let json = serde_json::to_string(&v).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ParamValue>(&json).unwrap(),
+                v,
+                "{json}"
+            );
+        }
+        // A value of the wrong kind for a paths parameter reads as no paths.
+        let s = ParamSchema::paths("paths", "Paths", "");
+        assert_eq!(
+            s.clamp(ParamValue::Strokes(StrokeList::default())),
+            ParamValue::Paths(PathList::default())
+        );
+        assert_eq!(s.clamp(ParamValue::Float(1.0)), s.default_value());
     }
 
     #[test]

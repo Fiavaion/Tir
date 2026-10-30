@@ -13,6 +13,7 @@ pub mod noise;
 pub mod noise_nodes;
 pub mod output;
 pub mod paint;
+pub mod path;
 pub mod shapes;
 pub mod simulate;
 pub mod unreal;
@@ -33,6 +34,7 @@ pub fn registry() -> Registry {
     dem::register(&mut r);
     masks::register(&mut r);
     paint::register(&mut r);
+    path::register(&mut r);
     colour::register(&mut r);
     simulate::register(&mut r);
     output::register(&mut r);
@@ -205,6 +207,19 @@ mod tests {
                 .map(|p| Some(gradient_input(p.kind, w, h, extent)))
                 .collect();
             let mut params = schema.default_params();
+            // A Path draws nothing until it has a path, so give it one.
+            if schema.type_id == path::PATH {
+                params.insert(
+                    tir_core::PATHS_PARAM.into(),
+                    ParamValue::Paths(tir_core::PathList::new(vec![tir_core::Path {
+                        name: "Test".into(),
+                        points: vec![
+                            tir_core::PathPoint::new([200.0, 300.0], 800.0, 300.0),
+                            tir_core::PathPoint::new([1800.0, 1500.0], 800.0, 300.0),
+                        ],
+                    }])),
+                );
+            }
             let base = bits(&imp.cook(&ctx, &inputs, &params).unwrap());
             params.insert(name, ParamValue::Int(default as i32 + 1));
             let other = bits(&imp.cook(&ctx, &inputs, &params).unwrap());

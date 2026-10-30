@@ -152,6 +152,13 @@ Every phase:
   - **Warp and the noise nodes** take Direction, so any texture can be combed along the paths.
 - Example Scenes: "Guided Range" (two ranges meeting at a pass) and "Drawn River".
 
+**As built (slice 5A: the Path node, Height and Mask):**
+- Data (`tir-core/src/paths.rs`): a `paths` parameter holding named paths; each point is "x,y,width,height" in metres on one line per path. On disk the list is a table (`[[nodes.params.paths.path]]`), so it never reads back as strokes. Unreadable paths are dropped with a warning.
+- Curve: centripetal Catmull–Rom with mirrored end points, sampled at most 20 m apart (`Path::curve`), each sample with its tangent, distance along the path, width and height. Width and height ease between points.
+- Cook (`tir-nodes/src/path.rs`): pin 0 Height, pin 1 Mask. Each pixel takes the largest mask and profile over the curve's pieces in reach, so bends and crossings never step. Roughness warps the sample point, swells the width and varies the height (seeded by the node's Seed). Profiles: Ridge, Valley, Plateau, Channel. The edge never fades over less than 15% of the half-width.
+- Editor (`tir-ui/src/path_ui.rs`, sharing `tool_ui.rs` with the brush): click adds a point (into the line when on it, else at the end), drag moves one, Alt-click deletes one, and the toolbar picks, adds, renames and deletes paths and sets the chosen point's width and height. Each is one undo step.
+- For 5B: Direction can come from `Pieces` (`Piece::closest` / `Piece::at` give the tangent at the nearest point) as a third output, pin 2.
+
 **Acceptance**
 - A path drawn as an S produces a ridge whose crest follows the S, and the river_lines metric shows no grid-locked lines.
 - A guide drawn up a slope produces no uphill water (tests/water.rs).

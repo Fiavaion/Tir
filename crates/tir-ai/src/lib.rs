@@ -375,6 +375,7 @@ pub fn library_prompt(registry: &Registry) -> String {
                 ParamKind::Seed { default } => format!("{}={default} [seed]", p.name),
                 ParamKind::Text { default } => format!("{}=\"{default}\"", p.name),
                 ParamKind::Strokes => format!("{}=[painted by the student; cannot be set]", p.name),
+                ParamKind::Paths => format!("{}=[drawn by the student; cannot be set]", p.name),
             })
             .collect();
         out.push_str(&format!(
@@ -406,6 +407,8 @@ pub fn graph_prompt(graph: &Graph) -> String {
                     ParamValue::Enum(s) | ParamValue::Text(s) => format!("{s:?}"),
                     // Strokes are counted, never listed point by point.
                     ParamValue::Strokes(l) => format!("<{}>", l.summary()),
+                    // Paths by name and point count, never coordinates.
+                    ParamValue::Paths(l) => format!("<{}>", l.summary()),
                 };
                 format!("{k}={v}")
             })
@@ -482,15 +485,18 @@ pub fn edits_for_graph(graph: &Graph) -> Vec<serde_json::Value> {
         let params: serde_json::Map<String, serde_json::Value> = n
             .params
             .iter()
-            .map(|(k, v)| {
+            .filter_map(|(k, v)| {
                 let v = match v {
                     ParamValue::Float(x) => serde_json::json!(x),
                     ParamValue::Int(x) => serde_json::json!(x),
                     ParamValue::Bool(x) => serde_json::json!(x),
                     ParamValue::Enum(s) | ParamValue::Text(s) => serde_json::json!(s),
                     ParamValue::Strokes(l) => serde_json::to_value(l).unwrap_or_default(),
+                    // Paths are drawn by the student; a plan cannot set them, so an example
+                    // never shows their coordinates.
+                    ParamValue::Paths(_) => return None,
                 };
-                (k.clone(), v)
+                Some((k.clone(), v))
             })
             .collect();
         edits.push(serde_json::json!({
@@ -991,8 +997,8 @@ fn json_to_param(kind: &ParamKind, v: &serde_json::Value) -> Option<ParamValue> 
                 .map(|o| ParamValue::Enum(o.clone()))
         }),
         ParamKind::Text { .. } => v.as_str().map(|s| ParamValue::Text(s.to_string())),
-        // Painting is done by hand in the viewport.
-        ParamKind::Strokes => None,
+        // Painting and drawing paths are done by hand in the viewport.
+        ParamKind::Strokes | ParamKind::Paths => None,
     }
 }
 
@@ -1661,6 +1667,57 @@ mod tests {
         assert!(p.actions.is_empty());
         assert!(
             p.warnings.iter().any(|w| w.contains("strokes")),
+            "{:?}",
+            p.warnings
+        );
+    }
+
+    #[test]
+    fn a_path_is_described_by_names_and_point_counts_and_cannot_be_drawn_by_a_plan() {
+        use tir_core::{PATHS_PARAM, Path, PathList, PathPoint};
+        let reg = tir_nodes::shared_registry();
+        let mut g = Graph::new();
+        let mut params = reg.schema("path").unwrap().default_params();
+        params.insert(
+            PATHS_PARAM.into(),
+            ParamValue::Paths(PathList::new(vec![
+                Path {
+                    name: "Main ridge".into(),
+                    points: vec![
+                        PathPoint::new([1234.5, 678.25], 800.0, 500.0),
+                        PathPoint::new([2345.5, 987.75], 800.0, 500.0),
+                    ],
+                },
+                Path::named("Spur"),
+            ])),
+        );
+        let id = g.add_node("path", params, [0.0, 0.0]);
+        let text = graph_prompt(&g);
+        assert!(
+            text.contains("paths=<2 paths (Main ridge: 2 points, Spur: 0 points)>"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("1234.5") && !text.contains("678.25"),
+            "{text}"
+        );
+        assert!(library_prompt(&reg).contains("paths=[drawn by the student; cannot be set]"));
+        // An example built from the graph never shows the points either.
+        let edits = serde_json::to_string(&edits_for_graph(&g)).unwrap();
+        assert!(
+            !edits.contains("1234.5") && !edits.contains("paths"),
+            "{edits}"
+        );
+        // A plan cannot draw: paths are not a value it can set, so the edit is skipped.
+        let r = parse_reply(&format!(
+            r#"{{"say":"","edits":[{{"op":"set","node":"{}","param":"paths","value":{{"path":[]}}}}]}}"#,
+            id.0
+        ))
+        .unwrap();
+        let p = plan(&r.edits, &g, &reg).unwrap();
+        assert!(p.actions.is_empty());
+        assert!(
+            p.warnings.iter().any(|w| w.contains("paths")),
             "{:?}",
             p.warnings
         );
