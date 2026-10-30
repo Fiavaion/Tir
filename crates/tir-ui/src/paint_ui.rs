@@ -186,6 +186,10 @@ pub(crate) struct PaintState {
     live: LiveCooks,
     /// The brush centre on the surface (viewport frame) under the pointer.
     pub hover: Option<Vec3>,
+    /// Esc cancelled a stroke with the button still down: nothing starts until it is let go.
+    swallow: bool,
+    /// The project load this state belongs to (`Core::load_count`).
+    load: u64,
 }
 
 impl Default for PaintState {
@@ -197,6 +201,8 @@ impl Default for PaintState {
             live_dirty: false,
             live: LiveCooks::default(),
             hover: None,
+            swallow: false,
+            load: 0,
         }
     }
 }
@@ -302,13 +308,23 @@ impl PaintState {
         view: &BrushView,
     ) -> BrushOutcome {
         let mut out = BrushOutcome::default();
+        // Another project opened: nothing from the last one carries over (the tool stays).
+        if self.load != core.load_count {
+            out.full_cook = self.cancel();
+            out.ended = out.full_cook;
+            *self = PaintState {
+                tool: self.tool,
+                load: core.load_count,
+                ..Default::default()
+            };
+        }
         // Another node chosen, or the strokes changed under the brush (an undo mid-stroke):
         // the stroke no longer fits what it was painted over.
         let current = strokes_of(&core.project.graph, node);
         if self.session.as_ref().is_some_and(|s| {
             s.node != node || !(Arc::ptr_eq(&s.start.0, &current.0) || s.start == current)
         }) {
-            out.full_cook = self.cancel();
+            out.full_cook |= self.cancel();
             core.status = "Stroke cancelled: the mask changed while it was painted.".into();
             out.ended = true;
         }
@@ -330,11 +346,22 @@ impl PaintState {
             out.full_cook |= self.cancel();
             core.status = "Stroke cancelled.".into();
             out.ended = true;
+            self.swallow = primary_down;
             return out;
         }
-        // Start on a press on the terrain (Alt + drag orbits instead).
-        if self.session.is_none() && resp.is_pointer_button_down_on() && primary_down && !alt {
-            let press = resp.ctx.input(|i| i.pointer.press_origin());
+        // After Esc, the press that was cancelled paints nothing more.
+        if self.swallow {
+            self.swallow = primary_down;
+            return out;
+        }
+        let press = resp.ctx.input(|i| i.pointer.press_origin());
+        // Start on a press on the terrain (Alt + drag orbits instead), not on the tool panel.
+        if self.session.is_none()
+            && resp.is_pointer_button_down_on()
+            && primary_down
+            && !alt
+            && !press.is_some_and(|p| crate::tool_ui::on_panel(&resp.ctx, p))
+        {
             let start = match (&view.surface, press) {
                 (Some(s), Some(p)) => surface_point(s, view.camera, view.rect, p),
                 _ => None,
@@ -1013,6 +1040,152 @@ mod tests {
         );
         assert!(!core.is_dirty());
         assert!(strokes_of(&core.project.graph, node).is_empty());
+    }
+
+    /// Frames of raw screen events on a 300-point viewport, running the brush and drawing its
+    /// toolbar over the viewport as the app does.
+    fn run_screen(
+        ctx: &egui::Context,
+        core: &mut Core,
+        state: &mut PaintState,
+        node: NodeId,
+        height: &Field,
+        cam: &Camera,
+        frames: Vec<Vec<egui::Event>>,
+    ) {
+        for events in frames {
+            let input = egui::RawInput {
+                time: Some(ctx.cumulative_pass_nr() as f64 * 0.05),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut o = ctx.run_ui(input, |ui| {
+                let (r, resp) =
+                    ui.allocate_exact_size(egui::vec2(300.0, 300.0), egui::Sense::click_and_drag());
+                let view = BrushView {
+                    surface: Some(Surface::new(height, 1.0)),
+                    camera: cam,
+                    rect: r,
+                    res: 101,
+                    extent: core.project.meta.extent,
+                    cooked: None,
+                    now: ui.input(|i| i.time),
+                };
+                state.input(core, node, &resp, &view);
+                toolbar_overlay(ui, state, core, node, r);
+            });
+            o.textures_delta.clear();
+        }
+    }
+
+    fn button(p: Pos2, down: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: down,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_press_on_the_toolbar_paints_nothing_and_esc_ends_the_press() {
+        let (mut core, node, height, cam) = setup(Mode::Advanced);
+        let mut state = PaintState::default();
+        let ctx = egui::Context::default();
+        run_screen(
+            &ctx,
+            &mut core,
+            &mut state,
+            node,
+            &height,
+            &cam,
+            vec![vec![]],
+        );
+        let panel = crate::tool_ui::panel_rect(&ctx).expect("the toolbar was drawn");
+        for spot in [
+            panel.left_top() + egui::vec2(8.0, 8.0),
+            panel.left_bottom() + egui::vec2(3.0, -2.0),
+            Pos2::new(panel.right().min(300.0) - 3.0, panel.bottom() - 2.0),
+        ] {
+            let frames = vec![
+                vec![egui::Event::PointerMoved(spot)],
+                vec![button(spot, true)],
+                vec![egui::Event::PointerMoved(spot + egui::vec2(2.0, 0.0))],
+                vec![button(spot + egui::vec2(2.0, 0.0), false)],
+                vec![],
+            ];
+            run_screen(&ctx, &mut core, &mut state, node, &height, &cam, frames);
+            assert!(
+                strokes_of(&core.project.graph, node).is_empty(),
+                "a press at {spot:?} on the panel painted"
+            );
+        }
+        assert!(!core.is_dirty());
+        // Esc mid-stroke with the button still down, then dragging on and letting go: the
+        // cancelled press paints nothing more.
+        let a = Pos2::new(60.0, 250.0);
+        let mut frames = vec![vec![egui::Event::PointerMoved(a)], vec![button(a, true)]];
+        for k in 1..4 {
+            frames.push(vec![egui::Event::PointerMoved(
+                a + egui::vec2(10.0 * k as f32, 0.0),
+            )]);
+        }
+        frames.push(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        for k in 4..10 {
+            frames.push(vec![egui::Event::PointerMoved(
+                a + egui::vec2(10.0 * k as f32, 0.0),
+            )]);
+        }
+        frames.push(vec![button(a + egui::vec2(100.0, 0.0), false)]);
+        frames.push(vec![]);
+        run_screen(&ctx, &mut core, &mut state, node, &height, &cam, frames);
+        assert!(strokes_of(&core.project.graph, node).is_empty());
+        assert_eq!(core.status, "Stroke cancelled.");
+        assert!(!core.is_dirty());
+        // Below the panel a stroke paints as usual.
+        let frames = vec![
+            vec![egui::Event::PointerMoved(a)],
+            vec![button(a, true)],
+            vec![egui::Event::PointerMoved(a + egui::vec2(40.0, 0.0))],
+            vec![button(a + egui::vec2(40.0, 0.0), false)],
+            vec![],
+        ];
+        run_screen(&ctx, &mut core, &mut state, node, &height, &cam, frames);
+        assert_eq!(strokes_of(&core.project.graph, node).len(), 1);
+    }
+
+    #[test]
+    fn opening_another_project_drops_the_stroke_under_way() {
+        let (mut core, node, height, cam) = setup(Mode::Advanced);
+        let mut state = PaintState {
+            tool: StrokeMode::Erase,
+            ..Default::default()
+        };
+        // Start a stroke and keep the button down.
+        let path: Vec<[f32; 2]> = (0..6).map(|i| [0.2 + i as f32 * 0.05, 0.5]).collect();
+        let g = Gesture {
+            path: &path,
+            modifiers: egui::Modifiers::NONE,
+            escape_at: None,
+        };
+        drag_through(&mut core, &mut state, node, &height, &cam, &g, None);
+        state.live.sent(0.0);
+        let mut other = tir_project::Project::new("Other");
+        other.meta.extent = Extent::square(2000.0);
+        other.graph = core.project.graph.clone();
+        core.load_project(other);
+        core.selected = Some(node);
+        let o = drag_through(&mut core, &mut state, node, &height, &cam, &g, None);
+        assert!(o[0].ended && o[0].full_cook, "{:?}", o[0]);
+        assert_eq!(state.tool, StrokeMode::Erase, "the tool is kept");
+        assert_eq!(state.load, core.load_count);
     }
 
     #[test]

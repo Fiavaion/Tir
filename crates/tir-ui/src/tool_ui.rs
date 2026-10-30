@@ -141,7 +141,29 @@ pub(crate) fn show_cook_result(rev: u64, cooked_rev: u64, live: bool, editing: b
     rev >= cooked_rev && (!live || editing)
 }
 
+/// Where a tool's panel was drawn, and in which pass, kept in egui's memory.
+fn panel_id() -> egui::Id {
+    egui::Id::new("tir-tool-panel")
+}
+
+/// True when screen position `pos` is on the tool panel drawn this pass or the last: a press
+/// there (on a label, the swatch or the panel's background) is not a press on the terrain.
+pub(crate) fn on_panel(ctx: &egui::Context, pos: Pos2) -> bool {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<(u64, Rect)>(panel_id()))
+        .is_some_and(|(pass, r)| pass + 1 >= now && r.contains(pos))
+}
+
+/// Where the tool panel was last drawn (for tests that press on it).
+#[cfg(test)]
+pub(crate) fn panel_rect(ctx: &egui::Context) -> Option<Rect> {
+    ctx.data(|d| d.get_temp::<(u64, Rect)>(panel_id()))
+        .map(|(_, r)| r)
+}
+
 /// A panel over the viewport, below its own toolbar, with dark widgets whatever the theme.
+/// Where it is drawn is remembered (see [`on_panel`]), so pressing on it never reaches the
+/// terrain under it.
 pub(crate) fn overlay_panel(ui: &mut egui::Ui, rect: Rect, add: impl FnOnce(&mut egui::Ui)) {
     let area = Rect::from_min_max(
         rect.left_top() + egui::vec2(8.0, 48.0),
@@ -153,11 +175,47 @@ pub(crate) fn overlay_panel(ui: &mut egui::Ui, rect: Rect, add: impl FnOnce(&mut
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     child.style_mut().visuals = egui::Visuals::dark();
-    egui::Frame::new()
+    let shown = egui::Frame::new()
         .fill(crate::viewport::OVERLAY_FILL)
         .corner_radius(6.0)
         .inner_margin(egui::Margin::symmetric(6, 4))
-        .show(&mut child, add);
+        .show(&mut child, add)
+        .response
+        .rect;
+    let ctx = ui.ctx();
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(panel_id(), (pass, shown)));
+}
+
+/// A cook result has arrived (revision `rev`, a quick cook when `live`; the app has shown
+/// revision `cooked_rev`): note a quick cook's return to both tools, and say whether to show
+/// it. A quick look is shown only while a stroke is painted or a point dragged.
+pub(crate) fn take_cook_result(
+    paint: &mut crate::paint_ui::PaintState,
+    paths: &mut crate::path_ui::PathState,
+    rev: u64,
+    cooked_rev: u64,
+    live: bool,
+) -> bool {
+    if live {
+        paint.live_cook_returned();
+        paths.live_cook_returned();
+    }
+    show_cook_result(rev, cooked_rev, live, paint.painting() || paths.dragging())
+}
+
+/// Stop the tools whose node is no longer the selected one (`brush` and `path` say which are
+/// active). True when a quick cook was sent for what was stopped, so the full cook must
+/// follow.
+pub(crate) fn stop_unselected(
+    paint: &mut crate::paint_ui::PaintState,
+    paths: &mut crate::path_ui::PathState,
+    brush: bool,
+    path: bool,
+) -> bool {
+    let a = !brush && paint.cancel();
+    let b = !path && paths.cancel();
+    a || b
 }
 
 /// An sRGB colour from 0..1 channels.

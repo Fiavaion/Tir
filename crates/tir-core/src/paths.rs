@@ -27,8 +27,11 @@ pub const MAX_WIDTH_M: f32 = 20_000.0;
 pub const MAX_HEIGHT_M: f32 = 5_000.0;
 /// A path's name is cut to this many characters.
 pub const MAX_NAME_CHARS: usize = 64;
-/// The curve is sampled at most this far apart along each span, metres.
+/// The curve is sampled a tenth of the path's width apart along each span, but never closer
+/// than this, metres. Wide paths are smooth on a large scale, so they need fewer samples.
 pub const CURVE_STEP_M: f32 = 20.0;
+/// Nor farther apart than this, metres.
+pub const MAX_CURVE_STEP_M: f32 = 250.0;
 /// Most samples one span between two points gets.
 const MAX_SPAN_SAMPLES: usize = 1024;
 
@@ -142,7 +145,8 @@ impl Path {
         self
     }
 
-    /// The curve through the points, sampled at most [`CURVE_STEP_M`] apart: empty for a path
+    /// The curve through the points, sampled a tenth of the narrower end's width apart (between
+    /// [`CURVE_STEP_M`] and [`MAX_CURVE_STEP_M`]): empty for a path
     /// with no points, one sample for a single point (a dot).
     pub fn curve(&self) -> Vec<CurveSample> {
         // Points on top of one another add nothing to the line; their index is kept so the
@@ -187,7 +191,8 @@ impl Path {
             } else {
                 [2.0 * p2[0] - p1[0], 2.0 * p2[1] - p1[1]]
             };
-            let steps = ((dist(p1, p2) / CURVE_STEP_M).ceil() as usize).clamp(1, MAX_SPAN_SAMPLES);
+            let spacing = (0.1 * a.width_m.min(b.width_m)).clamp(CURVE_STEP_M, MAX_CURVE_STEP_M);
+            let steps = ((dist(p1, p2) / spacing).ceil() as usize).clamp(1, MAX_SPAN_SAMPLES);
             let last = i == n - 2;
             for j in 0..steps + usize::from(last) {
                 let u = j as f32 / steps as f32;
@@ -223,6 +228,11 @@ impl Path {
     fn hash_bytes(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(self.name.as_bytes());
         out.push(0);
+        self.geometry_bytes(out);
+    }
+
+    /// The bytes of what the path makes: its points, not its name.
+    fn geometry_bytes(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&(self.points.len() as u32).to_le_bytes());
         for p in &self.points {
             for v in [p.pos[0], p.pos[1], p.width_m, p.height_m] {
@@ -306,6 +316,21 @@ impl PathList {
         for p in self.0.iter() {
             p.hash_bytes(out);
         }
+    }
+    /// The bytes of what the paths make, for the cook's cache key: names are left out, so
+    /// renaming a path recooks nothing.
+    pub fn geometry_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(self.0.len() as u32).to_le_bytes());
+        for p in self.0.iter() {
+            p.geometry_bytes(out);
+        }
+    }
+    /// True when the two lists make the same terrain (they differ at most in names).
+    pub fn same_geometry(&self, other: &PathList) -> bool {
+        let (mut a, mut b) = (vec![], vec![]);
+        self.geometry_bytes(&mut a);
+        other.geometry_bytes(&mut b);
+        a == b
     }
     /// Plain words for the assistant and the node panel, never coordinates:
     /// "2 paths (Main ridge: 5 points, Spur: 1 point)".
@@ -479,7 +504,8 @@ mod tests {
         }
         for w in c.windows(2) {
             let d = dist(w[0].pos, w[1].pos);
-            assert!(d <= CURVE_STEP_M * 1.6, "samples {d} m apart");
+            // A tenth of the 300 m width, give or take the curve's bulge.
+            assert!(d <= 30.0 * 1.6, "samples {d} m apart");
             assert!(w[1].s_m > w[0].s_m);
             // The direction turns gradually: no corners at the control points.
             let dot = w[0].tangent[0] * w[1].tangent[0] + w[0].tangent[1] * w[1].tangent[1];
@@ -506,6 +532,23 @@ mod tests {
         assert!((mid.width_m - 600.0).abs() < 1e-3);
         assert!((mid.height_m - 500.0).abs() < 1e-3);
         assert!(c.windows(2).all(|w| w[1].width_m >= w[0].width_m));
+    }
+
+    #[test]
+    fn wide_paths_are_sampled_more_sparsely_and_names_are_not_geometry() {
+        let narrow = path("n", &[[0.0, 0.0], [3000.0, 0.0]]).curve();
+        let mut wide = path("w", &[[0.0, 0.0], [3000.0, 0.0]]);
+        for p in &mut wide.points {
+            p.width_m = 5000.0;
+        }
+        let wide = wide.curve();
+        assert_eq!(narrow.len(), 101, "30 m apart");
+        assert_eq!(wide.len(), 13, "250 m apart at most");
+        let a = PathList::new(vec![path("A", &[[1.0, 2.0]])]);
+        let b = PathList::new(vec![path("B", &[[1.0, 2.0]])]);
+        let c = PathList::new(vec![path("A", &[[1.0, 3.0]])]);
+        assert!(a.same_geometry(&b) && !a.same_geometry(&c));
+        assert_ne!(a, b);
     }
 
     #[test]

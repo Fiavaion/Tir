@@ -822,7 +822,12 @@ pub(crate) fn param_row(
         ui.label(egui::RichText::new(&ps.help).weak().small());
     }
     if changed && !read_only {
-        app.core.set_param(id, &ps.name, v);
+        if matches!(ps.kind, ParamKind::Strokes | ParamKind::Paths) {
+            // Clear is its own step, never merged into a toolbar edit before it.
+            app.core.set_param_alone(id, &ps.name, v);
+        } else {
+            app.core.set_param(id, &ps.name, v);
+        }
     }
 }
 

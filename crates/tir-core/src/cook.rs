@@ -152,7 +152,7 @@ impl Engine {
                 }
                 buf.extend_from_slice(k.as_bytes());
                 buf.push(0);
-                v.hash_bytes(&mut buf);
+                v.cook_bytes(&mut buf);
             }
         }
         h.write(&buf);

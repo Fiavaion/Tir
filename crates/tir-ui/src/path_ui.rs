@@ -18,7 +18,7 @@ use crate::tool_ui::{
 use egui::{Pos2, Rect, Response};
 use tir_core::paths::{DEFAULT_HEIGHT_M, DEFAULT_WIDTH_M, MAX_HEIGHT_M, MAX_WIDTH_M, MIN_WIDTH_M};
 use tir_core::{Action, Extent, Graph, NodeId, PATHS_PARAM, ParamValue, Path, PathList, PathPoint};
-use tir_nodes::path::{PATH, PATH_COLOUR};
+use tir_nodes::path::{PATH, path_colour};
 use tir_viewport::{Camera, Surface};
 
 /// The Path node whose editor is active: the selected node, when it is one, in Advanced mode
@@ -255,6 +255,10 @@ pub(crate) struct PathState {
     name_edit: Option<String>,
     /// A width or height number is being dragged: its next change belongs to the same step.
     number_drag: bool,
+    /// Esc cancelled a press with the button still down: nothing happens until it is let go.
+    swallow: bool,
+    /// The project load this state belongs to (`Core::load_count`).
+    load: u64,
 }
 
 impl PathState {
@@ -312,9 +316,18 @@ impl PathState {
         view: &PathView,
     ) -> PathOutcome {
         let mut out = PathOutcome::default();
-        if self.node != Some(node) {
+        // Another project opened: nothing from the last one carries over.
+        if self.load != core.load_count {
             out.full_cook = self.cancel();
             out.ended = out.full_cook;
+            *self = PathState {
+                load: core.load_count,
+                ..Default::default()
+            };
+        }
+        if self.node != Some(node) {
+            out.full_cook |= self.cancel();
+            out.ended |= out.full_cook;
             self.node = Some(node);
             self.active = 0;
             self.selected = None;
@@ -354,11 +367,21 @@ impl PathState {
                 out.ended = true;
             }
             out.full_cook |= self.cancel();
+            self.swallow = down;
             return out;
         }
-        // The button went down on the terrain view (not on a panel over it).
-        if self.press.is_none() && resp.is_pointer_button_down_on() && down {
-            let pos = origin.or(pointer).unwrap_or(view.rect.center());
+        // After Esc, the press that was cancelled does nothing more, let go or not.
+        if self.swallow {
+            self.swallow = down;
+            return out;
+        }
+        // The button went down on the terrain view (not on the tool panel over it).
+        let pos = origin.or(pointer).unwrap_or(view.rect.center());
+        if self.press.is_none()
+            && resp.is_pointer_button_down_on()
+            && down
+            && !crate::tool_ui::on_panel(&resp.ctx, pos)
+        {
             self.press = Some(Press {
                 pos,
                 hit: handle_at(&current, view, pos),
@@ -509,8 +532,14 @@ fn insert_index(list: &PathList, path: usize, view: &PathView, pos: Pos2) -> Opt
 
 /// The paths drawn over the terrain: each line, and its points as handles. The active path is
 /// drawn bolder, the selected point filled.
-pub(crate) fn draw(painter: &egui::Painter, view: &PathView, list: &PathList, state: &PathState) {
-    let colour = colour32(PATH_COLOUR);
+pub(crate) fn draw(
+    painter: &egui::Painter,
+    view: &PathView,
+    list: &PathList,
+    state: &PathState,
+    colour: [f32; 3],
+) {
+    let colour = colour32(colour);
     let dim = colour.gamma_multiply(0.6);
     let shadow = egui::Color32::from_black_alpha(170);
     for (i, p) in list.iter().enumerate() {
@@ -606,7 +635,8 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PathState, core: &mut Core,
     }
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-        ui.painter().rect_filled(r, 2.0, colour32(PATH_COLOUR));
+        ui.painter()
+            .rect_filled(r, 2.0, colour32(overlay_colour(&core.project.graph, node)));
         ui.strong("Path");
         ui.separator();
         let current = list
@@ -747,9 +777,12 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PathState, core: &mut Core,
     );
 }
 
-/// The Mask view colour while a Path is edited.
-pub(crate) fn overlay_colour() -> [f32; 3] {
-    PATH_COLOUR
+/// The colour Path `id` shows its lines and its mask in while it is edited (0..1).
+pub(crate) fn overlay_colour(graph: &Graph, id: NodeId) -> [f32; 3] {
+    graph.nodes.get(&id).map_or(
+        tir_nodes::path::PATH_COLOURS[0].1.map(|v| v as f32 / 255.0),
+        |n| path_colour(&n.params),
+    )
 }
 
 /// The Path's mask output, which the Mask view shows while its paths are edited.
@@ -1342,6 +1375,326 @@ mod tests {
         assert!(o[0].ended);
         assert!(core.status.starts_with("Move cancelled"), "{}", core.status);
         assert!(!st.dragging());
+    }
+
+    /// Frames of raw screen events on a 300-point viewport, running the editor and, with
+    /// `toolbar`, drawing its toolbar over the viewport as the app does.
+    #[allow(clippy::too_many_arguments)]
+    fn run_screen(
+        ctx: &egui::Context,
+        core: &mut Core,
+        st: &mut PathState,
+        node: NodeId,
+        height: &Field,
+        cam: &Camera,
+        frames: Vec<Vec<egui::Event>>,
+        toolbar: bool,
+    ) -> Vec<PathOutcome> {
+        let extent = core.project.meta.extent;
+        let mut outs = vec![];
+        for events in frames {
+            let input = egui::RawInput {
+                time: Some(ctx.cumulative_pass_nr() as f64 * 0.05),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut o = ctx.run_ui(input, |ui| {
+                let (r, resp) =
+                    ui.allocate_exact_size(egui::vec2(300.0, 300.0), egui::Sense::click_and_drag());
+                let view = PathView {
+                    surface: Some(Surface::new(height, 1.0)),
+                    camera: cam,
+                    rect: r,
+                    extent,
+                    now: ui.input(|i| i.time),
+                };
+                outs.push(st.input(core, node, &resp, &view));
+                if toolbar {
+                    toolbar_overlay(ui, st, core, node, r);
+                }
+            });
+            o.textures_delta.clear();
+        }
+        outs
+    }
+
+    fn button(p: Pos2, down: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: down,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn esc() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// A press and release at `p`.
+    fn tap(p: Pos2) -> Vec<Vec<egui::Event>> {
+        vec![
+            vec![egui::Event::PointerMoved(p)],
+            vec![button(p, true)],
+            vec![button(p, false)],
+            vec![],
+        ]
+    }
+
+    /// Two points, the first selected so the toolbar shows its widest rows.
+    fn two_points() -> (Core, NodeId, Field, Camera, PathState) {
+        let (mut core, node, height, cam) = setup(Mode::Advanced);
+        let mut st = PathState::default();
+        for p in [[500.0, 1000.0], [1500.0, 1000.0]] {
+            run(&mut core, &mut st, node, &height, &cam, &gesture(&click(p)));
+        }
+        st.selected = Some((0, 0));
+        core.mark_saved();
+        (core, node, height, cam, st)
+    }
+
+    #[test]
+    fn a_press_on_the_toolbar_never_reaches_the_terrain() {
+        let (mut core, node, height, cam, mut st) = two_points();
+        let ctx = egui::Context::default();
+        run_screen(
+            &ctx,
+            &mut core,
+            &mut st,
+            node,
+            &height,
+            &cam,
+            vec![vec![]],
+            true,
+        );
+        let panel = crate::tool_ui::panel_rect(&ctx).expect("the toolbar was drawn");
+        let depth = core.project.history.undo_depth();
+        // The swatch, the panel's inner margin at both bottom corners, and the hint text.
+        for spot in [
+            panel.left_top() + egui::vec2(10.0, 10.0),
+            panel.left_bottom() + egui::vec2(3.0, -2.0),
+            Pos2::new(panel.right().min(300.0) - 3.0, panel.bottom() - 2.0),
+            panel.left_bottom() + egui::vec2(30.0, -8.0),
+        ] {
+            assert!(Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 300.0)).contains(spot));
+            run_screen(
+                &ctx,
+                &mut core,
+                &mut st,
+                node,
+                &height,
+                &cam,
+                tap(spot),
+                true,
+            );
+            assert_eq!(
+                paths_of(&core.project.graph, node).0[0].points.len(),
+                2,
+                "a press at {spot:?} on the panel added a point"
+            );
+        }
+        assert_eq!(core.project.history.undo_depth(), depth);
+        assert!(!core.is_dirty());
+        // Below the panel, the same press adds a point.
+        let below = Pos2::new(150.0, panel.bottom() + 20.0);
+        run_screen(
+            &ctx,
+            &mut core,
+            &mut st,
+            node,
+            &height,
+            &cam,
+            tap(below),
+            true,
+        );
+        assert_eq!(paths_of(&core.project.graph, node).0[0].points.len(), 3);
+    }
+
+    #[test]
+    fn after_esc_the_cancelled_press_does_nothing_more() {
+        let (mut core, node, height, cam, mut st) = two_points();
+        let ctx = egui::Context::default();
+        let surface = Surface::new(&height, 1.0);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 300.0));
+        let ext = core.project.meta.extent;
+        let sp = |w: [f32; 2]| screen_of_world(&surface, &cam, rect, ext.origin_m, w).unwrap();
+        let saved = core.project.graph.clone();
+        // Esc before the pointer moves, then let go in place: no point is added.
+        let b = sp([1000.0, 300.0]);
+        let frames = vec![
+            vec![egui::Event::PointerMoved(b)],
+            vec![button(b, true)],
+            vec![esc()],
+            vec![],
+            vec![button(b, false)],
+            vec![],
+        ];
+        run_screen(&ctx, &mut core, &mut st, node, &height, &cam, frames, false);
+        assert_eq!(core.project.graph, saved);
+        // Esc part-way through dragging a point, then carrying on and letting go: nothing moves.
+        let a = sp([500.0, 1000.0]);
+        let mut frames = vec![vec![egui::Event::PointerMoved(a)], vec![button(a, true)]];
+        for k in 1..6 {
+            frames.push(vec![egui::Event::PointerMoved(
+                a + egui::vec2(5.0, 5.0) * k as f32,
+            )]);
+        }
+        frames.push(vec![esc()]);
+        for k in 6..12 {
+            frames.push(vec![egui::Event::PointerMoved(
+                a + egui::vec2(5.0, 5.0) * k as f32,
+            )]);
+        }
+        frames.push(vec![button(a + egui::vec2(60.0, 60.0), false)]);
+        frames.push(vec![]);
+        let o = run_screen(&ctx, &mut core, &mut st, node, &height, &cam, frames, false);
+        assert!(o.iter().any(|o| o.ended && o.full_cook));
+        assert_eq!(core.project.graph, saved);
+        assert!(!core.is_dirty());
+        assert!(!st.dragging());
+        // The next click works as usual.
+        let c = sp([1000.0, 1600.0]);
+        run_screen(&ctx, &mut core, &mut st, node, &height, &cam, tap(c), false);
+        assert_eq!(paths_of(&core.project.graph, node).0[0].points.len(), 3);
+    }
+
+    #[test]
+    fn clear_is_its_own_step_after_a_width_edit() {
+        let (mut core, node, _, _) = setup(Mode::Advanced);
+        let list = PathList::new(vec![Path {
+            name: "A".into(),
+            points: vec![PathPoint::new([1.0, 2.0], 300.0, 200.0)],
+        }]);
+        assert!(commit(&mut core, node, "Add path point", list.clone()));
+        let wider = with_point_set(&list, (0, 0), 500.0, 200.0);
+        assert!(edit(&mut core, node, wider.clone(), false));
+        // The node panel's Clear, with the pointer let go.
+        core.set_param_alone(node, PATHS_PARAM, ParamValue::Paths(PathList::default()));
+        assert!(paths_of(&core.project.graph, node).is_empty());
+        core.undo();
+        assert_eq!(
+            paths_of(&core.project.graph, node),
+            wider,
+            "the width-500 point is back"
+        );
+        core.undo();
+        assert_eq!(paths_of(&core.project.graph, node), list);
+    }
+
+    #[test]
+    fn the_app_shows_a_quick_cook_only_while_a_tool_edits_and_stops_unselected_tools() {
+        use crate::tool_ui::{stop_unselected, take_cook_result};
+        let (core, node, _, _, mut st) = two_points();
+        let mut paint = crate::paint_ui::PaintState::default();
+        // Nothing under way: a quick result is dropped, a full one shown, an older one dropped.
+        assert!(!take_cook_result(&mut paint, &mut st, 5, 5, true));
+        assert!(take_cook_result(&mut paint, &mut st, 5, 5, false));
+        assert!(!take_cook_result(&mut paint, &mut st, 4, 5, false));
+        // While a point is dragged, its quick result is shown and frees the next one.
+        let current = paths_of(&core.project.graph, node);
+        st.drag = Some(Drag {
+            node,
+            start: current.clone(),
+            paths: with_point_moved(&current, (0, 0), [700.0, 700.0]),
+            at: (0, 0),
+        });
+        st.live.sent(0.0);
+        assert!(st.live.in_flight());
+        assert!(take_cook_result(&mut paint, &mut st, 5, 5, true));
+        assert!(!st.live.in_flight(), "the quick cook came back");
+        // Deselecting the Path stops the drag; a quick cook was sent, so a full one is owed.
+        st.live.sent(1.0);
+        assert!(!stop_unselected(&mut paint, &mut st, false, true));
+        assert!(st.dragging(), "the Path is still selected");
+        assert!(stop_unselected(&mut paint, &mut st, false, false));
+        assert!(!st.dragging());
+        assert!(!stop_unselected(&mut paint, &mut st, false, false));
+        assert!(!take_cook_result(&mut paint, &mut st, 6, 5, true));
+        assert!(!core.is_dirty());
+    }
+
+    #[test]
+    fn opening_another_project_forgets_the_editor_state() {
+        let (mut core, node, height, cam, mut st) = two_points();
+        st.selected = Some((0, 1));
+        let current = paths_of(&core.project.graph, node);
+        st.drag = Some(Drag {
+            node,
+            start: current.clone(),
+            paths: current,
+            at: (0, 1),
+        });
+        st.live.sent(0.0);
+        // Another project whose Path has the same id.
+        let mut other = tir_project::Project::new("Other");
+        other.meta.extent = Extent::square(2000.0);
+        other.graph = core.project.graph.clone();
+        core.load_project(other);
+        core.selected = Some(node);
+        let o = run(
+            &mut core,
+            &mut st,
+            node,
+            &height,
+            &cam,
+            &gesture(&[[300.0, 300.0]]),
+        );
+        assert!(o[0].ended && o[0].full_cook);
+        assert_eq!(
+            st.selected,
+            Some((0, 2)),
+            "only the new click is remembered"
+        );
+    }
+
+    #[test]
+    fn renaming_a_path_or_recolouring_it_recooks_nothing() {
+        let (mut core, node, _, _, _) = two_points();
+        let cook = core.cook_rev;
+        let list = paths_of(&core.project.graph, node);
+        assert!(commit(
+            &mut core,
+            node,
+            "Rename path",
+            with_path_renamed(&list, 0, "Main ridge")
+        ));
+        assert_eq!(core.cook_rev, cook, "a rename recooks nothing");
+        assert!(core.is_dirty(), "but it is an edit");
+        assert_eq!(
+            core.project.history.undo_label().as_deref(),
+            Some("Rename path")
+        );
+        let a = core.project.history.log.last().unwrap().action.clone();
+        assert!(crate::cosmetic(&a, &core.project.graph, &core.registry));
+        core.undo();
+        assert_eq!(core.cook_rev, cook, "nor does undoing it");
+        core.redo();
+        assert_eq!(core.cook_rev, cook);
+        // Moving a point does recook.
+        let list = paths_of(&core.project.graph, node);
+        commit(
+            &mut core,
+            node,
+            "Move path point",
+            with_point_moved(&list, (0, 0), [1.0, 1.0]),
+        );
+        assert_eq!(core.cook_rev, cook + 1);
+        // The colour labels the editor and recooks nothing either.
+        core.set_param(node, "colour", ParamValue::Enum("Red".into()));
+        assert_eq!(core.cook_rev, cook + 1);
+        assert_eq!(
+            overlay_colour(&core.project.graph, node),
+            tir_nodes::paint::PAINT_COLOURS[1]
+                .1
+                .map(|v| v as f32 / 255.0)
+        );
     }
 
     #[test]

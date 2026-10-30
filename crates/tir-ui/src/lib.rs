@@ -23,7 +23,7 @@ use egui_snarl::Snarl;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tir_core::{Action, CookTarget, Engine, Graph, NodeId, Registry, Value};
+use tir_core::{Action, CookTarget, Engine, Graph, NodeId, ParamValue, Registry, Value};
 use tir_project::Project;
 
 pub fn run() -> anyhow::Result<()> {
@@ -299,10 +299,17 @@ pub(crate) fn replay_step(
 }
 
 /// Nothing to recook: a cosmetic edit, or a setting that never changes what its node makes
-/// (a Paint Mask's layer name or colour). The cook, undo and Replay all ask this.
+/// (a Paint Mask's layer name or colour, a path's name). The cook, undo and Replay all ask this.
 pub(crate) fn cosmetic(a: &Action, graph: &Graph, registry: &Registry) -> bool {
     a.is_cosmetic()
         || match a {
+            // Renaming a path changes nothing the Path makes.
+            Action::SetParam {
+                name,
+                old: Some(ParamValue::Paths(o)),
+                new: ParamValue::Paths(n),
+                ..
+            } if name == tir_core::PATHS_PARAM => o.same_geometry(n),
             Action::SetParam { node, name, .. } => graph
                 .nodes
                 .get(node)
@@ -611,6 +618,13 @@ impl Core {
             old,
             new: value,
         });
+    }
+
+    /// [`Self::set_param`] as its own undo step: it never merges into an edit of the same
+    /// parameter just before it (Clear after a path point's width was dragged).
+    pub fn set_param_alone(&mut self, node: NodeId, name: &str, value: tir_core::ParamValue) {
+        self.project.history.seal();
+        self.set_param(node, name, value);
     }
 
     pub fn add_node(&mut self, type_id: &str, pos: [f32; 2]) -> Option<NodeId> {
@@ -1041,7 +1055,14 @@ impl TirApp {
             };
             let out = self.paths.input(&mut self.core, node, resp, &view);
             let shown = self.paths.shown(&self.core, node);
-            path_ui::draw(&ui.painter_at(resp.rect), &view, &shown, &self.paths);
+            let colour = path_ui::overlay_colour(&self.core.project.graph, node);
+            path_ui::draw(
+                &ui.painter_at(resp.rect),
+                &view,
+                &shown,
+                &self.paths,
+                colour,
+            );
             out
         };
         if out.full_cook {
@@ -1099,12 +1120,13 @@ impl TirApp {
 
     fn poll_cook(&mut self, ctx: &egui::Context) {
         if let Some(resp) = self.worker.poll() {
-            if resp.live {
-                self.paint.live_cook_returned();
-                self.paths.live_cook_returned();
-            }
-            let editing = self.paint.painting() || self.paths.dragging();
-            if !tool_ui::show_cook_result(resp.rev, self.cooked_rev, resp.live, editing) {
+            if !tool_ui::take_cook_result(
+                &mut self.paint,
+                &mut self.paths,
+                resp.rev,
+                self.cooked_rev,
+                resp.live,
+            ) {
                 return;
             }
             self.cooked_rev = resp.rev;
@@ -1473,16 +1495,18 @@ impl eframe::App for TirApp {
                 // The selected Paint Mask's brush: its layer shows in its colour. The selected
                 // Path's editor: its mask shows in the path colour.
                 let brush = paint_ui::brush_node(&self.core);
-                if brush.is_none() && self.paint.cancel() {
-                    self.force_cook = true;
-                }
                 let path = path_ui::path_node(&self.core);
-                if path.is_none() && self.paths.cancel() {
+                if tool_ui::stop_unselected(
+                    &mut self.paint,
+                    &mut self.paths,
+                    brush.is_some(),
+                    path.is_some(),
+                ) {
                     self.force_cook = true;
                 }
                 let paint_colour = brush
                     .map(|n| paint_ui::overlay_colour(&self.core.project.graph, n))
-                    .or(path.map(|_| path_ui::overlay_colour()));
+                    .or(path.map(|n| path_ui::overlay_colour(&self.core.project.graph, n)));
                 if self.viewport.painting != paint_colour {
                     self.viewport.painting = paint_colour;
                     self.viewport.dirty = true;

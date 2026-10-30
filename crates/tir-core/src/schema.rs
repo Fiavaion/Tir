@@ -327,6 +327,17 @@ impl ParamValue {
             _ => "",
         }
     }
+    /// Bytes for the cook's cache key: as [`Self::hash_bytes`], except that the names of drawn
+    /// paths, which change nothing a cook makes, are left out.
+    pub fn cook_bytes(&self, out: &mut Vec<u8>) {
+        match self {
+            ParamValue::Paths(l) => {
+                out.push(6);
+                l.geometry_bytes(out)
+            }
+            v => v.hash_bytes(out),
+        }
+    }
     /// Bytes for hashing; type-tagged so 1 and 1.0 and true hash differently.
     pub fn hash_bytes(&self, out: &mut Vec<u8>) {
         match self {

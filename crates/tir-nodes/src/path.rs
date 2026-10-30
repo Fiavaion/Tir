@@ -16,6 +16,7 @@
 //! preview and an 8129² build agree where they overlap and every run gives the same bytes.
 
 use crate::noise::Fractal;
+use crate::paint::PAINT_COLOURS;
 use crate::shapes::node;
 use crate::util::*;
 use rayon::prelude::*;
@@ -26,8 +27,27 @@ use tir_core::{
 
 pub const PATH: &str = "path";
 
-/// The colour a Path's mask shows in the viewport while its paths are edited (0..1).
-pub const PATH_COLOUR: [f32; 3] = [0.25, 0.85, 1.0];
+/// The colours a Path can show its mask and lines in while its paths are edited (sRGB):
+/// cyan first, then the Paint Mask layer colours.
+pub const PATH_COLOURS: [(&str, [u8; 3]); 7] = [
+    ("Cyan", [64, 217, 255]),
+    PAINT_COLOURS[0],
+    PAINT_COLOURS[1],
+    PAINT_COLOURS[2],
+    PAINT_COLOURS[3],
+    PAINT_COLOURS[4],
+    PAINT_COLOURS[5],
+];
+
+/// The colour a Path shows in the viewport, from its `colour` parameter (0..1).
+pub fn path_colour(params: &Params) -> [f32; 3] {
+    let name = params.get("colour").map(ParamValue::as_str).unwrap_or("");
+    PATH_COLOURS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(PATH_COLOURS[0].1, |(_, c)| *c)
+        .map(|v| v as f32 / 255.0)
+}
 
 pub fn register(r: &mut Registry) {
     r.register(PathNode);
@@ -285,6 +305,20 @@ pub struct Pieces {
 }
 
 impl Pieces {
+    /// Every piece with no bounds at all: each pixel looks at every piece. Slow; the
+    /// rasteriser's culling is tested against it.
+    #[cfg(test)]
+    fn unbounded(paths: &[Path], style: &Style) -> Pieces {
+        let mut p = Pieces::new(paths, style);
+        p.bounds.fill([
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::INFINITY,
+        ]);
+        p
+    }
+
     pub fn new(paths: &[Path], style: &Style) -> Pieces {
         let mut pieces = Vec::new();
         for p in paths {
@@ -380,7 +414,17 @@ node!(
         )
         .log()
     )
-    .param(ParamSchema::seed("seed")),
+    .param(ParamSchema::seed("seed"))
+    .param(
+        ParamSchema::enumeration(
+            "colour",
+            "Colour",
+            "The colour these paths and their mask show in the viewport while you draw them.",
+            &PATH_COLOURS.map(|(n, _)| n),
+            0
+        )
+        .display_only()
+    ),
     |ctx, inputs, p| {
         let paths = p
             .get(PATHS_PARAM)
@@ -413,9 +457,21 @@ pub fn rasterise_cancellable(
     extent: Extent,
     cancel: &CancelToken,
 ) -> Result<(Field, Field), CookError> {
+    let pieces = Pieces::new(paths, style);
+    rasterise_pieces(&pieces, style, w, h, extent, cancel)
+}
+
+/// Rasterise `pieces`; each pixel looks only at the pieces whose bounds hold it.
+fn rasterise_pieces(
+    pieces: &Pieces,
+    style: &Style,
+    w: u32,
+    h: u32,
+    extent: Extent,
+    cancel: &CancelToken,
+) -> Result<(Field, Field), CookError> {
     let mut relief = Field::new(w, h, extent);
     let mut mask = Field::new(w, h, extent);
-    let pieces = Pieces::new(paths, style);
     if pieces.pieces.is_empty() || w == 0 || h == 0 {
         return Ok((relief, mask));
     }
@@ -531,6 +587,87 @@ mod tests {
 
     fn bits(f: &Field) -> Vec<u32> {
         f.data.iter().map(|v| v.to_bits()).collect()
+    }
+
+    /// `n` long wavy paths across a map `size` metres wide, each `width` wide.
+    fn long_paths(n: usize, size: f32, width: f32) -> Vec<Path> {
+        (0..n)
+            .map(|k| {
+                let pts: Vec<[f32; 2]> = (0..15)
+                    .map(|i| {
+                        let t = i as f32 / 14.0;
+                        [
+                            size * (0.05 + 0.9 * t),
+                            size * (0.1 + 0.8 * k as f32 / n.max(1) as f32)
+                                + size * 0.08 * (t * 9.0 + k as f32).sin(),
+                        ]
+                    })
+                    .collect();
+                path(&pts, width, 600.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn culling_never_clips_what_every_piece_would_give() {
+        // Full roughness with the largest wiggles: the warp moves points up to 7 km, so a box
+        // that left the warp out would clip the edges.
+        let e = Extent::square(20000.0);
+        for (rough, size, width, edge) in [
+            (1.0, 5000.0, 50.0, 0.0),
+            (1.0, 5000.0, 3000.0, 0.0),
+            (1.0, 20.0, 50.0, 0.0),
+            (0.7, 1500.0, 800.0, 3000.0),
+        ] {
+            let st = Style {
+                profile: Profile::Ridge,
+                edge_m: edge,
+                roughness: rough,
+                roughness_size_m: size,
+                seed: 7,
+            };
+            let paths = long_paths(3, 20000.0, width);
+            let cancel = CancelToken::new();
+            let (h1, m1) = rasterise(&paths, &st, 129, 129, e);
+            let (h2, m2) =
+                rasterise_pieces(&Pieces::unbounded(&paths, &st), &st, 129, 129, e, &cancel)
+                    .unwrap();
+            assert_eq!(bits(&h1), bits(&h2), "height, {st:?}");
+            assert_eq!(bits(&m1), bits(&m2), "mask, {st:?}");
+            assert!(m1.data.iter().any(|v| *v > 0.0));
+        }
+    }
+
+    /// Wide, rough paths at the 1009² preview. Run with
+    /// `cargo test --release -p tir-nodes wide_paths_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn wide_paths_cost_at_1009() {
+        let size = 16384.0;
+        let e = Extent::square(size);
+        for (n, width, rough, rsize) in [
+            (1usize, 800.0, 0.5, 400.0),
+            (5, 800.0, 0.5, 400.0),
+            (5, 3000.0, 1.0, 2000.0),
+            (5, 20000.0, 1.0, 5000.0),
+        ] {
+            let paths = long_paths(n, size, width);
+            let samples: usize = paths.iter().map(|p| p.curve().len()).sum();
+            let st = Style {
+                profile: Profile::Ridge,
+                edge_m: 250.0,
+                roughness: rough,
+                roughness_size_m: rsize,
+                seed: 1,
+            };
+            let _ = rasterise(&paths, &st, 1009, 1009, e);
+            let t = std::time::Instant::now();
+            let _ = rasterise(&paths, &st, 1009, 1009, e);
+            eprintln!(
+                "{n} paths, {samples} samples, {width} m wide, roughness {rough} at {rsize} m: {:.0} ms at 1009²",
+                t.elapsed().as_secs_f64() * 1000.0
+            );
+        }
     }
 
     #[test]
@@ -763,6 +900,43 @@ mod tests {
                 assert!(mx < 0.2, "mask ({x}, {y}): {mx}");
             }
         }
+    }
+
+    #[test]
+    fn a_path_name_or_colour_is_not_in_the_cache_key_but_its_points_are() {
+        let engine = tir_core::Engine::new(std::sync::Arc::new(crate::registry()));
+        let reg = crate::registry();
+        let mut g = tir_core::Graph::new();
+        let mut p = reg.schema(PATH).unwrap().default_params();
+        p.insert(
+            PATHS_PARAM.into(),
+            ParamValue::Paths(PathList::new(s_paths())),
+        );
+        let id = g.add_node(PATH, p, [0.0, 0.0]);
+        let target = tir_core::CookTarget::square(64, Extent::square(4096.0));
+        let key = |g: &tir_core::Graph| engine.keys(g, id, &target)[&id];
+        let k0 = key(&g);
+        let set = |g: &mut tir_core::Graph, name: &str, v: ParamValue| {
+            g.node_mut(id).unwrap().params.insert(name.into(), v);
+        };
+        let mut renamed = s_paths();
+        renamed[0].name = "Main ridge".into();
+        set(
+            &mut g,
+            PATHS_PARAM,
+            ParamValue::Paths(PathList::new(renamed)),
+        );
+        assert_eq!(key(&g), k0, "a rename");
+        set(&mut g, "colour", ParamValue::Enum("Red".into()));
+        assert_eq!(key(&g), k0, "a colour");
+        let mut moved = s_paths();
+        moved[0].points[0].pos[0] += 1.0;
+        set(&mut g, PATHS_PARAM, ParamValue::Paths(PathList::new(moved)));
+        assert_ne!(key(&g), k0, "a point moved");
+        assert_eq!(
+            path_colour(&g.nodes[&id].params),
+            PAINT_COLOURS[1].1.map(|v| v as f32 / 255.0)
+        );
     }
 
     #[test]
