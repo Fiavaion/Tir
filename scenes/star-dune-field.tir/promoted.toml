@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 1
+param = "height"
+label = "Dune height"
+min = 50.0
+max = 450.0
+unit = "Metres"
+help = "Height of the star dunes."
+
+[[sliders]]
+node = 1
+param = "wavelength"
+label = "Dune spacing"
+min = 800.0
+max = 3500.0
+unit = "Metres"
+help = "Distance between the star dunes."
+
+[[sliders]]
+node = 2
+param = "direction"
+label = "Wind direction"
+min = 0.0
+max = 360.0
+unit = "Degrees"
+help = "Which way the wind blows the small dunes; their steep faces are downwind."
+
+[[sliders]]
+node = 2
+param = "height"
+label = "Small dune height"
+min = 0.5
+max = 30.0
+unit = "Metres"
+help = "Height of the small dunes between the stars."

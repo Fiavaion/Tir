@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 1
+param = "height"
+label = "First range height"
+min = 400.0
+max = 2500.0
+unit = "Metres"
+help = "Height of the first mountain range."
+
+[[sliders]]
+node = 2
+param = "height"
+label = "Second range height"
+min = 400.0
+max = 2500.0
+unit = "Metres"
+help = "Height of the second mountain range."
+
+[[sliders]]
+node = 4
+param = "height"
+label = "Ruggedness"
+min = 100.0
+max = 900.0
+unit = "Metres"
+help = "Height of the rough peaks along the ranges."
+
+[[sliders]]
+node = 8
+param = "age"
+label = "Erosion age"
+min = 50000.0
+max = 400000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."

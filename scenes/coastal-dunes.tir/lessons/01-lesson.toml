@@ -1,0 +1,35 @@
+title = "Coastal Dunes: wind, sand and grass"
+
+[[steps]]
+kind = "predict"
+prompt = "Thermal Erode lets loose sand slide until it rests at a stable angle. What will happen if you bypass it?"
+options = [
+    "The dune faces become sharper and steeper than dry sand can stand",
+    "The dunes flatten out",
+    "The sea comes in",
+]
+answer = 0
+explain = "Dry sand cannot stand steeper than about 32–34°, its angle of repose. Steeper slopes slump, so real dune faces are never steeper than that."
+
+[steps.action]
+op = "set_bypass"
+node = 10
+old = false
+new = true
+
+[[steps]]
+kind = "modify"
+prompt = "The sea wind blows sand off the beach and marram grass traps it, so the dunes keep growing. Make them taller: Dune height 50 m or more."
+hints = [
+    "Dune height is the Height on the Ridged Noise node.",
+]
+
+[steps.check]
+node = 6
+param = "height"
+min = 50.0
+
+[steps.solution]
+node = 6
+param = "height"
+value = 52.0

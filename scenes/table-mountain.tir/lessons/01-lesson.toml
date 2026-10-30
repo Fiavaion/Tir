@@ -1,0 +1,36 @@
+title = "Table Mountain: a hard, flat cap"
+
+[[steps]]
+kind = "predict"
+prompt = "What will happen if only a tenth of the rise is a vertical face (Cliff 0.1 on Plateau)?"
+options = [
+    "The top becomes pointed",
+    "The sheer walls give way to long steep slopes",
+    "The mountain disappears",
+]
+answer = 1
+explain = "Flat-topped mountains such as Table Mountain and the tepuis of Venezuela are capped by a hard, flat-lying layer of sandstone. It breaks away in vertical slabs at the edge, so the cliffs stay sheer as they retreat."
+
+[steps.action]
+op = "set_param"
+node = 4
+name = "cliff"
+old = 0.7
+new = 0.1
+
+[[steps]]
+kind = "modify"
+prompt = "Mount Roraima, a tepui, has its flat top at about 2800 m, ringed by cliffs about 400 m high. Raise the Plateau height to 2000 m or more."
+hints = [
+    "Plateau height is the Top on the Plateau node.",
+]
+
+[steps.check]
+node = 4
+param = "top"
+min = 2000.0
+
+[steps.solution]
+node = 4
+param = "top"
+value = 2100.0

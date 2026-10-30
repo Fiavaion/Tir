@@ -1,0 +1,36 @@
+title = "Karst Towers: rock that dissolves"
+
+[[steps]]
+kind = "predict"
+prompt = "What will happen if the slope at the foot of each tower drops to 20° (Apron on Plateau)?"
+options = [
+    "Each tower sits on a broad, gentle cone of rubble",
+    "The towers get taller",
+    "The plain floods",
+]
+answer = 0
+explain = "Limestone dissolves in rainwater, which is a weak acid. The rock is carried away in solution instead of piling up as rubble, so karst towers rise steeply straight out of the plain. A gentle apron is what a rock that crumbles would leave."
+
+[steps.action]
+op = "set_param"
+node = 4
+name = "apron"
+old = 50
+new = 20.0
+
+[[steps]]
+kind = "modify"
+prompt = "In a warm, wet climate the plain between the towers can be dissolved away faster than the towers themselves, so they stand ever taller. Raise the Tower height to 300 m or more."
+hints = [
+    "Tower height is the Top on the Plateau node.",
+]
+
+[steps.check]
+node = 4
+param = "top"
+min = 300.0
+
+[steps.solution]
+node = 4
+param = "top"
+value = 300.0

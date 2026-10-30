@@ -1,0 +1,36 @@
+title = "Tundra Lakes: water with nowhere to go"
+
+[[steps]]
+kind = "predict"
+prompt = "What will happen if the land is flatter (Height 70 on Fractal Noise)?"
+options = [
+    "The lakes spread and join into a maze of water",
+    "The lakes dry up",
+    "Nothing changes",
+]
+answer = 0
+explain = "Under the tundra the ground is frozen all year round (permafrost), so water cannot soak away, and the uneven ground left by the ice sheets has few rivers to drain it. The flatter the land, the more of it is lake."
+
+[steps.action]
+op = "set_param"
+node = 1
+name = "height"
+old = 120
+new = 70.0
+
+[[steps]]
+kind = "modify"
+prompt = "Make the land hillier: Relief 200 m or more. Only the deepest hollows still hold water."
+hints = [
+    "Relief is the Height on the Fractal Noise node.",
+]
+
+[steps.check]
+node = 1
+param = "height"
+min = 200.0
+
+[steps.solution]
+node = 1
+param = "height"
+value = 200.0

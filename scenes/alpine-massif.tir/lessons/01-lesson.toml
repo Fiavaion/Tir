@@ -1,0 +1,53 @@
+title = "Alpine Massif: how a range drains"
+
+[[steps]]
+kind = "predict"
+prompt = "Mountain ranges are usually highest along their core. Here the Dome node lifts the middle by 1300 m. What will happen if you bypass it?"
+options = [
+    "The middle sinks and the valleys lose the steady outward fall that drains them",
+    "The peaks become sharper",
+    "The rivers get wider",
+]
+answer = 0
+explain = "Rivers run outwards from the high core of a range. Without that overall fall, water collects in the hollows between the ridges instead of draining away."
+
+[steps.action]
+op = "set_bypass"
+node = 4
+old = false
+new = true
+
+[[steps]]
+kind = "modify"
+prompt = "Older ranges have deeper, wider valleys and lower, rounder ridges. Let the rivers work for twice as long: Erosion age 1 000 000 years or more."
+hints = [
+    "Erosion age is the Age on the Erosion node.",
+    "Drag it to 1 000 000.",
+]
+
+[steps.check]
+node = 6
+param = "age"
+min = 1000000.0
+
+[steps.solution]
+node = 6
+param = "age"
+value = 1000000.0
+
+[[steps]]
+kind = "modify"
+prompt = "In a warmer climate snow lies only on the highest peaks. Raise the Snow line to 2600 m or more."
+hints = [
+    "Snow line is on the Surface Colour node.",
+]
+
+[steps.check]
+node = 10
+param = "snow_line"
+min = 2600.0
+
+[steps.solution]
+node = 10
+param = "snow_line"
+value = 2700.0

@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 3
+param = "high"
+label = "Ridge height"
+min = 1200.0
+max = 3200.0
+unit = "Metres"
+help = "How high the ridges rise above the valley floors."
+
+[[sliders]]
+node = 4
+param = "height"
+label = "Dome height"
+min = 300.0
+max = 1800.0
+unit = "Metres"
+help = "How far the middle of the range is pushed up. A higher dome sends the valleys outwards."
+
+[[sliders]]
+node = 6
+param = "age"
+label = "Erosion age"
+min = 100000.0
+max = 1500000.0
+unit = "Years"
+help = "How long rivers and frost have worked on the range."
+
+[[sliders]]
+node = 10
+param = "snow_line"
+label = "Snow line"
+min = 1200.0
+max = 4000.0
+unit = "Metres"
+help = "Snow lies above this height."

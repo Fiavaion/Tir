@@ -1,0 +1,52 @@
+title = "Caldera: when a volcano collapses"
+
+[[steps]]
+kind = "predict"
+prompt = "A caldera forms when a huge eruption empties the magma chamber and the summit falls into the space left behind. What will happen if you bypass Crater?"
+options = [
+    "The whole volcano disappears",
+    "The summit is whole again: a cone with no great bowl",
+    "The flanks become smooth",
+]
+answer = 1
+explain = "The Crater node is the collapse. Without it the volcano keeps its peak, with only the small inner cone and the gullied flanks."
+
+[steps.action]
+op = "set_bypass"
+node = 2
+old = false
+new = true
+
+[[steps]]
+kind = "modify"
+prompt = "A bigger eruption empties a bigger chamber, so the collapse is wider. Make the Caldera radius 2000 m or more."
+hints = [
+    "Caldera radius is the Radius on the Crater node.",
+]
+
+[steps.check]
+node = 2
+param = "radius"
+min = 2000.0
+
+[steps.solution]
+node = 2
+param = "radius"
+value = 2100.0
+
+[[steps]]
+kind = "modify"
+prompt = "New magma rising under a caldera can push its floor back up. Raise the Resurgent dome to 450 m or more."
+hints = [
+    "The resurgent dome is the Height on the small Mountain node.",
+]
+
+[steps.check]
+node = 4
+param = "height"
+min = 450.0
+
+[steps.solution]
+node = 4
+param = "height"
+value = 480.0

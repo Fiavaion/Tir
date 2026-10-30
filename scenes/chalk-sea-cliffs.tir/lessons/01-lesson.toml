@@ -1,0 +1,36 @@
+title = "Chalk Sea Cliffs: the sea cuts back the land"
+
+[[steps]]
+kind = "predict"
+prompt = "Waves cut a notch at the foot of the chalk and the face above falls into the sea, which keeps the cliff sheer. What will happen if only a third of the rise is a vertical face (Cliff 0.3 on Plateau)?"
+options = [
+    "The cliff gets taller",
+    "The sea floods the downs",
+    "The sheer white wall becomes a steep slope above a low cliff",
+]
+answer = 2
+explain = "Where the sea stops attacking the foot, a cliff weathers back into a slope. A sheer chalk cliff shows the waves are still cutting it back, often by tens of centimetres a year."
+
+[steps.action]
+op = "set_param"
+node = 5
+name = "cliff"
+old = 0.9
+new = 0.3
+
+[[steps]]
+kind = "modify"
+prompt = "Beachy Head, the highest chalk sea cliff in Britain, is about 160 m tall. Raise the Cliff height to 160 m or more."
+hints = [
+    "Cliff height is the Top on the Plateau node.",
+]
+
+[steps.check]
+node = 5
+param = "top"
+min = 160.0
+
+[steps.solution]
+node = 5
+param = "top"
+value = 165.0

@@ -1,0 +1,52 @@
+title = "Appalachian Folds: ridges and valleys"
+
+[[steps]]
+kind = "predict"
+prompt = "These ridges are folds in layered rock: hard sandstone stands up as ridges and soft shale wears into valleys. What will happen if you bypass Warp?"
+options = [
+    "The ridges disappear",
+    "The ridges become perfectly straight and parallel",
+    "The rivers dry up",
+]
+answer = 1
+explain = "The folds formed when continents collided and squeezed the rock unevenly, so real fold ridges curve and swing. Warp stands in for that unevenness."
+
+[steps.action]
+op = "set_bypass"
+node = 8
+old = false
+new = true
+
+[[steps]]
+kind = "predict"
+prompt = "What will happen if you bypass the middle Ridge Line?"
+options = [
+    "All three ridges vanish",
+    "The valleys flood",
+    "The middle ridge goes and one wide valley opens between the other two",
+]
+answer = 2
+explain = "Each Ridge Line is one band of hard rock. Rivers follow the soft valleys between the bands, so the main streams run parallel to the ridges."
+
+[steps.action]
+op = "set_bypass"
+node = 2
+old = false
+new = true
+
+[[steps]]
+kind = "modify"
+prompt = "These mountains are hundreds of millions of years old and were once far higher. Wear them down further: Erosion age 600 000 years or more."
+hints = [
+    "Erosion age is the Age on the Erosion node.",
+]
+
+[steps.check]
+node = 9
+param = "age"
+min = 600000.0
+
+[steps.solution]
+node = 9
+param = "age"
+value = 650000.0

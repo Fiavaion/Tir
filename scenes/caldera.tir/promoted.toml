@@ -1,1 +1,44 @@
-sliders = []
+[[sliders]]
+node = 1
+param = "height"
+label = "Volcano height"
+min = 800.0
+max = 3000.0
+unit = "Metres"
+help = "Height of the volcano before its summit collapsed."
+
+[[sliders]]
+node = 2
+param = "depth"
+label = "Caldera depth"
+min = 200.0
+max = 1200.0
+unit = "Metres"
+help = "How far the summit fell in."
+
+[[sliders]]
+node = 2
+param = "radius"
+label = "Caldera radius"
+min = 600.0
+max = 2500.0
+unit = "Metres"
+help = "Size of the collapsed bowl, from its centre to the rim."
+
+[[sliders]]
+node = 4
+param = "height"
+label = "Resurgent dome"
+min = 0.0
+max = 600.0
+unit = "Metres"
+help = "A small cone pushed up inside the caldera by new magma."
+
+[[sliders]]
+node = 9
+param = "age"
+label = "Erosion age"
+min = 10000.0
+max = 150000.0
+unit = "Years"
+help = "How long rain has cut gullies into the flanks."

@@ -214,4 +214,14 @@
    2
   ]
  ]
-}
+,
+ "promoted": [
+  {"node": "massif", "param": "top", "label": "Wall top height", "min": 1400, "max": 2800, "unit": "Metres", "help": "Height of the tops of the rock walls."},
+  {"node": "strata", "param": "thickness", "label": "Rock layer thickness", "min": 10, "max": 150, "unit": "Metres", "help": "Thickness of the hard and soft rock layers."},
+  {"node": "massif", "param": "apron", "label": "Scree slope", "min": 25, "max": 45, "unit": "Degrees", "help": "Angle of the scree piles at the foot of the walls."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
+  {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 1500, "max": 4000, "unit": "Metres", "help": "Snow lies above this height."}],
+ "lesson": {"title": "Dolomite Towers: hard rock walls", "steps": [
+  {"kind": "predict", "prompt": "Strata tells Erosion which rock layers are hard and which are soft. What will happen if you disconnect Strata from Erosion?", "options": ["The towers grow taller", "Snow covers everything", "The ledges and bands fade and the walls wear back evenly"], "answer": 2, "explain": "Hard layers resist and stand out as cliffs; soft layers wear back into ledges. With every layer the same, nothing stands out.", "disconnect": ["strata", 0, "erosion", 1]},
+  {"kind": "modify", "prompt": "Thicker layers give taller, unbroken walls. Set Rock layer thickness to 120 m or more.", "hints": ["Rock layer thickness is the Thickness on the Strata node."], "check": ["strata", "thickness", 120, null], "solution": 120},
+  {"kind": "modify", "prompt": "Big angular blocks pile up steeper than sand. Set the Scree slope to 40° or more.", "hints": ["Scree slope is the Apron on the Plateau node."], "check": ["massif", "apron", 40, null], "solution": 40}]}}

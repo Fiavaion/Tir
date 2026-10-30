@@ -113,4 +113,12 @@
    0
   ]
  ]
-}
+,
+ "promoted": [
+  {"node": "terrace", "param": "step", "label": "Step height", "min": 3, "max": 30, "unit": "Metres", "help": "Height of each terrace step."},
+  {"node": "noise", "param": "height", "label": "Hill height", "min": 150, "max": 800, "unit": "Metres", "help": "Height from the valley floors to the hilltops."},
+  {"node": "terrace", "param": "min_slope", "label": "Flattest terraced slope", "min": 0, "max": 30, "unit": "Degrees", "help": "Ground gentler than this is left without terraces."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 20000, "max": 200000, "unit": "Years", "help": "How long rain and rivers have worked on the land."}],
+ "lesson": {"title": "Terraced Hills: steps made by people", "steps": [
+  {"kind": "predict", "prompt": "These terraces were made by farmers, cut along the contours so that rice fields hold water and the soil stays put. Each step is 9 m high. What will happen if the hills are made steeper (Height 800 on Fractal Noise)?", "options": ["The terraces get wider", "The terraces disappear", "The terraces get narrower, because the same height is climbed in a shorter distance"], "answer": 2, "explain": "On steep hills farmers build narrow terraces with tall walls; on gentle ones the fields are wide.", "set": ["noise", "height", 800]},
+  {"kind": "modify", "prompt": "Make each step 15 m high or more and see the terraces widen.", "hints": ["Step height is the Step on the Terrace node."], "check": ["terrace", "step", 15, null], "solution": 15}]}}

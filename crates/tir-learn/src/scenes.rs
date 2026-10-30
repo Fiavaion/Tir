@@ -1,9 +1,11 @@
-//! Shipped Scenes: finished landscapes as plain project files, grouped by kind. Unlike Recipes
-//! they carry no lessons or captions; they are worked examples of what the nodes can do, the
-//! starting points for new projects, and the worked examples the assistant learns from.
+//! Shipped Scenes: finished landscapes as plain project files, grouped by kind. Each carries
+//! promoted sliders for the Simple view and one short lesson on the landform it shows, but no
+//! construction captions; they are worked examples of what the nodes can do, the starting
+//! points for new projects, and the worked examples the assistant learns from.
 //!
 //! The source of truth is `scenes/<slug>.tir/` at the repository root (built from
-//! `scenes/specs/<slug>.json` by `scripts/mkscene.py`); the files are compiled in.
+//! `scenes/specs/<slug>.json` by `scripts/mkscene.py`, sliders and lesson included); the files
+//! are compiled in.
 
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -19,17 +21,35 @@ pub struct Scene {
     pub description: &'static str,
     pub graph_toml: &'static str,
     pub project_toml: &'static str,
+    pub promoted_toml: &'static str,
+    /// `lessons/01-lesson.toml`.
+    pub lesson_toml: &'static str,
 }
+
+/// The one lesson file every Scene ships.
+pub const SCENE_LESSON: &str = "01-lesson.toml";
+
+type RawScene = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
 
 macro_rules! scenes {
     ($( $group:literal : [ $( $slug:literal => $name:literal ),* $(,)? ] ),* $(,)?) => {
-        fn raw_scenes() -> Vec<(&'static str, &'static str, &'static str, &'static str, &'static str)> {
+        fn raw_scenes() -> Vec<RawScene> {
             vec![$($( (
                 $slug,
                 $name,
                 $group,
                 include_str!(concat!("../../../scenes/", $slug, ".tir/graph.toml")),
                 include_str!(concat!("../../../scenes/", $slug, ".tir/project.toml")),
+                include_str!(concat!("../../../scenes/", $slug, ".tir/promoted.toml")),
+                include_str!(concat!("../../../scenes/", $slug, ".tir/lessons/01-lesson.toml")),
             ), )*)*]
         }
     };
@@ -81,19 +101,23 @@ scenes! {
 pub fn all_scenes() -> Vec<Scene> {
     raw_scenes()
         .into_iter()
-        .map(|(slug, name, group, graph_toml, project_toml)| {
-            let description = toml::from_str::<ProjectMeta>(project_toml)
-                .map(|m| &*Box::leak(m.description.into_boxed_str()))
-                .unwrap_or("");
-            Scene {
-                slug,
-                name,
-                group,
-                description,
-                graph_toml,
-                project_toml,
-            }
-        })
+        .map(
+            |(slug, name, group, graph_toml, project_toml, promoted_toml, lesson_toml)| {
+                let description = toml::from_str::<ProjectMeta>(project_toml)
+                    .map(|m| &*Box::leak(m.description.into_boxed_str()))
+                    .unwrap_or("");
+                Scene {
+                    slug,
+                    name,
+                    group,
+                    description,
+                    graph_toml,
+                    project_toml,
+                    promoted_toml,
+                    lesson_toml,
+                }
+            },
+        )
         .collect()
 }
 
@@ -110,7 +134,8 @@ pub fn build_scene(slug: &str, dir: &Path) -> Result<Project> {
     }
     std::fs::write(dir.join("graph.toml"), s.graph_toml)?;
     std::fs::write(dir.join("project.toml"), s.project_toml)?;
-    std::fs::write(dir.join("promoted.toml"), "sliders = []\n")?;
+    std::fs::write(dir.join("promoted.toml"), s.promoted_toml)?;
+    std::fs::write(dir.join("lessons").join(SCENE_LESSON), s.lesson_toml)?;
     Project::load(dir)
 }
 
@@ -134,6 +159,72 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{} failed to cook: {e}", s.slug));
             let f = v[0].field().expect("height output");
             assert!(f.data.iter().all(|x| x.is_finite()), "{} has NaN", s.slug);
+        }
+    }
+
+    #[test]
+    fn every_scene_has_world_unit_sliders_and_a_lesson_that_passes_lesson_check() {
+        use crate::lesson::{check_lesson, load_lessons, normalised_graph};
+        use tir_core::{ParamKind, Unit};
+        let reg = tir_nodes::shared_registry();
+        let repo_scenes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes");
+        for s in all_scenes() {
+            let dir = tempfile::tempdir().unwrap();
+            let p = build_scene(s.slug, dir.path()).unwrap();
+            let g = normalised_graph(&p.graph, &reg);
+            assert!(
+                (3..=5).contains(&p.promoted.len()),
+                "{}: {} sliders",
+                s.slug,
+                p.promoted.len()
+            );
+            for pr in &p.promoted {
+                let what = format!("{}: slider {}", s.slug, pr.label);
+                assert!(
+                    !pr.label.is_empty() && !pr.help.is_empty(),
+                    "{what}: no help"
+                );
+                assert!(
+                    matches!(pr.unit, Unit::Metres | Unit::Degrees | Unit::Years),
+                    "{what}: {:?} is not a world unit",
+                    pr.unit
+                );
+                let node = g
+                    .node(pr.node)
+                    .unwrap_or_else(|_| panic!("{what}: no node"));
+                let ps = reg
+                    .schema(&node.type_id)
+                    .and_then(|sc| sc.param_schema(&pr.param))
+                    .unwrap_or_else(|| panic!("{what}: {} has no {}", node.type_id, pr.param));
+                let ParamKind::Float { min, max, .. } = ps.kind else {
+                    panic!("{what}: not a number")
+                };
+                assert!(
+                    min <= pr.min && pr.min < pr.max && pr.max <= max,
+                    "{what}: {}..{} outside {min}..{max}",
+                    pr.min,
+                    pr.max
+                );
+                let v = node.params[&pr.param].as_f32();
+                assert!(
+                    (pr.min..=pr.max).contains(&v),
+                    "{what}: value {v} off the slider"
+                );
+            }
+            let lessons = load_lessons(&p).unwrap();
+            assert_eq!(lessons.len(), 1, "{}", s.slug);
+            for (name, l) in &lessons {
+                assert_eq!(name, SCENE_LESSON);
+                assert!((2..=4).contains(&l.steps.len()), "{}: steps", s.slug);
+                check_lesson(&p, l, &reg).unwrap_or_else(|e| panic!("{}/{name}: {e}", s.slug));
+            }
+            // Only the lesson that is compiled in may sit in the shipped folder.
+            let shipped: Vec<_> =
+                std::fs::read_dir(repo_scenes.join(format!("{}.tir/lessons", s.slug)))
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+            assert_eq!(shipped, [SCENE_LESSON], "{}", s.slug);
         }
     }
 }

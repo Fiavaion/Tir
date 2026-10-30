@@ -1,1 +1,26 @@
-sliders = []
+[[sliders]]
+node = 1
+param = "height"
+label = "Relief"
+min = 40.0
+max = 300.0
+unit = "Metres"
+help = "Height from the lowest hollows to the highest knolls."
+
+[[sliders]]
+node = 1
+param = "scale"
+label = "Hollow size"
+min = 800.0
+max = 5000.0
+unit = "Metres"
+help = "Width of the hollows and knolls."
+
+[[sliders]]
+node = 2
+param = "age"
+label = "Erosion age"
+min = 10000.0
+max = 300000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."

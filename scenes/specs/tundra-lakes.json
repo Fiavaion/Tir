@@ -83,4 +83,11 @@
    2
   ]
  ]
-}
+,
+ "promoted": [
+  {"node": "noise", "param": "height", "label": "Relief", "min": 40, "max": 300, "unit": "Metres", "help": "Height from the lowest hollows to the highest knolls."},
+  {"node": "noise", "param": "scale", "label": "Hollow size", "min": 800, "max": 5000, "unit": "Metres", "help": "Width of the hollows and knolls."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 10000, "max": 300000, "unit": "Years", "help": "How long rain and rivers have worked on the land."}],
+ "lesson": {"title": "Tundra Lakes: water with nowhere to go", "steps": [
+  {"kind": "predict", "prompt": "What will happen if the land is flatter (Height 70 on Fractal Noise)?", "options": ["The lakes spread and join into a maze of water", "The lakes dry up", "Nothing changes"], "answer": 0, "explain": "Under the tundra the ground is frozen all year round (permafrost), so water cannot soak away, and the uneven ground left by the ice sheets has few rivers to drain it. The flatter the land, the more of it is lake.", "set": ["noise", "height", 70]},
+  {"kind": "modify", "prompt": "Make the land hillier: Relief 200 m or more. Only the deepest hollows still hold water.", "hints": ["Relief is the Height on the Fractal Noise node."], "check": ["noise", "height", 200, null], "solution": 200}]}}

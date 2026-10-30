@@ -1,0 +1,54 @@
+title = "Erg Sand Sea: reading the wind"
+
+[[steps]]
+kind = "predict"
+prompt = "The wind pushes sand up the gentle back of a dune; at the crest it avalanches down the steep slip face. What will happen if the wind turns right round (Direction 240° on the big Dunes)?"
+options = [
+    "The steep faces flip to the other side of every crest",
+    "The dunes grow taller",
+    "Nothing changes",
+]
+answer = 0
+explain = "The slip face is always on the downwind side, so you can read the wind from a dune field."
+
+[steps.action]
+op = "set_param"
+node = 1
+name = "direction"
+old = 60
+new = 240.0
+
+[[steps]]
+kind = "predict"
+prompt = "Long ridges like these grow where there is plenty of sand. What do dunes look like where sand is scarce? Set the big dunes to the barchan form."
+options = [
+    "Long ridges along the wind",
+    "Separate crescents with their horns pointing downwind",
+    "Star-shaped pyramids",
+]
+answer = 1
+explain = "Barchans are islands of sand moving over bare ground. Their thin horns move faster than the thick middle, so they point downwind."
+
+[steps.action]
+op = "set_param"
+node = 1
+name = "form"
+old = "transverse"
+new = "barchan"
+
+[[steps]]
+kind = "modify"
+prompt = "Make the big dunes 150 m tall or more."
+hints = [
+    "Dune height is the Height on the first Dunes node.",
+]
+
+[steps.check]
+node = 1
+param = "height"
+min = 150.0
+
+[steps.solution]
+node = 1
+param = "height"
+value = 160.0

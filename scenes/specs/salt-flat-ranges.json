@@ -191,4 +191,12 @@
    2
   ]
  ]
-}
+,
+ "promoted": [
+  {"node": "r1", "param": "height", "label": "First range height", "min": 400, "max": 2500, "unit": "Metres", "help": "Height of the first mountain range."},
+  {"node": "r2", "param": "height", "label": "Second range height", "min": 400, "max": 2500, "unit": "Metres", "help": "Height of the second mountain range."},
+  {"node": "noise", "param": "height", "label": "Ruggedness", "min": 100, "max": 900, "unit": "Metres", "help": "Height of the rough peaks along the ranges."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."}],
+ "lesson": {"title": "Salt Flat and Ranges: a basin with no way out", "steps": [
+  {"kind": "predict", "prompt": "Water runs into this basin from the ranges but has no outlet. What will happen if you bypass the Clamp that levels the basin floor?", "options": ["The ranges get taller", "The basin drains away", "The floor is no longer flat: the lowest hollows flood and the rest is bare ground"], "answer": 2, "explain": "In a dry basin with no outlet, water evaporates and leaves its salt behind. Each flood spreads a thin layer of mud and salt, keeping the floor flat. The Clamp stands in for that levelling.", "bypass": "pan"},
+  {"kind": "modify", "prompt": "Streams from the ranges drop their gravel where they reach the basin, building fans. Give them longer: Erosion age 300 000 years or more.", "hints": ["Erosion age is the Age on the Erosion node."], "check": ["erosion", "age", 300000, null], "solution": 300000}]}}

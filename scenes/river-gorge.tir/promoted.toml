@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 6
+param = "high"
+label = "Gorge depth"
+min = 400.0
+max = 900.0
+unit = "Metres"
+help = "How deep the river has cut below the old plain."
+
+[[sliders]]
+node = 7
+param = "strength"
+label = "Meander bend"
+min = 0.0
+max = 4000.0
+unit = "Metres"
+help = "How far the river loops from side to side."
+
+[[sliders]]
+node = 14
+param = "age"
+label = "Erosion age"
+min = 30000.0
+max = 400000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."
+
+[[sliders]]
+node = 17
+param = "width"
+label = "River width"
+min = 20.0
+max = 150.0
+unit = "Metres"
+help = "Width of the river."

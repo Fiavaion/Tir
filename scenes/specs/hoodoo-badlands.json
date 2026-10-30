@@ -118,4 +118,12 @@
    2
   ]
  ]
-}
+,
+ "promoted": [
+  {"node": "noise", "param": "height", "label": "Relief", "min": 100, "max": 700, "unit": "Metres", "help": "Height from the lowest gully floor to the highest ridge."},
+  {"node": "strata", "param": "thickness", "label": "Layer thickness", "min": 3, "max": 40, "unit": "Metres", "help": "Thickness of the soft and hard bands."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 400000, "unit": "Years", "help": "How long storms have cut the gullies."},
+  {"node": "erosion", "param": "talus", "label": "Steepest slope", "min": 30, "max": 70, "unit": "Degrees", "help": "The steepest the gullied rock can stand."}],
+ "lesson": {"title": "Hoodoo Badlands: soft rock and storms", "steps": [
+  {"kind": "predict", "prompt": "Strata tells Erosion which bands are hard and which are soft. What will happen if you disconnect Strata from Erosion?", "options": ["The land becomes flat", "The hard caps and ledges vanish and the slopes wear evenly", "Rivers fill the gullies"], "answer": 1, "explain": "Hoodoos stand where a hard cap shelters the soft rock beneath from the rain. With every band equally soft, no caps are left.", "disconnect": ["strata", 0, "erosion", 1]},
+  {"kind": "modify", "prompt": "Badlands form in soft clay and mudstone with few plants to hold it, and every storm cuts the gullies deeper. Give the storms longer: Erosion age 300 000 years or more.", "hints": ["Erosion age is the Age on the Erosion node."], "check": ["erosion", "age", 300000, null], "solution": 300000}]}}

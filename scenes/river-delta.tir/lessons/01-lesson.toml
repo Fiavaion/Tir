@@ -1,0 +1,36 @@
+title = "River Delta: where a river meets the sea"
+
+[[steps]]
+kind = "predict"
+prompt = "A delta is very flat. What will happen if the plain rises only 20 m over 8 km instead of 70 m (Rise on Slope Ramp)?"
+options = [
+    "The rivers dry up",
+    "The delta grows into hills",
+    "The sea spreads far inland over the low plain",
+]
+answer = 2
+explain = "A river slows as it reaches the sea and drops its sand and mud, building land only just above sea level. That is why deltas such as the Nile and the Ganges flood so easily when the sea rises."
+
+[steps.action]
+op = "set_param"
+node = 1
+name = "rise"
+old = 70
+new = 20.0
+
+[[steps]]
+kind = "modify"
+prompt = "The deposits block the channels, so the river splits into branches that spread across the delta. Make the Channel width 120 m or more."
+hints = [
+    "Channel width is the Width on the Rivers node.",
+]
+
+[steps.check]
+node = 5
+param = "width"
+min = 120.0
+
+[steps.solution]
+node = 5
+param = "width"
+value = 130.0

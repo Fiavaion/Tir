@@ -6,7 +6,7 @@ Open any of them from the start picker, or with `tir new my.tir --recipe <name>`
 
 Back to: [Getting started](getting-started.md) · [Teacher's guide](teachers-guide.md)
 
-The tips use node and parameter names as they appear in the graph. Select a node to see its parameters in the panel on the right. Scenes have no sliders, so you change them in the graph.
+The tips use node and parameter names as they appear in the graph. Select a node to see its parameters in the panel on the right. Every Scene also opens in the Simple view with three to five sliders (in metres, degrees or years) for the things that matter most in that landform, and has one short lesson on how it formed. The [Teacher's guide](teachers-guide.md#scene-lessons) lists them.
 
 ## Recipes
 

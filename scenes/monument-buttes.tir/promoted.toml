@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 4
+param = "top"
+label = "Butte height"
+min = 150.0
+max = 600.0
+unit = "Metres"
+help = "Height of the butte tops."
+
+[[sliders]]
+node = 7
+param = "thickness"
+label = "Rock layer thickness"
+min = 5.0
+max = 80.0
+unit = "Metres"
+help = "Thickness of the hard and soft rock layers."
+
+[[sliders]]
+node = 4
+param = "apron"
+label = "Scree slope"
+min = 20.0
+max = 45.0
+unit = "Degrees"
+help = "Angle of the scree slopes below the cliffs."
+
+[[sliders]]
+node = 8
+param = "age"
+label = "Erosion age"
+min = 30000.0
+max = 400000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."

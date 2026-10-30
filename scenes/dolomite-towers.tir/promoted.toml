@@ -1,1 +1,44 @@
-sliders = []
+[[sliders]]
+node = 4
+param = "top"
+label = "Wall top height"
+min = 1400.0
+max = 2800.0
+unit = "Metres"
+help = "Height of the tops of the rock walls."
+
+[[sliders]]
+node = 9
+param = "thickness"
+label = "Rock layer thickness"
+min = 10.0
+max = 150.0
+unit = "Metres"
+help = "Thickness of the hard and soft rock layers."
+
+[[sliders]]
+node = 4
+param = "apron"
+label = "Scree slope"
+min = 25.0
+max = 45.0
+unit = "Degrees"
+help = "Angle of the scree piles at the foot of the walls."
+
+[[sliders]]
+node = 10
+param = "age"
+label = "Erosion age"
+min = 30000.0
+max = 400000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."
+
+[[sliders]]
+node = 13
+param = "snow_line"
+label = "Snow line"
+min = 1500.0
+max = 4000.0
+unit = "Metres"
+help = "Snow lies above this height."

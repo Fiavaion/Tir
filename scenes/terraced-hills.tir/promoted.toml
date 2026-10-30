@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 4
+param = "step"
+label = "Step height"
+min = 3.0
+max = 30.0
+unit = "Metres"
+help = "Height of each terrace step."
+
+[[sliders]]
+node = 1
+param = "height"
+label = "Hill height"
+min = 150.0
+max = 800.0
+unit = "Metres"
+help = "Height from the valley floors to the hilltops."
+
+[[sliders]]
+node = 4
+param = "min_slope"
+label = "Flattest terraced slope"
+min = 0.0
+max = 30.0
+unit = "Degrees"
+help = "Ground gentler than this is left without terraces."
+
+[[sliders]]
+node = 3
+param = "age"
+label = "Erosion age"
+min = 20000.0
+max = 200000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."
