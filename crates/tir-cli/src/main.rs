@@ -56,6 +56,10 @@ enum Cmd {
         /// Build even when the size looks too big for this computer's memory.
         #[arg(long)]
         ignore_memory: bool,
+        /// Size in Unreal: a factor of real size (0.25), a width (4km, 1500m) or `real`.
+        /// Shrinks the landscape evenly, heights included; default: the project's setting.
+        #[arg(long)]
+        scale: Option<String>,
     },
     /// Build and hand the terrain to a running Unreal editor through the file bridge
     /// (~/Documents/Tir/Bridge/<layer>; run tir_bridge.py in Unreal to receive it).
@@ -77,6 +81,10 @@ enum Cmd {
         /// materials.toml.
         #[arg(long)]
         starter_material: bool,
+        /// Size in Unreal: a factor of real size (0.25), a width (4km, 1500m) or `real`.
+        /// Shrinks the landscape evenly, heights included; default: the project's setting.
+        #[arg(long)]
+        scale: Option<String>,
     },
     /// Ask the running Unreal editor for its landscape heights (answered through the bridge;
     /// read with an Unreal Landscape In node or `tir pull-show`).
@@ -195,6 +203,14 @@ enum Cmd {
     },
 }
 
+/// `--scale` overrides the project's "Size in Unreal" for this run (the project is not saved).
+fn set_scale(p: &mut Project, scale: Option<&str>) -> Result<()> {
+    if let Some(s) = scale {
+        p.meta.ue.scale = tir_cli::ue_scale::parse(s, p.meta.extent.size_m[0])?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Snapshot {
@@ -281,8 +297,10 @@ fn main() -> Result<()> {
             no_layers,
             starter_material,
             ignore_memory,
+            scale,
         } => {
             let mut p = Project::load(&project)?;
+            set_scale(&mut p, scale.as_deref())?;
             if let Some(e) = &p.materials_error {
                 eprintln!(
                     "warning: the landscape material could not be read and is left out ({e})"
@@ -347,8 +365,10 @@ fn main() -> Result<()> {
             fit,
             no_layers,
             starter_material,
+            scale,
         } => {
             let mut p = Project::load(&project)?;
+            set_scale(&mut p, scale.as_deref())?;
             if let Some(e) = &p.materials_error {
                 eprintln!(
                     "warning: the landscape material could not be read and is left out ({e})"
@@ -379,6 +399,12 @@ fn main() -> Result<()> {
                 rep.seconds,
                 rep.bridge_dir.display()
             );
+            if p.meta.ue.scale != 1.0 {
+                println!(
+                    "size in Unreal: {}",
+                    tir_cli::ue_scale::describe(p.meta.ue.scale, p.meta.extent.size_m[0])
+                );
+            }
             if !rep.layers.is_empty() {
                 println!("material layers: {}", rep.layers.join(", "));
             }

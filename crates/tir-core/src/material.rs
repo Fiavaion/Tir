@@ -71,6 +71,11 @@ pub struct MaterialLayer {
     /// Height-blend contrast, 0 = soft, 1 = crisp.
     #[serde(default = "half")]
     pub sharpness: f32,
+    /// Project the textures from the sides too (triplanar), so cliffs show no stretched
+    /// streaks. Absent means automatic: on for a layer whose mask is Rock or Scree (see
+    /// [`MaterialLayer::triplanar`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triplanar: Option<bool>,
 }
 
 fn default_tiling() -> f32 {
@@ -85,6 +90,10 @@ fn one() -> f32 {
 fn half() -> f32 {
     0.5
 }
+
+/// The starter Rock's roughness multiplier: its map averages about 0.5, too shiny for rock;
+/// 1.6 makes it about 0.8, matte as dry rock is.
+pub const STARTER_ROCK_ROUGHNESS: f32 = 1.6;
 
 /// Project-relative paths of the starter textures: `(layer, slot, path)`.
 pub const STARTER_TEXTURES: [(&str, &str, &str); 9] = [
@@ -126,7 +135,18 @@ impl MaterialLayer {
             roughness_scale: 1.0,
             blend: Blend::Weight,
             sharpness: 0.5,
+            triplanar: None,
         }
+    }
+
+    /// Whether Unreal projects this layer's textures from the sides as well as from above:
+    /// the layer's own choice, else on when its mask takes Rock or Scree from the surface
+    /// model (steep ground, where a top-down projection streaks).
+    pub fn triplanar(&self) -> bool {
+        self.triplanar.unwrap_or_else(|| match &self.mask {
+            LayerMask::Surface { surface } => surface.iter().any(|s| s == "Rock" || s == "Scree"),
+            LayerMask::Node { .. } => false,
+        })
     }
 
     /// One of the starter layers with its starter textures and surface mask.
@@ -144,7 +164,7 @@ impl MaterialLayer {
     }
 
     /// Which field differs from `other`, in a fixed order; used to merge drags into one step.
-    fn changed_fields(&self, other: &MaterialLayer) -> [bool; 10] {
+    fn changed_fields(&self, other: &MaterialLayer) -> [bool; 11] {
         [
             self.name != other.name,
             self.mask != other.mask,
@@ -156,6 +176,7 @@ impl MaterialLayer {
             self.roughness_scale != other.roughness_scale,
             self.blend != other.blend,
             self.sharpness != other.sharpness,
+            self.triplanar != other.triplanar,
         ]
     }
 }
@@ -171,7 +192,10 @@ impl Materials {
         Materials {
             layers: vec![
                 MaterialLayer::starter("Grass", &["Grass", "Soil", "Riverbed", "Sand"], 4.0),
-                MaterialLayer::starter("Rock", &["Rock", "Scree"], 8.0),
+                MaterialLayer {
+                    roughness_scale: STARTER_ROCK_ROUGHNESS,
+                    ..MaterialLayer::starter("Rock", &["Rock", "Scree"], 8.0)
+                },
                 MaterialLayer::starter("Snow", &["Snow"], 6.0),
             ],
         }
@@ -287,6 +311,35 @@ mod tests {
         want.sort();
         assert_eq!(all, want);
         assert_eq!(m.clone().sanitised(), Some(m));
+    }
+
+    #[test]
+    fn rock_wraps_round_cliffs_and_is_matte_by_default() {
+        let m = Materials::starter();
+        let wrap: Vec<bool> = m.layers.iter().map(|l| l.triplanar()).collect();
+        assert_eq!(wrap, [false, true, false]);
+        assert_eq!(m.layers[1].roughness_scale, STARTER_ROCK_ROUGHNESS);
+        assert_eq!(m.layers[0].roughness_scale, 1.0, "grass is unchanged");
+        // Automatic, so a materials.toml written before the setting existed gets it too.
+        let old: Materials = serde_json::from_str(
+            r#"{"layer": [{"name": "Cliff", "mask": {"surface": ["Scree"]}}]}"#,
+        )
+        .unwrap();
+        assert!(old.layers[0].triplanar.is_none() && old.layers[0].triplanar());
+        // An explicit choice wins either way, and the automatic one is not written out.
+        let mut l = m.layers[1].clone();
+        l.triplanar = Some(false);
+        assert!(!l.triplanar());
+        let mut g = m.layers[0].clone();
+        g.triplanar = Some(true);
+        assert!(g.triplanar());
+        assert!(!serde_json::to_string(&m).unwrap().contains("triplanar"));
+        let mut graph_mask = MaterialLayer::new("Moss");
+        graph_mask.mask = LayerMask::Node {
+            node: NodeId(3),
+            pin: 0,
+        };
+        assert!(!graph_mask.triplanar());
     }
 
     #[test]

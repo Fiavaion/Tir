@@ -144,6 +144,40 @@ check("Tir's new values still go where the student left them",
       t.set_student_params(mi, {"layers": [layer(tiling_m=6.0, roughness_scale=0.7)]}) and
       mi.overrides["Grass Roughness"] == 0.7)
 
+# The far tiling and the distance and macro values follow the same rule.
+far_base = Base("/Game/Tir/Materials/M_TirLandscape_d", dict(params, **{"Grass Far Tiling (m)": 32.0},
+                **dict(t.DISTANCE_PARAMS)), {"Grass Tint": [1.0, 1.0, 1.0]})
+mi2 = Instance("/Game/Tir/Materials/MI_Tir_Far_abcdef", far_base)
+check("far tiling and distance values are sent", t.set_student_params(mi2, {"layers": [layer()]}) == [] and
+      mi2.overrides["Grass Far Tiling (m)"] == 4.0 * t.FAR_TILING_FACTOR and
+      all(mi2.overrides[n] == v for n, v in t.DISTANCE_PARAMS))
+mi2.overrides["Macro Strength"] = 0.6
+mi2.overrides["Grass Far Tiling (m)"] = 100.0
+warnings = t.set_student_params(mi2, {"layers": [layer(tiling_m=5.0)]})
+check("the student's macro strength and far tiling are kept, and warned",
+      mi2.overrides["Macro Strength"] == 0.6 and mi2.overrides["Grass Far Tiling (m)"] == 100.0 and
+      len(warnings) == 2 and mi2.overrides["Grass Tiling (m)"] == 5.0)
+
+# "Size in Unreal": the sidecar at Unreal's size, heights included, applied once only.
+side = {"extent": {"origin_m": [0, 0], "size_m": [9000.0, 9000.0]}, "height_min_m": 100.0, "height_max_m": 1200.0,
+        "ue": {"xy_scale": 446.4, "z_scale": 214.9, "location_z_cm": 65000.0, "height_min_m": 100.0,
+               "height_max_m": 1200.0, "raw_zero_m": 650.0, "scale": 0.25,
+               "material": {"layers": [{"tiling_m": 4.0}]}}}
+w = t.world_meta(side)
+check("scaled across and up", w["extent"]["size_m"] == [2250.0, 2250.0] and w["height_max_m"] == 300.0 and
+      w["ue"]["z_scale"] == 214.9 * 0.25 and w["ue"]["location_z_cm"] == 16250.0 and w["ue"]["xy_scale"] == 111.6)
+check("tiling stays in real metres", w["ue"]["material"]["layers"][0]["tiling_m"] == 4.0)
+check("the sidecar itself is untouched", side["extent"]["size_m"] == [9000.0, 9000.0])
+check("applying it twice changes nothing", t.world_meta(w) == w)
+real = {"extent": {"size_m": [10.0, 10.0]}, "height_min_m": 0.0, "height_max_m": 1.0, "ue": {}}
+check("no scale is real size", t.world_meta(real) is real)
+for bad in (0.0, -1.0, float("nan"), True, "0.5", 100.0):
+    try:
+        t.world_meta(dict(real, ue={"scale": bad}))
+        check("refuses scale %r" % (bad,), False)
+    except ValueError:
+        check("refuses scale %r" % (bad,), True)
+
 # 4. A push without a material switches a Tir-owned textured material back to the simple one, with a note.
 t.ensure_material = lambda: "SIMPLE"
 

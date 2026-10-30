@@ -69,6 +69,49 @@ pub(crate) fn build_copy(project: &Project, staging: Option<PathBuf>) -> Project
     p
 }
 
+/// "Size in Unreal", the project's own setting (saved with it): real size, a preset width or a
+/// free factor. The terrain shrinks evenly, heights included; texture tiling stays in real
+/// metres. `salt` keeps the widgets apart when two windows show it.
+pub(crate) fn size_control(ui: &mut egui::Ui, core: &mut crate::Core, salt: &str) {
+    let width = core.project.meta.extent.size_m[0];
+    let mut scale = core.project.meta.ue.scale;
+    ui.horizontal(|ui| {
+        ui.label("Size in Unreal").on_hover_text(
+            "Shrink the landscape evenly, heights included, so it is quicker to walk round \
+             while testing. Texture tiling stays in real metres. Saved with the project.",
+        );
+        egui::ComboBox::from_id_salt(("ue-size", salt))
+            .selected_text(tir_cli::ue_scale::describe(scale, width))
+            .show_ui(ui, |ui| {
+                for (label, f) in tir_cli::ue_scale::presets(width) {
+                    ui.selectable_value(&mut scale, f, label);
+                }
+            });
+        ui.add(
+            egui::DragValue::new(&mut scale)
+                .range(tir_project::MIN_UE_SCALE..=tir_project::MAX_UE_SCALE)
+                .speed(0.005)
+                .max_decimals(3)
+                .prefix("× "),
+        )
+        .on_hover_text("A free factor: 0.5 is half size, 1 is real size");
+    });
+    if scale != core.project.meta.ue.scale && tir_cli::ue_scale::valid(scale) {
+        core.project.meta.ue.scale = scale;
+        core.mark_changed();
+    }
+}
+
+/// The window's first line: how Tír's metres map to Unreal's.
+fn units_line(scale: f32) -> String {
+    let base = "The terrain goes onto its own edit layer; your sculpting stays untouched.";
+    if scale == 1.0 {
+        format!("1 m in Tír = 1 m in Unreal. {base}")
+    } else {
+        format!("1 m in Tír = {scale:.3} m in Unreal (Size in Unreal below). {base}")
+    }
+}
+
 /// "Push 3 (1009²) written in 2.1 s", then anything left out of it.
 fn push_summary(rep: &tir_cli::PushReport) -> String {
     let mut s = format!(
@@ -187,7 +230,7 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
         .collapsible(false)
         .default_width(520.0)
         .show(ctx, |ui| {
-            ui.label("1 m in Tír = 1 m in Unreal. The terrain goes onto its own edit layer; your sculpting stays untouched.");
+            ui.label(units_line(app.core.project.meta.ue.scale));
             ui.horizontal(|ui| {
                 ui.label("Edit layer");
                 ui.text_edit_singleline(&mut app.unreal.layer);
@@ -200,6 +243,7 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                         }
                     });
             });
+            size_control(ui, &mut app.core, "send");
             crate::panels::memory_note(
                 ui,
                 &app.core.project.graph,
@@ -353,6 +397,12 @@ mod tests {
             build_copy(&saved, Some(staging.path().into())).dir,
             saved.dir
         );
+    }
+
+    #[test]
+    fn the_units_line_follows_the_size_in_unreal() {
+        assert!(units_line(1.0).starts_with("1 m in Tír = 1 m in Unreal."));
+        assert!(units_line(0.25).starts_with("1 m in Tír = 0.250 m in Unreal"));
     }
 
     #[test]

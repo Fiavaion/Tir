@@ -37,6 +37,7 @@ tint = [1.0, 1.0, 1.0]
 roughness_scale = 1.0
 blend = "weight"               # or "height" (uses albedo luminance unless a height map is given)
 sharpness = 0.5                # height blend contrast, 0..1
+triplanar = true               # optional; absent = on when the mask takes Rock or Scree
 ```
 
 **Masks**
@@ -81,22 +82,35 @@ sharpness = 0.5                # height blend contrast, 0..1
 - **`fallback` is sRGB (0–1)**, as a colour picker shows it; Unreal converts it to linear (^2.2). `tint` stays linear.
 - **`normal_convention`** is one field for the whole material: `"directx"` (the default when absent) or `"opengl"`, for which Unreal flips the green channel. Tír writes `"directx"`: the starter normals are DirectX already, and a student's own normal map is sent as it is.
 - Texture file names match `tex-<stem>.(png|jpg|jpeg|tga)`, the stem being letters, digits, `-` and `_`. Tír only accepts textures with those extensions.
+- **`triplanar`** (per layer, optional, `true`/`false`, absent = `false`): Unreal projects that layer's textures from the sides as well as from above, so steep walls show no stretched streaks. Tír resolves it before sending: the layer's own `triplanar` in `materials.toml`, else on when its mask takes Rock or Scree from the surface model (so the starter Rock has it, and so does a Rock layer in a project saved before the field existed). The panel shows it as "Wrap round cliffs". Anything but a boolean is refused.
+- The starter Rock's `roughness_scale` is 1.6 (`STARTER_ROCK_ROUGHNESS`): its roughness map averages about 0.5, which read shiny; 1.6 makes it about 0.8. Grass and Snow stay at 1.0.
+
+### Size in Unreal (`ue.scale`)
+
+- `ue.scale` is a plain factor, 0.01 to 10, written only when it is not 1 (a real-size push is byte-identical to one from before the field existed; an absent field reads as 1). Tír's per-project setting is `[ue] scale` in `project.toml` (absent = 1), shown as "Size in Unreal" in the Send to Unreal and Build windows with presets (real size; 4, 2 and 1 km across when smaller than the terrain) and a free factor. `tir push`/`tir build --scale` take a factor (`0.25`), a width (`4km`, `1500m`) or `real` for one run.
+- Every other number in the sidecar stays at real size (extent, heights, `xy_scale`, `z_scale`, `location_z_cm`), and the height image is the same bytes at any scale. Unreal applies the factor to all of them before importing (`world_meta` in `tir_import.py`): X, Y and Z shrink together, and the actor's Z location moves with the heights. The cheat sheet prints the scaled numbers.
+- **Tiling stays in real metres** on the scaled landscape: `tiling_m` is not scaled. Unreal turns landscape coordinates into metres with the landscape's own quad size, so a 4 m grass texture repeats every 4 Unreal metres on a 1 km landscape as on a 9 km one: the ground looks right to someone walking on it, which is what the smaller landscape is for. The distance and macro parameters below are Unreal metres too.
+- Pulling a scaled landscape back gives heights at Unreal's size (not divided back to real size).
 - A generated sample of the whole sidecar is `docs/spikes/ue-headless/material_sidecar_sample.json` (test `crates/tir-cli/tests/materials.rs`; `TIR_BLESS=1` rewrites it). Its textures are the starter files in `assets/materials/starter/`, named by the first 16 hex digits of their SHA-256.
 
 ## Unreal side (`tir_import.py`)
 
-**Base material** `/Game/Tir/Materials/M_TirLandscape_<sig>`, where `<sig>` is a short hash of the material's structure: layer names, which maps are present, and the blend types.
+**Base material** `/Game/Tir/Materials/M_TirLandscape_<sig>`, where `<sig>` is a short hash of the material's structure: `GRAPH_VERSION` (3 since the look pass of 30 Oct evening), layer names, which maps are present, the blend types and `triplanar`.
 - Each layer has:
   - texture parameters `<L> Albedo`, `<L> Normal` and `<L> Roughness`, using shared wrap samplers so 8 layers fit;
   - `LandscapeLayerCoords` driven by `<L> Tiling (m)`;
-  - scalars `<L> Roughness` and `<L> Sharpness`, and the vector `<L> Tint`.
+  - scalars `<L> Roughness` and `<L> Sharpness`, and the vector `<L> Tint`;
+  - `<L> Far Tiling (m)` (default 8 × the tiling): the same textures at a larger repeat, faded in with camera distance, so repeats do not show from about 100 m;
+  - when `triplanar`, colour, normal and roughness sampled from above and from the two sides, blended by the world normal (weights |n|⁴); the normal map is blended as sampled, a cheap approximation that reads well on rock.
+- Material-wide parameters (group "Tir Distance"), all in Unreal metres except the strength: `Far Start (m)` 15 and `Far End (m)` 90 (where each layer fades from its tiling to its far tiling), `Macro Size (m)` 120 and `Macro Strength` 0.25 (value noise over the landscape lightens and darkens the blended colour in large patches by up to ±25 %).
+- Textures are texture-object parameters, each sampled several times through the shared wrap sampler: 8 layers still fit the sampler limit.
 - A Landscape Layer Blend combines the layers, as weight blend or height blend. Where the paint layers' weights add up to less than 1 (an import gap), the first layer fills the rest, so nothing renders black.
 - Every patch texture (height and weightmaps) is waited on until it is built (real size, not the editor's 32 × 32 placeholder) before the patch uses it; one still building after 120 s is used anyway and the ack warns that its layer may be empty.
 - The base material is built once per structure. A new structure gives a new base. A build that fails part-way is deleted, so the next push builds it again rather than reusing half a material.
 
 **Instance** `/Game/Tir/Materials/MI_Tir_<landscape label>_<hash>`, whose parent is the matching base. `<hash>` is 6 hex digits of the landscape actor's path, so two landscapes with the same label get their own instance. A landscape still using an instance from before the hash (`MI_Tir_<label>`) gets a copy of it, with the student's values and Tír's last-sent tags.
 - Tír always sets the textures.
-- For tiling, tint, roughness and sharpness, Tír sets a parameter only if the instance's value still equals what Tír sent last time. The last-sent values are stored as asset metadata tags. A value the student changed in Unreal is never overwritten, and the ack warns that the student's value was kept.
+- For tiling, far tiling, tint, roughness, sharpness and the four distance and macro parameters, Tír sets a parameter only if the instance's value still equals what Tír sent last time. The last-sent values are stored as asset metadata tags. A value the student changed in Unreal is never overwritten, and the ack warns that the student's value was kept.
 - When Tír sets a value it always writes the instance's own override, even if it equals the parent's default, so a later change of base cannot move it.
 
 **Textures** are imported to `/Game/Tir/Materials/Textures/T_tex_<hash>_<C|N|R>`, one asset per file and role, so one file used as colour and as roughness gets the right settings for each. Normal maps get normal-map compression, and roughness maps are linear (no sRGB).

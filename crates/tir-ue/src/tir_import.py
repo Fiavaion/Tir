@@ -213,6 +213,32 @@ def terrain_corner(land):
     return o.x - e.x, o.y - e.y
 
 
+# "Size in Unreal" (sidecar ue.scale, absent = 1): the factor Tir accepts (tir_project::MIN_UE_SCALE, MAX_UE_SCALE).
+MIN_SCALE, MAX_SCALE = 0.01, 10.0
+
+
+def world_meta(meta):
+    """The sidecar as Unreal builds it: a push with ue.scale s != 1 becomes the sidecar of a terrain s times the
+    size, across and up (extent, heights, Z location, scales), with scale 1. Material tiling is left alone: it is
+    applied in Unreal metres on the landscape as it stands, so textures keep their real size on a smaller
+    landscape. Applying it twice changes nothing. Raises ValueError for a scale Tir never sends."""
+    import copy
+    ue = meta["ue"]
+    s = _number(ue.get("scale", 1.0), "ue.scale", MIN_SCALE, MAX_SCALE)
+    if s == 1.0:
+        return meta
+    m = copy.deepcopy(meta)
+    m["extent"]["size_m"] = [float(v) * s for v in m["extent"]["size_m"]]
+    for k in ("height_min_m", "height_max_m"):
+        m[k] = float(m[k]) * s
+    for k in ("xy_scale", "z_scale", "location_z_cm", "height_min_m", "height_max_m", "raw_zero_m"):
+        if k in m["ue"]:
+            m["ue"][k] = float(m["ue"][k]) * s
+    m["ue"]["scale"] = 1.0
+    m["ue"]["size_in_unreal"] = s
+    return m
+
+
 def fit_landscape(land, meta):
     """Move and scale the landscape so it covers exactly the terrain's extent and Z range (explicit
     choice). Each axis is scaled from the landscape's own vertex count, since the patch is sampled
@@ -492,7 +518,20 @@ TIR_ROOT = "/Game/Tir/"
 MAT_DIR = "/Game/Tir/Materials"
 TEX_DIR = "/Game/Tir/Materials/Textures"
 # Bump when the base material's graph changes, so existing projects get a new base, not a stale one.
-GRAPH_VERSION = 2
+# 3: triplanar layers, a second larger tiling blended in with distance, macro colour variation.
+GRAPH_VERSION = 3
+# Each layer's far tiling, as a multiple of its tiling: "<L> Far Tiling (m)" starts at this many times "<L> Tiling (m)".
+FAR_TILING_FACTOR = 8.0
+# Material-wide parameters (group "Tir Distance"), in Unreal metres, with Tir's defaults. Tir sets them on the
+# instance under the keep-the-student's-value rule, like the per-layer values.
+#   Far Start/End (m): camera distance over which each layer fades from its tiling to its far tiling.
+#   Macro Size (m): size of the large patches of lighter and darker ground that break up repeats.
+#   Macro Strength: how much lighter or darker those patches are (0 = none, 0.5 = +-50 %).
+DISTANCE_PARAMS = [("Far Start (m)", 15.0), ("Far End (m)", 90.0), ("Macro Size (m)", 120.0),
+                   ("Macro Strength", 0.25)]
+# Triplanar blend sharpness: weights are |normal| to this power, so walls take the side projections and flats
+# the top one with a short blend between.
+TRIPLANAR_POWER = 4.0
 MAX_MATERIAL_LAYERS = 8
 TEXTURE_EXTS = (".png", ".jpg", ".jpeg", ".tga")
 # Name of the derived parameter Tir always sets: one landscape quad in metres (X, Y), so tiling is in metres.
@@ -570,15 +609,18 @@ def parse_material(spec, folder):
             raise ValueError("%s blend must be weight or height, got %r" % (n, out["blend"]))
         out["sharpness"] = _number(l.get("sharpness", 0.5), n + " sharpness", 0.0, 1.0)
         out["fallback"] = _rgb(l.get("fallback", [0.5, 0.5, 0.5]), n + " fallback")
+        out["triplanar"] = l.get("triplanar", False)
+        if not isinstance(out["triplanar"], bool):
+            raise ValueError("%s triplanar must be true or false, got %r" % (n, out["triplanar"]))
         layers.append(out)
     return {"normal_convention": conv, "layers": layers}
 
 
 def material_sig(spec):
-    """Short hash of the base material's structure: layer names, which maps exist, blend types."""
+    """Short hash of the base material's structure: layer names, which maps exist, blend types, triplanar."""
     import hashlib
     shape = [GRAPH_VERSION] + [[l["name"], l["albedo"] is not None, l["normal"] is not None,
-                                l["roughness"] is not None, l["blend"]] for l in spec["layers"]]
+                                l["roughness"] is not None, l["blend"], l["triplanar"]] for l in spec["layers"]]
     return hashlib.sha1(json.dumps(shape).encode()).hexdigest()[:10]
 
 
@@ -635,12 +677,16 @@ def _out(expr, *wanted):
 
 
 def build_base_material(path, spec, textures):
-    """M_TirLandscape_<sig>: per layer, textures sampled at LandscapeLayerCoords scaled to "<L> Tiling (m)",
-    times "<L> Tint"; three Landscape Layer Blends (base colour, normal, roughness), weight or height blend.
-    Height blend uses the albedo's luminance, sharpened by "<L> Sharpness". Missing maps fall back to the
-    layer's colour, a flat normal and a constant roughness. Samplers use the shared wrap sampler so all
-    8 layers x 3 maps fit. Where the paint layers' weights add up to less than 1 (an import gap), the first
-    layer fills the rest, so no pixel renders black."""
+    """M_TirLandscape_<sig>. Per layer: its textures (texture object parameters "<L> Albedo", "<L> Normal",
+    "<L> Roughness Map") sampled at "<L> Tiling (m)" up close and at "<L> Far Tiling (m)" far away, faded between
+    by camera distance ("Far Start (m)" to "Far End (m)") so repeats do not show from 100 m up; a triplanar layer
+    (rock) is projected from the sides as well as from above, so walls do not streak. Colour times "<L> Tint";
+    roughness map times "<L> Roughness". Three Landscape Layer Blends (base colour, normal, roughness), weight or
+    height blend; height blend uses the colour's luminance, sharpened by "<L> Sharpness". Missing maps fall back to
+    the layer's colour, a flat normal and a constant roughness. The blended colour is then lightened and darkened
+    in large patches ("Macro Size (m)", "Macro Strength"). All samples use the shared wrap sampler, so 8 layers fit
+    the sampler limit. Where the paint layers' weights add up to less than 1 (an import gap), the first layer fills
+    the rest, so no pixel renders black."""
     mel = unreal.MaterialEditingLibrary
     folder, name = path.rsplit("/", 1)
     mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
@@ -656,11 +702,27 @@ def build_base_material(path, spec, textures):
         if not mel.connect_material_expressions(a, out, b, pin):
             raise RuntimeError("could not connect %s.%s -> %s.%s" % (a.get_name(), out, b.get_name(), pin))
 
-    def mul(a, b, x, y, out_a="", out_b=""):
-        m = node("MaterialExpressionMultiply", x, y)
+    def op(cls, a, b, x, y, out_a="", out_b=""):
+        m = node(cls, x, y)
         link(a, m, "A", out_a)
         link(b, m, "B", out_b)
         return m
+
+    def mul(a, b, x, y, out_a="", out_b=""):
+        return op("MaterialExpressionMultiply", a, b, x, y, out_a, out_b)
+
+    def add(a, b, x, y, out_a="", out_b=""):
+        return op("MaterialExpressionAdd", a, b, x, y, out_a, out_b)
+
+    def mask(src, x, y, out="", **channels):
+        m = node("MaterialExpressionComponentMask", x, y, r=channels.get("r", False), g=channels.get("g", False),
+                 b=channels.get("b", False), a=False)
+        link(src, m, "", out)
+        return m
+
+    def scalar(name, default, x, y, group):
+        return node("MaterialExpressionScalarParameter", x, y, parameter_name=name, default_value=default,
+                    group=group)
 
     def blend_inputs():
         out = []
@@ -674,39 +736,113 @@ def build_base_material(path, spec, textures):
         return out
 
     wrap = unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS
-    coords = node("MaterialExpressionLandscapeLayerCoords", -2400, -300, mapping_scale=1.0)
-    quad = node("MaterialExpressionVectorParameter", -2400, -150, parameter_name=QUAD_PARAM,
+    X = -4200  # left edge of the shared inputs
+    # Landscape-plane metres: landscape coordinates (quads) times one quad in metres, set by Tir per landscape.
+    coords = node("MaterialExpressionLandscapeLayerCoords", X, -900, mapping_scale=1.0)
+    quad = node("MaterialExpressionVectorParameter", X, -750, parameter_name=QUAD_PARAM,
                 default_value=unreal.LinearColor(1.0, 1.0, 0.0, 0.0), group="Tir")
-    quad_rg = node("MaterialExpressionComponentMask", -2200, -150, r=True, g=True, b=False, a=False)
-    link(quad, quad_rg, "", _out(quad, "RGB"))
-    metres = mul(coords, quad_rg, -2000, -250)  # landscape coordinates in metres
+    metres = mul(coords, mask(quad, X + 200, -750, _out(quad, "RGB"), r=True, g=True), X + 400, -850)
+    # World position in metres, for the side projections; world normal weights for the triplanar blend.
+    any_tri = any(l["triplanar"] for l in spec["layers"])
+    if any_tri:
+        wp = node("MaterialExpressionWorldPosition", X, -600)
+        wpm = node("MaterialExpressionDivide", X + 200, -600, const_b=100.0)
+        link(wp, wpm, "A")
+        side_x = mask(wpm, X + 400, -650, g=True, b=True)  # seen along X: Y, Z
+        side_y = mask(wpm, X + 400, -550, r=True, b=True)  # seen along Y: X, Z
+        vn = node("MaterialExpressionVertexNormalWS", X, -450)
+        an = node("MaterialExpressionAbs", X + 200, -450)
+        link(vn, an, "")
+        pw = node("MaterialExpressionPower", X + 350, -450, const_exponent=TRIPLANAR_POWER)
+        link(an, pw, "Base")
+        ones = node("MaterialExpressionConstant3Vector", X + 350, -350, constant=unreal.LinearColor(1, 1, 1, 1))
+        total_w = op("MaterialExpressionDotProduct", pw, ones, X + 500, -400)
+        wn = op("MaterialExpressionDivide", pw, total_w, X + 650, -450)
+        tri_w = [mask(wn, X + 800, -500 + 60 * k, **{c: True}) for k, c in enumerate("rgb")]
+    # Camera distance in metres -> far fade 0..1.
+    group_d = "Tir Distance"
+    params = {n: scalar(n, v, X, -1500 + 100 * k, group_d) for k, (n, v) in enumerate(DISTANCE_PARAMS)}
+    cam = node("MaterialExpressionCameraPositionWS", X + 200, -1300)
+    wpos = node("MaterialExpressionWorldPosition", X + 200, -1200)
+    dist = op("MaterialExpressionDistance", wpos, cam, X + 400, -1250)
+    dist_m = node("MaterialExpressionDivide", X + 550, -1250, const_b=100.0)
+    link(dist, dist_m, "A")
+    past = op("MaterialExpressionSubtract", dist_m, params["Far Start (m)"], X + 700, -1250)
+    span = op("MaterialExpressionSubtract", params["Far End (m)"], params["Far Start (m)"], X + 700, -1150)
+    span1 = node("MaterialExpressionMax", X + 850, -1150, const_b=1.0)
+    link(span, span1, "A")
+    fade = node("MaterialExpressionSaturate", X + 1150, -1250)
+    link(op("MaterialExpressionDivide", past, span1, X + 1000, -1250), fade, "")
+    # Macro variation: value noise over the landscape plane, 0..1 -> 1 -+ strength.
+    size = params["Macro Size (m)"]
+    macro_uv = op("MaterialExpressionDivide", metres, size, X + 700, -1000)
+    macro_pos = node("MaterialExpressionAppendVector", X + 850, -1000)
+    link(macro_uv, macro_pos, "A")
+    link(node("MaterialExpressionConstant", X + 700, -900, r=0.0), macro_pos, "B")
+    noise = node("MaterialExpressionNoise", X + 1000, -1000, scale=1.0, levels=4, output_min=-1.0,
+                 output_max=1.0, turbulence=False,
+                 noise_function=pick(unreal.NoiseFunction, "NOISEFUNCTION_VALUE_ALU", "NOISEFUNCTION_GRADIENT_ALU"))
+    link(macro_pos, noise, "World Position")
+    swing = mul(noise, params["Macro Strength"], X + 1200, -1000)
+    macro = node("MaterialExpressionAdd", X + 1350, -1000, const_b=1.0)
+    link(swing, macro, "A")
+
     blends = {}
     for k, prop in enumerate(("base", "normal", "rough")):
         blends[prop] = node("MaterialExpressionLandscapeLayerBlend", 0, k * 400)
         blends[prop].set_editor_property("layers", blend_inputs())
-    lum_w = node("MaterialExpressionConstant3Vector", -2000, 0, constant=unreal.LinearColor(0.2126, 0.7152, 0.0722, 1))
+    lum_w = node("MaterialExpressionConstant3Vector", -2000, -300, constant=unreal.LinearColor(0.2126, 0.7152, 0.0722, 1))
     first = {}  # the first layer's (expression, output) per blend: it fills weight gaps
     for i, l in enumerate(spec["layers"]):
-        n, y = l["name"], i * 700
+        n, y = l["name"], i * 1200
         group = n
-        tiling = node("MaterialExpressionScalarParameter", -1900, y, parameter_name="%s Tiling (m)" % n,
-                      default_value=l["tiling_m"], group=group)
-        uv = node("MaterialExpressionDivide", -1700, y)
-        link(metres, uv, "A")
-        link(tiling, uv, "B")
-        maps = {}
+        tiling = scalar("%s Tiling (m)" % n, l["tiling_m"], -3400, y, group)
+        far_tiling = scalar("%s Far Tiling (m)" % n, l["tiling_m"] * FAR_TILING_FACTOR, -3400, y + 100, group)
+        objs = {}
         for k, role in enumerate(("albedo", "normal", "roughness")):
-            if l[role] is None:
-                continue
-            t = node("MaterialExpressionTextureSampleParameter2D", -1500, y + k * 220,
-                     parameter_name=texture_param_name(n, role), texture=textures[(n, role)], group=group,
-                     sampler_source=wrap, sampler_type=getattr(unreal.MaterialSamplerType, SAMPLER[role]))
-            link(uv, t, "UVs")
-            maps[role] = t
+            if l[role] is not None:
+                objs[role] = node("MaterialExpressionTextureObjectParameter", -3400, y + 250 + k * 120,
+                                  parameter_name=texture_param_name(n, role), texture=textures[(n, role)],
+                                  group=group, sampler_type=getattr(unreal.MaterialSamplerType, SAMPLER[role]))
+        uvs = {}
+
+        def plane_uvs(tile, key, x, yy):
+            """UVs per projection at this tiling: (top,) or (top, side X, side Y) for a triplanar layer."""
+            if key not in uvs:
+                planes = [metres] + ([side_x, side_y] if l["triplanar"] else [])
+                uvs[key] = [op("MaterialExpressionDivide", p, tile, x, yy + 60 * j) for j, p in enumerate(planes)]
+            return uvs[key]
+
+        def sample(role, tile, key, out, x, yy):
+            """(expression, output) of this layer's `role` at one tiling, triplanar-blended when the layer is."""
+            got = []
+            for j, uv in enumerate(plane_uvs(tile, key, x - 300, yy)):
+                t = node("MaterialExpressionTextureSample", x, yy + 160 * j, sampler_source=wrap,
+                         sampler_type=getattr(unreal.MaterialSamplerType, SAMPLER[role]))
+                link(objs[role], t, "Tex")
+                link(uv, t, "UVs")
+                got.append(t)
+            if len(got) == 1:
+                return got[0], out
+            # top weight is the normal's Z; side X its X; side Y its Y.
+            acc = mul(got[0], tri_w[2], x + 200, yy, out)
+            for t, w in ((got[1], tri_w[0]), (got[2], tri_w[1])):
+                acc = add(acc, mul(t, w, x + 200, yy + 80, out), x + 350, yy)
+            return acc, ""
+
+        def near_far(role, out, x, yy):
+            a, ao = sample(role, tiling, "near", out, x, yy)
+            b, bo = sample(role, far_tiling, "far", out, x, yy + 500)
+            lp = node("MaterialExpressionLinearInterpolate", x + 550, yy)
+            link(a, lp, "A", ao)
+            link(b, lp, "B", bo)
+            link(fade, lp, "Alpha")
+            return lp, ""
+
         tint = node("MaterialExpressionVectorParameter", -1200, y, parameter_name="%s Tint" % n,
                     default_value=unreal.LinearColor(l["tint"][0], l["tint"][1], l["tint"][2], 1.0), group=group)
-        if "albedo" in maps:
-            colour, colour_out = maps["albedo"], "RGB"
+        if "albedo" in objs:
+            colour, colour_out = near_far("albedo", "RGB", -2800, y)
         else:
             # The sidecar's fallback is the mean albedo in sRGB, as in Tir's colour model.
             fb = [c ** 2.2 for c in l["fallback"]]
@@ -715,16 +851,16 @@ def build_base_material(path, spec, textures):
             colour_out = _out(colour, "RGB")
         base = mul(colour, tint, -1000, y, colour_out, _out(tint, "RGB"))
         link(base, blends["base"], "Layer " + n)
-        if "normal" in maps:
-            normal = (maps["normal"], "RGB")
+        if "normal" in objs:
+            normal = near_far("normal", "RGB", -2800, y + 300)
         else:
             normal = (node("MaterialExpressionConstant3Vector", -1000, y + 200,
                            constant=unreal.LinearColor(0, 0, 1, 1)), "")
         link(normal[0], blends["normal"], "Layer " + n, normal[1])
-        rscale = node("MaterialExpressionScalarParameter", -1200, y + 400, parameter_name="%s Roughness" % n,
-                      default_value=l["roughness_scale"], group=group)
-        if "roughness" in maps:
-            rough = mul(maps["roughness"], rscale, -1000, y + 400, "R")
+        rscale = scalar("%s Roughness" % n, l["roughness_scale"], -1200, y + 400, group)
+        if "roughness" in objs:
+            rmap, rout = sample("roughness", tiling, "near", "R", -2800, y + 900)
+            rough = mul(rmap, rscale, -1000, y + 400, rout)
         else:
             rough = node("MaterialExpressionMultiply", -1000, y + 400, const_a=0.85)
             link(rscale, rough, "B")
@@ -733,11 +869,10 @@ def build_base_material(path, spec, textures):
             first = {"base": (base, ""), "normal": normal, "rough": (rough, "")}
         if l["blend"] == "height":
             # height = saturate((luminance - 0.5) * (1 + 15 * sharpness) + 0.5)
-            sharp = node("MaterialExpressionScalarParameter", -1200, y + 550, parameter_name="%s Sharpness" % n,
-                         default_value=l["sharpness"], group=group)
-            if "albedo" in maps:
+            sharp = scalar("%s Sharpness" % n, l["sharpness"], -1200, y + 550, group)
+            if "albedo" in objs:
                 lum = node("MaterialExpressionDotProduct", -1000, y + 550)
-                link(maps["albedo"], lum, "A", "RGB")
+                link(colour, lum, "A", colour_out)
                 link(lum_w, lum, "B")
             else:
                 lum = node("MaterialExpressionConstant", -1000, y + 550, r=0.5)
@@ -774,9 +909,9 @@ def build_base_material(path, spec, textures):
                                      ("rough", unreal.MaterialProperty.MP_ROUGHNESS))):
         src, out = first[prop]
         fill = mul(src, gap, 400, k * 400 + 200, out)
-        filled = node("MaterialExpressionAdd", 600, k * 400)
-        link(blends[prop], filled, "A")
-        link(fill, filled, "B")
+        filled = add(blends[prop], fill, 600, k * 400)
+        if prop == "base":
+            filled = mul(filled, macro, 800, 0)
         mel.connect_material_property(filled, "", pin)
     mel.recompile_material(mat)
     save_asset(mat)
@@ -798,8 +933,9 @@ def _fmt(v):
 
 
 def set_student_params(mi, spec):
-    """Tiling, tint, roughness and sharpness: set each only when the instance still holds what Tir sent last
-    time (stored as asset metadata tags), or on the first send. A value the student changed is kept.
+    """Tiling, far tiling, tint, roughness, sharpness and the distance and macro values: set each only when the
+    instance still holds what Tir sent last time (stored as asset metadata tags), or on the first send. A value the
+    student changed is kept.
     Tir always writes the instance's own override, even when it equals the parent's default: a value left to
     the parent would change under the student when a later push swaps the parent for another base.
     Returns warnings."""
@@ -807,37 +943,38 @@ def set_student_params(mi, spec):
     scalars = set(str(n) for n in mel.get_scalar_parameter_names(mi))
     vectors = set(str(n) for n in mel.get_vector_parameter_names(mi))
     warnings = []
+    wanted = list(DISTANCE_PARAMS)
     for l in spec["layers"]:
         n = l["name"]
-        wanted = [("%s Tiling (m)" % n, l["tiling_m"]), ("%s Tint" % n, l["tint"]),
-                  ("%s Roughness" % n, l["roughness_scale"])]
+        wanted += [("%s Tiling (m)" % n, l["tiling_m"]), ("%s Far Tiling (m)" % n, l["tiling_m"] * FAR_TILING_FACTOR),
+                   ("%s Tint" % n, l["tint"]), ("%s Roughness" % n, l["roughness_scale"])]
         if l["blend"] == "height":
             wanted.append(("%s Sharpness" % n, l["sharpness"]))
-        for param, value in wanted:
-            vector = isinstance(value, list)
-            if param not in (vectors if vector else scalars):
-                continue
+    for param, value in wanted:
+        vector = isinstance(value, list)
+        if param not in (vectors if vector else scalars):
+            continue
+        if vector:
+            c = mel.get_material_instance_vector_parameter_value(mi, param)
+            have = [c.r, c.g, c.b]
+        else:
+            have = mel.get_material_instance_scalar_parameter_value(mi, param)
+        tag = "%s.%s" % (SENT_TAG, param)
+        last = eal.get_metadata_tag(mi, tag)
+        try:
+            last = json.loads(last) if last else None
+        except ValueError:
+            last = None
+        if last is None or _same(have, last):
             if vector:
-                c = mel.get_material_instance_vector_parameter_value(mi, param)
-                have = [c.r, c.g, c.b]
+                mel.set_material_instance_vector_parameter_value(
+                    mi, param, unreal.LinearColor(value[0], value[1], value[2], 1.0))
             else:
-                have = mel.get_material_instance_scalar_parameter_value(mi, param)
-            tag = "%s.%s" % (SENT_TAG, param)
-            last = eal.get_metadata_tag(mi, tag)
-            try:
-                last = json.loads(last) if last else None
-            except ValueError:
-                last = None
-            if last is None or _same(have, last):
-                if vector:
-                    mel.set_material_instance_vector_parameter_value(
-                        mi, param, unreal.LinearColor(value[0], value[1], value[2], 1.0))
-                else:
-                    mel.set_material_instance_scalar_parameter_value(mi, param, value)
-            elif not _same(have, value):
-                warnings.append("kept your %s = %s in %s (Tir sent %s)" % (param, _fmt(have), mi.get_name(),
-                                                                         _fmt(value)))
-            eal.set_metadata_tag(mi, tag, json.dumps(value))
+                mel.set_material_instance_scalar_parameter_value(mi, param, value)
+        elif not _same(have, value):
+            warnings.append("kept your %s = %s in %s (Tir sent %s)" % (param, _fmt(have), mi.get_name(),
+                                                                     _fmt(value)))
+        eal.set_metadata_tag(mi, tag, json.dumps(value))
     return warnings
 
 
@@ -1024,6 +1161,7 @@ def apply_layers(land, comp, meta, folder, world):
 def sample_paint_layers(land, meta, names, n=5):
     """Paint-layer weights (0..1) on an n x n grid over the pushed terrain, row-major from its
     origin corner: {name: [weights]}. For checks; slow on big landscapes."""
+    meta = world_meta(meta)
     ext_cm = [float(v) * 100.0 for v in meta["extent"]["size_m"]]
     x0, y0 = terrain_corner(land)
     z = land.get_actor_location().z
@@ -1150,7 +1288,15 @@ def do_import(sidecar, log_path, fit=False):
     info = {"ok": False, "message": "", "warnings": [], "layers": [], "paint_layers": []}
     with open(sidecar) as fh:
         meta = json.load(fh)
+    try:
+        meta = world_meta(meta)
+    except ValueError as exc:
+        info["message"] = str(exc)
+        log("FAILED: " + info["message"])
+        return info
     ue = meta["ue"]
+    if "size_in_unreal" in ue:
+        log("size in Unreal: %g x real size" % ue["size_in_unreal"])
     size = int(ue["layout"]["vertices"])
     png = os.path.splitext(sidecar)[0] + ".png"
     log("sidecar=%s png=%s size=%d" % (sidecar, png, size))

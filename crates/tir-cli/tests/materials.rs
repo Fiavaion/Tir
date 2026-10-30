@@ -150,6 +150,66 @@ fn build_sends_material_layers_textures_and_the_contract_sample() {
     );
 }
 
+/// "Size in Unreal" changes the landscape transform only: the height image, weightmaps,
+/// textures and material are the same bytes, the sidecar gains one `scale` field (tiling stays
+/// in real metres), and a real-size push writes no `scale` at all.
+#[test]
+fn size_in_unreal_changes_only_the_transform() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("sized.tir");
+    let mut p = project(&proj);
+    let real = build(&p, &tmp.path().join("real"));
+    p.meta.ue.scale = tir_cli::ue_scale::parse("500m", p.meta.extent.size_m[0]).unwrap();
+    assert_eq!(p.meta.ue.scale, 0.25);
+    let small = build(&p, &tmp.path().join("small"));
+    for (a, b) in std::fs::read_dir(tmp.path().join("real"))
+        .unwrap()
+        .flatten()
+        .map(|e| (e.path(), tmp.path().join("small").join(e.file_name())))
+    {
+        let ext = a.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ["png", "jpg", "py"].contains(&ext) {
+            assert_eq!(
+                std::fs::read(&a).unwrap(),
+                std::fs::read(&b).unwrap(),
+                "{a:?}"
+            );
+        }
+    }
+    let read = |r: &tir_cli::BuildReport| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(&r.sidecar_path).unwrap()).unwrap()
+    };
+    let (r, mut s) = (read(&real), read(&small));
+    assert!(r["ue"].get("scale").is_none(), "real size writes no scale");
+    assert_eq!(s["ue"]["scale"], serde_json::json!(0.25));
+    s["ue"].as_object_mut().unwrap().remove("scale");
+    assert_eq!(r, s, "nothing else in the sidecar changes, tiling included");
+    let imp: tir_ue::UeImport = serde_json::from_value(read(&small)["ue"].clone()).unwrap();
+    let span = imp.ue_xy_scale() / 100.0 * (imp.layout.vertices - 1) as f32;
+    assert!((span - 500.0).abs() < 0.01, "{span}");
+    let notes = std::fs::read_to_string(&small.cheat_sheet_path).unwrap();
+    assert!(notes.contains("25 % of real size"), "{notes}");
+    // An out-of-range factor is refused before anything is cooked.
+    p.meta.ue.scale = 0.0;
+    let engine = tir_cli::make_engine(true);
+    let err = tir_cli::build(
+        &p,
+        &engine,
+        &tir_cli::BuildOptions {
+            res: 33,
+            out: tmp.path().join("bad"),
+            format: "png16".into(),
+            overrides: vec![],
+            cpu: true,
+            name: None,
+            layers: true,
+            memory_check: false,
+        },
+        &CancelToken::new(),
+    );
+    assert!(err.is_err() && !tmp.path().join("bad").exists());
+}
+
 #[test]
 fn a_missing_texture_leaves_out_only_that_texture() {
     let tmp = tempfile::tempdir().unwrap();
