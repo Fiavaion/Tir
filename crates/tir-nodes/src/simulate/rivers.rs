@@ -32,8 +32,16 @@ fn stream_seeds(seed: u32) -> (u32, u32) {
 }
 /// Wavelength of that noise (metres).
 const BANK_NOISE_M: f32 = 420.0;
-/// Steepest a bank cut back into a valley side (a river bluff) rises (degrees).
-const BLUFF_MAX: f32 = 45.0;
+/// Banks rise from a river no steeper than an angle that wanders between these (degrees)
+/// with the bank roughness, or than the land around them if that is steeper: a cliff left
+/// where a channel cut into a valley side slopes back instead.
+const BANK_SLOPE_MIN: f32 = 15.0;
+const BANK_SLOPE_MAX: f32 = 32.0;
+/// How far from the channel's edge the bank slope is limited, in channel half widths; the
+/// limit eases off over the outer half so it leaves no step where it ends.
+const BANK_SLOPE_REACH: f32 = 4.0;
+/// Cells over which "the land around" is smoothed for the bank slope limit.
+const BANK_LAND_BLUR: f32 = 8.0;
 
 /// Walls of a cut through a rim rise this much steeper than the land around it, and at least
 /// as steep as reaching the cut's depth within `WALL_DEEP_M` (a deep cut is a gorge whatever
@@ -59,6 +67,47 @@ fn wall_slope(src: &Field, s: usize, deep: f32) -> f32 {
     ((gx * gx + gy * gy).sqrt() * WALL_OVER_LAND)
         .max(deep / WALL_DEEP_M)
         .clamp(WALL_MIN.tan(), WALL_MAX.tan())
+}
+
+/// Lower each bank cell so the ground rises from the river no steeper than `limit[c]` (rise
+/// over run): a chamfer sweep from the cells nearer the river (`dist`, in cells). Ground that
+/// already rises more gently is left alone, so nothing is dug out of gentle land, and nothing
+/// is ever raised.
+fn limit_bank_slope(mut h: Field, limit: &[f32], dist: &[f32], mpp: f32) -> Field {
+    let (w, hh) = (h.w as usize, h.h as usize);
+    let band: Vec<usize> = (0..w * hh).filter(|&c| limit[c].is_finite()).collect();
+    const STEPS: [(i64, i64, f32); 8] = [
+        (-1, 0, 1.0),
+        (1, 0, 1.0),
+        (0, -1, 1.0),
+        (0, 1, 1.0),
+        (-1, -1, std::f32::consts::SQRT_2),
+        (1, -1, std::f32::consts::SQRT_2),
+        (-1, 1, std::f32::consts::SQRT_2),
+        (1, 1, std::f32::consts::SQRT_2),
+    ];
+    let relax = |c: usize, h: &mut [f32]| {
+        let (x, y) = ((c % w) as i64, (c / w) as i64);
+        for (dx, dy, len) in STEPS {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < 0 || ny < 0 || nx >= w as i64 || ny >= hh as i64 {
+                continue;
+            }
+            let nb = ny as usize * w + nx as usize;
+            if dist[nb] < dist[c] {
+                h[c] = h[c].min(h[nb] + limit[c] * len * mpp);
+            }
+        }
+    };
+    for _ in 0..2 {
+        for &c in &band {
+            relax(c, &mut h.data);
+        }
+        for &c in band.iter().rev() {
+            relax(c, &mut h.data);
+        }
+    }
+    h
 }
 
 /// No lake at this cell (see [`lakes`]).
@@ -470,9 +519,10 @@ pub fn rivers(
     let mut drop = vec![0.0f32; n];
     let mut gorge = vec![0.0f32; n];
     let mut rmask = vec![0.0f32; n];
-    let mut bluff = src.data.clone();
-    // The hillside's steepness under a bluff, without the roughness of single cells.
-    let smooth = gaussian_blur(src, 2.0);
+    // Per cell, the steepest a bank may rise towards it (rise over run; infinite away from
+    // the banks).
+    let mut bank_limit = vec![f32::INFINITY; n];
+    let land = gaussian_blur(src, BANK_LAND_BLUR);
     for c in 0..n {
         let s = idx[c] as usize;
         let d = dist[c] * mpp;
@@ -526,24 +576,20 @@ pub fn rivers(
             if cut > 0.0 && d < vw + 1.5 * cut / wall {
                 gorge[c] = 1.0;
             }
-            // Where the channel is cut into higher ground (a valley side, or a rim it cuts
-            // through), the bank rises from the water as a bluff a little steeper than the
-            // hillside, instead of a step at one distance from the water along the whole river.
-            // Where a bluff's foot meets the water (up to a channel width back from the edge)
-            // and how steep it is wander along the river; it fades into the ground at the end
-            // of its reach.
-            let (x, y) = ((c % w) as u32, (c / w) as u32);
-            let hill = smooth.slope_deg(x, y).to_radians().tan();
-            let back = (hill * WALL_OVER_LAND * (1.0 + 0.5 * r2))
-                .clamp(WALL_MIN.tan(), BLUFF_MAX.to_radians().tan());
-            let foot = hw * (1.0 + 2.0 * r0.max(0.0));
-            let reach = (foot - hw) + 2.5 * hw;
-            if d < hw + reach {
-                let p = lv + 0.3 + (d - foot).max(0.0) * back;
-                let fade = ((hw + reach - d) / (reach / 3.0)).min(1.0);
-                if p < src.data[c] {
-                    bluff[c] = src.data[c] - (src.data[c] - p) * fade;
-                }
+            // Where the channel is cut into a valley side, its bank would stand as a cliff at
+            // one distance from the water along the whole river; the bank slope limit (after
+            // this loop) lays it back. The angle wanders with the bank roughness.
+            // How far back the bank is laid wanders too, so its top edge is no line either.
+            let reach = BANK_SLOPE_REACH * hw * (1.0 + 1.2 * r0).clamp(0.3, 2.0);
+            let out = (d - hw) / reach.max(mpp);
+            if out < 1.0 {
+                let (x, y) = ((c % w) as u32, (c / w) as u32);
+                let around = land.slope_deg(x, y).to_radians().tan();
+                let angle =
+                    BANK_SLOPE_MIN + (BANK_SLOPE_MAX - BANK_SLOPE_MIN) * (0.5 + r2).clamp(0.0, 1.0);
+                let t = angle.to_radians().tan().max(around * 1.1);
+                let ease = ((out - 0.5) / 0.5).max(0.0);
+                bank_limit[c] = t * (1.0 + 30.0 * ease * ease);
             }
         }
         // How far the water surface is extrapolated away from the channel; it slopes down
@@ -573,7 +619,7 @@ pub fn rivers(
         s + (c - s) * m
     });
     let height = zip(&height, &carved, |h, c| h.min(c.max(h - 1.0)));
-    let height = zip(&height, &gaussian_blur(&mk(bluff), 1.5), f32::min);
+    let height = limit_bank_slope(height, &bank_limit, &dist, mpp);
     // Under the water the blur must not lift the bed: in a narrow cut through steep ground it
     // would dam the channel. The bed there is hidden, so its staircase does not show.
     let height = zip3(
@@ -792,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn banks_cut_into_a_steep_valley_side_rise_as_bluffs_and_roughness_leaves_the_water() {
+    fn banks_cut_into_a_steep_valley_side_are_laid_back_and_roughness_leaves_the_water() {
         // A river much wider than its valley floor, whose lower sides are 39° walls: the
         // channel cuts into them. The banks must rise back to the land without a cliff, and
         // Bank roughness may move the banks but never the water in the channel.
