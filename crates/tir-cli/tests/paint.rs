@@ -41,6 +41,7 @@ fn strokes() -> Vec<Stroke> {
         hardness: 0.35,
         falloff: Falloff::Smooth,
         points,
+        breaks: vec![],
     };
     vec![
         brush(StrokeMode::Paint, 700.0, s),

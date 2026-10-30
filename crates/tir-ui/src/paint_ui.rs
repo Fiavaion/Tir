@@ -7,13 +7,18 @@
 //! that patch is copied to the viewport; the terrain is recooked at low resolution now and
 //! then. Letting go adds the stroke to the node as one undo step, and the full cook follows.
 //! Nothing touches the project until then, so a cancelled or empty stroke leaves no trace.
+//!
+//! The brush itself (radius, strength, edge, hardness) is not in the graph: it is kept per
+//! node with the project's view settings, so changing it is neither an undo step nor an
+//! unsaved change. Each stroke records the brush it was drawn with.
 
 use crate::{Core, Mode};
 use egui::{Pos2, Rect, Response};
 use std::sync::Arc;
 use tir_core::action::STROKES_PARAM;
 use tir_core::{
-    Action, Extent, Falloff, Field, Graph, NodeId, ParamValue, Stroke, StrokeList, StrokeMode,
+    Action, BrushSettings, Extent, Falloff, Field, Graph, NodeId, ParamValue, Stroke, StrokeList,
+    StrokeMode,
 };
 use tir_nodes::paint::{PAINT_MASK, StrokeSession, layer_colour};
 use tir_viewport::{Camera, Surface, glam::Vec3};
@@ -61,29 +66,32 @@ pub(crate) fn strokes_of(graph: &Graph, id: NodeId) -> StrokeList {
         .unwrap_or_default()
 }
 
+/// Node `id`'s brush, kept with the project's view settings (a new brush when it has none).
+pub(crate) fn brush_settings(core: &Core, id: NodeId) -> BrushSettings {
+    core.project
+        .meta
+        .brushes
+        .get(&id.0.to_string())
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Change node `id`'s brush. Saved with the project's view settings; not an undo step and
+/// not an unsaved change, since the terrain is untouched.
+pub(crate) fn set_brush_settings(core: &mut Core, id: NodeId, s: BrushSettings) {
+    core.project.meta.brushes.insert(id.0.to_string(), s);
+}
+
 /// The brush node `id` paints with now, in `mode` (no points yet).
 pub(crate) fn brush_of(core: &Core, id: NodeId, mode: StrokeMode) -> Stroke {
-    let params = core
-        .project
-        .graph
-        .nodes
-        .get(&id)
-        .and_then(|n| {
-            core.registry
-                .schema(&n.type_id)
-                .map(|s| s.normalise_params(&n.params))
-        })
-        .unwrap_or_default();
-    let f = |k: &str, d: f32| params.get(k).map_or(d, ParamValue::as_f32);
-    Stroke {
-        mode,
-        radius_m: f("radius_m", 150.0),
-        strength: f("strength", 1.0),
-        hardness: f("hardness", 0.3),
-        falloff: Falloff::from_label(params.get("falloff").map_or("", ParamValue::as_str)),
-        points: vec![],
-    }
-    .sanitised()
+    brush_settings(core, id).stroke(mode)
+}
+
+/// Whether a cook result may be shown: a stroke's quick low-resolution look only while that
+/// stroke is being painted. One arriving after the stroke ended would otherwise stay on screen
+/// as if it were the finished cook.
+pub(crate) fn keep_cook_result(live: bool, painting: bool) -> bool {
+    !live || painting
 }
 
 /// The point on the surface under screen position `pos` in the viewport `rect`, in the
@@ -123,6 +131,11 @@ pub(crate) struct StrokeInput {
 }
 
 impl StrokeInput {
+    /// Forget the last point: the next one is taken wherever it is (a new polyline).
+    pub fn reset(&mut self) {
+        self.last = None;
+    }
+
     pub fn accept(&mut self, p: [f32; 2], spacing: f32) -> bool {
         let far = self
             .last
@@ -172,6 +185,9 @@ pub(crate) struct BrushOutcome {
     pub started: bool,
     /// The stroke ended (added, empty or cancelled).
     pub ended: bool,
+    /// Cook the terrain in full: a stroke ended after a quick low-resolution cook was sent,
+    /// so that look must not stay on screen.
+    pub full_cook: bool,
 }
 
 /// What the brush needs to know about the view this frame.
@@ -188,7 +204,8 @@ pub(crate) struct BrushView<'a> {
     pub now: f64,
 }
 
-/// The low-resolution terrain cook during a stroke runs at most this often, seconds.
+/// The low-resolution terrain cook during a stroke runs at most this often, seconds, and never
+/// more often than the last one took.
 const LIVE_COOK_EVERY: f64 = 0.12;
 
 pub(crate) struct PaintState {
@@ -197,6 +214,10 @@ pub(crate) struct PaintState {
     committed: Option<Committed>,
     last_live: f64,
     live_dirty: bool,
+    /// A quick cook was sent during the stroke being painted.
+    live_sent: bool,
+    /// How long the last quick cook took, seconds.
+    live_took: f64,
     /// The brush centre on the surface (viewport frame) under the pointer.
     pub hover: Option<Vec3>,
 }
@@ -209,6 +230,8 @@ impl Default for PaintState {
             committed: None,
             last_live: f64::NEG_INFINITY,
             live_dirty: false,
+            live_sent: false,
+            live_took: 0.0,
             hover: None,
         }
     }
@@ -294,9 +317,21 @@ impl PaintState {
         Some(field)
     }
 
-    /// Stop the stroke being painted, if any, without adding it.
+    /// Stop the stroke being painted, if any, without adding it. True when a quick cook was
+    /// sent for it, so the full cook must follow.
     pub fn cancel(&mut self) -> bool {
-        self.session.take().is_some()
+        self.session = None;
+        std::mem::take(&mut self.live_sent)
+    }
+
+    /// A quick cook came back after `secs`: the next waits at least that long.
+    pub fn live_cook_took(&mut self, secs: f64) {
+        self.live_took = secs.max(0.0);
+    }
+
+    /// Seconds between quick cooks now.
+    pub fn live_interval(&self) -> f64 {
+        LIVE_COOK_EVERY.max(self.live_took)
     }
 
     /// One frame of brush input on the viewport's response `resp`, for Paint Mask `node`.
@@ -314,7 +349,7 @@ impl PaintState {
         if self.session.as_ref().is_some_and(|s| {
             s.node != node || !(Arc::ptr_eq(&s.start.0, &current.0) || s.start == current)
         }) {
-            self.session = None;
+            out.full_cook = self.cancel();
             core.status = "Stroke cancelled: the mask changed while it was painted.".into();
             out.ended = true;
         }
@@ -332,7 +367,8 @@ impl PaintState {
             }
             _ => None,
         };
-        if escape && self.cancel() {
+        if escape && self.session.is_some() {
+            out.full_cook |= self.cancel();
             core.status = "Stroke cancelled.".into();
             out.ended = true;
             return out;
@@ -363,6 +399,7 @@ impl PaintState {
                     input: StrokeInput::default(),
                 });
                 self.live_dirty = false;
+                self.live_sent = false;
                 out.started = true;
                 out.patch = self.add_point(start, view);
             }
@@ -371,14 +408,21 @@ impl PaintState {
             return out;
         }
         if primary_down {
-            if let Some(r) = self.add_point(self.hover, view) {
+            if self.hover.is_none() {
+                // Off the terrain: when the brush comes back, nothing joins across the gap.
+                if let Some(s) = &mut self.session {
+                    s.paint.break_line();
+                    s.input.reset();
+                }
+            } else if let Some(r) = self.add_point(self.hover, view) {
                 out.patch = Some(match out.patch {
                     Some(p) => union(p, r),
                     None => r,
                 });
             }
-            if self.live_dirty && view.now - self.last_live >= LIVE_COOK_EVERY {
+            if self.live_dirty && view.now - self.last_live >= self.live_interval() {
                 self.live_dirty = false;
+                self.live_sent = true;
                 self.last_live = view.now;
                 out.live_cook = true;
             }
@@ -386,6 +430,7 @@ impl PaintState {
         }
         // Let go: the stroke becomes one undo step, unless it changed nothing.
         out.ended = true;
+        out.full_cook = std::mem::take(&mut self.live_sent);
         let s = self.session.take().expect("a stroke");
         let changed = s.paint.changed();
         let (stroke, field) = s.paint.finish();
@@ -417,7 +462,7 @@ impl PaintState {
     }
 
     /// Add the pointer's surface point to the stroke when it has moved far enough. Returns the
-    /// pixels recomputed.
+    /// pixels that changed; only a change asks for a quick cook.
     fn add_point(&mut self, p: Option<Vec3>, view: &BrushView) -> Option<[u32; 4]> {
         let s = self.session.as_mut()?;
         let w = world_of(p?, view.extent.origin_m);
@@ -539,7 +584,8 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
         .to_string();
     let colour = overlay_colour(&core.project.graph, node);
     let locked = core.project.graph.is_locked(node);
-    let brush = brush_of(core, node, state.tool);
+    let mut brush = brush_settings(core, node);
+    let before = brush;
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
         ui.painter().rect_filled(
@@ -569,42 +615,32 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
     });
     ui.horizontal(|ui| {
         ui.add_enabled_ui(!locked, |ui| {
-            setting_slider(
-                ui,
-                core,
-                node,
-                "radius_m",
-                brush.radius_m,
-                tir_core::strokes::MIN_RADIUS_M..=2000.0,
-                "Radius",
-                " m",
-                true,
-            );
-            setting_slider(
-                ui,
-                core,
-                node,
-                "strength",
-                brush.strength,
-                0.0..=1.0,
-                "Strength",
-                "",
-                false,
-            );
-            let mut edge = brush.falloff;
+            ui.add(
+                egui::Slider::new(
+                    &mut brush.radius_m,
+                    tir_core::strokes::MIN_RADIUS_M..=2000.0,
+                )
+                .logarithmic(true)
+                .suffix(" m")
+                .text("Radius"),
+            )
+            .on_hover_text("How wide the brush is.");
+            ui.add(egui::Slider::new(&mut brush.strength, 0.0..=1.0).text("Strength"))
+                .on_hover_text("How much one stroke paints, erases or smooths.");
+            ui.add(egui::Slider::new(&mut brush.hardness, 0.0..=0.99).text("Hardness"))
+                .on_hover_text("How much of the brush is solid before its edge starts to fade.");
             egui::ComboBox::from_id_salt(("brush-edge", node))
-                .selected_text(format!("Edge: {}", edge.label()))
+                .selected_text(format!("Edge: {}", brush.falloff.label()))
                 .show_ui(ui, |ui| {
                     for f in Falloff::ALL {
-                        ui.selectable_value(&mut edge, f, f.label());
+                        ui.selectable_value(&mut brush.falloff, f, f.label());
                     }
                 });
-            if edge != brush.falloff {
-                core.project.history.seal();
-                core.set_param(node, "falloff", ParamValue::Enum(edge.label().into()));
-            }
         });
     });
+    if brush != before {
+        set_brush_settings(core, node, brush);
+    }
     ui.label(
         egui::RichText::new(if locked {
             crate::locked_message(core.mode)
@@ -614,35 +650,6 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
         .small()
         .weak(),
     );
-}
-
-/// A slider for one of the brush's settings on the node. A drag is one undo step; each
-/// separate change is its own.
-#[allow(clippy::too_many_arguments)]
-fn setting_slider(
-    ui: &mut egui::Ui,
-    core: &mut Core,
-    node: NodeId,
-    param: &str,
-    value: f32,
-    range: std::ops::RangeInclusive<f32>,
-    label: &str,
-    suffix: &str,
-    log: bool,
-) {
-    let mut v = value;
-    let r = ui.add(
-        egui::Slider::new(&mut v, range)
-            .logarithmic(log)
-            .suffix(suffix)
-            .text(label),
-    );
-    if r.changed() {
-        if !r.dragged() || r.drag_started() {
-            core.project.history.seal();
-        }
-        core.set_param(node, param, ParamValue::Float(v));
-    }
 }
 
 #[cfg(test)]
@@ -692,39 +699,82 @@ mod tests {
         modifiers: egui::Modifiers,
         cooked: Option<Arc<Field>>,
     ) -> Vec<BrushOutcome> {
+        let path: Vec<[f32; 2]> = (0..12)
+            .map(|i| {
+                let t = i as f32 / 11.0;
+                [
+                    from[0] + (to[0] - from[0]) * t,
+                    from[1] + (to[1] - from[1]) * t,
+                ]
+            })
+            .collect();
+        let gesture = Gesture {
+            path: &path,
+            modifiers,
+            escape_at: None,
+        };
+        drag_through(core, state, node, height, cam, &gesture, cooked)
+    }
+
+    /// A pointer gesture over the viewport, in fractions of it.
+    struct Gesture<'a> {
+        path: &'a [[f32; 2]],
+        modifiers: egui::Modifiers,
+        /// Press Esc on reaching this point of the path.
+        escape_at: Option<usize>,
+    }
+
+    /// Press at the first point of the gesture, move through the rest one frame each, let go
+    /// at the last, and run the brush every frame as the app does. Returns every outcome.
+    fn drag_through(
+        core: &mut Core,
+        state: &mut PaintState,
+        node: NodeId,
+        height: &Field,
+        cam: &Camera,
+        g: &Gesture,
+        cooked: Option<Arc<Field>>,
+    ) -> Vec<BrushOutcome> {
         let ctx = egui::Context::default();
         let mut outcomes = vec![];
         let mut rect = Rect::NOTHING;
-        let steps = 12;
-        for i in 0..steps + 4 {
-            let at = |t: f32| {
+        let n = g.path.len();
+        let modifiers = g.modifiers;
+        for i in 0..n + 4 {
+            let at = |k: usize| {
+                let p = g.path[k.min(n - 1)];
                 egui::pos2(
-                    rect.left() + rect.width() * (from[0] + (to[0] - from[0]) * t),
-                    rect.top() + rect.height() * (from[1] + (to[1] - from[1]) * t),
+                    rect.left() + rect.width() * p[0],
+                    rect.top() + rect.height() * p[1],
                 )
             };
-            let events = match i {
+            let mut events = match i {
                 0 => vec![egui::Event::ModifiersChanged(modifiers)],
-                1 => vec![egui::Event::PointerMoved(at(0.0))],
+                1 => vec![egui::Event::PointerMoved(at(0))],
                 2 => vec![egui::Event::PointerButton {
-                    pos: at(0.0),
+                    pos: at(0),
                     button: egui::PointerButton::Primary,
                     pressed: true,
                     modifiers,
                 }],
-                i if i < steps + 2 => {
-                    vec![egui::Event::PointerMoved(at(
-                        (i - 2) as f32 / (steps - 1) as f32
-                    ))]
-                }
-                i if i == steps + 2 => vec![egui::Event::PointerButton {
-                    pos: at(1.0),
+                i if i < n + 2 => vec![egui::Event::PointerMoved(at(i - 2))],
+                i if i == n + 2 => vec![egui::Event::PointerButton {
+                    pos: at(n - 1),
                     button: egui::PointerButton::Primary,
                     pressed: false,
                     modifiers,
                 }],
                 _ => vec![],
             };
+            if g.escape_at.is_some_and(|k| i == k + 2) {
+                events.push(egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                });
+            }
             let input = egui::RawInput {
                 time: Some(i as f64 * 0.05),
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0))),
@@ -749,6 +799,124 @@ mod tests {
             out.textures_delta.clear();
         }
         outcomes
+    }
+
+    #[test]
+    fn a_stroke_ended_without_adding_it_after_a_quick_cook_asks_for_the_full_cook() {
+        let (mut core, node, height, cam) = setup(Mode::Advanced);
+        let mut state = PaintState::default();
+        let path: Vec<[f32; 2]> = (0..12).map(|i| [0.2 + i as f32 * 0.05, 0.5]).collect();
+        // Esc part-way, after a quick cook went out.
+        let esc = Gesture {
+            path: &path,
+            modifiers: egui::Modifiers::NONE,
+            escape_at: Some(8),
+        };
+        let o = drag_through(&mut core, &mut state, node, &height, &cam, &esc, None);
+        let first_live = o.iter().position(|o| o.live_cook).expect("a quick cook");
+        let end = o.iter().position(|o| o.ended).expect("cancelled");
+        assert!(first_live < end);
+        assert!(o[end].full_cook, "the quick look must not stay");
+        assert_eq!(core.status, "Stroke cancelled.");
+        assert!(strokes_of(&core.project.graph, node).is_empty());
+        assert!(!core.is_dirty());
+        // A result from that quick cook arriving now is not shown; a full one is.
+        assert!(!state.painting());
+        assert!(!keep_cook_result(true, state.painting()));
+        assert!(keep_cook_result(false, state.painting()));
+        assert!(
+            keep_cook_result(true, true),
+            "while painting it is the live look"
+        );
+        // A stroke that is added asks for the full cook too (its undo step also does). Each
+        // gesture here restarts egui's clock, so it gets a fresh brush.
+        let mut state = PaintState::default();
+        let short = Gesture {
+            path: &path[..6],
+            modifiers: egui::Modifiers::NONE,
+            escape_at: None,
+        };
+        let o = drag_through(&mut core, &mut state, node, &height, &cam, &short, None);
+        assert!(o.iter().any(|o| o.live_cook));
+        assert!(o.iter().any(|o| o.ended && o.full_cook));
+        assert_eq!(strokes_of(&core.project.graph, node).len(), 1);
+        assert!(!state.cancel(), "nothing left to cancel, no cook owed");
+        // A stroke that changes nothing sends no quick cooks at all.
+        let mut eraser = PaintState {
+            tool: StrokeMode::Erase,
+            ..Default::default()
+        };
+        let far: Vec<[f32; 2]> = path.iter().map(|p| [p[0], 0.9]).collect();
+        let nothing = Gesture {
+            path: &far,
+            modifiers: egui::Modifiers::NONE,
+            escape_at: None,
+        };
+        let o = drag_through(&mut core, &mut eraser, node, &height, &cam, &nothing, None);
+        assert!(o.iter().all(|o| !o.live_cook && !o.full_cook), "{o:?}");
+    }
+
+    #[test]
+    fn quick_cooks_wait_at_least_as_long_as_the_last_one_took() {
+        let (mut core, node, height, cam) = setup(Mode::Advanced);
+        let mut state = PaintState::default();
+        assert_eq!(state.live_interval(), LIVE_COOK_EVERY);
+        state.live_cook_took(10.0);
+        assert_eq!(state.live_interval(), 10.0);
+        let o = drag(
+            &mut core,
+            &mut state,
+            node,
+            &height,
+            &cam,
+            [0.2, 0.5],
+            [0.8, 0.5],
+            egui::Modifiers::NONE,
+            None,
+        );
+        assert_eq!(o.iter().filter(|o| o.live_cook).count(), 1, "one in 0.8 s");
+        state.live_cook_took(0.01);
+        assert_eq!(
+            state.live_interval(),
+            LIVE_COOK_EVERY,
+            "never faster than the floor"
+        );
+    }
+
+    #[test]
+    fn leaving_the_terrain_mid_stroke_paints_nothing_across_the_gap() {
+        let (mut core, node, height, mut cam) = setup(Mode::Advanced);
+        // The map fills the left half of the view; the right half is off it.
+        cam.target.x = 2000.0;
+        let mut state = PaintState::default();
+        let path = [
+            [0.1, 0.3],
+            [0.2, 0.3],
+            [0.3, 0.3],
+            [0.8, 0.35],
+            [0.8, 0.65],
+            [0.3, 0.7],
+            [0.2, 0.7],
+            [0.1, 0.7],
+        ];
+        let g = Gesture {
+            path: &path,
+            modifiers: egui::Modifiers::NONE,
+            escape_at: None,
+        };
+        drag_through(&mut core, &mut state, node, &height, &cam, &g, None);
+        let strokes = strokes_of(&core.project.graph, node);
+        assert_eq!(strokes.len(), 1, "still one stroke, one undo step");
+        let s = &strokes.0[0];
+        assert_eq!(s.breaks.len(), 1, "{s:?}");
+        let mask = rasterise(&strokes.0, 101, 101, core.project.meta.extent);
+        let x = s.points[s.breaks[0] as usize - 1][0];
+        assert_eq!(
+            mask.sample_world(x, 1000.0),
+            0.0,
+            "no straight line between where it left and came back"
+        );
+        assert!(mask.sample_world(x, s.points[0][1]) > 0.5);
     }
 
     #[test]
@@ -960,17 +1128,45 @@ mod tests {
     }
 
     #[test]
-    fn brush_settings_are_saved_but_never_recook() {
+    fn the_brush_is_kept_with_the_view_and_is_no_edit() {
         let (mut core, node, _, _) = setup(Mode::Advanced);
         let cook_rev = core.cook_rev;
-        core.set_param(node, "radius_m", ParamValue::Float(300.0));
+        let depth = core.project.history.undo_depth();
+        let brush = BrushSettings {
+            radius_m: 300.0,
+            strength: 0.5,
+            hardness: 0.1,
+            falloff: Falloff::Sharp,
+        };
+        set_brush_settings(&mut core, node, brush);
+        assert_eq!(core.project.history.undo_depth(), depth, "not an undo step");
+        assert!(!core.is_dirty(), "the terrain is untouched");
+        assert_eq!(core.cook_rev, cook_rev);
+        let s = brush_of(&core, node, StrokeMode::Erase);
+        assert_eq!(
+            (s.radius_m, s.strength, s.falloff),
+            (300.0, 0.5, Falloff::Sharp)
+        );
+        // Saved with the project's view settings, by node.
+        let dir = tempfile::tempdir().unwrap();
+        core.project.save(dir.path()).unwrap();
+        let toml = std::fs::read_to_string(dir.path().join("project.toml")).unwrap();
+        assert!(toml.contains(&format!("[brushes.{}]", node.0)), "{toml}");
+        let back = tir_project::Project::load(dir.path()).unwrap();
+        assert_eq!(back.meta.brushes, core.project.meta.brushes);
+        assert!(
+            !std::fs::read_to_string(dir.path().join("graph.toml"))
+                .unwrap()
+                .contains("radius_m"),
+            "no brush in the graph"
+        );
+        // The layer colour labels the mask: an undo step, but it recooks nothing.
         core.set_param(node, "colour", ParamValue::Enum("Blue".into()));
         assert_eq!(
             core.cook_rev, cook_rev,
             "display-only settings recook nothing"
         );
         assert!(core.is_dirty());
-        assert_eq!(brush_of(&core, node, StrokeMode::Paint).radius_m, 300.0);
         assert_eq!(
             overlay_colour(&core.project.graph, node),
             [60.0 / 255.0, 140.0 / 255.0, 240.0 / 255.0]

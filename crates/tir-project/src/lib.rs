@@ -16,8 +16,9 @@
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tir_core::{Extent, Graph, Group, History, LogEntry, Node, NodeId, Wire};
+use tir_core::{BrushSettings, Extent, Graph, Group, History, LogEntry, Node, NodeId, Wire};
 pub use tir_core::{Materials, Promoted, Section};
 
 pub mod starter;
@@ -84,6 +85,11 @@ pub struct ProjectMeta {
     /// projects made from scratch and on every project saved before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub based_on: Option<BasedOn>,
+    /// Each Paint Mask's brush, by node id: what it paints with next. Kept with the view, not
+    /// in the graph, so changing the brush is neither an undo step nor an unsaved change; it
+    /// is written whenever the project is saved.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub brushes: BTreeMap<String, BrushSettings>,
 }
 
 /// Where a project started: `kind` is "scene", "recipe" or "preset"; `slug` names it (a
@@ -124,6 +130,7 @@ impl Default for ProjectMeta {
             grade: String::new(),
             view: ViewMeta::default(),
             based_on: None,
+            brushes: BTreeMap::new(),
         }
     }
 }
@@ -533,6 +540,7 @@ mod tests {
                 hardness: 0.3,
                 falloff: Falloff::Smooth,
                 points: vec![[1200.25, 800.5], [1300.0, 812.75], [1410.5, 840.0]],
+                breaks: vec![],
             },
             Stroke {
                 mode: StrokeMode::Erase,
@@ -541,6 +549,7 @@ mod tests {
                 hardness: 0.0,
                 falloff: Falloff::Sharp,
                 points: vec![[1300.0, 812.75]],
+                breaks: vec![],
             },
         ];
         for s in strokes.clone() {
@@ -583,6 +592,43 @@ mod tests {
         let old = sample().graph_toml().unwrap();
         assert!(!old.contains("strokes"));
         assert_eq!(graph_from_toml(&old).unwrap(), sample().graph);
+    }
+
+    #[test]
+    fn a_hand_edited_stroke_with_missing_or_bad_numbers_does_not_stop_the_graph_loading() {
+        let text = r#"
+next_id = 2
+
+[[nodes]]
+id = 1
+type = "paint_mask"
+
+[nodes.params]
+radius_m = 150.0
+
+[[nodes.params.strokes]]
+points = "10,20 30,40"
+
+[[nodes.params.strokes]]
+mode = "erase"
+points = "1;2"
+
+[[nodes.params.strokes]]
+mode = "smooth"
+radius_m = 80.0
+points = "5,5"
+"#;
+        let g = graph_from_toml(text).unwrap();
+        let list = g.nodes[&NodeId(1)].params["strokes"]
+            .strokes()
+            .unwrap()
+            .clone();
+        assert_eq!(list.len(), 2, "the unreadable stroke is left out");
+        assert_eq!(list.0[0].radius_m, tir_core::strokes::DEFAULT_RADIUS_M);
+        assert_eq!(list.0[0].strength, 1.0);
+        assert_eq!(list.0[1].radius_m, 80.0);
+        // The brush setting a graph from before the brush moved out still has is ignored.
+        assert!(g.nodes[&NodeId(1)].params.contains_key("radius_m"));
     }
 
     #[test]

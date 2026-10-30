@@ -59,13 +59,68 @@ impl Falloff {
     }
 }
 
-/// One brush stroke: a polyline in world metres with the brush it was drawn with.
+/// The brush a Paint Mask paints with next: radius, strength, edge and hardness. Kept per node
+/// with the project's view settings (project.toml), not in the graph: changing the brush is
+/// not an edit to the terrain, so it is neither an undo step nor an unsaved change. Each
+/// stroke records the brush it was drawn with.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrushSettings {
+    pub radius_m: f32,
+    pub strength: f32,
+    pub hardness: f32,
+    pub falloff: Falloff,
+}
+
+impl Default for BrushSettings {
+    fn default() -> Self {
+        BrushSettings {
+            radius_m: DEFAULT_RADIUS_M,
+            strength: 1.0,
+            hardness: 0.3,
+            falloff: Falloff::Smooth,
+        }
+    }
+}
+
+impl BrushSettings {
+    /// A stroke in `mode` with this brush and no points yet.
+    pub fn stroke(&self, mode: StrokeMode) -> Stroke {
+        Stroke {
+            mode,
+            radius_m: self.radius_m,
+            strength: self.strength,
+            hardness: self.hardness,
+            falloff: self.falloff,
+            points: vec![],
+            breaks: vec![],
+        }
+        .sanitised()
+    }
+}
+
+/// A new brush's radius, metres.
+pub const DEFAULT_RADIUS_M: f32 = 150.0;
+
+fn default_radius() -> f32 {
+    DEFAULT_RADIUS_M
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+/// One brush stroke: one or more polylines in world metres with the brush it was drawn with.
+/// Missing numbers take their defaults, so a hand-edited stroke still loads.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stroke {
+    #[serde(default)]
     pub mode: StrokeMode,
     /// Brush radius in metres.
+    #[serde(default = "default_radius")]
     pub radius_m: f32,
     /// 0..1: how far one stroke moves the mask towards white (Paint), black (Erase) or blurred.
+    #[serde(default = "one")]
     pub strength: f32,
     /// 0..1: the share of the radius that is solid before the edge starts to fade.
     #[serde(default)]
@@ -76,6 +131,10 @@ pub struct Stroke {
     /// readable line in graph.toml rather than four lines per point.
     #[serde(with = "points_text")]
     pub points: Vec<[f32; 2]>,
+    /// Indices into `points` where a new polyline starts: the brush left the terrain and came
+    /// back, and nothing is painted across the gap. Usually empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breaks: Vec<u32>,
 }
 
 mod points_text {
@@ -126,8 +185,30 @@ impl Stroke {
         self.radius_m = fin(self.radius_m, MIN_RADIUS_M).clamp(MIN_RADIUS_M, MAX_RADIUS_M);
         self.strength = fin(self.strength, 0.0).clamp(0.0, 1.0);
         self.hardness = fin(self.hardness, 0.0).clamp(0.0, 0.99);
+        let before = self.points.len();
         self.points.retain(|p| p[0].is_finite() && p[1].is_finite());
+        if self.points.len() != before {
+            // Indices no longer line up: draw it as one polyline.
+            self.breaks.clear();
+        }
+        let n = self.points.len() as u32;
+        self.breaks.retain(|b| *b > 0 && *b < n);
+        self.breaks.sort_unstable();
+        self.breaks.dedup();
         self
+    }
+
+    /// The segments the stroke is drawn from: at the start of each polyline a dot at its first
+    /// point, then each pair of points along it.
+    pub fn segments(&self) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
+        self.points.iter().enumerate().map(move |(i, p)| {
+            let start = i == 0 || self.breaks.binary_search(&(i as u32)).is_ok();
+            if start {
+                (*p, *p)
+            } else {
+                (self.points[i - 1], *p)
+            }
+        })
     }
 
     /// World-space bounds (min x, min y, max x, max y) including the radius.
@@ -154,6 +235,10 @@ impl Stroke {
         for p in &self.points {
             out.extend_from_slice(&p[0].to_bits().to_le_bytes());
             out.extend_from_slice(&p[1].to_bits().to_le_bytes());
+        }
+        out.extend_from_slice(&(self.breaks.len() as u32).to_le_bytes());
+        for b in &self.breaks {
+            out.extend_from_slice(&b.to_le_bytes());
         }
     }
 }
@@ -226,9 +311,34 @@ impl Serialize for StrokeList {
     }
 }
 
+/// One entry of a saved stroke list: a stroke, or something that cannot be read as one.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Entry {
+    Stroke(Stroke),
+    Unreadable(serde::de::IgnoredAny),
+}
+
+/// A saved list loads even when some strokes in it cannot be read: those are dropped with a
+/// warning, and the project opens with the rest.
 impl<'de> Deserialize<'de> for StrokeList {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Vec::<Stroke>::deserialize(d).map(StrokeList::new)
+        let entries = Vec::<Entry>::deserialize(d)?;
+        let total = entries.len();
+        let strokes: Vec<Stroke> = entries
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Stroke(s) => Some(s),
+                Entry::Unreadable(_) => None,
+            })
+            .collect();
+        if strokes.len() < total {
+            eprintln!(
+                "warning: {} painted stroke(s) could not be read and were left out",
+                total - strokes.len()
+            );
+        }
+        Ok(StrokeList::new(strokes))
     }
 }
 
@@ -244,6 +354,7 @@ mod tests {
             hardness: 0.2,
             falloff: Falloff::Smooth,
             points: vec![[10.0, 20.0], [30.5, 40.25]],
+            breaks: vec![],
         }
     }
 
@@ -255,12 +366,53 @@ mod tests {
         assert!(s.contains(r#""points":"10,20 30.5,40.25""#), "{s}");
         let back: StrokeList = serde_json::from_str(&s).unwrap();
         assert_eq!(back, l);
-        // Points written by hand as pairs load too; a malformed point is an error.
+        // Points written by hand as pairs load too.
         let pairs = r#"[{"mode":"paint","radius_m":5,"strength":1,"points":[[1,2],[3.5,4]]}]"#;
         let back: StrokeList = serde_json::from_str(pairs).unwrap();
         assert_eq!(back.0[0].points, vec![[1.0, 2.0], [3.5, 4.0]]);
-        let bad = r#"[{"mode":"paint","radius_m":5,"strength":1,"points":"1;2"}]"#;
-        assert!(serde_json::from_str::<StrokeList>(bad).is_err());
+    }
+
+    #[test]
+    fn a_stroke_missing_numbers_loads_with_defaults_and_an_unreadable_one_is_dropped() {
+        let text = r#"[
+            {"points":"1,2 3,4"},
+            {"mode":"erase","radius_m":5,"strength":1,"points":"1;2"},
+            {"mode":"smooth","points":"5,6","breaks":[1]},
+            "not a stroke"
+        ]"#;
+        let l: StrokeList = serde_json::from_str(text).unwrap();
+        assert_eq!(l.len(), 2, "the bad point and the string are left out");
+        let s = &l.0[0];
+        assert_eq!(s.mode, StrokeMode::Paint);
+        assert_eq!((s.radius_m, s.strength), (DEFAULT_RADIUS_M, 1.0));
+        assert_eq!(l.0[1].mode, StrokeMode::Smooth);
+        // A break past the end is dropped when the list is cleaned.
+        assert!(l.sanitised().0[1].breaks.is_empty());
+    }
+
+    #[test]
+    fn breaks_start_new_polylines_and_round_trip() {
+        let s = Stroke {
+            points: vec![[0.0, 0.0], [10.0, 0.0], [50.0, 0.0], [60.0, 0.0]],
+            breaks: vec![2],
+            ..stroke(StrokeMode::Paint)
+        };
+        let segs: Vec<_> = s.segments().collect();
+        assert_eq!(
+            segs,
+            vec![
+                ([0.0, 0.0], [0.0, 0.0]),
+                ([0.0, 0.0], [10.0, 0.0]),
+                ([50.0, 0.0], [50.0, 0.0]),
+                ([50.0, 0.0], [60.0, 0.0]),
+            ],
+            "nothing joins 10 to 50"
+        );
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""breaks":[2]"#), "{json}");
+        assert_eq!(serde_json::from_str::<Stroke>(&json).unwrap(), s);
+        let one = serde_json::to_string(&stroke(StrokeMode::Paint)).unwrap();
+        assert!(!one.contains("breaks"), "not written when there are none");
     }
 
     #[test]

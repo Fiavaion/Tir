@@ -73,6 +73,8 @@ pub struct CookResponse {
     pub millis: f64,
     /// True for the quick low-resolution pass; the full result follows with the same `rev`.
     pub partial: bool,
+    /// From a request made while a brush stroke was painted (`CookRequest::live`).
+    pub live: bool,
 }
 
 pub struct CookWorker {
@@ -205,6 +207,7 @@ impl CookWorker {
                                     material_look,
                                     millis: t0.elapsed().as_secs_f64() * 1000.0,
                                     partial: true,
+                                    live: req.live,
                                 });
                             }
                         }
@@ -243,6 +246,7 @@ impl CookWorker {
                         material_look,
                         millis,
                         partial: req.live,
+                        live: req.live,
                     });
                 }
             })

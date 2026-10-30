@@ -805,6 +805,7 @@ pub(crate) fn param_row(
 fn replay_bar(app: &mut TirApp, ui: &mut Ui) {
     let len = app.core.project.history.log.len();
     let log = &app.core.project.history.log;
+    let (graph, registry) = (&app.core.project.graph, &app.core.registry);
     let Some(r) = &mut app.core.replay else {
         return;
     };
@@ -826,10 +827,10 @@ fn replay_bar(app: &mut TirApp, ui: &mut Ui) {
             r.pos = 0;
         }
         if ui.button("◀").clicked() {
-            r.pos = crate::replay_step(log, r.pos, false);
+            r.pos = crate::replay_step(log, graph, registry, r.pos, false);
         }
         if ui.button("▶|").clicked() {
-            r.pos = crate::replay_step(log, r.pos, true);
+            r.pos = crate::replay_step(log, graph, registry, r.pos, true);
         }
         ui.add(egui::Slider::new(&mut r.speed, 0.5..=2.0).text("speed"));
     });

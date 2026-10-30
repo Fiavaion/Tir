@@ -909,6 +909,7 @@ mod tests {
             hardness: 0.0,
             falloff: Falloff::Linear,
             points: vec![[x, 0.0], [x + 10.0, 5.0]],
+            breaks: vec![],
         };
         let list = |g: &Graph| strokes_of(g.nodes[&id].params.get(STROKES_PARAM));
         let empty = g.clone();

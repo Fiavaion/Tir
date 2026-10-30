@@ -25,4 +25,4 @@ pub use material::{Blend, LayerMask, MaterialLayer, Materials};
 pub use node::{CancelToken, CookCtx, CookError, NodeImpl, Registry};
 pub use promoted::{Promoted, Section};
 pub use schema::{NodeSchema, ParamKind, ParamSchema, ParamValue, Params, PinSchema, Unit};
-pub use strokes::{Falloff, Stroke, StrokeList, StrokeMode};
+pub use strokes::{BrushSettings, Falloff, Stroke, StrokeList, StrokeMode};

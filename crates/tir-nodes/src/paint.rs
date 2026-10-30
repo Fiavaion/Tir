@@ -15,8 +15,8 @@ use crate::shapes::node;
 use crate::util::*;
 use std::sync::Arc;
 use tir_core::{
-    CookCtx, CookError, DataKind, Extent, Falloff, Field, NodeImpl, NodeSchema, ParamSchema,
-    ParamValue, Params, PinSchema, Registry, Stroke, StrokeMode, Unit, Value,
+    CancelToken, CookCtx, CookError, DataKind, Extent, Falloff, Field, NodeImpl, NodeSchema,
+    ParamSchema, ParamValue, Params, PinSchema, Registry, Stroke, StrokeMode, Value,
 };
 
 pub const PAINT_MASK: &str = "paint_mask";
@@ -88,76 +88,37 @@ node!(
             0
         )
         .display_only()
-    )
-    .param(
-        ParamSchema::float(
-            "radius_m",
-            "Brush radius",
-            "How wide the brush is.",
-            Unit::Metres,
-            tir_core::strokes::MIN_RADIUS_M,
-            2000.0,
-            150.0
-        )
-        .log()
-        .display_only()
-    )
-    .param(
-        ParamSchema::float(
-            "strength",
-            "Brush strength",
-            "How much one stroke paints, erases or smooths.",
-            Unit::Ratio,
-            0.0,
-            1.0,
-            1.0
-        )
-        .display_only()
-    )
-    .param(
-        ParamSchema::enumeration(
-            "falloff",
-            "Brush edge",
-            "How the brush fades towards its rim.",
-            &Falloff::ALL.map(Falloff::label),
-            0
-        )
-        .display_only()
-    )
-    .param(
-        ParamSchema::float(
-            "hardness",
-            "Brush hardness",
-            "How much of the brush is solid before its edge starts to fade.",
-            Unit::Ratio,
-            0.0,
-            0.99,
-            0.3
-        )
-        .display_only()
     ),
     |ctx, inputs, p| {
-        let mut f = Field::new(ctx.w, ctx.h, ctx.extent);
-        if let Some(list) = p
+        let strokes = p
             .get(tir_core::action::STROKES_PARAM)
             .and_then(ParamValue::strokes)
-        {
-            for s in list.iter() {
-                ctx.cancel.check()?;
-                apply_stroke(&mut f, s);
-            }
-        }
+            .map_or(&[][..], |l| l.0.as_slice());
+        let f = rasterise_cancellable(strokes, ctx.w, ctx.h, ctx.extent, ctx.cancel)?;
         Ok(vec![mask(f)])
     }
 );
 
 /// Rasterise `strokes` over `extent` at `w` × `h`, as the node does.
 pub fn rasterise(strokes: &[Stroke], w: u32, h: u32, extent: Extent) -> Field {
+    rasterise_cancellable(strokes, w, h, extent, &CancelToken::new())
+        .expect("a fresh token is never cancelled")
+}
+
+/// [`rasterise`], checking `cancel` between strokes.
+pub fn rasterise_cancellable(
+    strokes: &[Stroke],
+    w: u32,
+    h: u32,
+    extent: Extent,
+    cancel: &CancelToken,
+) -> Result<Field, CookError> {
     let mut f = Field::new(w, h, extent);
     for s in strokes {
+        cancel.check()?;
         apply_stroke(&mut f, s);
     }
-    f
+    Ok(f)
 }
 
 /// A pixel rectangle, `x0..x1` × `y0..y1` (ends exclusive).
@@ -179,12 +140,22 @@ impl PxRect {
     pub fn area(&self) -> usize {
         self.width() as usize * self.height() as usize
     }
-    pub fn union(self, o: PxRect) -> PxRect {
+    /// The whole of field `f`.
+    pub fn of(f: &Field) -> PxRect {
         PxRect {
-            x0: self.x0.min(o.x0),
-            y0: self.y0.min(o.y0),
-            x1: self.x1.max(o.x1),
-            y1: self.y1.max(o.y1),
+            x0: 0,
+            y0: 0,
+            x1: f.w,
+            y1: f.h,
+        }
+    }
+    /// Grown by `d` pixels on every side, clipped to a `w` × `h` field.
+    fn grown(self, d: u32, w: u32, h: u32) -> PxRect {
+        PxRect {
+            x0: self.x0.saturating_sub(d),
+            y0: self.y0.saturating_sub(d),
+            x1: self.x1.saturating_add(d).min(w),
+            y1: self.y1.saturating_add(d).min(h),
         }
     }
 }
@@ -223,15 +194,6 @@ pub fn profile(t: f32, hardness: f32, falloff: Falloff) -> f32 {
         Falloff::Linear => 1.0 - u,
         Falloff::Sharp => (1.0 - u) * (1.0 - u),
     }
-}
-
-/// The segments a stroke is drawn from: a dot at its first point, then each pair in turn.
-fn segments(points: &[[f32; 2]]) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
-    points
-        .first()
-        .map(|p| (*p, *p))
-        .into_iter()
-        .chain(points.windows(2).map(|w| (w[0], w[1])))
 }
 
 /// World bounds of one segment drawn with radius `r`.
@@ -279,74 +241,126 @@ fn cover_segment(
         return;
     }
     let aw = area.width() as usize;
-    let row = |(y, line): (usize, &mut [f32])| {
-        let y = y as u32 + area.y0;
-        if y < y0 || y >= y1 {
-            return;
-        }
+    let rows = &mut cov[(y0 - area.y0) as usize * aw..(y1 - area.y0) as usize * aw];
+    rows.par_chunks_mut(aw).enumerate().for_each(|(row, line)| {
+        let y = y0 + row as u32;
         for x in x0..x1 {
-            let p = f.extent.world_at(x, y, f.w, f.h);
-            let c = segment_coverage(p, a, b, s);
             let v = &mut line[(x - area.x0) as usize];
+            if *v >= s.strength {
+                continue;
+            }
+            let c = segment_coverage(f.extent.world_at(x, y, f.w, f.h), a, b, s);
             if c > *v {
                 *v = c;
             }
         }
-    };
-    if (x1 - x0) as usize * (y1 - y0) as usize > 1 << 15 {
-        cov.par_chunks_mut(aw).enumerate().for_each(row);
-    } else {
-        cov.chunks_mut(aw).enumerate().for_each(row);
-    }
+    });
 }
 
-/// The Smooth brush's blur radius in pixels on field `f`.
-fn blur_px(f: &Field, s: &Stroke) -> u32 {
+/// Mask values are blurred as whole numbers in steps of 1 / `QUANT`: integer sums are exact
+/// whatever order they are added in, so a blurred pixel is the same number whichever region
+/// was blurred to get it, and the sliding windows cost the same at any blur width.
+const QUANT: u32 = 1 << 16;
+/// Keeps a row's window sum inside a `u32` (`QUANT` × (2 × 30 000 + 1) < 2³²). Wider than any
+/// field the app makes, so in practice there is no cap.
+const MAX_HALF_PX: u32 = 30_000;
+
+/// Half the width, in pixels, of each of the Smooth brush's two box blurs on field `f`: the
+/// two together spread over `SMOOTH_SHARE` of the radius, in metres, at any resolution.
+fn blur_half_px(f: &Field, s: &Stroke) -> u32 {
     let mpp = f.extent.size_m[0] / f.w as f32;
-    ((s.radius_m * SMOOTH_SHARE / mpp).round() as u32).clamp(1, 256)
+    ((0.5 * SMOOTH_SHARE * s.radius_m / mpp).round() as u32).clamp(1, MAX_HALF_PX)
 }
 
-/// A tent blur of `f` with radius `k` pixels over `r`, edges clamped. Each value is a direct,
-/// fixed-order sum over its own neighbourhood, so it is the same whichever rectangle asked
-/// for it (the patch path and the node agree to the bit).
-pub fn blur_rect(f: &Field, r: PxRect, k: u32) -> Vec<f32> {
+/// One box blur of half-width `h` over `out`, from `src` laid over `src_rect` (which must hold
+/// `out` grown by `h`, clipped to the `fw` × `fh` field). At the edges it averages only the
+/// pixels inside the field. Whole numbers in, rounded whole numbers out.
+fn box_pass(src: &[u32], src_rect: PxRect, out: PxRect, h: u32, fw: u32, fh: u32) -> Vec<u32> {
     use rayon::prelude::*;
-    let k = k as i64;
-    let norm = 1.0 / ((k + 1) * (k + 1)) as f32;
-    let ry0 = (r.y0 as i64 - k).max(0) as u32;
-    let ry1 = ((r.y1 as i64 + k) as u32).min(f.h);
-    let rw = r.width() as usize;
-    // Horizontal pass over the rows the vertical pass reads.
-    let mut hrows = vec![0.0f32; rw * (ry1 - ry0) as usize];
-    // Rows are independent and each value is summed in the same order, so running them in
-    // parallel gives the same bytes.
-    hrows
-        .par_chunks_mut(rw)
-        .enumerate()
-        .for_each(|(row, line)| {
-            let y = ry0 as i64 + row as i64;
-            for (i, v) in line.iter_mut().enumerate() {
-                let x = r.x0 as i64 + i as i64;
-                let mut sum = 0.0f32;
-                for d in -k..=k {
-                    sum += (k + 1 - d.abs()) as f32 * f.get_clamped(x + d, y);
-                }
-                *v = sum * norm;
+    let rows = out.grown(h, fw, fh);
+    let (sw, ow) = (src_rect.width() as usize, out.width() as usize);
+    let span = |c: u32, n: u32| (c.saturating_sub(h), (c + h).min(n - 1));
+    // Horizontal sums over a sliding window, row by row.
+    let mut hsum = vec![0u32; ow * rows.height() as usize];
+    hsum.par_chunks_mut(ow).enumerate().for_each(|(i, line)| {
+        let y = rows.y0 + i as u32;
+        let row = &src[(y - src_rect.y0) as usize * sw..][..sw];
+        let at = |x: u32| row[(x - src_rect.x0) as usize];
+        let (lo, hi) = span(out.x0, fw);
+        let mut sum: u32 = (lo..=hi).map(at).sum();
+        for (j, v) in line.iter_mut().enumerate() {
+            let x = out.x0 + j as u32;
+            *v = sum;
+            if x + 1 == out.x1 {
+                break;
             }
-        });
-    let mut out = vec![0.0f32; r.area()];
-    out.par_chunks_mut(rw).enumerate().for_each(|(row, line)| {
-        let y = r.y0 as i64 + row as i64;
-        for (i, v) in line.iter_mut().enumerate() {
-            let mut sum = 0.0f32;
-            for d in -k..=k {
-                let yy = (y + d).clamp(ry0 as i64, ry1 as i64 - 1) - ry0 as i64;
-                sum += (k + 1 - d.abs()) as f32 * hrows[yy as usize * rw + i];
+            if x >= h {
+                sum -= at(x - h);
             }
-            *v = sum * norm;
+            if x + h + 1 < fw {
+                sum += at(x + h + 1);
+            }
         }
     });
-    out
+    // Vertical sums over a sliding window, then the average over the pixels counted.
+    let hrow = |y: u32| &hsum[(y - rows.y0) as usize * ow..][..ow];
+    let (lo, hi) = span(out.y0, fh);
+    let mut acc = vec![0u64; ow];
+    for y in lo..=hi {
+        for (a, v) in acc.iter_mut().zip(hrow(y)) {
+            *a += u64::from(*v);
+        }
+    }
+    let cols: Vec<u64> = (out.x0..out.x1)
+        .map(|x| {
+            let (l, r) = span(x, fw);
+            u64::from(r - l + 1)
+        })
+        .collect();
+    let mut res = Vec::with_capacity(out.area());
+    for y in out.y0..out.y1 {
+        let (l, r) = span(y, fh);
+        let cy = u64::from(r - l + 1);
+        for (a, cx) in acc.iter().zip(&cols) {
+            let n = cx * cy;
+            res.push(((a + n / 2) / n) as u32);
+        }
+        if y + 1 == out.y1 {
+            break;
+        }
+        if y >= h {
+            for (a, v) in acc.iter_mut().zip(hrow(y - h)) {
+                *a -= u64::from(*v);
+            }
+        }
+        if y + h + 1 < fh {
+            for (a, v) in acc.iter_mut().zip(hrow(y + h + 1)) {
+                *a += u64::from(*v);
+            }
+        }
+    }
+    res
+}
+
+/// The Smooth brush's blur of `f` over `r`: two box blurs of half-width `h` (a tent of
+/// half-width 2h), at a cost per pixel that does not grow with `h`. Every value is exact
+/// integer arithmetic on its own neighbourhood, so it is the same whichever rectangle asked
+/// for it: the brush's patches and the node agree to the bit.
+pub fn blur_rect(f: &Field, r: PxRect, h: u32) -> Vec<f32> {
+    let (fw, fh) = (f.w, f.h);
+    let outer = r.grown(2 * h, fw, fh);
+    let inner = r.grown(h, fw, fh);
+    let mut q = Vec::with_capacity(outer.area());
+    for y in outer.y0..outer.y1 {
+        for x in outer.x0..outer.x1 {
+            q.push((f.get(x, y).clamp(0.0, 1.0) * QUANT as f32).round() as u32);
+        }
+    }
+    let once = box_pass(&q, outer, inner, h, fw, fh);
+    box_pass(&once, inner, r, h, fw, fh)
+        .into_iter()
+        .map(|v| v as f32 / QUANT as f32)
+        .collect()
 }
 
 /// One pixel of a stroke: the mask before it (`base`), its coverage and, for Smooth, the
@@ -361,107 +375,142 @@ fn compose(mode: StrokeMode, base: f32, cov: f32, blur: f32) -> f32 {
     .clamp(0.0, 1.0)
 }
 
-/// The stroke's result over `r`, row by row: `compose(base, cov, blur)` with `cov` laid over
-/// `area`, and whether any pixel differs from `base`.
-fn stroke_values(
-    base: &Field,
-    cov: &[f32],
-    area: PxRect,
-    r: PxRect,
-    mode: StrokeMode,
-    k: u32,
-) -> (Vec<f32>, bool) {
-    let blur = (mode == StrokeMode::Smooth).then(|| blur_rect(base, r, k));
-    let mut out = Vec::with_capacity(r.area());
-    let mut changed = false;
-    let aw = area.width() as usize;
-    for y in r.y0..r.y1 {
-        for x in r.x0..r.x1 {
-            let b = base.get(x, y);
-            let c = cov[(y - area.y0) as usize * aw + (x - area.x0) as usize];
-            let bl = blur.as_ref().map_or(0.0, |v| v[out.len()]);
-            let v = compose(mode, b, c, bl);
-            changed |= v.to_bits() != b.to_bits();
-            out.push(v);
-        }
-    }
-    (out, changed)
-}
-
-/// Copy `values` (laid over `r`, row by row) into `f`.
-fn write_rect(f: &mut Field, r: PxRect, values: &[f32]) {
-    let rw = r.width() as usize;
-    for (row, y) in (r.y0..r.y1).enumerate() {
-        let i = (y * f.w + r.x0) as usize;
-        f.data[i..i + rw].copy_from_slice(&values[row * rw..(row + 1) * rw]);
-    }
-}
-
 /// Apply one stroke to `f` (the mask the strokes before it made).
 pub fn apply_stroke(f: &mut Field, s: &Stroke) {
     let Some(area) = s.bounds().and_then(|b| rect_for(f, b)) else {
         return;
     };
     let mut cov = vec![0.0f32; area.area()];
-    for (a, b) in segments(&s.points) {
+    for (a, b) in s.segments() {
         if let Some(r) = rect_for(f, segment_bounds(a, b, s.radius_m)) {
             cover_segment(f, &mut cov, area, r, a, b, s);
         }
     }
-    let (values, _) = stroke_values(f, &cov, area, area, s.mode, blur_px(f, s));
-    write_rect(f, area, &values);
+    let blur = (s.mode == StrokeMode::Smooth).then(|| blur_rect(f, area, blur_half_px(f, s)));
+    let aw = area.width() as usize;
+    for y in area.y0..area.y1 {
+        for x in area.x0..area.x1 {
+            let k = (y - area.y0) as usize * aw + (x - area.x0) as usize;
+            let i = (y * f.w + x) as usize;
+            let bl = blur.as_ref().map_or(0.0, |v| v[k]);
+            f.data[i] = compose(s.mode, f.data[i], cov[k], bl);
+        }
+    }
 }
 
-/// A stroke being painted: applied segment by segment over the mask before it, touching only
-/// the patch each new segment covers.
+/// A stroke being painted: applied segment by segment over the mask before it. Each new point
+/// recomputes only the pixels its segment covers more than before.
 pub struct StrokeSession {
     stroke: Stroke,
     base: Arc<Field>,
     out: Arc<Field>,
     /// Coverage over the whole field.
     cov: Vec<f32>,
+    /// Smooth: the blurred mask before the stroke, over the whole field (made once).
+    blur: Option<Vec<f32>>,
     changed: bool,
+    /// The next point starts a new polyline.
+    new_line: bool,
 }
 
 impl StrokeSession {
     /// Start painting with `brush` (its points are ignored) over `base`, the mask before it.
     pub fn new(base: Arc<Field>, brush: Stroke) -> Self {
-        let n = base.data.len();
+        let stroke = Stroke {
+            points: vec![],
+            breaks: vec![],
+            ..brush
+        }
+        .sanitised();
+        let blur = (stroke.mode == StrokeMode::Smooth)
+            .then(|| blur_rect(&base, PxRect::of(&base), blur_half_px(&base, &stroke)));
         StrokeSession {
-            stroke: Stroke {
-                points: vec![],
-                ..brush
-            }
-            .sanitised(),
+            cov: vec![0.0; base.data.len()],
             out: base.clone(),
             base,
-            cov: vec![0.0; n],
+            blur,
+            stroke,
             changed: false,
+            new_line: false,
         }
     }
 
-    /// Add a point (world metres). Returns the pixels that were recomputed, if any.
+    /// The brush left the terrain: the next point starts a new polyline, with nothing painted
+    /// across the gap.
+    pub fn break_line(&mut self) {
+        self.new_line = !self.stroke.points.is_empty();
+    }
+
+    /// Add a point (world metres). Returns the bounds of the pixels that changed, if any.
     pub fn push(&mut self, p: [f32; 2]) -> Option<PxRect> {
+        use rayon::prelude::*;
         if !(p[0].is_finite() && p[1].is_finite()) {
             return None;
         }
-        let a = *self.stroke.points.last().unwrap_or(&p);
-        self.stroke.points.push(p);
-        let full = PxRect {
-            x0: 0,
-            y0: 0,
-            x1: self.base.w,
-            y1: self.base.h,
+        let s = &mut self.stroke;
+        let a = match s.points.last() {
+            Some(l) if !self.new_line => *l,
+            // The dot that starts a polyline, as in `Stroke::segments`.
+            _ => p,
         };
-        let r = rect_for(&self.base, segment_bounds(a, p, self.stroke.radius_m))?;
+        if self.new_line {
+            s.breaks.push(s.points.len() as u32);
+            self.new_line = false;
+        }
+        s.points.push(p);
         let s = &self.stroke;
-        // The first point is the dot that starts the stroke, as in `segments`.
-        cover_segment(&self.base, &mut self.cov, full, r, a, p, s);
-        let k = blur_px(&self.base, s);
-        let (values, changed) = stroke_values(&self.base, &self.cov, full, r, s.mode, k);
-        write_rect(Arc::make_mut(&mut self.out), r, &values);
-        self.changed |= changed;
-        Some(r)
+        let base = &*self.base;
+        let r = rect_for(base, segment_bounds(a, p, s.radius_m))?;
+        let w = base.w as usize;
+        let out = Arc::make_mut(&mut self.out);
+        let span = (r.y0 as usize * w)..(r.y1 as usize * w);
+        let blur = self.blur.as_deref();
+        // Per row: the first and last column that changed. Coverage only rises, so a pixel
+        // that changes now differs from the mask before the stroke.
+        let changed: Vec<Option<(u32, u32)>> = self.cov[span.clone()]
+            .par_chunks_mut(w)
+            .zip(out.data[span].par_chunks_mut(w))
+            .enumerate()
+            .map(|(row, (cov, line))| {
+                let y = r.y0 + row as u32;
+                let mut hit: Option<(u32, u32)> = None;
+                for x in r.x0..r.x1 {
+                    let xi = x as usize;
+                    if cov[xi] >= s.strength {
+                        continue;
+                    }
+                    let c = segment_coverage(base.extent.world_at(x, y, base.w, base.h), a, p, s);
+                    if c <= cov[xi] {
+                        continue;
+                    }
+                    cov[xi] = c;
+                    let i = y as usize * w + xi;
+                    let v = compose(s.mode, base.data[i], c, blur.map_or(0.0, |bl| bl[i]));
+                    if v.to_bits() != line[xi].to_bits() {
+                        line[xi] = v;
+                        hit = Some(hit.map_or((x, x), |(l, h)| (l.min(x), h.max(x))));
+                    }
+                }
+                hit
+            })
+            .collect();
+        let mut bounds: Option<PxRect> = None;
+        for (row, hit) in changed.into_iter().enumerate() {
+            if let Some((l, h)) = hit {
+                let y = r.y0 + row as u32;
+                let b = bounds.get_or_insert(PxRect {
+                    x0: l,
+                    y0: y,
+                    x1: h + 1,
+                    y1: y + 1,
+                });
+                b.x0 = b.x0.min(l);
+                b.x1 = b.x1.max(h + 1);
+                b.y1 = y + 1;
+            }
+        }
+        self.changed |= bounds.is_some();
+        bounds
     }
 
     /// The mask with the stroke so far.
@@ -487,7 +536,7 @@ impl StrokeSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tir_core::{CancelToken, StrokeList};
+    use tir_core::StrokeList;
 
     fn brush(mode: StrokeMode, r: f32, points: &[[f32; 2]]) -> Stroke {
         Stroke {
@@ -497,6 +546,7 @@ mod tests {
             hardness: 0.3,
             falloff: Falloff::Smooth,
             points: points.to_vec(),
+            breaks: vec![],
         }
     }
 
@@ -526,6 +576,20 @@ mod tests {
                 300.0,
                 &[[2500.0, 1500.0], [3200.0, 2600.0]],
             ),
+            // Two polylines: the brush left the terrain between the second and third points.
+            Stroke {
+                breaks: vec![2],
+                ..brush(
+                    StrokeMode::Paint,
+                    120.0,
+                    &[
+                        [600.0, 600.0],
+                        [900.0, 700.0],
+                        [2500.0, 3500.0],
+                        [2800.0, 3600.0],
+                    ],
+                )
+            },
         ]
     }
 
@@ -652,7 +716,10 @@ mod tests {
             let mut base = Arc::new(Field::new(res, res, e));
             for s in &strokes {
                 let mut session = StrokeSession::new(base.clone(), s.clone());
-                for p in &s.points {
+                for (i, p) in s.points.iter().enumerate() {
+                    if s.breaks.contains(&(i as u32)) {
+                        session.break_line();
+                    }
                     session.push(*p);
                 }
                 assert!(session.changed());
@@ -687,20 +754,108 @@ mod tests {
         for (mode, r) in [
             (StrokeMode::Paint, 150.0),
             (StrokeMode::Paint, 600.0),
+            (StrokeMode::Paint, 2000.0),
             (StrokeMode::Smooth, 150.0),
             (StrokeMode::Smooth, 600.0),
+            (StrokeMode::Smooth, 2000.0),
         ] {
-            let mut s = StrokeSession::new(base.clone(), brush(mode, r, &[]));
-            let n = 200;
-            let t0 = std::time::Instant::now();
-            for i in 0..n {
-                // Points spaced as the brush records them: a fifth of the radius apart.
-                let t = i as f32 * r * 0.2;
-                s.push([500.0 + t % 3000.0, 2000.0 + (t * 0.01).sin() * 800.0]);
-            }
-            let per = t0.elapsed().as_secs_f64() * 1e3 / n as f64;
-            eprintln!("{mode:?} r {r} m: {per:.3} ms per new point");
+            let (start, per) = point_cost(&base, mode, r);
+            eprintln!("{mode:?} r {r} m: start {start:.2} ms, {per:.3} ms per new point");
         }
+    }
+
+    /// Milliseconds to start a stroke over `base` and, on average, to add each point.
+    fn point_cost(base: &Arc<Field>, mode: StrokeMode, r: f32) -> (f64, f64) {
+        let t0 = std::time::Instant::now();
+        let mut s = StrokeSession::new(base.clone(), brush(mode, r, &[]));
+        let start = t0.elapsed().as_secs_f64() * 1e3;
+        let n = 60;
+        let t0 = std::time::Instant::now();
+        for i in 0..n {
+            // Points spaced as the brush records them: a fifth of the radius apart.
+            let t = i as f32 * r * 0.2;
+            s.push([500.0 + t % 3000.0, 2000.0 + (t * 0.01).sin() * 800.0]);
+        }
+        (start, t0.elapsed().as_secs_f64() * 1e3 / n as f64)
+    }
+
+    /// The largest brush, Smooth, at the 1009² preview: under 10 ms a point in an optimised
+    /// build (a frame's budget at 60 fps with room for drawing). The dev profile only runs it.
+    #[test]
+    fn the_largest_smooth_brush_keeps_up_at_1009() {
+        let e = Extent::square(4096.0);
+        let base = Arc::new(rasterise(&s_curve(), 1009, 1009, e));
+        let (start, per) = point_cost(&base, StrokeMode::Smooth, 2000.0);
+        eprintln!("Smooth r 2000 m at 1009²: start {start:.2} ms, {per:.3} ms per point");
+        if !cfg!(debug_assertions) {
+            assert!(per < 10.0, "{per} ms per point");
+            assert!(start < 50.0, "{start} ms to start");
+        }
+    }
+
+    #[test]
+    fn a_large_smooth_brush_matches_between_505_and_2017() {
+        // A hard-edged band, then a Smooth wide enough that its blur passed the old 256 px cap
+        // at 2017² on a 4096 m map.
+        let e = Extent::square(4096.0);
+        let strokes = [
+            Stroke {
+                hardness: 0.95,
+                falloff: Falloff::Linear,
+                ..brush(
+                    StrokeMode::Paint,
+                    500.0,
+                    &[[800.0, 2048.0], [3300.0, 2048.0]],
+                )
+            },
+            brush(StrokeMode::Smooth, 1600.0, &[[2048.0, 2400.0]]),
+        ];
+        assert!(blur_half_px(&Field::new(2017, 2017, e), &strokes[1]) * 2 > 256);
+        let lo = rasterise(&strokes, 505, 505, e);
+        let hi = rasterise(&strokes, 2017, 2017, e);
+        let edge = rasterise(&strokes[..1], 505, 505, e);
+        assert_ne!(bits(&lo), bits(&edge), "the smooth did something");
+        let (mean, worst) = compare(&lo, &hi);
+        eprintln!("large Smooth, 505 vs 2017: mean {mean:.5}, worst {worst:.4}");
+        assert!(mean < 0.003 && worst < 0.08, "mean {mean}, worst {worst}");
+    }
+
+    #[test]
+    fn a_blurred_pixel_is_the_same_whichever_region_asked_for_it() {
+        let e = Extent::square(2000.0);
+        let f = rasterise(&s_curve(), 211, 211, e);
+        let whole = blur_rect(&f, PxRect::of(&f), 9);
+        let part = PxRect {
+            x0: 3,
+            y0: 40,
+            x1: 120,
+            y1: 211,
+        };
+        let piece = blur_rect(&f, part, 9);
+        for y in part.y0..part.y1 {
+            for x in part.x0..part.x1 {
+                let a = whole[(y * 211 + x) as usize];
+                let b = piece[((y - part.y0) * part.width() + x - part.x0) as usize];
+                assert_eq!(a.to_bits(), b.to_bits(), "({x}, {y})");
+            }
+        }
+        // A flat mask blurs to itself, edges included.
+        let mut flat = Field::new(50, 50, e);
+        flat.data.fill(0.5);
+        assert!(
+            blur_rect(&flat, PxRect::of(&flat), 30)
+                .iter()
+                .all(|v| *v == 0.5)
+        );
+    }
+
+    #[test]
+    fn nothing_is_painted_across_a_break() {
+        let e = Extent::square(4096.0);
+        let two = &s_curve()[4];
+        let f = rasterise(std::slice::from_ref(two), 256, 256, e);
+        assert!(f.sample_world(900.0, 700.0) > 0.9 && f.sample_world(2500.0, 3500.0) > 0.9);
+        assert_eq!(f.sample_world(1700.0, 2100.0), 0.0, "the gap");
     }
 
     #[test]
@@ -713,7 +868,7 @@ mod tests {
     }
 
     #[test]
-    fn the_node_cooks_its_strokes_and_ignores_brush_settings() {
+    fn the_node_cooks_its_strokes_and_its_layer_labels_never_change_it() {
         let reg = crate::registry();
         let imp = reg.get(PAINT_MASK).unwrap();
         let schema = imp.schema();
@@ -744,12 +899,9 @@ mod tests {
             .filter(|p| p.display_only)
             .map(|p| p.name.as_str())
             .collect();
-        assert_eq!(
-            display,
-            [
-                "name", "colour", "radius_m", "strength", "falloff", "hardness"
-            ]
-        );
+        assert_eq!(display, ["name", "colour"]);
+        p.insert("name".into(), ParamValue::Text("Forest".into()));
+        // A graph saved when the brush was a node setting still cooks the same.
         p.insert("radius_m".into(), ParamValue::Float(10.0));
         let b = imp.cook(&ctx, &[], &p).unwrap();
         assert_eq!(bits(a[0].field().unwrap()), bits(b[0].field().unwrap()));

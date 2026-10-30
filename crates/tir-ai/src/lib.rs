@@ -1624,6 +1624,7 @@ mod tests {
             hardness: 0.2,
             falloff: Falloff::Smooth,
             points: vec![[1234.5, 678.25], [1300.0, 700.0]],
+            breaks: vec![],
         };
         let mut g = Graph::new();
         let mut params = reg.schema("paint_mask").unwrap().default_params();

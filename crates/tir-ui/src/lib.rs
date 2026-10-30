@@ -266,9 +266,21 @@ fn rebuilds_canvas_on_undo(a: &Action) -> bool {
 
 /// Where Replay's ◀ and ▶| (and playing) go from `pos`: one step, then on past cosmetic entries
 /// (moves, notes, slider edits), so every stop shows the graph change. Cosmetic entries are
-/// still applied by [`tir_core::History::replay`], so node positions stay right.
-pub(crate) fn replay_step(log: &[tir_core::LogEntry], pos: usize, forward: bool) -> usize {
-    let cosmetic = |p: usize| p > 0 && log.get(p - 1).is_some_and(|e| e.action.is_cosmetic());
+/// still applied by [`tir_core::History::replay`], so node positions stay right. What counts as
+/// cosmetic is [`cosmetic`], the same test the cook uses.
+pub(crate) fn replay_step(
+    log: &[tir_core::LogEntry],
+    graph: &Graph,
+    registry: &Registry,
+    pos: usize,
+    forward: bool,
+) -> usize {
+    let cosmetic = |p: usize| {
+        p > 0
+            && log
+                .get(p - 1)
+                .is_some_and(|e| cosmetic(&e.action, graph, registry))
+    };
     let mut p = pos.min(log.len());
     if forward {
         p = (p + 1).min(log.len());
@@ -282,6 +294,24 @@ pub(crate) fn replay_step(log: &[tir_core::LogEntry], pos: usize, forward: bool)
         }
     }
     p
+}
+
+/// Nothing to recook: a cosmetic edit, or a setting that never changes what its node makes
+/// (a Paint Mask's layer name or colour). The cook, undo and Replay all ask this.
+pub(crate) fn cosmetic(a: &Action, graph: &Graph, registry: &Registry) -> bool {
+    a.is_cosmetic()
+        || match a {
+            Action::SetParam { node, name, .. } => graph
+                .nodes
+                .get(node)
+                .and_then(|n| registry.schema(&n.type_id))
+                .and_then(|s| s.param_schema(name))
+                .is_some_and(|p| p.display_only),
+            Action::Group { actions, .. } => {
+                !actions.is_empty() && actions.iter().all(|a| cosmetic(a, graph, registry))
+            }
+            _ => false,
+        }
 }
 
 /// True when an action only edits nodes in place (no nodes or wires added or removed).
@@ -487,21 +517,9 @@ impl Core {
         }
     }
 
-    /// Nothing to recook: a cosmetic edit, or a setting that never changes what its node makes
-    /// (a Paint Mask's brush size, name or colour).
+    /// See [`cosmetic`].
     fn cosmetic(&self, a: &Action) -> bool {
-        a.is_cosmetic()
-            || match a {
-                Action::SetParam { node, name, .. } => self
-                    .project
-                    .graph
-                    .nodes
-                    .get(node)
-                    .and_then(|n| self.registry.schema(&n.type_id))
-                    .and_then(|s| s.param_schema(name))
-                    .is_some_and(|p| p.display_only),
-                _ => false,
-            }
+        cosmetic(a, &self.project.graph, &self.registry)
     }
 
     pub fn undo_last_is_disconnect(&self) -> bool {
@@ -997,7 +1015,7 @@ impl TirApp {
         if out.live_cook {
             self.request_live_cook();
         }
-        if out.ended && self.cook_partial {
+        if out.full_cook {
             self.force_cook = true;
         }
         if self.paint.painting() || out.ended {
@@ -1046,7 +1064,12 @@ impl TirApp {
 
     fn poll_cook(&mut self, ctx: &egui::Context) {
         if let Some(resp) = self.worker.poll() {
-            if resp.rev < self.cooked_rev {
+            if resp.live {
+                self.paint.live_cook_took(resp.millis / 1000.0);
+            }
+            if resp.rev < self.cooked_rev
+                || !paint_ui::keep_cook_result(resp.live, self.paint.painting())
+            {
                 return;
             }
             self.cooked_rev = resp.rev;
@@ -1351,7 +1374,13 @@ impl TirApp {
             if r.playing && now - r.last_tick > 0.9 / r.speed as f64 {
                 r.last_tick = now;
                 if r.pos < log.len() {
-                    r.pos = replay_step(&log, r.pos, true);
+                    r.pos = replay_step(
+                        &log,
+                        &self.core.project.graph,
+                        &self.core.registry,
+                        r.pos,
+                        true,
+                    );
                 } else {
                     r.playing = false;
                 }
@@ -1409,7 +1438,7 @@ impl eframe::App for TirApp {
                 // The selected Paint Mask's brush: its layer shows in its colour.
                 let brush = paint_ui::brush_node(&self.core);
                 if brush.is_none() && self.paint.cancel() {
-                    self.force_cook |= self.cook_partial;
+                    self.force_cook = true;
                 }
                 let paint_colour =
                     brush.map(|n| paint_ui::overlay_colour(&self.core.project.graph, n));
@@ -1812,19 +1841,30 @@ mod dirty_tests {
             old: String::new(),
             new: "hi".into(),
         });
+        // A Paint Mask's layer colour never changes the terrain: Replay steps over it too.
+        let paint = core.add_node("paint_mask", [0.0, 300.0]).unwrap();
+        core.set_param(paint, "colour", ParamValue::Enum("Blue".into()));
+        core.set_param(id, "height", ParamValue::Float(400.0));
         let log: Vec<LogEntry> = core.project.history.log.clone();
-        let cosmetic: Vec<bool> = log.iter().map(|e| e.action.is_cosmetic()).collect();
-        assert_eq!(cosmetic, [false, true, true, false, true]);
-        // Forward: 0 → 1 (add), then past the move and slider edit to 4 (set), then to the end.
-        assert_eq!(replay_step(&log, 0, true), 1);
-        assert_eq!(replay_step(&log, 1, true), 4);
-        assert_eq!(replay_step(&log, 4, true), 5);
-        assert_eq!(replay_step(&log, 5, true), 5);
-        // Back: from the end to 4, then past the cosmetic entries to 1, then 0.
-        assert_eq!(replay_step(&log, 5, false), 4);
-        assert_eq!(replay_step(&log, 4, false), 1);
-        assert_eq!(replay_step(&log, 1, false), 0);
-        assert_eq!(replay_step(&log, 0, false), 0);
+        let (graph, reg) = (&core.project.graph, &core.registry);
+        let flags: Vec<bool> = log
+            .iter()
+            .map(|e| cosmetic(&e.action, graph, reg))
+            .collect();
+        assert_eq!(flags, [false, true, true, false, true, false, true, false]);
+        let step = |p, forward| replay_step(&log, graph, reg, p, forward);
+        // Forward: 0 → 1 (add), then past the move and slider edit to 4 (set), then on.
+        assert_eq!(step(0, true), 1);
+        assert_eq!(step(1, true), 4);
+        assert_eq!(step(4, true), 6);
+        assert_eq!(step(6, true), 8, "past the colour");
+        assert_eq!(step(8, true), 8);
+        // Back: past the colour and the note, then past the cosmetic entries to 1, then 0.
+        assert_eq!(step(8, false), 6, "past the colour");
+        assert_eq!(step(6, false), 4, "past the note");
+        assert_eq!(step(4, false), 1);
+        assert_eq!(step(1, false), 0);
+        assert_eq!(step(0, false), 0);
         // The move is still applied when replaying past it.
         let g = History::replay(&log, Some(4)).unwrap();
         assert_eq!(g.nodes[&id].pos, [10.0, 0.0]);
