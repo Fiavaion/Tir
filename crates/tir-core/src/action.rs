@@ -5,7 +5,7 @@
 //! back into an empty graph. Promoted sliders live beside the graph in the project, so the
 //! `*_in` methods take them too; the graph-only methods leave slider edits without effect.
 
-use crate::graph::{Graph, GraphError, Node, NodeId, Wire};
+use crate::graph::{Graph, GraphError, Group, Node, NodeId, Wire};
 use crate::promoted::Promoted;
 use crate::schema::ParamValue;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,10 @@ pub enum Action {
         /// True if the node was the graph's output, so undo can restore it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         was_output: bool,
+        /// The groups that held the node as a member, entry or exit, as they were before the
+        /// removal, so undo can restore them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<Group>,
     },
     Connect {
         wire: Wire,
@@ -65,27 +69,53 @@ pub enum Action {
         old: Vec<Promoted>,
         new: Vec<Promoted>,
     },
+    /// Make a group. Its members move out of its parent group.
+    CreateGroup {
+        group: Group,
+    },
+    /// Ungroup: the group (exactly as it is now) goes, its nodes stay.
+    DeleteGroup {
+        group: Group,
+    },
+    /// Rename, recolour, collapse, move, change members, entry or exit.
+    SetGroup {
+        old: Group,
+        new: Group,
+    },
 }
 
 impl Action {
+    /// The action that removes node `id` from `g`, carrying everything undo needs: its wires,
+    /// whether it was the output and the groups that refer to it.
+    pub fn remove_node(g: &Graph, id: NodeId) -> Option<Action> {
+        let node = g.nodes.get(&id)?.clone();
+        Some(Action::RemoveNode {
+            node,
+            wires: g
+                .wires
+                .iter()
+                .filter(|w| w.from.node == id || w.to.node == id)
+                .copied()
+                .collect(),
+            was_output: g.output == Some(id),
+            groups: g.groups_touching(id),
+        })
+    }
+
     pub fn invert(&self) -> Action {
         match self.clone() {
             Action::AddNode { node } => Action::RemoveNode {
                 node,
                 wires: vec![],
                 was_output: false,
+                groups: vec![],
             },
             // Its inverse is itself: `apply_action` restores a RemoveNode whose node is absent,
-            // wires included, so the removal stays one undo step.
-            Action::RemoveNode {
-                node,
-                wires,
-                was_output,
-            } => Action::RemoveNode {
-                node,
-                wires,
-                was_output,
-            },
+            // wires and groups included, so the removal stays one undo step.
+            a @ Action::RemoveNode { .. } => a,
+            Action::CreateGroup { group } => Action::DeleteGroup { group },
+            Action::DeleteGroup { group } => Action::CreateGroup { group },
+            Action::SetGroup { old, new } => Action::SetGroup { old: new, new: old },
             Action::Connect { wire } => Action::Disconnect { wire },
             Action::Disconnect { wire } => Action::Connect { wire },
             Action::SetParam {
@@ -147,16 +177,41 @@ impl Action {
                 std::cmp::Ordering::Less => "Remove slider".into(),
                 std::cmp::Ordering::Equal => "Edit sliders".into(),
             },
+            Action::CreateGroup { .. } => "Group".into(),
+            Action::DeleteGroup { .. } => "Ungroup".into(),
+            Action::SetGroup { old, new } => {
+                if new.members != old.members {
+                    "Change group members".into()
+                } else if new.name != old.name {
+                    "Rename group".into()
+                } else if new.collapsed != old.collapsed {
+                    if new.collapsed {
+                        "Collapse group".into()
+                    } else {
+                        "Expand group".into()
+                    }
+                } else if new.pos != old.pos {
+                    "Move group".into()
+                } else {
+                    "Edit group".into()
+                }
+            }
         }
     }
 
-    /// Moves, notes and slider edits are cosmetic: nothing to recook, and replay skips them
-    /// when building the lesson timeline.
+    /// Moves, notes, slider edits and group collapse or moves are cosmetic: nothing to
+    /// recook, and replay skips them when building the lesson timeline.
     pub fn is_cosmetic(&self) -> bool {
-        matches!(
-            self,
-            Action::MoveNode { .. } | Action::SetNote { .. } | Action::SetPromoted { .. }
-        )
+        match self {
+            Action::MoveNode { .. } | Action::SetNote { .. } | Action::SetPromoted { .. } => true,
+            Action::SetGroup { old, new } => {
+                let mut layout = old.clone();
+                layout.collapsed = new.collapsed;
+                layout.pos = new.pos;
+                layout == *new
+            }
+            _ => false,
+        }
     }
 
     /// Apply to a graph alone; a slider edit has no effect.
@@ -212,6 +267,9 @@ impl Action {
                 *promoted = new.clone();
                 Ok(())
             }
+            Action::CreateGroup { group } => g.create_group(group.clone()),
+            Action::DeleteGroup { group } => g.delete_group(group),
+            Action::SetGroup { new, .. } => g.set_group(new),
         }
     }
 }
@@ -301,6 +359,12 @@ impl History {
                 *new = *p2;
                 true
             }
+            (Some(Action::SetGroup { new, .. }), Action::SetGroup { new: g2, .. })
+                if new.id == g2.id && self.redo.is_empty() =>
+            {
+                *new = g2.clone();
+                true
+            }
             _ => false,
         };
         // Coalesce the log too, so a drag is one entry and `compact` stays consistent with
@@ -313,6 +377,10 @@ impl History {
                 }
                 (Action::SetParam { new, .. }, Action::SetParam { new: v2, .. }) => {
                     *new = v2.clone();
+                    return Ok(());
+                }
+                (Action::SetGroup { new, .. }, Action::SetGroup { new: g2, .. }) => {
+                    *new = g2.clone();
                     return Ok(());
                 }
                 _ => {}
@@ -423,6 +491,7 @@ fn apply_action(g: &mut Graph, promoted: &mut Vec<Promoted>, a: &Action) -> Resu
             node,
             wires,
             was_output,
+            groups,
         } if !g.nodes.contains_key(&node.id) => {
             g.insert_node(node.clone());
             for w in wires {
@@ -430,6 +499,9 @@ fn apply_action(g: &mut Graph, promoted: &mut Vec<Promoted>, a: &Action) -> Resu
             }
             if *was_output {
                 g.output = Some(node.id);
+            }
+            for group in groups {
+                g.groups.insert(group.id, group.clone());
             }
             Ok(())
         }
@@ -522,6 +594,7 @@ mod tests {
                 node: removed,
                 wires,
                 was_output: false,
+                groups: vec![],
             },
         )
         .unwrap();
@@ -572,6 +645,7 @@ mod tests {
                 node: removed,
                 wires,
                 was_output: false,
+                groups: vec![],
             },
         )
         .unwrap();
@@ -752,6 +826,7 @@ mod tests {
                 node: removed,
                 wires: vec![],
                 was_output: true,
+                groups: vec![],
             },
         )
         .unwrap();
@@ -779,5 +854,190 @@ mod tests {
         );
         let back: LogEntry = serde_json::from_str(&s).unwrap();
         assert_eq!(back, e);
+    }
+
+    /// a → b → c, all added through `h`.
+    fn chain(g: &mut Graph, h: &mut History) -> [NodeId; 3] {
+        let ids = ["a", "b", "c"].map(|t| {
+            let n = node(g, t);
+            let id = n.id;
+            h.apply(g, Action::AddNode { node: n }).unwrap();
+            id
+        });
+        for w in ids.windows(2) {
+            let wire = Wire {
+                from: pin(w[0], 0),
+                to: pin(w[1], 0),
+            };
+            h.apply(g, Action::Connect { wire }).unwrap();
+        }
+        ids
+    }
+
+    #[test]
+    fn groups_create_edit_delete_undo_redo_and_replay() {
+        use crate::graph::{Group, GroupId};
+        let mut g = Graph::new();
+        let mut h = History::new();
+        let [a, b, c] = chain(&mut g, &mut h);
+        let ungrouped = g.clone();
+        let mut grp = Group::new(g.next_group_id(), "Valley", [b, c]);
+        grp.entry = Some(pin(b, 0));
+        grp.exit = Some(pin(c, 0));
+        h.apply(&mut g, Action::CreateGroup { group: grp.clone() })
+            .unwrap();
+        assert_eq!(g.group_of(b), Some(GroupId(1)));
+        assert_eq!(g.group_of(a), None);
+        // A node is in at most one group.
+        let clash = Group::new(GroupId(2), "x", [c]);
+        assert!(
+            h.apply(&mut g, Action::CreateGroup { group: clash })
+                .is_err()
+        );
+        // Rename then add a member: two SetGroup edits on one group coalesce into one step.
+        let mut renamed = grp.clone();
+        renamed.name = "Gorge".into();
+        h.apply(
+            &mut g,
+            Action::SetGroup {
+                old: grp.clone(),
+                new: renamed.clone(),
+            },
+        )
+        .unwrap();
+        let mut bigger = renamed.clone();
+        bigger.members.insert(a);
+        h.apply(
+            &mut g,
+            Action::SetGroup {
+                old: renamed.clone(),
+                new: bigger.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(g.groups[&grp.id], bigger);
+        assert_eq!(h.undo_label().as_deref(), Some("Change group members"));
+        h.undo(&mut g).unwrap();
+        assert_eq!(g.groups[&grp.id], grp, "one undo for the coalesced edits");
+        h.redo(&mut g).unwrap();
+        let grouped = g.clone();
+        assert_eq!(History::replay(&h.log, None).unwrap(), grouped);
+        // Ungroup leaves the nodes and wires exactly as they were.
+        h.apply(
+            &mut g,
+            Action::DeleteGroup {
+                group: bigger.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(g, ungrouped);
+        h.undo(&mut g).unwrap();
+        assert_eq!(g, grouped);
+        for e in &h.log {
+            let s = serde_json::to_string(e).unwrap();
+            assert_eq!(&serde_json::from_str::<LogEntry>(&s).unwrap(), e, "{s}");
+        }
+        assert_eq!(History::replay(&h.log, None).unwrap(), grouped);
+        assert_eq!(
+            History::replay(&History::compact(&h.log), None).unwrap(),
+            grouped
+        );
+    }
+
+    #[test]
+    fn nested_groups_take_members_from_their_parent() {
+        use crate::graph::Group;
+        let mut g = Graph::new();
+        let mut h = History::new();
+        let [a, b, c] = chain(&mut g, &mut h);
+        let outer = Group::new(g.next_group_id(), "Outer", [a, b, c]);
+        h.apply(
+            &mut g,
+            Action::CreateGroup {
+                group: outer.clone(),
+            },
+        )
+        .unwrap();
+        let mut inner = Group::new(g.next_group_id(), "Inner", [b]);
+        inner.parent = Some(outer.id);
+        h.apply(
+            &mut g,
+            Action::CreateGroup {
+                group: inner.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(g.group_of(b), Some(inner.id));
+        assert_eq!(g.groups[&outer.id].members.len(), 2);
+        assert_eq!(g.group_nodes(outer.id).len(), 3);
+        // The outer group cannot go while a group sits inside it.
+        let now = g.groups[&outer.id].clone();
+        assert!(h.apply(&mut g, Action::DeleteGroup { group: now }).is_err());
+        // Nor can it be put inside its own child.
+        let mut looped = g.groups[&outer.id].clone();
+        looped.parent = Some(inner.id);
+        let old = g.groups[&outer.id].clone();
+        assert!(
+            h.apply(&mut g, Action::SetGroup { old, new: looped })
+                .is_err()
+        );
+        h.apply(&mut g, Action::DeleteGroup { group: inner })
+            .unwrap();
+        assert_eq!(g.group_of(b), Some(outer.id), "back to the parent");
+    }
+
+    #[test]
+    fn deleting_a_member_undo_and_redo_round_trip_its_group() {
+        use crate::graph::Group;
+        let mut g = Graph::new();
+        let mut h = History::new();
+        let [_, b, c] = chain(&mut g, &mut h);
+        let mut grp = Group::new(g.next_group_id(), "G", [b, c]);
+        grp.entry = Some(pin(b, 0));
+        grp.exit = Some(pin(c, 0));
+        h.apply(&mut g, Action::CreateGroup { group: grp.clone() })
+            .unwrap();
+        let before = g.clone();
+        for gone in [c, b] {
+            let remove = Action::remove_node(&g, gone).unwrap();
+            h.apply(&mut g, remove).unwrap();
+            let after = g.clone();
+            let left = &g.groups[&grp.id];
+            assert!(!left.members.contains(&gone));
+            if gone == c {
+                assert_eq!(left.exit, None);
+                assert_eq!(left.entry, grp.entry);
+            } else {
+                assert_eq!(left.entry, None);
+            }
+            h.undo(&mut g).unwrap();
+            assert_eq!(g, before, "undo restores membership, entry and exit");
+            h.redo(&mut g).unwrap();
+            assert_eq!(g, after);
+            h.undo(&mut g).unwrap();
+        }
+        // Replay and JSON of the log agree.
+        assert_eq!(History::replay(&h.log, None).unwrap(), before);
+        for e in &h.log {
+            let s = serde_json::to_string(e).unwrap();
+            assert_eq!(&serde_json::from_str::<LogEntry>(&s).unwrap(), e, "{s}");
+        }
+    }
+
+    #[test]
+    fn collapsing_or_moving_a_group_is_cosmetic() {
+        use crate::graph::{Group, GroupId};
+        let old = Group::new(GroupId(1), "G", [NodeId(1)]);
+        let mut new = old.clone();
+        new.collapsed = true;
+        new.pos = [10.0, 20.0];
+        let a = Action::SetGroup {
+            old: old.clone(),
+            new: new.clone(),
+        };
+        assert!(a.is_cosmetic());
+        assert_eq!(a.describe(), "Collapse group");
+        new.name = "H".into();
+        assert!(!Action::SetGroup { old, new }.is_cosmetic());
     }
 }

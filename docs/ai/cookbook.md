@@ -105,6 +105,16 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   Give the uplands the same slope_ramp as the cutter so the gorge is equally deep along its length.
 - **warp** moves points by only about a third of `strength`; to bend a straight shape into
   meanders use 2000+ m at a 9 km extent.
+- **layer_with_mask**: A where the mask is black, B where it is white. `strength` 0–1 scales
+  how much of B shows (1 default); `soften_m` blurs the mask's edge over that many metres
+  (0 default, 50–300 for a natural fade). Mask land before `rivers`, never after it.
+- **change_mask** (in 0 `before`, in 1 `after`): white where the two heights differ by more
+  than `threshold_m`, fading in over `edge_m` more. Wire a step's input and output into it to
+  get that step's footprint ("where did the erosion or the crater change the land?"), then
+  use it as a mask elsewhere, inverted to keep another step out of that area.
+- **groups** label nodes for the student and never change the terrain. `entry` is the input
+  the land underneath feeds, `exit` the group's result. To mask a group, put a
+  layer_with_mask after its exit: entry's land into A, the exit into B.
 - **thermal_erode**: settles slopes to `angle`; use after dunes and craters, not instead of
   erosion.
 - **surface_colour** biomes: temperate (green, fields), alpine (grey rock, meadows, snow),

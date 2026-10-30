@@ -15,7 +15,7 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use tir_core::{Extent, Graph, History, LogEntry, Node, NodeId, Wire};
+use tir_core::{Extent, Graph, Group, History, LogEntry, Node, NodeId, Wire};
 pub use tir_core::{Promoted, Section};
 
 pub const FORMAT_VERSION: u32 = 1;
@@ -147,6 +147,9 @@ struct GraphDoc {
     nodes: Vec<Node>,
     #[serde(default)]
     wires: Vec<Wire>,
+    /// Absent when there are none, so graphs without groups keep their exact text.
+    #[serde(default, rename = "group", skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Group>,
 }
 
 impl From<&Graph> for GraphDoc {
@@ -156,6 +159,7 @@ impl From<&Graph> for GraphDoc {
             output: g.output,
             nodes: g.nodes.values().cloned().collect(),
             wires: g.wires.iter().copied().collect(),
+            groups: g.groups.values().cloned().collect(),
         }
     }
 }
@@ -179,6 +183,18 @@ impl From<GraphDoc> for Graph {
         for w in d.wires {
             // Drop wires that reference missing nodes, double-connect an input or form a cycle.
             let _ = g.connect(w.from, w.to);
+        }
+        // Drop references to missing nodes or groups, and members already in another group.
+        let ids: std::collections::BTreeSet<_> = d.groups.iter().map(|gr| gr.id).collect();
+        let mut claimed = std::collections::BTreeSet::new();
+        for mut gr in d.groups {
+            gr.members
+                .retain(|n| g.nodes.contains_key(n) && claimed.insert(*n));
+            gr.parent = gr.parent.filter(|p| ids.contains(p) && *p != gr.id);
+            for pin in [&mut gr.entry, &mut gr.exit] {
+                *pin = pin.filter(|p| g.nodes.contains_key(&p.node));
+            }
+            g.groups.insert(gr.id, gr);
         }
         g
     }
@@ -500,6 +516,48 @@ mod tests {
         assert!(text.contains("[based_on]"), "{text}");
         let q = Project::load(dir.path()).unwrap();
         assert_eq!(q.meta.based_on, p.meta.based_on);
+    }
+
+    #[test]
+    fn groups_round_trip_through_graph_toml_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        assert!(!p.graph_toml().unwrap().contains("group"));
+        let (a, b) = (NodeId(1), NodeId(2));
+        let mut grp = Group::new(p.graph.next_group_id(), "Hills", [a, b]);
+        grp.exit = Some(PinRef { node: b, pin: 0 });
+        p.history
+            .apply(&mut p.graph, Action::CreateGroup { group: grp.clone() })
+            .unwrap();
+        let mut renamed = grp.clone();
+        renamed.name = "Terraced hills".into();
+        renamed.collapsed = true;
+        p.history
+            .apply(
+                &mut p.graph,
+                Action::SetGroup {
+                    old: grp.clone(),
+                    new: renamed.clone(),
+                },
+            )
+            .unwrap();
+        let removed = Action::remove_node(&p.graph, b).unwrap();
+        p.history.apply(&mut p.graph, removed).unwrap();
+        p.history.undo(&mut p.graph).unwrap();
+        p.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        assert!(text.contains("[[group]]"), "{text}");
+        let q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.graph, p.graph);
+        assert_eq!(q.history.log, p.history.log);
+        assert_eq!(History::replay(&q.history.log, None).unwrap(), q.graph);
+        // Ungrouping writes the file without groups again.
+        let un = Action::DeleteGroup {
+            group: q.graph.groups.values().next().unwrap().clone(),
+        };
+        let mut q = q;
+        q.history.apply(&mut q.graph, un).unwrap();
+        assert_eq!(q.graph_toml().unwrap(), sample().graph_toml().unwrap());
     }
 
     #[test]

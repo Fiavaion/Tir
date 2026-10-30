@@ -310,6 +310,21 @@ pub enum Edit {
     Output {
         node: String,
     },
+    /// Put ungrouped nodes in a named group. `entry` and `exit` are pins ("5.0") on members:
+    /// the input the land underneath feeds and the output that is the group's result.
+    Group {
+        #[serde(default)]
+        name: String,
+        nodes: Vec<String>,
+        #[serde(default)]
+        entry: Option<String>,
+        #[serde(default)]
+        exit: Option<String>,
+    },
+    /// Ungroup by group id; the nodes stay.
+    Ungroup {
+        group: serde_json::Value,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Default)]
@@ -410,6 +425,24 @@ pub fn graph_prompt(graph: &Graph) -> String {
         Some(o) => out.push_str(&format!("output node {}\n", o.0)),
         None => out.push_str("output: none\n"),
     }
+    let pin = |p: Option<PinRef>| match p {
+        Some(p) => format!("{}.{}", p.node.0, p.pin),
+        None => "unset".into(),
+    };
+    for g in graph.groups.values() {
+        let nodes: Vec<String> = g.members.iter().map(|n| n.0.to_string()).collect();
+        out.push_str(&format!(
+            "group {} {:?}{} nodes [{}] entry {} exit {}\n",
+            g.id.0,
+            g.name,
+            g.parent
+                .map(|p| format!(" inside group {}", p.0))
+                .unwrap_or_default(),
+            nodes.join(", "),
+            pin(g.entry),
+            pin(g.exit)
+        ));
+    }
     out
 }
 
@@ -457,6 +490,20 @@ pub fn edits_for_graph(graph: &Graph) -> Vec<serde_json::Value> {
     }
     if let Some(o) = graph.output {
         edits.push(serde_json::json!({"op": "output", "node": format!("n{}", o.0)}));
+    }
+    // Top-level groups only: the edit vocabulary has no nesting.
+    for g in graph.groups.values().filter(|g| g.parent.is_none()) {
+        let mut e = serde_json::json!({
+            "op": "group",
+            "name": g.name,
+            "nodes": g.members.iter().map(|n| format!("n{}", n.0)).collect::<Vec<_>>(),
+        });
+        for (key, p) in [("entry", g.entry), ("exit", g.exit)] {
+            if let Some(p) = p {
+                e[key] = serde_json::json!(format!("n{}.{}", p.node.0, p.pin));
+            }
+        }
+        edits.push(e);
     }
     edits
 }
@@ -576,7 +623,9 @@ Each edit is one of:\n\
   {{\"op\":\"remove\",\"node\":\"<id or alias>\"}}\n\
   {{\"op\":\"bypass\",\"node\":\"<id or alias>\",\"on\":true|false}}\n\
   {{\"op\":\"output\",\"node\":\"<id or alias>\"}}\n\
-Rules: existing nodes are referred to by their numeric id as a string (\"5\"). New nodes get an alias you choose (\"e1\") and may be referred to by it in later edits of the same reply. An input pin holds one wire; wiring to a busy pin replaces the wire. Parameters are world units (metres, degrees, years), never pixels. Only use node types and parameter names from the library. To answer a question without changing anything, return an empty edits list. If the request is impossible with these nodes, say so in \"say\" and return no edits.\n\
+  {{\"op\":\"group\",\"name\":\"<name>\",\"nodes\":[\"<id or alias>\", ...],\"entry\":\"<id>.<input pin>\",\"exit\":\"<id>.<output pin>\"}}\n\
+  {{\"op\":\"ungroup\",\"group\":<group id>}}\n\
+Rules: groups only label nodes for the student (entry is where the land underneath goes in, exit is the group's result); they never change the terrain. Existing nodes are referred to by their numeric id as a string (\"5\"). New nodes get an alias you choose (\"e1\") and may be referred to by it in later edits of the same reply. An input pin holds one wire; wiring to a busy pin replaces the wire. Parameters are world units (metres, degrees, years), never pixels. Only use node types and parameter names from the library. To answer a question without changing anything, return an empty edits list. If the request is impossible with these nodes, say so in \"say\" and return no edits.\n\
 Terrain practice: keep the base shape low in detail; erosion (type erosion) is what makes land look real, and fine noise goes after erosion; surface_colour takes the erosion's flow (out 1) and deposit (out 3) pins; rivers go after erosion; strata hardness goes into erosion's hardness input; sea needs a level and the viewport draws it.\n\
 {voice}\n\n\
 The project is {extent_m} m across.{}\n\n\
@@ -853,7 +902,12 @@ pub fn reply_schema() -> serde_json::Value {
                     "additionalProperties": false,
                     "required": ["op"],
                     "properties": {
-                        "op": {"type": "string", "enum": ["add", "set", "wire", "unwire", "remove", "bypass", "output"]},
+                        "op": {"type": "string", "enum": ["add", "set", "wire", "unwire", "remove", "bypass", "output", "group", "ungroup"]},
+                        "name": {"type": "string"},
+                        "nodes": {"type": "array", "items": {"type": "string"}},
+                        "entry": {"type": "string"},
+                        "exit": {"type": "string"},
+                        "group": {},
                         "id": {"type": "string"},
                         "type": {"type": "string"},
                         "params": {"type": "object", "additionalProperties": true},
@@ -1114,23 +1168,51 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
             }
             Edit::Remove { node } => {
                 let nid = resolve(node, &aliases, &g)?;
-                let wires: Vec<Wire> = g
-                    .wires
+                let a = Action::remove_node(&g, nid).unwrap();
+                a.apply(&mut g)?;
+                out.actions.push(a);
+            }
+            Edit::Group {
+                name,
+                nodes,
+                entry,
+                exit,
+            } => {
+                let members = nodes
                     .iter()
-                    .filter(|w| w.from.node == nid || w.to.node == nid)
-                    .cloned()
-                    .collect();
-                g.wires.retain(|w| w.from.node != nid && w.to.node != nid);
-                let n = g.nodes.remove(&nid).unwrap();
-                let was_output = g.output == Some(nid);
-                if was_output {
-                    g.output = None;
+                    .map(|n| resolve(n, &aliases, &g))
+                    .collect::<Result<Vec<_>>>()?;
+                let pin = |s: &Option<String>| -> Result<Option<PinRef>> {
+                    let Some(s) = s else { return Ok(None) };
+                    let node = resolve(s, &aliases, &g)?;
+                    let pin = match s.trim().rsplit_once('.') {
+                        Some((_, p)) => p.parse().unwrap_or(0),
+                        None => 0,
+                    };
+                    Ok(Some(PinRef { node, pin }))
+                };
+                let (entry, exit) = (pin(entry)?, pin(exit)?);
+                let mut group = tir_core::Group::new(g.next_group_id(), name, members);
+                group.entry = entry;
+                group.exit = exit;
+                let a = Action::CreateGroup { group };
+                a.apply(&mut g)?;
+                out.actions.push(a);
+            }
+            Edit::Ungroup { group } => {
+                let id = match group {
+                    serde_json::Value::Number(n) => n.as_u64(),
+                    serde_json::Value::String(s) => s
+                        .trim_start_matches(|c: char| !c.is_ascii_digit())
+                        .parse()
+                        .ok(),
+                    _ => None,
                 }
-                out.actions.push(Action::RemoveNode {
-                    node: n,
-                    wires,
-                    was_output,
-                });
+                .ok_or_else(|| anyhow!("unknown group `{group}`"))?;
+                let a = tir_core::groups::ungroup(&g, tir_core::GroupId(id))
+                    .map_err(|e| anyhow!("group {id}: {e}"))?;
+                a.apply(&mut g)?;
+                out.actions.push(a);
             }
             Edit::Bypass { node, on } => {
                 let nid = resolve(node, &aliases, &g)?;
@@ -1284,6 +1366,22 @@ pub fn describe(a: &Action) -> String {
                 format!("sliders: {}", sliders.join(", "))
             }
         }
+        Action::CreateGroup { group } => {
+            let nodes: Vec<String> = group.members.iter().map(|n| n.0.to_string()).collect();
+            format!(
+                "group {} \"{}\" (nodes {})",
+                group.id.0,
+                group.name,
+                nodes.join(", ")
+            )
+        }
+        Action::DeleteGroup { group } => format!("ungroup {} \"{}\"", group.id.0, group.name),
+        Action::SetGroup { new, .. } => format!(
+            "{} {} \"{}\"",
+            a.describe().to_lowercase(),
+            new.id.0,
+            new.name
+        ),
     }
 }
 
@@ -1492,6 +1590,81 @@ mod tests {
         };
         assert_eq!(describe(&a), "sliders: Erosion age (node 4.age)");
         assert_eq!(describe(&a.invert()), "sliders: none");
+    }
+
+    #[test]
+    fn groups_are_in_the_prompt_the_edits_and_the_plan() {
+        let reg = tir_nodes::shared_registry();
+        let r = parse_reply(
+            r#"{"say":"","edits":[
+                {"op":"add","id":"p","type":"plane"},
+                {"op":"add","id":"w","type":"warp"},
+                {"op":"add","id":"t","type":"terrace"},
+                {"op":"wire","from":"p","to":"w"},
+                {"op":"wire","from":"w","to":"t"},
+                {"op":"group","name":"Steps","nodes":["w","t"],"entry":"w.0","exit":"t.0"}]}"#,
+        )
+        .unwrap();
+        let p = plan(&r.edits, &Graph::new(), &reg).unwrap();
+        let mut g = Graph::new();
+        for a in &p.actions {
+            a.apply(&mut g).unwrap();
+        }
+        let grp = g.groups.values().next().unwrap().clone();
+        assert_eq!(grp.name, "Steps");
+        assert_eq!(
+            grp.entry,
+            Some(PinRef {
+                node: NodeId(2),
+                pin: 0
+            })
+        );
+        assert_eq!(
+            grp.exit,
+            Some(PinRef {
+                node: NodeId(3),
+                pin: 0
+            })
+        );
+        let text = graph_prompt(&g);
+        assert!(
+            text.contains("group 1 \"Steps\" nodes [2, 3] entry 2.0 exit 3.0"),
+            "{text}"
+        );
+        assert_eq!(
+            describe(p.actions.last().unwrap()),
+            "group 1 \"Steps\" (nodes 2, 3)"
+        );
+        // The example edits rebuild the same groups.
+        let edits: Vec<Edit> = edits_for_graph(&g)
+            .into_iter()
+            .map(|e| serde_json::from_value(e).unwrap())
+            .collect();
+        let mut again = Graph::new();
+        for a in plan(&edits, &Graph::new(), &reg).unwrap().actions {
+            a.apply(&mut again).unwrap();
+        }
+        assert_eq!(again.groups, g.groups);
+        // Removing a member through the assistant keeps the group consistent, and ungroup works.
+        let r = parse_reply(
+            r#"{"say":"","edits":[{"op":"remove","node":"3"},{"op":"ungroup","group":1}]}"#,
+        )
+        .unwrap();
+        let p = plan(&r.edits, &g, &reg);
+        // Terrace was the exit, so the plan's structure check is happy and the group goes.
+        let p = p.unwrap();
+        match &p.actions[0] {
+            Action::RemoveNode { groups, .. } => assert_eq!(groups, &vec![grp.clone()]),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(describe(&p.actions[1]), "ungroup 1 \"Steps\"");
+        let mut renamed = grp.clone();
+        renamed.name = "Terraces".into();
+        let set = Action::SetGroup {
+            old: grp,
+            new: renamed,
+        };
+        assert_eq!(describe(&set), "rename group 1 \"Terraces\"");
     }
 
     #[test]

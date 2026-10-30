@@ -129,6 +129,20 @@ pub fn scene(slug: &str) -> Option<Scene> {
     all_scenes().into_iter().find(|s| s.slug == slug)
 }
 
+/// One undoable step that copies Scene `slug` into `host` as a collapsed group at `pos`,
+/// without its colour and output nodes; its exit is the Scene's result and its entry is left
+/// for the student to set (`tir_core::groups::set_group_entry`). For a Recipe or preset, call
+/// `tir_core::groups::insert_as_group` with its graph and `SCENE_SINKS`.
+pub fn insert_scene_as_group(
+    host: &tir_core::Graph,
+    slug: &str,
+    pos: [f32; 2],
+) -> std::result::Result<tir_core::Action, String> {
+    let s = scene(slug).ok_or_else(|| format!("There is no Scene called {slug}."))?;
+    let src = tir_project::graph_from_toml(s.graph_toml).map_err(|e| format!("{e:#}"))?;
+    tir_core::groups::insert_as_group(host, &src, &tir_core::groups::SCENE_SINKS, s.name, pos)
+}
+
 /// Write a Scene into `dir` (a `*.tir/` folder) and return the loaded project.
 pub fn build_scene(slug: &str, dir: &Path) -> Result<Project> {
     let s = scene(slug).with_context(|| format!("no scene named {slug}"))?;
@@ -147,6 +161,48 @@ pub fn build_scene(slug: &str, dir: &Path) -> Result<Project> {
 mod tests {
     use super::*;
     use tir_core::{CancelToken, CookTarget, Engine};
+
+    /// graph.toml exactly as Tír wrote it before graphs had groups.
+    #[derive(serde::Serialize)]
+    struct GraphDocBeforeGroups {
+        next_id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<tir_core::NodeId>,
+        nodes: Vec<tir_core::Node>,
+        wires: Vec<tir_core::Wire>,
+    }
+
+    fn before_groups(g: &tir_core::Graph) -> String {
+        toml::to_string_pretty(&GraphDocBeforeGroups {
+            next_id: g.next_id,
+            output: g.output,
+            nodes: g.nodes.values().cloned().collect(),
+            wires: g.wires.iter().copied().collect(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn every_scene_and_recipe_graph_toml_is_unchanged_by_groups() {
+        let mut graphs: Vec<(String, tir_project::Project)> = vec![];
+        for s in all_scenes() {
+            let dir = tempfile::tempdir().unwrap();
+            graphs.push((s.slug.into(), build_scene(s.slug, dir.path()).unwrap()));
+        }
+        for r in crate::all_recipes() {
+            let dir = tempfile::tempdir().unwrap();
+            let p = crate::build_recipe(r.slug, dir.path()).unwrap();
+            let on_disk = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+            assert_eq!(on_disk, before_groups(&p.graph), "{}", r.slug);
+            graphs.push((r.slug.into(), p));
+        }
+        for (slug, p) in graphs {
+            assert!(p.graph.groups.is_empty(), "{slug}");
+            let text = p.graph_toml().unwrap();
+            assert_eq!(text, before_groups(&p.graph), "{slug}");
+            assert!(!text.contains("group"), "{slug}");
+        }
+    }
 
     #[test]
     fn every_scene_promoted_toml_is_unchanged_by_load_and_save() {

@@ -15,7 +15,60 @@ pub fn register(r: &mut Registry) {
     r.register(Aspect);
     r.register(FlowWetness);
     r.register(Occlusion);
+    r.register(ChangeMask);
 }
+
+node!(
+    ChangeMask,
+    NodeSchema::new(
+        "change_mask",
+        "Change Mask",
+        "Masks",
+        "White wherever the land after a step differs from the land before it: the step's footprint."
+    )
+    .synonyms(&[
+        "footprint",
+        "difference",
+        "where changed",
+        "changed",
+        "compare",
+        "delta"
+    ])
+    .input(PinSchema::new("before", DataKind::Height))
+    .input(PinSchema::new("after", DataKind::Height))
+    .output(PinSchema::new("mask", DataKind::Mask))
+    .param(ParamSchema::float(
+        "threshold_m",
+        "Threshold",
+        "Height changes smaller than this are ignored.",
+        Unit::Metres,
+        0.0,
+        1000.0,
+        1.0
+    ))
+    .param(ParamSchema::float(
+        "edge_m",
+        "Soft edge",
+        "How much more change it takes to go from black to fully white.",
+        Unit::Metres,
+        0.0,
+        1000.0,
+        2.0
+    )),
+    |ctx, inputs, p| {
+        let before = input_field(inputs, 0, "before")?;
+        let after = input_field(inputs, 1, "after")?;
+        let (t, edge) = (p_f32(p, "threshold_m"), p_f32(p, "edge_m"));
+        Ok(vec![mask(zip(before, after, |b, a| {
+            let d = (a - b).abs();
+            if edge <= 0.0 {
+                if d > t { 1.0 } else { 0.0 }
+            } else {
+                smoothstep(t, t + edge, d)
+            }
+        }))])
+    }
+);
 
 node!(
     HeightSelect,
@@ -340,5 +393,49 @@ mod tests {
         p.insert("min".into(), tir_core::ParamValue::Float(40.0));
         let out = SlopeSelect.cook(&ctx, &[Some(src)], &p).unwrap();
         assert!(out[0].field().unwrap().get(8, 8) > 0.99);
+    }
+
+    #[test]
+    fn change_mask_marks_where_the_land_changed() {
+        use tir_core::ParamValue::Float;
+        let cancel = CancelToken::new();
+        let e = Extent::square(16.0);
+        let ctx = CookCtx {
+            w: 16,
+            h: 1,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let before = Value::Height(Arc::new(Field::from_fn(16, 1, e, |_, _| 200.0)));
+        // Lowered by x metres at column x: 0 m … 15 m.
+        let after = Value::Height(Arc::new(Field::from_fn(16, 1, e, |x, _| 200.0 - x as f32)));
+        let cook = |p: &Params| {
+            ChangeMask
+                .cook(&ctx, &[Some(before.clone()), Some(after.clone())], p)
+                .unwrap()[0]
+                .field()
+                .unwrap()
+                .data
+                .clone()
+        };
+        let mut p = ChangeMask.schema().default_params();
+        p.insert("threshold_m".into(), Float(4.0));
+        p.insert("edge_m".into(), Float(4.0));
+        let m = cook(&p);
+        assert!(m[..=4].iter().all(|&v| v == 0.0), "{m:?}");
+        assert!(m[6] > 0.0 && m[6] < 1.0, "soft edge: {}", m[6]);
+        assert!(m[8..].iter().all(|&v| v == 1.0), "{m:?}");
+        assert!(m.windows(2).all(|w| w[0] <= w[1]));
+        // No edge: a hard step just above the threshold.
+        p.insert("edge_m".into(), Float(0.0));
+        let m = cook(&p);
+        assert_eq!(&m[3..7], &[0.0, 0.0, 1.0, 1.0]);
+        // Unchanged land is black everywhere.
+        let same = ChangeMask
+            .cook(&ctx, &[Some(before.clone()), Some(before.clone())], &p)
+            .unwrap();
+        assert!(same[0].field().unwrap().data.iter().all(|&v| v == 0.0));
     }
 }

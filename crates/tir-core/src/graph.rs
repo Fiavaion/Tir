@@ -37,6 +37,57 @@ pub struct Node {
     pub note: String,
 }
 
+/// Stable group identity within a graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GroupId(pub u64);
+
+/// A named set of nodes shown as one frame on the canvas. Groups are membership only: nodes
+/// and wires stay in the flat graph, so grouping never changes what cooks.
+///
+/// `members` are the nodes directly in this group; a nested group's nodes are in that group
+/// and belong here through its `parent`. A node is a direct member of at most one group, and
+/// the members of a nested group come from its parent (from the top level for a top-level one).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: GroupId,
+    #[serde(default)]
+    pub name: String,
+    /// Frame colour, sRGB.
+    #[serde(default)]
+    pub colour: [u8; 3],
+    #[serde(default)]
+    pub members: BTreeSet<NodeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<GroupId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub pos: [f32; 2],
+    /// The input pin inside the group that the land underneath feeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<PinRef>,
+    /// The output pin that is the group's result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<PinRef>,
+}
+
+impl Group {
+    pub fn new(id: GroupId, name: &str, members: impl IntoIterator<Item = NodeId>) -> Self {
+        Group {
+            id,
+            name: name.into(),
+            colour: [96, 128, 160],
+            members: members.into_iter().collect(),
+            parent: None,
+            collapsed: false,
+            pos: [0.0; 2],
+            entry: None,
+            exit: None,
+        }
+    }
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum GraphError {
     #[error("node {0:?} not found")]
@@ -47,6 +98,10 @@ pub enum GraphError {
     InputTaken(PinRef),
     #[error("wire not found")]
     NoWire,
+    #[error("group {0:?} not found")]
+    NoGroup(GroupId),
+    #[error("{0}")]
+    Group(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -58,6 +113,8 @@ pub struct Graph {
     /// The node the viewport shows by default (the graph's result).
     #[serde(default)]
     pub output: Option<NodeId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<GroupId, Group>,
 }
 
 impl Graph {
@@ -117,7 +174,163 @@ impl Graph {
         if self.output == Some(id) {
             self.output = None;
         }
+        for g in self.groups.values_mut() {
+            g.members.remove(&id);
+            if g.entry.is_some_and(|p| p.node == id) {
+                g.entry = None;
+            }
+            if g.exit.is_some_and(|p| p.node == id) {
+                g.exit = None;
+            }
+        }
         Ok((node, removed))
+    }
+
+    /// Groups that refer to `id` as a member, entry or exit, as they are now.
+    pub fn groups_touching(&self, id: NodeId) -> Vec<Group> {
+        self.groups
+            .values()
+            .filter(|g| {
+                g.members.contains(&id)
+                    || g.entry.is_some_and(|p| p.node == id)
+                    || g.exit.is_some_and(|p| p.node == id)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// A group id not in use.
+    pub fn next_group_id(&self) -> GroupId {
+        GroupId(self.groups.keys().next_back().map_or(1, |g| g.0 + 1))
+    }
+
+    /// The group `node` is a direct member of.
+    pub fn group_of(&self, node: NodeId) -> Option<GroupId> {
+        self.groups
+            .values()
+            .find(|g| g.members.contains(&node))
+            .map(|g| g.id)
+    }
+
+    /// True if `inner` is `outer` or nested inside it.
+    pub fn group_within(&self, inner: GroupId, outer: GroupId) -> bool {
+        let mut cur = Some(inner);
+        // Bounded so a malformed parent loop read from disk cannot hang.
+        for _ in 0..=self.groups.len() {
+            match cur {
+                Some(g) if g == outer => return true,
+                Some(g) => cur = self.groups.get(&g).and_then(|g| g.parent),
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Every node in `group`, including those in groups nested inside it.
+    pub fn group_nodes(&self, group: GroupId) -> BTreeSet<NodeId> {
+        self.groups
+            .values()
+            .filter(|g| self.group_within(g.id, group))
+            .flat_map(|g| g.members.iter().copied())
+            .collect()
+    }
+
+    /// Insert a new group. Its members move out of its parent: they must be direct members of
+    /// the parent, or ungrouped for a top-level group.
+    pub fn create_group(&mut self, group: Group) -> Result<(), GraphError> {
+        if self.groups.contains_key(&group.id) {
+            return Err(GraphError::Group(format!(
+                "group {} already exists",
+                group.id.0
+            )));
+        }
+        if let Some(p) = group.parent
+            && !self.groups.contains_key(&p)
+        {
+            return Err(GraphError::NoGroup(p));
+        }
+        for &n in &group.members {
+            self.node(n)?;
+            if self.group_of(n) != group.parent {
+                return Err(in_another_group(n));
+            }
+        }
+        check_pins(&group, &group.members)?;
+        if let Some(p) = group.parent.and_then(|p| self.groups.get_mut(&p)) {
+            p.members.retain(|n| !group.members.contains(n));
+        }
+        self.groups.insert(group.id, group);
+        Ok(())
+    }
+
+    /// Remove a group (ungroup): its members return to its parent. `expect` must be the group
+    /// as it is now, so that undo restores it exactly. Groups nested inside must be moved out
+    /// or ungrouped first.
+    pub fn delete_group(&mut self, expect: &Group) -> Result<(), GraphError> {
+        let g = self
+            .groups
+            .get(&expect.id)
+            .ok_or(GraphError::NoGroup(expect.id))?;
+        if g != expect {
+            return Err(GraphError::Group(format!(
+                "group {} has changed",
+                expect.id.0
+            )));
+        }
+        if self.groups.values().any(|c| c.parent == Some(expect.id)) {
+            return Err(GraphError::Group(
+                "ungroup the groups inside this one first".into(),
+            ));
+        }
+        let g = self.groups.remove(&expect.id).unwrap();
+        if let Some(p) = g.parent.and_then(|p| self.groups.get_mut(&p)) {
+            p.members.extend(g.members);
+        }
+        Ok(())
+    }
+
+    /// Replace a group's settings. Members added come from its parent (or the top level);
+    /// members dropped go back there.
+    pub fn set_group(&mut self, new: &Group) -> Result<(), GraphError> {
+        let old = self
+            .groups
+            .get(&new.id)
+            .ok_or(GraphError::NoGroup(new.id))?
+            .clone();
+        if new.parent != old.parent {
+            if !old.members.is_empty() && new.members != old.members {
+                return Err(GraphError::Group(
+                    "move a group and change its members in separate steps".into(),
+                ));
+            }
+            if let Some(p) = new.parent {
+                if !self.groups.contains_key(&p) {
+                    return Err(GraphError::NoGroup(p));
+                }
+                if self.group_within(p, new.id) {
+                    return Err(GraphError::Group("a group cannot sit inside itself".into()));
+                }
+            }
+        }
+        let home = old.parent;
+        for &n in new.members.difference(&old.members) {
+            self.node(n)?;
+            if self.group_of(n) != home {
+                return Err(in_another_group(n));
+            }
+        }
+        let mut nodes = self.group_nodes(new.id);
+        nodes.retain(|n| !old.members.contains(n));
+        nodes.extend(new.members.iter().copied());
+        check_pins(new, &nodes)?;
+        let added: Vec<NodeId> = new.members.difference(&old.members).copied().collect();
+        let dropped: Vec<NodeId> = old.members.difference(&new.members).copied().collect();
+        if let Some(p) = home.and_then(|p| self.groups.get_mut(&p)) {
+            p.members.retain(|n| !added.contains(n));
+            p.members.extend(dropped);
+        }
+        self.groups.insert(new.id, new.clone());
+        Ok(())
     }
 
     pub fn connect(&mut self, from: PinRef, to: PinRef) -> Result<Wire, GraphError> {
@@ -242,6 +455,22 @@ impl Graph {
             .keys()
             .all(|&id| self.inputs_of(id).count() <= 1 && self.outputs_of(id).count() <= 1)
     }
+}
+
+fn in_another_group(n: NodeId) -> GraphError {
+    GraphError::Group(format!("node {} is already in another group", n.0))
+}
+
+/// A group's entry and exit must be pins of nodes inside it.
+fn check_pins(group: &Group, nodes: &BTreeSet<NodeId>) -> Result<(), GraphError> {
+    for (what, pin) in [("entry", group.entry), ("exit", group.exit)] {
+        if pin.is_some_and(|p| !nodes.contains(&p.node)) {
+            return Err(GraphError::Group(format!(
+                "the group's {what} must be on a node inside it"
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

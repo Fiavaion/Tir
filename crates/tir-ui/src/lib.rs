@@ -369,21 +369,8 @@ impl Core {
     }
 
     pub fn remove_node(&mut self, id: NodeId) {
-        if let Some(node) = self.project.graph.nodes.get(&id).cloned() {
-            let wires: Vec<_> = self
-                .project
-                .graph
-                .wires
-                .iter()
-                .filter(|w| w.from.node == id || w.to.node == id)
-                .copied()
-                .collect();
-            let was_output = self.project.graph.output == Some(id);
-            self.apply(Action::RemoveNode {
-                node,
-                wires,
-                was_output,
-            });
+        if let Some(remove) = Action::remove_node(&self.project.graph, id) {
+            self.apply(remove);
             if self.selected == Some(id) {
                 self.selected = None;
             }
