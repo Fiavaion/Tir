@@ -1083,6 +1083,7 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
                     pos: [cursor, 120.0],
                     bypass: false,
                     note: String::new(),
+                    locked: false,
                 };
                 g.nodes.insert(nid, node.clone());
                 aliases.insert(id.clone(), nid);
@@ -1347,6 +1348,9 @@ pub fn describe(a: &Action) -> String {
             format!("{} node {}", if *new { "bypass" } else { "enable" }, node.0)
         }
         Action::SetNote { node, .. } => format!("note on node {}", node.0),
+        Action::SetLocked { node, new, .. } => {
+            format!("{} node {}", if *new { "lock" } else { "unlock" }, node.0)
+        }
         Action::SetOutput { new, .. } => match new {
             Some(n) => format!("output = node {}", n.0),
             None => "output = none".into(),
@@ -1702,6 +1706,7 @@ mod tests {
                 pos: [0.0, 0.0],
                 bypass: false,
                 note: String::new(),
+                locked: false,
             },
         );
         let r = parse_reply(
@@ -1884,6 +1889,7 @@ mod tests {
                 pos: [0.0, 0.0],
                 bypass: false,
                 note: String::new(),
+                locked: false,
             },
         );
         g.output = Some(id);

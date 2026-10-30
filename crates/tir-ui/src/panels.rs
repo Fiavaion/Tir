@@ -596,8 +596,12 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
             new: bypass,
         });
     }
+    let locked = app.core.graph().is_locked(id);
+    if locked {
+        ui.label(egui::RichText::new(crate::LOCKED).weak());
+    }
     for ps in &schema.params {
-        param_row(app, ui, &node, &schema, ps, read_only, true);
+        param_row(app, ui, &node, &schema, ps, read_only || locked, true);
     }
     let _ = Unit::None;
 }

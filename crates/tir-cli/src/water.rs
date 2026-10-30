@@ -141,7 +141,7 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
     let rivers_node = order
         .iter()
         .rev()
-        .find(|id| p.graph.nodes[id].type_id == "rivers" && !p.graph.nodes[id].bypass)
+        .find(|id| p.graph.nodes[id].type_id == "rivers" && !p.graph.is_bypassed(**id))
         .copied();
     let (w, h) = (ground.w as usize, ground.h as usize);
     let mpp = ground.extent.metres_per_px(ground.w);

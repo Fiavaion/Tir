@@ -263,6 +263,7 @@ fn edits_in_place(a: &Action) -> bool {
         Action::SetParam { .. }
         | Action::MoveNode { .. }
         | Action::SetNote { .. }
+        | Action::SetLocked { .. }
         | Action::SetPromoted { .. }
         | Action::SetMaterials { .. } => true,
         // Moving a group: the canvas has already moved it.
@@ -278,6 +279,10 @@ fn edits_in_place(a: &Action) -> bool {
 
 /// Label of the Edit menu item and of its undo step.
 pub const NEW_SEEDS: &str = "New seeds for everything";
+
+/// Why an edit to something locked did nothing.
+pub const LOCKED: &str =
+    "That is locked. Unlock it in the Outliner (View ▸ Outliner) to change it.";
 
 /// One undoable step that gives every Seed parameter in `graph` a new value in 1..=9999 (the
 /// range of a promoted seed slider), different from its current one. `salt` picks the values.
@@ -356,7 +361,14 @@ impl Core {
         self.saved_edits = self.edits;
     }
 
+    /// Apply one edit as one undo step. An edit to a locked node or group is refused with a
+    /// status message, and the canvas is rebuilt so anything dragged goes back.
     pub fn apply(&mut self, action: Action) {
+        if action.edits_locked(&self.project.graph) {
+            self.status = LOCKED.into();
+            self.structure_rev += 1;
+            return;
+        }
         let structural = !edits_in_place(&action);
         let cosmetic = action.is_cosmetic();
         let p = &mut self.project;
@@ -491,6 +503,7 @@ impl Core {
             pos,
             bypass: false,
             note: String::new(),
+            locked: false,
         };
         self.apply(Action::AddNode { node });
         self.selected = Some(id);
@@ -517,7 +530,11 @@ impl Core {
             }),
         };
         if let Some(remove) = remove {
+            let before = self.edits;
             self.apply(remove);
+            if self.edits == before {
+                return;
+            }
             if self.selected == Some(id) {
                 self.selected = None;
             }

@@ -22,7 +22,6 @@ pub fn kind_colour(k: DataKind) -> Color32 {
 /// Bring the snarl in line with the level `view` shows (`None` = the whole graph): nodes at
 /// this level, a box for each collapsed group, a title bar for each expanded one, and the
 /// wires between them. Wires into or out of a collapsed group attach to its derived pins.
-/// `force` shows every group collapsed (Learning mode).
 ///
 /// Items still shown keep their snarl id, so the canvas selection stays on the same items, and
 /// take their position from the graph. New items are added before gone ones are removed, so no
@@ -31,17 +30,16 @@ pub fn update_snarl(
     snarl: &mut Snarl<Item>,
     g: &Graph,
     view: Option<GroupId>,
-    force: bool,
 ) -> (HashMap<Item, SId>, HashMap<GroupId, groups_ui::DerivedPins>) {
     let mut want: Vec<(Item, egui::Pos2)> = vec![];
     for (id, n) in &g.nodes {
-        if groups_ui::node_rep(g, view, force, *id) == Rep::Node(*id) {
+        if groups_ui::node_rep(g, view, *id) == Rep::Node(*id) {
             want.push((Item::Node(*id), egui::pos2(n.pos[0], n.pos[1])));
         }
     }
     let mut pins = HashMap::new();
     for (id, grp) in &g.groups {
-        let item = match groups_ui::group_rep(g, view, force, *id) {
+        let item = match groups_ui::group_rep(g, view, *id) {
             Rep::Collapsed(c) if c == *id => {
                 pins.insert(*id, groups_ui::derived_pins(g, *id));
                 Item::Group(*id)
@@ -75,7 +73,7 @@ pub fn update_snarl(
         snarl.disconnect(from, to);
     }
     let end = |p: PinRef, input: bool| -> Option<(Item, usize)> {
-        match groups_ui::node_rep(g, view, force, p.node) {
+        match groups_ui::node_rep(g, view, p.node) {
             Rep::Node(n) => Some((Item::Node(n), p.pin as usize)),
             Rep::Collapsed(c) => {
                 let dp = pins.get(&c)?;
@@ -110,8 +108,7 @@ pub fn update_snarl(
     (map, pins)
 }
 
-/// Bring the snarl up to date when the graph's structure, the level shown or the mode's
-/// collapsing changed.
+/// Bring the snarl up to date when the graph's structure or the level shown changed.
 pub fn sync_snarl(app: &mut TirApp) {
     sync_canvas(&mut app.core, &mut app.snarl, &mut app.canvas);
 }
@@ -128,12 +125,11 @@ pub(crate) fn sync_canvas(core: &mut Core, snarl: &mut Snarl<Item>, cv: &mut Can
         }
         cv.seen_selected = core.selected;
     }
-    let force = core.mode == crate::Mode::Learning;
-    let key = (core.structure_rev, cv.view, force);
+    let key = (core.structure_rev, cv.view);
     if cv.built == Some(key) {
         return;
     }
-    let (sids, pins) = update_snarl(snarl, core.graph(), cv.view, force);
+    let (sids, pins) = update_snarl(snarl, core.graph(), cv.view);
     cv.sids = sids;
     cv.pins = pins;
     let sids = &cv.sids;
@@ -141,7 +137,7 @@ pub(crate) fn sync_canvas(core: &mut Core, snarl: &mut Snarl<Item>, cv: &mut Can
     cv.built = Some(key);
     // A node not shown as a node at this level cannot stay selected (Delete would remove it
     // unseen), nor soloed when it is outside the level altogether.
-    let rep = |core: &Core, n: NodeId| groups_ui::node_rep(core.graph(), cv.view, force, n);
+    let rep = |core: &Core, n: NodeId| groups_ui::node_rep(core.graph(), cv.view, n);
     if let Some(n) = core.selected
         && rep(core, n) != Rep::Node(n)
     {
@@ -236,10 +232,6 @@ impl Viewer<'_> {
             .and_then(|n| self.core.registry.schema(&n.type_id))
     }
 
-    fn force_collapsed(&self) -> bool {
-        self.core.mode == crate::Mode::Learning
-    }
-
     /// The real pin behind a canvas input pin (a collapsed box's pins are its members' pins).
     fn in_ref(&self, item: Item, i: usize) -> Option<PinRef> {
         match item {
@@ -281,8 +273,7 @@ impl Viewer<'_> {
 
     /// True when node `n` is not shown at this level (outside the group being looked inside).
     fn outside(&self, n: NodeId) -> bool {
-        groups_ui::node_rep(self.core.graph(), self.cv.view, self.force_collapsed(), n)
-            == Rep::Hidden
+        groups_ui::node_rep(self.core.graph(), self.cv.view, n) == Rep::Hidden
     }
 
     /// "▶" / "▶ result" marks for a node pin that is a group's entry or exit, and the wire
@@ -419,13 +410,23 @@ impl SnarlViewer<Item> for Viewer<'_> {
             }
         };
         let title = self.title(&Item::Node(id));
-        let bypass = self.core.graph().nodes.get(&id).is_some_and(|n| n.bypass);
+        let g = self.core.graph();
+        let bypass = g.nodes.get(&id).is_some_and(|n| n.bypass);
+        let hidden = !bypass && g.is_bypassed(id);
+        let locked = g.is_locked(id);
         let beginner = self.schema(id).is_some_and(|s| s.beginner);
         let text = format!(
-            "{}{}{}",
+            "{}{}{}{}",
             if beginner { "★ " } else { "" },
             title,
-            if bypass { "  (bypassed)" } else { "" }
+            if bypass {
+                "  (bypassed)"
+            } else if hidden {
+                "  (hidden)"
+            } else {
+                ""
+            },
+            if locked { "  (locked)" } else { "" }
         );
         let r = ui
             .add(egui::Label::new(egui::RichText::new(text).strong()).sense(egui::Sense::click()));
@@ -813,13 +814,12 @@ impl SnarlViewer<Item> for Viewer<'_> {
 /// frame's layout), unless one is being dragged.
 fn layout_frames(core: &Core, snarl: &mut Snarl<Item>, cv: &mut CanvasView) {
     let g = core.graph();
-    let force = core.mode == crate::Mode::Learning;
     let exclude = if core.mode.advanced() {
         cv.dragging.clone()
     } else {
         BTreeSet::new()
     };
-    cv.frames = groups_ui::frame_rects(g, cv.view, force, &cv.rects, &exclude);
+    cv.frames = groups_ui::frame_rects(g, cv.view, &cv.rects, &exclude);
     if cv.header_drag.is_some() {
         return;
     }
@@ -1357,6 +1357,64 @@ mod tests {
         assert_eq!(g.nodes[&c].pos, [400.0, 30.0]);
         assert_eq!(core.project.history.log.len(), len + 1);
         assert_eq!(core.cook_rev, rev, "a move does not recook");
+    }
+
+    #[test]
+    fn learning_mode_shows_groups_as_they_are_and_edits_inside_them() {
+        let (mut core, [_, b, c, _, _], banks, hill) = setup();
+        core.mode = Mode::Learning;
+        let mut cv = Canvas::default();
+        cv.frame(&mut core, None, false);
+        // Banks is expanded, so its nodes show as nodes; Hill stays a collapsed box.
+        assert!(cv.cv.sids.contains_key(&Item::Header(banks)));
+        assert!(cv.cv.sids.contains_key(&Item::Node(b)));
+        assert!(cv.cv.sids.contains_key(&Item::Group(hill)));
+        // Looking inside, collapsing and editing a node in the group all work.
+        cv.cv.enter(core.graph(), Some(banks));
+        cv.frame(&mut core, None, false);
+        assert!(cv.cv.sids.contains_key(&Item::Node(c)));
+        core.set_param(c, "v", tir_core::ParamValue::Float(3.0));
+        assert!(core.graph().nodes[&c].params.contains_key("v"));
+        cv.cv.enter(core.graph(), None);
+        groups_ui::set_collapsed(&mut core, &cv.cv, banks, true);
+        cv.frame(&mut core, None, false);
+        assert!(core.graph().groups[&banks].collapsed);
+        assert!(cv.cv.sids.contains_key(&Item::Group(banks)));
+    }
+
+    #[test]
+    fn a_locked_node_cannot_be_moved_or_changed_and_says_why() {
+        let (mut core, [a, b, ..], banks, _) = setup();
+        let mut cv = Canvas::default();
+        cv.frame(&mut core, None, false);
+        cv.frame(&mut core, None, false);
+        let old = core.project.graph.groups[&banks].clone();
+        let mut new = old.clone();
+        new.locked = true;
+        core.apply(Action::SetGroup { old, new });
+        let before = core.project.graph.clone();
+        let steps = core.project.history.log.len();
+        cv.drag(&mut core, Item::Node(b), egui::vec2(40.0, 0.0));
+        assert_eq!(core.project.graph, before, "the move was refused");
+        assert_eq!(core.status, crate::LOCKED);
+        let sid = cv.cv.sids[&Item::Node(b)];
+        assert_eq!(
+            cv.snarl.get_node_info(sid).unwrap().pos,
+            egui::pos2(200.0, 0.0),
+            "back where it was"
+        );
+        core.set_param(b, "v", tir_core::ParamValue::Float(3.0));
+        core.remove_node(b);
+        assert_eq!(core.project.graph, before);
+        assert_eq!(core.project.history.log.len(), steps);
+        // Nodes outside it still move.
+        core.status.clear();
+        cv.drag(&mut core, Item::Node(a), egui::vec2(10.0, 0.0));
+        assert_eq!(core.graph().nodes[&a].pos, [10.0, 0.0]);
+        // Undo takes the lock off again.
+        core.undo();
+        core.undo();
+        assert!(!core.graph().is_locked(b));
     }
 
     #[test]

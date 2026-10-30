@@ -412,6 +412,7 @@ mod tests {
             pos: [10.0, 20.0],
             bypass: false,
             note: String::new(),
+            locked: false,
         };
         let b = Node {
             id: g.alloc_id(),
@@ -420,6 +421,7 @@ mod tests {
             pos: [300.0, 20.0],
             bypass: true,
             note: "steps".into(),
+            locked: false,
         };
         let (ai, bi) = (a.id, b.id);
         h.apply_captioned(g, Action::AddNode { node: a }, "Start with hills")
@@ -713,5 +715,31 @@ mask = { node = 12, pin = 0 }
             .replace("format = 1", "format = 99");
         std::fs::write(dir.path().join("project.toml"), s).unwrap();
         assert!(Project::load(dir.path()).is_err());
+    }
+
+    #[test]
+    fn outliner_show_and_lock_are_saved_only_when_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        let mut grp = Group::new(p.graph.next_group_id(), "Hills", [NodeId(1)]);
+        p.graph.create_group(grp.clone()).unwrap();
+        let plain = p.graph_toml().unwrap();
+        assert!(
+            !plain.contains("hidden") && !plain.contains("locked"),
+            "{plain}"
+        );
+        // The same text reads back to the same graph: old files load unchanged.
+        assert_eq!(graph_from_toml(&plain).unwrap(), p.graph);
+        grp.hidden = true;
+        grp.locked = true;
+        p.graph.groups.insert(grp.id, grp);
+        p.graph.node_mut(NodeId(2)).unwrap().locked = true;
+        p.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        assert!(
+            text.contains("hidden = true") && text.contains("locked = true"),
+            "{text}"
+        );
+        assert_eq!(Project::load(dir.path()).unwrap().graph, p.graph);
     }
 }

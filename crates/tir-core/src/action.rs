@@ -55,6 +55,12 @@ pub enum Action {
         old: String,
         new: String,
     },
+    /// Lock or unlock a node (the Outliner's lock).
+    SetLocked {
+        node: NodeId,
+        old: bool,
+        new: bool,
+    },
     SetOutput {
         old: Option<NodeId>,
         new: Option<NodeId>,
@@ -151,6 +157,11 @@ impl Action {
                 old: new,
                 new: old,
             },
+            Action::SetLocked { node, old, new } => Action::SetLocked {
+                node,
+                old: new,
+                new: old,
+            },
             Action::SetOutput { old, new } => Action::SetOutput { old: new, new: old },
             Action::Group { label, actions } => Action::Group {
                 label,
@@ -178,6 +189,13 @@ impl Action {
                 }
             }
             Action::SetNote { .. } => "Edit note".into(),
+            Action::SetLocked { new, .. } => {
+                if *new {
+                    "Lock".into()
+                } else {
+                    "Unlock".into()
+                }
+            }
             Action::SetOutput { .. } => "Set output".into(),
             Action::Group { label, .. } => label.clone(),
             Action::SetPromoted { old, new } => match new.len().cmp(&old.len()) {
@@ -211,6 +229,18 @@ impl Action {
                     }
                 } else if new.pos != old.pos {
                     "Move group".into()
+                } else if new.hidden != old.hidden {
+                    if new.hidden {
+                        "Hide group".into()
+                    } else {
+                        "Show group".into()
+                    }
+                } else if new.locked != old.locked {
+                    if new.locked {
+                        "Lock group".into()
+                    } else {
+                        "Unlock group".into()
+                    }
                 } else {
                     "Edit group".into()
                 }
@@ -218,16 +248,20 @@ impl Action {
         }
     }
 
-    /// Moves, notes, slider edits and group collapse or moves are cosmetic: nothing to
-    /// recook, and Replay's timeline steps over them (they are still applied, so node
-    /// positions stay right).
+    /// Moves, notes, locks, slider edits and group collapse, moves or locks are cosmetic:
+    /// nothing to recook, and Replay's timeline steps over them (they are still applied, so
+    /// node positions stay right).
     pub fn is_cosmetic(&self) -> bool {
         match self {
-            Action::MoveNode { .. } | Action::SetNote { .. } | Action::SetPromoted { .. } => true,
+            Action::MoveNode { .. }
+            | Action::SetNote { .. }
+            | Action::SetLocked { .. }
+            | Action::SetPromoted { .. } => true,
             Action::SetGroup { old, new } => {
                 let mut layout = old.clone();
                 layout.collapsed = new.collapsed;
                 layout.pos = new.pos;
+                layout.locked = new.locked;
                 layout == *new
             }
             // A step made only of cosmetic parts (moving a whole group by its title bar).
@@ -235,6 +269,43 @@ impl Action {
                 !actions.is_empty() && actions.iter().all(Action::is_cosmetic)
             }
             _ => false,
+        }
+    }
+
+    /// True when this edit would change something locked in `g`: a locked node's parameters,
+    /// the wiring into it, its place, note, group or removal, or a locked group's members,
+    /// name, colour, place, entry or result. Bypass (a node's Show toggle), the output, and a
+    /// group's collapse, show and lock are never refused, so a locked thing can still be
+    /// hidden and unlocked.
+    pub fn edits_locked(&self, g: &Graph) -> bool {
+        let node = |n: &NodeId| g.is_locked(*n);
+        let group = |grp: &Group| {
+            (g.groups.contains_key(&grp.id) && g.group_locked(grp.id))
+                || grp.members.iter().any(node)
+        };
+        match self {
+            Action::AddNode { .. }
+            | Action::SetBypass { .. }
+            | Action::SetLocked { .. }
+            | Action::SetOutput { .. }
+            | Action::SetPromoted { .. }
+            | Action::SetMaterials { .. } => false,
+            Action::RemoveNode { node: n, .. } => node(&n.id),
+            Action::Connect { wire } | Action::Disconnect { wire } => node(&wire.to.node),
+            Action::SetParam { node: n, .. }
+            | Action::MoveNode { node: n, .. }
+            | Action::SetNote { node: n, .. } => node(n),
+            Action::Group { actions, .. } => actions.iter().any(|a| a.edits_locked(g)),
+            Action::CreateGroup { group: grp } => grp.members.iter().any(node),
+            Action::DeleteGroup { group: grp } => group(grp),
+            Action::SetGroup { old, new } => {
+                let mut toggles = old.clone();
+                toggles.collapsed = new.collapsed;
+                toggles.hidden = new.hidden;
+                toggles.locked = new.locked;
+                let moved = old.members.symmetric_difference(&new.members).any(node);
+                toggles != *new && (g.group_locked(old.id) || moved)
+            }
         }
     }
 
@@ -274,6 +345,10 @@ impl Action {
             }
             Action::SetNote { node, new, .. } => {
                 g.node_mut(*node)?.note = new.clone();
+                Ok(())
+            }
+            Action::SetLocked { node, new, .. } => {
+                g.node_mut(*node)?.locked = *new;
                 Ok(())
             }
             Action::SetOutput { new, .. } => {
@@ -551,7 +626,7 @@ impl History {
 }
 
 /// Which of a group's fields differ between `a` and `b`.
-fn group_fields(a: &Group, b: &Group) -> [bool; 8] {
+fn group_fields(a: &Group, b: &Group) -> [bool; 10] {
     [
         a.name != b.name,
         a.colour != b.colour,
@@ -561,6 +636,8 @@ fn group_fields(a: &Group, b: &Group) -> [bool; 8] {
         a.pos != b.pos,
         a.entry != b.entry,
         a.exit != b.exit,
+        a.hidden != b.hidden,
+        a.locked != b.locked,
     ]
 }
 
@@ -613,6 +690,7 @@ mod tests {
             pos: [0.0; 2],
             bypass: false,
             note: String::new(),
+            locked: false,
         }
     }
 
@@ -1300,5 +1378,115 @@ mod tests {
         assert_eq!(a.describe(), "Collapse group");
         new.name = "H".into();
         assert!(!Action::SetGroup { old, new }.is_cosmetic());
+    }
+
+    #[test]
+    fn locks_and_hiding_are_undoable_and_only_hiding_recooks() {
+        use crate::graph::{Group, GroupId};
+        let old = Group::new(GroupId(1), "G", [NodeId(1)]);
+        let mut hidden = old.clone();
+        hidden.hidden = true;
+        let hide = Action::SetGroup {
+            old: old.clone(),
+            new: hidden,
+        };
+        assert!(!hide.is_cosmetic(), "hiding changes what cooks");
+        assert_eq!(hide.describe(), "Hide group");
+        assert_eq!(hide.invert().describe(), "Show group");
+        let mut locked = old.clone();
+        locked.locked = true;
+        let lock = Action::SetGroup { old, new: locked };
+        assert!(lock.is_cosmetic());
+        assert_eq!(lock.describe(), "Lock group");
+        let mut g = Graph::new();
+        let n = g.add_node("t", Params::new(), [0.0; 2]);
+        let a = Action::SetLocked {
+            node: n,
+            old: false,
+            new: true,
+        };
+        assert!(a.is_cosmetic());
+        a.apply(&mut g).unwrap();
+        assert!(g.is_locked(n));
+        assert_eq!(a.invert().describe(), "Unlock");
+        a.invert().apply(&mut g).unwrap();
+        assert!(!g.is_locked(n));
+    }
+
+    #[test]
+    fn edits_to_locked_things_are_recognised() {
+        use crate::graph::{Group, GroupId};
+        let mut g = Graph::new();
+        let a = g.add_node("t", Params::new(), [0.0; 2]);
+        let b = g.add_node("t", Params::new(), [0.0; 2]);
+        let free = g.add_node("t", Params::new(), [0.0; 2]);
+        g.connect(pin(a, 0), pin(b, 0)).unwrap();
+        let gid = GroupId(1);
+        g.create_group(Group::new(gid, "G", [b])).unwrap();
+        g.groups.get_mut(&gid).unwrap().locked = true;
+        let set = |node| Action::SetParam {
+            node,
+            name: "v".into(),
+            old: None,
+            new: crate::ParamValue::Float(1.0),
+        };
+        let mv = |node| Action::MoveNode {
+            node,
+            old: [0.0; 2],
+            new: [1.0; 2],
+        };
+        assert!(set(b).edits_locked(&g) && mv(b).edits_locked(&g));
+        assert!(!set(free).edits_locked(&g) && !mv(a).edits_locked(&g));
+        let wire = crate::Wire {
+            from: pin(a, 0),
+            to: pin(b, 0),
+        };
+        assert!(
+            Action::Disconnect { wire }.edits_locked(&g),
+            "wiring into it"
+        );
+        assert!(Action::remove_node(&g, b).unwrap().edits_locked(&g));
+        let grouped = Action::Group {
+            label: "x".into(),
+            actions: vec![set(free), mv(b)],
+        };
+        assert!(grouped.edits_locked(&g), "any part");
+        // The group: renaming or taking members is refused; collapse, show and unlock are not.
+        let old = g.groups[&gid].clone();
+        let with = |f: &dyn Fn(&mut Group)| {
+            let mut new = old.clone();
+            f(&mut new);
+            Action::SetGroup {
+                old: old.clone(),
+                new,
+            }
+            .edits_locked(&g)
+        };
+        assert!(with(&|x| x.name = "H".into()));
+        assert!(with(&|x| x.pos = [5.0, 5.0]));
+        assert!(with(&|x| {
+            x.members.insert(free);
+        }));
+        assert!(!with(&|x| x.collapsed = true));
+        assert!(!with(&|x| x.hidden = true));
+        assert!(!with(&|x| x.locked = false));
+        assert!(Action::DeleteGroup { group: old.clone() }.edits_locked(&g));
+        // A locked node outside any group, and its own toggles.
+        g.node_mut(free).unwrap().locked = true;
+        assert!(set(free).edits_locked(&g));
+        for ok in [
+            Action::SetBypass {
+                node: free,
+                old: false,
+                new: true,
+            },
+            Action::SetLocked {
+                node: free,
+                old: true,
+                new: false,
+            },
+        ] {
+            assert!(!ok.edits_locked(&g));
+        }
     }
 }

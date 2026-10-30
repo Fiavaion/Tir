@@ -476,18 +476,28 @@ fn name_dialog(app: &mut TirApp, ctx: &egui::Context) {
     }
 }
 
+/// What a finished Save as My Preset job says, and the preset's folder when it was saved, to
+/// put in File ▸ Open Recent as an opened project is.
+fn job_outcome(label: &str, r: Result<(PathBuf, Option<String>)>) -> (String, Option<PathBuf>) {
+    match r {
+        Ok((dir, None)) => (format!("Saved a copy as {label} in My Presets"), Some(dir)),
+        Ok((dir, Some(e))) => (
+            format!("Saved a copy as {label}; its picture could not be made ({e})"),
+            Some(dir),
+        ),
+        Err(e) => (format!("Could not save the preset {label}: {e}"), None),
+    }
+}
+
 fn toast(app: &mut TirApp, ctx: &egui::Context) {
     let now = ctx.input(|i| i.time);
     if let Some((label, rx)) = &app.presets.job {
         match rx.try_recv() {
             Ok(r) => {
-                let msg = match r {
-                    Ok((_, None)) => format!("Saved a copy as {label} in My Presets"),
-                    Ok((_, Some(e))) => {
-                        format!("Saved a copy as {label}; its picture could not be made ({e})")
-                    }
-                    Err(e) => format!("Could not save the preset {label}: {e}"),
-                };
+                let (msg, saved) = job_outcome(label, r);
+                if let Some(dir) = saved {
+                    app.recent = crate::recent::remember(&dir);
+                }
                 app.core.status = msg.clone();
                 app.presets.toast = Some((msg, now + 4.0));
                 app.presets.job = None;
@@ -658,6 +668,26 @@ mod tests {
             let again = std::fs::read(tmp.path().join("project.toml")).unwrap();
             assert_eq!(built, again, "{}", r.slug);
         }
+    }
+
+    #[test]
+    fn a_saved_preset_goes_into_open_recent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Presets");
+        let project = Project::new("Hills");
+        let saved = write_preset(&project, None, &root, "My hills", fake_thumb);
+        let (msg, dir) = job_outcome("My hills", saved);
+        let dir = dir.expect("remembered");
+        assert_eq!(msg, "Saved a copy as My hills in My Presets");
+        // Open Recent lists it first, with its preset picture, as an opened project.
+        let list = crate::recent::with_front(&[tmp.path().join("other.tir")], &dir);
+        assert_eq!(list[0], dir);
+        assert_eq!(crate::recent::first_existing(&list), Some(&dir));
+        assert_eq!(crate::recent::display_name(&dir), "My hills");
+        assert!(crate::recent::thumb_key(&dir).is_some());
+        // A preset that failed is not remembered.
+        let (msg, dir) = job_outcome("X", Err(anyhow::anyhow!("disk full")));
+        assert!(dir.is_none() && msg.contains("disk full"));
     }
 
     fn fake_thumb(_: &Project) -> Result<Vec<u8>> {

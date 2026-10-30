@@ -34,22 +34,19 @@ pub enum Rep {
     Hidden,
 }
 
-/// What each mode may do with groups. Looking inside a group only changes what the canvas
-/// shows, so every mode may do it (also during Replay).
+/// What each mode may do with groups. Every mode may look inside a group, collapse and
+/// expand it, and edit the nodes in it (Learning as Standard does); changing the groups
+/// themselves is Advanced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupOp {
     /// Make, ungroup, rename, recolour, change members, set entry, delete, insert as group.
     Edit,
-    /// Collapse or expand (a layout change).
-    Expand,
 }
 
-/// Advanced edits groups; Standard can also collapse and expand them; Learning shows every
-/// group collapsed.
+/// Advanced edits groups.
 pub fn allowed(mode: Mode, op: GroupOp) -> bool {
     match op {
         GroupOp::Edit => mode == Mode::Advanced,
-        GroupOp::Expand => mode != Mode::Learning,
     }
 }
 
@@ -76,29 +73,28 @@ fn inside_view(chain: &[GroupId], view: Option<GroupId>) -> Option<&[GroupId]> {
     }
 }
 
-fn is_collapsed(g: &Graph, id: GroupId, force: bool) -> bool {
-    force || g.groups.get(&id).is_some_and(|x| x.collapsed)
+fn is_collapsed(g: &Graph, id: GroupId) -> bool {
+    g.groups.get(&id).is_some_and(|x| x.collapsed)
 }
 
-/// How node `n` appears when the canvas shows `view` (`None` = the whole graph). `force`
-/// shows every group collapsed (Learning mode).
-pub fn node_rep(g: &Graph, view: Option<GroupId>, force: bool, n: NodeId) -> Rep {
+/// How node `n` appears when the canvas shows `view` (`None` = the whole graph).
+pub fn node_rep(g: &Graph, view: Option<GroupId>, n: NodeId) -> Rep {
     let ch = chain(g, g.group_of(n));
     let Some(inner) = inside_view(&ch, view) else {
         return Rep::Hidden;
     };
-    match inner.iter().rev().find(|id| is_collapsed(g, **id, force)) {
+    match inner.iter().rev().find(|id| is_collapsed(g, **id)) {
         Some(c) => Rep::Collapsed(*c),
         None => Rep::Node(n),
     }
 }
 
 /// How group `id` appears when the canvas shows `view`.
-pub fn group_rep(g: &Graph, view: Option<GroupId>, force: bool, id: GroupId) -> Rep {
+pub fn group_rep(g: &Graph, view: Option<GroupId>, id: GroupId) -> Rep {
     let ch = chain(g, Some(id));
     match inside_view(&ch, view) {
         None | Some([]) => Rep::Hidden,
-        Some(inner) => match inner.iter().rev().find(|x| is_collapsed(g, **x, force)) {
+        Some(inner) => match inner.iter().rev().find(|x| is_collapsed(g, **x)) {
             Some(c) => Rep::Collapsed(*c),
             None => Rep::Expanded(id),
         },
@@ -163,14 +159,13 @@ pub const TITLE_H: f32 = 34.0;
 pub fn frame_rects(
     g: &Graph,
     view: Option<GroupId>,
-    force: bool,
     rects: &HashMap<Item, Rect>,
     exclude: &BTreeSet<NodeId>,
 ) -> BTreeMap<GroupId, Rect> {
     let mut expanded: Vec<(usize, GroupId)> = g
         .groups
         .keys()
-        .filter(|id| group_rep(g, view, force, **id) == Rep::Expanded(**id))
+        .filter(|id| group_rep(g, view, **id) == Rep::Expanded(**id))
         .map(|id| (chain(g, Some(*id)).len(), *id))
         .collect();
     // Deepest first, so a frame can include the frames nested in it.
@@ -184,7 +179,7 @@ pub fn frame_rects(
                 Item::Node(n) => {
                     !exclude.contains(&n)
                         && members.contains(&n)
-                        && node_rep(g, view, force, n) == Rep::Node(n)
+                        && node_rep(g, view, n) == Rep::Node(n)
                 }
                 Item::Group(c) => c != e && g.group_within(c, e),
                 Item::Header(_) => false,
@@ -471,8 +466,8 @@ pub struct CanvasView {
     pub drag_frames: Option<BTreeMap<GroupId, Rect>>,
     /// An expanded group being moved by its title bar, and how far so far.
     pub header_drag: Option<(GroupId, Vec2)>,
-    /// What the snarl was built for: structure revision, level, everything collapsed.
-    pub built: Option<(u64, Option<GroupId>, bool)>,
+    /// What the snarl was built for: structure revision and level.
+    pub built: Option<(u64, Option<GroupId>)>,
     /// Graph-space rect to bring into view on the next frame.
     pub look_at: Option<Rect>,
     /// The project this view belongs to (`Core::load_count`).
@@ -631,7 +626,7 @@ fn commit_rename(core: &mut Core, id: GroupId, name: &str) {
 }
 
 /// The title bar of a collapsed box (`boxed`) or an expanded frame: collapse toggle, name
-/// (double-click to rename in Advanced, to look inside otherwise) and Open.
+/// (double-click to look inside; Rename is in the right-click menu) and Open.
 pub(crate) fn group_header(
     core: &mut Core,
     cv: &mut CanvasView,
@@ -644,7 +639,7 @@ pub(crate) fn group_header(
         return;
     };
     let mode = core.mode;
-    if allowed(mode, GroupOp::Expand) && !read_only {
+    if !read_only {
         let (sym, name) = if boxed {
             ("+", "Expand group")
         } else {
@@ -685,7 +680,8 @@ pub(crate) fn group_header(
                         .sense(egui::Sense::click()),
                 )
                 .on_hover_text(if editing {
-                    "A group of nodes. Double-click to rename; right-click for more."
+                    "A group of nodes. Double-click to look inside; right-click to rename it \
+                     and more."
                 } else {
                     "A group of nodes. Double-click to look inside; right-click for more."
                 });
@@ -694,13 +690,17 @@ pub(crate) fn group_header(
                 core.selected = None;
             }
             if r.double_clicked() {
-                if editing {
-                    cv.renaming = Some((id, grp.name.clone()));
-                } else {
-                    cv.enter(core.graph(), Some(id));
-                }
+                cv.enter(core.graph(), Some(id));
             }
         }
+    }
+    if grp.hidden {
+        ui.label(egui::RichText::new("hidden").weak())
+            .on_hover_text("Hidden in the Outliner: this group's nodes cook as if bypassed.");
+    }
+    if grp.locked {
+        ui.label(egui::RichText::new("locked").weak())
+            .on_hover_text("Locked in the Outliner: its nodes cannot be changed.");
     }
     let r = ui
         .small_button("Open")
@@ -845,7 +845,7 @@ pub(crate) fn group_menu(
         cv.enter(core.graph(), Some(id));
         ui.close();
     }
-    if allowed(core.mode, GroupOp::Expand) && !read_only {
+    if !read_only {
         let label = if grp.collapsed { "Expand" } else { "Collapse" };
         if ui.button(label).clicked() {
             set_collapsed(core, cv, id, !grp.collapsed);
@@ -860,7 +860,11 @@ pub(crate) fn group_menu(
         }
         return;
     }
-    if ui.button("Rename").clicked() {
+    if ui
+        .button("Rename")
+        .on_hover_text("Type a new name in the group's title bar")
+        .clicked()
+    {
         cv.renaming = Some((id, grp.name.clone()));
         ui.close();
     }
@@ -1284,6 +1288,7 @@ pub(crate) fn add_node_in_view(core: &mut Core, view: Option<GroupId>, type_id: 
             pos: [pos.x, pos.y],
             bypass: false,
             note: String::new(),
+            locked: false,
         },
     };
     match place_in_view(&core.project.graph, add, view) {
@@ -1343,20 +1348,18 @@ mod tests {
     }
 
     #[test]
-    fn reps_follow_collapse_view_and_learning() {
+    fn reps_follow_collapse_and_view() {
         let (mut g, [a, b, _, _], gid) = chain_graph();
-        assert_eq!(node_rep(&g, None, false, a), Rep::Node(a));
-        assert_eq!(node_rep(&g, None, false, b), Rep::Node(b));
-        assert_eq!(group_rep(&g, None, false, gid), Rep::Expanded(gid));
-        // Learning shows every group collapsed.
-        assert_eq!(node_rep(&g, None, true, b), Rep::Collapsed(gid));
+        assert_eq!(node_rep(&g, None, a), Rep::Node(a));
+        assert_eq!(node_rep(&g, None, b), Rep::Node(b));
+        assert_eq!(group_rep(&g, None, gid), Rep::Expanded(gid));
         collapse(&mut g, gid);
-        assert_eq!(node_rep(&g, None, false, b), Rep::Collapsed(gid));
-        assert_eq!(group_rep(&g, None, false, gid), Rep::Collapsed(gid));
+        assert_eq!(node_rep(&g, None, b), Rep::Collapsed(gid));
+        assert_eq!(group_rep(&g, None, gid), Rep::Collapsed(gid));
         // Inside the group: its members are nodes, the rest is hidden, the group itself too.
-        assert_eq!(node_rep(&g, Some(gid), false, b), Rep::Node(b));
-        assert_eq!(node_rep(&g, Some(gid), false, a), Rep::Hidden);
-        assert_eq!(group_rep(&g, Some(gid), false, gid), Rep::Hidden);
+        assert_eq!(node_rep(&g, Some(gid), b), Rep::Node(b));
+        assert_eq!(node_rep(&g, Some(gid), a), Rep::Hidden);
+        assert_eq!(group_rep(&g, Some(gid), gid), Rep::Hidden);
     }
 
     #[test]
@@ -1368,15 +1371,12 @@ mod tests {
             .unwrap();
         let inner = g.groups.keys().copied().find(|k| *k != outer).unwrap();
         collapse(&mut g, inner);
-        assert_eq!(node_rep(&g, None, false, c), Rep::Collapsed(inner));
-        assert_eq!(node_rep(&g, None, false, b), Rep::Node(b));
+        assert_eq!(node_rep(&g, None, c), Rep::Collapsed(inner));
+        assert_eq!(node_rep(&g, None, b), Rep::Node(b));
         collapse(&mut g, outer);
-        assert_eq!(node_rep(&g, None, false, c), Rep::Collapsed(outer));
-        assert_eq!(group_rep(&g, None, false, inner), Rep::Collapsed(outer));
-        assert_eq!(
-            group_rep(&g, Some(outer), false, inner),
-            Rep::Collapsed(inner)
-        );
+        assert_eq!(node_rep(&g, None, c), Rep::Collapsed(outer));
+        assert_eq!(group_rep(&g, None, inner), Rep::Collapsed(outer));
+        assert_eq!(group_rep(&g, Some(outer), inner), Rep::Collapsed(inner));
         assert_eq!(
             breadcrumb(&g, Some(inner)),
             vec![
@@ -1407,15 +1407,17 @@ mod tests {
             (Item::Node(c), rect(400.0, 0.0, 100.0, 80.0)),
         ]
         .into();
-        let f = frame_rects(&g, None, false, &rects, &BTreeSet::new());
+        let f = frame_rects(&g, None, &rects, &BTreeSet::new());
         let fr = f[&gid];
         assert!(fr.contains(Pos2::new(250.0, 40.0)) && fr.contains(Pos2::new(450.0, 40.0)));
         assert!(!fr.contains(Pos2::new(50.0, 40.0)));
         assert_eq!(fr.min.y, -FRAME_PAD - TITLE_H);
-        let f = frame_rects(&g, None, false, &rects, &[c].into());
+        let f = frame_rects(&g, None, &rects, &[c].into());
         assert!(!f[&gid].contains(Pos2::new(450.0, 40.0)));
         // Collapsed groups have no frame.
-        assert!(frame_rects(&g, None, true, &rects, &BTreeSet::new()).is_empty());
+        let mut g = g;
+        collapse(&mut g, gid);
+        assert!(frame_rects(&g, None, &rects, &BTreeSet::new()).is_empty());
     }
 
     /// A node's rect on the canvas, centred on (x, y).
@@ -1505,8 +1507,6 @@ mod tests {
         assert!(allowed(Mode::Advanced, Edit));
         assert!(!allowed(Mode::Standard, Edit));
         assert!(!allowed(Mode::Learning, Edit));
-        assert!(allowed(Mode::Standard, Expand) && allowed(Mode::Advanced, Expand));
-        assert!(!allowed(Mode::Learning, Expand));
     }
 
     #[test]
@@ -1551,6 +1551,7 @@ mod tests {
                 pos: [0.0; 2],
                 bypass: false,
                 note: String::new(),
+                locked: false,
             },
         };
         let mut g2 = g.clone();
@@ -1575,7 +1576,7 @@ mod tests {
         assert_eq!(g3.groups[&new_group].parent, Some(outer));
         assert!(g3.groups[&new_group].collapsed);
         assert_eq!(
-            group_rep(&g3, Some(outer), false, new_group),
+            group_rep(&g3, Some(outer), new_group),
             Rep::Collapsed(new_group)
         );
         // And while looking inside the inner group, two levels down.
@@ -1587,5 +1588,98 @@ mod tests {
             .unwrap();
         assert_eq!(g4.groups[&new_group].parent, Some(inner));
         assert!(g4.group_nodes(outer).contains(&NodeId(g.next_id)));
+    }
+
+    fn core_with(g: Graph, mode: Mode) -> Core {
+        let mut p = tir_project::Project::new("t");
+        p.graph = g;
+        Core::new(p, tir_nodes::shared_registry(), mode)
+    }
+
+    /// One headless frame of `add` at `time` with `events`; returns where each piece of text
+    /// was drawn.
+    fn frame(
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+        add: &mut dyn FnMut(&mut Ui),
+    ) -> Vec<(String, Rect)> {
+        let input = egui::RawInput {
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| add(ui));
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn click(at: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        }
+    }
+
+    #[test]
+    fn double_clicking_a_groups_name_opens_it_in_every_mode() {
+        for mode in [Mode::Advanced, Mode::Standard, Mode::Learning] {
+            let (g, _, gid) = chain_graph();
+            let mut core = core_with(g, mode);
+            let mut cv = CanvasView::default();
+            let ctx = egui::Context::default();
+            let mut add = |ui: &mut Ui| group_header(&mut core, &mut cv, gid, false, false, ui);
+            let texts = frame(&ctx, 1.0, vec![], &mut add);
+            let at = texts
+                .iter()
+                .find(|(t, _)| t == "Banks")
+                .map(|(_, r)| r.center())
+                .expect("the name is drawn");
+            let mut t = 1.0;
+            for events in [
+                vec![egui::Event::PointerMoved(at)],
+                vec![click(at, true)],
+                vec![click(at, false)],
+                vec![click(at, true)],
+                vec![click(at, false)],
+                vec![],
+            ] {
+                t += 0.05;
+                frame(&ctx, t, events, &mut add);
+            }
+            assert_eq!(cv.view, Some(gid), "{mode:?} opened the group");
+            assert!(cv.renaming.is_none(), "{mode:?} did not start a rename");
+        }
+    }
+
+    #[test]
+    fn rename_is_in_the_groups_right_click_menu() {
+        let (g, _, gid) = chain_graph();
+        let mut core = core_with(g, Mode::Advanced);
+        let mut cv = CanvasView::default();
+        let ctx = egui::Context::default();
+        let texts = frame(&ctx, 1.0, vec![], &mut |ui| {
+            group_menu(&mut core, &mut cv, gid, false, ui)
+        });
+        assert!(texts.iter().any(|(t, _)| t == "Rename"), "{texts:?}");
+        assert!(texts.iter().any(|(t, _)| t == "Open group"));
+        // Outside Advanced the menu still opens and collapses groups, but does not rename.
+        let mut core = core_with(chain_graph().0, Mode::Learning);
+        let texts = frame(&ctx, 2.0, vec![], &mut |ui| {
+            group_menu(&mut core, &mut cv, gid, false, ui)
+        });
+        assert!(texts.iter().any(|(t, _)| t == "Collapse"), "{texts:?}");
+        assert!(!texts.iter().any(|(t, _)| t == "Rename"));
     }
 }

@@ -1,9 +1,9 @@
 //! Pull-based cook engine with content-addressed caching and cancellation (PRD §5.4).
 //!
-//! A node's cache key is a hash of its type, parameters, bypass flag, the keys of its
-//! connected inputs, and the target resolution and extent. Dirty propagation therefore
-//! falls out of key changes: editing a parameter changes the key of that node and every
-//! node downstream, and nothing else.
+//! A node's cache key is a hash of its type, parameters, bypass flag (its own, or a hidden
+//! group it sits in), the keys of its connected inputs, and the target resolution and
+//! extent. Dirty propagation therefore falls out of key changes: editing a parameter changes
+//! the key of that node and every node downstream, and nothing else.
 
 use crate::field::{Extent, Value};
 use crate::graph::{Graph, NodeId};
@@ -142,7 +142,7 @@ impl Engine {
         };
         let mut h = Fnv64::default();
         h.write(node.type_id.as_bytes());
-        h.write_u8(node.bypass as u8);
+        h.write_u8(graph.is_bypassed(id) as u8);
         let mut buf = Vec::new();
         if let Some(schema) = self.registry.schema(&node.type_id) {
             for (k, v) in schema.normalise_params(&node.params) {
@@ -262,7 +262,7 @@ impl Engine {
             }
 
             let t0 = Instant::now();
-            let values = if n.bypass {
+            let values = if graph.is_bypassed(id) {
                 bypass(schema, &inputs, target)
             } else {
                 let params = schema.normalise_params(&n.params);
@@ -529,6 +529,31 @@ mod tests {
         let (v, _) = engine.cook(&g, s, &t, &CancelToken::new(), None).unwrap();
         assert_eq!(v[0].field().unwrap().get(0, 0), 2.0);
         let _ = a;
+    }
+
+    #[test]
+    fn a_hidden_group_cooks_as_if_its_nodes_were_bypassed() {
+        let (engine, g, _, _, s, _, _) = setup();
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let cook = |g: &Graph| {
+            let (v, _) = engine.cook(g, s, &t, &CancelToken::new(), None).unwrap();
+            v[0].field().unwrap().get(0, 0)
+        };
+        let mut grouped = g.clone();
+        let gid = grouped.next_group_id();
+        grouped
+            .create_group(crate::Group::new(gid, "Sum", [s]))
+            .unwrap();
+        let shown = cook(&grouped);
+        assert_eq!(shown, cook(&g), "grouping changes nothing");
+        assert_eq!(engine.keys(&grouped, s, &t), engine.keys(&g, s, &t));
+        grouped.groups.get_mut(&gid).unwrap().hidden = true;
+        let mut bypassed = g.clone();
+        bypassed.node_mut(s).unwrap().bypass = true;
+        assert!(grouped.is_bypassed(s) && !grouped.nodes[&s].bypass);
+        assert_eq!(cook(&grouped), cook(&bypassed));
+        assert_ne!(cook(&grouped), shown);
+        assert_eq!(engine.keys(&grouped, s, &t), engine.keys(&bypassed, s, &t));
     }
 
     #[test]
