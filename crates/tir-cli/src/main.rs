@@ -49,6 +49,9 @@ enum Cmd {
         /// Skip the material-layer weightmaps (`<name>.layer-<layer>.png`).
         #[arg(long)]
         no_layers: bool,
+        /// Build even when the size looks too big for this computer's memory.
+        #[arg(long)]
+        ignore_memory: bool,
     },
     /// Build and hand the terrain to a running Unreal editor through the file bridge
     /// (~/Documents/Tir/Bridge/<layer>; run tir_bridge.py in Unreal to receive it).
@@ -268,9 +271,13 @@ fn main() -> Result<()> {
             cpu,
             name,
             no_layers,
+            ignore_memory,
         } => {
             let p = Project::load(&project)?;
-            let engine = make_engine(cpu);
+            let mut engine = make_engine(cpu);
+            // One build per process: the build keeps what it needs, a cache would only hold
+            // full-size copies of fields nobody reads again.
+            engine.budget_bytes = 0;
             let overrides = set
                 .iter()
                 .map(|s| parse_override(s))
@@ -286,6 +293,7 @@ fn main() -> Result<()> {
                     cpu,
                     name,
                     layers: !no_layers,
+                    memory_check: !ignore_memory,
                 },
                 &CancelToken::new(),
             )?;
@@ -304,6 +312,12 @@ fn main() -> Result<()> {
                 println!("layers  {}", rep.layers.join(", "));
             }
             println!("notes   {}", rep.cheat_sheet_path.display());
+            if let Ok(b) = tir_cli::estimate_build_bytes(&p.graph, &engine, res, !no_layers) {
+                println!(
+                    "memory  about {:.1} GB estimated",
+                    b as f64 / (1u64 << 30) as f64
+                );
+            }
             println!("python  {}", rep.python_path.display());
         }
         Cmd::Push {
@@ -314,7 +328,8 @@ fn main() -> Result<()> {
             no_layers,
         } => {
             let p = Project::load(&project)?;
-            let engine = make_engine(false);
+            let mut engine = make_engine(false);
+            engine.budget_bytes = 0; // one build per process, as in `build`
             let (node_layer, node_res) =
                 unreal_node_settings(&p).unwrap_or_else(|| ("Tir".into(), 1009));
             let layer = layer.unwrap_or(node_layer);

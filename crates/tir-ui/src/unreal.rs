@@ -175,6 +175,13 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                         }
                     });
             });
+            crate::panels::memory_note(
+                ui,
+                &app.core.project.graph,
+                &app.engine,
+                app.unreal.res,
+                app.unreal.layers,
+            );
             ui.checkbox(
                 &mut app.unreal.fit,
                 "Fit the landscape to the terrain (moves and scales the Landscape actor)",

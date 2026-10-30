@@ -8,7 +8,8 @@
 //! 3. neither: the temperate surface model on the result height.
 
 use anyhow::{Context, Result};
-use tir_core::{CancelToken, CookTarget, Engine, Field, Graph, NodeId, PinRef};
+use std::collections::HashMap;
+use tir_core::{Engine, Field, Graph, NodeId, PinRef, Value};
 
 pub struct LayerImage {
     pub name: String,
@@ -37,14 +38,30 @@ fn surface_node(graph: &Graph, colour_node: Option<NodeId>) -> Option<NodeId> {
         .or_else(|| graph.topo_order().into_iter().rev().find(is_surface))
 }
 
-/// The paint layers for this graph at `target`, all non-empty. `height` is the result height
-/// (used when the graph has no surface model).
+/// The nodes whose outputs `paint_layers` reads, to be cooked with the build's own request.
+pub fn layer_sources(graph: &Graph, colour_node: Option<NodeId>) -> Vec<NodeId> {
+    let Some(id) = surface_node(graph, colour_node) else {
+        return vec![];
+    };
+    if graph.nodes[&id].type_id == "splat_mixer" {
+        return vec![id];
+    }
+    (0..5)
+        .filter_map(|pin| {
+            graph
+                .input_wire(PinRef { node: id, pin })
+                .map(|w| w.from.node)
+        })
+        .collect()
+}
+
+/// The paint layers for this graph. `cooked` holds the outputs of every node
+/// `layer_sources` named; `height` is the result height (used when the graph has no surface
+/// model).
 pub fn paint_layers(
     graph: &Graph,
     engine: &Engine,
-    target: &CookTarget,
-    cancel: &CancelToken,
-    project_dir: Option<&std::path::Path>,
+    cooked: &HashMap<NodeId, Vec<Value>>,
     colour_node: Option<NodeId>,
     height: &Field,
 ) -> Result<Vec<LayerImage>> {
@@ -52,7 +69,9 @@ pub fn paint_layers(
         let Some(w) = graph.input_wire(PinRef { node, pin }) else {
             return Ok(None);
         };
-        let (v, _) = engine.cook(graph, w.from.node, target, cancel, project_dir)?;
+        let v = cooked
+            .get(&w.from.node)
+            .context("layer input was not cooked")?;
         Ok(v.get(w.from.pin as usize).and_then(|v| v.field()).cloned())
     };
     let named = |names: &[&str], images: Vec<Vec<u8>>| -> Vec<LayerImage> {
@@ -68,7 +87,7 @@ pub fn paint_layers(
     };
     let mut layers = match surface_node(graph, colour_node) {
         Some(id) if graph.nodes[&id].type_id == "splat_mixer" => {
-            let (v, _) = engine.cook(graph, id, target, cancel, project_dir)?;
+            let v = cooked.get(&id).context("splat mixer was not cooked")?;
             let masks: Vec<Vec<u8>> = v
                 .iter()
                 .skip(1)
@@ -131,17 +150,19 @@ pub fn paint_layers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tir_core::Extent;
+    use tir_core::{CancelToken, CookTarget, Extent};
 
     fn layers_of(graph: &Graph) -> Vec<LayerImage> {
         let engine = crate::make_engine(true);
         let target = CookTarget::square(48, Extent::square(2000.0));
         let out = graph.result_node().unwrap();
-        let (v, _) = engine
-            .cook(graph, out, &target, &CancelToken::new(), None)
+        let mut nodes = vec![out];
+        nodes.extend(layer_sources(graph, None));
+        let (cooked, _) = engine
+            .cook_nodes(graph, &nodes, &target, &CancelToken::new(), None)
             .unwrap();
-        let h = v[0].field().unwrap().clone();
-        paint_layers(graph, &engine, &target, &CancelToken::new(), None, None, &h).unwrap()
+        let h = cooked[&out][0].field().unwrap().clone();
+        paint_layers(graph, &engine, &cooked, None, &h).unwrap()
     }
 
     #[test]

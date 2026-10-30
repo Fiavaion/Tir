@@ -182,16 +182,51 @@ impl Engine {
         cancel: &CancelToken,
         project_dir: Option<&std::path::Path>,
     ) -> Result<(Vec<Value>, EngineStats), CookError> {
-        let keys = self.keys(graph, node, target);
+        let (mut out, stats) = self.cook_nodes(graph, &[node], target, cancel, project_dir)?;
+        Ok((out.remove(&node).unwrap_or_default(), stats))
+    }
+
+    /// Cook several nodes in one pass and return each one's outputs. Shared ancestors cook
+    /// once even when they do not fit the cache, which a full-size build relies on (one
+    /// 8129² field is 264 MB; the cache holds a few).
+    pub fn cook_nodes(
+        &self,
+        graph: &Graph,
+        nodes: &[NodeId],
+        target: &CookTarget,
+        cancel: &CancelToken,
+        project_dir: Option<&std::path::Path>,
+    ) -> Result<(HashMap<NodeId, Vec<Value>>, EngineStats), CookError> {
+        let mut keys = HashMap::new();
+        let mut order = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for &n in nodes {
+            keys.extend(self.keys(graph, n, target));
+            order.extend(
+                graph
+                    .ancestors_topo(n)
+                    .into_iter()
+                    .filter(|&id| seen.insert(id)),
+            );
+        }
         let mut stats = EngineStats::default();
         let mut results: HashMap<NodeId, Vec<Value>> = HashMap::new();
+        // Readers left per node: an output is dropped once every node that reads it has
+        // cooked, so a full-size build holds only the live frontier, not the whole graph.
+        let mut readers: HashMap<NodeId, usize> = HashMap::new();
+        for &id in &order {
+            for w in graph.inputs_of(id) {
+                *readers.entry(w.from.node).or_default() += 1;
+            }
+        }
 
-        for id in graph.ancestors_topo(node) {
+        for id in order {
             cancel.check()?;
             let key = keys[&id];
             if let Some(v) = self.cache.lock().unwrap().get(key) {
                 stats.cache_hits += 1;
                 results.insert(id, v);
+                release_inputs(graph, id, nodes, &mut readers, &mut results);
                 continue;
             }
             let n = graph.nodes.get(&id).ok_or(CookError::MissingNode(id))?;
@@ -248,8 +283,29 @@ impl Engine {
                 .unwrap()
                 .insert(key, values.clone(), self.budget_bytes);
             results.insert(id, values);
+            release_inputs(graph, id, nodes, &mut readers, &mut results);
         }
-        Ok((results.remove(&node).unwrap_or_default(), stats))
+        results.retain(|id, _| nodes.contains(id));
+        Ok((results, stats))
+    }
+}
+
+/// `id` has cooked: drop each input whose last reader it was (never a requested node).
+fn release_inputs(
+    graph: &Graph,
+    id: NodeId,
+    keep: &[NodeId],
+    readers: &mut HashMap<NodeId, usize>,
+    results: &mut HashMap<NodeId, Vec<Value>>,
+) {
+    for w in graph.inputs_of(id) {
+        let from = w.from.node;
+        if let Some(n) = readers.get_mut(&from) {
+            *n -= 1;
+            if *n == 0 && !keep.contains(&from) {
+                results.remove(&from);
+            }
+        }
     }
 }
 
@@ -432,6 +488,25 @@ mod tests {
         let t2 = CookTarget::square(4, Extent::square(8.0));
         let (_, st) = engine.cook(&g, s, &t2, &tok, None).unwrap();
         assert_eq!(st.cooked, 3);
+    }
+
+    #[test]
+    fn cook_nodes_shares_ancestors_without_the_cache() {
+        let (mut engine, g, a, b, s, cc, ac) = setup();
+        engine.budget_bytes = 0; // nothing survives in the cache between cooks
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let (out, st) = engine
+            .cook_nodes(&g, &[s, a, b], &t, &CancelToken::new(), None)
+            .unwrap();
+        assert_eq!(st.cooked, 3);
+        assert_eq!(
+            (cc.load(Ordering::SeqCst), ac.load(Ordering::SeqCst)),
+            (2, 1)
+        );
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[&s][0].field().unwrap().get(0, 0), 5.0);
+        assert_eq!(out[&a][0].field().unwrap().get(0, 0), 2.0);
+        assert_eq!(out[&b][0].field().unwrap().get(0, 0), 3.0);
     }
 
     #[test]
