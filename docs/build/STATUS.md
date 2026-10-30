@@ -1,5 +1,65 @@
-# Tír — status (30 Oct 2026, morning hand-off)
+# Tír — status (30 Oct 2026, end of day)
 
+Last updated 30 Oct 2026, evening: session close after Advanced mode phases 1–3, the landscape material builder (M1 + M2 + review fixes) and the river-bank slope limiter.
+
+## Where things stand
+
+- **Branch:** `main` at `cc5c9ba`, clean tree, no worktrees, local git only.
+- **Gate:** `scripts/ci.sh` exit 0 at `cc5c9ba`: fmt, clippy -D warnings, cargo deny, **294 tests passed** (run this session after the last merge).
+- **Unreal (logged, not gating), run this session after the review fixes:** `scripts/ue-bridge-test.sh` 31/31; `scripts/ue-material-e2e.sh` 13/13 checks, 5 of 5 River Gorge runs with every paint layer filled (the "contains no miplevels" empty-layer bug did not recur after `wait_texture_ready`).
+- **App:** `dist/Tír.app` rebuilt with `TIR_NOTARY_PROFILE=tir-notary scripts/package-mac.sh`, notarised (Accepted, staple validated) and open on the owner's desktop.
+
+## Done this session (30 Oct)
+
+- **Rivers:** banks are laid back by a slope limiter (15–32°, regional slope ×1.1, reach eased out) instead of a fading bluff; fixes the line along River Gorge and the trench in River Valley. "Bank roughness" (default 0.6) varies the banks. Rock threshold in `surface_colour` gets noise (strata-type texture). Hoodoo Badlands grid grooves fixed (erosion receiver scatter). Thumbnails re-rendered.
+- **Seeds everywhere:** every random stream has a Seed param; the default reproduces old output; Pattern slider first; "New seeds for everything".
+- **Advanced mode, phases 1–3** ([ADVANCED-PLAN.md](ADVANCED-PLAN.md)): presets as starting points (Save as My Preset, My Presets shelf, unsaved-changes guard, delete to the Trash); groups on the canvas (frames, collapse, look inside, ⌘G); masks on groups and nodes, Change Mask node, Outliner.
+- **Landscape materials** ([MATERIALS-PLAN.md](MATERIALS-PLAN.md)): Material panel (1–8 layers, starter pack of three CC0 Poly Haven sets, any mask), `materials.toml`, sidecar `material` block v1; Unreal builds `M_TirLandscape_<sig>` + `MI_Tir_<label>_<hash>` and keeps values the student changed. All 20 review findings fixed in `cc5c9ba`.
+
+## Gaps
+
+**Real defects / look problems (Unreal)**
+- Starter grass reads tan/brown, not green.
+- 4 m grass tiling repeats visibly at 100 m (no macro variation).
+- Rock stretches on steep walls (top-down projection, no triplanar); rock slightly glossy.
+- Copying a student's tweaks from an old `MI_Tir_<label>` instance to the new hashed instance is tested only against a simulated editor.
+- No direct check that zero-weight pixels in Unreal show the first layer (fills are verified by the e2e renders only).
+
+**Deliberate deferrals**
+- Outliner visibility/solo/lock (owner decision pending).
+- Materials M3 (textured viewport preview); Advanced phases 4–6.
+- `presets.rs` real-Trash delete test is `#[ignore]` (it touches the user's real Trash).
+
+## Next tasks, in order
+
+1. Owner look decisions for the Unreal material (grass tint vs texture, triplanar rock, tiling variation), then fix them in `tir_import.py` and re-run `scripts/ue-material-e2e.sh`.
+2. Rebuild the TirViewer project (`scripts/ue-viewer-project.sh`, editor closed first) so it shows the post-fix material; check the student-tweak copy there.
+3. Advanced Phase 4 (Paint Mask, viewport picking), or Materials M3 — owner's choice.
+
+## Blockers
+
+- **UE 5.8 needs a Verify** in the Epic Games Launcher: an earlier viewer-project run saved the PCG sample `SimpleForest.umap` inside the engine folder. The scripts now save `/Game` only.
+- **Owner decisions open:**
+  1. Grass: greener tint or a different texture.
+  2. Triplanar projection for steep rock.
+  3. Macro variation / distance tiling.
+  4. Outliner show/solo/lock.
+  5. Should Set result also update parent groups?
+  6. Learning mode: may students open groups?
+  7. Double-clicking a group name: rename or open?
+  8. Presets in File → Open Recent?
+  9. Empty mask + Invert: do nothing (current) or ignore Invert?
+  10. Copy student tweaks for every landscape sharing an old instance?
+  11. Carried from the morning, not revisited: biome-specific paint-layer names; Alpine Range 544 m hollow; Alpine Massif lakes; 65 % memory refusal and an app override; Claude API fallbacks; Terraced Hills pond.
+
+## References touched this session
+
+- [ADVANCED-PLAN.md](ADVANCED-PLAN.md), [MATERIALS-PLAN.md](MATERIALS-PLAN.md)
+- `scripts/ue-bridge-test.sh`, `scripts/ue-material-e2e.sh`, `scripts/ue-viewer-project.sh`, `scripts/package-mac.sh`
+- `docs/spikes/ue-headless/material_sidecar_sample.json`, `docs/spikes/ue-headless/run_material_e2e.py`
+- Viewer project: `~/Documents/Tir/Unreal/TirViewer/TirViewer.uproject` (map `/Game/Tir/RiverGorge_Materials`)
+
+# Earlier: 30 Oct 2026, during the day
 
 ## Next: Advanced mode plan (30 Oct 2026)
 
@@ -17,17 +77,6 @@ Presets as building blocks, groups, masks, Paint Mask, Paths and Direction, and 
 - **UE 5.8 install needs a Verify** (Epic Launcher → UE 5.8 → Verify): one viewer run on 30 Oct saved the PCG plugin's sample level `SimpleForest.umap` inside the engine folder. The script now saves `/Game` only.
 - Look: rock lands on the gorge walls as intended. The starter grass reads tan/brown, not green. 4 m grass tiling repeats visibly at 100 m. Rock streaks on steep walls (top-down projection, no triplanar). No snow on River Gorge, whose peaks reach 1203 m.
 
-## For Mark this morning
-
-**Decisions that need you**
-1. **Paint-layer names in Unreal** are fixed (Grass, Soil, Scree, Rock, Riverbed, Snow, Sand, Flow, Deposit), even in a desert. Keep, or name them by biome?
-2. **Alpine Range** still has one hollow 544 m deep, so Rivers cuts a deep gorge out of it. Tilting the recipe's base would drain it but changes its lesson graph. Accept, or retune?
-3. **Alpine Massif** now has three small mountain lakes on sediment floors; its brief says "streams". Keep the lakes, or lower its `lake_depth`?
-4. **Memory refusal**: builds and pushes are refused above 65 % of physical memory (16 GB lab Macs are offered 4033² instead of 8129²). The CLI has `--ignore-memory`; the app has no override. Right threshold? Want an override in the app?
-5. **Claude fallbacks**: the API reference recommends server-side `fallbacks` for `claude-opus-5-5` requests. Not added (no key to test). Add?
-6. **Terraced Hills** pond vs stream only (still open from yesterday).
-
-**Try first**: open `dist/Tír.app` (rebuilt, notarised, Gatekeeper "Notarized Developer ID", build 79). The startup picker now shows Recent, Recipes and all Scenes; open Rolling Hills and Alpine Range and look at the rivers; open any Scene in Learning mode for its sliders and lesson.
 
 ## Overnight pass (29–30 Oct): water obeys gravity, erosion drains basins, Unreal paint layers
 

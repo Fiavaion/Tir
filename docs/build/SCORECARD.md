@@ -25,3 +25,17 @@
 3. **Corrections:** text-replacement patches silently missing after `cargo fmt` (twice; cost GPU dispatch for noise/hydraulic until the bench exposed it); vulkan vs directx projection; snarl initial view state; reserved WGSL word; storage-buffer limit.
 4. **Friction:** no Python API to create a UE landscape or edit layer; egui-snarl pinning egui 0.36; glam 0.34 moving camera helpers; owner was asleep so no decision could be checked mid-run (all taken under the amendments in PLAN.md).
 5. **Routing flag:** Fable 5.1 was the lead by owner instruction for this project (global rule suspended); no Fable fallback call was needed; all agents ran at their defined tiers.
+
+## 30 Oct 2026 (CEM, Opus 5.5 high lead)
+
+| task | handled_by | why | effort | outcome | notes |
+|---|---|---|---|---|---|
+| River line / bank artefacts | self | non-obvious, needed measurement | high | 5 iterations (bluff → toe → reach cap → slope limiter) | first theory (bluff) was wrong; measuring the rmask fade band found it |
+| Hoodoo grid grooves | self | debugging | high | fixed first try after diagnosis | receiver scatter, GPU parity kept |
+| Seeds everywhere | delegated-implement, Opus 5.5, med | bounded, parallel | — | passed | default seed byte-identical |
+| Advanced plan + phase 2–3 design | self | architecture | high | revised once after review | |
+| Advanced phases 1, 2A, 2B, 3 | delegated-implement, Opus 5.5, med | multi-file slices | — | each needed one verify-fix round | undo traps recurred (slider clamp, box move, tint) |
+| Materials M1 / M2 | delegated-implement, Opus 5.5, med, in parallel | disjoint sides of one contract | — | passed; 20 verify findings fixed in one round | M1 merged main itself |
+| Unreal material e2e | delegated-implement | needed UE runs | — | passed 13/13 | agent saved an engine package; script fixed to save /Game only |
+
+**Debrief.** Lead kept diagnosis, plans and synthesis; implement agents built every slice and verify reviewed each one. Each review found real defects, mostly undo traps and Unreal edge cases, so keep verify on every slice. Two agent-safety incidents (a desktop screenshot of another app; an engine file overwritten), both now forbidden in briefs. No Fable calls.
