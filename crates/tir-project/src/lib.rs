@@ -28,6 +28,22 @@ pub const FORMAT_VERSION: u32 = 1;
 pub struct UeTarget {
     pub edit_layer: String,
     pub landscape_size: u32,
+    /// "Size in Unreal": the landscape is this factor of the real size, heights included
+    /// (1 = 1 m in Tír is 1 m in Unreal). Absent in project.toml means real size.
+    #[serde(default = "real_size", skip_serializing_if = "is_real_size")]
+    pub scale: f32,
+}
+
+/// The smallest and largest "Size in Unreal" factor.
+pub const MIN_UE_SCALE: f32 = 0.01;
+pub const MAX_UE_SCALE: f32 = 10.0;
+
+fn real_size() -> f32 {
+    1.0
+}
+
+fn is_real_size(s: &f32) -> bool {
+    *s == 1.0
 }
 
 impl Default for UeTarget {
@@ -35,6 +51,7 @@ impl Default for UeTarget {
         UeTarget {
             edit_layer: "Tir".into(),
             landscape_size: 2017,
+            scale: 1.0,
         }
     }
 }
@@ -388,6 +405,11 @@ fn migrate(meta: &mut ProjectMeta) -> Result<()> {
     }
     meta.preview_res = meta.preview_res.clamp(16, 4096);
     meta.build_res = meta.build_res.clamp(16, 16384);
+    meta.ue.scale = if meta.ue.scale.is_finite() {
+        meta.ue.scale.clamp(MIN_UE_SCALE, MAX_UE_SCALE)
+    } else {
+        1.0
+    };
     // Future: step through versions here.
     meta.format = FORMAT_VERSION;
     Ok(())
@@ -476,6 +498,30 @@ mod tests {
         q.save(dir.path()).unwrap();
         let g2 = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
         assert_eq!(g1, g2);
+    }
+
+    #[test]
+    fn size_in_unreal_is_saved_only_when_not_real_size() {
+        let mut p = sample();
+        let real = p.project_toml().unwrap();
+        assert!(!real.contains("scale"), "{real}");
+        p.meta.ue.scale = 0.25;
+        let small = p.project_toml().unwrap();
+        assert!(small.contains("scale = 0.25"), "{small}");
+        let mut back: ProjectMeta = toml::from_str(&small).unwrap();
+        migrate(&mut back).unwrap();
+        assert_eq!(back.ue.scale, 0.25);
+        // A project.toml written before the setting existed is real size.
+        let mut old: ProjectMeta = toml::from_str(&real).unwrap();
+        migrate(&mut old).unwrap();
+        assert_eq!(old.ue.scale, 1.0);
+        // Hand-edited nonsense is brought into range, never refused.
+        for (bad, want) in [(f32::NAN, 1.0), (0.0, MIN_UE_SCALE), (1e9, MAX_UE_SCALE)] {
+            let mut m = p.meta.clone();
+            m.ue.scale = bad;
+            migrate(&mut m).unwrap();
+            assert_eq!(m.ue.scale, want, "{bad}");
+        }
     }
 
     #[test]

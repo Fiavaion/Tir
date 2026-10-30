@@ -343,6 +343,7 @@ pub fn export(
             blend: l.blend,
             sharpness: l.sharpness,
             fallback: fallback.map(linear_to_srgb),
+            triplanar: l.triplanar(),
         });
     }
     Ok((

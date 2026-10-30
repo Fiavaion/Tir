@@ -120,6 +120,26 @@ try:
     checks["the ack says it switched back"] = any("switched back" in w for w in out["push3_warnings"])
     checks["no weightmap still building"] = not any("still building" in w for a in (ack1, ack2, ack3) if a
                                                    for w in a.get("warnings", []))
+    # The heaviest base Tir can ask for: 8 layers, every one triplanar with colour, normal and roughness
+    # (each 6 + 6 + 3 samples through the shared wrap sampler). It must compile: a material that does not has
+    # no shader, so 0 pixel-shader instructions (num_samplers is not filled in on Metal; it reads 0 for any material).
+    push_dir = os.path.join(folder, "mat-1")
+    gold = json.load(open(os.path.join(push_dir, side)))["ue"]["material"]["layers"]
+    full = [l for l in gold if l.get("albedo") and l.get("normal") and l.get("roughness")][0]
+    raw = {"version": 1, "layers": [dict(full, name="Heavy%d" % i, triplanar=True, blend="height" if i % 2 else
+                                         "weight") for i in range(tir_import.MAX_MATERIAL_LAYERS)]}
+    heavy = tir_import.parse_material(raw, push_dir)
+    htex = {(l["name"], r): tir_import.import_material_texture(l[r][0], l[r][1], r, heavy["normal_convention"])
+            for l in heavy["layers"] for r in ("albedo", "normal", "roughness")}
+    hpath = "%s/M_TirLandscape_%s" % (tir_import.MAT_DIR, tir_import.material_sig(heavy))
+    hbase = tir_import.ensure_base_material(hpath, heavy, htex)
+    tir_import.finish_compiling()
+    hs = mel.get_statistics(hbase)
+    out["heavy_base"] = {k: hs.get_editor_property(k) for k in (
+        "num_pixel_shader_instructions", "num_pixel_texture_samples", "num_samplers", "num_vertex_shader_instructions")}
+    L("8-layer triplanar base: %s" % out["heavy_base"])
+    checks["8 triplanar layers compile"] = out["heavy_base"]["num_pixel_shader_instructions"] > 0 and \
+        out["heavy_base"]["num_pixel_texture_samples"] > 0
 except Exception:
     import traceback
     out["error"] = traceback.format_exc()

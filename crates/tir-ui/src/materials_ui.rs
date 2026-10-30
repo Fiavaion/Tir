@@ -722,6 +722,18 @@ fn panel(core: &mut Core, st: &mut MaterialsState, dir: &Option<PathBuf>, ui: &m
                         }
                     }
                 });
+                let mut wrap = l.triplanar();
+                if ui
+                    .checkbox(&mut wrap, "Wrap round cliffs")
+                    .on_hover_text(
+                        "In Unreal, project the texture from the sides as well as from above, \
+                         so steep walls show no stretched streaks. On by default for rock.",
+                    )
+                    .changed()
+                {
+                    l.triplanar = Some(wrap);
+                    edit = Some(false);
+                }
             }
         });
     }

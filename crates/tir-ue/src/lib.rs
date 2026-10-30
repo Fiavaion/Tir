@@ -76,6 +76,10 @@ pub fn z_scale_for_range(range_m: f32) -> f32 {
 }
 
 /// Everything needed to import a heightmap into Unreal by hand or by script.
+///
+/// Every number is for the terrain at real size; `scale` ("Size in Unreal") shrinks or grows
+/// the landscape evenly, heights included, and Unreal applies it to the transform (see
+/// [`UeImport::ue_xy_scale`]). The height image is the same at any scale.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UeImport {
     pub layout: LandscapeLayout,
@@ -84,6 +88,10 @@ pub struct UeImport {
     pub z_scale: f32,
     /// Landscape actor Z location in cm so raw 32768 maps to the mid height.
     pub location_z_cm: f32,
+    /// "Size in Unreal": 1 m in Tír is `scale` m in Unreal, across and up. Sidecars written
+    /// before it existed, and every real-size push, leave it out.
+    #[serde(default = "real_size", skip_serializing_if = "is_real_size")]
+    pub scale: f32,
     pub height_min_m: f32,
     pub height_max_m: f32,
     /// Metres represented by raw 32768 (the mid height).
@@ -96,6 +104,31 @@ pub struct UeImport {
     /// The landscape material to build from the paint layers, when the project has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<MaterialSpec>,
+}
+
+fn real_size() -> f32 {
+    1.0
+}
+
+fn is_real_size(s: &f32) -> bool {
+    *s == 1.0
+}
+
+impl UeImport {
+    /// Unreal's landscape Scale X and Y at this push's size.
+    pub fn ue_xy_scale(&self) -> f32 {
+        self.xy_scale * self.scale
+    }
+
+    /// Unreal's landscape Scale Z at this push's size.
+    pub fn ue_z_scale(&self) -> f32 {
+        self.z_scale * self.scale
+    }
+
+    /// Unreal's landscape Location Z (cm) at this push's size.
+    pub fn ue_location_z_cm(&self) -> f32 {
+        self.location_z_cm * self.scale
+    }
 }
 
 /// Version of the `material` block; Unreal refuses a newer one with a plain message.
@@ -139,6 +172,10 @@ pub struct MaterialLayerSpec {
     pub sharpness: f32,
     /// Mean albedo colour, sRGB 0..1 (before the tint); the colour to use without textures.
     pub fallback: [f32; 3],
+    /// Project the textures from the sides as well as from above (triplanar), so steep walls
+    /// do not show stretched streaks. Absent means false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub triplanar: bool,
 }
 
 /// One paint layer (weightmap) for the landscape material: an 8-bit greyscale PNG the size of
@@ -171,6 +208,7 @@ pub fn plan_import(
         // Slightly wider than the range so the exact maximum rounds to 65535, not 65536.
         z_scale: z_scale_for_range(range * 1.0001),
         location_z_cm: mid * 100.0,
+        scale: 1.0,
         height_min_m,
         height_max_m,
         raw_zero_m: mid,
@@ -211,9 +249,20 @@ pub fn tile_name(base: &str, x: u32, y: u32) -> String {
 /// Markdown step-by-step import instructions with the numbers filled in.
 pub fn cheat_sheet(imp: &UeImport, png_path: &str) -> String {
     let l = &imp.layout;
+    let s = imp.scale;
+    let size = if s == 1.0 {
+        "**1 m in Tír = 1 m in Unreal.**".to_string()
+    } else {
+        format!(
+            "**Size in Unreal: {pct} % of real size.** 1 m in Tír is {s} m in Unreal, across and up; \
+material tiling stays in real metres.",
+            pct = fmt_g(s * 100.0),
+            s = fmt_g(s),
+        )
+    };
     format!(
         "# Importing your terrain into Unreal Engine 5.8\n\n\
-**1 m in Tír = 1 m in Unreal.** Type these numbers exactly and nothing else needs calculating.\n\n\
+{size} Type these numbers exactly and nothing else needs calculating.\n\n\
 Heights run from {min:.2} m to {max:.2} m.\n\n\
 1. Open your level and switch to **Landscape** mode.\n\
 2. Choose **Manage > New**, then **Import from file**.\n\
@@ -224,21 +273,27 @@ Heights run from {min:.2} m to {max:.2} m.\n\n\
 7. Tick **Enable Edit Layers**, then click **Import**.\n\
 8. In the Layers panel, create an edit layer named **{layer}**.\n\n\
 Check: the landscape should span {span:.0} m on each side and rise {range:.2} m from lowest to highest point.\n{layers}",
-        min = imp.height_min_m,
-        max = imp.height_max_m,
+        min = imp.height_min_m * s,
+        max = imp.height_max_m * s,
         png = png_path,
         v = l.vertices,
         c = l.components_per_side,
         s = l.sections_per_component,
         q = l.quads_per_section,
-        loc = imp.location_z_cm,
-        xy = imp.xy_scale,
-        z = imp.z_scale,
+        loc = imp.ue_location_z_cm(),
+        xy = imp.ue_xy_scale(),
+        z = imp.ue_z_scale(),
         layer = imp.edit_layer,
-        span = imp.xy_scale / 100.0 * (l.vertices - 1) as f32,
-        range = imp.height_max_m - imp.height_min_m,
+        span = imp.ue_xy_scale() / 100.0 * (l.vertices - 1) as f32,
+        range = (imp.height_max_m - imp.height_min_m) * s,
         layers = layers_section(&imp.layers),
     ) + &material_section(imp.material.as_ref())
+}
+
+/// `0.25` as "0.25", `25.0` as "25": up to four decimals, no trailing zeros.
+fn fmt_g(v: f32) -> String {
+    let t = format!("{v:.4}");
+    t.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// The material part of the cheat sheet; empty when the push has no material.
@@ -428,6 +483,41 @@ mod tests {
     }
 
     #[test]
+    fn size_in_unreal_scales_the_transform_evenly() {
+        let real = imp();
+        let json = serde_json::to_string(&real).unwrap();
+        assert!(
+            !json.contains("\"scale\""),
+            "real size writes no scale: {json}"
+        );
+        let mut small = imp();
+        small.scale = 0.25;
+        // X, Y and Z shrink together; the actor's Z moves with the heights.
+        assert!((small.ue_xy_scale() - real.xy_scale * 0.25).abs() < 1e-4);
+        assert!((small.ue_z_scale() - real.z_scale * 0.25).abs() < 1e-4);
+        assert!((small.ue_location_z_cm() - real.location_z_cm * 0.25).abs() < 1e-2);
+        let span_m = small.ue_xy_scale() / 100.0 * (small.layout.vertices - 1) as f32;
+        assert!((span_m - 1024.0).abs() < 0.01, "{span_m}");
+        // The height image is the same at any size: only the transform changes.
+        for h in [0.0, 1234.5, 4207.0] {
+            assert_eq!(encode_u16(h, &real), encode_u16(h, &small));
+        }
+        let back: UeImport = serde_json::from_str(&serde_json::to_string(&small).unwrap()).unwrap();
+        assert_eq!(back.scale, 0.25);
+        // Sidecars written before the setting read as real size.
+        let old: UeImport = serde_json::from_str(&json).unwrap();
+        assert_eq!(old.scale, 1.0);
+        let sheet = cheat_sheet(&small, "t.png");
+        assert!(sheet.contains("25 % of real size"), "{sheet}");
+        assert!(
+            sheet.contains(&format!("{:.2}", small.ue_z_scale())),
+            "{sheet}"
+        );
+        assert!(sheet.contains("span 1024 m"), "{sheet}");
+        assert!(!cheat_sheet(&real, "t.png").contains("of real size"));
+    }
+
+    #[test]
     fn field_encoding() {
         let i = plan_import(64, 64, 100.0, 0.0, 10.0, "Tir");
         let f = Field::from_fn(64, 64, Extent::square(100.0), |x, _| x as f32 / 8.0);
@@ -475,6 +565,7 @@ mod tests {
                 blend: tir_core::Blend::Weight,
                 sharpness: 0.5,
                 fallback: [0.2, 0.3, 0.1],
+                triplanar: false,
             }],
         });
         let s = cheat_sheet(&i, "t.png");
@@ -556,6 +647,10 @@ same = t.material_sig(ok) == t.material_sig(t.parse_material(
     {"version": 1, "layers": [layer(tiling_m=9.0), layer(name="Rock", albedo=None, blend="height")]}, d))
 assert same, "tiling is not structure"
 assert t.material_sig(ok) != t.material_sig(t.parse_material({"version": 1, "layers": [layer()]}, d))
+# Triplanar is structure: a rock layer projected from the sides is another base.
+tri = t.parse_material({"version": 1, "layers": [layer(triplanar=True), layer(name="Rock", albedo=None, blend="height")]}, d)
+assert tri["layers"][0]["triplanar"] and not ok["layers"][0]["triplanar"]
+assert t.material_sig(tri) != t.material_sig(ok)
 bad = [
     {"version": 2, "layers": [layer()]},
     {"version": 1, "layers": []},
@@ -584,6 +679,9 @@ bad = [
     # Names Tir used to make, which Unreal's layer assets cannot take.
     {"version": 1, "layers": [layer(name="Layer 4")]},
     {"version": 1, "layers": [layer(name="Wet-mud")]},
+    # Triplanar is true or false, nothing that merely looks like it.
+    {"version": 1, "layers": [layer(triplanar=1)]},
+    {"version": 1, "layers": [layer(triplanar="yes")]},
 ]
 for b in bad:
     try:
