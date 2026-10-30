@@ -33,6 +33,12 @@ pub struct CookRequest {
     pub material: Option<MaterialRequest>,
 }
 
+/// A material's textured look and the per-pixel layer weights it is blended by.
+pub type MaterialLook = (
+    Arc<tir_viewport::MaterialLook>,
+    Arc<tir_viewport::PackedWeights>,
+);
+
 pub struct MaterialRequest {
     pub materials: tir_core::Materials,
     /// Layer whose weight to send back for "Show on terrain", with
@@ -57,6 +63,8 @@ pub struct CookResponse {
     /// revision it was cooked for.
     pub material_mask: Option<Arc<Field>>,
     pub material_show: Option<(usize, u64)>,
+    /// The material's textured look and its weights, for the textured preview.
+    pub material_look: Option<MaterialLook>,
     pub millis: f64,
     /// True for the quick low-resolution pass; the full result follows with the same `rev`.
     pub partial: bool,
@@ -139,6 +147,7 @@ impl CookWorker {
                         // A material paints the preview with its layers' mean colours.
                         let mut colour = colour;
                         let mut material_mask = None;
+                        let mut material_look = None;
                         if let (Some(mr), Ok(v)) = (&req.material, &result)
                             && let Some(h) = v.first().and_then(|v| v.field())
                             && let Ok(pv) = tir_cli::materials::preview(
@@ -154,14 +163,27 @@ impl CookWorker {
                         {
                             colour = Some(Value::Colour(pv.colour));
                             material_mask = mr.show.and_then(|(i, _)| pv.weights.get(i).cloned());
+                            material_look = Some((pv.look, pv.packed));
                         }
-                        Some((result, stats, colour, water, (mask, material_mask)))
+                        Some((
+                            result,
+                            stats,
+                            colour,
+                            water,
+                            (mask, material_mask, material_look),
+                        ))
                     };
                     if let Some(c) = req.coarse_res.filter(|&c| c < req.target.w) {
                         let coarse = CookTarget::square(c, req.target.extent);
                         match pass(&coarse) {
                             None => continue,
-                            Some((result, stats, colour, water, (mask, material_mask))) => {
+                            Some((
+                                result,
+                                stats,
+                                colour,
+                                water,
+                                (mask, material_mask, material_look),
+                            )) => {
                                 let _ = resp_tx.send(CookResponse {
                                     rev: req.rev,
                                     result,
@@ -174,13 +196,14 @@ impl CookWorker {
                                     overlay_rev: req.overlay_rev,
                                     material_mask,
                                     material_show: req.material.as_ref().and_then(|m| m.show),
+                                    material_look,
                                     millis: t0.elapsed().as_secs_f64() * 1000.0,
                                     partial: true,
                                 });
                             }
                         }
                     }
-                    let Some((result, stats, colour, water, (mask, material_mask))) =
+                    let Some((result, stats, colour, water, (mask, material_mask, material_look))) =
                         pass(&req.target)
                     else {
                         continue;
@@ -211,6 +234,7 @@ impl CookWorker {
                         overlay_rev: req.overlay_rev,
                         material_mask,
                         material_show: req.material.as_ref().and_then(|m| m.show),
+                        material_look,
                         millis,
                         partial: false,
                     });

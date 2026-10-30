@@ -2,9 +2,18 @@
 //! plane, contour lines and a top-down 2D mode (PRD FR-V1, FR-V2). Renders into any texture view,
 //! so the same code drives the egui viewport and the headless screenshot test.
 
+mod material;
+
+pub use material::{
+    LayerLook, LayerTexture, MAX_LAYERS, MaterialLook, PackedWeights, TexRole, blend_weights,
+    luminance, tile_uv,
+};
+
 use bytemuck::{Pod, Zeroable};
 use glam::camera::rh::{proj::directx as proj, view};
 use glam::{Mat4, Vec3};
+use std::collections::VecDeque;
+use std::sync::Arc;
 use tir_core::{ColourField, Field};
 pub use wgpu;
 
@@ -20,6 +29,50 @@ struct Uniforms {
     eye: [f32; 4],
     look: [f32; 4],
 }
+
+/// One material layer in the shader's uniform block (`MatLayer` in terrain.wgsl).
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct MatLayerU {
+    /// Tint (linear) and 1 / tiling in metres.
+    tint_tiling: [f32; 4],
+    /// Mean colour times tint (linear); w = 1 when the layer has a colour texture.
+    mean: [f32; 4],
+    /// Roughness scale, height blend (0/1), sharpness, has normal (1) + has roughness (2).
+    params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct MatU {
+    /// Layer count, textured (0/1).
+    info: [f32; 4],
+    layers: [MatLayerU; MAX_LAYERS],
+}
+
+/// The textured preview's GPU side: one texture array per role, what each slice holds, and
+/// the slices still to copy.
+struct MaterialGpu {
+    arrays: [wgpu::Texture; 3],
+    /// True once the arrays are full size (they start 1 × 1 until a material has textures).
+    allocated: bool,
+    /// Content key in each role's slice, by layer.
+    keys: [[Option<u64>; MAX_LAYERS]; 3],
+    pending: VecDeque<(usize, Arc<LayerTexture>)>,
+    weights: wgpu::Texture,
+    weights_size: (u32, u32),
+    has_weights: bool,
+    params: MatU,
+    has_textures: bool,
+    buffer: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    /// Slices copied so far (tests read it to check the cache).
+    uploads: u64,
+}
+
+/// Slices copied to the GPU per rendered frame while a material's textures arrive, so a
+/// frame never stalls on many megabytes at once.
+const UPLOADS_PER_FRAME: usize = 3;
 
 /// Palette used when no colour node feeds the viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +224,8 @@ pub struct ViewSettings {
     pub ambient_occlusion: bool,
     /// Fog density per metre (0 = none).
     pub fog: f32,
+    /// Show the material's real tiled textures; off shows each layer's mean colour.
+    pub textured: bool,
 }
 
 impl Default for ViewSettings {
@@ -188,6 +243,7 @@ impl Default for ViewSettings {
             shadows: true,
             ambient_occlusion: true,
             fog: 0.000012,
+            textured: true,
         }
     }
 }
@@ -207,6 +263,7 @@ pub struct TerrainRenderer {
     colour_tex: wgpu::Texture,
     mask_tex: wgpu::Texture,
     bind_group: wgpu::BindGroup,
+    material: MaterialGpu,
     depth: Option<(wgpu::Texture, u32, u32)>,
     pub grid_n: u32,
     pub extent_m: [f32; 2],
@@ -297,6 +354,27 @@ impl TerrainRenderer {
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
+                    count: None,
+                },
+                // Material: layer weights, then the colour, normal and roughness arrays.
+                array_entry(8),
+                array_entry(9),
+                array_entry(10),
+                array_entry(11),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -397,17 +475,42 @@ impl TerrainRenderer {
         let mask_tex = make_tex(device, 1, 1, wgpu::TextureFormat::R32Float);
         let ao_tex = make_tex(device, 1, 1, wgpu::TextureFormat::R8Unorm);
         let water_tex = make_tex(device, 1, 1, wgpu::TextureFormat::R32Float);
+        let material = MaterialGpu {
+            arrays: TexRole::ALL.map(|r| make_array(device, r.format(), 1, 1, 1, 1)),
+            allocated: false,
+            keys: [[None; MAX_LAYERS]; 3],
+            pending: VecDeque::new(),
+            weights: make_array(device, wgpu::TextureFormat::Rgba8Unorm, 1, 1, 1, 2),
+            weights_size: (1, 1),
+            has_weights: false,
+            params: MatU::default(),
+            has_textures: false,
+            buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("material-u"),
+                size: std::mem::size_of::<MatU>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("material"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                anisotropy_clamp: 8,
+                ..Default::default()
+            }),
+            uploads: 0,
+        };
         let bind_group = make_bind_group(
             device,
             &bind_layout,
             &uniforms,
-            &height_tex,
-            &colour_tex,
-            &mask_tex,
-            &ao_tex,
-            &water_tex,
+            [&height_tex, &colour_tex, &mask_tex, &ao_tex, &water_tex],
             &sampler,
             &colour_sampler,
+            &material,
         );
         TerrainRenderer {
             pipeline,
@@ -424,6 +527,7 @@ impl TerrainRenderer {
             colour_tex,
             mask_tex,
             bind_group,
+            material,
             depth: None,
             grid_n: 256,
             extent_m: [1.0, 1.0],
@@ -518,19 +622,176 @@ impl TerrainRenderer {
                 depth_or_array_layers: 1,
             },
         );
+        self.rebind(device);
+        self.field = Some(height.clone());
+    }
+
+    fn rebind(&mut self, device: &wgpu::Device) {
         self.bind_group = make_bind_group(
             device,
             &self.bind_layout,
             &self.uniforms,
-            &self.height_tex,
-            &self.colour_tex,
-            &self.mask_tex,
-            &self.ao_tex,
-            &self.water_tex,
+            [
+                &self.height_tex,
+                &self.colour_tex,
+                &self.mask_tex,
+                &self.ao_tex,
+                &self.water_tex,
+            ],
             &self.sampler,
             &self.colour_sampler,
+            &self.material,
         );
-        self.field = Some(height.clone());
+    }
+
+    /// Show `look` with per-pixel `weights` (from the same cook as the height), or no
+    /// material. Only textures whose content differs from what a slice holds are queued for
+    /// copying; tint, tiling and the other numbers just update a uniform.
+    pub fn set_material(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        look: Option<&MaterialLook>,
+        weights: Option<&PackedWeights>,
+    ) {
+        let m = &mut self.material;
+        let mut rebind = false;
+        m.params = MatU::default();
+        m.has_textures = false;
+        m.pending.clear();
+        if let Some(look) = look {
+            let count = look.layers.len().min(MAX_LAYERS);
+            m.params.info = [count as f32, 0.0, 0.0, 0.0];
+            for (k, l) in look.layers.iter().take(MAX_LAYERS).enumerate() {
+                let tint = l.tint;
+                m.params.layers[k] = MatLayerU {
+                    tint_tiling: [tint[0], tint[1], tint[2], 1.0 / l.tiling_m.max(1e-3)],
+                    mean: [
+                        l.mean[0] * tint[0],
+                        l.mean[1] * tint[1],
+                        l.mean[2] * tint[2],
+                        l.albedo.is_some() as u32 as f32,
+                    ],
+                    params: [
+                        l.roughness_scale,
+                        l.height_blend as u32 as f32,
+                        l.sharpness,
+                        (l.normal.is_some() as u32 + 2 * l.roughness.is_some() as u32) as f32,
+                    ],
+                };
+                for role in TexRole::ALL {
+                    if let Some(t) = l.texture(role)
+                        && m.keys[role as usize][k] != Some(t.key)
+                    {
+                        m.pending.push_back((k, t.clone()));
+                    }
+                }
+            }
+            m.has_textures = look.has_textures();
+            if m.has_textures && !m.allocated {
+                m.arrays = TexRole::ALL.map(|r| {
+                    make_array(
+                        device,
+                        r.format(),
+                        r.size(),
+                        r.size(),
+                        r.mip_count(),
+                        MAX_LAYERS as u32,
+                    )
+                });
+                m.allocated = true;
+                rebind = true;
+            }
+        }
+        m.has_weights = false;
+        if let Some(pw) = weights.filter(|_| look.is_some()) {
+            if m.weights_size != (pw.w, pw.h) {
+                m.weights = make_array(device, wgpu::TextureFormat::Rgba8Unorm, pw.w, pw.h, 1, 2);
+                m.weights_size = (pw.w, pw.h);
+                rebind = true;
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &m.weights,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &pw.data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pw.w * 4),
+                    rows_per_image: Some(pw.h),
+                },
+                wgpu::Extent3d {
+                    width: pw.w,
+                    height: pw.h,
+                    depth_or_array_layers: 2,
+                },
+            );
+            m.has_weights = true;
+        }
+        if rebind {
+            self.rebind(device);
+        }
+    }
+
+    /// Copy up to `budget` queued texture slices to the GPU. Returns true while some remain;
+    /// the textured preview waits for all of them and shows mean colours until then.
+    pub fn upload_textures(&mut self, queue: &wgpu::Queue, budget: usize) -> bool {
+        let m = &mut self.material;
+        for _ in 0..budget {
+            let Some((layer, t)) = m.pending.pop_front() else {
+                break;
+            };
+            let role = t.role;
+            let ch = role.channels() as u32;
+            for (level, bytes) in t.mips.iter().enumerate() {
+                let size = (role.size() >> level).max(1);
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &m.arrays[role as usize],
+                        mip_level: level as u32,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: layer as u32,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytes,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(size * ch),
+                        rows_per_image: Some(size),
+                    },
+                    wgpu::Extent3d {
+                        width: size,
+                        height: size,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            m.keys[role as usize][layer] = Some(t.key);
+            m.uploads += 1;
+        }
+        !m.pending.is_empty()
+    }
+
+    /// Texture slices still waiting to be copied.
+    pub fn textures_pending(&self) -> usize {
+        self.material.pending.len()
+    }
+
+    /// Texture slices copied since the renderer was made.
+    pub fn texture_uploads(&self) -> u64 {
+        self.material.uploads
+    }
+
+    /// True when the next frame draws real textures rather than mean colours.
+    pub fn textured(&self, settings: &ViewSettings) -> bool {
+        let m = &self.material;
+        settings.textured && m.has_textures && m.has_weights && m.pending.is_empty()
     }
 
     /// Height in metres under a ground point, for the value probe.
@@ -623,6 +884,10 @@ impl TerrainRenderer {
             ],
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+        self.upload_textures(queue, UPLOADS_PER_FRAME);
+        let mut mat = self.material.params;
+        mat.info[1] = self.textured(settings) as u32 as f32;
+        queue.write_buffer(&self.material.buffer, 0, bytemuck::bytes_of(&mat));
         let depth_view = self
             .depth
             .as_ref()
@@ -705,6 +970,8 @@ impl TerrainRenderer {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // A picture is taken once, so it waits for every texture.
+        self.upload_textures(queue, usize::MAX);
         let mut enc = device.create_command_encoder(&Default::default());
         self.render(device, queue, &mut enc, &view, w, h, camera, settings);
         enc.copy_texture_to_buffer(
@@ -787,19 +1054,68 @@ fn write_f32(queue: &wgpu::Queue, tex: &wgpu::Texture, w: u32, h: u32, data: &[f
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A filterable 2-D array texture binding for the fragment stage (material textures).
+fn array_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn make_array(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    w: u32,
+    h: u32,
+    mips: u32,
+    layers: u32,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("material"),
+        size: wgpu::Extent3d {
+            width: w.max(1),
+            height: h.max(1),
+            depth_or_array_layers: layers.max(1),
+        },
+        mip_level_count: mips.max(1),
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn array_view(t: &wgpu::Texture) -> wgpu::TextureView {
+    t.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+/// `fields` are the height, colour, mask, AO and water textures, in binding order.
 fn make_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniforms: &wgpu::Buffer,
-    height: &wgpu::Texture,
-    colour: &wgpu::Texture,
-    mask: &wgpu::Texture,
-    ao: &wgpu::Texture,
-    water: &wgpu::Texture,
+    fields: [&wgpu::Texture; 5],
     sampler: &wgpu::Sampler,
     colour_sampler: &wgpu::Sampler,
+    material: &MaterialGpu,
 ) -> wgpu::BindGroup {
+    let [height, colour, mask, ao, water] = fields.map(|t| t.create_view(&Default::default()));
+    let weights = array_view(&material.weights);
+    let [albedo, normal, rough] = material.arrays.each_ref().map(array_view);
+    let view = |binding, v| wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(v),
+    };
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("terrain"),
         layout,
@@ -808,24 +1124,9 @@ fn make_bind_group(
                 binding: 0,
                 resource: uniforms.as_entire_binding(),
             },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(
-                    &height.create_view(&Default::default()),
-                ),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(
-                    &colour.create_view(&Default::default()),
-                ),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(
-                    &mask.create_view(&Default::default()),
-                ),
-            },
+            view(1, &height),
+            view(2, &colour),
+            view(3, &mask),
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: wgpu::BindingResource::Sampler(sampler),
@@ -834,15 +1135,19 @@ fn make_bind_group(
                 binding: 5,
                 resource: wgpu::BindingResource::Sampler(colour_sampler),
             },
+            view(6, &ao),
+            view(7, &water),
+            view(8, &weights),
+            view(9, &albedo),
+            view(10, &normal),
+            view(11, &rough),
             wgpu::BindGroupEntry {
-                binding: 6,
-                resource: wgpu::BindingResource::TextureView(&ao.create_view(&Default::default())),
+                binding: 12,
+                resource: material.buffer.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
-                binding: 7,
-                resource: wgpu::BindingResource::TextureView(
-                    &water.create_view(&Default::default()),
-                ),
+                binding: 13,
+                resource: wgpu::BindingResource::Sampler(&material.sampler),
             },
         ],
     })
@@ -971,5 +1276,208 @@ mod tests {
             .unwrap();
         assert!(img2.chunks(4).any(|p| p[0] < 60), "no contour pixels");
         assert!((r.probe(1000.0, 1000.0).unwrap().0 - f.sample(64.0, 64.0)).abs() < 1.0);
+    }
+
+    /// A texture of `role` filled by `px(x, y)` (RGBA8).
+    fn texture(key: u64, role: TexRole, px: impl Fn(usize, usize) -> [u8; 4]) -> Arc<LayerTexture> {
+        let n = role.size() as usize;
+        let mut rgba = Vec::with_capacity(n * n * 4);
+        for y in 0..n {
+            for x in 0..n {
+                rgba.extend(px(x, y));
+            }
+        }
+        Arc::new(LayerTexture::from_rgba(key, role, &rgba))
+    }
+
+    fn layer(albedo: Option<Arc<LayerTexture>>, mean: [f32; 3]) -> LayerLook {
+        LayerLook {
+            tint: [1.0; 3],
+            tiling_m: 20.0,
+            roughness_scale: 1.0,
+            height_blend: false,
+            sharpness: 0.5,
+            mean,
+            albedo,
+            normal: None,
+            roughness: None,
+        }
+    }
+
+    /// A hilly 2 km terrain, its renderer, and a mean-colour field of `mean` everywhere (what
+    /// the M1 preview uploads for a one-layer material).
+    fn scene(gpu: &tir_hal::GpuBackend, mean: [f32; 3]) -> (TerrainRenderer, Field) {
+        let mut r = TerrainRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        let f = Field::from_fn(128, 128, Extent::square(2000.0), |x, y| {
+            ((x as f32 * 0.15).sin() + (y as f32 * 0.1).cos()) * 150.0 + 300.0
+        });
+        let mut c = ColourField::new(128, 128, f.extent);
+        c.data
+            .iter_mut()
+            .for_each(|p| *p = [mean[0], mean[1], mean[2], 1.0]);
+        r.upload(&gpu.device, &gpu.queue, &f, Some(&c), None, None);
+        (r, f)
+    }
+
+    fn shot(gpu: &tir_hal::GpuBackend, r: &mut TerrainRenderer, s: &ViewSettings) -> Vec<u8> {
+        let cam = Camera::for_terrain(2000.0, 300.0);
+        r.render_to_image(&gpu.device, &gpu.queue, 192, 128, &cam, s)
+            .unwrap()
+    }
+
+    fn mean_abs_diff(a: &[u8], b: &[u8]) -> f64 {
+        a.iter()
+            .zip(b)
+            .map(|(&x, &y)| (f64::from(x) - f64::from(y)).abs())
+            .sum::<f64>()
+            / a.len() as f64
+    }
+
+    #[test]
+    fn textured_preview_matches_mean_colours_for_a_flat_texture_and_falls_back() {
+        let Ok(gpu) = tir_hal::GpuBackend::new() else {
+            eprintln!("no GPU; skipping");
+            return;
+        };
+        // sRGB 180, 120, 60 is linear ≈ 0.456, 0.188, 0.045.
+        let mean = [180u8, 120, 60].map(|c| {
+            let c = f32::from(c) / 255.0;
+            ((c + 0.055) / 1.055).powf(2.4)
+        });
+        let (mut r, f) = scene(&gpu, mean);
+        let s = ViewSettings::default();
+        let m1 = shot(&gpu, &mut r, &s);
+        let weights = PackedWeights::pack(&[&vec![1.0; f.data.len()]], f.w, f.h);
+
+        // No textures: the material changes nothing, the mean colours stay.
+        let plain = MaterialLook {
+            layers: vec![layer(None, mean)],
+        };
+        r.set_material(&gpu.device, &gpu.queue, Some(&plain), Some(&weights));
+        assert!(!r.textured(&s));
+        assert_eq!(shot(&gpu, &mut r, &s), m1);
+
+        // A flat texture of the mean colour looks the same as the mean colour.
+        let flat = texture(1, TexRole::Albedo, |_, _| [180, 120, 60, 255]);
+        let look = MaterialLook {
+            layers: vec![layer(Some(flat), mean)],
+        };
+        r.set_material(&gpu.device, &gpu.queue, Some(&look), Some(&weights));
+        assert_eq!(r.textures_pending(), 1);
+        let textured = shot(&gpu, &mut r, &s);
+        assert!(r.textured(&s));
+        let d = mean_abs_diff(&textured, &m1);
+        assert!(d < 4.0, "textured differs from mean colours by {d}");
+
+        // Textured preview off: the mean colours again.
+        let off = ViewSettings {
+            textured: false,
+            ..ViewSettings::default()
+        };
+        assert_eq!(shot(&gpu, &mut r, &off), m1);
+        // No material at all.
+        r.set_material(&gpu.device, &gpu.queue, None, None);
+        assert_eq!(shot(&gpu, &mut r, &s), m1);
+    }
+
+    #[test]
+    fn textures_show_and_are_uploaded_once_per_content() {
+        let Ok(gpu) = tir_hal::GpuBackend::new() else {
+            eprintln!("no GPU; skipping");
+            return;
+        };
+        let (mut r, f) = scene(&gpu, [0.2; 3]);
+        let s = ViewSettings::default();
+        let m1 = shot(&gpu, &mut r, &s);
+        let n = f.data.len();
+        // Two layers split down the middle; 8 m checkers and a bumpy normal map.
+        let half: Vec<f32> = (0..n).map(|i| ((i % 128) < 64) as u32 as f32).collect();
+        let other: Vec<f32> = half.iter().map(|w| 1.0 - w).collect();
+        let weights = PackedWeights::pack(&[&half, &other], f.w, f.h);
+        let checker = texture(10, TexRole::Albedo, |x, y| {
+            let v = if (x / 128 + y / 128) % 2 == 0 {
+                200
+            } else {
+                40
+            };
+            [v, v, v, 255]
+        });
+        let bumps = texture(11, TexRole::Normal, |x, _| {
+            let t = (x as f32 / 32.0).sin();
+            [(128.0 + 90.0 * t) as u8, 128, 230, 255]
+        });
+        let rough = texture(12, TexRole::Roughness, |_, _| [128, 128, 128, 255]);
+        let mut look = MaterialLook {
+            layers: vec![
+                LayerLook {
+                    normal: Some(bumps.clone()),
+                    roughness: Some(rough.clone()),
+                    ..layer(Some(checker.clone()), [0.2; 3])
+                },
+                layer(Some(checker.clone()), [0.2; 3]),
+            ],
+        };
+        look.layers[1].tint = [1.0, 0.3, 0.3];
+        r.set_material(&gpu.device, &gpu.queue, Some(&look), Some(&weights));
+        assert_eq!(r.textures_pending(), 4);
+        // The viewport copies a few slices per frame and shows mean colours until all are in.
+        r.upload_textures(&gpu.queue, 1);
+        assert!(!r.textured(&s));
+        let img = shot(&gpu, &mut r, &s);
+        assert_eq!(r.texture_uploads(), 4);
+        assert!(mean_abs_diff(&img, &m1) > 5.0, "textures did not show");
+        let red = img.chunks(4).filter(|p| p[0] > p[1] + 30).count();
+        assert!(red > 500, "tinted layer missing: {red}");
+
+        // Tiling, tint and roughness edits upload nothing; a new texture uploads one slice.
+        look.layers[0].tiling_m = 3.0;
+        look.layers[1].tint = [1.0; 3];
+        r.set_material(&gpu.device, &gpu.queue, Some(&look), Some(&weights));
+        assert_eq!(r.textures_pending(), 0);
+        let img2 = shot(&gpu, &mut r, &s);
+        assert_eq!(r.texture_uploads(), 4);
+        assert_ne!(img, img2);
+        look.layers[1].albedo = Some(texture(13, TexRole::Albedo, |_, _| [90, 90, 90, 255]));
+        r.set_material(&gpu.device, &gpu.queue, Some(&look), Some(&weights));
+        assert_eq!(r.textures_pending(), 1);
+        shot(&gpu, &mut r, &s);
+        assert_eq!(r.texture_uploads(), 5);
+
+        // All eight layers fit.
+        let eight: Vec<Vec<f32>> = (0..8)
+            .map(|k| {
+                (0..n)
+                    .map(|i| ((i % 128) / 16 == k) as u32 as f32)
+                    .collect()
+            })
+            .collect();
+        let refs: Vec<&[f32]> = eight.iter().map(|l| l.as_slice()).collect();
+        let look8 = MaterialLook {
+            layers: (0..8)
+                .map(|k| LayerLook {
+                    normal: Some(bumps.clone()),
+                    roughness: Some(rough.clone()),
+                    ..layer(
+                        Some(texture(20 + k, TexRole::Albedo, |_, _| {
+                            [(k * 30) as u8, 100, 200 - (k * 20) as u8, 255]
+                        })),
+                        [0.2; 3],
+                    )
+                })
+                .collect(),
+        };
+        r.set_material(
+            &gpu.device,
+            &gpu.queue,
+            Some(&look8),
+            Some(&PackedWeights::pack(&refs, f.w, f.h)),
+        );
+        let img8 = shot(&gpu, &mut r, &s);
+        assert!(r.textured(&s));
+        let mut distinct = std::collections::HashSet::new();
+        for px in img8.chunks(4) {
+            distinct.insert([px[0] / 16, px[1] / 16, px[2] / 16]);
+        }
+        assert!(distinct.len() > 40, "only {} colours", distinct.len());
     }
 }

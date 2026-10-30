@@ -2,6 +2,7 @@
 //! texture through egui, so no custom paint callback is needed.
 
 use egui_wgpu::RenderState;
+use std::sync::Arc;
 use tir_core::{ColourField, Field};
 use tir_viewport::{Camera, Overlay, TerrainRenderer, ViewSettings};
 
@@ -21,6 +22,8 @@ pub struct ViewportWidget {
     pub dirty: bool,
     pub requested_rev: u64,
     uploaded_ptr: usize,
+    /// The material look and weights last given to the renderer.
+    uploaded_look: usize,
     pub probe: Option<(f32, f32, f32, f32)>,
     /// After a reset, aim the camera at the terrain's mid height on the next upload.
     recentre: bool,
@@ -37,10 +40,14 @@ impl ViewportWidget {
             target: None,
             tex_id: None,
             camera: Camera::for_extent(4096.0),
-            settings: ViewSettings::default(),
+            settings: ViewSettings {
+                textured: crate::load_textured_preview(),
+                ..ViewSettings::default()
+            },
             dirty: true,
             requested_rev: 0,
             uploaded_ptr: 0,
+            uploaded_look: 0,
             probe: None,
             recentre: true,
         }
@@ -61,6 +68,7 @@ impl ViewportWidget {
         colour: Option<&ColourField>,
         mask: Option<&Field>,
         water: Option<&Field>,
+        material: Option<&crate::cook::MaterialLook>,
     ) {
         let avail = ui.available_size();
         let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
@@ -123,6 +131,22 @@ impl ViewportWidget {
             }
         }
 
+        // The material's look: textures already decoded on the cook worker are queued here and
+        // copied a few per frame by the renderer; numbers alone just update a uniform.
+        let look_ptr = material
+            .map(|(l, w)| Arc::as_ptr(l) as usize ^ (Arc::as_ptr(w) as usize) << 1)
+            .unwrap_or(0);
+        if height.is_some() && look_ptr != self.uploaded_look {
+            self.terrain.set_material(
+                &self.device,
+                &self.queue,
+                material.map(|(l, _)| l.as_ref()),
+                material.map(|(_, w)| w.as_ref()),
+            );
+            self.uploaded_look = look_ptr;
+            self.dirty = true;
+        }
+
         // (Re)create the offscreen target on resize.
         let needs_target = !matches!(&self.target, Some((_, tw, th)) if *tw == w && *th == h);
         if needs_target {
@@ -177,7 +201,11 @@ impl ViewportWidget {
                 &self.settings,
             );
             self.queue.submit([enc.finish()]);
-            self.dirty = false;
+            // Draw again next frame while material textures are still being copied.
+            self.dirty = self.terrain.textures_pending() > 0;
+            if self.dirty {
+                ui.ctx().request_repaint();
+            }
         }
 
         if let Some(id) = self.tex_id

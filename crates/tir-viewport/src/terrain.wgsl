@@ -3,7 +3,8 @@
 // Lighting: sun (Lambert × ray-marched soft shadow) + sky ambient (hemisphere, × horizon AO)
 // + ground bounce, aerial perspective fog, ACES tone map, sRGB output. Colour comes from a
 // cooked colour field when one exists, otherwise from slope, height, flow-free AO and a biome
-// palette, which is the same model as the Surface Colour node.
+// palette, which is the same model as the Surface Colour node. With a landscape material and
+// the textured preview on, each layer's tiled textures replace the colour (material_surface).
 
 struct Uniforms {
     view_proj: mat4x4<f32>,
@@ -23,6 +24,23 @@ struct Uniforms {
 @group(0) @binding(5) var csamp: sampler;
 @group(0) @binding(6) var ao_tex: texture_2d<f32>;
 @group(0) @binding(7) var water_tex: texture_2d<f32>;
+
+// Landscape material (textured preview). Weights: two RGBA slices, layers 0–3 and 4–7.
+struct MatLayer {
+    tint_tiling: vec4<f32>,  // tint (linear), 1 / tiling in metres
+    mean: vec4<f32>,         // mean colour × tint (linear), w = has colour texture
+    params: vec4<f32>,       // roughness scale, height blend, sharpness, has normal + 2 × has roughness
+};
+struct Mat {
+    info: vec4<f32>,         // layer count, textured (0/1)
+    layers: array<MatLayer, 8>,
+};
+@group(0) @binding(8) var weights_tex: texture_2d_array<f32>;
+@group(0) @binding(9) var albedo_arr: texture_2d_array<f32>;
+@group(0) @binding(10) var normal_arr: texture_2d_array<f32>;
+@group(0) @binding(11) var rough_arr: texture_2d_array<f32>;
+@group(0) @binding(12) var<uniform> mat: Mat;
+@group(0) @binding(13) var msamp: sampler;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -259,6 +277,159 @@ fn surface_albedo(h: f32, n: vec3<f32>, ao: f32, world: vec3<f32>) -> vec3<f32> 
     return c * (0.9 + 0.2 * vnoise(world.xz * 0.08));
 }
 
+// ---------- textured material ----------
+
+struct Surface {
+    albedo: vec3<f32>,
+    normal: vec3<f32>,
+    roughness: f32,
+};
+
+fn layer_weight(uv: vec2<f32>, k: u32) -> f32 {
+    let s = textureSampleLevel(weights_tex, csamp, uv, i32(k / 4u), 0.0);
+    return s[k % 4u];
+}
+
+// Texture coordinate for a layer tiled every 1 / inv_tiling metres (tile_uv in material.rs).
+fn tile_uv(c: vec2<f32>, inv_tiling: f32) -> vec2<f32> {
+    return c * inv_tiling;
+}
+
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// Each layer's textures, projected from above on gentle ground and from the sides on cliffs
+// (triplanar), so rock faces are not smeared. Explicit gradients keep mips and seams right
+// inside the per-layer branches. Normals are DirectX convention: decoded green points along
+// +v, which is +z from above and down the face on the sides, so no flip is needed.
+fn material_surface(p: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, ddx_p: vec3<f32>, ddy_p: vec3<f32>) -> Surface {
+    let count = min(u32(mat.info.x), 8u);
+    var bp = pow(abs(ng), vec3<f32>(4.0));
+    bp = bp / (bp.x + bp.y + bp.z);
+    var w: array<f32, 8>;
+    var alb: array<vec3<f32>, 8>;
+    var pert: array<vec3<f32>, 8>;
+    var rgh: array<f32, 8>;
+    var hgt: array<f32, 8>;
+    for (var k = 0u; k < count; k++) {
+        let wk = layer_weight(uv, k);
+        w[k] = wk;
+        alb[k] = vec3<f32>(0.0);
+        pert[k] = vec3<f32>(0.0);
+        rgh[k] = 1.0;
+        hgt[k] = 0.5;
+        if (wk <= 0.001) { continue; }
+        let l = mat.layers[k];
+        let inv_t = l.tint_tiling.w;
+        let flags = u32(l.params.w);
+        let has_alb = l.mean.w > 0.5;
+        let has_nrm = (flags & 1u) != 0u;
+        let has_rgh = (flags & 2u) != 0u;
+        var a = vec3<f32>(0.0);
+        var n = vec3<f32>(0.0);
+        var r = 0.0;
+        for (var j = 0u; j < 3u; j++) {
+            let b = bp[j];
+            if (b < 0.02) { continue; }
+            var c: vec2<f32>; var gx: vec2<f32>; var gy: vec2<f32>;
+            var t: vec3<f32>; var bt: vec3<f32>;
+            if (j == 1u) {
+                c = p.xz; gx = ddx_p.xz; gy = ddy_p.xz;
+                t = vec3<f32>(1.0, 0.0, 0.0); bt = vec3<f32>(0.0, 0.0, 1.0);
+            } else if (j == 0u) {
+                c = vec2<f32>(p.z, -p.y); gx = vec2<f32>(ddx_p.z, -ddx_p.y); gy = vec2<f32>(ddy_p.z, -ddy_p.y);
+                t = vec3<f32>(0.0, 0.0, 1.0); bt = vec3<f32>(0.0, -1.0, 0.0);
+            } else {
+                c = vec2<f32>(p.x, -p.y); gx = vec2<f32>(ddx_p.x, -ddx_p.y); gy = vec2<f32>(ddy_p.x, -ddy_p.y);
+                t = vec3<f32>(1.0, 0.0, 0.0); bt = vec3<f32>(0.0, -1.0, 0.0);
+            }
+            let st = tile_uv(c, inv_t);
+            let sx = gx * inv_t;
+            let sy = gy * inv_t;
+            if (has_alb) {
+                a += b * textureSampleGrad(albedo_arr, msamp, st, i32(k), sx, sy).rgb;
+            }
+            if (has_nrm) {
+                let nxy = textureSampleGrad(normal_arr, msamp, st, i32(k), sx, sy).rg * 2.0 - 1.0;
+                n += b * (t * nxy.x + bt * nxy.y);
+            }
+            if (has_rgh) {
+                r += b * textureSampleGrad(rough_arr, msamp, st, i32(k), sx, sy).r;
+            }
+        }
+        if (has_alb) {
+            alb[k] = a * l.tint_tiling.rgb;
+            hgt[k] = luma(a);
+        } else {
+            alb[k] = l.mean.rgb;
+        }
+        pert[k] = n;
+        rgh[k] = clamp(select(1.0, r, has_rgh) * l.params.x, 0.03, 1.0);
+    }
+    // Height blend (blend_weights in material.rs): only when a height-blend layer shows here.
+    var sharp = -1.0;
+    for (var k = 0u; k < count; k++) {
+        if (w[k] > 0.001 && mat.layers[k].params.y > 0.5) {
+            sharp = max(sharp, mat.layers[k].params.z);
+        }
+    }
+    if (sharp >= 0.0) {
+        var score: array<f32, 8>;
+        var top = -1e9;
+        for (var k = 0u; k < count; k++) {
+            let h = select(0.5, hgt[k], mat.layers[k].params.y > 0.5);
+            score[k] = w[k] + (h - 0.5) * 0.5;
+            if (w[k] > 0.001) { top = max(top, score[k]); }
+        }
+        let band = mix(0.5, 0.04, clamp(sharp, 0.0, 1.0));
+        var sum = 0.0;
+        for (var k = 0u; k < count; k++) {
+            let b = select(0.0, max(score[k] - top + band, 0.0), w[k] > 0.001);
+            w[k] = b;
+            sum += b;
+        }
+        for (var k = 0u; k < count; k++) {
+            w[k] = w[k] / max(sum, 1e-6);
+        }
+    }
+    var s: Surface;
+    s.albedo = vec3<f32>(0.0);
+    var dn = vec3<f32>(0.0);
+    s.roughness = 0.0;
+    var total = 0.0;
+    for (var k = 0u; k < count; k++) {
+        s.albedo += w[k] * alb[k];
+        dn += w[k] * pert[k];
+        s.roughness += w[k] * rgh[k];
+        total += w[k];
+    }
+    let inv = 1.0 / max(total, 1e-6);
+    s.albedo *= inv;
+    s.roughness *= inv;
+    dn *= inv;
+    // Tilt the terrain normal by the texture's slope, within the surface's own plane.
+    s.normal = normalize(ng + (dn - ng * dot(dn, ng)));
+    return s;
+}
+
+// Sun specular for the textured preview (GGX, F0 = 0.04 as for rock and soil).
+fn sun_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32) -> f32 {
+    let ndl = max(dot(n, l), 0.0);
+    let ndv = max(dot(n, v), 1e-3);
+    if (ndl <= 0.0) { return 0.0; }
+    let h = normalize(l + v);
+    let a = max(roughness * roughness, 0.002);
+    let a2 = a * a;
+    let ndh = max(dot(n, h), 0.0);
+    let d = ndh * ndh * (a2 - 1.0) + 1.0;
+    let dist = a2 / (3.14159 * d * d);
+    let k = a * 0.5;
+    let g = (ndl / (ndl * (1.0 - k) + k)) * (ndv / (ndv * (1.0 - k) + k));
+    let f = 0.04 + 0.96 * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+    return dist * g * f / (4.0 * ndv);
+}
+
 fn aces(x: vec3<f32>) -> vec3<f32> {
     let a = 2.51; let b = 0.03; let c = 2.43; let d = 0.59; let e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -306,9 +477,20 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(vec3<f32>(-dx, 1.0, -dy));
     let sun = normalize(u.sun.xyz);
     let ao = select(1.0, textureSample(ao_tex, csamp, i.uv).r, u.look.w > 0.5);
+    let ddx_p = dpdx(i.world);
+    let ddy_p = dpdy(i.world);
 
     var albedo: vec3<f32>;
-    if (u.flags.x > 0.5) {
+    // Shading normal: the terrain's, tilted by the material's normal maps when textured.
+    var ns = n;
+    var roughness = 1.0;
+    let textured = mat.info.y > 0.5;
+    if (textured) {
+        let s = material_surface(i.world, n, i.uv, ddx_p, ddy_p);
+        albedo = s.albedo;
+        ns = s.normal;
+        roughness = s.roughness;
+    } else if (u.flags.x > 0.5) {
         let c = textureSample(colour_tex, csamp, i.uv).rgb;
         albedo = pow(c, vec3<f32>(2.2));
     } else {
@@ -316,8 +498,8 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     }
     // Steep faces: the colour texture is stretched over the cliff, so break it up with
     // horizontal bedding bands and 3-D grain keyed to height. This is what stops cliffs
-    // looking brushed.
-    {
+    // looking brushed. Real textures are projected onto cliffs from the side instead.
+    if (!textured) {
         let steep = smoothstep(0.55, 1.1, acos(clamp(n.y, 0.0, 1.0)));
         let band = vnoise(vec2<f32>(h * 0.11, (i.world.x + i.world.z) * 0.006)) * 0.5
                  + vnoise(vec2<f32>(h * 0.35, (i.world.x - i.world.z) * 0.02)) * 0.5;
@@ -330,11 +512,16 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
 
     let shadow = sun_shadow(i.world + n * mpp * 0.5, sun);
     let ndl = max(dot(n, sun), 0.0);
+    let ndl_s = max(dot(ns, sun), 0.0);
     let sun_col = vec3<f32>(1.0, 0.96, 0.88) * 2.3;
-    let sky_amb = vec3<f32>(0.36, 0.50, 0.74) * (0.5 + 0.5 * n.y) * 0.9;
-    let ground_amb = vec3<f32>(0.26, 0.22, 0.17) * (0.5 - 0.5 * n.y) * 0.6;
+    let sky_amb = vec3<f32>(0.36, 0.50, 0.74) * (0.5 + 0.5 * ns.y) * 0.9;
+    let ground_amb = vec3<f32>(0.26, 0.22, 0.17) * (0.5 - 0.5 * ns.y) * 0.6;
     let ambient = (sky_amb + ground_amb) * mix(1.0, ao, 0.9) * (0.6 + 1.6 * u.sun.w);
-    var col = albedo * (sun_col * ndl * shadow + ambient);
+    var col = albedo * (sun_col * ndl_s * shadow + ambient);
+    if (textured) {
+        let v = normalize(u.eye.xyz - i.world);
+        col += sun_col * shadow * sun_specular(ns, v, sun, roughness);
+    }
 
     let overlay = u32(u.params.y);
     if (overlay == 1u) {

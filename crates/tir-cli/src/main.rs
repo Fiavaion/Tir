@@ -190,6 +190,9 @@ enum Cmd {
         water: Option<f32>,
         #[arg(long)]
         no_colour: bool,
+        /// Paint the project's material with each layer's mean colour, not its textures.
+        #[arg(long)]
+        no_textures: bool,
         #[arg(long = "set")]
         set: Vec<String>,
     },
@@ -212,6 +215,7 @@ fn main() -> Result<()> {
             haze,
             water,
             no_colour,
+            no_textures,
             set,
         } => {
             let p = Project::load(&project)?;
@@ -238,6 +242,8 @@ fn main() -> Result<()> {
                 haze,
                 water,
                 no_colour,
+                materials: p.materials.clone(),
+                no_textures,
             };
             let bytes =
                 tir_cli::snapshot::render_png(&engine, &graph, &p.meta, p.dir.as_deref(), &opts)?;

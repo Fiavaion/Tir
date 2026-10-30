@@ -188,6 +188,14 @@ pub fn load_preview_res() -> u32 {
         .unwrap_or(1024)
 }
 
+/// View ▸ Textured preview, saved in the settings file (default on).
+pub fn load_textured_preview() -> bool {
+    read_settings(&settings_path())
+        .get("textured_preview")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
 /// Everything the canvas viewer and panels mutate. Kept separate from GPU state so the snarl
 /// viewer can borrow it mutably while the widget runs.
 pub struct Core {
@@ -587,6 +595,8 @@ pub struct TirApp {
     result: Option<Vec<Value>>,
     colour_result: Option<Arc<tir_core::ColourField>>,
     water_result: Option<Arc<tir_core::Field>>,
+    /// The material's textured look from the last cook, when the project has a material.
+    material_look: Option<cook::MaterialLook>,
     /// The selected group's mask for the Mask view, and what it was cooked for.
     mask_view: masks_ui::MaskView,
     /// The selected group's mask overlay last frame, to notice when a group's mask is chosen.
@@ -666,6 +676,7 @@ impl TirApp {
             result: None,
             colour_result: None,
             water_result: None,
+            material_look: None,
             mask_view: masks_ui::MaskView::default(),
             last_group_overlay: None,
             materials: materials_ui::MaterialsState::default(),
@@ -840,6 +851,7 @@ impl TirApp {
                         _ => None,
                     };
                     self.water_result = resp.water.as_ref().and_then(|v| v.field().cloned());
+                    self.material_look = resp.material_look;
                     self.result = Some(v);
                     self.viewport.dirty = true;
                     self.core.status.clear();
@@ -1194,12 +1206,14 @@ impl eframe::App for TirApp {
                 };
                 let colour = self.colour_result.clone();
                 let water = self.water_result.clone();
+                let look = self.material_look.clone();
                 self.viewport.show(
                     ui,
                     height.as_deref(),
                     colour.as_deref(),
                     mask.as_deref(),
                     water.as_deref(),
+                    look.as_ref(),
                 );
             });
         panels::build_window(self, &ctx);
