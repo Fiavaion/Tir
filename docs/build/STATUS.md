@@ -1,4 +1,44 @@
-# Tír — status (29 Oct 2026, late hand-off)
+# Tír — status (30 Oct 2026, morning hand-off)
+
+## For Mark this morning
+
+**Decisions that need you**
+1. **Paint-layer names in Unreal** are fixed (Grass, Soil, Scree, Rock, Riverbed, Snow, Sand, Flow, Deposit), even in a desert. Keep, or name them by biome?
+2. **Alpine Range** still has one hollow 544 m deep, so Rivers cuts a deep gorge out of it. Tilting the recipe's base would drain it but changes its lesson graph. Accept, or retune?
+3. **Alpine Massif** now has three small mountain lakes on sediment floors; its brief says "streams". Keep the lakes, or lower its `lake_depth`?
+4. **Memory refusal**: builds and pushes are refused above 65 % of physical memory (16 GB lab Macs are offered 4033² instead of 8129²). The CLI has `--ignore-memory`; the app has no override. Right threshold? Want an override in the app?
+5. **Claude fallbacks**: the API reference recommends server-side `fallbacks` for `claude-opus-5-5` requests. Not added (no key to test). Add?
+6. **Terraced Hills** pond vs stream only (still open from yesterday).
+
+**Try first**: open `dist/Tír.app` (rebuilt, notarised, Gatekeeper "Notarized Developer ID", build 79). The startup picker now shows Recent, Recipes and all Scenes; open Rolling Hills and Alpine Range and look at the rivers; open any Scene in Learning mode for its sliders and lesson.
+
+## Overnight pass (29–30 Oct): water obeys gravity, erosion drains basins, Unreal paint layers
+
+All merged to `main`, CI green after every merge (143 tests at the end).
+
+**Water.** Rivers route on the true ground (Priority-Flood breaching, `breached_surface` in `simulate/flow.rs`), not over a filled lid, which is what made rivers run straight with right-angle turns, traverse hillsides and climb up to 25 m. Water levels are a running minimum downstream and stay inside their banks; hollows up to `lake_depth` become flat lakes; deeper ones are breached. Rivers must be the last height-changing node (lint in `tir-core/src/lint.rs`, shown in the status bar and to the assistant). `crates/tir-cli/tests/water.rs` builds every Scene and Recipe and fails on any uphill water, water standing on hillsides, or a Sea above its own level; `--example water_check` and `--example river_lines` measure it. Result: 0 uphill in all 41 projects (was up to 77 % of a river's cells on the strict metric).
+
+**Erosion.** The real causes of deep closed basins were pits re-forming between lake refreshes (6403 interior pits one step after a refresh in Alpine Massif) and the fixed map edge. Erosion now routes over the breached surface with ordered receivers between refreshes (no pits, no loops, CPU and WGSL identical), and hollows spilling over the map edge are cut down. Deepest basin: Alpine Massif 614→242 m, Fjord Coast 389→157 m, Glacial Trough 819→352 m; Rivers' deepest cut 660→544 m (Alpine Range), 595→224 m (Alpine Massif). GPU≈CPU 0.065 % of relief (was 0.11–0.14 %). An independent review found and got fixed a Sea that could rise 5 m above its level, and added GPU parity tests for the edge rule and exact ties.
+
+**App GPU bug.** The app's wgpu device used default limits (8 storage buffers); the erosion kernels need 12, so erosion silently failed in the app only (Fjord Coast and Icecap looked flat). The app now requests adapter limits, and GPU erosion declines a too-small device and falls back to the CPU.
+
+**8129² builds.** Alpine Massif 815 s / 20 GB → 172 s / 10.2 GB (outputs byte-identical): one shared cook for height, layers and colour instead of re-running erosion; GPU buffers no longer staged. Builds and pushes estimate memory first and refuse in plain language with a smaller size. Next memory win: Rivers (~95 B a cell).
+
+**Unreal.** Material layers go across the bridge as paint layers on Tír's own edit layer (weight patches on the same LandscapeTexturePatch); a ready-made `M_TirLayers` is assigned when the landscape has none. Layer infos are named via a T3D import (UE Python can't set `layer_name`), target layers through the aliased map. Patch textures are saved assets under `/Game/Tir/Patches/`, so the layer survives save and reopen (proven headless with a second editor run). Fit now anchors on the landscape's bounds corner (the PCG sample's components start away from the actor). Bridge file names are confined to the push folder. `scripts/ue-bridge-test.sh` passes (heights, 7 layers, reload).
+
+**New.** `dem_in` node (SRTM `.hgt`, GeoTIFF, ESRI `.asc`; real metres; north up; size reported). Recent projects (startup reopens the last one; File ▸ Open Recent; picker row); opening a shipped Recipe or Scene keeps a changed copy as "<slug> (your edits N).tir". All 30 Scenes have 3–5 world-unit sliders and a lesson that passes `tir lesson-check` (generated from the specs by `scripts/mkscene.py`). The assistant renders its result, a local vision model (`qwen3.6:35b`) judges it and gets one correction round; examples are chosen by meaning (`qwen3-embedding:0.6b`, cached). Guides: `docs/guide/getting-started.md`, `teachers-guide.md`, `scenes.md`; README rewritten.
+
+**Fixed scenes.** Estuary Marsh now has its drowned valley (a negative `ridge_line` height had been clamped to 0); Salt Flat's pan is flat and white; Rolling Hills' stepped grey river trenches are gone; Scottish Glen keeps its loch.
+
+**Hardening (release audit: 0 blockers).** Claude key in the macOS Keychain (migrated out of settings.toml); assistant talks only to localhost Ollama; `image_in`/`dem_in` cannot read outside the project; DEM size caps; a bad history line no longer stops a project opening; settings read and written as TOML with a backup; Info.plist explains the Documents prompt; no startup panic without a GPU; Settings no longer blocks the UI fetching models; UI: Learning | Standard switch, one "Sea level" control, "Browse all scenes…".
+
+**Open, not done**
+- North orientation of `dem_in` through PNG export into Unreal is unverified with a real DEM (`image_in` and export do not flip rows; `dem_in` does, by the Field convention).
+- The DEM's real size is reported, not applied to the project extent.
+- Not watched live in a windowed Unreal editor: paint layers and save/reopen (headless runs pass). Lab Macs may lack the Automation Utils plugin used to wait for texture compiles.
+- Seed for river courses is fixed (Rivers/Erosion have no seed param).
+- Wadi Canyon's "perched" share (plateau streams near rims) is high; looks right, worth a look.
+
 
 ## Late pass (29 Oct): live Unreal test, weak scenes, GPU erosion, signed app
 
