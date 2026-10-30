@@ -251,26 +251,21 @@ impl PackedWeights {
     }
 
     /// Layer `k`'s weight at pixel `i`, 0..1.
-    pub fn get(&self, k: usize, i: usize) -> f32 {
+    #[cfg(test)]
+    pub(crate) fn get(&self, k: usize, i: usize) -> f32 {
         let n = (self.w * self.h) as usize;
         f32::from(self.data[(k / 4) * n * 4 + i * 4 + k % 4]) / 255.0
     }
-}
-
-/// Texture coordinate of a world position (metres) for a layer tiled every `tiling_m` metres:
-/// one repeat per `tiling_m`, whatever the terrain's size or resolution. Mirrors `tile_uv` in
-/// terrain.wgsl.
-pub fn tile_uv(world_m: [f32; 2], tiling_m: f32) -> [f32; 2] {
-    let t = tiling_m.max(1e-3);
-    world_m.map(|c| c / t)
 }
 
 /// The final blend weights of one pixel. Weight-blend layers keep their weights. When a
 /// height-blend layer is present, each layer's score is its weight raised or lowered by its
 /// height (albedo luminance, 0..1; weight-blend layers count as a neutral 0.5), and layers
 /// within a band below the top score share the pixel, the band narrowing with sharpness.
-/// Layers with no weight never show. Mirrors `blend_weights` in terrain.wgsl.
-pub fn blend_weights(w: &[f32], height: &[f32], looks: &[LayerLook]) -> Vec<f32> {
+/// Layers with no weight never show. The CPU copy of the blend in terrain.wgsl, which the
+/// tests check the shader against.
+#[cfg(test)]
+pub(crate) fn blend_weights(w: &[f32], height: &[f32], looks: &[LayerLook]) -> Vec<f32> {
     let active = |k: usize| w[k] > 1e-3;
     let sharp = (0..w.len())
         .filter(|&k| active(k) && looks[k].height_blend)
@@ -308,15 +303,12 @@ pub fn blend_weights(w: &[f32], height: &[f32], looks: &[LayerLook]) -> Vec<f32>
 }
 
 /// How far a layer's height moves its score.
+#[cfg(test)]
 const HEIGHT_INFLUENCE: f32 = 0.5;
 
+#[cfg(test)]
 fn band_width(sharpness: f32) -> f32 {
     0.5 + (0.04 - 0.5) * sharpness.clamp(0.0, 1.0)
-}
-
-/// Linear luminance (Rec. 709).
-pub fn luminance(c: [f32; 3]) -> f32 {
-    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
 #[cfg(test)]
@@ -335,15 +327,6 @@ mod tests {
             normal: None,
             roughness: None,
         }
-    }
-
-    #[test]
-    fn tiling_is_one_repeat_per_tiling_metres() {
-        assert_eq!(tile_uv([8.0, 2.0], 4.0), [2.0, 0.5]);
-        // A point one tiling further along lands on the same texel.
-        let a = tile_uv([1234.5, 77.0], 6.0);
-        let b = tile_uv([1240.5, 83.0], 6.0);
-        assert!(((b[0] - a[0]) - 1.0).abs() < 1e-4 && ((b[1] - a[1]) - 1.0).abs() < 1e-4);
     }
 
     #[test]

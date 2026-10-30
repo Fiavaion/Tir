@@ -4,10 +4,7 @@
 
 mod material;
 
-pub use material::{
-    LayerLook, LayerTexture, MAX_LAYERS, MaterialLook, PackedWeights, TexRole, blend_weights,
-    luminance, tile_uv,
-};
+pub use material::{LayerLook, LayerTexture, MAX_LAYERS, MaterialLook, PackedWeights, TexRole};
 
 use bytemuck::{Pod, Zeroable};
 use glam::camera::rh::{proj::directx as proj, view};
@@ -40,6 +37,10 @@ struct MatLayerU {
     mean: [f32; 4],
     /// Roughness scale, height blend (0/1), sharpness, has normal (1) + has roughness (2).
     params: [f32; 4],
+    /// The camera's place within one tile, per axis, for the near and the far tiling: the
+    /// shader tiles from the camera so fine tilings keep their precision on large maps.
+    off_near: [f32; 4],
+    off_far: [f32; 4],
 }
 
 #[repr(C)]
@@ -68,6 +69,15 @@ struct MaterialGpu {
     sampler: wgpu::Sampler,
     /// Slices copied so far (tests read it to check the cache).
     uploads: u64,
+}
+
+/// The far tiling is this many times the layer's tiling (as in the Unreal material).
+const FAR_TILING: f64 = 8.0;
+
+/// `eye / tiling` modulo one tile, per axis, worked out in double precision.
+fn tile_offset(eye: Vec3, tiling_m: f64) -> [f32; 4] {
+    let f = |c: f32| (f64::from(c) / tiling_m).rem_euclid(1.0) as f32;
+    [f(eye.x), f(eye.y), f(eye.z), 0.0]
 }
 
 /// Slices copied to the GPU per rendered frame while a material's textures arrive, so a
@@ -678,6 +688,9 @@ impl TerrainRenderer {
                         l.sharpness,
                         (l.normal.is_some() as u32 + 2 * l.roughness.is_some() as u32) as f32,
                     ],
+                    // Filled in per frame from the camera.
+                    off_near: [0.0; 4],
+                    off_far: [0.0; 4],
                 };
                 for role in TexRole::ALL {
                     if let Some(t) = l.texture(role)
@@ -784,7 +797,8 @@ impl TerrainRenderer {
     }
 
     /// Texture slices copied since the renderer was made.
-    pub fn texture_uploads(&self) -> u64 {
+    #[cfg(test)]
+    fn texture_uploads(&self) -> u64 {
         self.material.uploads
     }
 
@@ -884,9 +898,18 @@ impl TerrainRenderer {
             ],
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
-        self.upload_textures(queue, UPLOADS_PER_FRAME);
+        if settings.textured {
+            self.upload_textures(queue, UPLOADS_PER_FRAME);
+        }
         let mut mat = self.material.params;
         mat.info[1] = self.textured(settings) as u32 as f32;
+        for l in mat.layers.iter_mut() {
+            if l.tint_tiling[3] > 0.0 {
+                let tiling = 1.0 / f64::from(l.tint_tiling[3]);
+                l.off_near = tile_offset(eye, tiling);
+                l.off_far = tile_offset(eye, tiling * FAR_TILING);
+            }
+        }
         queue.write_buffer(&self.material.buffer, 0, bytemuck::bytes_of(&mat));
         let depth_view = self
             .depth
@@ -971,7 +994,9 @@ impl TerrainRenderer {
             mapped_at_creation: false,
         });
         // A picture is taken once, so it waits for every texture.
-        self.upload_textures(queue, usize::MAX);
+        if settings.textured {
+            self.upload_textures(queue, usize::MAX);
+        }
         let mut enc = device.create_command_encoder(&Default::default());
         self.render(device, queue, &mut enc, &view, w, h, camera, settings);
         enc.copy_texture_to_buffer(
@@ -1366,8 +1391,15 @@ mod tests {
         assert_eq!(r.textures_pending(), 1);
         let textured = shot(&gpu, &mut r, &s);
         assert!(r.textured(&s));
-        let d = mean_abs_diff(&textured, &m1);
-        assert!(d < 4.0, "textured differs from mean colours by {d}");
+        // The macro variation (±25 % at 120 m) moves single pixels; on average the colour is
+        // the mean colour.
+        let avg = |img: &[u8]| img.iter().map(|&c| f64::from(c)).sum::<f64>() / img.len() as f64;
+        let d = (avg(&textured) - avg(&m1)).abs();
+        assert!(
+            d < 4.0,
+            "textured differs from mean colours by {d} on average"
+        );
+        assert!(mean_abs_diff(&textured, &m1) < 20.0);
 
         // Textured preview off: the mean colours again.
         let off = ViewSettings {
@@ -1426,7 +1458,10 @@ mod tests {
         let img = shot(&gpu, &mut r, &s);
         assert_eq!(r.texture_uploads(), 4);
         assert!(mean_abs_diff(&img, &m1) > 5.0, "textures did not show");
-        let red = img.chunks(4).filter(|p| p[0] > p[1] + 30).count();
+        let red = img
+            .chunks(4)
+            .filter(|p| u16::from(p[0]) > u16::from(p[1]) + 30)
+            .count();
         assert!(red > 500, "tinted layer missing: {red}");
 
         // Tiling, tint and roughness edits upload nothing; a new texture uploads one slice.
@@ -1479,5 +1514,122 @@ mod tests {
             distinct.insert([px[0] / 16, px[1] / 16, px[2] / 16]);
         }
         assert!(distinct.len() > 40, "only {} colours", distinct.len());
+    }
+
+    #[test]
+    fn tiling_from_the_camera_keeps_fine_textures_precise_on_large_maps() {
+        // 5 cm tiles 12 km from the origin, a point 3.2 m from the camera.
+        let eye = Vec3::new(11_999.37, 812.4, 11_873.9);
+        let r = Vec3::new(3.21, -1.7, 2.05);
+        let tiling = 0.05f64;
+        let truth = |e: f32, d: f32| ((f64::from(e) + f64::from(d)) / tiling).rem_euclid(1.0);
+        let off = tile_offset(eye, tiling);
+        // What the shader does: offset plus camera-relative position, in f32.
+        let inv = (1.0 / tiling) as f32;
+        let ours = [r.x * inv + off[0], r.z * inv + off[2]];
+        let naive = [(eye.x + r.x) * inv, (eye.z + r.z) * inv];
+        let err = |a: f32, b: f64| {
+            let d = (f64::from(a) - b).rem_euclid(1.0);
+            d.min(1.0 - d)
+        };
+        let texel = 1.0 / f64::from(TexRole::Albedo.size());
+        for (k, (e, d)) in [(eye.x, r.x), (eye.z, r.z)].into_iter().enumerate() {
+            assert!(
+                err(ours[k], truth(e, d)) < texel,
+                "{k}: {}",
+                err(ours[k], truth(e, d))
+            );
+        }
+        assert!(
+            err(naive[0], truth(eye.x, r.x)) > texel,
+            "the old way was fine after all"
+        );
+    }
+
+    #[test]
+    fn the_shaders_height_blend_matches_blend_weights() {
+        let Ok(gpu) = tir_hal::GpuBackend::new() else {
+            eprintln!("no GPU; skipping");
+            return;
+        };
+        let lin = |c: u8| {
+            let c = f32::from(c) / 255.0;
+            ((c + 0.055) / 1.055).powf(2.4)
+        };
+        let srgb = |c: f32| {
+            let s = if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            (s * 255.0 + 0.5) as u8
+        };
+        let f = Field::from_fn(64, 64, Extent::square(2000.0), |_, _| 500.0);
+        let half = vec![0.5f32; f.data.len()];
+        let weights = PackedWeights::pack(&[&half, &half], f.w, f.h);
+        let one = PackedWeights::pack(&[&vec![1.0f32; f.data.len()]], f.w, f.h);
+        let s = ViewSettings {
+            shadows: false,
+            ambient_occlusion: false,
+            fog: 0.0,
+            ..Default::default()
+        };
+        let mut cam = Camera::for_terrain(2000.0, 500.0);
+        cam.two_d = true;
+        let draw = |look: &MaterialLook, w: &PackedWeights| {
+            let mut r = TerrainRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            r.upload(&gpu.device, &gpu.queue, &f, None, None, None);
+            r.set_material(&gpu.device, &gpu.queue, Some(look), Some(w));
+            let img = r
+                .render_to_image(&gpu.device, &gpu.queue, 96, 96, &cam, &s)
+                .unwrap();
+            assert!(r.textured(&s));
+            img
+        };
+        let (dark, bright) = (30u8, 230u8);
+        let layers = |height_blend: bool| MaterialLook {
+            layers: vec![
+                layer(
+                    Some(texture(1, TexRole::Albedo, |_, _| [dark, dark, dark, 255])),
+                    [0.0; 3],
+                ),
+                LayerLook {
+                    height_blend,
+                    sharpness: 0.0,
+                    ..layer(
+                        Some(texture(2, TexRole::Albedo, |_, _| {
+                            [bright, bright, bright, 255]
+                        })),
+                        [0.0; 3],
+                    )
+                },
+            ],
+        };
+        let height = draw(&layers(true), &weights);
+        let weight = draw(&layers(false), &weights);
+        // What blend_weights predicts, drawn as one flat layer of that colour.
+        let luma = |c: f32| (0.2126 + 0.7152 + 0.0722) * c;
+        let b = material::blend_weights(
+            &[0.5, 0.5],
+            &[luma(lin(dark)), luma(lin(bright))],
+            &layers(true).layers,
+        );
+        assert!(b[1] > 0.55 && b[1] < 0.95, "not a mix: {b:?}");
+        let want = srgb(b[0] * lin(dark) + b[1] * lin(bright));
+        let predicted = draw(
+            &MaterialLook {
+                layers: vec![layer(
+                    Some(texture(3, TexRole::Albedo, |_, _| [want, want, want, 255])),
+                    [0.0; 3],
+                )],
+            },
+            &one,
+        );
+        let d = mean_abs_diff(&height, &predicted);
+        assert!(d < 2.0, "shader and blend_weights differ by {d}");
+        assert!(
+            mean_abs_diff(&height, &weight) > 5.0,
+            "height blend did nothing"
+        );
     }
 }

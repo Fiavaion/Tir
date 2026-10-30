@@ -200,7 +200,8 @@ fn preview_colour_is_the_weighted_mean_colours() {
     let h = h[0].field().unwrap();
     let (mask, _) = engine.cook(&g, sel, &target, &token, None).unwrap();
     let mask = mask[0].field().unwrap();
-    let pv = tir_cli::materials::preview(&g, &engine, &m, None, h, &target, &token, None).unwrap();
+    let pv =
+        tir_cli::materials::preview(&g, &engine, &m, None, h, &target, &token, None, true).unwrap();
     let col = |i: usize| {
         let f = tir_cli::materials::fallback(&m.layers[i], None);
         [0, 1, 2].map(|k| f[k] * m.layers[i].tint[k])

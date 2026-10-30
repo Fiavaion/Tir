@@ -188,12 +188,16 @@ pub fn load_preview_res() -> u32 {
         .unwrap_or(1024)
 }
 
-/// View ▸ Textured preview, saved in the settings file (default on).
-pub fn load_textured_preview() -> bool {
-    read_settings(&settings_path())
+fn textured_preview_from(table: &toml::Table) -> bool {
+    table
         .get("textured_preview")
         .and_then(|v| v.as_bool())
         .unwrap_or(true)
+}
+
+/// View ▸ Textured preview, saved in the settings file (default on).
+pub fn load_textured_preview() -> bool {
+    textured_preview_from(&read_settings(&settings_path()))
 }
 
 /// Everything the canvas viewer and panels mutate. Kept separate from GPU state so the snarl
@@ -798,6 +802,7 @@ impl TirApp {
                 .map(|materials| cook::MaterialRequest {
                     materials,
                     show: self.materials.shown_request(),
+                    textured: self.viewport.settings.textured,
                 }),
         });
     }
@@ -1675,6 +1680,22 @@ mod settings_tests {
             "mode = [oops\n"
         );
         assert_eq!(mode_from(&read_settings(&p)), Mode::Standard);
+    }
+
+    #[test]
+    fn textured_preview_defaults_on_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.toml");
+        std::fs::write(&p, SAMPLE).unwrap();
+        assert!(textured_preview_from(&read_settings(&p)), "missing key");
+        for on in [false, true, false] {
+            save_setting_at(&p, "textured_preview", &on.to_string());
+            assert_eq!(textured_preview_from(&read_settings(&p)), on);
+        }
+        assert_eq!(
+            mode_from(&read_settings(&p)),
+            mode_from(&SAMPLE.parse().unwrap())
+        );
     }
 
     #[test]

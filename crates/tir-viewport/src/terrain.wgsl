@@ -30,6 +30,8 @@ struct MatLayer {
     tint_tiling: vec4<f32>,  // tint (linear), 1 / tiling in metres
     mean: vec4<f32>,         // mean colour × tint (linear), w = has colour texture
     params: vec4<f32>,       // roughness scale, height blend, sharpness, has normal + 2 × has roughness
+    off_near: vec4<f32>,     // fract(eye / tiling) per axis: the camera's place within one tile
+    off_far: vec4<f32>,      // the same for the far tiling (8 × tiling)
 };
 struct Mat {
     info: vec4<f32>,         // layer count, textured (0/1)
@@ -46,6 +48,9 @@ struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) world: vec3<f32>,
+    // Position relative to the camera, interpolated from small numbers so texture
+    // coordinates near the camera stay precise on large maps.
+    @location(2) rel: vec3<f32>,
 };
 
 fn height_at(uv: vec2<f32>) -> f32 {
@@ -96,6 +101,7 @@ fn vs_sky(@builtin(vertex_index) vi: u32) -> VsOut {
     o.pos = vec4<f32>(x, y, 0.999999, 1.0);
     o.uv = vec2<f32>(x, y);
     o.world = vec3<f32>(0.0);
+    o.rel = vec3<f32>(0.0);
     return o;
 }
 
@@ -152,6 +158,7 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     o.pos = u.view_proj * vec4<f32>(world, 1.0);
     o.uv = uv;
     o.world = world;
+    o.rel = world - u.eye.xyz;
     return o;
 }
 
@@ -290,23 +297,75 @@ fn layer_weight(uv: vec2<f32>, k: u32) -> f32 {
     return s[k % 4u];
 }
 
-// Texture coordinate for a layer tiled every 1 / inv_tiling metres (tile_uv in material.rs).
-fn tile_uv(c: vec2<f32>, inv_tiling: f32) -> vec2<f32> {
-    return c * inv_tiling;
-}
-
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// One tiling of one layer, sampled triplanar.
+struct TileSample {
+    albedo: vec3<f32>,
+    pert: vec3<f32>,   // world-space tilt from the normal map
+    rough: f32,
+};
+
+// Sample layer `k` tiled every 1 / inv_t metres. Coordinates are taken relative to the camera
+// (`r`) plus the camera's own position within one tile (`off` = fract(eye / tiling), worked out
+// in double precision on the CPU), so fine tilings stay sharp and still on large maps while
+// remaining anchored to the world. Normals are DirectX convention: decoded green points along
+// +v, which is +z from above and down the face on the sides, so no flip is needed.
+fn tile_sample(k: u32, inv_t: f32, off: vec3<f32>, r: vec3<f32>, bp: vec3<f32>,
+               gx3: vec3<f32>, gy3: vec3<f32>, flags: u32, has_alb: bool) -> TileSample {
+    var o: TileSample;
+    o.albedo = vec3<f32>(0.0);
+    o.pert = vec3<f32>(0.0);
+    o.rough = 0.0;
+    for (var j = 0u; j < 3u; j++) {
+        let b = bp[j];
+        if (b <= 0.0) { continue; }
+        var c: vec2<f32>; var co: vec2<f32>; var gx: vec2<f32>; var gy: vec2<f32>;
+        var t: vec3<f32>; var bt: vec3<f32>;
+        if (j == 1u) {
+            c = r.xz; co = off.xz; gx = gx3.xz; gy = gy3.xz;
+            t = vec3<f32>(1.0, 0.0, 0.0); bt = vec3<f32>(0.0, 0.0, 1.0);
+        } else if (j == 0u) {
+            c = vec2<f32>(r.z, -r.y); co = vec2<f32>(off.z, -off.y);
+            gx = vec2<f32>(gx3.z, -gx3.y); gy = vec2<f32>(gy3.z, -gy3.y);
+            t = vec3<f32>(0.0, 0.0, 1.0); bt = vec3<f32>(0.0, -1.0, 0.0);
+        } else {
+            c = vec2<f32>(r.x, -r.y); co = vec2<f32>(off.x, -off.y);
+            gx = vec2<f32>(gx3.x, -gx3.y); gy = vec2<f32>(gy3.x, -gy3.y);
+            t = vec3<f32>(1.0, 0.0, 0.0); bt = vec3<f32>(0.0, -1.0, 0.0);
+        }
+        let st = c * inv_t + co;
+        let sx = gx * inv_t;
+        let sy = gy * inv_t;
+        if (has_alb) {
+            o.albedo += b * textureSampleGrad(albedo_arr, msamp, st, i32(k), sx, sy).rgb;
+        }
+        if ((flags & 1u) != 0u) {
+            let nxy = textureSampleGrad(normal_arr, msamp, st, i32(k), sx, sy).rg * 2.0 - 1.0;
+            o.pert += b * (t * nxy.x + bt * nxy.y);
+        }
+        if ((flags & 2u) != 0u) {
+            o.rough += b * textureSampleGrad(rough_arr, msamp, st, i32(k), sx, sy).r;
+        }
+    }
+    return o;
+}
+
 // Each layer's textures, projected from above on gentle ground and from the sides on cliffs
 // (triplanar), so rock faces are not smeared. Explicit gradients keep mips and seams right
-// inside the per-layer branches. Normals are DirectX convention: decoded green points along
-// +v, which is +z from above and down the face on the sides, so no flip is needed.
-fn material_surface(p: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, ddx_p: vec3<f32>, ddy_p: vec3<f32>) -> Surface {
+// inside the per-layer branches. Like the Unreal material, each layer also samples a far
+// tiling (8 × tiling) faded in between 15 m and 90 m from the camera, and the blend gets a
+// world-anchored ±25 % brightness variation at 120 m, so repeats do not read as a grid.
+fn material_surface(p: vec3<f32>, r: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, gx3: vec3<f32>, gy3: vec3<f32>) -> Surface {
     let count = min(u32(mat.info.x), 8u);
+    // Triplanar weights: faces under 2 % are dropped and the rest renormalised.
     var bp = pow(abs(ng), vec3<f32>(4.0));
     bp = bp / (bp.x + bp.y + bp.z);
+    bp = select(bp, vec3<f32>(0.0), bp < vec3<f32>(0.02));
+    bp = bp / (bp.x + bp.y + bp.z);
+    let far = smoothstep(15.0, 90.0, length(r));
     var w: array<f32, 8>;
     var alb: array<vec3<f32>, 8>;
     var pert: array<vec3<f32>, 8>;
@@ -324,48 +383,31 @@ fn material_surface(p: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, ddx_p: vec3<f32>
         let inv_t = l.tint_tiling.w;
         let flags = u32(l.params.w);
         let has_alb = l.mean.w > 0.5;
-        let has_nrm = (flags & 1u) != 0u;
         let has_rgh = (flags & 2u) != 0u;
-        var a = vec3<f32>(0.0);
-        var n = vec3<f32>(0.0);
-        var r = 0.0;
-        for (var j = 0u; j < 3u; j++) {
-            let b = bp[j];
-            if (b < 0.02) { continue; }
-            var c: vec2<f32>; var gx: vec2<f32>; var gy: vec2<f32>;
-            var t: vec3<f32>; var bt: vec3<f32>;
-            if (j == 1u) {
-                c = p.xz; gx = ddx_p.xz; gy = ddy_p.xz;
-                t = vec3<f32>(1.0, 0.0, 0.0); bt = vec3<f32>(0.0, 0.0, 1.0);
-            } else if (j == 0u) {
-                c = vec2<f32>(p.z, -p.y); gx = vec2<f32>(ddx_p.z, -ddx_p.y); gy = vec2<f32>(ddy_p.z, -ddy_p.y);
-                t = vec3<f32>(0.0, 0.0, 1.0); bt = vec3<f32>(0.0, -1.0, 0.0);
-            } else {
-                c = vec2<f32>(p.x, -p.y); gx = vec2<f32>(ddx_p.x, -ddx_p.y); gy = vec2<f32>(ddy_p.x, -ddy_p.y);
-                t = vec3<f32>(1.0, 0.0, 0.0); bt = vec3<f32>(0.0, -1.0, 0.0);
-            }
-            let st = tile_uv(c, inv_t);
-            let sx = gx * inv_t;
-            let sy = gy * inv_t;
-            if (has_alb) {
-                a += b * textureSampleGrad(albedo_arr, msamp, st, i32(k), sx, sy).rgb;
-            }
-            if (has_nrm) {
-                let nxy = textureSampleGrad(normal_arr, msamp, st, i32(k), sx, sy).rg * 2.0 - 1.0;
-                n += b * (t * nxy.x + bt * nxy.y);
-            }
-            if (has_rgh) {
-                r += b * textureSampleGrad(rough_arr, msamp, st, i32(k), sx, sy).r;
-            }
+        var s: TileSample;
+        s.albedo = vec3<f32>(0.0);
+        s.pert = vec3<f32>(0.0);
+        s.rough = 0.0;
+        if (far < 0.999) {
+            let n = tile_sample(k, inv_t, l.off_near.xyz, r, bp, gx3, gy3, flags, has_alb);
+            s.albedo += n.albedo * (1.0 - far);
+            s.pert += n.pert * (1.0 - far);
+            s.rough += n.rough * (1.0 - far);
+        }
+        if (far > 0.001) {
+            let f = tile_sample(k, inv_t / 8.0, l.off_far.xyz, r, bp, gx3, gy3, flags, has_alb);
+            s.albedo += f.albedo * far;
+            s.pert += f.pert * far;
+            s.rough += f.rough * far;
         }
         if (has_alb) {
-            alb[k] = a * l.tint_tiling.rgb;
-            hgt[k] = luma(a);
+            alb[k] = s.albedo * l.tint_tiling.rgb;
+            hgt[k] = luma(s.albedo);
         } else {
             alb[k] = l.mean.rgb;
         }
-        pert[k] = n;
-        rgh[k] = clamp(select(1.0, r, has_rgh) * l.params.x, 0.03, 1.0);
+        pert[k] = s.pert;
+        rgh[k] = clamp(select(1.0, s.rough, has_rgh) * l.params.x, 0.03, 1.0);
     }
     // Height blend (blend_weights in material.rs): only when a height-blend layer shows here.
     var sharp = -1.0;
@@ -405,12 +447,17 @@ fn material_surface(p: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, ddx_p: vec3<f32>
         total += w[k];
     }
     let inv = 1.0 / max(total, 1e-6);
-    s.albedo *= inv;
+    s.albedo *= inv * macro_variation(p);
     s.roughness *= inv;
     dn *= inv;
     // Tilt the terrain normal by the texture's slope, within the surface's own plane.
     s.normal = normalize(ng + (dn - ng * dot(dn, ng)));
     return s;
+}
+
+// Brightness multiplier 0.75..1.25 from value noise on a 120 m lattice, anchored to the world.
+fn macro_variation(p: vec3<f32>) -> f32 {
+    return 1.0 + 0.5 * (vnoise(p.xz / 120.0) - 0.5);
 }
 
 // Sun specular for the textured preview (GGX, F0 = 0.04 as for rock and soil).
@@ -477,8 +524,8 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(vec3<f32>(-dx, 1.0, -dy));
     let sun = normalize(u.sun.xyz);
     let ao = select(1.0, textureSample(ao_tex, csamp, i.uv).r, u.look.w > 0.5);
-    let ddx_p = dpdx(i.world);
-    let ddy_p = dpdy(i.world);
+    let ddx_p = dpdx(i.rel);
+    let ddy_p = dpdy(i.rel);
 
     var albedo: vec3<f32>;
     // Shading normal: the terrain's, tilted by the material's normal maps when textured.
@@ -486,7 +533,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     var roughness = 1.0;
     let textured = mat.info.y > 0.5;
     if (textured) {
-        let s = material_surface(i.world, n, i.uv, ddx_p, ddy_p);
+        let s = material_surface(i.world, i.rel, n, i.uv, ddx_p, ddy_p);
         albedo = s.albedo;
         ns = s.normal;
         roughness = s.roughness;
@@ -576,6 +623,7 @@ fn vs_water(@builtin(vertex_index) vi: u32) -> VsOut {
     o.pos = u.view_proj * vec4<f32>(world, 1.0);
     o.uv = uv;
     o.world = world;
+    o.rel = world - u.eye.xyz;
     return o;
 }
 

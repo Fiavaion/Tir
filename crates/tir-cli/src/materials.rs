@@ -177,9 +177,9 @@ fn texture_key(dir: Option<&Path>, path: &str) -> Option<FileKey> {
 }
 
 /// `key`'s entry in `cache`, made by `make` the first time.
-fn cached<K: std::hash::Hash + Eq, V: Clone>(
-    cache: &'static OnceLock<Mutex<HashMap<K, V>>>,
-    key: K,
+fn cached<V: Clone>(
+    cache: &'static OnceLock<Mutex<HashMap<FileKey, V>>>,
+    key: FileKey,
     make: impl FnOnce() -> V,
 ) -> V {
     let cache = cache.get_or_init(Default::default);
@@ -390,7 +390,7 @@ pub fn preview_colour(
 const MAX_DECODED: usize = 48;
 
 /// Decode `bytes` for the viewport at `role`'s size, keyed by their content hash.
-pub fn decode_texture(bytes: &[u8], role: TexRole) -> Option<LayerTexture> {
+fn decode_texture(bytes: &[u8], role: TexRole) -> Option<LayerTexture> {
     let key = u64::from_str_radix(&content_hash(bytes), 16).ok()?;
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let n = role.size();
@@ -402,32 +402,46 @@ pub fn decode_texture(bytes: &[u8], role: TexRole) -> Option<LayerTexture> {
     Some(LayerTexture::from_rgba(key, role, img.as_raw()))
 }
 
+type Decoded = HashMap<(FileKey, TexRole), Option<Arc<LayerTexture>>>;
+
+/// Viewport textures decoded so far, by file version and role.
+static DECODED: OnceLock<Mutex<Decoded>> = OnceLock::new();
+
 /// The texture at `path` decoded for the viewport, once per file version and role. `None`
-/// when it is missing, outside the project folder or not an image.
-pub fn viewport_texture(
-    dir: Option<&Path>,
-    path: &str,
-    role: TexRole,
-) -> Option<Arc<LayerTexture>> {
-    type Decoded = HashMap<(FileKey, TexRole), Option<Arc<LayerTexture>>>;
-    static DECODED: OnceLock<Mutex<Decoded>> = OnceLock::new();
-    let key = texture_key(dir, path)?;
-    if let Some(c) = DECODED.get()
-        && let Ok(mut c) = c.lock()
-        && c.len() >= MAX_DECODED
-        && !c.contains_key(&(key.clone(), role))
-    {
-        c.clear();
+/// when it is missing, outside the project folder or not an image. The cache holds at most
+/// [`MAX_DECODED`] entries and starts again when full.
+fn viewport_texture(dir: Option<&Path>, path: &str, role: TexRole) -> Option<Arc<LayerTexture>> {
+    let key = (texture_key(dir, path)?, role);
+    let cache = DECODED.get_or_init(Default::default);
+    if let Some(v) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+        return v;
     }
-    cached(&DECODED, (key, role), || {
-        let bytes = read_texture(dir, path).ok()?;
-        decode_texture(&bytes, role).map(Arc::new)
-    })
+    let v = read_texture(dir, path)
+        .ok()
+        .and_then(|b| decode_texture(&b, role))
+        .map(Arc::new);
+    if let Ok(mut c) = cache.lock() {
+        if c.len() >= MAX_DECODED && !c.contains_key(&key) {
+            c.clear();
+        }
+        c.insert(key, v.clone());
+    }
+    v
+}
+
+/// Entries in the viewport texture cache.
+#[cfg(test)]
+fn decoded_len() -> usize {
+    DECODED
+        .get()
+        .and_then(|c| c.lock().ok().map(|c| c.len()))
+        .unwrap_or(0)
 }
 
 /// The material as the textured preview draws it. Textures come from the decode cache, so the
-/// same file always gives the same `Arc` and slider edits cost nothing.
-pub fn look(m: &Materials, dir: Option<&Path>) -> MaterialLook {
+/// same file always gives the same `Arc` and slider edits cost nothing. Without `textured`
+/// nothing is decoded and the layers keep only their mean colours.
+pub fn look(m: &Materials, dir: Option<&Path>, textured: bool) -> MaterialLook {
     MaterialLook {
         layers: m
             .layers
@@ -435,7 +449,9 @@ pub fn look(m: &Materials, dir: Option<&Path>) -> MaterialLook {
             .take(tir_viewport::MAX_LAYERS)
             .map(|l| {
                 let tex = |p: &Option<String>, role| {
-                    p.as_deref().and_then(|p| viewport_texture(dir, p, role))
+                    p.as_deref()
+                        .filter(|_| textured)
+                        .and_then(|p| viewport_texture(dir, p, role))
                 };
                 LayerLook {
                     tint: l.tint,
@@ -474,6 +490,7 @@ pub fn preview(
     target: &CookTarget,
     cancel: &CancelToken,
     dir: Option<&Path>,
+    textured: bool,
 ) -> Result<MaterialPreview> {
     let mut nodes = crate::layers::layer_sources(graph, colour_node);
     nodes.extend(mask_sources(graph, m));
@@ -487,7 +504,7 @@ pub fn preview(
     let colour = Arc::new(preview_colour(m, dir, &w, height));
     let refs: Vec<&[f32]> = w.iter().map(|l| l.as_slice()).collect();
     let packed = Arc::new(PackedWeights::pack(&refs, height.w, height.h));
-    let look = Arc::new(look(m, dir));
+    let look = Arc::new(look(m, dir, textured));
     let weights = w
         .into_iter()
         .map(|data| {
@@ -781,7 +798,7 @@ mod tests {
         m.layers[1].albedo = Some("materials/b.png".into());
         m.layers[2].albedo = Some("materials/gone.png".into());
         let d = Some(proj.path());
-        let first = look(&m, d);
+        let first = look(&m, d, true);
         let (a, b) = (
             first.layers[0].albedo.clone().unwrap(),
             first.layers[1].albedo.clone().unwrap(),
@@ -802,7 +819,7 @@ mod tests {
         // Slider edits reuse the decoded textures.
         m.layers[0].tiling_m = 9.0;
         m.layers[0].tint = [0.5, 1.0, 1.0];
-        let second = look(&m, d);
+        let second = look(&m, d, true);
         assert!(Arc::ptr_eq(&a, second.layers[0].albedo.as_ref().unwrap()));
         assert_eq!(second.layers[0].tiling_m, 9.0);
         // A changed file is decoded again under a new key.
@@ -815,13 +832,29 @@ mod tests {
             .unwrap()
             .set_modified(when + std::time::Duration::from_secs(5))
             .unwrap();
-        let third = look(&m, d);
+        let third = look(&m, d, true);
         assert_ne!(third.layers[0].albedo.as_ref().unwrap().key, a.key);
         // No material textures at all: nothing for the textured preview to draw.
         let mut bare = Materials::starter();
         for l in &mut bare.layers {
             (l.albedo, l.normal, l.roughness) = (None, None, None);
         }
-        assert!(!look(&bare, d).has_textures());
+        assert!(!look(&bare, d, true).has_textures());
+        // With the textured preview off nothing is decoded; the mean colours stay.
+        let off = look(&m, d, false);
+        assert!(!off.has_textures());
+        assert_eq!(off.layers[2].mean, NO_ALBEDO);
+    }
+
+    #[test]
+    fn the_viewport_texture_cache_stays_bounded() {
+        let proj = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(proj.path().join("materials")).unwrap();
+        for i in 0..=MAX_DECODED {
+            let name = format!("materials/r{i}.png");
+            std::fs::write(proj.path().join(&name), png([i as u8, 7, 9])).unwrap();
+            assert!(viewport_texture(Some(proj.path()), &name, TexRole::Roughness).is_some());
+            assert!(decoded_len() <= MAX_DECODED, "{} entries", decoded_len());
+        }
     }
 }

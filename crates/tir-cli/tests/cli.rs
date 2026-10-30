@@ -160,3 +160,46 @@ fn lesson_check_passes_a_scene_and_is_friendly_on_a_project_without_lessons() {
         .unwrap();
     assert!(!o.status.success());
 }
+
+#[test]
+fn snapshot_draws_the_material_textured_and_deterministically() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("hills.tir");
+    let st = tir()
+        .args(["new", proj.to_str().unwrap(), "--recipe", "rolling-hills"])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let shot = |name: &str, extra: &[&str]| {
+        let out = tmp.path().join(name);
+        let mut args = vec![
+            "snapshot",
+            proj.to_str().unwrap(),
+            "--res",
+            "128",
+            "--width",
+            "160",
+            "--height",
+            "100",
+            "--distance",
+            "0.05",
+            "--out",
+            out.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let o = tir().args(&args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        std::fs::read(out).unwrap()
+    };
+    // Without a material the textures switch changes nothing.
+    let plain = shot("plain.png", &[]);
+    assert_eq!(plain, shot("plain-flat.png", &["--no-textures"]));
+    // The starter material: textured twice is byte-identical, mean colours differ.
+    let toml = tir_project::materials_to_toml(&tir_core::Materials::starter()).unwrap();
+    std::fs::write(proj.join("materials.toml"), toml).unwrap();
+    let a = shot("a.png", &[]);
+    assert_eq!(a, shot("b.png", &[]));
+    let flat = shot("flat.png", &["--no-textures"]);
+    assert_ne!(a, flat);
+    assert_ne!(a, plain);
+}

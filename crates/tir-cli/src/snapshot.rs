@@ -80,9 +80,10 @@ pub fn render_rgba(
             .and_then(|v| v.colour().cloned()),
         _ => None,
     };
-    // A material paints the terrain as the viewport does: mean colours, textures on top.
+    // A material paints the terrain as the viewport does: mean colours, textures on top. If
+    // its masks cannot be cooked, the picture is drawn without it rather than not at all.
     let material = match &o.materials {
-        Some(m) if !o.no_colour => Some(crate::materials::preview(
+        Some(m) if !o.no_colour => match crate::materials::preview(
             graph,
             engine,
             m,
@@ -91,7 +92,16 @@ pub fn render_rgba(
             &target,
             &cancel,
             dir,
-        )?),
+            !o.no_textures,
+        ) {
+            Ok(pv) => Some(pv),
+            Err(e) => {
+                eprintln!(
+                    "warning: the material could not be previewed ({e:#}); drawing without it"
+                );
+                None
+            }
+        },
         _ => None,
     };
     if let Some(pv) = &material {

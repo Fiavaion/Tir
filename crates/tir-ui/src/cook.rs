@@ -44,6 +44,8 @@ pub struct MaterialRequest {
     /// Layer whose weight to send back for "Show on terrain", with
     /// `MaterialsState`'s view revision when it was asked for.
     pub show: Option<(usize, u64)>,
+    /// View ▸ Textured preview is on: decode the textures (off: mean colours only).
+    pub textured: bool,
 }
 
 pub struct CookResponse {
@@ -159,6 +161,7 @@ impl CookWorker {
                                 target,
                                 &token,
                                 req.project_dir.as_deref(),
+                                mr.textured,
                             )
                         {
                             colour = Some(Value::Colour(pv.colour));
