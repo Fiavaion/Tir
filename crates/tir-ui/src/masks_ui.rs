@@ -1484,6 +1484,7 @@ mod tests {
             mask_overlay: Some(o.clone()),
             overlay_rev: 7,
             material: None,
+            live: false,
         });
         let t0 = std::time::Instant::now();
         let resp = loop {

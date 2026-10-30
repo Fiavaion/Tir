@@ -113,6 +113,8 @@ pub enum GraphError {
     NoGroup(GroupId),
     #[error("{0}")]
     Group(String),
+    #[error("node {0:?} does not end with that stroke")]
+    NoStroke(NodeId),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

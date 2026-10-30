@@ -12,6 +12,7 @@ pub mod modify;
 pub mod noise;
 pub mod noise_nodes;
 pub mod output;
+pub mod paint;
 pub mod shapes;
 pub mod simulate;
 pub mod unreal;
@@ -31,6 +32,7 @@ pub fn registry() -> Registry {
     unreal::register(&mut r);
     dem::register(&mut r);
     masks::register(&mut r);
+    paint::register(&mut r);
     colour::register(&mut r);
     simulate::register(&mut r);
     output::register(&mut r);

@@ -9,6 +9,7 @@ use crate::graph::{Graph, GraphError, Group, Node, NodeId, Wire};
 use crate::material::Materials;
 use crate::promoted::Promoted;
 use crate::schema::ParamValue;
+use crate::strokes::{Stroke, StrokeList};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,7 +96,21 @@ pub enum Action {
         old: Option<Materials>,
         new: Option<Materials>,
     },
+    /// Add one painted stroke after a Paint Mask's others: one brush stroke is one step, and
+    /// the log holds only the new stroke, not every stroke again.
+    AddStroke {
+        node: NodeId,
+        stroke: Stroke,
+    },
+    /// Take a Paint Mask's last stroke away (undoing `AddStroke`); it must be `stroke`.
+    RemoveStroke {
+        node: NodeId,
+        stroke: Stroke,
+    },
 }
+
+/// The parameter that holds a Paint Mask's strokes.
+pub const STROKES_PARAM: &str = "strokes";
 
 impl Action {
     /// The action that removes node `id` from `g`, carrying everything undo needs: its wires,
@@ -169,6 +184,8 @@ impl Action {
             },
             Action::SetPromoted { old, new } => Action::SetPromoted { old: new, new: old },
             Action::SetMaterials { old, new } => Action::SetMaterials { old: new, new: old },
+            Action::AddStroke { node, stroke } => Action::RemoveStroke { node, stroke },
+            Action::RemoveStroke { node, stroke } => Action::AddStroke { node, stroke },
         }
     }
 
@@ -214,6 +231,10 @@ impl Action {
                 }
                 _ => "Edit material".into(),
             },
+            Action::AddStroke { stroke, .. } => format!("{} stroke", stroke.mode.label()),
+            Action::RemoveStroke { stroke, .. } => {
+                format!("Remove {} stroke", stroke.mode.label().to_lowercase())
+            }
             Action::CreateGroup { .. } => "Group".into(),
             Action::DeleteGroup { .. } => "Ungroup".into(),
             Action::SetGroup { old, new } => {
@@ -318,7 +339,9 @@ impl Action {
             Action::Connect { wire } | Action::Disconnect { wire } => node(&wire.to.node),
             Action::SetParam { node: n, .. }
             | Action::MoveNode { node: n, .. }
-            | Action::SetNote { node: n, .. } => node(n),
+            | Action::SetNote { node: n, .. }
+            | Action::AddStroke { node: n, .. }
+            | Action::RemoveStroke { node: n, .. } => node(n),
             Action::Group { actions, .. } => actions.iter().any(|a| a.edits_locked(g)),
             Action::CreateGroup { group: grp } => grp.members.iter().any(node),
             Action::DeleteGroup { group: grp } => group(grp),
@@ -402,8 +425,32 @@ impl Action {
             Action::CreateGroup { group } => g.create_group(group.clone()),
             Action::DeleteGroup { group } => g.delete_group(group),
             Action::SetGroup { new, .. } => g.set_group(new),
+            Action::AddStroke { node, stroke } => {
+                let params = &mut g.node_mut(*node)?.params;
+                let list = strokes_of(params.get(STROKES_PARAM)).with(stroke.clone());
+                params.insert(STROKES_PARAM.into(), ParamValue::Strokes(list));
+                Ok(())
+            }
+            Action::RemoveStroke { node, stroke } => {
+                let params = &mut g.node_mut(*node)?.params;
+                let mut list = (*strokes_of(params.get(STROKES_PARAM)).0).clone();
+                if list.last() != Some(stroke) {
+                    return Err(GraphError::NoStroke(*node));
+                }
+                list.pop();
+                params.insert(
+                    STROKES_PARAM.into(),
+                    ParamValue::Strokes(StrokeList::new(list)),
+                );
+                Ok(())
+            }
         }
     }
+}
+
+/// The strokes in a Paint Mask's parameter (none when it is unset or not strokes).
+fn strokes_of(v: Option<&ParamValue>) -> StrokeList {
+    v.and_then(ParamValue::strokes).cloned().unwrap_or_default()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -845,6 +892,94 @@ mod tests {
         let c = History::compact(&h.log);
         assert_eq!(History::replay(&c, None).unwrap(), full);
         assert!(c.iter().all(|e| !e.undo));
+    }
+
+    #[test]
+    fn a_stroke_is_one_step_that_undoes_redoes_replays_and_respects_locks() {
+        use crate::strokes::{Falloff, StrokeMode};
+        let mut g = Graph::new();
+        let mut h = History::new();
+        let n = node(&mut g, "paint_mask");
+        let id = n.id;
+        h.apply(&mut g, Action::AddNode { node: n }).unwrap();
+        let stroke = |x: f32| Stroke {
+            mode: StrokeMode::Paint,
+            radius_m: 50.0,
+            strength: 1.0,
+            hardness: 0.0,
+            falloff: Falloff::Linear,
+            points: vec![[x, 0.0], [x + 10.0, 5.0]],
+            breaks: vec![],
+        };
+        let list = |g: &Graph| strokes_of(g.nodes[&id].params.get(STROKES_PARAM));
+        let empty = g.clone();
+        h.apply(
+            &mut g,
+            Action::AddStroke {
+                node: id,
+                stroke: stroke(1.0),
+            },
+        )
+        .unwrap();
+        h.apply(
+            &mut g,
+            Action::AddStroke {
+                node: id,
+                stroke: stroke(2.0),
+            },
+        )
+        .unwrap();
+        assert_eq!(list(&g).len(), 2);
+        assert_eq!(h.undo_depth(), 3, "two strokes never merge into one step");
+        assert_eq!(h.undo_label().as_deref(), Some("Paint stroke"));
+        let both = g.clone();
+        assert_eq!(History::replay(&h.log, None).unwrap(), both);
+        h.undo(&mut g).unwrap();
+        assert_eq!(list(&g).0.as_slice(), &[stroke(1.0)]);
+        h.redo(&mut g).unwrap();
+        assert_eq!(g, both);
+        h.undo(&mut g).unwrap();
+        h.undo(&mut g).unwrap();
+        assert!(list(&g).is_empty());
+        assert_eq!(
+            g.nodes[&id].params.get(STROKES_PARAM),
+            Some(&ParamValue::Strokes(StrokeList::default()))
+        );
+        assert_eq!(g.nodes.len(), empty.nodes.len());
+        // Removing a stroke the node does not end with is refused and changes nothing.
+        let before = g.clone();
+        assert!(
+            Action::RemoveStroke {
+                node: id,
+                stroke: stroke(9.0)
+            }
+            .apply(&mut g)
+            .is_err()
+        );
+        assert_eq!(g, before);
+        // A stroke on a locked node is an edit of something locked.
+        g.node_mut(id).unwrap().locked = true;
+        assert!(
+            Action::AddStroke {
+                node: id,
+                stroke: stroke(3.0)
+            }
+            .edits_locked(&g)
+        );
+        assert!(
+            !Action::AddStroke {
+                node: id,
+                stroke: stroke(3.0)
+            }
+            .is_no_op()
+        );
+        assert!(
+            !Action::AddStroke {
+                node: id,
+                stroke: stroke(3.0)
+            }
+            .is_cosmetic()
+        );
     }
 
     #[test]

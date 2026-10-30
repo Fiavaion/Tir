@@ -31,6 +31,9 @@ pub struct CookRequest {
     pub overlay_rev: u64,
     /// The project's landscape material: its blended mean colours replace the colour node's.
     pub material: Option<MaterialRequest>,
+    /// A quick look while a brush stroke is painted: the graph has the stroke so far, and the
+    /// result is never taken for the project's finished cook.
+    pub live: bool,
 }
 
 /// A material's textured look and the per-pixel layer weights it is blended by.
@@ -70,6 +73,8 @@ pub struct CookResponse {
     pub millis: f64,
     /// True for the quick low-resolution pass; the full result follows with the same `rev`.
     pub partial: bool,
+    /// From a request made while a brush stroke was painted (`CookRequest::live`).
+    pub live: bool,
 }
 
 pub struct CookWorker {
@@ -202,6 +207,7 @@ impl CookWorker {
                                     material_look,
                                     millis: t0.elapsed().as_secs_f64() * 1000.0,
                                     partial: true,
+                                    live: req.live,
                                 });
                             }
                         }
@@ -239,7 +245,8 @@ impl CookWorker {
                         material_show: req.material.as_ref().and_then(|m| m.show),
                         material_look,
                         millis,
-                        partial: false,
+                        partial: req.live,
+                        live: req.live,
                     });
                 }
             })

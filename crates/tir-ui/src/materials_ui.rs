@@ -1133,6 +1133,7 @@ print("ok")
                 show: Some((1, 3)),
                 textured: true,
             }),
+            live: false,
         });
         let t0 = std::time::Instant::now();
         let resp = loop {
@@ -1237,6 +1238,7 @@ print("ok")
                     show,
                     textured: true,
                 }),
+                live: false,
             };
         // The material layer is shown (view revision 1) and a group's mask is wanted too
         // (overlay revision 1): one cook answers both, each into its own view.

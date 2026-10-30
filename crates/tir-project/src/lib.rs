@@ -16,8 +16,9 @@
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tir_core::{Extent, Graph, Group, History, LogEntry, Node, NodeId, Wire};
+use tir_core::{BrushSettings, Extent, Graph, Group, History, LogEntry, Node, NodeId, Wire};
 pub use tir_core::{Materials, Promoted, Section};
 
 pub mod starter;
@@ -84,6 +85,16 @@ pub struct ProjectMeta {
     /// projects made from scratch and on every project saved before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub based_on: Option<BasedOn>,
+    /// Each Paint Mask's brush, by node id: what it paints with next. Kept with the view, not
+    /// in the graph, so changing the brush is not an undo step. An entry that cannot be read
+    /// (from a newer Tír, or edited by hand) is left out rather than stopping the project
+    /// opening; entries for nodes no longer in the graph are dropped on save.
+    #[serde(
+        default,
+        deserialize_with = "readable_brushes",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub brushes: BTreeMap<String, BrushSettings>,
 }
 
 /// Where a project started: `kind` is "scene", "recipe" or "preset"; `slug` names it (a
@@ -97,6 +108,29 @@ pub struct BasedOn {
     pub version: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hash: String,
+}
+
+/// The brushes that can be read; each one that cannot is left out with a warning.
+fn readable_brushes<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, BrushSettings>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Brush(BrushSettings),
+        Unreadable(serde::de::IgnoredAny),
+    }
+    let all = BTreeMap::<String, Entry>::deserialize(d)?;
+    Ok(all
+        .into_iter()
+        .filter_map(|(k, e)| match e {
+            Entry::Brush(b) => Some((k, b)),
+            Entry::Unreadable(_) => {
+                eprintln!("warning: the brush for node {k} could not be read and was left out");
+                None
+            }
+        })
+        .collect())
 }
 
 fn default_units() -> String {
@@ -124,6 +158,7 @@ impl Default for ProjectMeta {
             grade: String::new(),
             view: ViewMeta::default(),
             based_on: None,
+            brushes: BTreeMap::new(),
         }
     }
 }
@@ -309,6 +344,11 @@ impl Project {
             std::fs::write(&gi, "cache/\n")?;
         }
         self.meta.format = FORMAT_VERSION;
+        // Brushes of nodes since removed (an undo that brings one back gives it a new brush).
+        let nodes = &self.graph.nodes;
+        self.meta
+            .brushes
+            .retain(|k, _| k.parse().is_ok_and(|id| nodes.contains_key(&NodeId(id))));
         std::fs::write(dir.join("project.toml"), self.project_toml()?)?;
         std::fs::write(dir.join("graph.toml"), self.graph_toml()?)?;
         std::fs::write(dir.join("promoted.toml"), self.promoted_toml()?)?;
@@ -500,6 +540,160 @@ mod tests {
         q.save(dir.path()).unwrap();
         let g2 = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
         assert_eq!(g1, g2);
+    }
+
+    #[test]
+    fn painted_strokes_round_trip_through_graph_toml_and_history() {
+        use tir_core::{Falloff, Stroke, StrokeList, StrokeMode};
+        let mut p = sample();
+        let id = p.graph.alloc_id();
+        let node = Node {
+            id,
+            type_id: "paint_mask".into(),
+            params: Params::from([
+                (
+                    "strokes".to_string(),
+                    ParamValue::Strokes(StrokeList::default()),
+                ),
+                ("radius_m".to_string(), ParamValue::Float(150.0)),
+            ]),
+            pos: [0.0, 300.0],
+            bypass: false,
+            note: String::new(),
+            locked: false,
+        };
+        p.history
+            .apply(&mut p.graph, Action::AddNode { node })
+            .unwrap();
+        let strokes = [
+            Stroke {
+                mode: StrokeMode::Paint,
+                radius_m: 150.0,
+                strength: 1.0,
+                hardness: 0.3,
+                falloff: Falloff::Smooth,
+                points: vec![[1200.25, 800.5], [1300.0, 812.75], [1410.5, 840.0]],
+                breaks: vec![],
+            },
+            Stroke {
+                mode: StrokeMode::Erase,
+                radius_m: 60.0,
+                strength: 0.5,
+                hardness: 0.0,
+                falloff: Falloff::Sharp,
+                points: vec![[1300.0, 812.75]],
+                breaks: vec![],
+            },
+        ];
+        for s in strokes.clone() {
+            p.history
+                .apply(
+                    &mut p.graph,
+                    Action::AddStroke {
+                        node: id,
+                        stroke: s,
+                    },
+                )
+                .unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        p.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        assert!(text.contains("mode = \"erase\""), "{text}");
+        assert!(
+            text.contains(r#"points = "1200.25,800.5 1300,812.75 1410.5,840""#),
+            "one line per stroke: {text}"
+        );
+        let q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.graph, p.graph);
+        assert_eq!(
+            q.graph.nodes[&id].params["strokes"],
+            ParamValue::Strokes(StrokeList::new(strokes.to_vec()))
+        );
+        // The log holds each stroke once, not the whole list again, and replays.
+        let ops = std::fs::read_to_string(dir.path().join("history.jsonl")).unwrap();
+        assert_eq!(ops.matches(r#""op":"add_stroke""#).count(), 2);
+        assert_eq!(History::replay(&q.history.log, None).unwrap(), q.graph);
+        // Saving again is byte-identical.
+        let mut q = q;
+        q.save(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("graph.toml")).unwrap(),
+            text
+        );
+        // A graph from before Paint Mask loads unchanged and still has no strokes anywhere.
+        let old = sample().graph_toml().unwrap();
+        assert!(!old.contains("strokes"));
+        assert_eq!(graph_from_toml(&old).unwrap(), sample().graph);
+    }
+
+    #[test]
+    fn a_hand_edited_stroke_with_missing_or_bad_numbers_does_not_stop_the_graph_loading() {
+        let text = r#"
+next_id = 2
+
+[[nodes]]
+id = 1
+type = "paint_mask"
+
+[nodes.params]
+radius_m = 150.0
+
+[[nodes.params.strokes]]
+points = "10,20 30,40"
+
+[[nodes.params.strokes]]
+mode = "erase"
+points = "1;2"
+
+[[nodes.params.strokes]]
+mode = "smooth"
+radius_m = 80.0
+points = "5,5"
+"#;
+        let g = graph_from_toml(text).unwrap();
+        let list = g.nodes[&NodeId(1)].params["strokes"]
+            .strokes()
+            .unwrap()
+            .clone();
+        assert_eq!(list.len(), 2, "the unreadable stroke is left out");
+        assert_eq!(list.0[0].radius_m, tir_core::strokes::DEFAULT_RADIUS_M);
+        assert_eq!(list.0[0].strength, 1.0);
+        assert_eq!(list.0[1].radius_m, 80.0);
+        // The brush setting a graph from before the brush moved out still has is ignored.
+        assert!(g.nodes[&NodeId(1)].params.contains_key("radius_m"));
+    }
+
+    #[test]
+    fn unreadable_brushes_are_left_out_and_removed_nodes_lose_theirs_on_save() {
+        use tir_core::Falloff;
+        let mut p = sample();
+        let text = format!(
+            "{}\n[brushes.1]\nradius_m = 300.0\nfalloff = \"wobbly\"\n\n[brushes.2]\nradius_m = \"big\"\n\n[brushes.3]\nstrength = true\n",
+            p.project_toml().unwrap()
+        );
+        let meta: ProjectMeta = toml::from_str(&text).expect("the project still opens");
+        assert_eq!(meta.brushes.len(), 1, "{:?}", meta.brushes);
+        let b = meta.brushes["1"];
+        assert_eq!(b.radius_m, 300.0);
+        assert_eq!(
+            b.falloff,
+            Falloff::default(),
+            "an unknown edge reads as the default"
+        );
+        // Saving keeps the brushes of nodes in the graph and drops the rest.
+        p.meta.brushes = meta.brushes;
+        p.meta.brushes.insert("99".into(), Default::default());
+        p.meta
+            .brushes
+            .insert("not a node".into(), Default::default());
+        let undo = p.history.undo_depth();
+        let dir = tempfile::tempdir().unwrap();
+        p.save(dir.path()).unwrap();
+        assert_eq!(p.meta.brushes.keys().collect::<Vec<_>>(), ["1"]);
+        assert_eq!(p.history.undo_depth(), undo, "undo is untouched");
+        let back = Project::load(dir.path()).unwrap();
+        assert_eq!(back.meta.brushes, p.meta.brushes);
     }
 
     #[test]

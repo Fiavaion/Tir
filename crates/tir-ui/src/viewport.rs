@@ -7,7 +7,8 @@ use tir_core::{ColourField, Field};
 use tir_viewport::{Camera, Overlay, TerrainRenderer, ViewSettings};
 
 /// Backdrop behind text drawn over the terrain.
-const OVERLAY_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(14, 16, 20, 200);
+pub(crate) const OVERLAY_FILL: egui::Color32 =
+    egui::Color32::from_rgba_premultiplied(14, 16, 20, 200);
 
 pub struct ViewportWidget {
     device: wgpu::Device,
@@ -32,6 +33,13 @@ pub struct ViewportWidget {
     pub probe: Option<(f32, f32, f32, f32)>,
     /// After a reset, aim the camera at the terrain's mid height on the next upload.
     recentre: bool,
+    /// A brush is active: the left button paints instead of orbiting (Alt + drag orbits), and
+    /// the Mask view shows in this colour whatever overlay is chosen.
+    pub painting: Option<[f32; 3]>,
+    /// The mask last given to the renderer.
+    uploaded_mask: usize,
+    /// Pixels of the shown mask that changed in place since the last frame (x, y, w, h).
+    pub mask_patch: Option<[u32; 4]>,
 }
 
 impl ViewportWidget {
@@ -57,6 +65,9 @@ impl ViewportWidget {
             textured_requested: 0,
             probe: None,
             recentre: true,
+            painting: None,
+            uploaded_mask: 0,
+            mask_patch: None,
         }
     }
 
@@ -76,7 +87,7 @@ impl ViewportWidget {
         mask: Option<&Field>,
         water: Option<&Field>,
         material: Option<&crate::cook::MaterialLook>,
-    ) {
+    ) -> egui::Response {
         let avail = ui.available_size();
         let (rect, resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
@@ -85,8 +96,14 @@ impl ViewportWidget {
             ((rect.height() * ppp) as u32).max(8),
         );
 
-        // Input: left-drag orbits, right/middle-drag or shift-drag pans, scroll zooms.
-        if resp.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
+        // Input: left-drag orbits, right/middle-drag or shift-drag pans, scroll zooms. While a
+        // brush is active the left button paints, and Alt + left-drag orbits.
+        let alt = ui.input(|i| i.modifiers.alt);
+        let orbit = self.painting.is_none() || alt;
+        if orbit
+            && resp.dragged_by(egui::PointerButton::Primary)
+            && !ui.input(|i| i.modifiers.shift)
+        {
             let d = resp.drag_delta();
             if self.camera.two_d {
                 self.camera.pan(d.x, d.y);
@@ -115,26 +132,37 @@ impl ViewportWidget {
             }
         }
 
-        // Upload new data when the field changes.
+        // Upload new data when the field changes. A new mask alone is swapped in without the
+        // rest, and a brush's patch is copied in place.
+        let mask_ptr = mask.map(|m| m as *const Field as usize).unwrap_or(0);
         if let Some(f) = height {
             let ptr = f as *const Field as usize
                 ^ colour
                     .map(|c| c as *const ColourField as usize)
                     .unwrap_or(0)
-                ^ mask.map(|m| m as *const Field as usize).unwrap_or(0)
                 ^ water
                     .map(|m| (m as *const Field as usize) << 1)
                     .unwrap_or(0);
+            let patch = self.mask_patch.take();
             if ptr != self.uploaded_ptr {
                 self.terrain
                     .upload(&self.device, &self.queue, f, colour, mask, water);
                 self.uploaded_ptr = ptr;
+                self.uploaded_mask = mask_ptr;
                 self.dirty = true;
                 if self.recentre {
                     let (lo, hi) = self.terrain.height_range;
                     self.camera.target.y = (lo + hi) * 0.5;
                     self.recentre = false;
                 }
+            } else if mask_ptr != self.uploaded_mask {
+                self.terrain.set_mask(&self.device, &self.queue, mask);
+                self.uploaded_mask = mask_ptr;
+                self.dirty = true;
+            } else if let (Some(r), Some(m)) = (patch, mask)
+                && self.terrain.write_mask_rect(&self.queue, m, r)
+            {
+                self.dirty = true;
             }
         }
 
@@ -197,6 +225,11 @@ impl ViewportWidget {
             let (tex, w, h) = self.target.as_ref().unwrap();
             let view = tex.create_view(&Default::default());
             let mut enc = self.device.create_command_encoder(&Default::default());
+            let mut settings = self.settings.clone();
+            if let Some(c) = self.painting {
+                settings.overlay = Overlay::Mask;
+                settings.mask_colour = c;
+            }
             self.terrain.render(
                 &self.device,
                 &self.queue,
@@ -205,7 +238,7 @@ impl ViewportWidget {
                 *w,
                 *h,
                 &self.camera,
-                &self.settings,
+                &settings,
             );
             self.queue.submit([enc.finish()]);
             // Draw again next frame while material textures are still being copied.
@@ -253,7 +286,7 @@ impl ViewportWidget {
                 ));
             }
         }
-        if let Some(t) = probe_text {
+        if let Some(t) = probe_text.filter(|_| self.painting.is_none()) {
             resp.clone().on_hover_ui_at_pointer(|ui| {
                 ui.monospace(t);
             });
@@ -301,6 +334,24 @@ impl ViewportWidget {
             .show(&mut child, |ui| {
                 ui.horizontal(|ui| self.toolbar(ui));
             });
+        resp
+    }
+
+    /// Copy the whole mask again next frame, even if it looks like the same one: a brush
+    /// stroke's mask is new memory that may sit where an old one was.
+    pub fn reload_mask(&mut self) {
+        self.uploaded_mask = 0;
+        self.mask_patch = None;
+    }
+
+    /// The cooked surface as the viewport draws it (for picking), if there is one.
+    pub fn surface(&self) -> Option<tir_viewport::Surface<'_>> {
+        let f = self.terrain.field.as_ref()?;
+        Some(tir_viewport::Surface {
+            field: f,
+            range: self.terrain.height_range,
+            exaggeration: self.settings.exaggeration,
+        })
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {

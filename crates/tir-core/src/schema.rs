@@ -1,6 +1,7 @@
 //! Node and parameter schemas. Every parameter is in world units (PRD T8).
 
 use crate::field::DataKind;
+use crate::strokes::StrokeList;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -57,6 +58,8 @@ pub enum ParamKind {
     Text {
         default: String,
     },
+    /// Painted strokes in world metres (Paint Mask); edited in the viewport, not by a widget.
+    Strokes,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,6 +69,10 @@ pub struct ParamSchema {
     pub help: String,
     pub unit: Unit,
     pub kind: ParamKind,
+    /// A setting that never changes what the node makes (a brush size, a layer's name or
+    /// colour): it is left out of the cache key, so changing it recooks nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub display_only: bool,
 }
 
 impl ParamSchema {
@@ -89,6 +96,7 @@ impl ParamSchema {
                 default,
                 log: false,
             },
+            display_only: false,
         }
     }
     pub fn log(mut self) -> Self {
@@ -104,6 +112,7 @@ impl ParamSchema {
             help: help.into(),
             unit: Unit::None,
             kind: ParamKind::Int { min, max, default },
+            display_only: false,
         }
     }
     pub fn boolean(name: &str, label: &str, help: &str, default: bool) -> Self {
@@ -113,6 +122,7 @@ impl ParamSchema {
             help: help.into(),
             unit: Unit::None,
             kind: ParamKind::Bool { default },
+            display_only: false,
         }
     }
     pub fn enumeration(
@@ -131,6 +141,7 @@ impl ParamSchema {
                 options: options.iter().map(|s| s.to_string()).collect(),
                 default,
             },
+            display_only: false,
         }
     }
     pub fn seed(name: &str) -> Self {
@@ -140,6 +151,7 @@ impl ParamSchema {
             help: "Changes the random pattern without changing its character.".into(),
             unit: Unit::None,
             kind: ParamKind::Seed { default: 1 },
+            display_only: false,
         }
     }
     /// A seed with its own help and default (a node whose pattern was fixed before it had a
@@ -160,7 +172,23 @@ impl ParamSchema {
             kind: ParamKind::Text {
                 default: default.into(),
             },
+            display_only: false,
         }
+    }
+    pub fn strokes(name: &str, label: &str, help: &str) -> Self {
+        ParamSchema {
+            name: name.into(),
+            label: label.into(),
+            help: help.into(),
+            unit: Unit::None,
+            kind: ParamKind::Strokes,
+            display_only: false,
+        }
+    }
+    /// Mark as a setting that never changes what the node makes (see `display_only`).
+    pub fn display_only(mut self) -> Self {
+        self.display_only = true;
+        self
     }
 
     pub fn default_value(&self) -> ParamValue {
@@ -171,6 +199,7 @@ impl ParamSchema {
             ParamKind::Enum { options, default } => ParamValue::Enum(options[*default].clone()),
             ParamKind::Seed { default } => ParamValue::Int(*default as i32),
             ParamKind::Text { default } => ParamValue::Text(default.clone()),
+            ParamKind::Strokes => ParamValue::Strokes(StrokeList::default()),
         }
     }
 
@@ -205,6 +234,7 @@ impl ParamSchema {
             (ParamKind::Enum { options, .. }, ParamValue::Text(s)) if options.contains(&s) => {
                 ParamValue::Enum(s)
             }
+            (ParamKind::Strokes, ParamValue::Strokes(l)) => ParamValue::Strokes(l.sanitised()),
             _ => self.default_value(),
         }
     }
@@ -218,6 +248,8 @@ pub enum ParamValue {
     Float(f32),
     Enum(String),
     Text(String),
+    /// Painted strokes (a list of tables in graph.toml, so it never reads as another kind).
+    Strokes(StrokeList),
 }
 
 impl ParamValue {
@@ -243,6 +275,24 @@ impl ParamValue {
             ParamValue::Int(x) => *x != 0,
             ParamValue::Float(x) => *x != 0.0,
             _ => false,
+        }
+    }
+    /// The strokes, or none for any other kind of value.
+    pub fn strokes(&self) -> Option<&StrokeList> {
+        match self {
+            ParamValue::Strokes(l) => Some(l),
+            _ => None,
+        }
+    }
+    /// The value in plain words for the assistant and the plan list; strokes are counted,
+    /// never listed point by point.
+    pub fn describe(&self) -> String {
+        match self {
+            ParamValue::Float(x) => format!("{x}"),
+            ParamValue::Int(x) => format!("{x}"),
+            ParamValue::Bool(x) => format!("{x}"),
+            ParamValue::Enum(s) | ParamValue::Text(s) => s.clone(),
+            ParamValue::Strokes(l) => l.summary(),
         }
     }
     pub fn as_str(&self) -> &str {
@@ -275,6 +325,10 @@ impl ParamValue {
                 out.push(4);
                 out.extend_from_slice(s.as_bytes());
                 out.push(0)
+            }
+            ParamValue::Strokes(l) => {
+                out.push(5);
+                l.hash_bytes(out)
             }
         }
     }

@@ -15,6 +15,7 @@ pub mod material;
 pub mod node;
 pub mod promoted;
 pub mod schema;
+pub mod strokes;
 
 pub use action::{Action, History, LogEntry, plan_edits_locked};
 pub use cook::{CookTarget, Engine, EngineStats};
@@ -24,3 +25,4 @@ pub use material::{Blend, LayerMask, MaterialLayer, Materials};
 pub use node::{CancelToken, CookCtx, CookError, NodeImpl, Registry};
 pub use promoted::{Promoted, Section};
 pub use schema::{NodeSchema, ParamKind, ParamSchema, ParamValue, Params, PinSchema, Unit};
+pub use strokes::{BrushSettings, Falloff, Stroke, StrokeList, StrokeMode};

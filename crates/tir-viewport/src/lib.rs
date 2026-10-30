@@ -3,6 +3,7 @@
 //! so the same code drives the egui viewport and the headless screenshot test.
 
 mod material;
+mod pick;
 
 pub use material::{
     FAR_END_M, FAR_START_M, FAR_TILING_FACTOR, LayerLook, LayerTexture, MACRO_SIZE_M,
@@ -10,8 +11,10 @@ pub use material::{
 };
 
 use bytemuck::{Pod, Zeroable};
+pub use glam;
 use glam::camera::rh::{proj::directx as proj, view};
 use glam::{Mat4, Vec3};
+pub use pick::Surface;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use tir_core::{ColourField, Field};
@@ -28,6 +31,7 @@ struct Uniforms {
     flags: [f32; 4],
     eye: [f32; 4],
     look: [f32; 4],
+    mask_col: [f32; 4],
 }
 
 /// One material layer in the shader's uniform block (`MatLayer` in terrain.wgsl).
@@ -204,6 +208,21 @@ impl Camera {
         }
     }
 
+    /// The ray through a normalised screen point (−1..1, y up): its start on the near plane and
+    /// its unit direction.
+    pub fn ray(&self, ndc: [f32; 2], aspect: f32) -> (Vec3, Vec3) {
+        let inv = self.view_proj(aspect).inverse();
+        let near = inv.project_point3(Vec3::new(ndc[0], ndc[1], 0.0));
+        let far = inv.project_point3(Vec3::new(ndc[0], ndc[1], 1.0));
+        (near, (far - near).normalize_or_zero())
+    }
+
+    /// Where a viewport point lands on the screen (−1..1, y up), if it is in front of the camera.
+    pub fn project(&self, p: Vec3, aspect: f32) -> Option<[f32; 2]> {
+        let c = self.view_proj(aspect) * p.extend(1.0);
+        (c.w > 1e-6).then(|| [c.x / c.w, c.y / c.w])
+    }
+
     /// Unproject a normalised screen point (−1..1) onto the terrain plane y=0 in world metres.
     pub fn ground_point(&self, ndc_x: f32, ndc_y: f32, aspect: f32) -> Option<(f32, f32)> {
         let inv = self.view_proj(aspect).inverse();
@@ -240,6 +259,8 @@ pub struct ViewSettings {
     pub fog: f32,
     /// Show the material's real tiled textures; off shows each layer's mean colour.
     pub textured: bool,
+    /// The Mask view's colour (0..1), such as a painted layer's own colour.
+    pub mask_colour: [f32; 3],
 }
 
 impl Default for ViewSettings {
@@ -258,9 +279,13 @@ impl Default for ViewSettings {
             ambient_occlusion: true,
             fog: 0.000012,
             textured: true,
+            mask_colour: MASK_COLOUR,
         }
     }
 }
+
+/// The Mask view's usual colour.
+pub const MASK_COLOUR: [f32; 3] = [1.0, 0.85, 0.1];
 
 pub struct TerrainRenderer {
     pipeline: wgpu::RenderPipeline,
@@ -640,6 +665,60 @@ impl TerrainRenderer {
         self.field = Some(height.clone());
     }
 
+    /// Show `mask` in the Mask view (or none), leaving everything else as it is: cheaper than
+    /// [`Self::upload`], which also recomputes the ambient occlusion.
+    pub fn set_mask(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mask: Option<&Field>) {
+        self.has_mask = mask.is_some();
+        let Some(m) = mask else {
+            return;
+        };
+        let size = self.mask_tex.size();
+        if (size.width, size.height) != (m.w, m.h) {
+            self.mask_tex = make_tex(device, m.w, m.h, wgpu::TextureFormat::R32Float);
+            self.rebind(device);
+        }
+        write_f32(queue, &self.mask_tex, m.w, m.h, &m.data);
+    }
+
+    /// Copy the pixels `x0..x0 + w` × `y0..y0 + h` of `mask` into the Mask view's texture,
+    /// which must already hold a mask of its size (a brush stroke's patch). False when it
+    /// does not, and nothing was copied.
+    pub fn write_mask_rect(&mut self, queue: &wgpu::Queue, mask: &Field, rect: [u32; 4]) -> bool {
+        let [x0, y0, w, h] = rect;
+        let size = self.mask_tex.size();
+        if !self.has_mask
+            || (size.width, size.height) != (mask.w, mask.h)
+            || w == 0
+            || h == 0
+            || x0 + w > mask.w
+            || y0 + h > mask.h
+        {
+            return false;
+        }
+        let start = (y0 * mask.w + x0) as usize;
+        let end = ((y0 + h - 1) * mask.w + x0 + w) as usize;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.mask_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&mask.data[start..end]),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(mask.w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        true
+    }
+
     fn rebind(&mut self, device: &wgpu::Device) {
         self.bind_group = make_bind_group(
             device,
@@ -914,6 +993,12 @@ impl TerrainRenderer {
                 snow,
                 settings.shadows as u32 as f32,
                 settings.ambient_occlusion as u32 as f32,
+            ],
+            mask_col: [
+                settings.mask_colour[0],
+                settings.mask_colour[1],
+                settings.mask_colour[2],
+                0.0,
             ],
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
@@ -1322,6 +1407,79 @@ mod tests {
             .unwrap();
         assert!(img2.chunks(4).any(|p| p[0] < 60), "no contour pixels");
         assert!((r.probe(1000.0, 1000.0).unwrap().0 - f.sample(64.0, 64.0)).abs() < 1.0);
+    }
+
+    /// What one frame of painting costs on the GPU at the 1009² preview: a brush patch copied
+    /// into the mask, the terrain drawn at 1600 × 1000 and waited for, plus picking the surface
+    /// under the pointer. Run with `cargo test --release -p tir-viewport painting_frame_cost --
+    /// --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn painting_frame_cost_at_1009() {
+        let Ok(gpu) = tir_hal::GpuBackend::new() else {
+            eprintln!("no GPU; skipping");
+            return;
+        };
+        let extent = Extent::square(4096.0);
+        let res = 1009;
+        let f = Field::from_fn(res, res, extent, |x, y| {
+            ((x as f32 * 0.02).sin() + (y as f32 * 0.015).cos()) * 300.0 + 600.0
+        });
+        let mut mask = Field::new(res, res, extent);
+        let mut r = TerrainRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        r.upload(&gpu.device, &gpu.queue, &f, None, Some(&mask), None);
+        let (w, h) = (1600, 1000);
+        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let cam = Camera::for_terrain(4096.0, 600.0);
+        let s = ViewSettings {
+            overlay: Overlay::Mask,
+            ..Default::default()
+        };
+        let surface = Surface::new(&f, 1.0);
+        let frames = 120;
+        let mut pick_ms = 0.0;
+        let t0 = std::time::Instant::now();
+        for i in 0..frames {
+            let tp = std::time::Instant::now();
+            let hit = surface.pick(&cam, [-0.5 + i as f32 / frames as f32, 0.0], 1.6);
+            pick_ms += tp.elapsed().as_secs_f64() * 1e3;
+            assert!(hit.is_some());
+            // An 80 × 80 patch, as a 150 m brush makes on a 4096 m map at 1009².
+            let x0 = 100 + i * 6;
+            for y in 400..480 {
+                for x in x0..x0 + 80 {
+                    mask.set(x, y, 1.0);
+                }
+            }
+            assert!(r.write_mask_rect(&gpu.queue, &mask, [x0, 400, 80, 80]));
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            r.render(&gpu.device, &gpu.queue, &mut enc, &view, w, h, &cam, &s);
+            gpu.queue.submit([enc.finish()]);
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+        }
+        let per = t0.elapsed().as_secs_f64() * 1e3 / frames as f64;
+        eprintln!(
+            "frame: {per:.2} ms ({:.0} fps); pick {:.3} ms",
+            1e3 / per,
+            pick_ms / frames as f64
+        );
+        assert!(per < 20.0, "{per} ms a frame");
     }
 
     /// A texture of `role` filled by `px(x, y)` (RGBA8).
