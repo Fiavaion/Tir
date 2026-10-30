@@ -1,5 +1,10 @@
 # Tír — status (30 Oct 2026, morning hand-off)
 
+
+## Next: Advanced mode plan (30 Oct 2026)
+
+Presets as building blocks, groups, masks, Paint Mask, Paths and Direction, and a third mode: see [ADVANCED-PLAN.md](ADVANCED-PLAN.md). Phase 1 (presets) comes first, after the Hoodoo erosion fix and an app rebuild.
+
 ## For Mark this morning
 
 **Decisions that need you**
