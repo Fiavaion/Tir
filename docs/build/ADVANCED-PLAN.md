@@ -69,7 +69,7 @@ The heavy lifting happens here, once.
      - rasterise identically at preview and at 8129² build size.
    - Painted masks are not stored as images, so they never go blurry or change with resolution.
    - **As built (phase 4):** radius, strength, edge and hardness are stored once per stroke, not per point. Mouse input has no pressure, so every point of a stroke has the same brush; one set per stroke keeps a stroke to one readable line in `graph.toml`. Per-point values can be added later, with serde defaults, if pen pressure arrives.
-   - The brush the next stroke uses is not in the graph: it is kept per Paint Mask with the project's view settings in `project.toml`, so changing it is neither an undo step nor an unsaved change. The layer's name and colour stay node parameters, since they label the mask.
+   - The brush the next stroke uses is not in the graph: it is kept per Paint Mask with the project's view settings in `project.toml`, so changing it is not an undo step; like anything written to the project's files, a real change leaves the project unsaved until it is saved. The layer's name and colour stay node parameters, since they label the mask.
 4. **Paths are vectors too.**
    - A path is a polyline smoothed as a centripetal Catmull–Rom curve (Yuksel et al. 2011).
    - Each point has a width (m) and a height or depth (m).

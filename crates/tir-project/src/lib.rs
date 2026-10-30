@@ -86,9 +86,14 @@ pub struct ProjectMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub based_on: Option<BasedOn>,
     /// Each Paint Mask's brush, by node id: what it paints with next. Kept with the view, not
-    /// in the graph, so changing the brush is neither an undo step nor an unsaved change; it
-    /// is written whenever the project is saved.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// in the graph, so changing the brush is not an undo step. An entry that cannot be read
+    /// (from a newer Tír, or edited by hand) is left out rather than stopping the project
+    /// opening; entries for nodes no longer in the graph are dropped on save.
+    #[serde(
+        default,
+        deserialize_with = "readable_brushes",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub brushes: BTreeMap<String, BrushSettings>,
 }
 
@@ -103,6 +108,29 @@ pub struct BasedOn {
     pub version: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hash: String,
+}
+
+/// The brushes that can be read; each one that cannot is left out with a warning.
+fn readable_brushes<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, BrushSettings>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Brush(BrushSettings),
+        Unreadable(serde::de::IgnoredAny),
+    }
+    let all = BTreeMap::<String, Entry>::deserialize(d)?;
+    Ok(all
+        .into_iter()
+        .filter_map(|(k, e)| match e {
+            Entry::Brush(b) => Some((k, b)),
+            Entry::Unreadable(_) => {
+                eprintln!("warning: the brush for node {k} could not be read and was left out");
+                None
+            }
+        })
+        .collect())
 }
 
 fn default_units() -> String {
@@ -316,6 +344,11 @@ impl Project {
             std::fs::write(&gi, "cache/\n")?;
         }
         self.meta.format = FORMAT_VERSION;
+        // Brushes of nodes since removed (an undo that brings one back gives it a new brush).
+        let nodes = &self.graph.nodes;
+        self.meta
+            .brushes
+            .retain(|k, _| k.parse().is_ok_and(|id| nodes.contains_key(&NodeId(id))));
         std::fs::write(dir.join("project.toml"), self.project_toml()?)?;
         std::fs::write(dir.join("graph.toml"), self.graph_toml()?)?;
         std::fs::write(dir.join("promoted.toml"), self.promoted_toml()?)?;
@@ -629,6 +662,38 @@ points = "5,5"
         assert_eq!(list.0[1].radius_m, 80.0);
         // The brush setting a graph from before the brush moved out still has is ignored.
         assert!(g.nodes[&NodeId(1)].params.contains_key("radius_m"));
+    }
+
+    #[test]
+    fn unreadable_brushes_are_left_out_and_removed_nodes_lose_theirs_on_save() {
+        use tir_core::Falloff;
+        let mut p = sample();
+        let text = format!(
+            "{}\n[brushes.1]\nradius_m = 300.0\nfalloff = \"wobbly\"\n\n[brushes.2]\nradius_m = \"big\"\n\n[brushes.3]\nstrength = true\n",
+            p.project_toml().unwrap()
+        );
+        let meta: ProjectMeta = toml::from_str(&text).expect("the project still opens");
+        assert_eq!(meta.brushes.len(), 1, "{:?}", meta.brushes);
+        let b = meta.brushes["1"];
+        assert_eq!(b.radius_m, 300.0);
+        assert_eq!(
+            b.falloff,
+            Falloff::default(),
+            "an unknown edge reads as the default"
+        );
+        // Saving keeps the brushes of nodes in the graph and drops the rest.
+        p.meta.brushes = meta.brushes;
+        p.meta.brushes.insert("99".into(), Default::default());
+        p.meta
+            .brushes
+            .insert("not a node".into(), Default::default());
+        let undo = p.history.undo_depth();
+        let dir = tempfile::tempdir().unwrap();
+        p.save(dir.path()).unwrap();
+        assert_eq!(p.meta.brushes.keys().collect::<Vec<_>>(), ["1"]);
+        assert_eq!(p.history.undo_depth(), undo, "undo is untouched");
+        let back = Project::load(dir.path()).unwrap();
+        assert_eq!(back.meta.brushes, p.meta.brushes);
     }
 
     #[test]

@@ -9,8 +9,9 @@
 //! Nothing touches the project until then, so a cancelled or empty stroke leaves no trace.
 //!
 //! The brush itself (radius, strength, edge, hardness) is not in the graph: it is kept per
-//! node with the project's view settings, so changing it is neither an undo step nor an
-//! unsaved change. Each stroke records the brush it was drawn with.
+//! node with the project's view settings, so changing it is not an undo step (it is unsaved
+//! until the project is saved, like everything written to the project's files). Each stroke
+//! records the brush it was drawn with.
 
 use crate::{Core, Mode};
 use egui::{Pos2, Rect, Response};
@@ -76,10 +77,15 @@ pub(crate) fn brush_settings(core: &Core, id: NodeId) -> BrushSettings {
         .unwrap_or_default()
 }
 
-/// Change node `id`'s brush. Saved with the project's view settings; not an undo step and
-/// not an unsaved change, since the terrain is untouched.
+/// Change node `id`'s brush. It is saved in project.toml, so a real change is unsaved until
+/// the project is saved; it is not an undo step, since the terrain is untouched. Setting the
+/// brush it already has changes nothing.
 pub(crate) fn set_brush_settings(core: &mut Core, id: NodeId, s: BrushSettings) {
+    if brush_settings(core, id) == s {
+        return;
+    }
     core.project.meta.brushes.insert(id.0.to_string(), s);
+    core.mark_changed();
 }
 
 /// The brush node `id` paints with now, in `mode` (no points yet).
@@ -87,11 +93,49 @@ pub(crate) fn brush_of(core: &Core, id: NodeId, mode: StrokeMode) -> Stroke {
     brush_settings(core, id).stroke(mode)
 }
 
-/// Whether a cook result may be shown: a stroke's quick low-resolution look only while that
-/// stroke is being painted. One arriving after the stroke ended would otherwise stay on screen
-/// as if it were the finished cook.
-pub(crate) fn keep_cook_result(live: bool, painting: bool) -> bool {
-    !live || painting
+/// A cook result has arrived (revision `rev`, a quick cook when `live`; the app has shown
+/// revision `cooked_rev`): note a quick cook's return, and say whether to show it. A stroke's
+/// quick low-resolution look is shown only while that stroke is painted; one arriving after
+/// the stroke ended would otherwise stay on screen as if it were the finished cook.
+pub(crate) fn take_cook_result(
+    paint: &mut PaintState,
+    rev: u64,
+    cooked_rev: u64,
+    live: bool,
+) -> bool {
+    if live {
+        paint.live_cook_returned();
+    }
+    show_cook_result(rev, cooked_rev, live, paint.painting())
+}
+
+/// See [`take_cook_result`].
+fn show_cook_result(rev: u64, cooked_rev: u64, live: bool, painting: bool) -> bool {
+    rev >= cooked_rev && (!live || painting)
+}
+
+/// What the app does with a frame's brush outcome: a stroke starting or ending reloads the
+/// whole mask (returned true), a patch is added to `patch`, and a stroke that ended after a
+/// quick cook sets `force_full_cook`. Returns whether to send a quick cook too, as the second
+/// value.
+pub(crate) fn note_outcome(
+    out: &BrushOutcome,
+    patch: &mut Option<[u32; 4]>,
+    force_full_cook: &mut bool,
+) -> (bool, bool) {
+    let reload = out.started || out.ended;
+    if reload {
+        *patch = None;
+    } else if let Some(p) = out.patch {
+        *patch = Some(match *patch {
+            Some(q) => union(p, q),
+            None => p,
+        });
+    }
+    if out.full_cook {
+        *force_full_cook = true;
+    }
+    (reload, out.live_cook)
 }
 
 /// The point on the surface under screen position `pos` in the viewport `rect`, in the
@@ -204,20 +248,75 @@ pub(crate) struct BrushView<'a> {
     pub now: f64,
 }
 
-/// The low-resolution terrain cook during a stroke runs at most this often, seconds, and never
-/// more often than the last one took.
+/// The low-resolution terrain cook during a stroke is sent at most this often, seconds.
 const LIVE_COOK_EVERY: f64 = 0.12;
+/// A quick cook not back after this long was dropped by the worker (a newer request cancels
+/// the one running): another may be sent.
+const LIVE_COOK_LOST_AFTER: f64 = 2.0;
+
+/// When to send the quick low-resolution cook while a stroke is painted. Never while one is
+/// still out: the worker cancels a running cook for a newer one, so on a heavy graph sending
+/// on a timer would cancel every cook before it finished and none would ever show. Waiting
+/// for each to come back keeps them as frequent as the graph allows.
+#[derive(Clone, Debug)]
+pub(crate) struct LiveCooks {
+    last_sent: f64,
+    /// When the quick cook still out was sent.
+    in_flight_since: Option<f64>,
+    /// A quick cook was sent for the stroke being painted.
+    sent_this_stroke: bool,
+}
+
+impl Default for LiveCooks {
+    fn default() -> Self {
+        LiveCooks {
+            last_sent: f64::NEG_INFINITY,
+            in_flight_since: None,
+            sent_this_stroke: false,
+        }
+    }
+}
+
+impl LiveCooks {
+    /// Send one now (at `now`, seconds), given whether the mask changed since the last one.
+    pub fn ready(&self, now: f64, changed: bool) -> bool {
+        changed
+            && now - self.last_sent >= LIVE_COOK_EVERY
+            && self
+                .in_flight_since
+                .is_none_or(|t| now - t >= LIVE_COOK_LOST_AFTER)
+    }
+
+    pub fn sent(&mut self, now: f64) {
+        self.last_sent = now;
+        self.in_flight_since = Some(now);
+        self.sent_this_stroke = true;
+    }
+
+    /// A quick cook's result came back.
+    pub fn returned(&mut self) {
+        self.in_flight_since = None;
+    }
+
+    #[cfg(test)]
+    pub fn in_flight(&self) -> bool {
+        self.in_flight_since.is_some()
+    }
+
+    /// The stroke ended: true when a quick cook was sent for it, so the full cook must follow.
+    pub fn stroke_ended(&mut self) -> bool {
+        self.in_flight_since = None;
+        std::mem::take(&mut self.sent_this_stroke)
+    }
+}
 
 pub(crate) struct PaintState {
     pub tool: StrokeMode,
     session: Option<Session>,
     committed: Option<Committed>,
-    last_live: f64,
+    /// The mask changed since the last quick cook was sent.
     live_dirty: bool,
-    /// A quick cook was sent during the stroke being painted.
-    live_sent: bool,
-    /// How long the last quick cook took, seconds.
-    live_took: f64,
+    live: LiveCooks,
     /// The brush centre on the surface (viewport frame) under the pointer.
     pub hover: Option<Vec3>,
 }
@@ -228,10 +327,8 @@ impl Default for PaintState {
             tool: StrokeMode::Paint,
             session: None,
             committed: None,
-            last_live: f64::NEG_INFINITY,
             live_dirty: false,
-            live_sent: false,
-            live_took: 0.0,
+            live: LiveCooks::default(),
             hover: None,
         }
     }
@@ -321,17 +418,12 @@ impl PaintState {
     /// sent for it, so the full cook must follow.
     pub fn cancel(&mut self) -> bool {
         self.session = None;
-        std::mem::take(&mut self.live_sent)
+        self.live.stroke_ended()
     }
 
-    /// A quick cook came back after `secs`: the next waits at least that long.
-    pub fn live_cook_took(&mut self, secs: f64) {
-        self.live_took = secs.max(0.0);
-    }
-
-    /// Seconds between quick cooks now.
-    pub fn live_interval(&self) -> f64 {
-        LIVE_COOK_EVERY.max(self.live_took)
+    /// A quick cook's result came back: the next may be sent.
+    pub fn live_cook_returned(&mut self) {
+        self.live.returned();
     }
 
     /// One frame of brush input on the viewport's response `resp`, for Paint Mask `node`.
@@ -399,7 +491,7 @@ impl PaintState {
                     input: StrokeInput::default(),
                 });
                 self.live_dirty = false;
-                self.live_sent = false;
+                self.live.stroke_ended();
                 out.started = true;
                 out.patch = self.add_point(start, view);
             }
@@ -420,17 +512,16 @@ impl PaintState {
                     None => r,
                 });
             }
-            if self.live_dirty && view.now - self.last_live >= self.live_interval() {
+            if self.live.ready(view.now, self.live_dirty) {
                 self.live_dirty = false;
-                self.live_sent = true;
-                self.last_live = view.now;
+                self.live.sent(view.now);
                 out.live_cook = true;
             }
             return out;
         }
         // Let go: the stroke becomes one undo step, unless it changed nothing.
         out.ended = true;
-        out.full_cook = std::mem::take(&mut self.live_sent);
+        out.full_cook = self.live.stroke_ended();
         let s = self.session.take().expect("a stroke");
         let changed = s.paint.changed();
         let (stroke, field) = s.paint.finish();
@@ -822,12 +913,8 @@ mod tests {
         assert!(!core.is_dirty());
         // A result from that quick cook arriving now is not shown; a full one is.
         assert!(!state.painting());
-        assert!(!keep_cook_result(true, state.painting()));
-        assert!(keep_cook_result(false, state.painting()));
-        assert!(
-            keep_cook_result(true, true),
-            "while painting it is the live look"
-        );
+        assert!(!take_cook_result(&mut state, 1, 1, true));
+        assert!(take_cook_result(&mut state, 1, 1, false));
         // A stroke that is added asks for the full cook too (its undo step also does). Each
         // gesture here restarts egui's clock, so it gets a fresh brush.
         let mut state = PaintState::default();
@@ -857,30 +944,107 @@ mod tests {
     }
 
     #[test]
-    fn quick_cooks_wait_at_least_as_long_as_the_last_one_took() {
+    fn quick_cooks_wait_for_the_one_out_so_a_slow_graph_still_shows_them() {
+        // A continuous 3 s drag at 60 frames a second, the mask changing every frame, against
+        // a worker whose quick cook takes 250 ms and is lost if another request arrives first.
+        let mut live = LiveCooks::default();
+        let (mut sent, mut landed, mut lost) = (0, 0, 0);
+        let mut running: Option<f64> = None;
+        for frame in 0..180 {
+            let now = frame as f64 / 60.0;
+            if running.is_some_and(|t| now - t >= 0.25) {
+                running = None;
+                live.returned();
+                landed += 1;
+            }
+            if live.ready(now, true) {
+                if running.is_some() {
+                    lost += 1;
+                }
+                running = Some(now);
+                live.sent(now);
+                sent += 1;
+            }
+        }
+        assert_eq!(lost, 0, "never cancels its own quick cook");
+        assert!(landed >= 10, "{landed} of {sent} quick looks shown");
+        // A fast graph is held to the floor; nothing is sent without a change.
+        let mut fast = LiveCooks::default();
+        assert!(!fast.ready(0.0, false));
+        fast.sent(0.0);
+        fast.returned();
+        assert!(!fast.ready(LIVE_COOK_EVERY * 0.5, true));
+        assert!(fast.ready(LIVE_COOK_EVERY, true));
+        // A quick cook that never comes back (cancelled by another request) does not stop
+        // the next for long.
+        let mut stuck = LiveCooks::default();
+        stuck.sent(0.0);
+        assert!(stuck.in_flight());
+        assert!(!stuck.ready(1.0, true));
+        assert!(stuck.ready(LIVE_COOK_LOST_AFTER, true));
+        // The stroke's end forgets it, and says the full cook is owed.
+        assert!(stuck.stroke_ended());
+        assert!(!stuck.in_flight() && !stuck.stroke_ended());
+    }
+
+    #[test]
+    fn the_app_shows_a_quick_cook_only_while_its_stroke_is_painted() {
         let (mut core, node, height, cam) = setup(Mode::Advanced);
         let mut state = PaintState::default();
-        assert_eq!(state.live_interval(), LIVE_COOK_EVERY);
-        state.live_cook_took(10.0);
-        assert_eq!(state.live_interval(), 10.0);
-        let o = drag(
-            &mut core,
-            &mut state,
-            node,
-            &height,
-            &cam,
-            [0.2, 0.5],
-            [0.8, 0.5],
-            egui::Modifiers::NONE,
-            None,
+        // Not painting: a quick result is dropped, a full one shown, an older one dropped.
+        assert!(!take_cook_result(&mut state, 5, 5, true));
+        assert!(take_cook_result(&mut state, 5, 5, false));
+        assert!(!take_cook_result(&mut state, 4, 5, false));
+        for (rev, cooked, live, painting, show) in [
+            (5, 5, true, true, true),
+            (5, 5, true, false, false),
+            (5, 5, false, false, true),
+            (5, 5, false, true, true),
+            (4, 5, true, true, false),
+            (4, 5, false, false, false),
+            (6, 5, false, false, true),
+        ] {
+            assert_eq!(
+                show_cook_result(rev, cooked, live, painting),
+                show,
+                "rev {rev} over {cooked}, live {live}, painting {painting}"
+            );
+        }
+        // While a stroke is painted, its quick result is shown and frees the next one.
+        let path: Vec<[f32; 2]> = (0..12).map(|i| [0.2 + i as f32 * 0.05, 0.5]).collect();
+        let g = Gesture {
+            path: &path[..4],
+            modifiers: egui::Modifiers::NONE,
+            escape_at: None,
+        };
+        let o = drag_through(&mut core, &mut state, node, &height, &cam, &g, None);
+        assert!(o.iter().any(|o| o.live_cook));
+        assert!(!state.painting(), "the gesture let go");
+        assert!(
+            !state.live.in_flight(),
+            "the stroke's end forgets the quick cook out"
         );
-        assert_eq!(o.iter().filter(|o| o.live_cook).count(), 1, "one in 0.8 s");
-        state.live_cook_took(0.01);
-        assert_eq!(
-            state.live_interval(),
-            LIVE_COOK_EVERY,
-            "never faster than the floor"
-        );
+        // The app's handling of the outcomes: patches gather, a start or end reloads the mask,
+        // an end after a quick cook forces the full cook.
+        let mut patch = None;
+        let mut force = false;
+        let mut reloads = 0;
+        let mut lives = 0;
+        for out in &o {
+            let (reload, live) = note_outcome(out, &mut patch, &mut force);
+            reloads += reload as u32;
+            lives += live as u32;
+        }
+        assert_eq!(reloads, 2, "the start and the end");
+        assert!(lives >= 1);
+        assert!(force, "the stroke ended after a quick cook");
+        let mut patch = Some([0, 0, 2, 2]);
+        let grow = BrushOutcome {
+            patch: Some([4, 4, 2, 2]),
+            ..Default::default()
+        };
+        note_outcome(&grow, &mut patch, &mut force);
+        assert_eq!(patch, Some([0, 0, 6, 6]));
     }
 
     #[test]
@@ -1128,7 +1292,7 @@ mod tests {
     }
 
     #[test]
-    fn the_brush_is_kept_with_the_view_and_is_no_edit() {
+    fn the_brush_is_saved_with_the_view_but_is_no_undo_step() {
         let (mut core, node, _, _) = setup(Mode::Advanced);
         let cook_rev = core.cook_rev;
         let depth = core.project.history.undo_depth();
@@ -1138,10 +1302,20 @@ mod tests {
             hardness: 0.1,
             falloff: Falloff::Sharp,
         };
+        // The brush it already has: nothing to save.
+        set_brush_settings(&mut core, node, BrushSettings::default());
+        assert!(!core.is_dirty());
+        assert!(core.project.meta.brushes.is_empty());
         set_brush_settings(&mut core, node, brush);
         assert_eq!(core.project.history.undo_depth(), depth, "not an undo step");
-        assert!(!core.is_dirty(), "the terrain is untouched");
+        assert!(
+            core.is_dirty(),
+            "it is written to project.toml, so it is unsaved"
+        );
         assert_eq!(core.cook_rev, cook_rev);
+        core.mark_saved();
+        set_brush_settings(&mut core, node, brush);
+        assert!(!core.is_dirty(), "the same brush again is no change");
         let s = brush_of(&core, node, StrokeMode::Erase);
         assert_eq!(
             (s.radius_m, s.strength, s.falloff),

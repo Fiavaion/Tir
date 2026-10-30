@@ -780,17 +780,22 @@ mod tests {
     }
 
     /// The largest brush, Smooth, at the 1009² preview: under 10 ms a point in an optimised
-    /// build (a frame's budget at 60 fps with room for drawing). The dev profile only runs it.
+    /// build (a frame's budget at 60 fps with room for drawing), under 20 ms in CI's dev build.
     #[test]
     fn the_largest_smooth_brush_keeps_up_at_1009() {
         let e = Extent::square(4096.0);
         let base = Arc::new(rasterise(&s_curve(), 1009, 1009, e));
         let (start, per) = point_cost(&base, StrokeMode::Smooth, 2000.0);
         eprintln!("Smooth r 2000 m at 1009²: start {start:.2} ms, {per:.3} ms per point");
-        if !cfg!(debug_assertions) {
-            assert!(per < 10.0, "{per} ms per point");
-            assert!(start < 50.0, "{start} ms to start");
-        }
+        // CI's dev profile measures about 0.3 ms a point here; its bound is looser but still
+        // catches a blur that grows with the radius again (30 ms or more a point optimised).
+        let (per_max, start_max) = if cfg!(debug_assertions) {
+            (20.0, 200.0)
+        } else {
+            (10.0, 50.0)
+        };
+        assert!(per < per_max, "{per} ms per point");
+        assert!(start < start_max, "{start} ms to start");
     }
 
     #[test]

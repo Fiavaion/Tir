@@ -31,7 +31,7 @@ impl StrokeMode {
 }
 
 /// How the brush fades from its solid centre to its rim.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Falloff {
     #[default]
@@ -51,6 +51,7 @@ impl Falloff {
         }
     }
 
+    /// The edge named `s` (any case); an unknown name (from a newer Tír) is the default.
     pub fn from_label(s: &str) -> Falloff {
         Falloff::ALL
             .into_iter()
@@ -61,8 +62,8 @@ impl Falloff {
 
 /// The brush a Paint Mask paints with next: radius, strength, edge and hardness. Kept per node
 /// with the project's view settings (project.toml), not in the graph: changing the brush is
-/// not an edit to the terrain, so it is neither an undo step nor an unsaved change. Each
-/// stroke records the brush it was drawn with.
+/// not an edit to the terrain, so it is not an undo step (it is still unsaved until the
+/// project is saved). Each stroke records the brush it was drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrushSettings {
@@ -108,6 +109,13 @@ fn default_radius() -> f32 {
 
 fn one() -> f32 {
     1.0
+}
+
+/// An edge this Tír does not know reads as the default, so newer files still open.
+impl<'de> Deserialize<'de> for Falloff {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(|s| Falloff::from_label(&s))
+    }
 }
 
 /// One brush stroke: one or more polylines in world metres with the brush it was drawn with.

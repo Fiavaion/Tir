@@ -1004,19 +1004,13 @@ impl TirApp {
             paint_ui::draw_cursor(&ui.painter_at(resp.rect), &view, centre, &brush, colour);
         }
         drop(view);
-        if out.started || out.ended {
+        let (reload, live) =
+            paint_ui::note_outcome(&out, &mut self.viewport.mask_patch, &mut self.force_cook);
+        if reload {
             self.viewport.reload_mask();
-        } else if let Some(p) = out.patch {
-            self.viewport.mask_patch = Some(match self.viewport.mask_patch {
-                Some(q) => paint_ui::union(p, q),
-                None => p,
-            });
         }
-        if out.live_cook {
+        if live {
             self.request_live_cook();
-        }
-        if out.full_cook {
-            self.force_cook = true;
         }
         if self.paint.painting() || out.ended {
             ui.ctx().request_repaint();
@@ -1064,12 +1058,7 @@ impl TirApp {
 
     fn poll_cook(&mut self, ctx: &egui::Context) {
         if let Some(resp) = self.worker.poll() {
-            if resp.live {
-                self.paint.live_cook_took(resp.millis / 1000.0);
-            }
-            if resp.rev < self.cooked_rev
-                || !paint_ui::keep_cook_result(resp.live, self.paint.painting())
-            {
+            if !paint_ui::take_cook_result(&mut self.paint, resp.rev, self.cooked_rev, resp.live) {
                 return;
             }
             self.cooked_rev = resp.rev;
