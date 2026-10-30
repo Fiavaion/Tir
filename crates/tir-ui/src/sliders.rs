@@ -125,8 +125,12 @@ fn slider_row(
         p.help.clone()
     };
     let mut changed = false;
+    let locked = app.core.project.graph.is_locked(p.node);
+    let mode = app.core.mode;
     ui.horizontal(|ui| {
-        changed = slider_widget(ui, &ps.kind, p, &mut v);
+        changed = unless_locked(ui, locked, mode, |ui| {
+            slider_widget(ui, &ps.kind, p, &mut v)
+        });
         if app.core.mode.advanced() && app.core.replay.is_none() {
             let r = crate::panels::small_button(ui, true, "✎", &format!("Edit slider {}", p.label))
                 .on_hover_text("Edit this slider: its name, range, section and place in the list");
@@ -147,6 +151,21 @@ fn slider_row(
     if changed {
         app.core.set_param(p.node, &p.param, v);
     }
+}
+
+/// Draw `add` greyed out, with a tooltip saying why, when its node is `locked`: so dragging
+/// a locked slider changes nothing and asks for nothing. True when `add` reported a change.
+pub(crate) fn unless_locked(
+    ui: &mut Ui,
+    locked: bool,
+    mode: crate::Mode,
+    add: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
+    let r = ui.add_enabled_ui(!locked, add);
+    if locked {
+        r.response.on_hover_text(crate::locked_message(mode));
+    }
+    r.inner && !locked
 }
 
 /// The widget for one promoted slider; true when the student changed the value. A value
@@ -480,6 +499,67 @@ mod tests {
             out.textures_delta.clear();
         }
         (changed, v)
+    }
+
+    #[test]
+    fn a_locked_slider_is_greyed_out_and_cannot_change() {
+        let p = Promoted {
+            min: 0.0,
+            max: 1.0,
+            ..slider("amount")
+        };
+        let kind = ParamKind::Float {
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+            log: false,
+        };
+        // Press near the slider's left end and let go; (changed, value afterwards).
+        let press = |locked: bool| {
+            let ctx = egui::Context::default();
+            let mut v = ParamValue::Float(0.5);
+            let mut changed = false;
+            let mut rect = egui::Rect::NOTHING;
+            let mut events = vec![];
+            for i in 0..6 {
+                let input = egui::RawInput {
+                    time: Some(i as f64 * 0.1),
+                    events: std::mem::take(&mut events),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let r = ui.scope(|ui| {
+                        changed |= unless_locked(ui, locked, crate::Mode::Advanced, |ui| {
+                            slider_widget(ui, &kind, &p, &mut v)
+                        });
+                    });
+                    rect = r.response.rect;
+                });
+                out.textures_delta.clear();
+                let at = rect.left_center() + egui::vec2(4.0, 0.0);
+                events = match i {
+                    0 => vec![egui::Event::PointerMoved(at)],
+                    1 | 2 => vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: i == 1,
+                        modifiers: Default::default(),
+                    }],
+                    _ => vec![],
+                };
+            }
+            (changed, v)
+        };
+        let (changed, v) = press(false);
+        assert!(
+            changed && v != ParamValue::Float(0.5),
+            "unlocked, the press moves it"
+        );
+        assert_eq!(
+            press(true),
+            (false, ParamValue::Float(0.5)),
+            "locked: nothing"
+        );
     }
 
     #[test]

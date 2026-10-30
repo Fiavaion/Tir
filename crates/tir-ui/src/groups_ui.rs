@@ -788,38 +788,40 @@ fn group_slider(core: &mut Core, p: &tir_core::Promoted, ui: &mut Ui) {
     } else {
         p.help.clone()
     };
-    let changed = match (&ps.kind, &mut v) {
-        (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
-            ui.horizontal(|ui| {
-                ui.label(&p.label);
-                ui.add(egui::DragValue::new(i)).changed()
-            })
-            .inner
-        }
-        (ParamKind::Int { .. }, ParamValue::Int(i)) => ui
-            .add(egui::Slider::new(i, p.min as i32..=p.max as i32).text(&p.label))
-            .changed(),
-        (ParamKind::Bool { .. }, ParamValue::Bool(b)) => ui.checkbox(b, &p.label).changed(),
-        (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => crate::panels::enum_combo(
-            ui,
-            egui::Id::new(("group-slider", p.node, &p.param)),
-            &p.label,
-            options,
-            s,
-        ),
-        (_, ParamValue::Float(f)) => {
-            let log = matches!(ps.kind, ParamKind::Float { log: true, .. }) && p.min > 0.0;
-            ui.add(
-                egui::Slider::new(f, p.min..=p.max)
-                    .logarithmic(log)
-                    .suffix(p.unit.suffix())
-                    .text(&p.label),
-            )
-            .on_hover_text(&help)
-            .changed()
-        }
-        _ => false,
-    };
+    let locked = core.project.graph.is_locked(p.node);
+    let changed =
+        crate::sliders::unless_locked(ui, locked, core.mode, |ui| match (&ps.kind, &mut v) {
+            (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
+                ui.horizontal(|ui| {
+                    ui.label(&p.label);
+                    ui.add(egui::DragValue::new(i)).changed()
+                })
+                .inner
+            }
+            (ParamKind::Int { .. }, ParamValue::Int(i)) => ui
+                .add(egui::Slider::new(i, p.min as i32..=p.max as i32).text(&p.label))
+                .changed(),
+            (ParamKind::Bool { .. }, ParamValue::Bool(b)) => ui.checkbox(b, &p.label).changed(),
+            (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => crate::panels::enum_combo(
+                ui,
+                egui::Id::new(("group-slider", p.node, &p.param)),
+                &p.label,
+                options,
+                s,
+            ),
+            (_, ParamValue::Float(f)) => {
+                let log = matches!(ps.kind, ParamKind::Float { log: true, .. }) && p.min > 0.0;
+                ui.add(
+                    egui::Slider::new(f, p.min..=p.max)
+                        .logarithmic(log)
+                        .suffix(p.unit.suffix())
+                        .text(&p.label),
+                )
+                .on_hover_text(&help)
+                .changed()
+            }
+            _ => false,
+        });
     if changed {
         core.set_param(p.node, &p.param, v);
     }

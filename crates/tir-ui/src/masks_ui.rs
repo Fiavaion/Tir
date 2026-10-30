@@ -782,6 +782,24 @@ pub(crate) fn outliner(app: &mut TirApp, ui: &mut Ui) {
         });
 }
 
+/// The Outliner's toggle labels: short words, since its default fonts have no eye or lock
+/// symbol.
+const OUTLINER_SHOW: &str = "Show";
+const OUTLINER_SOLO: &str = "Solo";
+const OUTLINER_LOCK: &str = "Lock";
+/// Every label the Outliner draws as a button symbol, to check against the fonts.
+#[cfg(test)]
+const OUTLINER_SYMBOLS: [&str; 8] = [
+    OUTLINER_SHOW,
+    OUTLINER_SOLO,
+    OUTLINER_LOCK,
+    "+",
+    "−",
+    "×",
+    "Mask",
+    "Bypass",
+];
+
 /// A small on/off button in an Outliner row, read out as a checkbox called `name`.
 fn toggle(ui: &mut Ui, enabled: bool, on: bool, symbol: &str, name: &str) -> egui::Response {
     let r = ui.add_enabled(enabled, egui::Button::selectable(on, symbol).small());
@@ -801,7 +819,14 @@ fn row_toggles(
     locked: bool,
 ) -> Option<RowToggle> {
     let mut hit = None;
-    let r = toggle(ui, !read_only, shown, "👁", &format!("Show {name}")).on_hover_text(if shown {
+    let r = toggle(
+        ui,
+        !read_only,
+        shown,
+        OUTLINER_SHOW,
+        &format!("Show {name}"),
+    )
+    .on_hover_text(if shown {
         "Shown. Click to hide it: it is left out of the terrain, as if bypassed."
     } else {
         "Hidden: left out of the terrain, as if bypassed. Click to show it again."
@@ -809,20 +834,27 @@ fn row_toggles(
     if r.clicked() {
         hit = Some(RowToggle::Show);
     }
-    let r = toggle(ui, true, soloed, "◉", &format!("Solo {name}")).on_hover_text(if soloed {
-        "The viewport shows only this. Click to show the whole terrain again."
-    } else {
-        "Show only this in the viewport"
-    });
+    let r =
+        toggle(ui, true, soloed, OUTLINER_SOLO, &format!("Solo {name}")).on_hover_text(if soloed {
+            "The viewport shows only this. Click to show the whole terrain again."
+        } else {
+            "Show only this in the viewport"
+        });
     if r.clicked() {
         hit = Some(RowToggle::Solo);
     }
-    let r =
-        toggle(ui, !read_only, locked, "🔒", &format!("Lock {name}")).on_hover_text(if locked {
-            "Locked: its settings, wires and place cannot be changed. Click to unlock."
-        } else {
-            "Lock it, so its settings, wires and place cannot be changed by accident"
-        });
+    let r = toggle(
+        ui,
+        !read_only,
+        locked,
+        OUTLINER_LOCK,
+        &format!("Lock {name}"),
+    )
+    .on_hover_text(if locked {
+        "Locked: its settings, wires and place cannot be changed. Click to unlock."
+    } else {
+        "Lock it, so its settings, wires and place cannot be changed by accident"
+    });
     if r.clicked() {
         hit = Some(RowToggle::Lock);
     }
@@ -1782,5 +1814,102 @@ mod tests {
         // Turning the view off needs no cook.
         assert!(mv.follow(None));
         assert!(mv.mask.is_none() && !mv.needs_cook());
+    }
+
+    #[test]
+    fn every_outliner_symbol_is_in_the_default_fonts() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        let font = egui::FontId::proportional(12.0);
+        for s in OUTLINER_SYMBOLS {
+            for c in s.chars() {
+                assert!(
+                    ctx.fonts_mut(|f| f.has_glyph(&font, c)),
+                    "{c:?} in {s:?} would draw as a box"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hiding_then_showing_leaves_no_step_and_nothing_unsaved() {
+        let (mut core, _, gid) = setup();
+        assert!(!core.is_dirty());
+        let depth = core.project.history.undo_depth();
+        let log = core.project.history.log.len();
+        core.apply(show_group_action(core.graph(), gid, false).unwrap());
+        assert!(core.is_dirty());
+        core.apply(show_group_action(core.graph(), gid, true).unwrap());
+        assert!(!core.is_dirty(), "back as it was");
+        assert_eq!(core.project.history.undo_depth(), depth, "no undo entry");
+        assert_eq!(core.project.history.log.len(), log);
+        assert!(!core.project.history.can_undo());
+        // The same for lock then unlock.
+        core.apply(lock_group_action(core.graph(), gid, true).unwrap());
+        core.apply(lock_group_action(core.graph(), gid, false).unwrap());
+        assert!(!core.is_dirty());
+        assert_eq!(core.project.history.undo_depth(), depth);
+        // A toggle after another edit is its own step: undo takes off just the hide.
+        let old = core.graph().groups[&gid].clone();
+        let mut renamed = old.clone();
+        renamed.name = "Renamed".into();
+        core.apply(Action::SetGroup { old, new: renamed });
+        core.apply(show_group_action(core.graph(), gid, false).unwrap());
+        assert_eq!(core.project.history.undo_depth(), depth + 2);
+        core.undo();
+        let g = core.graph();
+        assert!(!g.groups[&gid].hidden && g.groups[&gid].name == "Renamed");
+    }
+
+    #[test]
+    fn removing_a_node_that_feeds_a_locked_node_is_refused() {
+        let (mut core, ids, _) = setup();
+        // The noise feeds the warp (in Steps) and the height select; lock the select.
+        core.apply(lock_node_action(core.graph(), ids[4], true).unwrap());
+        let before = core.project.graph.clone();
+        core.remove_node(ids[0]);
+        assert_eq!(
+            core.project.graph, before,
+            "its wire into the locked node stays"
+        );
+        assert_eq!(core.status, crate::LOCKED);
+        // Unlocked, it goes.
+        core.apply(lock_node_action(core.graph(), ids[4], false).unwrap());
+        core.remove_node(ids[0]);
+        assert!(!core.graph().nodes.contains_key(&ids[0]));
+    }
+
+    #[test]
+    fn locked_messages_point_to_where_the_lock_can_be_undone() {
+        let (mut core, ids, _) = setup();
+        core.apply(lock_node_action(core.graph(), ids[1], true).unwrap());
+        core.mode = crate::Mode::Learning;
+        core.set_param(ids[1], "seed", tir_core::ParamValue::Int(4321));
+        assert_eq!(core.status, crate::LOCKED_ELSEWHERE);
+        assert!(core.status.contains("Advanced"));
+        core.mode = crate::Mode::Advanced;
+        core.set_param(ids[1], "seed", tir_core::ParamValue::Int(4321));
+        assert_eq!(core.status, crate::LOCKED);
+    }
+
+    #[test]
+    fn new_seeds_skip_locked_nodes_and_say_how_many() {
+        let (mut core, ids, gid) = setup();
+        let seed = |c: &Core, n: NodeId| c.graph().nodes[&n].params.get("seed").cloned();
+        core.apply(lock_group_action(core.graph(), gid, true).unwrap());
+        let (warp, noise) = (seed(&core, ids[1]), seed(&core, ids[0]));
+        core.new_seeds_for_everything();
+        assert_eq!(seed(&core, ids[1]), warp, "the locked warp keeps its seed");
+        assert_ne!(
+            seed(&core, ids[0]),
+            noise,
+            "the noise outside gets a new one"
+        );
+        assert!(
+            core.status.contains("except 1 locked node"),
+            "{}",
+            core.status
+        );
     }
 }

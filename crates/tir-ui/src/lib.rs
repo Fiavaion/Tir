@@ -216,6 +216,8 @@ pub struct Core {
     /// with `saved_edits` to tell whether there is anything unsaved.
     edits: u64,
     saved_edits: u64,
+    /// `edits` as it was before the newest undo step began, while that step can still merge.
+    step_start: Option<u64>,
 }
 
 pub struct ReplayState {
@@ -280,19 +282,41 @@ fn edits_in_place(a: &Action) -> bool {
 /// Label of the Edit menu item and of its undo step.
 pub const NEW_SEEDS: &str = "New seeds for everything";
 
-/// Why an edit to something locked did nothing.
+/// Why an edit to something locked did nothing (Advanced, where the Outliner is).
 pub const LOCKED: &str =
     "That is locked. Unlock it in the Outliner (View ▸ Outliner) to change it.";
+/// The same outside Advanced, where the Outliner is not shown.
+pub const LOCKED_ELSEWHERE: &str =
+    "Locked in Advanced mode: switch to Advanced (View ▸ Mode) and unlock it in the Outliner.";
+
+/// Why an edit to something locked did nothing, for `mode`.
+pub fn locked_message(mode: Mode) -> &'static str {
+    if mode.advanced() {
+        LOCKED
+    } else {
+        LOCKED_ELSEWHERE
+    }
+}
 
 /// One undoable step that gives every Seed parameter in `graph` a new value in 1..=9999 (the
 /// range of a promoted seed slider), different from its current one. `salt` picks the values.
-pub fn new_seeds_action(graph: &Graph, registry: &Registry, salt: u64) -> Option<Action> {
+/// Locked nodes keep their seeds; the second value is how many were skipped.
+pub fn new_seeds_action(graph: &Graph, registry: &Registry, salt: u64) -> (Option<Action>, usize) {
     use tir_core::{ParamKind, ParamValue};
     let mut actions = vec![];
+    let mut locked = 0;
     for (id, node) in &graph.nodes {
         let Some(schema) = registry.schema(&node.type_id) else {
             continue;
         };
+        let seeded = schema
+            .params
+            .iter()
+            .any(|p| matches!(p.kind, ParamKind::Seed { .. }));
+        if seeded && graph.is_locked(*id) {
+            locked += 1;
+            continue;
+        }
         for p in &schema.params {
             if !matches!(p.kind, ParamKind::Seed { .. }) {
                 continue;
@@ -315,10 +339,11 @@ pub fn new_seeds_action(graph: &Graph, registry: &Registry, salt: u64) -> Option
             });
         }
     }
-    (!actions.is_empty()).then(|| Action::Group {
+    let action = (!actions.is_empty()).then(|| Action::Group {
         label: NEW_SEEDS.into(),
         actions,
-    })
+    });
+    (action, locked)
 }
 
 impl Core {
@@ -342,6 +367,7 @@ impl Core {
             load_count: 0,
             edits: 0,
             saved_edits: 0,
+            step_start: None,
         }
     }
 
@@ -365,19 +391,28 @@ impl Core {
     /// status message, and the canvas is rebuilt so anything dragged goes back.
     pub fn apply(&mut self, action: Action) {
         if action.edits_locked(&self.project.graph) {
-            self.status = LOCKED.into();
+            self.status = locked_message(self.mode).into();
             self.structure_rev += 1;
             return;
         }
         let structural = !edits_in_place(&action);
         let cosmetic = action.is_cosmetic();
         let p = &mut self.project;
+        let depth = p.history.undo_depth();
         match p
             .history
             .apply_in(&mut p.graph, &mut p.promoted, &mut p.materials, action, "")
         {
             Ok(()) => {
-                self.edits += 1;
+                if p.history.undo_depth() > depth {
+                    self.step_start = Some(self.edits);
+                }
+                // A step that cancelled out (hide then show) leaves the project as it was
+                // when that step began, saved or not.
+                match (p.history.last_cancelled(), self.step_start) {
+                    (true, Some(start)) => self.edits = start,
+                    _ => self.edits += 1,
+                }
                 if structural {
                     self.structure_rev += 1;
                 }
@@ -390,6 +425,7 @@ impl Core {
     }
 
     pub fn undo(&mut self) {
+        self.step_start = None;
         let p = &mut self.project;
         if let Ok(true) = p
             .history
@@ -420,6 +456,7 @@ impl Core {
     }
 
     pub fn redo(&mut self) {
+        self.step_start = None;
         let p = &mut self.project;
         if let Ok(true) = p
             .history
@@ -435,8 +472,18 @@ impl Core {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0);
-        match new_seeds_action(&self.project.graph, &self.registry, salt) {
-            Some(a) => self.apply(a),
+        let (action, locked) = new_seeds_action(&self.project.graph, &self.registry, salt);
+        match action {
+            Some(a) => {
+                self.apply(a);
+                if locked > 0 {
+                    self.status = format!(
+                        "New seeds for everything except {locked} locked node{}.",
+                        if locked == 1 { "" } else { "s" }
+                    );
+                }
+            }
+            None if locked > 0 => self.status = locked_message(self.mode).into(),
             None => self.status = "Nothing in this project uses a random pattern yet.".into(),
         }
     }

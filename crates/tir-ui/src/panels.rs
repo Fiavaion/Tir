@@ -189,8 +189,8 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                 ui.separator();
                 if app.core.mode.advanced() {
                     ui.checkbox(&mut app.show_outliner, "Outliner").on_hover_text(
-                        "A side panel listing every group, nested groups inside their parents, \
-                         with their masks",
+                        "A side panel listing every group and node, nested groups inside their \
+                         parents, with their masks and show, solo and lock switches",
                     );
                 }
                 if app.core.mode == Mode::Learning
@@ -598,7 +598,7 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
     }
     let locked = app.core.graph().is_locked(id);
     if locked {
-        ui.label(egui::RichText::new(crate::LOCKED).weak());
+        ui.label(egui::RichText::new(crate::locked_message(app.core.mode)).weak());
     }
     for ps in &schema.params {
         param_row(app, ui, &node, &schema, ps, read_only || locked, true);
