@@ -72,6 +72,15 @@ pub struct MaterialsState {
     pub open: bool,
     /// The layer whose weight the viewport's Mask view shows.
     show: Option<usize>,
+    /// Bumps when `show` changes. Like the group Mask view's, it is separate from
+    /// `Core::cook_rev`: showing a layer is not a terrain change (the Unreal auto-push follows
+    /// `cook_rev`).
+    pub view_rev: u64,
+    /// The view revision a cook was last asked for, and the last one whose weight arrived.
+    pub requested: u64,
+    cooked: u64,
+    /// The shown layer's weight, as cooked for it.
+    pub mask: Option<std::sync::Arc<tir_core::Field>>,
     pick: Option<Receiver<PickResult>>,
     /// Mean colours (linear) of texture files, by project folder and path.
     swatches: HashMap<TextureKey, [f32; 3]>,
@@ -87,6 +96,10 @@ impl Default for MaterialsState {
         MaterialsState {
             open: false,
             show: None,
+            view_rev: 0,
+            requested: 0,
+            cooked: 0,
+            mask: None,
             pick: None,
             swatches: HashMap::new(),
             swatch_pending: HashSet::new(),
@@ -98,9 +111,50 @@ impl Default for MaterialsState {
 }
 
 impl MaterialsState {
-    /// The layer shown on the terrain, while the panel is open.
+    /// The layer shown on the terrain (closing the panel stops showing it).
     pub fn shown_layer(&self) -> Option<usize> {
-        self.show.filter(|_| self.open)
+        self.show
+    }
+
+    /// What a cook request asks for: the shown layer and the view revision.
+    pub fn shown_request(&self) -> Option<(usize, u64)> {
+        self.show.map(|i| (i, self.view_rev))
+    }
+
+    /// True while a layer is shown and no complete weight has been cooked for it yet.
+    pub fn needs_cook(&self) -> bool {
+        self.show.is_some() && self.cooked != self.view_rev
+    }
+
+    /// Show layer `i` (or none). True when that changed what is shown.
+    pub fn show(&mut self, i: Option<usize>) -> bool {
+        if self.show == i {
+            return false;
+        }
+        self.show = i;
+        self.mask = None;
+        self.view_rev += 1;
+        true
+    }
+
+    /// Take the weight a cook sent, if it was cooked for the layer and view revision shown
+    /// now; a weight for another layer, or for a group's mask request, is dropped.
+    pub fn accept(
+        &mut self,
+        for_show: Option<(usize, u64)>,
+        mask: Option<std::sync::Arc<tir_core::Field>>,
+        partial: bool,
+    ) {
+        let Some((layer, rev)) = for_show else {
+            return;
+        };
+        if self.show != Some(layer) || rev != self.view_rev {
+            return;
+        }
+        self.mask = mask;
+        if !partial {
+            self.cooked = rev;
+        }
     }
 
     /// A layer's swatch colour (linear, tint applied), asking a worker for it the first time.
@@ -290,9 +344,10 @@ fn poll(app: &mut TirApp, ctx: &Context) {
     }
 }
 
-/// Show (or stop showing) layer `i`'s weight in the viewport's Mask view.
+/// Show (or stop showing) layer `i`'s weight in the viewport's Mask view. Showing a layer
+/// takes the Mask view over from a group's mask (whichever was chosen last wins).
 fn set_shown(app: &mut TirApp, i: Option<usize>) {
-    if app.materials.show == i {
+    if !app.materials.show(i) {
         return;
     }
     let mask = tir_viewport::Overlay::Mask;
@@ -301,9 +356,6 @@ fn set_shown(app: &mut TirApp, i: Option<usize>) {
     } else if app.viewport.settings.overlay == mask {
         app.viewport.settings.overlay = tir_viewport::Overlay::None;
     }
-    app.materials.show = i;
-    app.material_mask = None;
-    app.core.cook_rev += 1;
     app.viewport.dirty = true;
 }
 
@@ -690,9 +742,10 @@ mod tests {
             water_node: None,
             coarse_res: None,
             mask_overlay: None,
+            overlay_rev: 0,
             material: Some(crate::cook::MaterialRequest {
                 materials: materials.clone(),
-                show: Some(1),
+                show: Some((1, 3)),
             }),
         });
         let t0 = std::time::Instant::now();
@@ -720,6 +773,129 @@ mod tests {
             _ => panic!("no material colour"),
         }
         assert_eq!(resp.material_mask.unwrap().data, want.weights[1].data);
+        assert_eq!(resp.material_show, Some((1, 3)));
+    }
+
+    fn wait(worker: &crate::cook::CookWorker) -> crate::cook::CookResponse {
+        let t0 = std::time::Instant::now();
+        loop {
+            if let Some(r) = worker.poll() {
+                return r;
+            }
+            assert!(t0.elapsed().as_secs() < 60, "no cook");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn material_layer_and_group_mask_cooks_land_in_their_own_views() {
+        use crate::masks_ui::{MaskOverlay, MaskView};
+        let reg = tir_nodes::shared_registry();
+        let mut g = Graph::new();
+        let n = g.add_node(
+            "mountain",
+            reg.schema("mountain").unwrap().default_params(),
+            [0.0, 0.0],
+        );
+        let sel = g.add_node(
+            "height_select",
+            reg.schema("height_select").unwrap().default_params(),
+            [0.0, 0.0],
+        );
+        g.connect(
+            tir_core::PinRef { node: n, pin: 0 },
+            tir_core::PinRef { node: sel, pin: 0 },
+        )
+        .unwrap();
+        let overlay = MaskOverlay {
+            source: tir_core::PinRef { node: sel, pin: 0 },
+            invert: true,
+            strength: 1.0,
+            soften_m: 0.0,
+        };
+        let engine = std::sync::Arc::new(tir_core::Engine::new(reg));
+        let worker = crate::cook::CookWorker::spawn(engine);
+        let target = tir_core::CookTarget::square(24, tir_core::Extent::square(2000.0));
+        let request =
+            |rev, overlay: Option<MaskOverlay>, overlay_rev, show| crate::cook::CookRequest {
+                rev,
+                graph: g.clone(),
+                node: n,
+                target,
+                project_dir: None,
+                thumbs: vec![],
+                thumb_res: 16,
+                colour_node: None,
+                water_node: None,
+                coarse_res: None,
+                mask_overlay: overlay,
+                overlay_rev,
+                material: Some(crate::cook::MaterialRequest {
+                    materials: Materials::starter(),
+                    show,
+                }),
+            };
+        // The material layer is shown (view revision 1) and a group's mask is wanted too
+        // (overlay revision 1): one cook answers both, each into its own view.
+        let (mut mv, mut ms) = (MaskView::default(), MaterialsState::default());
+        mv.follow(Some(overlay.clone()));
+        ms.show(Some(0));
+        worker.request(request(
+            1,
+            Some(overlay.clone()),
+            mv.rev,
+            ms.shown_request(),
+        ));
+        let both = wait(&worker);
+        mv.accept(
+            both.overlay_rev,
+            &both.overlay,
+            both.mask.clone(),
+            both.partial,
+        );
+        ms.accept(both.material_show, both.material_mask.clone(), both.partial);
+        let group = mv.mask.clone().expect("the group's mask");
+        let layer = ms.mask.clone().expect("the layer's weight");
+        assert_ne!(group.data, layer.data);
+        assert!(!mv.needs_cook() && !ms.needs_cook());
+        // Showing another layer: an answer still in flight for the old layer is dropped,
+        // and a group-only answer never touches the material view.
+        ms.show(Some(2));
+        assert!(ms.needs_cook() && ms.mask.is_none());
+        ms.accept(both.material_show, both.material_mask.clone(), false);
+        assert!(ms.mask.is_none(), "a weight for the old layer is dropped");
+        worker.request(request(2, Some(overlay.clone()), mv.rev, None));
+        let group_only = wait(&worker);
+        ms.accept(
+            group_only.material_show,
+            group_only.material_mask.clone(),
+            false,
+        );
+        mv.accept(
+            group_only.overlay_rev,
+            &group_only.overlay,
+            group_only.mask,
+            false,
+        );
+        assert!(ms.mask.is_none() && ms.needs_cook());
+        assert_eq!(mv.mask.as_ref().unwrap().data, group.data);
+        // And a material-only answer leaves the group's mask alone.
+        worker.request(request(3, None, 0, ms.shown_request()));
+        let layer_only = wait(&worker);
+        mv.accept(
+            layer_only.overlay_rev,
+            &layer_only.overlay,
+            layer_only.mask,
+            false,
+        );
+        ms.accept(layer_only.material_show, layer_only.material_mask, false);
+        assert_eq!(mv.mask.as_ref().unwrap().data, group.data);
+        assert!(ms.mask.is_some() && !ms.needs_cook());
+        assert_ne!(
+            ms.mask.as_ref().unwrap().data,
+            layer.data,
+            "the snow layer, not grass"
+        );
     }
 
     #[test]

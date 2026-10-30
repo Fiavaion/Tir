@@ -1,0 +1,115 @@
+# Headless check of the textured landscape material (sidecar ue.material). Loads a level with a Landscape and
+# imports two hand-made pushes from the bridge folder TIR_BRIDGE (mat-1, mat-2, written by
+# make_material_push.py). Between them it plays the student: changes Rock Tiling (m) on the instance.
+# Writes material-check.json: {ok, checks: {name: bool}, ...}.
+import os, sys, json
+import unreal
+folder = os.environ["TIR_BRIDGE"]
+sys.path.insert(0, folder)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tir_bridge
+import tir_import
+
+L = lambda s: unreal.log("TIRMAT " + str(s))
+mel, eal = unreal.MaterialEditingLibrary, unreal.EditorAssetLibrary
+les = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+L("load_level -> %s" % les.load_level("/PCG/SampleContent/SimpleForest/SimpleForest"))
+tir_import.SAVE_ASSETS = True
+latest = json.load(open(os.path.join(folder, "latest.json")))
+side = os.path.basename(latest["sidecar"])
+checks, out = {}, {}
+
+
+def push(k):
+    latest.update({"seq": 100 + k, "dir": "mat-%d" % k, "sidecar": "mat-%d/%s" % (k, side), "fit": True})
+    with open(os.path.join(folder, "latest.json"), "w") as fh:
+        json.dump(latest, fh)
+    ack = tir_bridge.process_once(folder, force=True)
+    L("ack %d: %s" % (k, json.dumps(ack)))
+    return ack, list(tir_import.LOG)
+
+
+def assets(path, prefix):
+    return sorted(p.rsplit("/", 1)[-1].split(".")[0] for p in eal.list_assets(path, False, False)
+                  if p.rsplit("/", 1)[-1].startswith(prefix))
+
+
+def scalar(mi, n):
+    return round(mel.get_material_instance_scalar_parameter_value(mi, n), 4)
+
+
+land = [l for l in tir_import.find_landscapes() if isinstance(l, unreal.Landscape)][0]
+mi_path = "%s/%s" % (tir_import.MAT_DIR, tir_import.instance_name(land))
+try:
+    ack1, log1 = push(1)
+    checks["push 1 ok"] = bool(ack1 and ack1.get("ok"))
+    bases = assets(tir_import.MAT_DIR, "M_TirLandscape_")
+    tex1 = assets(tir_import.TEX_DIR, "T_tex_")
+    out["bases"], out["textures"] = bases, tex1
+    checks["one base material"] = len(bases) == 1
+    checks["five textures imported"] = len(tex1) == 5
+    checks["instance exists"] = eal.does_asset_exist(mi_path)
+    mi = eal.load_asset(mi_path)
+    base = eal.load_asset("%s/%s" % (tir_import.MAT_DIR, bases[0])) if bases else None
+    checks["instance parent is the base"] = base is not None and mi.get_editor_property("parent") == base
+    mat = land.get_editor_property("landscape_material")
+    out["landscape_material"] = mat.get_path_name() if mat else None
+    checks["landscape material is the instance"] = mat == mi
+    out["texture_params"] = sorted(str(n) for n in mel.get_texture_parameter_names(mi))
+    out["scalar_params"] = sorted(str(n) for n in mel.get_scalar_parameter_names(mi))
+    out["vector_params"] = sorted(str(n) for n in mel.get_vector_parameter_names(mi))
+    checks["texture params"] = out["texture_params"] == sorted(
+        ["Grass Albedo", "Grass Normal", "Grass Roughness Map", "Rock Albedo", "Rock Normal"])
+    checks["scalar params"] = set(["Grass Tiling (m)", "Rock Tiling (m)", "Soil Tiling (m)", "Grass Roughness",
+                                   "Rock Roughness", "Soil Roughness", "Rock Sharpness"]) <= set(out["scalar_params"])
+    checks["vector params"] = set(["Grass Tint", "Rock Tint", "Soil Tint", "Soil Colour",
+                                   tir_import.QUAD_PARAM]) <= set(out["vector_params"])
+    g_alb = mel.get_material_instance_texture_parameter_value(mi, "Grass Albedo")
+    checks["Grass Albedo texture set"] = g_alb is not None and g_alb.get_path_name().startswith(tir_import.TEX_DIR)
+    g_nrm = mel.get_material_instance_texture_parameter_value(mi, "Grass Normal")
+    checks["normal map settings"] = g_nrm is not None and not g_nrm.get_editor_property("srgb") and \
+        g_nrm.get_editor_property("compression_settings") == unreal.TextureCompressionSettings.TC_NORMALMAP and \
+        g_nrm.get_editor_property("flip_green_channel")
+    g_rgh = mel.get_material_instance_texture_parameter_value(mi, "Grass Roughness Map")
+    checks["roughness map settings"] = g_rgh is not None and not g_rgh.get_editor_property("srgb") and \
+        g_rgh.get_editor_property("compression_settings") == unreal.TextureCompressionSettings.TC_MASKS
+    checks["albedo is sRGB"] = g_alb is not None and g_alb.get_editor_property("srgb")
+    out["push1_tiling"] = {n: scalar(mi, "%s Tiling (m)" % n) for n in ("Grass", "Rock", "Soil")}
+    checks["push 1 tiling"] = out["push1_tiling"] == {"Grass": 4.0, "Rock": 6.0, "Soil": 3.0}
+    out["rock_sharpness"] = scalar(mi, "Rock Sharpness")
+    checks["sharpness"] = abs(out["rock_sharpness"] - 0.6) < 1e-3
+    out["tags"] = {t: eal.get_metadata_tag(mi, "TirSent.%s" % t) for t in ("Grass Tiling (m)", "Rock Tint")}
+    checks["last-sent tags"] = out["tags"]["Grass Tiling (m)"] == "4.0" and bool(out["tags"]["Rock Tint"])
+    # The student changes a value in Unreal between pushes.
+    mel.set_material_instance_scalar_parameter_value(mi, "Rock Tiling (m)", 12.0)
+    mel.update_material_instance(mi)
+    ack2, log2 = push(2)
+    checks["push 2 ok"] = bool(ack2 and ack2.get("ok"))
+    checks["textures not re-imported"] = assets(tir_import.TEX_DIR, "T_tex_") == tex1 and not any(
+        "imported texture" in line for line in log2)
+    checks["base reused"] = assets(tir_import.MAT_DIR, "M_TirLandscape_") == bases and not any(
+        "created base material" in line for line in log2)
+    out["push2_tiling"] = {n: scalar(mi, "%s Tiling (m)" % n) for n in ("Grass", "Rock", "Soil")}
+    checks["changed tiling updates the instance"] = out["push2_tiling"]["Grass"] == 8.0
+    checks["student value kept"] = out["push2_tiling"]["Rock"] == 12.0
+    out["push2_warnings"] = ack2.get("warnings", []) if ack2 else []
+    checks["kept value warned"] = any("kept your Rock Tiling (m) = 12" in w for w in out["push2_warnings"])
+    checks["no warning for untouched values"] = not any("Grass" in w and "kept your" in w
+                                                        for w in out["push2_warnings"])
+    mat = land.get_editor_property("landscape_material")
+    checks["landscape material still the instance"] = mat == mi
+    out["tags_after"] = eal.get_metadata_tag(mi, "TirSent.Rock Tiling (m)")
+    checks["tag holds what Tir sent"] = out["tags_after"] == "9.0"
+    stats = mel.get_statistics(base)
+    out["base_stats"] = str(stats)
+    checks["base material compiles"] = stats.get_editor_property("num_pixel_shader_instructions") > 0
+except Exception:
+    import traceback
+    out["error"] = traceback.format_exc()
+    L("failed: %s" % out["error"])
+result = {"ok": bool(checks) and all(checks.values()) and "error" not in out, "checks": checks}
+result.update(out)
+with open(os.path.join(folder, "material-check.json"), "w") as fh:
+    json.dump(result, fh, indent=1)
+L("material check: %s" % json.dumps(result))
+L("done")

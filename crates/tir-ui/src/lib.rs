@@ -488,8 +488,26 @@ impl Core {
         Some(id)
     }
 
+    /// Remove node `id` as one step, with a Change Mask that only fed it as a mask (from "Cut
+    /// out another group").
     pub fn remove_node(&mut self, id: NodeId) {
-        if let Some(remove) = Action::remove_node(&self.project.graph, id) {
+        let mut scratch = self.project.graph.clone();
+        let mut steps = match tir_core::groups::removal_steps(&mut scratch, &[id]) {
+            Ok(s) => s,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        let remove = match steps.len() {
+            0 => None,
+            1 => steps.pop(),
+            _ => Some(Action::Group {
+                label: steps[0].describe(),
+                actions: steps,
+            }),
+        };
+        if let Some(remove) = remove {
             self.apply(remove);
             if self.selected == Some(id) {
                 self.selected = None;
@@ -555,11 +573,11 @@ pub struct TirApp {
     colour_result: Option<Arc<tir_core::ColourField>>,
     water_result: Option<Arc<tir_core::Field>>,
     /// The selected group's mask for the Mask view, and what it was cooked for.
-    group_mask: Option<Arc<tir_core::Field>>,
-    mask_overlay: Option<masks_ui::MaskOverlay>,
-    /// The Material panel, and the weight of the layer it shows on the terrain.
+    mask_view: masks_ui::MaskView,
+    /// The selected group's mask overlay last frame, to notice when a group's mask is chosen.
+    last_group_overlay: Option<masks_ui::MaskOverlay>,
+    /// The Material panel, with the material layer it shows in the Mask view.
     materials: materials_ui::MaterialsState,
-    material_mask: Option<Arc<tir_core::Field>>,
     /// View ▸ Outliner (Advanced).
     show_outliner: bool,
     viewport: viewport::ViewportWidget,
@@ -633,10 +651,9 @@ impl TirApp {
             result: None,
             colour_result: None,
             water_result: None,
-            group_mask: None,
-            mask_overlay: None,
+            mask_view: masks_ui::MaskView::default(),
+            last_group_overlay: None,
             materials: materials_ui::MaterialsState::default(),
-            material_mask: None,
             show_outliner: false,
             viewport,
             show_graph: standard,
@@ -745,7 +762,8 @@ impl TirApp {
             colour_node,
             water_node,
             coarse_res: (self.preview_res > 256).then_some(256),
-            mask_overlay: self.mask_overlay.clone(),
+            mask_overlay: self.mask_view.overlay.clone(),
+            overlay_rev: self.mask_view.rev,
             material: self
                 .core
                 .project
@@ -753,7 +771,7 @@ impl TirApp {
                 .clone()
                 .map(|materials| cook::MaterialRequest {
                     materials,
-                    show: self.materials.shown_layer(),
+                    show: self.materials.shown_request(),
                 }),
         });
     }
@@ -763,21 +781,26 @@ impl TirApp {
     }
 
     /// In the Mask view, show the selected group's mask: when that changes (another group,
-    /// or its mask settings), ask the cook worker for it with the next cook.
+    /// or its mask settings), ask the cook worker for it with the next cook. This is not a
+    /// terrain change, so `cook_rev` stays as it is.
+    ///
+    /// The Mask view shows one thing: whichever was chosen last of a material layer ("Show on
+    /// terrain" in the Material panel) and a group's mask (selecting a masked group, or
+    /// changing its mask). Choosing a group's mask unticks the material layer; ticking a
+    /// material layer hides the group's mask until another group or mask is chosen.
     fn follow_mask_overlay(&mut self) {
-        let want = if self.viewport.settings.overlay == tir_viewport::Overlay::Mask {
-            self.canvas
-                .selected_group
-                .and_then(|id| masks_ui::overlay_for(self.core.graph(), &self.core.registry, id))
-        } else {
-            None
-        };
-        if want != self.mask_overlay {
-            self.group_mask = None;
-            if want.is_some() {
-                self.core.cook_rev += 1;
-            }
-            self.mask_overlay = want;
+        let group = self
+            .canvas
+            .selected_group
+            .and_then(|id| masks_ui::overlay_for(self.core.graph(), &self.core.registry, id));
+        let group_chosen = group.is_some() && group != self.last_group_overlay;
+        self.last_group_overlay = group.clone();
+        if group_chosen && self.materials.shown_layer().is_some() {
+            self.materials.show(None);
+        }
+        let mask_view = self.viewport.settings.overlay == tir_viewport::Overlay::Mask;
+        let want = group.filter(|_| mask_view && self.materials.shown_layer().is_none());
+        if self.mask_view.follow(want) {
             self.viewport.dirty = true;
         }
     }
@@ -791,6 +814,10 @@ impl TirApp {
             self.last_cook_ms = resp.millis;
             self.last_nodes_cooked = resp.stats.cooked;
             self.cook_partial = resp.partial;
+            self.mask_view
+                .accept(resp.overlay_rev, &resp.overlay, resp.mask, resp.partial);
+            self.materials
+                .accept(resp.material_show, resp.material_mask, resp.partial);
             match resp.result {
                 Ok(v) => {
                     self.colour_result = match resp.colour {
@@ -798,8 +825,6 @@ impl TirApp {
                         _ => None,
                     };
                     self.water_result = resp.water.as_ref().and_then(|v| v.field().cloned());
-                    self.group_mask = resp.mask;
-                    self.material_mask = resp.material_mask;
                     self.result = Some(v);
                     self.viewport.dirty = true;
                     self.core.status.clear();
@@ -1138,9 +1163,9 @@ impl eframe::App for TirApp {
                     .and_then(|v| v.field().cloned());
                 // A material layer shown on the terrain, else the selected group's mask when it
                 // has one, else the result's own.
-                let mask = match &self.mask_overlay {
-                    _ if self.materials.shown_layer().is_some() => self.material_mask.clone(),
-                    Some(_) => self.group_mask.clone(),
+                let mask = match &self.mask_view.overlay {
+                    _ if self.materials.shown_layer().is_some() => self.materials.mask.clone(),
+                    Some(_) => self.mask_view.mask.clone(),
                     None => self
                         .result
                         .as_ref()
@@ -1171,10 +1196,18 @@ impl eframe::App for TirApp {
         }
         self.sync_snarl();
         self.follow_mask_overlay();
-        if self.cooked_rev != self.core.cook_rev && !self.core.graph().nodes.is_empty() {
-            // Only one request per rev: remember the rev we asked for.
-            if self.viewport.requested_rev != self.core.cook_rev {
+        let stale = self.cooked_rev != self.core.cook_rev
+            || self.mask_view.needs_cook()
+            || self.materials.needs_cook();
+        if stale && !self.core.graph().nodes.is_empty() {
+            // Only one request per rev: remember the revs we asked for.
+            if self.viewport.requested_rev != self.core.cook_rev
+                || self.mask_view.requested != self.mask_view.rev
+                || self.materials.requested != self.materials.view_rev
+            {
                 self.viewport.requested_rev = self.core.cook_rev;
+                self.mask_view.requested = self.mask_view.rev;
+                self.materials.requested = self.materials.view_rev;
                 self.request_cook();
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(30));

@@ -23,6 +23,14 @@ const MASK_NODE_GENERATOR: &str =
     "This node makes land from nothing, so there is no land underneath to mask against.";
 const MASK_CYCLE: &str =
     "The mask comes from after this point in the graph; choose a mask made from earlier land.";
+pub const CUT_OUT_CYCLE: &str =
+    "That group comes after this one, so its footprint depends on this group.";
+const NOT_MASKED: &str = "This group has no mask.";
+
+/// The `mask` input of Layer With Mask.
+pub const MASK_INPUT: u16 = 2;
+const LAYER_WITH_MASK: &str = "layer_with_mask";
+const CHANGE_MASK: &str = "change_mask";
 
 /// Node types that are sinks of a finished landscape: a Scene inserted as a group leaves them
 /// out, so the project keeps its own colour and outputs.
@@ -170,9 +178,9 @@ pub fn cut_out_group(
         .map_or(a.pos, |n| n.pos);
     let change = Node {
         id: cid,
-        type_id: "change_mask".into(),
+        type_id: CHANGE_MASK.into(),
         params: registry
-            .schema("change_mask")
+            .schema(CHANGE_MASK)
             .map(|s| s.default_params())
             .unwrap_or_default(),
         pos: [at[0] + 110.0, at[1] + 200.0],
@@ -188,20 +196,14 @@ pub fn cut_out_group(
             },
         });
     }
-    if let Some(parent) = a.parent.and_then(|p| g.groups.get(&p)) {
-        let mut new = parent.clone();
-        new.members.insert(cid);
-        actions.push(Action::SetGroup {
-            old: parent.clone(),
-            new,
-        });
-    }
     let mut scratch = g.clone();
     for step in &actions {
         step.apply(&mut scratch).map_err(|e| e.to_string())?;
     }
+    actions.extend(join_group(&mut scratch, cid, a.parent, None)?);
     let lwm = NodeId(scratch.next_id);
-    match mask_group(&scratch, registry, id, Some(PinRef { node: cid, pin: 0 }))? {
+    let masked = mask_group(&scratch, registry, id, Some(PinRef { node: cid, pin: 0 }));
+    match masked.map_err(cut_out_reason)? {
         Action::Group { actions: inner, .. } => actions.extend(inner),
         single => actions.push(single),
     }
@@ -218,6 +220,16 @@ pub fn cut_out_group(
             actions,
         },
     )
+    .map_err(cut_out_reason)
+}
+
+/// A loop while cutting out a group means the other group's footprint depends on this one.
+fn cut_out_reason(e: String) -> String {
+    if e == MASK_CYCLE {
+        CUT_OUT_CYCLE.into()
+    } else {
+        e
+    }
 }
 
 /// True if `node` is a water node or downstream of one (bypassed ones do nothing).
@@ -243,9 +255,9 @@ fn insert_mask(
     let id = NodeId(g.next_id);
     let node = Node {
         id,
-        type_id: "layer_with_mask".into(),
+        type_id: LAYER_WITH_MASK.into(),
         params: registry
-            .schema("layer_with_mask")
+            .schema(LAYER_WITH_MASK)
             .map(|s| s.default_params())
             .unwrap_or_default(),
         pos: [exit_pos[0] + 220.0, exit_pos[1]],
@@ -257,33 +269,18 @@ fn insert_mask(
     let mut actions = vec![Action::AddNode { node }];
     actions.extend(outs.iter().map(|&wire| Action::Disconnect { wire }));
     let mut ins = vec![(land, to(0)), (exit, to(1))];
-    ins.extend(mask.map(|m| (m, to(2))));
+    ins.extend(mask.map(|m| (m, to(MASK_INPUT))));
     ins.extend(outs.iter().map(|w| (to(0), w.to)));
     actions.extend(ins.into_iter().map(|(from, to)| Action::Connect {
         wire: Wire { from, to },
     }));
+    let mut scratch = g.clone();
+    for a in &actions {
+        a.apply(&mut scratch).map_err(plain)?;
+    }
     // The new node joins the group and becomes the result of every group whose result was
     // the old exit (the group and the ones it sits in).
-    let mut cur = group;
-    let mut first = true;
-    while let Some(gid) = cur {
-        let old = g.groups.get(&gid).ok_or("That group no longer exists.")?;
-        let mut new = old.clone();
-        if first {
-            new.members.insert(id);
-            first = false;
-        }
-        if new.exit == Some(exit) {
-            new.exit = Some(to(0));
-        }
-        if new != *old {
-            actions.push(Action::SetGroup {
-                old: old.clone(),
-                new,
-            });
-        }
-        cur = old.parent;
-    }
+    actions.extend(join_group(&mut scratch, id, group, Some((exit, to(0))))?);
     if g.output == Some(exit.node) {
         actions.push(Action::SetOutput {
             old: g.output,
@@ -297,6 +294,143 @@ fn insert_mask(
             actions,
         },
     )
+}
+
+/// The steps that put `node`, freshly added and ungrouped, into group `into`: through each
+/// group above it, outermost first, because a group takes new members only from its parent.
+/// Each of those groups whose result was `exit.0` takes `exit.1` as its result instead. The
+/// steps are applied to `scratch` as they are made.
+fn join_group(
+    scratch: &mut Graph,
+    node: NodeId,
+    into: Option<GroupId>,
+    exit: Option<(PinRef, PinRef)>,
+) -> Result<Vec<Action>, String> {
+    let mut path = vec![];
+    let mut cur = into;
+    // Bounded so a malformed parent loop cannot hang.
+    while let Some(gid) = cur {
+        if path.contains(&gid) {
+            break;
+        }
+        path.push(gid);
+        cur = scratch.groups.get(&gid).and_then(|x| x.parent);
+    }
+    let mut out = vec![];
+    for gid in path.into_iter().rev() {
+        let old = scratch
+            .groups
+            .get(&gid)
+            .ok_or("That group no longer exists.")?
+            .clone();
+        let mut new = old.clone();
+        new.members.insert(node);
+        if let Some((from, to)) = exit
+            && new.exit == Some(from)
+        {
+            new.exit = Some(to);
+        }
+        let a = Action::SetGroup { old, new };
+        a.apply(scratch).map_err(plain)?;
+        out.push(a);
+    }
+    Ok(out)
+}
+
+/// The Layer With Mask that masks group `id`: the group's result, when that is a Layer With
+/// Mask directly inside it.
+pub fn masking_node(g: &Graph, id: GroupId) -> Option<NodeId> {
+    let grp = g.groups.get(&id)?;
+    let exit = grp.exit?;
+    let is_mask = g.nodes.get(&exit.node)?.type_id == LAYER_WITH_MASK;
+    (exit.pin == 0 && is_mask && grp.members.contains(&exit.node)).then_some(exit.node)
+}
+
+/// "Remove mask": undo what masking group `id` did, as one step. Its Layer With Mask goes,
+/// the land it took in B is the group's result again and feeds what the mask fed, and a
+/// Change Mask left with nothing to feed (from "Cut out another group") goes too.
+pub fn unmask_group(g: &Graph, id: GroupId) -> Result<Action, String> {
+    let m = masking_node(g, id).ok_or(NOT_MASKED)?;
+    let out = PinRef { node: m, pin: 0 };
+    let result = g
+        .input_wire(PinRef { node: m, pin: 1 })
+        .ok_or("Nothing is wired into the mask's B input, so there is no result to go back to.")?
+        .from;
+    let mut s = g.clone();
+    let mut actions: Vec<Action> = g
+        .groups
+        .values()
+        .filter(|x| x.exit == Some(out))
+        .map(|old| {
+            let mut new = old.clone();
+            new.exit = Some(result);
+            Action::SetGroup {
+                old: old.clone(),
+                new,
+            }
+        })
+        .collect();
+    if g.output == Some(m) {
+        actions.push(Action::SetOutput {
+            old: Some(m),
+            new: Some(result.node),
+        });
+    }
+    let fed: Vec<Wire> = g.wires.iter().filter(|w| w.from == out).copied().collect();
+    actions.extend(fed.iter().map(|&wire| Action::Disconnect { wire }));
+    for a in &actions {
+        a.apply(&mut s).map_err(plain)?;
+    }
+    actions.extend(removal_steps(&mut s, &[m])?);
+    actions.extend(fed.iter().map(|w| Action::Connect {
+        wire: Wire {
+            from: result,
+            to: w.to,
+        },
+    }));
+    checked(
+        g,
+        Action::Group {
+            label: "Remove mask".into(),
+            actions,
+        },
+    )
+}
+
+/// Change Masks that only fed the mask input of a Layer With Mask among `removed` (what "Cut
+/// out another group" adds): once those go, nothing uses them.
+pub fn left_over_cut_outs(g: &Graph, removed: &BTreeSet<NodeId>) -> Vec<NodeId> {
+    g.nodes
+        .values()
+        .filter(|n| n.type_id == CHANGE_MASK && !removed.contains(&n.id) && g.output != Some(n.id))
+        .filter(|n| {
+            let mut outs = g.outputs_of(n.id).peekable();
+            outs.peek().is_some()
+                && outs.all(|w| {
+                    removed.contains(&w.to.node)
+                        && w.to.pin == MASK_INPUT
+                        && g.nodes
+                            .get(&w.to.node)
+                            .is_some_and(|x| x.type_id == LAYER_WITH_MASK)
+                })
+        })
+        .map(|n| n.id)
+        .collect()
+}
+
+/// The steps that remove `ids`, then any Change Mask they leave over (`left_over_cut_outs`),
+/// applied to `scratch` as they are made.
+pub fn removal_steps(scratch: &mut Graph, ids: &[NodeId]) -> Result<Vec<Action>, String> {
+    let set: BTreeSet<NodeId> = ids.iter().copied().collect();
+    let left_over = left_over_cut_outs(scratch, &set);
+    let mut out = vec![];
+    for n in ids.iter().chain(&left_over) {
+        if let Some(a) = Action::remove_node(scratch, *n) {
+            a.apply(scratch).map_err(plain)?;
+            out.push(a);
+        }
+    }
+    Ok(out)
 }
 
 /// Copy `src` into `host` as one collapsed group at `pos`: ids are renumbered above the
@@ -422,10 +556,14 @@ pub fn set_group_entry(
 
 /// Return `a` if it applies cleanly to a copy of `g`, else a plain reason.
 fn checked(g: &Graph, a: Action) -> Result<Action, String> {
-    match a.apply(&mut g.clone()) {
-        Ok(()) => Ok(a),
-        Err(GraphError::Cycle) => Err(MASK_CYCLE.into()),
-        Err(e) => Err(e.to_string()),
+    a.apply(&mut g.clone()).map_err(plain)?;
+    Ok(a)
+}
+
+fn plain(e: GraphError) -> String {
+    match e {
+        GraphError::Cycle => MASK_CYCLE.into(),
+        e => e.to_string(),
     }
 }
 
@@ -578,7 +716,7 @@ mod tests {
         // Cutting Dunes out of Mesas would loop: Mesas' footprint would depend on Dunes.
         assert_eq!(
             cut_out_group(&g, &reg, mesas, dunes),
-            Err(MASK_CYCLE.into())
+            Err(CUT_OUT_CYCLE.into())
         );
     }
 
@@ -612,5 +750,127 @@ mod tests {
         e.invert().apply(&mut g).unwrap();
         assert_eq!(g, before);
         assert!(set_group_entry(&g, GroupId(1), pin(NodeId(1), 0), None).is_err());
+    }
+
+    /// plane → warp → terrace → remap (the result); Outer = {warp, terrace, remap}, Inner =
+    /// {terrace} and Tidy = {remap}, both inside Outer.
+    fn nested() -> (Graph, Vec<NodeId>, [GroupId; 3]) {
+        let (mut g, ids) = chain(&["plane", "warp", "terrace", "remap"]);
+        g.output = Some(ids[3]);
+        for (name, n) in [
+            ("Outer", &ids[1..4]),
+            ("Inner", &ids[2..3]),
+            ("Tidy", &ids[3..4]),
+        ] {
+            group_nodes(&g, name, n).unwrap().apply(&mut g).unwrap();
+        }
+        assert_eq!(g.groups[&GroupId(2)].parent, Some(GroupId(1)));
+        assert_eq!(g.groups[&GroupId(3)].parent, Some(GroupId(1)));
+        (g, ids, [GroupId(1), GroupId(2), GroupId(3)])
+    }
+
+    /// Apply `a`, check undo restores `before` exactly and redo gives the same graph again.
+    fn round_trip(g: &mut Graph, a: &Action) {
+        let before = g.clone();
+        a.apply(g).unwrap();
+        let after = g.clone();
+        a.invert().apply(g).unwrap();
+        let mut undone = g.clone();
+        undone.next_id = before.next_id;
+        assert_eq!(undone, before, "undo");
+        a.apply(g).unwrap();
+        assert_eq!(*g, after, "redo");
+    }
+
+    #[test]
+    fn masking_inside_a_nested_group_adds_the_mask_at_every_level() {
+        let reg = Registry::new();
+        let (g0, ids, [outer, inner, _]) = nested();
+        let mut g = g0.clone();
+        let a = mask_group(&g, &reg, inner, None).unwrap();
+        round_trip(&mut g, &a);
+        let m = NodeId(g0.next_id);
+        assert_eq!(g.group_of(m), Some(inner));
+        assert!(g.group_nodes(outer).contains(&m));
+        assert_eq!(g.groups[&inner].exit, Some(pin(m, 0)));
+        assert_eq!(
+            g.input_wire(pin(ids[3], 0)).map(|w| w.from),
+            Some(pin(m, 0))
+        );
+        // A group whose result is also the result of the group it sits in (Tidy's remap is
+        // Outer's result): both take the mask as their result.
+        let mut g = g0.clone();
+        let a = mask_group(&g, &reg, GroupId(3), None).unwrap();
+        round_trip(&mut g, &a);
+        assert_eq!(g.group_of(m), Some(GroupId(3)));
+        assert_eq!(g.groups[&outer].exit, Some(pin(m, 0)));
+        assert_eq!(g.output, Some(m));
+    }
+
+    #[test]
+    fn cutting_out_inside_a_nested_group_puts_both_new_nodes_at_their_levels() {
+        let reg = Registry::new();
+        let (mut g, ids, [outer, inner, tidy]) = nested();
+        let first = g.next_id;
+        let a = cut_out_group(&g, &reg, tidy, inner).unwrap();
+        round_trip(&mut g, &a);
+        let (change, lwm) = (NodeId(first), NodeId(first + 1));
+        assert_eq!(g.group_of(change), Some(outer), "beside Tidy");
+        assert_eq!(g.group_of(lwm), Some(tidy));
+        assert_eq!(g.groups[&outer].exit, Some(pin(lwm, 0)));
+        assert_eq!(
+            g.input_wire(pin(change, 1)).map(|w| w.from),
+            Some(pin(ids[2], 0))
+        );
+        // The other way round would loop, and says why in plain words.
+        assert_eq!(
+            cut_out_group(&g, &reg, inner, tidy),
+            Err(CUT_OUT_CYCLE.into())
+        );
+    }
+
+    #[test]
+    fn removing_a_mask_restores_the_wiring_and_drops_its_cut_out() {
+        let reg = Registry::new();
+        let (g0, ids, [_, inner, tidy]) = nested();
+        let mut g = g0.clone();
+        mask_group(&g, &reg, inner, None)
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let un = unmask_group(&g, inner).unwrap();
+        round_trip(&mut g, &un);
+        g.next_id = g0.next_id;
+        assert_eq!(g, g0, "as before the mask");
+        // A cut-out: the Change Mask it added goes with the mask.
+        let mut g = g0.clone();
+        cut_out_group(&g, &reg, tidy, inner)
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let un = unmask_group(&g, tidy).unwrap();
+        round_trip(&mut g, &un);
+        g.next_id = g0.next_id;
+        assert_eq!(g, g0, "the Change Mask is gone too");
+        assert_eq!(unmask_group(&g, tidy), Err(NOT_MASKED.into()));
+        let _ = ids;
+    }
+
+    #[test]
+    fn a_change_mask_used_elsewhere_is_not_left_over() {
+        let reg = Registry::new();
+        let (mut g, ids, [_, inner, tidy]) = nested();
+        let first = g.next_id;
+        cut_out_group(&g, &reg, tidy, inner)
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let (change, lwm) = (NodeId(first), NodeId(first + 1));
+        let gone = BTreeSet::from([lwm]);
+        assert_eq!(left_over_cut_outs(&g, &gone), vec![change]);
+        let other = g.add_node("blend", Params::new(), [0.0; 2]);
+        g.connect(pin(change, 0), pin(other, 2)).unwrap();
+        assert!(left_over_cut_outs(&g, &gone).is_empty());
+        let _ = ids;
     }
 }

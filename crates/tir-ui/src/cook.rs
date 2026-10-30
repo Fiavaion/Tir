@@ -27,14 +27,17 @@ pub struct CookRequest {
     pub coarse_res: Option<u32>,
     /// The selected group's mask to show in the Mask view, cooked beside the result.
     pub mask_overlay: Option<crate::masks_ui::MaskOverlay>,
+    /// `MaskView::rev` when the request was made.
+    pub overlay_rev: u64,
     /// The project's landscape material: its blended mean colours replace the colour node's.
     pub material: Option<MaterialRequest>,
 }
 
 pub struct MaterialRequest {
     pub materials: tir_core::Materials,
-    /// Layer whose weight to send back for "Show on terrain".
-    pub show: Option<usize>,
+    /// Layer whose weight to send back for "Show on terrain", with
+    /// `MaterialsState`'s view revision when it was asked for.
+    pub show: Option<(usize, u64)>,
 }
 
 pub struct CookResponse {
@@ -46,8 +49,14 @@ pub struct CookResponse {
     pub water: Option<Value>,
     /// The effective mask of `CookRequest::mask_overlay`.
     pub mask: Option<Arc<Field>>,
-    /// The weight of the material layer `MaterialRequest::show`.
+    /// The overlay and overlay revision `mask` was cooked for, so a mask for another group
+    /// or other settings is never shown.
+    pub overlay: Option<crate::masks_ui::MaskOverlay>,
+    pub overlay_rev: u64,
+    /// The weight of the material layer `MaterialRequest::show`, and the layer and view
+    /// revision it was cooked for.
     pub material_mask: Option<Arc<Field>>,
+    pub material_show: Option<(usize, u64)>,
     pub millis: f64,
     /// True for the quick low-resolution pass; the full result follows with the same `rev`.
     pub partial: bool,
@@ -144,7 +153,7 @@ impl CookWorker {
                             )
                         {
                             colour = Some(Value::Colour(pv.colour));
-                            material_mask = mr.show.and_then(|i| pv.weights.get(i).cloned());
+                            material_mask = mr.show.and_then(|(i, _)| pv.weights.get(i).cloned());
                         }
                         Some((result, stats, colour, water, (mask, material_mask)))
                     };
@@ -161,7 +170,10 @@ impl CookWorker {
                                     colour,
                                     water,
                                     mask,
+                                    overlay: req.mask_overlay.clone(),
+                                    overlay_rev: req.overlay_rev,
                                     material_mask,
+                                    material_show: req.material.as_ref().and_then(|m| m.show),
                                     millis: t0.elapsed().as_secs_f64() * 1000.0,
                                     partial: true,
                                 });
@@ -195,7 +207,10 @@ impl CookWorker {
                         colour,
                         water,
                         mask,
+                        overlay: req.mask_overlay.clone(),
+                        overlay_rev: req.overlay_rev,
                         material_mask,
+                        material_show: req.material.as_ref().and_then(|m| m.show),
                         millis,
                         partial: false,
                     });
