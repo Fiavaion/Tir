@@ -30,27 +30,24 @@ Last updated 30 Oct 2026, evening: session close after Advanced mode phases 1–
 - Materials M3 (textured viewport preview); Advanced phases 4–6.
 - `presets.rs` real-Trash delete test is `#[ignore]` (it touches the user's real Trash).
 
+## Owner decisions, 30 Oct evening ([form](questions/2026-10-30-decisions.html), [answers](questions/tir-decisions-2026-10-30.json))
+
+- **Scale:** real-world size stays the default. Add a "Size in Unreal" scale option, mainly for testing: in the Send to Unreal window and in the project's landscape settings (saved per project). The terrain shrinks evenly, heights included.
+- **Unreal material:** grass is fine; triplanar projection on rock only; macro colour variation plus a larger second tiling blended in with distance; rock more matte by default.
+- **Groups:** Learning mode can open and fully edit groups; double-clicking a group's name opens it, and Rename moves to the right-click menu; Set result updates parent groups too; Invert is ignored while no mask is wired; Outliner gets show, solo and lock; saved presets go in File → Open Recent.
+- **Kept:** fixed paint-layer names; the 65 % memory refusal.
+- **Next:** all three of Paint Mask (phase 4), Paths (phase 5, after Paint Mask's picking) and M3 (textured viewport preview).
+
 ## Next tasks, in order
 
-1. Owner look decisions for the Unreal material (grass tint vs texture, triplanar rock, tiling variation), then fix them in `tir_import.py` and re-run `scripts/ue-material-e2e.sh`.
-2. Rebuild the TirViewer project (`scripts/ue-viewer-project.sh`, editor closed first) so it shows the post-fix material; check the student-tweak copy there.
-3. Advanced Phase 4 (Paint Mask, viewport picking), or Materials M3 — owner's choice.
+1. In parallel: the Unreal slice (scale option plus material look), the groups/Outliner decisions slice, and M3 textured preview.
+2. Paint Mask (Advanced phase 4), after the groups slice merges.
+3. Paths and Direction (phase 5).
 
 ## Blockers
 
 - **UE 5.8 needs a Verify** in the Epic Games Launcher: an earlier viewer-project run saved the PCG sample `SimpleForest.umap` inside the engine folder. The scripts now save `/Game` only.
-- **Owner decisions open:**
-  1. Grass: greener tint or a different texture.
-  2. Triplanar projection for steep rock.
-  3. Macro variation / distance tiling.
-  4. Outliner show/solo/lock.
-  5. Should Set result also update parent groups?
-  6. Learning mode: may students open groups?
-  7. Double-clicking a group name: rename or open?
-  8. Presets in File → Open Recent?
-  9. Empty mask + Invert: do nothing (current) or ignore Invert?
-  10. Copy student tweaks for every landscape sharing an old instance?
-  11. Carried from the morning, not revisited: biome-specific paint-layer names; Alpine Range 544 m hollow; Alpine Massif lakes; 65 % memory refusal and an app override; Claude API fallbacks; Terraced Hills pond.
+- Still open: copying student tweaks for every landscape sharing an old instance; the Scene tweaks (Alpine Range hollow, Alpine Massif lakes, Terraced Hills pond) got no answer.
 
 ## References touched this session
 
