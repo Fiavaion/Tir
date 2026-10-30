@@ -27,6 +27,8 @@ pub struct CookRequest {
     pub coarse_res: Option<u32>,
     /// The selected group's mask to show in the Mask view, cooked beside the result.
     pub mask_overlay: Option<crate::masks_ui::MaskOverlay>,
+    /// `MaskView::rev` when the request was made.
+    pub overlay_rev: u64,
 }
 
 pub struct CookResponse {
@@ -38,6 +40,10 @@ pub struct CookResponse {
     pub water: Option<Value>,
     /// The effective mask of `CookRequest::mask_overlay`.
     pub mask: Option<Arc<Field>>,
+    /// The overlay and overlay revision `mask` was cooked for, so a mask for another group
+    /// or other settings is never shown.
+    pub overlay: Option<crate::masks_ui::MaskOverlay>,
+    pub overlay_rev: u64,
     pub millis: f64,
     /// True for the quick low-resolution pass; the full result follows with the same `rev`.
     pub partial: bool,
@@ -132,6 +138,8 @@ impl CookWorker {
                                     colour,
                                     water,
                                     mask,
+                                    overlay: req.mask_overlay.clone(),
+                                    overlay_rev: req.overlay_rev,
                                     millis: t0.elapsed().as_secs_f64() * 1000.0,
                                     partial: true,
                                 });
@@ -163,6 +171,8 @@ impl CookWorker {
                         colour,
                         water,
                         mask,
+                        overlay: req.mask_overlay.clone(),
+                        overlay_rev: req.overlay_rev,
                         millis,
                         partial: false,
                     });

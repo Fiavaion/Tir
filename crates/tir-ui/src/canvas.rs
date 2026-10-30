@@ -268,6 +268,17 @@ impl Viewer<'_> {
         matches!(item, Item::Group(c) if crate::masks_ui::mask_pin(self.core.graph(), c) == Some(p))
     }
 
+    /// True (and says why in the status bar) when `p` on `item` is a group's Mask pin and
+    /// this mode may not change masks: wiring into it or unwiring it are both refused.
+    fn mask_pin_locked(&mut self, item: Item, p: PinRef) -> bool {
+        let locked =
+            self.is_group_mask_pin(item, p) && !groups_ui::allowed(self.core.mode, GroupOp::Edit);
+        if locked {
+            self.core.status = crate::masks_ui::NEEDS_ADVANCED.into();
+        }
+        locked
+    }
+
     /// True when node `n` is not shown at this level (outside the group being looked inside).
     fn outside(&self, n: NodeId) -> bool {
         groups_ui::node_rep(self.core.graph(), self.cv.view, self.force_collapsed(), n)
@@ -499,8 +510,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
             return;
         }
         let mask_pin = self.is_group_mask_pin(to_item, to);
-        if mask_pin && !groups_ui::allowed(self.core.mode, GroupOp::Edit) {
-            self.core.status = crate::masks_ui::NEEDS_ADVANCED.into();
+        if self.mask_pin_locked(to_item, to) {
             return;
         }
         match wire_action(self.core.graph(), from, to) {
@@ -520,10 +530,12 @@ impl SnarlViewer<Item> for Viewer<'_> {
         if self.read_only {
             return;
         }
+        let to_item = snarl[to.id.node];
         if let (Some(from), Some(to)) = (
             self.out_ref(snarl[from.id.node], from.id.output),
-            self.in_ref(snarl[to.id.node], to.id.input),
-        ) {
+            self.in_ref(to_item, to.id.input),
+        ) && !self.mask_pin_locked(to_item, to)
+        {
             self.core.pending.push(Action::Disconnect {
                 wire: Wire { from, to },
             });
@@ -534,7 +546,9 @@ impl SnarlViewer<Item> for Viewer<'_> {
         if self.read_only {
             return;
         }
-        if let Some(to) = self.in_ref(snarl[pin.id.node], pin.id.input)
+        let item = snarl[pin.id.node];
+        if let Some(to) = self.in_ref(item, pin.id.input)
+            && !self.mask_pin_locked(item, to)
             && let Some(w) = self.core.graph().input_wire(to)
         {
             self.core.pending.push(Action::Disconnect { wire: w });
@@ -1324,5 +1338,55 @@ mod tests {
         assert_eq!(g.nodes[&c].pos, [400.0, 30.0]);
         assert_eq!(core.project.history.log.len(), len + 1);
         assert_eq!(core.cook_rev, rev, "a move does not recook");
+    }
+
+    #[test]
+    fn only_advanced_can_unwire_a_groups_mask_pin() {
+        let (mut core, [a, ..], banks, _) = setup();
+        let mask =
+            tir_core::groups::mask_group(core.graph(), &core.registry, banks, Some(pin(a, 0)))
+                .unwrap();
+        core.apply(mask);
+        let mut g = core.project.graph.clone();
+        g.groups.get_mut(&banks).unwrap().collapsed = true;
+        core.project.graph = g;
+        core.structure_rev += 1;
+        let to = crate::masks_ui::mask_pin(core.graph(), banks).unwrap();
+        let wired = core.graph().input_wire(to).unwrap();
+        for mode in [Mode::Standard, Mode::Learning, Mode::Advanced] {
+            core.mode = mode;
+            let mut c = Canvas::default();
+            c.frame(&mut core, None, false);
+            let sid = c.cv.sids[&Item::Group(banks)];
+            let input = c.cv.pins[&banks]
+                .inputs
+                .iter()
+                .position(|p| *p == to)
+                .unwrap();
+            let in_pin = c.snarl.in_pin(egui_snarl::InPinId { node: sid, input });
+            let out_pin = c.snarl.out_pin(egui_snarl::OutPinId {
+                node: c.cv.sids[&Item::Node(a)],
+                output: 0,
+            });
+            let mut viewer = Viewer {
+                core: &mut core,
+                cv: &mut c.cv,
+                read_only: false,
+                canvas_rect: egui::Rect::NOTHING,
+            };
+            viewer.drop_inputs(&in_pin, &mut c.snarl);
+            viewer.disconnect(&out_pin, &in_pin, &mut c.snarl);
+            let pending = std::mem::take(&mut core.pending);
+            if mode == Mode::Advanced {
+                assert_eq!(
+                    pending.first(),
+                    Some(&Action::Disconnect { wire: wired }),
+                    "Advanced unwires it"
+                );
+            } else {
+                assert!(pending.is_empty(), "{mode:?} kept the mask wire");
+                assert_eq!(core.status, crate::masks_ui::NEEDS_ADVANCED);
+            }
+        }
     }
 }

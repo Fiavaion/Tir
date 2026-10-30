@@ -5,6 +5,8 @@
 
 Presets as building blocks, groups, masks, Paint Mask, Paths and Direction, and a third mode: see [ADVANCED-PLAN.md](ADVANCED-PLAN.md). Phase 1 (presets) comes first, after the Hoodoo erosion fix and an app rebuild.
 
+- Outliner visibility, solo and lock toggles are deferred pending your decision; the Outliner has collapse, select, mask and bypass only.
+
 ## For Mark this morning
 
 **Decisions that need you**

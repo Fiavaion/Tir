@@ -28,8 +28,13 @@ fn cook(engine: &Engine, g: &Graph, n: NodeId, t: &CookTarget) -> Field {
     (**f).clone()
 }
 
-/// CPU and GPU results agree within the erosion parity tolerance.
+/// CPU and GPU results agree within the erosion parity tolerance. Without a GPU there is
+/// nothing to compare (the GPU engine would fall back to the CPU), so that part is skipped.
 fn backends_agree(g: &Graph, out: NodeId, t: &CookTarget) {
+    if tir_hal::GpuBackend::new().is_err() {
+        eprintln!("no wgpu adapter: skipping the CPU/GPU parity check");
+        return;
+    }
     let cpu = cook(&tir_cli::make_engine(true), g, out, t);
     let gpu = cook(&tir_cli::make_engine(false), g, out, t);
     let (lo, hi) = cpu.min_max();

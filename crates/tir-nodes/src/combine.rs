@@ -83,13 +83,13 @@ node!(
         "layer_with_mask",
         "Layer With Mask",
         "Combine",
-        "Puts B on top of A wherever the mask is white, like a masked layer."
+        "Puts B on top of A wherever the mask is white, like a masked layer; with no mask, everywhere."
     )
     .beginner()
     .synonyms(&["mask", "layer", "composite", "overlay", "paint", "where"])
     .input(PinSchema::new("a", DataKind::Height))
     .input(PinSchema::new("b", DataKind::Height))
-    .input(PinSchema::new("mask", DataKind::Mask))
+    .input(PinSchema::optional("mask", DataKind::Mask))
     .output(PinSchema::new("height", DataKind::Height))
     .param(ParamSchema::boolean(
         "invert",
@@ -119,9 +119,13 @@ node!(
     |ctx, inputs, p| {
         let a = input_field(inputs, 0, "a")?;
         let b = input_field(inputs, 1, "b")?;
-        let m = input_field(inputs, 2, "mask")?;
         let inv = p_bool(p, "invert");
         let strength = p_f32(p, "strength");
+        // Nothing wired into the mask: it is white everywhere (black when inverted).
+        let Some(m) = opt_field(inputs, 2) else {
+            let t = if inv { 0.0 } else { strength };
+            return Ok(vec![height(zip(a, b, |x, y| x + (y - x) * t))]);
+        };
         // Soften the mask itself (it arrives normalised), in world units like Blur.
         let soften = p_f32(p, "soften_m");
         let softened;
@@ -243,6 +247,11 @@ mod tests {
 
     /// A = 0, B = 100 on a 64 m square at 1 m cells; the mask is white on the right half.
     fn layer(p: &tir_core::Params) -> Field {
+        layer_masked(p, true)
+    }
+
+    /// `layer`, with or without its mask wired.
+    fn layer_masked(p: &tir_core::Params, wired: bool) -> Field {
         let cancel = CancelToken::new();
         let e = Extent::square(64.0);
         let ctx = CookCtx {
@@ -265,7 +274,7 @@ mod tests {
             }
         })));
         LayerWithMask
-            .cook(&ctx, &[Some(a), Some(b), Some(m)], p)
+            .cook(&ctx, &[Some(a), Some(b), wired.then_some(m)], p)
             .unwrap()[0]
             .field()
             .unwrap()
@@ -318,5 +327,22 @@ mod tests {
             (soft.get(63, 5) - 100.0).abs() < 1e-3,
             "far side is still B"
         );
+    }
+
+    #[test]
+    fn layer_with_mask_without_a_mask_applies_b_everywhere() {
+        use tir_core::ParamValue::{Bool, Float};
+        assert!(LayerWithMask.schema().inputs[2].optional);
+        let mut p = LayerWithMask.schema().default_params();
+        let a = |x: u32, y: u32| (x * 7 + y) as f32 * 0.37;
+        assert!(
+            layer_masked(&p, false).data.iter().all(|v| *v == 100.0),
+            "all of B"
+        );
+        p.insert("strength".into(), Float(0.5));
+        let half = layer_masked(&p, false);
+        assert_eq!(half.get(3, 9), a(3, 9) + (100.0 - a(3, 9)) * 0.5);
+        p.insert("invert".into(), Bool(true));
+        assert_eq!(layer_masked(&p, false).get(3, 9), a(3, 9), "inverted: A");
     }
 }
