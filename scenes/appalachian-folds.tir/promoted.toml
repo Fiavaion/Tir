@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 2
+param = "height"
+label = "Middle ridge height"
+min = 150.0
+max = 900.0
+unit = "Metres"
+help = "Height of the middle fold ridge."
+
+[[sliders]]
+node = 8
+param = "strength"
+label = "Ridge bending"
+min = 0.0
+max = 1200.0
+unit = "Metres"
+help = "How far the folds are bent out of line."
+
+[[sliders]]
+node = 9
+param = "age"
+label = "Erosion age"
+min = 50000.0
+max = 1000000.0
+unit = "Years"
+help = "How long rivers have worn the ridges down."
+
+[[sliders]]
+node = 12
+param = "width"
+label = "River width"
+min = 10.0
+max = 120.0
+unit = "Metres"
+help = "Width of the rivers in the valleys."

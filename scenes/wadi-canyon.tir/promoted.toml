@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 5
+param = "width"
+label = "Wadi width"
+min = 30.0
+max = 400.0
+unit = "Metres"
+help = "Width of the canyon floor."
+
+[[sliders]]
+node = 6
+param = "thickness"
+label = "Rock layer thickness"
+min = 10.0
+max = 100.0
+unit = "Metres"
+help = "Thickness of the hard and soft rock layers in the walls."
+
+[[sliders]]
+node = 7
+param = "age"
+label = "Erosion age"
+min = 20000.0
+max = 300000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."
+
+[[sliders]]
+node = 3
+param = "rise"
+label = "Plateau tilt"
+min = 50.0
+max = 500.0
+unit = "Metres"
+help = "How much the plateau rises across the map."

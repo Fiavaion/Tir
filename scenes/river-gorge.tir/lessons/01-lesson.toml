@@ -1,0 +1,36 @@
+title = "River Gorge: meanders cut into rock"
+
+[[steps]]
+kind = "predict"
+prompt = "What will happen if the river stops looping (Strength 0 on the Warp called meander)?"
+options = [
+    "The gorge runs dead straight",
+    "The gorge disappears",
+    "The river dries up",
+]
+answer = 0
+explain = "This river once wound across a flat plain. As the land was slowly lifted, the river cut down and kept its loops, leaving incised meanders like the Goosenecks of the San Juan River in Utah."
+
+[steps.action]
+op = "set_param"
+node = 7
+name = "strength"
+old = 2200
+new = 0.0
+
+[[steps]]
+kind = "modify"
+prompt = "The faster the land rises, the deeper the river cuts. Make the Gorge depth 800 m or more."
+hints = [
+    "Gorge depth is the High on the Remap called walls.",
+]
+
+[steps.check]
+node = 6
+param = "high"
+min = 800.0
+
+[steps.solution]
+node = 6
+param = "high"
+value = 850.0

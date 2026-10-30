@@ -1,0 +1,36 @@
+title = "Scottish Glen: ice, then rain"
+
+[[steps]]
+kind = "predict"
+prompt = "Glaciers deepened the glens unevenly and scooped basins out of the rock. What will happen if the lochs can be no deeper than 0 m (Lake Depth on Rivers)?"
+options = [
+    "The lochs disappear and the river cuts down through the rock lips between the basins",
+    "The glen fills with ice",
+    "The hills get taller",
+]
+answer = 0
+explain = "Long, narrow lochs fill the basins the ice scooped out: Loch Morar is over 300 m deep. Without the water, the river must cut through every lip of rock to keep flowing."
+
+[steps.action]
+op = "set_param"
+node = 7
+name = "lake_depth"
+old = 300.0
+new = 0.0
+
+[[steps]]
+kind = "modify"
+prompt = "Ben Nevis, Britain's highest mountain, is 1345 m tall. Raise the Hill height to 1300 m or more."
+hints = [
+    "Hill height is the High on the Remap node.",
+]
+
+[steps.check]
+node = 3
+param = "high"
+min = 1300.0
+
+[steps.solution]
+node = 3
+param = "high"
+value = 1340.0

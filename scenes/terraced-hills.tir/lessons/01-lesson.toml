@@ -1,0 +1,36 @@
+title = "Terraced Hills: steps made by people"
+
+[[steps]]
+kind = "predict"
+prompt = "These terraces were made by farmers, cut along the contours so that rice fields hold water and the soil stays put. Each step is 9 m high. What will happen if the hills are made steeper (Height 800 on Fractal Noise)?"
+options = [
+    "The terraces get wider",
+    "The terraces disappear",
+    "The terraces get narrower, because the same height is climbed in a shorter distance",
+]
+answer = 2
+explain = "On steep hills farmers build narrow terraces with tall walls; on gentle ones the fields are wide."
+
+[steps.action]
+op = "set_param"
+node = 1
+name = "height"
+old = 460
+new = 800.0
+
+[[steps]]
+kind = "modify"
+prompt = "Make each step 15 m high or more and see the terraces widen."
+hints = [
+    "Step height is the Step on the Terrace node.",
+]
+
+[steps.check]
+node = 4
+param = "step"
+min = 15.0
+
+[steps.solution]
+node = 4
+param = "step"
+value = 15.0

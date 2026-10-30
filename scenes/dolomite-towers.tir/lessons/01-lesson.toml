@@ -1,0 +1,57 @@
+title = "Dolomite Towers: hard rock walls"
+
+[[steps]]
+kind = "predict"
+prompt = "Strata tells Erosion which rock layers are hard and which are soft. What will happen if you disconnect Strata from Erosion?"
+options = [
+    "The towers grow taller",
+    "Snow covers everything",
+    "The ledges and bands fade and the walls wear back evenly",
+]
+answer = 2
+explain = "Hard layers resist and stand out as cliffs; soft layers wear back into ledges. With every layer the same, nothing stands out."
+
+[steps.action]
+op = "disconnect"
+
+[steps.action.wire.from]
+node = 9
+pin = 0
+
+[steps.action.wire.to]
+node = 10
+pin = 1
+
+[[steps]]
+kind = "modify"
+prompt = "Thicker layers give taller, unbroken walls. Set Rock layer thickness to 120 m or more."
+hints = [
+    "Rock layer thickness is the Thickness on the Strata node.",
+]
+
+[steps.check]
+node = 9
+param = "thickness"
+min = 120.0
+
+[steps.solution]
+node = 9
+param = "thickness"
+value = 120.0
+
+[[steps]]
+kind = "modify"
+prompt = "Big angular blocks pile up steeper than sand. Set the Scree slope to 40° or more."
+hints = [
+    "Scree slope is the Apron on the Plateau node.",
+]
+
+[steps.check]
+node = 4
+param = "apron"
+min = 40.0
+
+[steps.solution]
+node = 4
+param = "apron"
+value = 40.0

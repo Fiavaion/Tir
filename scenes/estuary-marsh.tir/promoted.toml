@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 2
+param = "height"
+label = "Hill height"
+min = 80.0
+max = 500.0
+unit = "Metres"
+help = "Height of the hills either side of the estuary."
+
+[[sliders]]
+node = 4
+param = "rise"
+label = "Land slope"
+min = 10.0
+max = 150.0
+unit = "Metres"
+help = "How much the land rises from the coast to the far edge."
+
+[[sliders]]
+node = 7
+param = "age"
+label = "Erosion age"
+min = 20000.0
+max = 200000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."
+
+[[sliders]]
+node = 8
+param = "width"
+label = "River width"
+min = 30.0
+max = 200.0
+unit = "Metres"
+help = "Width of the river channels near the sea."

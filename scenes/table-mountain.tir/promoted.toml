@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 4
+param = "top"
+label = "Plateau height"
+min = 700.0
+max = 2500.0
+unit = "Metres"
+help = "Height of the flat top."
+
+[[sliders]]
+node = 4
+param = "apron"
+label = "Scree slope"
+min = 20.0
+max = 45.0
+unit = "Degrees"
+help = "Angle of the scree slopes below the cliffs."
+
+[[sliders]]
+node = 7
+param = "thickness"
+label = "Rock layer thickness"
+min = 10.0
+max = 150.0
+unit = "Metres"
+help = "Thickness of the hard and soft rock layers."
+
+[[sliders]]
+node = 8
+param = "age"
+label = "Erosion age"
+min = 50000.0
+max = 400000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."

@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 5
+param = "top"
+label = "Cliff height"
+min = 60.0
+max = 300.0
+unit = "Metres"
+help = "Height of the cliff top above the sea."
+
+[[sliders]]
+node = 5
+param = "apron"
+label = "Platform slope"
+min = 5.0
+max = 40.0
+unit = "Degrees"
+help = "Slope of the rock platform the waves leave at the foot of the cliff."
+
+[[sliders]]
+node = 6
+param = "height"
+label = "Downland roll"
+min = 20.0
+max = 300.0
+unit = "Metres"
+help = "How much the downs rise and fall inland."
+
+[[sliders]]
+node = 8
+param = "age"
+label = "Erosion age"
+min = 10000.0
+max = 150000.0
+unit = "Years"
+help = "How long rain has worn the downs."

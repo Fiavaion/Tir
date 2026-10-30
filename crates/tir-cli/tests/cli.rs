@@ -121,17 +121,32 @@ fn overrides_change_the_output() {
 }
 
 #[test]
-fn lesson_check_on_a_scene_is_friendly_unless_required() {
+fn lesson_check_passes_a_scene_and_is_friendly_on_a_project_without_lessons() {
     let tmp = tempfile::tempdir().unwrap();
-    let proj = tmp.path().join("massif.tir");
+    let scene = tmp.path().join("massif.tir");
     let st = tir()
-        .args(["new", proj.to_str().unwrap(), "--scene", "alpine-massif"])
+        .args(["new", scene.to_str().unwrap(), "--scene", "alpine-massif"])
         .status()
         .unwrap();
     assert!(st.success());
-
     let o = tir()
-        .args(["lesson-check", proj.to_str().unwrap()])
+        .args(["lesson-check", scene.to_str().unwrap(), "--require"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        "ok  01-lesson.toml"
+    );
+
+    let empty = tmp.path().join("empty.tir");
+    let st = tir()
+        .args(["new", empty.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let o = tir()
+        .args(["lesson-check", empty.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -139,9 +154,8 @@ fn lesson_check_on_a_scene_is_friendly_unless_required() {
         String::from_utf8_lossy(&o.stdout).trim(),
         "This project has no lessons yet."
     );
-
     let o = tir()
-        .args(["lesson-check", proj.to_str().unwrap(), "--require"])
+        .args(["lesson-check", empty.to_str().unwrap(), "--require"])
         .output()
         .unwrap();
     assert!(!o.status.success());

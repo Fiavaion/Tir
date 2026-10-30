@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 1
+param = "rise"
+label = "Land slope"
+min = 30.0
+max = 150.0
+unit = "Metres"
+help = "How much the plain rises from the sea to the far edge, 8 km inland."
+
+[[sliders]]
+node = 2
+param = "height"
+label = "Bumps"
+min = 10.0
+max = 100.0
+unit = "Metres"
+help = "Height of the low bumps on the plain."
+
+[[sliders]]
+node = 5
+param = "width"
+label = "Channel width"
+min = 20.0
+max = 200.0
+unit = "Metres"
+help = "Width of the river channels."
+
+[[sliders]]
+node = 4
+param = "age"
+label = "Erosion age"
+min = 10000.0
+max = 150000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."

@@ -81,7 +81,7 @@ About 60 to 90 minutes each. Cut it to four by merging sessions 2 and 3, and 5 a
 
 ### Session 5: Take a Scene apart
 
-- Each pair picks one **Scene** from the [gallery](scenes.md).
+- Each pair picks one **Scene** from the [gallery](scenes.md) and does its lesson first: it explains how that landform forms.
 - They open the graph, use solo on each node, and write a one-sentence job for every node.
 - They change one thing and predict the result before they look.
 
@@ -97,7 +97,7 @@ About 60 to 90 minutes each. Cut it to four by merging sessions 2 and 3, and 5 a
 
 ## Lessons
 
-Every Recipe has three lessons. Scenes have none yet.
+Every Recipe has three lessons. Every Scene has one short lesson on the landform it shows: a Predict question, then one or two Modify tasks (see [Scene lessons](#scene-lessons)).
 
 - **Predict.** The student answers a question such as "What will happen if you bypass Warp?" and presses **Commit and see what happens**. Tír applies the change. **Undo the change** puts it back.
 - **Modify.** A task such as "Make the hills about twice as tall". The student changes the graph or a slider until the check passes. A hint ladder shows hints one at a time. **Show me the node** points to the right node.
@@ -115,13 +115,53 @@ To check that lessons still match the graph:
 tir lesson-check my.tir
 ```
 
-It prints `ok` or an error for each lesson file. A Scene prints "This project has no lessons yet." and exits normally; add `--require` to make that an error. Run it after you edit a graph, because a lesson points at nodes by number.
+It prints `ok` or an error for each lesson file. A project with no lessons prints "This project has no lessons yet." and exits normally; add `--require` to make that an error. Run it after you edit a graph, because a lesson points at nodes by number.
 
-Lessons travel with the project. To get a project with lessons to study or copy, start from a Recipe:
+Lessons travel with the project. To get a project with lessons to study or copy, start from a Recipe or a Scene:
 
 ```
 tir new my.tir --recipe rolling-hills
+tir new my.tir --scene caldera
 ```
+
+A Scene's sliders and lesson are written in its spec, `scenes/specs/<name>.json` (`promoted` and `lesson`), and `scripts/mkscene.py` turns them into `promoted.toml` and `lessons/01-lesson.toml`.
+
+### Scene lessons
+
+Each Scene's lesson, and the sliders it opens with in the Simple view.
+
+| Scene | Lesson | Sliders |
+|---|---|---|
+| Alpine Massif | How a range drains | Ridge height, Dome height, Erosion age, Snow line |
+| Appalachian Folds | Ridges and valleys | Middle ridge height, Ridge bending, Erosion age, River width |
+| Atoll Lagoon | A volcano that sank | Atoll size, Reef height, Sea floor, Reef wiggle |
+| Caldera | When a volcano collapses | Volcano height, Caldera depth, Caldera radius, Resurgent dome, Erosion age |
+| Chalk Sea Cliffs | The sea cuts back the land | Cliff height, Platform slope, Downland roll, Erosion age |
+| Coastal Dunes | Wind, sand and grass | Dune height, Dune spacing, Dune belt, Sand slope |
+| Crater Field | A surface with no weather | Big crater radius, Big crater depth, Small pit depth, Settling age |
+| Dolomite Towers | Hard rock walls | Wall top height, Rock layer thickness, Scree slope, Erosion age, Snow line |
+| Erg Sand Sea | Reading the wind | Dune height, Wind direction, Dune spacing, Small dune height |
+| Estuary Marsh | A drowned valley | Hill height, Land slope, Erosion age, River width |
+| Glacial Trough | U-shaped valleys | Peak height, Trough width, Snow line, Erosion age |
+| Hoodoo Badlands | Soft rock and storms | Relief, Layer thickness, Erosion age, Steepest slope |
+| Icecap Nunataks | Peaks above the ice | Peak height, Lowest ground, Snow line, Erosion age |
+| Karst Towers | Rock that dissolves | Tower height, Tower spacing, Foot slope, Erosion age |
+| Meteor Crater | An impact in the desert | Crater radius, Crater depth, Rim height, Erosion age |
+| Monument Buttes | Mesa, butte, spire | Butte height, Rock layer thickness, Scree slope, Erosion age |
+| Mountain Lakes | Hollows left by ice | Peak height, Snow line, Erosion age, Ridge bending |
+| Rainforest Hills | Heavy rain | Hill height, Erosion age, River width, River depth |
+| River Delta | Where a river meets the sea | Land slope, Bumps, Channel width, Erosion age |
+| River Gorge | Meanders cut into rock | Gorge depth, Meander bend, Erosion age, River width |
+| Rolling Farmland | Soft, rounded hills | Hill height, Hill size, Curviness, Erosion age |
+| Salt Flat and Ranges | A basin with no way out | First range height, Second range height, Ruggedness, Erosion age |
+| Scottish Glen | Ice, then rain | Hill height, Glen floor width, Loch depth, Erosion age |
+| Seif Corridors | Dunes along the wind | Dune height, Wind direction, Corridor spacing, Small dune height |
+| Shield Volcano Coast | Runny lava, heavy rain | Volcano height, Volcano radius, Island base, Erosion age |
+| Star Dune Field | Winds from every side | Dune height, Dune spacing, Wind direction, Small dune height |
+| Table Mountain | A hard, flat cap | Plateau height, Scree slope, Rock layer thickness, Erosion age |
+| Terraced Hills | Steps made by people | Step height, Hill height, Flattest terraced slope, Erosion age |
+| Tundra Lakes | Water with nowhere to go | Relief, Hollow size, Erosion age |
+| Wadi Canyon | Flash floods in the desert | Wadi width, Rock layer thickness, Erosion age, Plateau tilt |
 
 ## Classroom setup
 

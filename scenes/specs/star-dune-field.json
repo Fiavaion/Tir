@@ -85,4 +85,12 @@
   "azimuth": 250,
   "haze": 0.8
  }
-}
+,
+ "promoted": [
+  {"node": "star", "param": "height", "label": "Dune height", "min": 50, "max": 450, "unit": "Metres", "help": "Height of the star dunes."},
+  {"node": "star", "param": "wavelength", "label": "Dune spacing", "min": 800, "max": 3500, "unit": "Metres", "help": "Distance between the star dunes."},
+  {"node": "small", "param": "direction", "label": "Wind direction", "min": 0, "max": 360, "unit": "Degrees", "help": "Which way the wind blows the small dunes; their steep faces are downwind."},
+  {"node": "small", "param": "height", "label": "Small dune height", "min": 0.5, "max": 30, "unit": "Metres", "help": "Height of the small dunes between the stars."}],
+ "lesson": {"title": "Star Dune Field: winds from every side", "steps": [
+  {"kind": "predict", "prompt": "What will happen if you set the big dunes to the transverse form?", "options": ["The pyramids turn into long ridges lying across one wind", "The dunes vanish", "The dunes get taller"], "answer": 0, "explain": "Star dunes form where the wind blows from several directions in turn through the year. Each wind builds an arm, and the dune grows upwards instead of moving on.", "set": ["star", "form", "transverse"]},
+  {"kind": "modify", "prompt": "Star dunes are the tallest on Earth: some in the Badain Jaran desert in China pass 400 m. Make the Dune height 350 m or more.", "hints": ["Dune height is the Height on the first Dunes node."], "check": ["star", "height", 350, null], "solution": 380}]}}

@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 3
+param = "high"
+label = "Hill height"
+min = 500.0
+max = 1400.0
+unit = "Metres"
+help = "Height of the highest hills."
+
+[[sliders]]
+node = 7
+param = "width"
+label = "Glen floor width"
+min = 40.0
+max = 400.0
+unit = "Metres"
+help = "Width of the flat floor of the glen."
+
+[[sliders]]
+node = 7
+param = "lake_depth"
+label = "Loch depth"
+min = 0.0
+max = 300.0
+unit = "Metres"
+help = "How deep the lochs in the glen floor can be."
+
+[[sliders]]
+node = 4
+param = "age"
+label = "Erosion age"
+min = 150000.0
+max = 500000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."

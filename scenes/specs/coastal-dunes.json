@@ -224,4 +224,12 @@
    4
   ]
  ]
-}
+,
+ "promoted": [
+  {"node": "crests", "param": "height", "label": "Dune height", "min": 5, "max": 60, "unit": "Metres", "help": "Height of the dune ridges."},
+  {"node": "crests", "param": "scale", "label": "Dune spacing", "min": 150, "max": 900, "unit": "Metres", "help": "Distance between the dune ridges."},
+  {"node": "where", "param": "max", "label": "Dune belt", "min": 5, "max": 30, "unit": "Metres", "help": "Dunes grow on ground up to this height above the sea."},
+  {"node": "settle", "param": "angle", "label": "Sand slope", "min": 25, "max": 40, "unit": "Degrees", "help": "The steepest slope the sand settles to."}],
+ "lesson": {"title": "Coastal Dunes: wind, sand and grass", "steps": [
+  {"kind": "predict", "prompt": "Thermal Erode lets loose sand slide until it rests at a stable angle. What will happen if you bypass it?", "options": ["The dune faces become sharper and steeper than dry sand can stand", "The dunes flatten out", "The sea comes in"], "answer": 0, "explain": "Dry sand cannot stand steeper than about 32–34°, its angle of repose. Steeper slopes slump, so real dune faces are never steeper than that.", "bypass": "settle"},
+  {"kind": "modify", "prompt": "The sea wind blows sand off the beach and marram grass traps it, so the dunes keep growing. Make them taller: Dune height 50 m or more.", "hints": ["Dune height is the Height on the Ridged Noise node."], "check": ["crests", "height", 50, null], "solution": 52}]}}

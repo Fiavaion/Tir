@@ -13,4 +13,14 @@
   "fine": ["fractal_noise", {"height": 7, "octaves": 4, "scale": 160, "seed": 31}],
   "detail": ["blend", {"mode": "add"}],
   "colour": ["surface_colour", {"biome": "volcanic", "snow_line": 9000, "variation": 1.0}]},
- "wires": [["cone",0,"sum",0],["caldera",0,"sum",1],["sum",0,"sum2",0],["inner",0,"sum2",1],["sum2",0,"sum3",0],["ribs",0,"sum3",1],["sum3",0,"warp",0],["warp",0,"erosion",0],["erosion",0,"detail",0],["fine",0,"detail",1],["detail",0,"colour",0],["erosion",1,"colour",1],["erosion",3,"colour",2]]}
+ "wires": [["cone",0,"sum",0],["caldera",0,"sum",1],["sum",0,"sum2",0],["inner",0,"sum2",1],["sum2",0,"sum3",0],["ribs",0,"sum3",1],["sum3",0,"warp",0],["warp",0,"erosion",0],["erosion",0,"detail",0],["fine",0,"detail",1],["detail",0,"colour",0],["erosion",1,"colour",1],["erosion",3,"colour",2]],
+ "promoted": [
+  {"node": "cone", "param": "height", "label": "Volcano height", "min": 800, "max": 3000, "unit": "Metres", "help": "Height of the volcano before its summit collapsed."},
+  {"node": "caldera", "param": "depth", "label": "Caldera depth", "min": 200, "max": 1200, "unit": "Metres", "help": "How far the summit fell in."},
+  {"node": "caldera", "param": "radius", "label": "Caldera radius", "min": 600, "max": 2500, "unit": "Metres", "help": "Size of the collapsed bowl, from its centre to the rim."},
+  {"node": "inner", "param": "height", "label": "Resurgent dome", "min": 0, "max": 600, "unit": "Metres", "help": "A small cone pushed up inside the caldera by new magma."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 10000, "max": 150000, "unit": "Years", "help": "How long rain has cut gullies into the flanks."}],
+ "lesson": {"title": "Caldera: when a volcano collapses", "steps": [
+  {"kind": "predict", "prompt": "A caldera forms when a huge eruption empties the magma chamber and the summit falls into the space left behind. What will happen if you bypass Crater?", "options": ["The whole volcano disappears", "The summit is whole again: a cone with no great bowl", "The flanks become smooth"], "answer": 1, "explain": "The Crater node is the collapse. Without it the volcano keeps its peak, with only the small inner cone and the gullied flanks.", "bypass": "caldera"},
+  {"kind": "modify", "prompt": "A bigger eruption empties a bigger chamber, so the collapse is wider. Make the Caldera radius 2000 m or more.", "hints": ["Caldera radius is the Radius on the Crater node."], "check": ["caldera", "radius", 2000, null], "solution": 2100},
+  {"kind": "modify", "prompt": "New magma rising under a caldera can push its floor back up. Raise the Resurgent dome to 450 m or more.", "hints": ["The resurgent dome is the Height on the small Mountain node."], "check": ["inner", "height", 450, null], "solution": 480}]}}

@@ -189,4 +189,12 @@
    0
   ]
  ]
-}
+,
+ "promoted": [
+  {"node": "wadi", "param": "width", "label": "Wadi width", "min": 30, "max": 400, "unit": "Metres", "help": "Width of the canyon floor."},
+  {"node": "strata", "param": "thickness", "label": "Rock layer thickness", "min": 10, "max": 100, "unit": "Metres", "help": "Thickness of the hard and soft rock layers in the walls."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 20000, "max": 300000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
+  {"node": "tilt", "param": "rise", "label": "Plateau tilt", "min": 50, "max": 500, "unit": "Metres", "help": "How much the plateau rises across the map."}],
+ "lesson": {"title": "Wadi Canyon: flash floods in the desert", "steps": [
+  {"kind": "predict", "prompt": "This wadi is dry nearly all year. What will happen when a storm sends a flash flood down it (Fill 0.9 on the last Rivers)?", "options": ["The canyon gets deeper", "Water fills the canyon floor", "The rock layers vanish"], "answer": 1, "explain": "A rare storm can send a flood down a wadi that rises metres in minutes. These floods cut the steep walls and spread the flat gravel floors.", "set": ["bed", "fill", 0.9]},
+  {"kind": "modify", "prompt": "Thicker rock layers make taller steps in the canyon walls. Set Rock layer thickness to 60 m or more.", "hints": ["Rock layer thickness is the Thickness on the Strata node."], "check": ["strata", "thickness", 60, null], "solution": 65}]}}

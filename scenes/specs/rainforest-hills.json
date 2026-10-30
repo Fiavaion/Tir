@@ -127,4 +127,12 @@
    2
   ]
  ]
-}
+,
+ "promoted": [
+  {"node": "noise", "param": "height", "label": "Hill height", "min": 200, "max": 1200, "unit": "Metres", "help": "Height from the valley floors to the hilltops."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 600000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
+  {"node": "rivers", "param": "width", "label": "River width", "min": 4, "max": 40, "unit": "Metres", "help": "Width of the rivers."},
+  {"node": "rivers", "param": "depth", "label": "River depth", "min": 1, "max": 10, "unit": "Metres", "help": "Depth of the river channels."}],
+ "lesson": {"title": "Rainforest Hills: heavy rain", "steps": [
+  {"kind": "predict", "prompt": "What will happen if you bypass Erosion?", "options": ["The forest turns to desert", "The sharp ridges and steep valleys vanish, leaving smooth lumps", "The hills get taller"], "answer": 1, "explain": "Tropical rain falls hard and often. It runs off in many small streams that cut a dense net of steep valleys between knife-edge ridges.", "bypass": "erosion"},
+  {"kind": "modify", "prompt": "Give the rain longer: Erosion age 450 000 years or more.", "hints": ["Erosion age is the Age on the Erosion node."], "check": ["erosion", "age", 450000, null], "solution": 500000}]}}

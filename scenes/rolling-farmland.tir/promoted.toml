@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 1
+param = "height"
+label = "Hill height"
+min = 80.0
+max = 600.0
+unit = "Metres"
+help = "Height from the valley floors to the hilltops."
+
+[[sliders]]
+node = 1
+param = "scale"
+label = "Hill size"
+min = 600.0
+max = 3000.0
+unit = "Metres"
+help = "Width of the hills."
+
+[[sliders]]
+node = 2
+param = "strength"
+label = "Curviness"
+min = 0.0
+max = 800.0
+unit = "Metres"
+help = "How far the hills are bent into curving shapes."
+
+[[sliders]]
+node = 3
+param = "age"
+label = "Erosion age"
+min = 30000.0
+max = 400000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."

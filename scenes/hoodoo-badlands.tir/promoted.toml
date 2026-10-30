@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 1
+param = "height"
+label = "Relief"
+min = 100.0
+max = 700.0
+unit = "Metres"
+help = "Height from the lowest gully floor to the highest ridge."
+
+[[sliders]]
+node = 2
+param = "thickness"
+label = "Layer thickness"
+min = 3.0
+max = 40.0
+unit = "Metres"
+help = "Thickness of the soft and hard bands."
+
+[[sliders]]
+node = 3
+param = "age"
+label = "Erosion age"
+min = 30000.0
+max = 400000.0
+unit = "Years"
+help = "How long storms have cut the gullies."
+
+[[sliders]]
+node = 3
+param = "talus"
+label = "Steepest slope"
+min = 30.0
+max = 70.0
+unit = "Degrees"
+help = "The steepest the gullied rock can stand."

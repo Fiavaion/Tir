@@ -187,4 +187,12 @@
    2
   ]
  ]
-}
+,
+ "promoted": [
+  {"node": "tepui", "param": "top", "label": "Plateau height", "min": 700, "max": 2500, "unit": "Metres", "help": "Height of the flat top."},
+  {"node": "tepui", "param": "apron", "label": "Scree slope", "min": 20, "max": 45, "unit": "Degrees", "help": "Angle of the scree slopes below the cliffs."},
+  {"node": "strata", "param": "thickness", "label": "Rock layer thickness", "min": 10, "max": 150, "unit": "Metres", "help": "Thickness of the hard and soft rock layers."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."}],
+ "lesson": {"title": "Table Mountain: a hard, flat cap", "steps": [
+  {"kind": "predict", "prompt": "What will happen if only a tenth of the rise is a vertical face (Cliff 0.1 on Plateau)?", "options": ["The top becomes pointed", "The sheer walls give way to long steep slopes", "The mountain disappears"], "answer": 1, "explain": "Flat-topped mountains such as Table Mountain and the tepuis of Venezuela are capped by a hard, flat-lying layer of sandstone. It breaks away in vertical slabs at the edge, so the cliffs stay sheer as they retreat.", "set": ["tepui", "cliff", 0.1]},
+  {"kind": "modify", "prompt": "Mount Roraima, a tepui, has its flat top at about 2800 m, ringed by cliffs about 400 m high. Raise the Plateau height to 2000 m or more.", "hints": ["Plateau height is the Top on the Plateau node."], "check": ["tepui", "top", 2000, null], "solution": 2100}]}}

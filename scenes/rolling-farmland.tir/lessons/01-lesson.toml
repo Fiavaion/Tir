@@ -1,0 +1,36 @@
+title = "Rolling Farmland: soft, rounded hills"
+
+[[steps]]
+kind = "predict"
+prompt = "Smoothing on Erosion stands for soil slowly creeping downhill. What will happen if you set it to 0?"
+options = [
+    "The hills become flat",
+    "Hilltops and valley sides become sharper and gullied",
+    "Rivers disappear",
+]
+answer = 1
+explain = "In a mild, wet climate soil creeps and washes slowly downhill under its plant cover, rounding off the hilltops. Without it, the cutting of the streams wins and the land looks sharper."
+
+[steps.action]
+op = "set_param"
+node = 3
+name = "smoothing"
+old = 0.5
+new = 0.0
+
+[[steps]]
+kind = "modify"
+prompt = "Lowland hills like these rise only a hundred metres or two. Make the Hill height 150 m or less."
+hints = [
+    "Hill height is the Height on the Fractal Noise node.",
+]
+
+[steps.check]
+node = 1
+param = "height"
+max = 150.0
+
+[steps.solution]
+node = 1
+param = "height"
+value = 140.0

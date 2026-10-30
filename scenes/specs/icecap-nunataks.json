@@ -123,4 +123,12 @@
    2
   ]
  ]
-}
+,
+ "promoted": [
+  {"node": "remap", "param": "high", "label": "Peak height", "min": 1000, "max": 2800, "unit": "Metres", "help": "Height of the highest peaks."},
+  {"node": "remap", "param": "low", "label": "Lowest ground", "min": 0, "max": 900, "unit": "Metres", "help": "Height of the lowest ground under the ice."},
+  {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 0, "max": 3000, "unit": "Metres", "help": "Snow and ice cover the ground above this height; only steep rock shows through."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 300000, "unit": "Years", "help": "How long rain and rivers have worked on the land."}],
+ "lesson": {"title": "Icecap Nunataks: peaks above the ice", "steps": [
+  {"kind": "predict", "prompt": "An ice sheet buries this land and only the steepest peaks, called nunataks, show through. What will happen if the climate warms and the snow line rises to 2500 m?", "options": ["The peaks get taller", "Nothing changes", "The ice melts back and the rock and valleys underneath appear"], "answer": 2, "explain": "Nunatak is a Greenlandic word for a peak standing out of the ice. When an ice sheet melts it leaves behind the valleys it carved and the bare rock it scraped.", "set": ["colour", "snow_line", 2500]},
+  {"kind": "modify", "prompt": "Raise the Peak height to 2200 m or more so that more summits stand above the ice.", "hints": ["Peak height is the High on the Remap node."], "check": ["remap", "high", 2200, null], "solution": 2300}]}}

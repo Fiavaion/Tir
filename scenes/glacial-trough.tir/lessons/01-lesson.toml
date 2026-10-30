@@ -1,0 +1,36 @@
+title = "Glacial Trough: U-shaped valleys"
+
+[[steps]]
+kind = "predict"
+prompt = "A glacier fills its whole valley and grinds the floor and sides together; a river only cuts at the bottom. What will happen if the valley loses its flat floor (Valley 0 on Rivers)?"
+options = [
+    "The U-shaped trough narrows into a V-shaped river cut",
+    "The valley fills with ice",
+    "The peaks get taller",
+]
+answer = 0
+explain = "Ice carves a U shape with steep sides and a broad flat floor; rivers carve a V. A U-shaped valley shows that ice once filled it."
+
+[steps.action]
+op = "set_param"
+node = 7
+name = "valley"
+old = 1.0
+new = 0.0
+
+[[steps]]
+kind = "modify"
+prompt = "In the last ice age the snow line was far lower and glaciers filled these valleys. Lower the Snow line to 900 m or less."
+hints = [
+    "Snow line is on the Surface Colour node.",
+]
+
+[steps.check]
+node = 8
+param = "snow_line"
+max = 900.0
+
+[steps.solution]
+node = 8
+param = "snow_line"
+value = 800.0

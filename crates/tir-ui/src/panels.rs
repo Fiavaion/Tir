@@ -244,8 +244,16 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
             }
             ui.separator();
             ui.label(egui::RichText::new(&app.core.project.meta.name).strong());
-            if app.core.mode == Mode::Learning && !app.core.project.meta.grade.is_empty() {
-                ui.label(format!("· {} Recipe", app.core.project.meta.grade));
+            if app.core.mode == Mode::Learning {
+                match app.core.project.meta.grade.as_str() {
+                    "" => {}
+                    "scene" => {
+                        ui.label("· Scene");
+                    }
+                    grade => {
+                        ui.label(format!("· {grade} Recipe"));
+                    }
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
@@ -422,11 +430,14 @@ fn promoted_sliders(app: &mut TirApp, ui: &mut Ui) {
         else {
             continue;
         };
-        let mut v = node
-            .params
-            .get(&p.param)
-            .cloned()
-            .unwrap_or_else(|| ps.default_value());
+        // Through the schema, so a whole number saved for a float parameter (`height = 1700`,
+        // as Scene graphs write it) still gets its slider.
+        let mut v = ps.clamp(
+            node.params
+                .get(&p.param)
+                .cloned()
+                .unwrap_or_else(|| ps.default_value()),
+        );
         let changed = match (&ps.kind, &mut v) {
             (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
                 ui.horizontal(|ui| {
@@ -538,11 +549,13 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
         });
     }
     for ps in &schema.params {
-        let mut v = node
-            .params
-            .get(&ps.name)
-            .cloned()
-            .unwrap_or_else(|| ps.default_value());
+        // Through the schema: a whole number saved for a float parameter still gets a slider.
+        let mut v = ps.clamp(
+            node.params
+                .get(&ps.name)
+                .cloned()
+                .unwrap_or_else(|| ps.default_value()),
+        );
         let promoted = app
             .core
             .project

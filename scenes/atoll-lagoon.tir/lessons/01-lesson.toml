@@ -1,0 +1,36 @@
+title = "Atoll Lagoon: a volcano that sank"
+
+[[steps]]
+kind = "predict"
+prompt = "An atoll starts as a coral reef round a volcanic island. The island slowly sinks while the coral grows up. What will happen if the sea floor sinks 38 m more and the coral does not keep up?"
+options = [
+    "The reef islands go under and only a ring of shallows is left",
+    "The lagoon dries out",
+    "The atoll gets wider",
+]
+answer = 0
+explain = "Reef coral only grows in sunlit water near the surface. If the island sinks faster than the reef grows, the atoll drowns. Charles Darwin worked out this story in 1842."
+
+[steps.action]
+op = "set_param"
+node = 1
+name = "height"
+old = -42
+new = -80.0
+
+[[steps]]
+kind = "modify"
+prompt = "Living coral builds the reef upwards as the island sinks. Make the reef taller: Reef height 70 m or more."
+hints = [
+    "Reef height is the Rim on the Crater node.",
+]
+
+[steps.check]
+node = 2
+param = "rim"
+min = 70.0
+
+[steps.solution]
+node = 2
+param = "rim"
+value = 75.0

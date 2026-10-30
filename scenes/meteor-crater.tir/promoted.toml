@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 2
+param = "radius"
+label = "Crater radius"
+min = 300.0
+max = 1500.0
+unit = "Metres"
+help = "Size of the crater, from its centre to the rim."
+
+[[sliders]]
+node = 2
+param = "depth"
+label = "Crater depth"
+min = 50.0
+max = 500.0
+unit = "Metres"
+help = "Depth of the bowl."
+
+[[sliders]]
+node = 2
+param = "rim"
+label = "Rim height"
+min = 0.0
+max = 150.0
+unit = "Metres"
+help = "How high the rim stands above the plain."
+
+[[sliders]]
+node = 7
+param = "age"
+label = "Erosion age"
+min = 0.0
+max = 200000.0
+unit = "Years"
+help = "How long rain has worn the crater since the impact."

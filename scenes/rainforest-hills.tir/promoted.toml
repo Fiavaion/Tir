@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 1
+param = "height"
+label = "Hill height"
+min = 200.0
+max = 1200.0
+unit = "Metres"
+help = "Height from the valley floors to the hilltops."
+
+[[sliders]]
+node = 3
+param = "age"
+label = "Erosion age"
+min = 50000.0
+max = 600000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."
+
+[[sliders]]
+node = 6
+param = "width"
+label = "River width"
+min = 4.0
+max = 40.0
+unit = "Metres"
+help = "Width of the rivers."
+
+[[sliders]]
+node = 6
+param = "depth"
+label = "River depth"
+min = 1.0
+max = 10.0
+unit = "Metres"
+help = "Depth of the river channels."

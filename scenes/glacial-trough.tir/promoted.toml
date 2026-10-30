@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 3
+param = "high"
+label = "Peak height"
+min = 1000.0
+max = 2800.0
+unit = "Metres"
+help = "Height of the highest peaks."
+
+[[sliders]]
+node = 7
+param = "width"
+label = "Trough width"
+min = 150.0
+max = 500.0
+unit = "Metres"
+help = "Width of the flat valley floor the glacier left."
+
+[[sliders]]
+node = 8
+param = "snow_line"
+label = "Snow line"
+min = 600.0
+max = 3000.0
+unit = "Metres"
+help = "Snow lies above this height."
+
+[[sliders]]
+node = 4
+param = "age"
+label = "Erosion age"
+min = 50000.0
+max = 500000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."

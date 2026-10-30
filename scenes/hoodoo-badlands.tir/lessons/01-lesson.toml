@@ -1,0 +1,40 @@
+title = "Hoodoo Badlands: soft rock and storms"
+
+[[steps]]
+kind = "predict"
+prompt = "Strata tells Erosion which bands are hard and which are soft. What will happen if you disconnect Strata from Erosion?"
+options = [
+    "The land becomes flat",
+    "The hard caps and ledges vanish and the slopes wear evenly",
+    "Rivers fill the gullies",
+]
+answer = 1
+explain = "Hoodoos stand where a hard cap shelters the soft rock beneath from the rain. With every band equally soft, no caps are left."
+
+[steps.action]
+op = "disconnect"
+
+[steps.action.wire.from]
+node = 2
+pin = 0
+
+[steps.action.wire.to]
+node = 3
+pin = 1
+
+[[steps]]
+kind = "modify"
+prompt = "Badlands form in soft clay and mudstone with few plants to hold it, and every storm cuts the gullies deeper. Give the storms longer: Erosion age 300 000 years or more."
+hints = [
+    "Erosion age is the Age on the Erosion node.",
+]
+
+[steps.check]
+node = 3
+param = "age"
+min = 300000.0
+
+[steps.solution]
+node = 3
+param = "age"
+value = 300000.0

@@ -267,4 +267,12 @@
    0
   ]
  ]
-}
+,
+ "promoted": [
+  {"node": "walls", "param": "high", "label": "Gorge depth", "min": 400, "max": 900, "unit": "Metres", "help": "How deep the river has cut below the old plain."},
+  {"node": "meander", "param": "strength", "label": "Meander bend", "min": 0, "max": 4000, "unit": "Metres", "help": "How far the river loops from side to side."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
+  {"node": "streams", "param": "width", "label": "River width", "min": 20, "max": 150, "unit": "Metres", "help": "Width of the river."}],
+ "lesson": {"title": "River Gorge: meanders cut into rock", "steps": [
+  {"kind": "predict", "prompt": "What will happen if the river stops looping (Strength 0 on the Warp called meander)?", "options": ["The gorge runs dead straight", "The gorge disappears", "The river dries up"], "answer": 0, "explain": "This river once wound across a flat plain. As the land was slowly lifted, the river cut down and kept its loops, leaving incised meanders like the Goosenecks of the San Juan River in Utah.", "set": ["meander", "strength", 0]},
+  {"kind": "modify", "prompt": "The faster the land rises, the deeper the river cuts. Make the Gorge depth 800 m or more.", "hints": ["Gorge depth is the High on the Remap called walls."], "check": ["walls", "high", 800, null], "solution": 850}]}}

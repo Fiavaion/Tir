@@ -1,0 +1,36 @@
+title = "Monument Buttes: mesa, butte, spire"
+
+[[steps]]
+kind = "predict"
+prompt = "Each butte is what is left of an old plateau, kept flat by a hard caprock while its cliffs retreat. What will happen if the cliffs retreat further (Min 520 m on Height Select)?"
+options = [
+    "The buttes get taller",
+    "The plain rises",
+    "The buttes shrink to narrow towers and some disappear",
+]
+answer = 2
+explain = "As its cliffs retreat, a wide mesa narrows to a butte, then a spire, then nothing. Monument Valley shows every stage."
+
+[steps.action]
+op = "set_param"
+node = 3
+name = "min"
+old = 430
+new = 520.0
+
+[[steps]]
+kind = "modify"
+prompt = "Thicker rock layers give fewer, taller cliff bands. Set Rock layer thickness to 40 m or more."
+hints = [
+    "Rock layer thickness is the Thickness on the Strata node.",
+]
+
+[steps.check]
+node = 7
+param = "thickness"
+min = 40.0
+
+[steps.solution]
+node = 7
+param = "thickness"
+value = 45.0

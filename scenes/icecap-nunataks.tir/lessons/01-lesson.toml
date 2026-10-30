@@ -1,0 +1,36 @@
+title = "Icecap Nunataks: peaks above the ice"
+
+[[steps]]
+kind = "predict"
+prompt = "An ice sheet buries this land and only the steepest peaks, called nunataks, show through. What will happen if the climate warms and the snow line rises to 2500 m?"
+options = [
+    "The peaks get taller",
+    "Nothing changes",
+    "The ice melts back and the rock and valleys underneath appear",
+]
+answer = 2
+explain = "Nunatak is a Greenlandic word for a peak standing out of the ice. When an ice sheet melts it leaves behind the valleys it carved and the bare rock it scraped."
+
+[steps.action]
+op = "set_param"
+node = 7
+name = "snow_line"
+old = 500
+new = 2500.0
+
+[[steps]]
+kind = "modify"
+prompt = "Raise the Peak height to 2200 m or more so that more summits stand above the ice."
+hints = [
+    "Peak height is the High on the Remap node.",
+]
+
+[steps.check]
+node = 3
+param = "high"
+min = 2200.0
+
+[steps.solution]
+node = 3
+param = "high"
+value = 2300.0

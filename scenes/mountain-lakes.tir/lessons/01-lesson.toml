@@ -1,0 +1,35 @@
+title = "Mountain Lakes: hollows left by ice"
+
+[[steps]]
+kind = "predict"
+prompt = "What will happen if you bypass the Sea node that holds the lakes?"
+options = [
+    "The lakes vanish and leave dry hollows in the valley floors",
+    "The mountains sink",
+    "The snow melts",
+]
+answer = 0
+explain = "Glaciers scoop rock basins out of valley floors and leave ridges of debris, called moraines, that dam the valleys. When the ice melts, water fills the hollows. Lakes do not last: streams slowly fill them with sediment."
+
+[steps.action]
+op = "set_bypass"
+node = 7
+old = false
+new = true
+
+[[steps]]
+kind = "modify"
+prompt = "Raise the Peak height to 2200 m or more and look at how the snow spreads down the ridges."
+hints = [
+    "Peak height is the High on the Remap node.",
+]
+
+[steps.check]
+node = 3
+param = "high"
+min = 2200.0
+
+[steps.solution]
+node = 3
+param = "high"
+value = 2300.0

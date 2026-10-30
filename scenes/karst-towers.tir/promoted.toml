@@ -1,1 +1,35 @@
-sliders = []
+[[sliders]]
+node = 4
+param = "top"
+label = "Tower height"
+min = 80.0
+max = 450.0
+unit = "Metres"
+help = "Height of the towers above the plain."
+
+[[sliders]]
+node = 1
+param = "scale"
+label = "Tower spacing"
+min = 200.0
+max = 900.0
+unit = "Metres"
+help = "Distance between the towers."
+
+[[sliders]]
+node = 4
+param = "apron"
+label = "Foot slope"
+min = 30.0
+max = 60.0
+unit = "Degrees"
+help = "How steep the ground is at the foot of each tower."
+
+[[sliders]]
+node = 8
+param = "age"
+label = "Erosion age"
+min = 10000.0
+max = 200000.0
+unit = "Years"
+help = "How long rain and rivers have worked on the land."

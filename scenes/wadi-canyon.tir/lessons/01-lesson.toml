@@ -1,0 +1,36 @@
+title = "Wadi Canyon: flash floods in the desert"
+
+[[steps]]
+kind = "predict"
+prompt = "This wadi is dry nearly all year. What will happen when a storm sends a flash flood down it (Fill 0.9 on the last Rivers)?"
+options = [
+    "The canyon gets deeper",
+    "Water fills the canyon floor",
+    "The rock layers vanish",
+]
+answer = 1
+explain = "A rare storm can send a flood down a wadi that rises metres in minutes. These floods cut the steep walls and spread the flat gravel floors."
+
+[steps.action]
+op = "set_param"
+node = 10
+name = "fill"
+old = 0.15
+new = 0.9
+
+[[steps]]
+kind = "modify"
+prompt = "Thicker rock layers make taller steps in the canyon walls. Set Rock layer thickness to 60 m or more."
+hints = [
+    "Rock layer thickness is the Thickness on the Strata node.",
+]
+
+[steps.check]
+node = 6
+param = "thickness"
+min = 60.0
+
+[steps.solution]
+node = 6
+param = "thickness"
+value = 65.0

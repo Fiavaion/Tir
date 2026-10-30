@@ -1,0 +1,53 @@
+title = "Meteor Crater: an impact in the desert"
+
+[[steps]]
+kind = "predict"
+prompt = "What will happen if you bypass the Ridged Noise around the crater?"
+options = [
+    "The crater fills in",
+    "The rough blanket of rock thrown out around the crater disappears",
+    "The rim gets higher",
+]
+answer = 1
+explain = "An impact blasts rock out of the bowl and drops it as a hummocky blanket around the crater. The rim itself is bedrock bent up and folded back by the blast."
+
+[steps.action]
+op = "set_bypass"
+node = 4
+old = false
+new = true
+
+[[steps]]
+kind = "modify"
+prompt = "Barringer Crater in Arizona is about 1.2 km across. Make this crater the same width: Crater radius 600 m or less."
+hints = [
+    "Crater radius is the Radius on the Crater node.",
+]
+
+[steps.check]
+node = 2
+param = "radius"
+max = 600.0
+
+[steps.solution]
+node = 2
+param = "radius"
+value = 600.0
+
+[[steps]]
+kind = "modify"
+prompt = "Barringer Crater is about 170 m deep. Set the Crater depth to about 170 m (160–180 m)."
+hints = [
+    "Crater depth is the Depth on the Crater node.",
+]
+
+[steps.check]
+node = 2
+param = "depth"
+min = 160.0
+max = 180.0
+
+[steps.solution]
+node = 2
+param = "depth"
+value = 170.0

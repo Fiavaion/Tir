@@ -9,8 +9,18 @@ spec = {
   "nodes": {"name": ["type", {param: value, ...}], ...},   # in creation order
   "wires": [["from", out_pin, "to", in_pin], ...],
   "camera": {"pitch": 24, "yaw": 40, "distance": 0.9},     # optional: saved as [view] (the app and snapshots use it)
-  "sun": {"altitude": 30, "azimuth": 300, "haze": 1.0}       # optional: likewise
+  "sun": {"altitude": 30, "azimuth": 300, "haze": 1.0},      # optional: likewise
+  "promoted": [                                              # Simple-view sliders -> promoted.toml
+    {"node": "cone", "param": "height", "label": "Volcano height", "min": 800, "max": 3000,
+     "unit": "Metres", "help": "..."}, ...],                 # unit: Metres, Degrees or Years
+  "lesson": {"title": "...", "steps": [                      # -> lessons/01-lesson.toml
+    {"kind": "predict", "prompt": "...", "options": ["right", "wrong", ...], "answer": 0,
+     "explain": "...", "bypass": "node"},                    # or "set": [node, param, value]
+                                                             # or "disconnect": [from, out_pin, to, in_pin]
+    {"kind": "modify", "prompt": "...", "hints": ["..."],
+     "check": [node, param, min or null, max or null], "solution": value}]}
 }
+Node names in promoted and lesson are the spec's names; they become node ids here.
 With no output path the folder is scenes/<spec file stem>.tir next to the specs folder."""
 import json, os, sys
 
@@ -69,5 +79,68 @@ view = {k: v for k, v in view.items() if v is not None}
 if view:
     with open(os.path.join(out, "project.toml"), "a") as f:
         f.write("\n[view]\n" + "".join(f"{k} = {float(v)!r}\n" for k, v in view.items()))
-open(os.path.join(out, "promoted.toml"), "w").write("sliders = []\n")
+
+
+def toml_value(v):
+    if isinstance(v, str): return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, bool): return str(v).lower()
+    if isinstance(v, int): return str(v)
+    if isinstance(v, list): return "[\n" + "".join(f"    {toml_value(x)},\n" for x in v) + "]"
+    return repr(float(v))
+
+
+def toml_float(v):
+    return repr(float(v))
+
+
+def graph_value(node, param):
+    """The value the graph holds, as graph.toml writes it (undo puts it back)."""
+    params = spec["nodes"][node][1]
+    if param not in params:
+        sys.exit(f"{slug}: the lesson changes {node}.{param}, which the spec does not set")
+    return toml_value(params[param])
+
+
+sliders = []
+for p in spec.get("promoted", []):
+    sliders.append("[[sliders]]\n"
+                   f"node = {ids[p['node']]}\nparam = {toml_value(p['param'])}\n"
+                   f"label = {toml_value(p['label'])}\nmin = {toml_float(p['min'])}\n"
+                   f"max = {toml_float(p['max'])}\nunit = {toml_value(p['unit'])}\n"
+                   f"help = {toml_value(p['help'])}\n")
+open(os.path.join(out, "promoted.toml"), "w").write("\n".join(sliders) if sliders else "sliders = []\n")
+
+lesson_path = os.path.join(out, "lessons", "01-lesson.toml")
+lesson = spec.get("lesson")
+if lesson:
+    t = [f"title = {toml_value(lesson['title'])}\n"]
+    for st in lesson["steps"]:
+        t.append(f"[[steps]]\nkind = {toml_value(st['kind'])}\nprompt = {toml_value(st['prompt'])}")
+        if st["kind"] == "predict":
+            t.append(f"options = {toml_value(st['options'])}\nanswer = {st['answer']}")
+            t.append(f"explain = {toml_value(st['explain'])}\n\n[steps.action]")
+            if "bypass" in st:
+                t.append(f'op = "set_bypass"\nnode = {ids[st["bypass"]]}\nold = false\nnew = true\n')
+            elif "set" in st:
+                node, param, value = st["set"]
+                new = toml_value(value) if isinstance(value, str) else toml_float(value)
+                t.append(f'op = "set_param"\nnode = {ids[node]}\nname = {toml_value(param)}\n'
+                         f"old = {graph_value(node, param)}\nnew = {new}\n")
+            else:
+                a, ap, b, bp = st["disconnect"]
+                if [a, ap, b, bp] not in spec["wires"]:
+                    sys.exit(f"{slug}: the lesson disconnects a wire the spec does not have")
+                t.append(f'op = "disconnect"\n\n[steps.action.wire.from]\nnode = {ids[a]}\npin = {ap}\n\n'
+                         f"[steps.action.wire.to]\nnode = {ids[b]}\npin = {bp}\n")
+        else:
+            node, param, lo, hi = st["check"]
+            t.append(f"hints = {toml_value(st['hints'])}\n\n[steps.check]\nnode = {ids[node]}\n"
+                     f"param = {toml_value(param)}")
+            if lo is not None: t.append(f"min = {toml_float(lo)}")
+            if hi is not None: t.append(f"max = {toml_float(hi)}")
+            t.append(f"\n[steps.solution]\nnode = {ids[node]}\nparam = {toml_value(param)}\n"
+                     f"value = {toml_float(st['solution'])}\n")
+    open(lesson_path, "w").write("\n".join(t))
+elif os.path.exists(lesson_path):
+    os.remove(lesson_path)
 print(out)

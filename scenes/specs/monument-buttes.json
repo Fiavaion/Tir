@@ -12,4 +12,12 @@
   "fine": ["fractal_noise", {"height": 6, "octaves": 4, "scale": 160, "seed": 31}],
   "detail": ["blend", {"mode": "add"}],
   "colour": ["surface_colour", {"biome": "desert", "snow_line": 9000, "variation": 0.8}]},
- "wires": [["cells",0,"warp",0],["warp",0,"mask",0],["mask",0,"butte",0],["butte",0,"sum",0],["plain",0,"sum",1],["sum",0,"strata",0],["sum",0,"erosion",0],["strata",0,"erosion",1],["erosion",0,"detail",0],["fine",0,"detail",1],["detail",0,"colour",0],["erosion",1,"colour",1],["erosion",3,"colour",2]]}
+ "wires": [["cells",0,"warp",0],["warp",0,"mask",0],["mask",0,"butte",0],["butte",0,"sum",0],["plain",0,"sum",1],["sum",0,"strata",0],["sum",0,"erosion",0],["strata",0,"erosion",1],["erosion",0,"detail",0],["fine",0,"detail",1],["detail",0,"colour",0],["erosion",1,"colour",1],["erosion",3,"colour",2]],
+ "promoted": [
+  {"node": "butte", "param": "top", "label": "Butte height", "min": 150, "max": 600, "unit": "Metres", "help": "Height of the butte tops."},
+  {"node": "strata", "param": "thickness", "label": "Rock layer thickness", "min": 5, "max": 80, "unit": "Metres", "help": "Thickness of the hard and soft rock layers."},
+  {"node": "butte", "param": "apron", "label": "Scree slope", "min": 20, "max": 45, "unit": "Degrees", "help": "Angle of the scree slopes below the cliffs."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."}],
+ "lesson": {"title": "Monument Buttes: mesa, butte, spire", "steps": [
+  {"kind": "predict", "prompt": "Each butte is what is left of an old plateau, kept flat by a hard caprock while its cliffs retreat. What will happen if the cliffs retreat further (Min 520 m on Height Select)?", "options": ["The buttes get taller", "The plain rises", "The buttes shrink to narrow towers and some disappear"], "answer": 2, "explain": "As its cliffs retreat, a wide mesa narrows to a butte, then a spire, then nothing. Monument Valley shows every stage.", "set": ["mask", "min", 520]},
+  {"kind": "modify", "prompt": "Thicker rock layers give fewer, taller cliff bands. Set Rock layer thickness to 40 m or more.", "hints": ["Rock layer thickness is the Thickness on the Strata node."], "check": ["strata", "thickness", 40, null], "solution": 45}]}}
