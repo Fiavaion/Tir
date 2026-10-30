@@ -1,4 +1,13 @@
 [[sliders]]
+node = 1
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."
+
+[[sliders]]
 node = 4
 param = "top"
 label = "Wall top height"
@@ -42,12 +51,3 @@ min = 1500.0
 max = 4000.0
 unit = "Metres"
 help = "Snow lies above this height."
-
-[[sliders]]
-node = 1
-param = "seed"
-label = "Pattern"
-min = 1.0
-max = 9999.0
-unit = "None"
-help = "Try another version of this landscape with the same settings."

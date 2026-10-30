@@ -1,5 +1,14 @@
 [[sliders]]
 node = 1
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."
+
+[[sliders]]
+node = 1
 param = "height"
 label = "Hill height"
 min = 200.0
@@ -33,12 +42,3 @@ min = 1.0
 max = 10.0
 unit = "Metres"
 help = "Depth of the river channels."
-
-[[sliders]]
-node = 1
-param = "seed"
-label = "Pattern"
-min = 1.0
-max = 9999.0
-unit = "None"
-help = "Try another version of this landscape with the same settings."

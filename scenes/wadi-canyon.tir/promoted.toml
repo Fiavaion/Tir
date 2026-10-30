@@ -1,4 +1,13 @@
 [[sliders]]
+node = 1
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."
+
+[[sliders]]
 node = 5
 param = "width"
 label = "Wadi width"
@@ -33,12 +42,3 @@ min = 50.0
 max = 500.0
 unit = "Metres"
 help = "How much the plateau rises across the map."
-
-[[sliders]]
-node = 1
-param = "seed"
-label = "Pattern"
-min = 1.0
-max = 9999.0
-unit = "None"
-help = "Try another version of this landscape with the same settings."

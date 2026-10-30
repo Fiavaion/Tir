@@ -1,4 +1,13 @@
 [[sliders]]
+node = 1
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."
+
+[[sliders]]
 node = 3
 param = "high"
 label = "Peak height"
@@ -33,12 +42,3 @@ min = 50000.0
 max = 500000.0
 unit = "Years"
 help = "How long rain and rivers have worked on the land."
-
-[[sliders]]
-node = 1
-param = "seed"
-label = "Pattern"
-min = 1.0
-max = 9999.0
-unit = "None"
-help = "Try another version of this landscape with the same settings."

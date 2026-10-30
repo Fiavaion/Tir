@@ -103,7 +103,8 @@ def graph_value(node, param):
 
 
 sliders = []
-for p in spec.get("promoted", []):
+# The Pattern slider comes first in the Simple view.
+for p in sorted(spec.get("promoted", []), key=lambda p: p["label"] != "Pattern"):
     sliders.append("[[sliders]]\n"
                    f"node = {ids[p['node']]}\nparam = {toml_value(p['param'])}\n"
                    f"label = {toml_value(p['label'])}\nmin = {toml_float(p['min'])}\n"

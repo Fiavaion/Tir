@@ -1,4 +1,13 @@
 [[sliders]]
+node = 1
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."
+
+[[sliders]]
 node = 2
 param = "radius"
 label = "Big crater radius"
@@ -33,12 +42,3 @@ min = 0.0
 max = 5000.0
 unit = "Years"
 help = "How long loose rock has slid down into the bowls."
-
-[[sliders]]
-node = 1
-param = "seed"
-label = "Pattern"
-min = 1.0
-max = 9999.0
-unit = "None"
-help = "Try another version of this landscape with the same settings."

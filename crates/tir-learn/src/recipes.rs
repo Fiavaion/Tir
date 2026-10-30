@@ -234,7 +234,7 @@ impl Builder {
         });
     }
 
-    /// The Pattern slider: the seed of the recipe's main shape.
+    /// The Pattern slider: the seed of the recipe's main shape, first in the Simple view.
     fn pattern(&mut self, node: NodeId) {
         self.promote(
             node,
@@ -245,6 +245,8 @@ impl Builder {
             Unit::None,
             crate::scenes::PATTERN_HELP,
         );
+        let last = self.project.promoted.pop().expect("just promoted");
+        self.project.promoted.insert(0, last);
     }
 }
 
@@ -2079,6 +2081,11 @@ mod tests {
                 .filter(|pr| pr.param == "seed")
                 .collect();
             assert_eq!(patterns.len(), 1, "{}: one Pattern slider", r.slug);
+            assert_eq!(
+                loaded.promoted[0].param, "seed",
+                "{}: Pattern first",
+                r.slug
+            );
             assert_eq!(
                 patterns[0].label,
                 crate::scenes::PATTERN_LABEL,

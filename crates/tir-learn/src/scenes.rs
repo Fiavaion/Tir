@@ -186,6 +186,7 @@ mod tests {
                 world.len()
             );
             assert_eq!(pattern.len(), 1, "{}: one Pattern slider", s.slug);
+            assert_eq!(p.promoted[0].param, "seed", "{}: Pattern first", s.slug);
             let pr = pattern[0];
             assert_eq!(
                 (pr.label.as_str(), pr.help.as_str()),

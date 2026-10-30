@@ -1,5 +1,14 @@
 [[sliders]]
 node = 1
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."
+
+[[sliders]]
+node = 1
 param = "height"
 label = "Dune height"
 min = 20.0
@@ -33,12 +42,3 @@ min = 0.5
 max = 40.0
 unit = "Metres"
 help = "Height of the small dunes on the backs of the big ones."
-
-[[sliders]]
-node = 1
-param = "seed"
-label = "Pattern"
-min = 1.0
-max = 9999.0
-unit = "None"
-help = "Try another version of this landscape with the same settings."
