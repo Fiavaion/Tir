@@ -195,3 +195,64 @@ Every phase:
 2. **Should teachers be able to lock a class into Learning or Standard mode** (a classroom setting)? Recommended: later, after phase 6.
 3. **Direction as a visible new wire type** (one more colour to learn), or hidden inside path-aware nodes? Recommended: visible; it is the general mechanism behind "flows in this direction".
 4. **Paths to Unreal as Landscape Splines:** worth a probe in phase 6, or out of scope?
+
+## Phase 2–3 design: groups and masks (30 Oct 2026)
+
+### Groups are membership, not containers
+- `Graph` gains `groups: BTreeMap<GroupId, Group>`. It has a serde default and is not written when empty, so every existing `graph.toml` stays byte-identical.
+- Each `Group` has:
+  - `id`, `name` and `colour`;
+  - `members: BTreeSet<NodeId>`;
+  - `parent: Option<GroupId>` for nesting;
+  - `collapsed` and `pos`;
+  - `exposed_params: Vec<{node, param, label}>`;
+  - `entry: Option<PinRef>`, the internal input pin that the group's "land underneath" feeds;
+  - `mask: Option<GroupMask>`.
+- Nodes stay in the flat graph, and wires stay node to node. A group's pins on the canvas are derived: they are the wires that cross its boundary, plus the `entry` pin.
+- A plain group therefore changes nothing that cooks. Grouped and ungrouped output is identical by construction, and the test proves it.
+- Rules:
+  - A node belongs to at most one group at each level.
+  - A group's members must all share its parent.
+  - Deleting a group ungroups it and keeps its nodes.
+
+### A mask flattens to Layer With Mask, inside the engine
+- `GroupMask` holds:
+  - `from: PinRef`, a Mask or Height output anywhere outside the group;
+  - `strength` (0–1);
+  - `invert`;
+  - `soften_m`, edge softness in metres.
+- `Engine::cook` and `Engine::cook_nodes` flatten before cooking, so every caller gets it for free: the UI, CLI build, snapshot, water check, layers, the Unreal push and lessons.
+- For each masked group with output node `O`:
+  - The flattener adds a synthetic `layer_with_mask` node `L`. Its inputs are the land underneath (the wire into `entry`; a 0 m plane if there is none), `O`, and the mask (softened, then inverted, then multiplied by strength).
+  - Every wire from `O` to a node outside the group is redirected to `L`.
+  - Synthetic ids are taken from a reserved range derived from the group id. They are stable, so the cook cache works.
+- Viewing node `O` itself (solo) shows the unmasked result. The graph's result goes through `Graph::result()`, which maps `output` to `L` when the output is a masked group's output. Callers that read `graph.output` directly switch to `result()`.
+- The lint (Rivers last), cycle checks and determinism all run on the flattened graph. A mask taken from inside its own group's downstream is a cycle and is refused when it is set.
+- **Per-node mask (Advanced):** it is a group of one with a `solo` flag. The canvas draws it as the node with a mask pin, not as a group frame. It is one mechanism with one test suite.
+
+### Undo
+- New actions:
+  - `CreateGroup { group }`;
+  - `DeleteGroup { group }` (ungroup);
+  - `SetGroup { old, new }`, which covers rename, colour, members, exposed parameters, entry, mask and collapse.
+- Insert Scene as group is one `Action::Group` of AddNodes, Connects and a CreateGroup. Node ids are remapped into this graph's `next_id` range.
+- Each action is written to `history.jsonl` and described in plain language for the assistant and Replay.
+
+### Canvas
+- An expanded group is a tinted frame behind its members, with a title bar. A collapsed group is one box with the derived pins, its exposed parameters and a mask pin.
+- Double-clicking a group shows only its members, with a breadcrumb bar ("Graph › River Gorge › Banks") to go back out.
+- ⌘G groups the selection and ⇧⌘G ungroups it. Dragging a node into or out of a frame changes its membership.
+- Insert Scene as group is in the add-node menu and the picker in Advanced mode. It places the group at the cursor, collapsed, with its entry left unwired, so the student chooses where their land enters.
+
+### Masks in the UI
+- A mask pin sits on the group (or on any Height node in Advanced). Wire any Mask or Height output into it.
+- The group's settings show Strength, Invert and Edge softness.
+- The viewport's Mask button shows the selected group's effective mask, softened and inverted, as an overlay.
+- The Outliner, a side panel in Advanced mode, lists groups and masks with show, solo, lock and rename.
+
+### Slices
+| Slice | Scope | Depends on |
+|---|---|---|
+| 2A core | `Group`/`GroupMask` types and serde; flatten in the engine; `Graph::result()`; the new actions with undo and log; Insert Scene as group as a core function; tests (grouped = ungrouped bytes, masked group = hand-wired Layer With Mask bytes, CPU = GPU, cycle refusal, round trip, every Scene groups and ungroups cleanly, water invariants with groups) | – |
+| 2B canvas | frames, collapse, enter and breadcrumb, ⌘G and ⇧⌘G, drag membership, derived pins, exposed parameters, Insert Scene as group in the UI | 2A |
+| 3 masks UI | mask pins on groups and on Advanced nodes, mask settings, Mask overlay, Outliner | 2A; after 2B (same canvas file) |
