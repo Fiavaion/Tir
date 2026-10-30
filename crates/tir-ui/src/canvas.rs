@@ -301,7 +301,7 @@ impl Viewer<'_> {
                 && self.outside(w.from.node)
             {
                 return (
-                    format!("← {name}"),
+                    format!("⬅ {name}"),
                     Some("Wired from outside this group.".into()),
                 );
             }
@@ -310,7 +310,7 @@ impl Viewer<'_> {
                     .any(|w| w.from.pin == p.pin && self.outside(w.to.node))
             {
                 return (
-                    format!("{name} →"),
+                    format!("{name} ➡"),
                     Some("Wired to nodes outside this group.".into()),
                 );
             }
@@ -435,7 +435,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
             self.cv.selected_group = None;
         }
         if self.core.solo == Some(id) {
-            ui.colored_label(Color32::from_rgb(230, 159, 0), "◉");
+            ui.colored_label(Color32::from_rgb(230, 159, 0), "⏺");
         }
     }
 
@@ -507,7 +507,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
         let (_, out_kind) = groups_ui::pin_info(self.core, from, false);
         let (_, in_kind) = groups_ui::pin_info(self.core, to, true);
         if !in_kind.accepts(out_kind) {
-            self.core.status = "Those pins carry different kinds of data. Only Height → Mask converts automatically.".into();
+            self.core.status = "Those pins carry different kinds of data. Only Height ➡ Mask converts automatically.".into();
             return;
         }
         let mask_pin = self.is_group_mask_pin(to_item, to);

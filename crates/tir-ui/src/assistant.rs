@@ -240,7 +240,7 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
                     app.assistant.save_settings();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("✕").clicked() {
+                    if ui.small_button("×").clicked() {
                         app.assistant.open = false;
                     }
                     if ui.small_button("Clear").clicked() {
@@ -461,14 +461,9 @@ fn settings_ui(app: &mut TirApp, ui: &mut Ui) {
 /// Apply the assistant's plan, each action its own undo step. A plan that would change
 /// anything locked is applied not at all, and the status says why.
 pub(crate) fn apply_plan(core: &mut crate::Core, actions: Vec<Action>) {
-    let mut scratch = core.project.graph.clone();
-    for a in &actions {
-        if a.edits_locked(&scratch) {
-            core.status = crate::locked_message(core.mode).into();
-            return;
-        }
-        // A step that does not apply is reported by `Core::apply` below, as before.
-        let _ = a.apply(&mut scratch);
+    if tir_core::plan_edits_locked(&core.project.graph, &actions) {
+        core.status = crate::locked_message(core.mode).into();
+        return;
     }
     for a in actions {
         core.apply(a);

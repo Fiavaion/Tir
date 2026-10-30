@@ -65,7 +65,7 @@ pub(crate) fn new_slider(node: NodeId, schema: &NodeSchema, ps: &ParamSchema) ->
 pub(crate) fn promoted_sliders(app: &mut TirApp, ui: &mut Ui) -> Option<NodeId> {
     let promoted = app.core.project.promoted.clone();
     if promoted.is_empty() {
-        ui.label("No sliders yet. Promote a parameter from the node panel with the ↑ button.");
+        ui.label("No sliders yet. Promote a parameter from the node panel with the ⬆ button.");
         return None;
     }
     let sections = sections_of(&promoted, &app.core.project.graph, &app.core.registry);
@@ -132,7 +132,7 @@ fn slider_row(
             slider_widget(ui, &ps.kind, p, &mut v)
         });
         if app.core.mode.advanced() && app.core.replay.is_none() {
-            let r = crate::panels::small_button(ui, true, "✎", &format!("Edit slider {}", p.label))
+            let r = crate::panels::small_button(ui, true, "✏", &format!("Edit slider {}", p.label))
                 .on_hover_text("Edit this slider: its name, range, section and place in the list");
             slider_editor(
                 app,
@@ -163,7 +163,8 @@ pub(crate) fn unless_locked(
 ) -> bool {
     let r = ui.add_enabled_ui(!locked, add);
     if locked {
-        r.response.on_hover_text(crate::locked_message(mode));
+        r.response
+            .on_disabled_hover_text(crate::locked_message(mode));
     }
     r.inner && !locked
 }
@@ -560,6 +561,47 @@ mod tests {
             (false, ParamValue::Float(0.5)),
             "locked: nothing"
         );
+    }
+
+    #[test]
+    fn hovering_a_locked_slider_says_why() {
+        let p = slider("amount");
+        let kind = ParamKind::Bool { default: false };
+        let ctx = egui::Context::default();
+        let mut v = ParamValue::Bool(false);
+        let mut rect = egui::Rect::NOTHING;
+        let mut text = String::new();
+        for i in 0..20 {
+            let events = if i == 1 {
+                vec![egui::Event::PointerMoved(rect.center())]
+            } else {
+                vec![]
+            };
+            let input = egui::RawInput {
+                time: Some(i as f64 * 0.1),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = ui.scope(|ui| {
+                    unless_locked(ui, true, crate::Mode::Standard, |ui| {
+                        slider_widget(ui, &kind, &p, &mut v)
+                    });
+                });
+                rect = r.response.rect;
+            });
+            out.textures_delta.clear();
+            text = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        assert!(text.contains(crate::LOCKED_ELSEWHERE), "{text}");
     }
 
     #[test]

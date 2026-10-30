@@ -873,7 +873,7 @@ pub(crate) fn group_menu(
     ui.menu_button("Colour", |ui| {
         for (name, rgb) in COLOURS {
             let c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-            let mark = if grp.colour == rgb { "● " } else { "■ " };
+            let mark = if grp.colour == rgb { "⚫ " } else { "■ " };
             let r = ui.button(egui::RichText::new(format!("{mark}{name}")).color(c));
             if r.clicked() {
                 let mut new = grp.clone();
@@ -894,7 +894,7 @@ pub(crate) fn group_menu(
     crate::masks_ui::group_menu_items(core, cv, id, ui);
     ui.separator();
     if ui
-        .button("Ungroup   ⇧⌘G")
+        .button("Ungroup   Shift+⌘G")
         .on_hover_text("Remove the group; its nodes stay where they are")
         .clicked()
     {
@@ -937,7 +937,7 @@ fn entry_menu(core: &mut Core, grp: &Group, ui: &mut Ui) {
         return;
     }
     for (pin, label) in choices {
-        let mark = if grp.entry == Some(pin) { "✓ " } else { "" };
+        let mark = if grp.entry == Some(pin) { "✔ " } else { "" };
         if ui
             .button(format!("{mark}{label}"))
             .on_hover_text(

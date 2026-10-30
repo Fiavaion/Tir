@@ -440,7 +440,7 @@ fn result_menu(core: &mut Core, grp: &tir_core::Group, inside: &BTreeSet<NodeId>
         .max_height(320.0)
         .show(ui, |ui| {
             for (p, label) in choices {
-                let mark = if grp.exit == Some(p) { "✓ " } else { "" };
+                let mark = if grp.exit == Some(p) { "✔ " } else { "" };
                 if ui.button(format!("{mark}{label}")).clicked() {
                     set_result_cmd(core, grp.id, p);
                     ui.close();
@@ -452,7 +452,7 @@ fn result_menu(core: &mut Core, grp: &tir_core::Group, inside: &BTreeSet<NodeId>
 /// The groups "Cut out another group…" offers for group `id`, each with why it cannot be cut
 /// out, if it cannot. Worked out once per graph state while the submenu stays open.
 pub(crate) fn cut_out_choices(core: &Core, cv: &mut CanvasView, id: GroupId) -> CutOutChoices {
-    let key = (core.load_count, core.edits, id);
+    let key = (core.load_count, core.revision, id);
     if let Some((k, choices)) = &cv.cut_out_cache
         && *k == key
     {
@@ -756,7 +756,7 @@ pub(crate) fn outliner(app: &mut TirApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.heading("Outliner");
                 if crate::panels::small_button(ui, true, "×", "Close the Outliner")
-                    .on_hover_text("Close the Outliner (View ▸ Outliner opens it again)")
+                    .on_hover_text("Close the Outliner (View > Outliner opens it again)")
                     .clicked()
                 {
                     app.show_outliner = false;
@@ -1821,11 +1821,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
         out.textures_delta.clear();
-        let font = egui::FontId::proportional(12.0);
         for s in OUTLINER_SYMBOLS {
             for c in s.chars() {
                 assert!(
-                    ctx.fonts_mut(|f| f.has_glyph(&font, c)),
+                    crate::glyph_tests::drawable(&ctx, c),
                     "{c:?} in {s:?} would draw as a box"
                 );
             }
@@ -1910,6 +1909,39 @@ mod tests {
             core.status.contains("except 1 locked node"),
             "{}",
             core.status
+        );
+    }
+
+    #[test]
+    fn a_change_made_while_a_step_is_open_keeps_the_project_unsaved() {
+        let (mut core, _, gid) = setup();
+        let rev = core.revision;
+        core.apply(show_group_action(core.graph(), gid, false).unwrap());
+        // Something outside the history, such as Save light and camera.
+        core.mark_changed();
+        core.apply(show_group_action(core.graph(), gid, true).unwrap());
+        assert!(
+            core.is_dirty(),
+            "the light and camera change is still unsaved"
+        );
+        // The revision only ever goes up, even though the cancelled step wound `edits` back.
+        assert_eq!(core.revision, rev + 3);
+    }
+
+    #[test]
+    fn cut_out_choices_follow_a_cancelled_step() {
+        let (mut core, tidy, _, _, _) = cut_out_core();
+        let mut cv = CanvasView::default();
+        let first = cut_out_choices(&core, &mut cv, tidy);
+        // Hide and show again: the graph is as it was, but the cache key has moved on.
+        core.apply(show_group_action(core.graph(), GroupId(1), false).unwrap());
+        core.apply(show_group_action(core.graph(), GroupId(1), true).unwrap());
+        let key = cv.cut_out_cache.as_ref().unwrap().0;
+        assert_eq!(cut_out_choices(&core, &mut cv, tidy), first);
+        assert_ne!(
+            cv.cut_out_cache.as_ref().unwrap().0,
+            key,
+            "worked out again"
         );
     }
 }

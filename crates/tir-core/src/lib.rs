@@ -16,7 +16,7 @@ pub mod node;
 pub mod promoted;
 pub mod schema;
 
-pub use action::{Action, History, LogEntry};
+pub use action::{Action, History, LogEntry, plan_edits_locked};
 pub use cook::{CookTarget, Engine, EngineStats};
 pub use field::{ColourField, DataKind, Extent, Field, Value};
 pub use graph::{Graph, Group, GroupId, Node, NodeId, PinRef, Wire};

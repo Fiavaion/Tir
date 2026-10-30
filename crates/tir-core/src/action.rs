@@ -272,13 +272,20 @@ impl Action {
         }
     }
 
-    /// True for an edit that leaves everything as it was.
+    /// True for an edit that leaves everything as it was, bit for bit (0.0 and -0.0 differ).
     pub fn is_no_op(&self) -> bool {
+        let same_value = |a: &ParamValue, b: &ParamValue| {
+            let (mut x, mut y) = (vec![], vec![]);
+            a.hash_bytes(&mut x);
+            b.hash_bytes(&mut y);
+            x == y
+        };
+        let same_pos = |a: &[f32; 2], b: &[f32; 2]| a.map(f32::to_bits) == b.map(f32::to_bits);
         match self {
-            Action::SetParam { old, new, .. } => old.as_ref() == Some(new),
-            Action::MoveNode { old, new, .. } => old == new,
+            Action::SetParam { old, new, .. } => old.as_ref().is_some_and(|o| same_value(o, new)),
+            Action::MoveNode { old, new, .. } => same_pos(old, new),
             Action::SetBypass { old, new, .. } | Action::SetLocked { old, new, .. } => old == new,
-            Action::SetGroup { old, new } => old == new,
+            Action::SetGroup { old, new } => old == new && same_pos(&old.pos, &new.pos),
             Action::SetMaterials { old, new } => old == new,
             Action::SetPromoted { old, new } => old == new,
             _ => false,
@@ -500,13 +507,12 @@ impl History {
                 }
                 // Only edits of the same kind (two renames, two moves) coalesce, so a move cannot
                 // swallow an earlier rename or collapse into its undo step.
-                // Show/hide and lock toggles never merge into one step, except a toggle straight
-                // back, which cancels the step out (dropped below).
+                // A show/hide or lock toggle can only merge with the toggle straight back,
+                // which cancels the step out (dropped below).
                 (Some(Action::SetGroup { old, new }), Action::SetGroup { old: o2, new: g2 })
                     if new.id == g2.id
                         && self.redo.is_empty()
-                        && group_fields(old, new) == group_fields(o2, g2)
-                        && (!toggles(old, new) || old == g2) =>
+                        && group_fields(old, new) == group_fields(o2, g2) =>
                 {
                     *new = g2.clone();
                     true
@@ -672,9 +678,16 @@ impl History {
     }
 }
 
-/// True when a SetGroup from `a` to `b` shows, hides, locks or unlocks the group.
-fn toggles(a: &Group, b: &Group) -> bool {
-    a.hidden != b.hidden || a.locked != b.locked
+/// True when applying `actions` in turn would change anything locked: the check the
+/// assistant makes before applying a plan, so a plan is applied whole or not at all.
+pub fn plan_edits_locked(g: &Graph, actions: &[Action]) -> bool {
+    let mut scratch = g.clone();
+    actions.iter().any(|a| {
+        let locked = a.edits_locked(&scratch);
+        // A step that does not apply is reported when the plan is applied for real.
+        let _ = a.apply(&mut scratch);
+        locked
+    })
 }
 
 /// Which of a group's fields differ between `a` and `b`.
@@ -1584,6 +1597,78 @@ mod tests {
         // The next edit starts its own step rather than merging into an older one.
         h.apply(&mut g, set(1.0, 3.0)).unwrap();
         assert_eq!(h.undo_depth(), 1);
+    }
+
+    #[test]
+    fn a_cancelled_step_seals_so_the_next_edit_starts_its_own() {
+        let mut g = Graph::new();
+        let n = g.add_node("t", Params::new(), [0.0; 2]);
+        let mut h = History::new();
+        let set = |old: f32, new: f32| Action::SetParam {
+            node: n,
+            name: "v".into(),
+            old: Some(crate::ParamValue::Float(old)),
+            new: crate::ParamValue::Float(new),
+        };
+        let mv = |old: f32, new: f32| Action::MoveNode {
+            node: n,
+            old: [old, 0.0],
+            new: [new, 0.0],
+        };
+        h.apply(&mut g, set(1.0, 2.0)).unwrap();
+        h.apply(&mut g, mv(0.0, 5.0)).unwrap();
+        h.apply(&mut g, mv(5.0, 0.0)).unwrap();
+        assert!(h.last_cancelled());
+        h.apply(&mut g, set(2.0, 3.0)).unwrap();
+        assert_eq!(h.undo_depth(), 2, "not merged into the first set");
+    }
+
+    #[test]
+    fn a_no_op_is_exact_to_the_bit() {
+        let n = NodeId(1);
+        let set = |old: f32, new: f32| Action::SetParam {
+            node: n,
+            name: "v".into(),
+            old: Some(crate::ParamValue::Float(old)),
+            new: crate::ParamValue::Float(new),
+        };
+        assert!(set(1.0, 1.0).is_no_op());
+        assert!(!set(0.0, -0.0).is_no_op());
+        let mv = Action::MoveNode {
+            node: n,
+            old: [0.0, 0.0],
+            new: [-0.0, 0.0],
+        };
+        assert!(!mv.is_no_op());
+    }
+
+    #[test]
+    fn a_plan_is_locked_when_any_step_is() {
+        let mut g = Graph::new();
+        let a = g.add_node("t", Params::new(), [0.0; 2]);
+        let b = g.add_node("t", Params::new(), [0.0; 2]);
+        g.node_mut(b).unwrap().locked = true;
+        let wire = |to| Action::Connect {
+            wire: crate::Wire {
+                from: pin(a, 0),
+                to: pin(to, 0),
+            },
+        };
+        let c = NodeId(g.next_id);
+        let add = Action::AddNode {
+            node: Node {
+                id: c,
+                type_id: "t".into(),
+                params: Params::new(),
+                pos: [0.0; 2],
+                bypass: false,
+                note: String::new(),
+                locked: false,
+            },
+        };
+        // Wiring into a node the plan adds is fine; wiring into the locked one is not.
+        assert!(!plan_edits_locked(&g, &[add.clone(), wire(c)]));
+        assert!(plan_edits_locked(&g, &[add, wire(c), wire(b)]));
     }
 
     #[test]

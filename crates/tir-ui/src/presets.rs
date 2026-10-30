@@ -547,7 +547,7 @@ mod tests {
         assert_eq!(sanitise_name("tab\there\nnew   line"), "tab here new line");
         assert_eq!(sanitise_name(""), "My preset");
         assert_eq!(sanitise_name(" ... "), "My preset");
-        assert_eq!(sanitise_name("Fjörd ⛰"), "Fjörd ⛰");
+        assert_eq!(sanitise_name("Fjörd 🗻"), "Fjörd 🗻");
         let long = "x".repeat(200);
         assert_eq!(sanitise_name(&long).chars().count(), MAX_NAME);
         for n in ["a/b", "..", "x:y", ".", "/"] {

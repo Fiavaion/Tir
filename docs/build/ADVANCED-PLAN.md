@@ -268,12 +268,13 @@ The revised design uses only real, visible nodes.
 - `SetLocked { node, old, new }` locks a node; it is cosmetic.
 
 ### Outliner show, solo and lock (30 Oct evening decision)
-- The Outliner lists every group and, under it, its nodes; nodes in no group come last. Each row has show (eye), solo and lock toggles.
-- **Show:** a hidden group's nodes cook as if bypassed, without changing their own Bypass, so showing it again restores them as they were. A node's eye is its Bypass. Undoable.
+- The Outliner lists every group and, under it, its nodes; nodes in no group come last. Each row has Show, Solo and Lock toggles.
+- **Show:** a hidden group's nodes cook as if bypassed, without changing their own Bypass, so showing it again restores them as they were. A node's Show toggle is its Bypass. Undoable.
 - **Solo:** the viewport shows only the group's result node (or the node), through the existing solo mechanism. View state, not saved, not in the undo history.
-- **Lock:** `Core::apply` refuses any edit to a locked node, or a node in a locked group (parameters, wires into it, moving, removing, its note, its group membership), and a locked group's name, colour, place, members, entry and result, with a status message. Removing an unlocked node that feeds a locked one is refused too, since it cuts that wire. Outside Advanced the message says to switch to Advanced, where the Outliner is. The canvas puts back anything dragged; sliders on locked nodes are greyed out; an assistant plan that touches anything locked is not applied at all; New seeds for everything skips locked nodes and says how many. The assistant's graph prompt marks hidden and locked nodes and groups. Show, solo, collapse, Bypass and unlocking always work. Undoable; saved in `graph.toml`.
-- The Outliner's toggles are labelled Show, Solo and Lock in words: the default fonts have no eye or lock symbol.
-- The Outliner's existing "Bypass" switch on a group (bypass every node in it) stays beside the eye.
+- **Lock:** `Core::apply` refuses any edit to a locked node, or a node in a locked group (parameters, wires into it, moving, removing, its note, its group membership), and a locked group's name, colour, place, members, entry and result, with a status message. Removing an unlocked node that feeds a locked one is refused too, since it cuts that wire. Outside Advanced the message says to switch to Advanced, where the Outliner is. The canvas puts back anything dragged; sliders on locked nodes are greyed out; an assistant plan that touches anything locked is not applied at all, in the app or by `tir ai --apply` (`tir_core::plan_edits_locked`); New seeds for everything skips locked nodes and says how many. The assistant's graph prompt marks hidden and locked nodes and groups. Show, solo, collapse, Bypass and unlocking always work. Undoable; saved in `graph.toml`.
+- The Outliner's toggles are labelled in words, which read more plainly than symbols. A test checks that every character in tir-ui's strings draws in egui's default fonts (by rendering it, since `Fonts::has_glyph` wrongly reports characters in the emoji font as missing); arrows, ticks and similar marks that do not draw were replaced.
+- The Outliner's existing "Bypass" switch on a group (bypass every node in it) stays beside Show.
+- A cancelled step winds the unsaved state back only to where that step began, and never past a change made outside the history in between (such as Save light and camera).
 - Groups appear in the assistant's graph prompt and edit vocabulary.
 
 ### Acceptance (CPU and GPU compared within the existing parity tolerances, never bytes across backends)

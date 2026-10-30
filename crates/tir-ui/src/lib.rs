@@ -216,6 +216,9 @@ pub struct Core {
     /// with `saved_edits` to tell whether there is anything unsaved.
     edits: u64,
     saved_edits: u64,
+    /// Bumps on every change to the project and never goes back (unlike `edits`, which a
+    /// cancelled step winds back), for caches keyed on the project's state.
+    pub(crate) revision: u64,
     /// `edits` as it was before the newest undo step began, while that step can still merge.
     step_start: Option<u64>,
 }
@@ -284,10 +287,10 @@ pub const NEW_SEEDS: &str = "New seeds for everything";
 
 /// Why an edit to something locked did nothing (Advanced, where the Outliner is).
 pub const LOCKED: &str =
-    "That is locked. Unlock it in the Outliner (View ▸ Outliner) to change it.";
+    "That is locked. Unlock it in the Outliner (View > Outliner) to change it.";
 /// The same outside Advanced, where the Outliner is not shown.
 pub const LOCKED_ELSEWHERE: &str =
-    "Locked in Advanced mode: switch to Advanced (View ▸ Mode) and unlock it in the Outliner.";
+    "Locked in Advanced mode: switch to Advanced (View > Mode) and unlock it in the Outliner.";
 
 /// Why an edit to something locked did nothing, for `mode`.
 pub fn locked_message(mode: Mode) -> &'static str {
@@ -367,6 +370,7 @@ impl Core {
             load_count: 0,
             edits: 0,
             saved_edits: 0,
+            revision: 0,
             step_start: None,
         }
     }
@@ -380,6 +384,9 @@ impl Core {
     /// Something outside the history (such as the remembered light and camera) changed.
     pub fn mark_changed(&mut self) {
         self.edits += 1;
+        self.revision += 1;
+        // A step cancelled after this must not wind back over this change.
+        self.step_start = None;
     }
 
     /// The project was just saved where it lives.
@@ -404,6 +411,7 @@ impl Core {
             .apply_in(&mut p.graph, &mut p.promoted, &mut p.materials, action, "")
         {
             Ok(()) => {
+                self.revision += 1;
                 if p.history.undo_depth() > depth {
                     self.step_start = Some(self.edits);
                 }
@@ -438,6 +446,7 @@ impl Core {
     /// Rebuild and recook only for what the step just undone or redone (the last log entry)
     /// changed: a slider edit does neither, a parameter change only recooks.
     fn after_undo_or_redo(&mut self) {
+        self.revision += 1;
         self.edits += 1;
         let Some(a) = self.project.history.log.last().map(|e| &e.action) else {
             return;
@@ -577,9 +586,9 @@ impl Core {
             }),
         };
         if let Some(remove) = remove {
-            let before = self.edits;
+            let before = self.revision;
             self.apply(remove);
-            if self.edits == before {
+            if self.revision == before {
                 return;
             }
             if self.selected == Some(id) {
@@ -612,6 +621,7 @@ impl Core {
         self.highlight = None;
         self.hovered = None;
         self.saved_edits = self.edits;
+        self.step_start = None;
         self.thumbs.clear();
         self.replay = None;
         self.load_count += 1;
@@ -1736,5 +1746,117 @@ mod settings_tests {
             read_settings(&p)["show_scene_picker"].as_bool(),
             Some(false)
         );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod glyph_tests {
+    /// True when `c` draws as itself in egui's default proportional font, not as the empty-box
+    /// replacement. `Fonts::has_glyph` cannot tell: it reports false for any character that
+    /// happens to live in the same font as the box (the emoji font), so this compares the
+    /// glyph egui actually lays out with the one it lays out for a character no font has.
+    pub(crate) fn drawable(ctx: &egui::Context, c: char) -> bool {
+        let font = egui::FontId::proportional(14.0);
+        let uv = |s: char| {
+            ctx.fonts_mut(|f| {
+                let g = f.layout_no_wrap(s.to_string(), font.clone(), egui::Color32::WHITE);
+                g.rows[0].row.glyphs[0].uv_rect
+            })
+        };
+        uv(c) != uv('\u{10FFFD}')
+    }
+
+    #[test]
+    fn the_glyph_check_tells_drawn_characters_from_the_box() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        for c in ['a', '—', '“', '😀'] {
+            assert!(drawable(&ctx, c), "{c:?}");
+        }
+        assert!(!drawable(&ctx, '\u{E8FF}'));
+    }
+
+    /// Every non-ASCII character inside a string or char literal in `src`, with its line.
+    fn literal_chars(src: &str) -> Vec<(char, usize)> {
+        let mut out = vec![];
+        for (n, line) in src.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            let mut in_str = false;
+            let mut escaped = false;
+            let mut chars = line.chars().peekable();
+            while let Some(c) = chars.next() {
+                if in_str {
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == '"' {
+                        in_str = false;
+                    } else if !c.is_ascii() {
+                        out.push((c, n + 1));
+                    }
+                } else if c == '"' {
+                    in_str = true;
+                } else if c == '\'' {
+                    // A char literal such as '▸' (lifetimes have no closing quote here).
+                    let rest: String = chars.clone().take(3).collect();
+                    let mut it = rest.chars();
+                    if let (Some(ch), Some('\'')) = (it.next(), it.next())
+                        && !ch.is_ascii()
+                    {
+                        out.push((ch, n + 1));
+                    }
+                } else if c == '/' && chars.peek() == Some(&'/') {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    /// Text the app draws must be in egui's default fonts, or it shows as an empty box.
+    #[test]
+    fn every_character_in_the_ui_strings_is_in_the_default_fonts() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = vec![];
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+            // TODO: unreal.rs has one "→" (another work slice owns that file); fold it in
+            // when that slice lands.
+            .filter(|p| !p.ends_with("unreal.rs"))
+            .collect();
+        files.sort();
+        assert!(files.len() > 10, "found the sources");
+        for path in files {
+            let src = std::fs::read_to_string(&path).unwrap();
+            for (c, line) in literal_chars(&src) {
+                if !drawable(&ctx, c) {
+                    let file = path.file_name().unwrap().to_string_lossy().into_owned();
+                    missing.push(format!("{file}:{line} {c:?} U+{:04X}", c as u32));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "not in the fonts:\n{}",
+            missing.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_scan_finds_literal_characters_and_skips_comments() {
+        // Escapes, so this file itself has no such characters for the scan to find.
+        let src =
+            "// \u{201C}x\u{201D}\nlet a = \"a \u{25B8} b\"; // \u{270E}\nlet c = '\u{25C9}';\n";
+        let found: Vec<char> = literal_chars(src).into_iter().map(|(c, _)| c).collect();
+        assert_eq!(found, vec!['\u{25B8}', '\u{25C9}']);
     }
 }

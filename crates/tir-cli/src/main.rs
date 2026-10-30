@@ -553,9 +553,7 @@ fn main() -> Result<()> {
                 println!("  {}", tir_ai::describe(a));
             }
             if apply {
-                for a in plan.actions {
-                    p.history.apply(&mut p.graph, a)?;
-                }
+                tir_cli::apply_assistant_plan(&mut p, plan.actions)?;
                 let dir = p.dir.clone().context("project has no directory")?;
                 p.save(&dir)?;
                 println!("applied and saved {}", dir.display());
