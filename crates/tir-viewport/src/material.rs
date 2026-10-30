@@ -9,6 +9,20 @@ use std::sync::Arc;
 /// Layers the preview blends, as many as a material may have.
 pub const MAX_LAYERS: usize = 8;
 
+// The Unreal material's distance and macro defaults (`FAR_TILING_FACTOR` and
+// `DISTANCE_PARAMS` in tir_import.py; a tir-cli test checks they agree), so the preview shows
+// what a fresh push shows.
+/// Each layer's far tiling, as a multiple of its tiling.
+pub const FAR_TILING_FACTOR: f32 = 8.0;
+/// Camera distance (m) where each layer starts fading from its tiling to its far tiling.
+pub const FAR_START_M: f32 = 15.0;
+/// Camera distance (m) where only the far tiling is left.
+pub const FAR_END_M: f32 = 90.0;
+/// Size (m) of the lighter and darker patches that break up repeats.
+pub const MACRO_SIZE_M: f32 = 120.0;
+/// How much lighter or darker those patches are (0.25 = ±25 %).
+pub const MACRO_STRENGTH: f32 = 0.25;
+
 /// What a texture is for. Each role has one texture array of a fixed size, so eight layers
 /// cost three bindings, not twenty-four.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -195,6 +209,9 @@ pub struct LayerLook {
     pub height_blend: bool,
     /// Height-blend contrast, 0 soft to 1 crisp.
     pub sharpness: f32,
+    /// Project from the sides as well as from above (`MaterialLayer::triplanar`); otherwise
+    /// from above only, as Unreal does.
+    pub triplanar: bool,
     /// Mean colour of the colour texture (linear, untinted): what the layer shows without it.
     pub mean: [f32; 3],
     pub albedo: Option<Arc<LayerTexture>>,
@@ -322,6 +339,7 @@ mod tests {
             roughness_scale: 1.0,
             height_blend,
             sharpness,
+            triplanar: false,
             mean: [0.2; 3],
             albedo: None,
             normal: None,

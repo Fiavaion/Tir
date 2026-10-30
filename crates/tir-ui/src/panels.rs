@@ -267,8 +267,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                         "textured_preview",
                         &app.viewport.settings.textured.to_string(),
                     );
-                    // Textures are decoded only while the preview is on.
-                    app.core.cook_rev += 1;
+                    crate::textured_preview_changed(&app.core, &mut app.viewport.textured_rev);
                 }
                 ui.checkbox(&mut app.viewport.settings.shadows, "Sun shadows");
                 ui.checkbox(&mut app.viewport.settings.ambient_occlusion, "Ambient occlusion");

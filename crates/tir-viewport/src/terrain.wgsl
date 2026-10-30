@@ -29,12 +29,13 @@ struct Uniforms {
 struct MatLayer {
     tint_tiling: vec4<f32>,  // tint (linear), 1 / tiling in metres
     mean: vec4<f32>,         // mean colour × tint (linear), w = has colour texture
-    params: vec4<f32>,       // roughness scale, height blend, sharpness, has normal + 2 × has roughness
-    off_near: vec4<f32>,     // fract(eye / tiling) per axis: the camera's place within one tile
-    off_far: vec4<f32>,      // the same for the far tiling (8 × tiling)
+    params: vec4<f32>,       // roughness scale, height blend, sharpness, normal (1) + roughness (2) + triplanar (4)
+    off_near: vec4<f32>,     // fract(eye / tiling) per axis: the camera's place within one tile; w = 1 / tiling
+    off_far: vec4<f32>,      // the same for the far tiling; w = 1 / far tiling
 };
 struct Mat {
     info: vec4<f32>,         // layer count, textured (0/1)
+    dist: vec4<f32>,         // far start (m), far end (m), macro size (m), macro strength
     layers: array<MatLayer, 8>,
 };
 @group(0) @binding(8) var weights_tex: texture_2d_array<f32>;
@@ -315,6 +316,7 @@ struct TileSample {
 // +v, which is +z from above and down the face on the sides, so no flip is needed.
 fn tile_sample(k: u32, inv_t: f32, off: vec3<f32>, r: vec3<f32>, bp: vec3<f32>,
                gx3: vec3<f32>, gy3: vec3<f32>, flags: u32, has_alb: bool) -> TileSample {
+    // flags: 1 = normal, 2 = roughness (the caller clears what it does not want).
     var o: TileSample;
     o.albedo = vec3<f32>(0.0);
     o.pert = vec3<f32>(0.0);
@@ -353,19 +355,20 @@ fn tile_sample(k: u32, inv_t: f32, off: vec3<f32>, r: vec3<f32>, bp: vec3<f32>,
     return o;
 }
 
-// Each layer's textures, projected from above on gentle ground and from the sides on cliffs
-// (triplanar), so rock faces are not smeared. Explicit gradients keep mips and seams right
-// inside the per-layer branches. Like the Unreal material, each layer also samples a far
-// tiling (8 × tiling) faded in between 15 m and 90 m from the camera, and the blend gets a
-// world-anchored ±25 % brightness variation at 120 m, so repeats do not read as a grid.
+// Each layer's textures, as the Unreal material draws them: projected from above, and for a
+// triplanar layer also from the sides so cliffs are not smeared. Explicit gradients keep mips
+// and seams right inside the per-layer branches. Colour and normal also sample a far tiling,
+// faded in linearly from Far Start to Far End camera distance; roughness uses the near tiling
+// only. The blend gets a world-anchored brightness variation (Macro Size, Macro Strength), so
+// repeats do not read as a grid.
 fn material_surface(p: vec3<f32>, r: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, gx3: vec3<f32>, gy3: vec3<f32>) -> Surface {
     let count = min(u32(mat.info.x), 8u);
-    // Triplanar weights: faces under 2 % are dropped and the rest renormalised.
-    var bp = pow(abs(ng), vec3<f32>(4.0));
-    bp = bp / (bp.x + bp.y + bp.z);
-    bp = select(bp, vec3<f32>(0.0), bp < vec3<f32>(0.02));
-    bp = bp / (bp.x + bp.y + bp.z);
-    let far = smoothstep(15.0, 90.0, length(r));
+    // Triplanar weights (|n|⁴), with faces under 2 % faded out rather than cut, renormalised.
+    var tri = pow(abs(ng), vec3<f32>(4.0));
+    tri = tri / (tri.x + tri.y + tri.z);
+    tri = max(tri - 0.02, vec3<f32>(0.0));
+    tri = tri / (tri.x + tri.y + tri.z);
+    let far = clamp((length(r) - mat.dist.x) / max(mat.dist.y - mat.dist.x, 1.0), 0.0, 1.0);
     var w: array<f32, 8>;
     var alb: array<vec3<f32>, 8>;
     var pert: array<vec3<f32>, 8>;
@@ -384,21 +387,24 @@ fn material_surface(p: vec3<f32>, r: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, gx
         let flags = u32(l.params.w);
         let has_alb = l.mean.w > 0.5;
         let has_rgh = (flags & 2u) != 0u;
+        let bp = select(vec3<f32>(0.0, 1.0, 0.0), tri, (flags & 4u) != 0u);
         var s: TileSample;
         s.albedo = vec3<f32>(0.0);
         s.pert = vec3<f32>(0.0);
         s.rough = 0.0;
-        if (far < 0.999) {
-            let n = tile_sample(k, inv_t, l.off_near.xyz, r, bp, gx3, gy3, flags, has_alb);
+        // Near tiling: colour and normal while it still shows, roughness always.
+        let near_shows = far < 0.999;
+        let near_flags = select(flags & 2u, flags & 3u, near_shows);
+        if (near_flags != 0u || (near_shows && has_alb)) {
+            let n = tile_sample(k, inv_t, l.off_near.xyz, r, bp, gx3, gy3, near_flags, has_alb && near_shows);
             s.albedo += n.albedo * (1.0 - far);
             s.pert += n.pert * (1.0 - far);
-            s.rough += n.rough * (1.0 - far);
+            s.rough = n.rough;
         }
         if (far > 0.001) {
-            let f = tile_sample(k, inv_t / 8.0, l.off_far.xyz, r, bp, gx3, gy3, flags, has_alb);
+            let f = tile_sample(k, l.off_far.w, l.off_far.xyz, r, bp, gx3, gy3, flags & 1u, has_alb);
             s.albedo += f.albedo * far;
             s.pert += f.pert * far;
-            s.rough += f.rough * far;
         }
         if (has_alb) {
             alb[k] = s.albedo * l.tint_tiling.rgb;
@@ -407,7 +413,8 @@ fn material_surface(p: vec3<f32>, r: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, gx
             alb[k] = l.mean.rgb;
         }
         pert[k] = s.pert;
-        rgh[k] = clamp(select(1.0, s.rough, has_rgh) * l.params.x, 0.03, 1.0);
+        // Without a roughness map Unreal uses 0.85 × the layer's roughness.
+        rgh[k] = clamp(select(0.85, s.rough, has_rgh) * l.params.x, 0.03, 1.0);
     }
     // Height blend (blend_weights in material.rs): only when a height-blend layer shows here.
     var sharp = -1.0;
@@ -455,9 +462,10 @@ fn material_surface(p: vec3<f32>, r: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, gx
     return s;
 }
 
-// Brightness multiplier 0.75..1.25 from value noise on a 120 m lattice, anchored to the world.
+// Brightness multiplier 1 ± Macro Strength from value noise on a Macro Size lattice, anchored
+// to the world.
 fn macro_variation(p: vec3<f32>) -> f32 {
-    return 1.0 + 0.5 * (vnoise(p.xz / 120.0) - 0.5);
+    return 1.0 + mat.dist.w * (vnoise(p.xz / max(mat.dist.z, 1.0)) * 2.0 - 1.0);
 }
 
 // Sun specular for the textured preview (GGX, F0 = 0.04 as for rock and soil).

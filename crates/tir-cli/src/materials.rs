@@ -421,13 +421,17 @@ fn viewport_texture(dir: Option<&Path>, path: &str, role: TexRole) -> Option<Arc
         .ok()
         .and_then(|b| decode_texture(&b, role))
         .map(Arc::new);
-    if let Ok(mut c) = cache.lock() {
-        if c.len() >= MAX_DECODED && !c.contains_key(&key) {
-            c.clear();
+    // Two workers may decode the same file at once: the first one stored wins, so every caller
+    // gets the same texture (and the renderer sees one content key, one `Arc`).
+    match cache.lock() {
+        Ok(mut c) => {
+            if c.len() >= MAX_DECODED && !c.contains_key(&key) {
+                c.clear();
+            }
+            c.entry(key).or_insert(v).clone()
         }
-        c.insert(key, v.clone());
+        Err(_) => v,
     }
-    v
 }
 
 /// Entries in the viewport texture cache.
@@ -460,6 +464,7 @@ pub fn look(m: &Materials, dir: Option<&Path>, textured: bool) -> MaterialLook {
                     roughness_scale: l.roughness_scale,
                     height_blend: l.blend == tir_core::material::Blend::Height,
                     sharpness: l.sharpness,
+                    triplanar: l.triplanar(),
                     mean: fallback(l, dir),
                     albedo: tex(&l.albedo, TexRole::Albedo),
                     normal: tex(&l.normal, TexRole::Normal),
@@ -857,5 +862,55 @@ mod tests {
             assert!(viewport_texture(Some(proj.path()), &name, TexRole::Roughness).is_some());
             assert!(decoded_len() <= MAX_DECODED, "{} entries", decoded_len());
         }
+    }
+
+    #[test]
+    fn parallel_decodes_share_one_texture() {
+        let proj = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(proj.path().join("materials")).unwrap();
+        std::fs::write(proj.path().join("materials/p.png"), png([1, 2, 3])).unwrap();
+        let d = proj.path().to_path_buf();
+        let got: Vec<Arc<LayerTexture>> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..8)
+                .map(|_| {
+                    let d = d.clone();
+                    s.spawn(move || {
+                        viewport_texture(Some(&d), "materials/p.png", TexRole::Albedo).unwrap()
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(got.iter().all(|t| Arc::ptr_eq(t, &got[0])));
+    }
+
+    #[test]
+    fn the_preview_uses_the_unreal_materials_distance_settings() {
+        // tir_import.py: FAR_TILING_FACTOR and DISTANCE_PARAMS.
+        let py = tir_ue::PYTHON_FALLBACK;
+        let num = |after: &str| -> f32 {
+            let at = py
+                .find(after)
+                .unwrap_or_else(|| panic!("{after} not in tir_import.py"))
+                + after.len();
+            py[at..]
+                .trim_start_matches([' ', '=', ',', '"'])
+                .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        assert_eq!(num("\nFAR_TILING_FACTOR"), tir_viewport::FAR_TILING_FACTOR);
+        assert_eq!(num("(\"Far Start (m)\""), tir_viewport::FAR_START_M);
+        assert_eq!(num("(\"Far End (m)\""), tir_viewport::FAR_END_M);
+        assert_eq!(num("(\"Macro Size (m)\""), tir_viewport::MACRO_SIZE_M);
+        assert_eq!(num("(\"Macro Strength\""), tir_viewport::MACRO_STRENGTH);
+        // Triplanar follows the layer, as Unreal's does: the starter rock wraps, grass does not.
+        let l = look(&Materials::starter(), None, false);
+        assert_eq!(
+            l.layers.iter().map(|l| l.triplanar).collect::<Vec<_>>(),
+            [false, true, false]
+        );
     }
 }

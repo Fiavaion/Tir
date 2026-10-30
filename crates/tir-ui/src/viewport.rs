@@ -24,6 +24,11 @@ pub struct ViewportWidget {
     uploaded_ptr: usize,
     /// The material look and weights last given to the renderer.
     uploaded_look: usize,
+    /// Bumped when View ▸ Textured preview changes on a project with a material, and the value
+    /// last sent to the cook worker: the material is cooked again (textures decoded or
+    /// dropped) without counting as a terrain change.
+    pub textured_rev: u64,
+    pub textured_requested: u64,
     pub probe: Option<(f32, f32, f32, f32)>,
     /// After a reset, aim the camera at the terrain's mid height on the next upload.
     recentre: bool,
@@ -48,6 +53,8 @@ impl ViewportWidget {
             requested_rev: 0,
             uploaded_ptr: 0,
             uploaded_look: 0,
+            textured_rev: 0,
+            textured_requested: 0,
             probe: None,
             recentre: true,
         }

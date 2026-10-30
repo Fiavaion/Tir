@@ -195,6 +195,15 @@ fn textured_preview_from(table: &toml::Table) -> bool {
         .unwrap_or(true)
 }
 
+/// View ▸ Textured preview was switched. With a material, the cook worker is asked again so it
+/// decodes the textures (on) or stops (off). That has its own revision, not `cook_rev`: the
+/// terrain did not change, so nothing is pushed to Unreal.
+pub(crate) fn textured_preview_changed(core: &Core, textured_rev: &mut u64) {
+    if core.project.materials.is_some() {
+        *textured_rev += 1;
+    }
+}
+
 /// View ▸ Textured preview, saved in the settings file (default on).
 pub fn load_textured_preview() -> bool {
     textured_preview_from(&read_settings(&settings_path()))
@@ -1237,13 +1246,16 @@ impl eframe::App for TirApp {
         self.follow_mask_overlay();
         let stale = self.cooked_rev != self.core.cook_rev
             || self.mask_view.needs_cook()
-            || self.materials.needs_cook();
+            || self.materials.needs_cook()
+            || self.viewport.textured_requested != self.viewport.textured_rev;
         if stale && !self.core.graph().nodes.is_empty() {
             // Only one request per rev: remember the revs we asked for.
             if self.viewport.requested_rev != self.core.cook_rev
                 || self.mask_view.requested != self.mask_view.rev
                 || self.materials.requested != self.materials.view_rev
+                || self.viewport.textured_requested != self.viewport.textured_rev
             {
+                self.viewport.textured_requested = self.viewport.textured_rev;
                 self.viewport.requested_rev = self.core.cook_rev;
                 self.mask_view.requested = self.mask_view.rev;
                 self.materials.requested = self.materials.view_rev;
@@ -1680,6 +1692,25 @@ mod settings_tests {
             "mode = [oops\n"
         );
         assert_eq!(mode_from(&read_settings(&p)), Mode::Standard);
+    }
+
+    #[test]
+    fn toggling_the_textured_preview_recooks_only_a_material_and_never_the_terrain() {
+        let mut core = Core::new(
+            Project::new("T"),
+            tir_nodes::shared_registry(),
+            Mode::Standard,
+        );
+        let cook_rev = core.cook_rev;
+        let mut rev = 0;
+        textured_preview_changed(&core, &mut rev);
+        assert_eq!(rev, 0, "no material, nothing to cook");
+        core.project.materials = Some(tir_core::Materials::starter());
+        textured_preview_changed(&core, &mut rev);
+        textured_preview_changed(&core, &mut rev);
+        assert_eq!(rev, 2);
+        // The Unreal auto-push follows cook_rev, which a view setting must not move.
+        assert_eq!(core.cook_rev, cook_rev);
     }
 
     #[test]

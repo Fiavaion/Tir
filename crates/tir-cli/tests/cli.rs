@@ -203,3 +203,51 @@ fn snapshot_draws_the_material_textured_and_deterministically() {
     assert_ne!(a, flat);
     assert_ne!(a, plain);
 }
+
+#[test]
+fn snapshot_draws_without_a_material_it_cannot_preview() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("hills.tir");
+    assert!(
+        tir()
+            .args(["new", proj.to_str().unwrap(), "--recipe", "rolling-hills"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    // The second layer's mask is a picture node whose file is missing, so cooking the
+    // material's masks fails.
+    let mut graph = std::fs::read_to_string(proj.join("graph.toml")).unwrap();
+    graph.push_str(
+        "\n[[nodes]]\nid = 9000\ntype = \"image_in\"\npos = [0.0, 0.0]\n\n[nodes.params]\npath = \"missing.png\"\n",
+    );
+    std::fs::write(proj.join("graph.toml"), graph).unwrap();
+    std::fs::write(
+        proj.join("materials.toml"),
+        "[[layer]]\nname = \"Grass\"\n\n[[layer]]\nname = \"Moss\"\nmask = { node = 9000, pin = 0 }\n",
+    )
+    .unwrap();
+    let out = tmp.path().join("shot.png");
+    let o = tir()
+        .args([
+            "snapshot",
+            proj.to_str().unwrap(),
+            "--res",
+            "64",
+            "--width",
+            "80",
+            "--height",
+            "50",
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert!(out.exists());
+    assert!(
+        err.contains("the material could not be previewed"),
+        "no warning: {err}"
+    );
+}
