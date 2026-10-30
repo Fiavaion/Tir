@@ -1,0 +1,139 @@
+# Landscape materials plan: a material builder in Tír, built automatically in Unreal
+
+Written 30 Oct 2026 from the owner's request:
+
+> Before testing the UE workflow, add automatic landscape material creation. A user could map
+> three materials (grass, rock, snow) to the landscape; the masks are generated in Tír and mapped
+> to a landscape material. Also add a material builder to the app, to make the step from Tír into
+> UE easier.
+
+## Owner decisions (30 Oct 2026)
+
+- **Where each layer's look comes from:** texture sets (colour, normal, roughness) the student picks as files, plus a free CC0 starter pack (grass, rock, snow) shipped with Tír.
+- **Which masks drive the layers:** any mask in the graph. The default comes from Tír's surface model (grass on flats, rock on steep ground, snow up high).
+- **How many layers:** 3 by default, up to 8.
+- **Re-sending:** Tír owns a base material, and the student tweaks a material instance in Unreal. Those tweaks survive every re-send.
+- **Builder:** a material builder inside Tír.
+
+## Where we start
+
+- Each push sends weight-blended paint layers. These are the seven surface-model layers (Grass, Soil, Scree, Rock, Riverbed, Snow, Sand) or Splat Mixer masks.
+- In Unreal, `tir_import.py` paints them as weight patches on Tír's edit layer.
+- When the landscape has no material, it is given `M_TirLayers`, a flat-colour Landscape Layer Blend material with one colour parameter per layer.
+
+## Data model (Tír side)
+
+`materials.toml` in the project folder. It is absent in existing projects, and its absence means "the default 3-layer starter material".
+
+```toml
+[[layer]]
+name = "Grass"                 # paint layer name in Unreal (plain name)
+mask = { surface = ["Grass", "Soil", "Riverbed", "Sand"] }   # or { node = 12, pin = 0 }
+albedo = "materials/grass_albedo.jpg"      # project-relative, confined to the project folder
+normal = "materials/grass_normal.png"      # optional
+roughness = "materials/grass_rough.jpg"    # optional
+tiling_m = 4.0                 # one texture repeat, in metres
+tint = [1.0, 1.0, 1.0]
+roughness_scale = 1.0
+blend = "weight"               # or "height" (uses albedo luminance unless a height map is given)
+sharpness = 0.5                # height blend contrast, 0..1
+```
+
+**Masks**
+- A layer takes either a list of surface-model layers or any Mask output in the graph.
+- The default three layers split the seven surface layers:
+  - Grass: Grass, Soil, Riverbed, Sand.
+  - Rock: Rock, Scree.
+  - Snow: Snow.
+- Weights are normalised so they sum to 1 at every pixel. Where no mask is set, the first layer fills the rest, the same rule as Splat Mixer.
+- Layers may number from 1 to 8.
+
+**Textures**
+- Textures are copied into `<project>/materials/` when picked, so the project folder stays portable. Paths are confined like `resolve_project_path`.
+- The starter pack is embedded in the app and copied in on first use.
+
+**Tiling and other values** are in world units: `tiling_m` is in metres. The tint is linear.
+
+## Push sidecar (contract between Tír and Unreal)
+
+`UeImport` gains `material: Option<MaterialSpec>`. It has a serde default, so old sidecars still read.
+
+```json
+"material": {
+  "version": 1,
+  "layers": [
+    { "name": "Grass", "albedo": "tex-3f2a….jpg", "normal": "tex-91c0….png", "roughness": null,
+      "tiling_m": 4.0, "tint": [1,1,1], "roughness_scale": 1.0, "blend": "weight", "sharpness": 0.5,
+      "fallback": [0.22, 0.36, 0.12] }
+  ]
+}
+```
+
+- Texture files are written into the push folder, named by content hash (`tex-<sha256-16>.<ext>`). Unreal imports a hash once and reuses it after that.
+- Every material layer name is also a weight-blended paint layer in the same push. `fallback` is the mean albedo colour, used when a layer has no albedo.
+
+## Unreal side (`tir_import.py`)
+
+**Base material** `/Game/Tir/Materials/M_TirLandscape_<sig>`, where `<sig>` is a short hash of the material's structure: layer names, which maps are present, and the blend types.
+- Each layer has:
+  - texture parameters `<L> Albedo`, `<L> Normal` and `<L> Roughness`, using shared wrap samplers so 8 layers fit;
+  - `LandscapeLayerCoords` driven by `<L> Tiling (m)`;
+  - scalars `<L> Roughness` and `<L> Sharpness`, and the vector `<L> Tint`.
+- A Landscape Layer Blend combines the layers, as weight blend or height blend.
+- The base material is built once per structure. A new structure gives a new base.
+
+**Instance** `/Game/Tir/Materials/MI_Tir_<landscape label>`, whose parent is the matching base.
+- Tír always sets the textures.
+- For tiling, tint, roughness and sharpness, Tír sets a parameter only if the instance's value still equals what Tír sent last time. The last-sent values are stored as asset metadata tags. A value the student changed in Unreal is never overwritten, and the ack warns that the student's value was kept.
+
+**Textures** are imported to `/Game/Tir/Materials/Textures/`. Normal maps get normal-map compression, and roughness maps are linear (no sRGB).
+
+**Assigning the material**
+- The landscape gets the instance when it has no material or already has a Tír material.
+- Otherwise its own material is kept, with the existing warning, which now names the layers its blend needs.
+
+**Headless test:** `scripts/ue-bridge-test.sh` gains a material check:
+- the base and instance exist;
+- the parameters are set;
+- the textures were imported once;
+- a second push with a changed tiling value updates the instance, and an instance value changed in between is kept.
+
+## Builder (Tír UI)
+
+A **Material** panel, opened from the View menu and the "Send to Unreal" window.
+
+**Rows:** one per layer, up to 8, each showing:
+- a swatch or thumbnail and the name;
+- a mask chooser: "Surface: Grass + Soil + …", or any Mask output, with Show on terrain;
+- three texture slots, each with Choose file… and starter-pack picks;
+- Tiling (m), Tint, Roughness, and Blend (weight or height, with sharpness).
+
+**Controls:** add, remove and reorder layers, and "Reset to starter material".
+
+**Mode gating:**
+- Learning: pick starter textures for the three default layers only.
+- Standard: everything except masks from the graph.
+- Advanced: everything.
+
+**Undo:** edits are undoable, as the slider edits were, and logged to `history.jsonl`.
+
+**Viewport preview**
+- **M1:** each layer's mean albedo colour times its tint, blended by the weights, so the colours match what Unreal will show.
+- **M3:** real tiled textures in the viewport.
+
+## Starter pack
+
+- Three CC0 texture sets from Poly Haven (polyhaven.com, CC0, no attribution required; we credit them anyway): a grass or meadow ground, a grey rock face, and snow.
+- Each is 1K and has colour (JPG), normal (PNG, OpenGL convention converted for Unreal if needed) and roughness (JPG). Total under 8 MB.
+- They go in `assets/materials/starter/`, with a `LICENSE-CC0.txt` and a `CREDITS.md` naming each source page.
+- They are embedded in the app (`include_bytes!`), as the thumbnails are. The app stays fully offline; the pack is fetched once during development only.
+
+## Slices
+
+| Slice | Scope | Runs |
+|---|---|---|
+| **M1 Tír side** | `materials.toml` model and serde; mask weights (surface groups and graph masks, normalised); textures copied into the project; starter pack fetched and embedded; Material panel with undo; the sidecar `material` block with hashed textures; mean-colour viewport preview; CLI `tir build`/`push` carry it; tests | in parallel with M2 |
+| **M2 Unreal side** | base material and instance building in `tir_import.py`; texture import with the right compression; metadata-tag "keep the student's value" rule; assignment rules; headless test extended; written against the sidecar contract above using a hand-made sidecar | in parallel with M1 |
+| **M3 textured preview** | tiled albedo, normal and roughness in the viewport shader, per layer, from the same spec | after M1 |
+
+After M1 and M2 merge, an end-to-end headless run checks that Tír pushes River Gorge with the starter material, and that Unreal shows the three textured layers.
