@@ -3,6 +3,7 @@
 mod assistant;
 mod canvas;
 mod cook;
+mod groups_ui;
 mod learn;
 mod panels;
 mod picker;
@@ -223,6 +224,12 @@ fn edits_in_place(a: &Action) -> bool {
         | Action::MoveNode { .. }
         | Action::SetNote { .. }
         | Action::SetPromoted { .. } => true,
+        // Moving a group: the canvas has already moved it.
+        Action::SetGroup { old, new } => {
+            let mut moved = old.clone();
+            moved.pos = new.pos;
+            moved == *new
+        }
         Action::Group { actions, .. } => actions.iter().all(edits_in_place),
         _ => false,
     }
@@ -410,8 +417,9 @@ pub struct TirApp {
     pub core: Core,
     engine: Arc<Engine>,
     worker: CookWorker,
-    snarl: Snarl<NodeId>,
-    snarl_rev: u64,
+    snarl: Snarl<groups_ui::Item>,
+    /// Group level shown on the canvas, group selection and last frame's layout.
+    canvas: groups_ui::CanvasView,
     cooked_rev: u64,
     last_cook_ms: f64,
     last_nodes_cooked: usize,
@@ -496,7 +504,7 @@ impl TirApp {
             engine,
             worker,
             snarl: Snarl::new(),
-            snarl_rev: 0,
+            canvas: groups_ui::CanvasView::default(),
             cooked_rev: 0,
             last_cook_ms: 0.0,
             last_nodes_cooked: 0,
@@ -613,11 +621,7 @@ impl TirApp {
     }
 
     fn sync_snarl(&mut self) {
-        if self.snarl_rev == self.core.structure_rev {
-            return;
-        }
-        self.snarl = canvas::build_snarl(self.core.graph());
-        self.snarl_rev = self.core.structure_rev;
+        canvas::sync_snarl(self);
     }
 
     fn poll_cook(&mut self, ctx: &egui::Context) {
@@ -662,6 +666,9 @@ impl TirApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
+        if self.core.replay.is_none() {
+            groups_ui::shortcuts(self, ctx);
+        }
         let (undo, redo, save, del) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::Z),
@@ -685,6 +692,7 @@ impl TirApp {
         }
         if del
             && !ctx.egui_wants_keyboard_input()
+            && !groups_ui::ask_delete_group(self)
             && let Some(id) = self.core.selected
         {
             self.core.remove_node(id);

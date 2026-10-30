@@ -144,6 +144,29 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     app.core.new_seeds_for_everything();
                     ui.close();
                 }
+                if app.core.mode.advanced() {
+                    ui.separator();
+                    let editable = app.core.replay.is_none();
+                    if ui
+                        .add_enabled(editable, egui::Button::new("Group selected nodes   ⌘G"))
+                        .on_hover_text(
+                            "Put the selected nodes in a group (shift-click or shift-drag to \
+                             select several).",
+                        )
+                        .clicked()
+                    {
+                        crate::groups_ui::group_selection(app);
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(editable, egui::Button::new("Ungroup   ⇧⌘G"))
+                        .on_hover_text("Remove the selected group; its nodes stay where they are.")
+                        .clicked()
+                    {
+                        crate::groups_ui::ungroup_selection(app);
+                        ui.close();
+                    }
+                }
             });
             ui.menu_button("View", |ui| {
                 ui.label("Mode");
