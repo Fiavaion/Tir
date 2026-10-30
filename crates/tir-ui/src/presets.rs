@@ -403,6 +403,7 @@ impl TirApp {
             haze: Some(s.fog / tir_viewport::ViewSettings::default().fog),
             water: Some(s.water_level_m),
             no_colour: false,
+            ..Default::default()
         };
         let project = self.core.project.clone();
         let root = presets_root();

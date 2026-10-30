@@ -1,6 +1,7 @@
 //! The landscape material (`materials.toml`) at build time: per-layer weights from the surface
 //! model or graph masks, the textures written into a push by content hash, and the M1 viewport
-//! preview (each layer's mean colour times its tint, blended by the weights).
+//! preview (each layer's mean colour times its tint, blended by the weights) and the M3
+//! textured preview (each layer's textures decoded for the viewport, cached by file version).
 
 use crate::layers::LayerImage;
 use anyhow::{Context, Result};
@@ -13,6 +14,7 @@ use std::time::SystemTime;
 use tir_core::{
     CancelToken, ColourField, CookTarget, Engine, Field, Graph, LayerMask, Materials, NodeId, Value,
 };
+use tir_viewport::{LayerLook, LayerTexture, MaterialLook, PackedWeights, TexRole};
 
 /// Linear colour of a layer that has no colour texture (mid grey).
 pub const NO_ALBEDO: [f32; 3] = [0.214, 0.214, 0.214];
@@ -384,10 +386,102 @@ pub fn preview_colour(
     c
 }
 
-/// What the viewport shows for a material: the blended colour and each layer's weight.
+/// Decoded viewport textures kept at most; past this the cache starts again (each colour
+/// texture is about 5.6 MB with its mips).
+const MAX_DECODED: usize = 48;
+
+/// Decode `bytes` for the viewport at `role`'s size, keyed by their content hash.
+fn decode_texture(bytes: &[u8], role: TexRole) -> Option<LayerTexture> {
+    let key = u64::from_str_radix(&content_hash(bytes), 16).ok()?;
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let n = role.size();
+    let img = if img.dimensions() == (n, n) {
+        img
+    } else {
+        image::imageops::resize(&img, n, n, image::imageops::FilterType::Triangle)
+    };
+    Some(LayerTexture::from_rgba(key, role, img.as_raw()))
+}
+
+type Decoded = HashMap<(FileKey, TexRole), Option<Arc<LayerTexture>>>;
+
+/// Viewport textures decoded so far, by file version and role.
+static DECODED: OnceLock<Mutex<Decoded>> = OnceLock::new();
+
+/// The texture at `path` decoded for the viewport, once per file version and role. `None`
+/// when it is missing, outside the project folder or not an image. The cache holds at most
+/// [`MAX_DECODED`] entries and starts again when full.
+fn viewport_texture(dir: Option<&Path>, path: &str, role: TexRole) -> Option<Arc<LayerTexture>> {
+    let key = (texture_key(dir, path)?, role);
+    let cache = DECODED.get_or_init(Default::default);
+    if let Some(v) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+        return v;
+    }
+    let v = read_texture(dir, path)
+        .ok()
+        .and_then(|b| decode_texture(&b, role))
+        .map(Arc::new);
+    // Two workers may decode the same file at once: the first one stored wins, so every caller
+    // gets the same texture (and the renderer sees one content key, one `Arc`).
+    match cache.lock() {
+        Ok(mut c) => {
+            if c.len() >= MAX_DECODED && !c.contains_key(&key) {
+                c.clear();
+            }
+            c.entry(key).or_insert(v).clone()
+        }
+        Err(_) => v,
+    }
+}
+
+/// Entries in the viewport texture cache.
+#[cfg(test)]
+fn decoded_len() -> usize {
+    DECODED
+        .get()
+        .and_then(|c| c.lock().ok().map(|c| c.len()))
+        .unwrap_or(0)
+}
+
+/// The material as the textured preview draws it. Textures come from the decode cache, so the
+/// same file always gives the same `Arc` and slider edits cost nothing. Without `textured`
+/// nothing is decoded and the layers keep only their mean colours.
+pub fn look(m: &Materials, dir: Option<&Path>, textured: bool) -> MaterialLook {
+    MaterialLook {
+        layers: m
+            .layers
+            .iter()
+            .take(tir_viewport::MAX_LAYERS)
+            .map(|l| {
+                let tex = |p: &Option<String>, role| {
+                    p.as_deref()
+                        .filter(|_| textured)
+                        .and_then(|p| viewport_texture(dir, p, role))
+                };
+                LayerLook {
+                    tint: l.tint,
+                    tiling_m: l.tiling_m,
+                    roughness_scale: l.roughness_scale,
+                    height_blend: l.blend == tir_core::material::Blend::Height,
+                    sharpness: l.sharpness,
+                    triplanar: l.triplanar(),
+                    mean: fallback(l, dir),
+                    albedo: tex(&l.albedo, TexRole::Albedo),
+                    normal: tex(&l.normal, TexRole::Normal),
+                    roughness: tex(&l.roughness, TexRole::Roughness),
+                }
+            })
+            .collect(),
+    }
+}
+
+/// What the viewport shows for a material: the blended mean colour, each layer's weight, and
+/// the textured look with the weights packed for the GPU.
 pub struct MaterialPreview {
     pub colour: Arc<ColourField>,
     pub weights: Vec<Arc<Field>>,
+    pub look: Arc<MaterialLook>,
+    pub packed: Arc<PackedWeights>,
 }
 
 /// Cook what the material reads (surface model and graph masks) at `target` and blend the
@@ -402,6 +496,7 @@ pub fn preview(
     target: &CookTarget,
     cancel: &CancelToken,
     dir: Option<&Path>,
+    textured: bool,
 ) -> Result<MaterialPreview> {
     let mut nodes = crate::layers::layer_sources(graph, colour_node);
     nodes.extend(mask_sources(graph, m));
@@ -413,6 +508,9 @@ pub fn preview(
     let surface = crate::layers::surface_layers(graph, engine, &cooked, colour_node, height)?;
     let w = weights(m, &surface, &cooked, height.data.len());
     let colour = Arc::new(preview_colour(m, dir, &w, height));
+    let refs: Vec<&[f32]> = w.iter().map(|l| l.as_slice()).collect();
+    let packed = Arc::new(PackedWeights::pack(&refs, height.w, height.h));
+    let look = Arc::new(look(m, dir, textured));
     let weights = w
         .into_iter()
         .map(|data| {
@@ -422,7 +520,12 @@ pub fn preview(
             })
         })
         .collect();
-    Ok(MaterialPreview { colour, weights })
+    Ok(MaterialPreview {
+        colour,
+        weights,
+        look,
+        packed,
+    })
 }
 
 #[cfg(test)]
@@ -687,5 +790,127 @@ mod tests {
                 assert!(px[2] > 128, "{path}: {px:?}");
             }
         }
+    }
+
+    #[test]
+    fn viewport_textures_are_decoded_once_and_keyed_by_content() {
+        let proj = tempfile::tempdir().unwrap();
+        let dir = proj.path().join("materials");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.png"), png([10, 200, 30])).unwrap();
+        std::fs::write(dir.join("b.png"), png([10, 200, 30])).unwrap();
+        let mut m = Materials::starter();
+        m.layers[0].albedo = Some("materials/a.png".into());
+        m.layers[1].albedo = Some("materials/b.png".into());
+        m.layers[2].albedo = Some("materials/gone.png".into());
+        let d = Some(proj.path());
+        let first = look(&m, d, true);
+        let (a, b) = (
+            first.layers[0].albedo.clone().unwrap(),
+            first.layers[1].albedo.clone().unwrap(),
+        );
+        // Resized to the colour size, with a full mip chain.
+        assert_eq!(a.mips[0].len(), 1024 * 1024 * 4);
+        assert_eq!(a.mips.len(), 11);
+        // Same bytes under two names: one content key, so the GPU gets one copy's worth.
+        assert_eq!(a.key, b.key);
+        // A missing texture leaves that slot to the mean colour (mid grey here).
+        assert!(first.layers[2].albedo.is_none());
+        assert_eq!(first.layers[2].mean, NO_ALBEDO);
+        // Starter normals and roughness come from the app.
+        assert_eq!(
+            first.layers[0].normal.as_ref().unwrap().mips[0].len(),
+            512 * 512 * 2
+        );
+        // Slider edits reuse the decoded textures.
+        m.layers[0].tiling_m = 9.0;
+        m.layers[0].tint = [0.5, 1.0, 1.0];
+        let second = look(&m, d, true);
+        assert!(Arc::ptr_eq(&a, second.layers[0].albedo.as_ref().unwrap()));
+        assert_eq!(second.layers[0].tiling_m, 9.0);
+        // A changed file is decoded again under a new key.
+        let f = dir.join("a.png");
+        let when = std::fs::metadata(&f).unwrap().modified().unwrap();
+        std::fs::write(&f, png([200, 10, 30])).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(when + std::time::Duration::from_secs(5))
+            .unwrap();
+        let third = look(&m, d, true);
+        assert_ne!(third.layers[0].albedo.as_ref().unwrap().key, a.key);
+        // No material textures at all: nothing for the textured preview to draw.
+        let mut bare = Materials::starter();
+        for l in &mut bare.layers {
+            (l.albedo, l.normal, l.roughness) = (None, None, None);
+        }
+        assert!(!look(&bare, d, true).has_textures());
+        // With the textured preview off nothing is decoded; the mean colours stay.
+        let off = look(&m, d, false);
+        assert!(!off.has_textures());
+        assert_eq!(off.layers[2].mean, NO_ALBEDO);
+    }
+
+    #[test]
+    fn the_viewport_texture_cache_stays_bounded() {
+        let proj = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(proj.path().join("materials")).unwrap();
+        for i in 0..=MAX_DECODED {
+            let name = format!("materials/r{i}.png");
+            std::fs::write(proj.path().join(&name), png([i as u8, 7, 9])).unwrap();
+            assert!(viewport_texture(Some(proj.path()), &name, TexRole::Roughness).is_some());
+            assert!(decoded_len() <= MAX_DECODED, "{} entries", decoded_len());
+        }
+    }
+
+    #[test]
+    fn parallel_decodes_share_one_texture() {
+        let proj = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(proj.path().join("materials")).unwrap();
+        std::fs::write(proj.path().join("materials/p.png"), png([1, 2, 3])).unwrap();
+        let d = proj.path().to_path_buf();
+        let got: Vec<Arc<LayerTexture>> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..8)
+                .map(|_| {
+                    let d = d.clone();
+                    s.spawn(move || {
+                        viewport_texture(Some(&d), "materials/p.png", TexRole::Albedo).unwrap()
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(got.iter().all(|t| Arc::ptr_eq(t, &got[0])));
+    }
+
+    #[test]
+    fn the_preview_uses_the_unreal_materials_distance_settings() {
+        // tir_import.py: FAR_TILING_FACTOR and DISTANCE_PARAMS.
+        let py = tir_ue::PYTHON_FALLBACK;
+        let num = |after: &str| -> f32 {
+            let at = py
+                .find(after)
+                .unwrap_or_else(|| panic!("{after} not in tir_import.py"))
+                + after.len();
+            py[at..]
+                .trim_start_matches([' ', '=', ',', '"'])
+                .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        assert_eq!(num("\nFAR_TILING_FACTOR"), tir_viewport::FAR_TILING_FACTOR);
+        assert_eq!(num("(\"Far Start (m)\""), tir_viewport::FAR_START_M);
+        assert_eq!(num("(\"Far End (m)\""), tir_viewport::FAR_END_M);
+        assert_eq!(num("(\"Macro Size (m)\""), tir_viewport::MACRO_SIZE_M);
+        assert_eq!(num("(\"Macro Strength\""), tir_viewport::MACRO_STRENGTH);
+        // Triplanar follows the layer, as Unreal's does: the starter rock wraps, grass does not.
+        let l = look(&Materials::starter(), None, false);
+        assert_eq!(
+            l.layers.iter().map(|l| l.triplanar).collect::<Vec<_>>(),
+            [false, true, false]
+        );
     }
 }

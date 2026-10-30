@@ -1131,6 +1131,7 @@ print("ok")
             material: Some(crate::cook::MaterialRequest {
                 materials: materials.clone(),
                 show: Some((1, 3)),
+                textured: true,
             }),
         });
         let t0 = std::time::Instant::now();
@@ -1151,8 +1152,24 @@ print("ok")
             &target,
             &tir_core::CancelToken::new(),
             None,
+            true,
         )
         .unwrap();
+        // The textured look and its weights come back for the viewport, starter textures and
+        // all, with the weights the mean colours were blended by.
+        let (look, packed) = resp.material_look.expect("no material look");
+        assert_eq!(look.layers.len(), 3);
+        assert!(
+            look.layers
+                .iter()
+                .all(|l| l.albedo.is_some() && l.normal.is_some())
+        );
+        assert_eq!(look.layers[1].tiling_m, materials.layers[1].tiling_m);
+        assert_eq!(*packed, *want.packed);
+        assert!(std::sync::Arc::ptr_eq(
+            look.layers[0].albedo.as_ref().unwrap(),
+            want.look.layers[0].albedo.as_ref().unwrap()
+        ));
         match resp.colour {
             Some(tir_core::Value::Colour(c)) => assert_eq!(c.data, want.colour.data),
             _ => panic!("no material colour"),
@@ -1218,6 +1235,7 @@ print("ok")
                 material: Some(crate::cook::MaterialRequest {
                     materials: Materials::starter(),
                     show,
+                    textured: true,
                 }),
             };
         // The material layer is shown (view revision 1) and a group's mask is wanted too

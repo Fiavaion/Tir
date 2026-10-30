@@ -258,6 +258,17 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     );
                 }
                 ui.separator();
+                if ui
+                    .checkbox(&mut app.viewport.settings.textured, "Textured preview")
+                    .on_hover_text("Show the material's real tiled textures. Off shows each layer's average colour.")
+                    .changed()
+                {
+                    crate::save_setting(
+                        "textured_preview",
+                        &app.viewport.settings.textured.to_string(),
+                    );
+                    crate::textured_preview_changed(&app.core, &mut app.viewport.textured_rev);
+                }
                 ui.checkbox(&mut app.viewport.settings.shadows, "Sun shadows");
                 ui.checkbox(&mut app.viewport.settings.ambient_occlusion, "Ambient occlusion");
                 ui.add(

@@ -147,7 +147,12 @@ A **Material** panel, opened from the View menu and the "Send to Unreal" window.
 
 **Viewport preview**
 - **M1:** each layer's mean albedo colour times its tint, blended by the weights, so the colours match what Unreal will show.
-- **M3:** real tiled textures in the viewport.
+- **M3 (done, 30 Oct):** real tiled textures in the viewport and `tir snapshot`, drawn as the Unreal material draws them.
+  - One texture array per role, 8 slices with full mips: colour 1024² sRGB, normal 512² two-channel, roughness 512². Layer weights are a two-slice RGBA8 array. That is 9 sampled textures, 3 samplers and 2 uniform buffers per stage, inside wgpu's default limits.
+  - Textures are decoded and mipped on the cook worker, cached per file version, and copied 3 slices per frame, keyed by content hash. Tint, tiling, roughness and sharpness edits copy nothing.
+  - The look matches Unreal: tiling in metres, tinted, M1's normalised weights, height blend from albedo luminance, and triplanar only where `triplanar()` is on (others are projected from above). Colour and normal also use the far tiling (8 ×), faded in linearly from 15 m to 90 m; roughness uses the near tiling only. The ±25 % macro variation is at 120 m (constants in `tir_viewport`, checked against `tir_import.py`). DirectX normals need no flip.
+  - Texture coordinates are taken relative to the camera plus `fract(eye / tiling)` in double precision, so fine tilings stay exact on large maps.
+  - Fallback is the M1 mean colours: with no material, no readable textures, slices still copying, or View ▸ Textured preview off. Off also skips decoding and frees the arrays. The toggle is saved as `textured_preview`, and switching it recooks the material without moving `cook_rev`, so it never triggers an Unreal push. `tir snapshot --no-textures` draws the mean colours.
 
 ## Starter pack
 

@@ -21,6 +21,10 @@ pub struct SnapshotOptions {
     pub haze: Option<f32>,
     pub water: Option<f32>,
     pub no_colour: bool,
+    /// The project's landscape material: its layers paint the terrain, as in the viewport.
+    pub materials: Option<tir_core::Materials>,
+    /// Show the material's mean colours instead of its textures.
+    pub no_textures: bool,
 }
 
 impl SnapshotOptions {
@@ -68,7 +72,7 @@ pub fn render_rgba(
                     .is_some_and(|o| o.kind == tir_core::DataKind::Colour)
             })
     });
-    let colour = match colour_node {
+    let mut colour = match colour_node {
         Some(cn) if !o.no_colour => engine
             .cook(graph, cn, &target, &cancel, dir)
             .ok()
@@ -76,6 +80,33 @@ pub fn render_rgba(
             .and_then(|v| v.colour().cloned()),
         _ => None,
     };
+    // A material paints the terrain as the viewport does: mean colours, textures on top. If
+    // its masks cannot be cooked, the picture is drawn without it rather than not at all.
+    let material = match &o.materials {
+        Some(m) if !o.no_colour => match crate::materials::preview(
+            graph,
+            engine,
+            m,
+            colour_node,
+            field,
+            &target,
+            &cancel,
+            dir,
+            !o.no_textures,
+        ) {
+            Ok(pv) => Some(pv),
+            Err(e) => {
+                eprintln!(
+                    "warning: the material could not be previewed ({e:#}); drawing without it"
+                );
+                None
+            }
+        },
+        _ => None,
+    };
+    if let Some(pv) = &material {
+        colour = Some(pv.colour.clone());
+    }
     let gpu = engine
         .backend
         .as_ref()
@@ -107,6 +138,9 @@ pub fn render_rgba(
         None,
         water_field.as_deref(),
     );
+    if let Some(pv) = &material {
+        r.set_material(device, queue, Some(&pv.look), Some(&pv.packed));
+    }
     let size = meta.extent.size_m[0];
     let (lo, hi) = field.min_max();
     let mut cam = tir_viewport::Camera::for_terrain(size, (lo + hi) * 0.5);
@@ -116,6 +150,7 @@ pub fn render_rgba(
     let mut settings = tir_viewport::ViewSettings {
         sun_altitude_deg: sun_alt,
         sun_azimuth_deg: sun_az,
+        textured: !o.no_textures,
         ..Default::default()
     };
     settings.fog *= haze;

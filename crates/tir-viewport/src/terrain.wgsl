@@ -3,7 +3,8 @@
 // Lighting: sun (Lambert × ray-marched soft shadow) + sky ambient (hemisphere, × horizon AO)
 // + ground bounce, aerial perspective fog, ACES tone map, sRGB output. Colour comes from a
 // cooked colour field when one exists, otherwise from slope, height, flow-free AO and a biome
-// palette, which is the same model as the Surface Colour node.
+// palette, which is the same model as the Surface Colour node. With a landscape material and
+// the textured preview on, each layer's tiled textures replace the colour (material_surface).
 
 struct Uniforms {
     view_proj: mat4x4<f32>,
@@ -24,10 +25,33 @@ struct Uniforms {
 @group(0) @binding(6) var ao_tex: texture_2d<f32>;
 @group(0) @binding(7) var water_tex: texture_2d<f32>;
 
+// Landscape material (textured preview). Weights: two RGBA slices, layers 0–3 and 4–7.
+struct MatLayer {
+    tint_tiling: vec4<f32>,  // tint (linear), 1 / tiling in metres
+    mean: vec4<f32>,         // mean colour × tint (linear), w = has colour texture
+    params: vec4<f32>,       // roughness scale, height blend, sharpness, normal (1) + roughness (2) + triplanar (4)
+    off_near: vec4<f32>,     // fract(eye / tiling) per axis: the camera's place within one tile; w = 1 / tiling
+    off_far: vec4<f32>,      // the same for the far tiling; w = 1 / far tiling
+};
+struct Mat {
+    info: vec4<f32>,         // layer count, textured (0/1)
+    dist: vec4<f32>,         // far start (m), far end (m), macro size (m), macro strength
+    layers: array<MatLayer, 8>,
+};
+@group(0) @binding(8) var weights_tex: texture_2d_array<f32>;
+@group(0) @binding(9) var albedo_arr: texture_2d_array<f32>;
+@group(0) @binding(10) var normal_arr: texture_2d_array<f32>;
+@group(0) @binding(11) var rough_arr: texture_2d_array<f32>;
+@group(0) @binding(12) var<uniform> mat: Mat;
+@group(0) @binding(13) var msamp: sampler;
+
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) world: vec3<f32>,
+    // Position relative to the camera, interpolated from small numbers so texture
+    // coordinates near the camera stay precise on large maps.
+    @location(2) rel: vec3<f32>,
 };
 
 fn height_at(uv: vec2<f32>) -> f32 {
@@ -78,6 +102,7 @@ fn vs_sky(@builtin(vertex_index) vi: u32) -> VsOut {
     o.pos = vec4<f32>(x, y, 0.999999, 1.0);
     o.uv = vec2<f32>(x, y);
     o.world = vec3<f32>(0.0);
+    o.rel = vec3<f32>(0.0);
     return o;
 }
 
@@ -134,6 +159,7 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
     o.pos = u.view_proj * vec4<f32>(world, 1.0);
     o.uv = uv;
     o.world = world;
+    o.rel = world - u.eye.xyz;
     return o;
 }
 
@@ -259,6 +285,206 @@ fn surface_albedo(h: f32, n: vec3<f32>, ao: f32, world: vec3<f32>) -> vec3<f32> 
     return c * (0.9 + 0.2 * vnoise(world.xz * 0.08));
 }
 
+// ---------- textured material ----------
+
+struct Surface {
+    albedo: vec3<f32>,
+    normal: vec3<f32>,
+    roughness: f32,
+};
+
+fn layer_weight(uv: vec2<f32>, k: u32) -> f32 {
+    let s = textureSampleLevel(weights_tex, csamp, uv, i32(k / 4u), 0.0);
+    return s[k % 4u];
+}
+
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// One tiling of one layer, sampled triplanar.
+struct TileSample {
+    albedo: vec3<f32>,
+    pert: vec3<f32>,   // world-space tilt from the normal map
+    rough: f32,
+};
+
+// Sample layer `k` tiled every 1 / inv_t metres. Coordinates are taken relative to the camera
+// (`r`) plus the camera's own position within one tile (`off` = fract(eye / tiling), worked out
+// in double precision on the CPU), so fine tilings stay sharp and still on large maps while
+// remaining anchored to the world. Normals are DirectX convention: decoded green points along
+// +v, which is +z from above and down the face on the sides, so no flip is needed.
+fn tile_sample(k: u32, inv_t: f32, off: vec3<f32>, r: vec3<f32>, bp: vec3<f32>,
+               gx3: vec3<f32>, gy3: vec3<f32>, flags: u32, has_alb: bool) -> TileSample {
+    // flags: 1 = normal, 2 = roughness (the caller clears what it does not want).
+    var o: TileSample;
+    o.albedo = vec3<f32>(0.0);
+    o.pert = vec3<f32>(0.0);
+    o.rough = 0.0;
+    for (var j = 0u; j < 3u; j++) {
+        let b = bp[j];
+        if (b <= 0.0) { continue; }
+        var c: vec2<f32>; var co: vec2<f32>; var gx: vec2<f32>; var gy: vec2<f32>;
+        var t: vec3<f32>; var bt: vec3<f32>;
+        if (j == 1u) {
+            c = r.xz; co = off.xz; gx = gx3.xz; gy = gy3.xz;
+            t = vec3<f32>(1.0, 0.0, 0.0); bt = vec3<f32>(0.0, 0.0, 1.0);
+        } else if (j == 0u) {
+            c = vec2<f32>(r.z, -r.y); co = vec2<f32>(off.z, -off.y);
+            gx = vec2<f32>(gx3.z, -gx3.y); gy = vec2<f32>(gy3.z, -gy3.y);
+            t = vec3<f32>(0.0, 0.0, 1.0); bt = vec3<f32>(0.0, -1.0, 0.0);
+        } else {
+            c = vec2<f32>(r.x, -r.y); co = vec2<f32>(off.x, -off.y);
+            gx = vec2<f32>(gx3.x, -gx3.y); gy = vec2<f32>(gy3.x, -gy3.y);
+            t = vec3<f32>(1.0, 0.0, 0.0); bt = vec3<f32>(0.0, -1.0, 0.0);
+        }
+        let st = c * inv_t + co;
+        let sx = gx * inv_t;
+        let sy = gy * inv_t;
+        if (has_alb) {
+            o.albedo += b * textureSampleGrad(albedo_arr, msamp, st, i32(k), sx, sy).rgb;
+        }
+        if ((flags & 1u) != 0u) {
+            let nxy = textureSampleGrad(normal_arr, msamp, st, i32(k), sx, sy).rg * 2.0 - 1.0;
+            o.pert += b * (t * nxy.x + bt * nxy.y);
+        }
+        if ((flags & 2u) != 0u) {
+            o.rough += b * textureSampleGrad(rough_arr, msamp, st, i32(k), sx, sy).r;
+        }
+    }
+    return o;
+}
+
+// Each layer's textures, as the Unreal material draws them: projected from above, and for a
+// triplanar layer also from the sides so cliffs are not smeared. Explicit gradients keep mips
+// and seams right inside the per-layer branches. Colour and normal also sample a far tiling,
+// faded in linearly from Far Start to Far End camera distance; roughness uses the near tiling
+// only. The blend gets a world-anchored brightness variation (Macro Size, Macro Strength), so
+// repeats do not read as a grid.
+fn material_surface(p: vec3<f32>, r: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, gx3: vec3<f32>, gy3: vec3<f32>) -> Surface {
+    let count = min(u32(mat.info.x), 8u);
+    // Triplanar weights (|n|⁴), with faces under 2 % faded out rather than cut, renormalised.
+    var tri = pow(abs(ng), vec3<f32>(4.0));
+    tri = tri / (tri.x + tri.y + tri.z);
+    tri = max(tri - 0.02, vec3<f32>(0.0));
+    tri = tri / (tri.x + tri.y + tri.z);
+    let far = clamp((length(r) - mat.dist.x) / max(mat.dist.y - mat.dist.x, 1.0), 0.0, 1.0);
+    var w: array<f32, 8>;
+    var alb: array<vec3<f32>, 8>;
+    var pert: array<vec3<f32>, 8>;
+    var rgh: array<f32, 8>;
+    var hgt: array<f32, 8>;
+    for (var k = 0u; k < count; k++) {
+        let wk = layer_weight(uv, k);
+        w[k] = wk;
+        alb[k] = vec3<f32>(0.0);
+        pert[k] = vec3<f32>(0.0);
+        rgh[k] = 1.0;
+        hgt[k] = 0.5;
+        if (wk <= 0.001) { continue; }
+        let l = mat.layers[k];
+        let inv_t = l.tint_tiling.w;
+        let flags = u32(l.params.w);
+        let has_alb = l.mean.w > 0.5;
+        let has_rgh = (flags & 2u) != 0u;
+        let bp = select(vec3<f32>(0.0, 1.0, 0.0), tri, (flags & 4u) != 0u);
+        var s: TileSample;
+        s.albedo = vec3<f32>(0.0);
+        s.pert = vec3<f32>(0.0);
+        s.rough = 0.0;
+        // Near tiling: colour and normal while it still shows, roughness always.
+        let near_shows = far < 0.999;
+        let near_flags = select(flags & 2u, flags & 3u, near_shows);
+        if (near_flags != 0u || (near_shows && has_alb)) {
+            let n = tile_sample(k, inv_t, l.off_near.xyz, r, bp, gx3, gy3, near_flags, has_alb && near_shows);
+            s.albedo += n.albedo * (1.0 - far);
+            s.pert += n.pert * (1.0 - far);
+            s.rough = n.rough;
+        }
+        if (far > 0.001) {
+            let f = tile_sample(k, l.off_far.w, l.off_far.xyz, r, bp, gx3, gy3, flags & 1u, has_alb);
+            s.albedo += f.albedo * far;
+            s.pert += f.pert * far;
+        }
+        if (has_alb) {
+            alb[k] = s.albedo * l.tint_tiling.rgb;
+            hgt[k] = luma(s.albedo);
+        } else {
+            alb[k] = l.mean.rgb;
+        }
+        pert[k] = s.pert;
+        // Without a roughness map Unreal uses 0.85 × the layer's roughness.
+        rgh[k] = clamp(select(0.85, s.rough, has_rgh) * l.params.x, 0.03, 1.0);
+    }
+    // Height blend (blend_weights in material.rs): only when a height-blend layer shows here.
+    var sharp = -1.0;
+    for (var k = 0u; k < count; k++) {
+        if (w[k] > 0.001 && mat.layers[k].params.y > 0.5) {
+            sharp = max(sharp, mat.layers[k].params.z);
+        }
+    }
+    if (sharp >= 0.0) {
+        var score: array<f32, 8>;
+        var top = -1e9;
+        for (var k = 0u; k < count; k++) {
+            let h = select(0.5, hgt[k], mat.layers[k].params.y > 0.5);
+            score[k] = w[k] + (h - 0.5) * 0.5;
+            if (w[k] > 0.001) { top = max(top, score[k]); }
+        }
+        let band = mix(0.5, 0.04, clamp(sharp, 0.0, 1.0));
+        var sum = 0.0;
+        for (var k = 0u; k < count; k++) {
+            let b = select(0.0, max(score[k] - top + band, 0.0), w[k] > 0.001);
+            w[k] = b;
+            sum += b;
+        }
+        for (var k = 0u; k < count; k++) {
+            w[k] = w[k] / max(sum, 1e-6);
+        }
+    }
+    var s: Surface;
+    s.albedo = vec3<f32>(0.0);
+    var dn = vec3<f32>(0.0);
+    s.roughness = 0.0;
+    var total = 0.0;
+    for (var k = 0u; k < count; k++) {
+        s.albedo += w[k] * alb[k];
+        dn += w[k] * pert[k];
+        s.roughness += w[k] * rgh[k];
+        total += w[k];
+    }
+    let inv = 1.0 / max(total, 1e-6);
+    s.albedo *= inv * macro_variation(p);
+    s.roughness *= inv;
+    dn *= inv;
+    // Tilt the terrain normal by the texture's slope, within the surface's own plane.
+    s.normal = normalize(ng + (dn - ng * dot(dn, ng)));
+    return s;
+}
+
+// Brightness multiplier 1 ± Macro Strength from value noise on a Macro Size lattice, anchored
+// to the world.
+fn macro_variation(p: vec3<f32>) -> f32 {
+    return 1.0 + mat.dist.w * (vnoise(p.xz / max(mat.dist.z, 1.0)) * 2.0 - 1.0);
+}
+
+// Sun specular for the textured preview (GGX, F0 = 0.04 as for rock and soil).
+fn sun_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32) -> f32 {
+    let ndl = max(dot(n, l), 0.0);
+    let ndv = max(dot(n, v), 1e-3);
+    if (ndl <= 0.0) { return 0.0; }
+    let h = normalize(l + v);
+    let a = max(roughness * roughness, 0.002);
+    let a2 = a * a;
+    let ndh = max(dot(n, h), 0.0);
+    let d = ndh * ndh * (a2 - 1.0) + 1.0;
+    let dist = a2 / (3.14159 * d * d);
+    let k = a * 0.5;
+    let g = (ndl / (ndl * (1.0 - k) + k)) * (ndv / (ndv * (1.0 - k) + k));
+    let f = 0.04 + 0.96 * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+    return dist * g * f / (4.0 * ndv);
+}
+
 fn aces(x: vec3<f32>) -> vec3<f32> {
     let a = 2.51; let b = 0.03; let c = 2.43; let d = 0.59; let e = 0.14;
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -306,9 +532,20 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(vec3<f32>(-dx, 1.0, -dy));
     let sun = normalize(u.sun.xyz);
     let ao = select(1.0, textureSample(ao_tex, csamp, i.uv).r, u.look.w > 0.5);
+    let ddx_p = dpdx(i.rel);
+    let ddy_p = dpdy(i.rel);
 
     var albedo: vec3<f32>;
-    if (u.flags.x > 0.5) {
+    // Shading normal: the terrain's, tilted by the material's normal maps when textured.
+    var ns = n;
+    var roughness = 1.0;
+    let textured = mat.info.y > 0.5;
+    if (textured) {
+        let s = material_surface(i.world, i.rel, n, i.uv, ddx_p, ddy_p);
+        albedo = s.albedo;
+        ns = s.normal;
+        roughness = s.roughness;
+    } else if (u.flags.x > 0.5) {
         let c = textureSample(colour_tex, csamp, i.uv).rgb;
         albedo = pow(c, vec3<f32>(2.2));
     } else {
@@ -316,8 +553,8 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     }
     // Steep faces: the colour texture is stretched over the cliff, so break it up with
     // horizontal bedding bands and 3-D grain keyed to height. This is what stops cliffs
-    // looking brushed.
-    {
+    // looking brushed. Real textures are projected onto cliffs from the side instead.
+    if (!textured) {
         let steep = smoothstep(0.55, 1.1, acos(clamp(n.y, 0.0, 1.0)));
         let band = vnoise(vec2<f32>(h * 0.11, (i.world.x + i.world.z) * 0.006)) * 0.5
                  + vnoise(vec2<f32>(h * 0.35, (i.world.x - i.world.z) * 0.02)) * 0.5;
@@ -330,11 +567,16 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
 
     let shadow = sun_shadow(i.world + n * mpp * 0.5, sun);
     let ndl = max(dot(n, sun), 0.0);
+    let ndl_s = max(dot(ns, sun), 0.0);
     let sun_col = vec3<f32>(1.0, 0.96, 0.88) * 2.3;
-    let sky_amb = vec3<f32>(0.36, 0.50, 0.74) * (0.5 + 0.5 * n.y) * 0.9;
-    let ground_amb = vec3<f32>(0.26, 0.22, 0.17) * (0.5 - 0.5 * n.y) * 0.6;
+    let sky_amb = vec3<f32>(0.36, 0.50, 0.74) * (0.5 + 0.5 * ns.y) * 0.9;
+    let ground_amb = vec3<f32>(0.26, 0.22, 0.17) * (0.5 - 0.5 * ns.y) * 0.6;
     let ambient = (sky_amb + ground_amb) * mix(1.0, ao, 0.9) * (0.6 + 1.6 * u.sun.w);
-    var col = albedo * (sun_col * ndl * shadow + ambient);
+    var col = albedo * (sun_col * ndl_s * shadow + ambient);
+    if (textured) {
+        let v = normalize(u.eye.xyz - i.world);
+        col += sun_col * shadow * sun_specular(ns, v, sun, roughness);
+    }
 
     let overlay = u32(u.params.y);
     if (overlay == 1u) {
@@ -389,6 +631,7 @@ fn vs_water(@builtin(vertex_index) vi: u32) -> VsOut {
     o.pos = u.view_proj * vec4<f32>(world, 1.0);
     o.uv = uv;
     o.world = world;
+    o.rel = world - u.eye.xyz;
     return o;
 }
 
