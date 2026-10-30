@@ -1829,9 +1829,6 @@ pub(crate) mod glyph_tests {
             .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-            // TODO: unreal.rs has one "→" (another work slice owns that file); fold it in
-            // when that slice lands.
-            .filter(|p| !p.ends_with("unreal.rs"))
             .collect();
         files.sort();
         assert!(files.len() > 10, "found the sources");
