@@ -11,6 +11,7 @@ use crate::shapes::node;
 use crate::simulate::thermal::thermal_step;
 use crate::util::*;
 use rayon::prelude::*;
+use tir_core::hash::hash2;
 use tir_core::{
     CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
     Unit, Value,
@@ -67,26 +68,78 @@ pub(crate) fn receivers(h: &[f32], w: usize, hh: usize, mpp: f32) -> (Vec<u32>, 
     (rcv, dist)
 }
 
+/// Seed of the scatter that chooses between the two neighbours bounding the true direction of
+/// steepest descent (combined with the world position of the cell and the step).
+pub const SCATTER_SEED: u32 = 0x6772_6f76;
+
+/// The random stream of [`receivers_ordered`] for one step: a cell's draw depends on its world
+/// position (in cells from the world origin) and the seed only, never on tile or thread.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Scatter {
+    /// World position of cell (0, 0), in cells.
+    pub origin: [i32; 2],
+    pub seed: u32,
+}
+
+impl Scatter {
+    pub fn new(extent: tir_core::Extent, mpp: f32, step: u32) -> Self {
+        Scatter {
+            origin: [
+                (extent.origin_m[0] / mpp).round() as i32,
+                (extent.origin_m[1] / mpp).round() as i32,
+            ],
+            seed: SCATTER_SEED.wrapping_add(step.wrapping_mul(0x9e37_79b9)),
+        }
+    }
+}
+
+/// Facets of the D-infinity method: (cardinal, diagonal) neighbour pairs, as indices into `NB`.
+const FACETS: [(usize, usize); 8] = [
+    (0, 4),
+    (0, 6),
+    (1, 5),
+    (1, 7),
+    (2, 4),
+    (2, 5),
+    (3, 6),
+    (3, 7),
+];
+
 /// Receiver of every cell for a simulation that routes over a surface refreshed only every
-/// few steps: steepest descent over `routed` (the current ground plus the routing offset from
-/// the last refresh) among the neighbours that came before the cell on the refreshed surface
-/// `key` (lower, ties by index). On the refresh step this is plain steepest descent over the
-/// refreshed surface, which has no pits. Between refreshes the ground moves a little: steepest
-/// descent alone then finds thousands of new pits (a lake's routing surface falls a couple of
-/// centimetres per cell, so any deposit on its floor makes one), every pit ends its drainage
-/// tree, and the outlet of a hollow stops seeing the hollow's water. Ordered by `key`, every
-/// cell keeps a way out (the neighbour it drained to at the refresh), the receivers can never
-/// form a loop, and a receiver may stand higher than the cell, which the incision treats as
-/// still water.
+/// few steps, over `routed` (the current ground plus the routing offset from the last refresh)
+/// among the neighbours that came before the cell on the refreshed surface `key` (lower, ties
+/// by index).
+///
+/// Direction: steepest descent over the eight triangular facets around the cell (Tarboton,
+/// "A new method for the determination of flow directions and upslope areas in grid digital
+/// elevation models", Water Resources Research 33(2), 1997). The true direction usually lies
+/// between a cardinal and a diagonal neighbour; one of the two is drawn, the diagonal with
+/// probability tan(α) where α is the angle from the cardinal, so a flow path's mean heading is
+/// the true one at any angle. Plain steepest descent (D8) sends every cell of a slope to the same
+/// neighbour: flow lines lock to 0°, 45° and 90° and cut parallel grooves and combs. The draw
+/// comes from `scatter` (world position + seed + step), so it is deterministic and changes from
+/// step to step, which spreads the water of a smooth slope over it as it does in nature.
+///
+/// When the drawn neighbour is not before the cell on `key`, the cell falls back to steepest
+/// descent among the neighbours that are. On the refresh step this is steepest descent over
+/// the refreshed surface, which has no pits. Between refreshes the ground moves a little:
+/// steepest descent alone then finds thousands of new pits (a lake's routing surface falls a
+/// couple of centimetres per cell, so any deposit on its floor makes one), every pit ends its
+/// drainage tree, and the outlet of a hollow stops seeing the hollow's water. Ordered by `key`,
+/// every cell keeps a way out (the neighbour it drained to at the refresh), the receivers can
+/// never form a loop, and a receiver may stand higher than the cell, which the incision treats
+/// as still water.
 pub(crate) fn receivers_ordered(
     routed: &[f32],
     key: &[f32],
     w: usize,
     hh: usize,
     mpp: f32,
+    scatter: Scatter,
 ) -> (Vec<u32>, Vec<f32>) {
     let mut rcv = vec![0u32; w * hh];
     let mut dist = vec![mpp; w * hh];
+    let diag = mpp * std::f32::consts::SQRT_2;
     rcv.par_chunks_mut(w)
         .zip(dist.par_chunks_mut(w))
         .enumerate()
@@ -94,28 +147,68 @@ pub(crate) fn receivers_ordered(
             for x in 0..w {
                 let i = y * w + x;
                 let (hc, kc) = (routed[i], key[i]);
-                let mut best = i;
-                let mut best_s = f32::NEG_INFINITY;
-                let mut best_d = mpp;
-                for (dx, dy) in NB {
+                let before = |j: usize| key[j] < kc || (key[j] == kc && j < i);
+                let at = |k: usize| -> Option<usize> {
+                    let (dx, dy) = NB[k];
                     let (nx, ny) = (x as i64 + dx, y as i64 + dy);
-                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= hh as i64 {
+                    (nx >= 0 && ny >= 0 && nx < w as i64 && ny < hh as i64)
+                        .then(|| ny as usize * w + nx as usize)
+                };
+                // The steepest facet, compared by squared drop per cell (no square roots, so
+                // the GPU makes the same choice), and the neighbour drawn from it.
+                let u = hash2(
+                    x as i32 + scatter.origin[0],
+                    y as i32 + scatter.origin[1],
+                    scatter.seed,
+                );
+                let mut drawn = None;
+                let mut best_s2 = 0.0f32;
+                for (k1, k2) in FACETS {
+                    let (Some(j1), Some(j2)) = (at(k1), at(k2)) else {
                         continue;
-                    }
-                    let j = ny as usize * w + nx as usize;
-                    if key[j] > kc || (key[j] == kc && j > i) {
-                        continue;
-                    }
-                    let d = if dx != 0 && dy != 0 {
-                        mpp * std::f32::consts::SQRT_2
-                    } else {
-                        mpp
                     };
-                    let s = (hc - routed[j]) / d;
-                    if s > best_s {
-                        best_s = s;
+                    // Drop to the cardinal neighbour, then on across the facet to the diagonal.
+                    let d1 = hc - routed[j1];
+                    let d2 = routed[j1] - routed[j2];
+                    let (s2, pick) = if d2 <= 0.0 {
+                        // Steepest along the cardinal edge.
+                        (if d1 > 0.0 { d1 * d1 } else { 0.0 }, k1)
+                    } else if d2 >= d1 {
+                        // Steepest along the diagonal edge.
+                        let dd = hc - routed[j2];
+                        (if dd > 0.0 { 0.5 * dd * dd } else { 0.0 }, k2)
+                    } else {
+                        // Inside the facet at tan(α) = d2 / d1 from the cardinal.
+                        (d1 * d1 + d2 * d2, if u * d1 < d2 { k2 } else { k1 })
+                    };
+                    if s2 > best_s2 {
+                        best_s2 = s2;
+                        drawn = Some(pick);
+                    }
+                }
+                let mut best = i;
+                let mut best_d = mpp;
+                if let Some(k) = drawn {
+                    let j = at(k).unwrap_or(i);
+                    if before(j) {
                         best = j;
-                        best_d = d;
+                        best_d = if k >= 4 { diag } else { mpp };
+                    }
+                }
+                if best == i {
+                    // Steepest descent among the neighbours before the cell on `key`.
+                    let mut best_s = f32::NEG_INFINITY;
+                    for k in 0..8 {
+                        let Some(j) = at(k).filter(|&j| before(j)) else {
+                            continue;
+                        };
+                        let d = if k >= 4 { diag } else { mpp };
+                        let s = (hc - routed[j]) / d;
+                        if s > best_s {
+                            best_s = s;
+                            best = j;
+                            best_d = d;
+                        }
                     }
                 }
                 rrow[x] = best as u32;
@@ -123,6 +216,40 @@ pub(crate) fn receivers_ordered(
             }
         });
     (rcv, dist)
+}
+
+/// Ground after a step whose solved heights are `solved`: the change from `before` is
+/// spread with the 3×3 binomial kernel (1 2 1 / 2 4 2 / 1 2 1, renormalised at the map edge).
+///
+/// Water reaches each cell along one receiver, so the stream-power solve cuts every flow path
+/// as a groove exactly one cell wide, made of steps along the grid axes and diagonals; with
+/// little hillslope diffusion those grooves add up to combs and parallel rills locked to 0°,
+/// 45° and 90°. A rill narrower than a cell is not resolved by the grid; spreading the change
+/// over the cell's neighbours (the smallest nearly isotropic kernel) keeps the incision and
+/// deposition of the step where they happen, removes the grid-scale grooves and leaves rills
+/// a few cells wide that follow the real slope. Mirrored by the GPU kernel fluvial_spread.
+pub(crate) fn spread(before: &[f32], solved: &[f32], w: usize, hh: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; w * hh];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        for (x, v) in row.iter_mut().enumerate() {
+            let (mut acc, mut ws) = (0.0f32, 0.0f32);
+            for dy in -1i64..=1 {
+                for dx in -1i64..=1 {
+                    let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= hh as i64 {
+                        continue;
+                    }
+                    let k = ((2 - dx.abs()) * (2 - dy.abs())) as f32;
+                    let j = ny as usize * w + nx as usize;
+                    acc += k * (before[j] - solved[j]);
+                    ws += k;
+                }
+            }
+            let i = y * w + x;
+            *v = before[i] - acc / ws;
+        }
+    });
+    out
 }
 
 /// Topological order: every cell appears after its receiver (Braun & Willett's stack).
@@ -280,7 +407,8 @@ pub fn fluvial(
             key = route.data;
         }
         let routed: Vec<f32> = h.iter().zip(&lake).map(|(&v, &l)| v + l).collect();
-        let (rcv, dist) = receivers_ordered(&routed, &key, w, hh, mpp);
+        let scatter = Scatter::new(src.extent, mpp, step);
+        let (rcv, dist) = receivers_ordered(&routed, &key, w, hh, mpp, scatter);
         let (order, segments) = stack_segments(&rcv);
         // Drainage area: donors before receivers.
         area.iter_mut().for_each(|a| *a = cell_area);
@@ -352,6 +480,8 @@ pub fn fluvial(
                 *sr += carry - drop;
             }
         });
+        // The incision a cell's water makes is spread over its footprint: see `spread`.
+        h = spread(&before, &h, w, hh);
         for i in 0..n {
             let d = before[i] - h[i];
             if d > 0.0 {
@@ -572,6 +702,118 @@ mod tests {
         let rcv = vec![0u32, 0, 1, 2];
         let s = stack(&rcv);
         assert_eq!(s, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn flow_on_a_plane_heads_down_the_true_slope() {
+        // A plane falling towards 30° from the x axis. Steepest descent sends every cell to the
+        // same neighbour (45° here); the drawn receivers must average to the true heading.
+        let (w, h, mpp) = (96usize, 96usize, 10.0f32);
+        let a = 30f32.to_radians();
+        let hgt: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                1000.0 - 0.3 * mpp * (x * a.cos() + y * a.sin())
+            })
+            .collect();
+        let scatter = Scatter::new(Extent::square(960.0), mpp, 5);
+        let (rcv, _) = receivers_ordered(&hgt, &hgt, w, h, mpp, scatter);
+        let (mut sx, mut sy) = (0.0f64, 0.0f64);
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let r = rcv[y * w + x] as usize;
+                sx += (r % w) as f64 - x as f64;
+                sy += (r / w) as f64 - y as f64;
+            }
+        }
+        let heading = sy.atan2(sx).to_degrees();
+        assert!((heading - 30.0).abs() < 1.5, "mean heading {heading:.1}°");
+        // Deterministic for a step, different from step to step.
+        assert_eq!(rcv, receivers_ordered(&hgt, &hgt, w, h, mpp, scatter).0);
+        let other = Scatter::new(Extent::square(960.0), mpp, 6);
+        assert_ne!(rcv, receivers_ordered(&hgt, &hgt, w, h, mpp, other).0);
+    }
+
+    #[test]
+    fn spread_keeps_the_change_and_widens_a_one_cell_groove() {
+        let (w, h) = (9usize, 9usize);
+        let before = vec![100.0f32; w * h];
+        let mut solved = before.clone();
+        // A one-cell groove along x = 4, cut 4 m.
+        for y in 0..h {
+            solved[y * w + 4] -= 4.0;
+        }
+        let out = spread(&before, &solved, w, h);
+        let cut = |v: &[f32]| v.iter().map(|&x| 100.0 - x).sum::<f32>();
+        assert!((cut(&out) - cut(&solved)).abs() < 1e-3);
+        let row = 4 * w;
+        assert!((before[row + 4] - out[row + 4] - 2.0).abs() < 1e-5);
+        assert!((before[row + 3] - out[row + 3] - 1.0).abs() < 1e-5);
+        assert!((before[row + 5] - out[row + 5] - 1.0).abs() < 1e-5);
+        assert_eq!(out[row + 2], 100.0);
+    }
+
+    /// 8-fold harmonic of the fine relief's gradient orientation: 0 when the grooves run every
+    /// way, 1 when they all run along the grid axes and diagonals.
+    fn grid_lock(f: &[f32], w: usize, h: usize) -> f64 {
+        let blur = crate::util::gaussian_blur(
+            &Field {
+                w: w as u32,
+                h: h as u32,
+                extent: Extent::square(w as f32),
+                data: f.to_vec(),
+            },
+            3.0,
+        );
+        let fine: Vec<f32> = f.iter().zip(&blur.data).map(|(a, b)| a - b).collect();
+        let (mut s, mut s8) = (0.0f64, 0.0f64);
+        for y in 4..h - 4 {
+            for x in 4..w - 4 {
+                let i = y * w + x;
+                let gx = (fine[i + 1] - fine[i - 1]) as f64;
+                let gy = (fine[i + w] - fine[i - w]) as f64;
+                let m = gx * gx + gy * gy;
+                s += m;
+                s8 += m * (8.0 * gy.atan2(gx)).cos();
+            }
+        }
+        s8 / s.max(1e-30)
+    }
+
+    #[test]
+    fn erosion_grooves_are_not_locked_to_the_grid() {
+        // A rough slope like the badlands Scene's, with no hillslope diffusion. Single-receiver
+        // routing scored it with parallel grooves along the axes and diagonals.
+        let e = Extent::square(512.0);
+        let f = crate::noise::Fractal {
+            octaves: 6,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 3,
+        };
+        let src = crate::util::from_world(
+            &CookCtx {
+                w: 128,
+                h: 128,
+                extent: e,
+                cancel: &tir_core::CancelToken::new(),
+                backend: None,
+                project_dir: None,
+            },
+            |x, y| 60.0 * f.fbm(x / 300.0, y / 300.0) + 0.4 * (x * 0.8 + y * 0.6),
+        );
+        let p = FluvialParams {
+            k: 4e-5,
+            m: 0.5,
+            diffusion: 0.0,
+            talus_deg: 50.0,
+            deposition: 0.1,
+            uplift: 0.0,
+        };
+        let r = fluvial(&src, &p, 150_000.0, 120, None, || Ok(())).unwrap();
+        let lock = grid_lock(&r.height, 128, 128);
+        // Measured: 0.31 with steepest-descent receivers and no spreading, 0.19 now.
+        assert!(lock < 0.24, "grid lock {lock:.3}");
     }
 
     #[test]

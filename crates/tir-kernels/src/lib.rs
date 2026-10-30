@@ -31,5 +31,6 @@ pub const FLUVIAL_AREA: &str = fluvial!("fluvial_area.wgsl");
 pub const FLUVIAL_COEF: &str = fluvial!("fluvial_coef.wgsl");
 pub const FLUVIAL_JUMP: &str = fluvial!("fluvial_jump.wgsl");
 pub const FLUVIAL_APPLY: &str = fluvial!("fluvial_apply.wgsl");
+pub const FLUVIAL_SPREAD: &str = fluvial!("fluvial_spread.wgsl");
 pub const FLUVIAL_DIFFUSE: &str = fluvial!("fluvial_diffuse.wgsl");
 pub const FLUVIAL_ACCOUNT: &str = fluvial!("fluvial_account.wgsl");

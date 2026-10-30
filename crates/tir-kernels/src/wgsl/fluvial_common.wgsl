@@ -6,7 +6,7 @@ struct FP {
     w: u32, h: u32, level: u32, has_hardness: u32,
     mpp: f32, cell_area: f32, k: f32, m: f32,
     dt: f32, uplift: f32, talus_rad: f32, deposition: f32,
-    c: f32, _p0: u32, _p1: u32, _p2: u32,
+    c: f32, seed: u32, ox: i32, oy: i32,
 }
 @group(0) @binding(0) var<uniform> p: FP;
 

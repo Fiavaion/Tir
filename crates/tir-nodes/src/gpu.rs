@@ -1,7 +1,7 @@
 //! GPU dispatch for the ★ nodes. Every function returns `None` when no GPU backend is attached
 //! or the dispatch fails, so callers fall back to the CPU reference.
 
-use crate::simulate::fluvial::{FluvialParams, FluvialResult};
+use crate::simulate::fluvial::{FluvialParams, FluvialResult, Scatter};
 use crate::simulate::hydraulic::{PipeParams, SLIP_EVERY, SLIP_RATE, SLIP_TALUS};
 use tir_core::{CookCtx, Field};
 use tir_hal::{ParamBytes::F, ParamBytes::U, Session, pack_params};
@@ -281,12 +281,13 @@ fn route_surface(
 
 /// Stream-power erosion on the GPU; the CPU reference is `simulate::fluvial::fluvial`.
 ///
-/// Per step: D8 receivers over the breached surface, ordered by the last refresh of it (see
-/// `fluvial::receivers_ordered`); drainage area by pointer doubling
-/// (integer atomics, so the sum is order-independent); the implicit n = 1 update
+/// Per step: receivers over the breached surface (D-infinity facets with a seeded draw),
+/// ordered by the last refresh of it (see `fluvial::receivers_ordered`); drainage area by
+/// pointer doubling (integer atomics, so the sum is order-independent); the implicit n = 1 update
 /// h_i = (h0_i + F_i·min(h_rcv, h0_i)) / (1 + F_i) written as h_i = a_i + min(c_i·h_rcv, g_i),
 /// a form that survives composition, so it is solved by pointer jumping in log2(longest flow
-/// path) gather passes (after Jain et al., FastFlow, 2024); diffusion and talus as stencils.
+/// path) gather passes (after Jain et al., FastFlow, 2024); the change spread over each
+/// cell's footprint (`fluvial::spread`), diffusion and talus as stencils.
 /// The breached surface is built on the CPU every `ROUTE_EVERY` steps (Priority-Flood is
 /// inherently serial; it is a small share of the time). The one difference from the reference: a donor sees its receiver's solved
 /// height before the receiver's own deposit is added.
@@ -318,7 +319,8 @@ pub fn erosion(
     } else {
         1.2
     };
-    let params = |level: u32, c: f32| {
+    // The receiver draw of each step; only fluvial_rcv reads it.
+    let params_at = |level: u32, c: f32, scatter: Scatter| {
         pack_params(&[
             U(w),
             U(hh),
@@ -333,11 +335,12 @@ pub fn erosion(
             F(talus_rad),
             F(p.deposition),
             F(c),
-            U(0),
-            U(0),
-            U(0),
+            U(scatter.seed),
+            U(scatter.origin[0] as u32),
+            U(scatter.origin[1] as u32),
         ])
     };
+    let params = |level: u32, c: f32| params_at(level, c, Scatter::new(src.extent, mpp, 0));
     let thermal_params = pack_params(&[
         U(w),
         U(hh),
@@ -356,6 +359,7 @@ pub fn erosion(
     let mut s = Session::new(gpu);
     let mut h_a = s.buffer(&src.data);
     let mut h_b = s.zeros(n);
+    let mut h_c = s.zeros(n);
     let lake = s.zeros(n);
     let key = s.zeros(n);
     let rcv = s.zeros(n);
@@ -396,7 +400,7 @@ pub fn erosion(
             tir_kernels::FLUVIAL_RCV,
             w,
             hh,
-            &params(0, 0.0),
+            &params_at(0, 0.0, Scatter::new(src.extent, mpp, step)),
             &[
                 &h_a, &lake, &rcv, &dist, &cnt, &d[0], &d[1], &up[0], &len[0], &counter, &key,
             ],
@@ -462,9 +466,17 @@ pub fn erosion(
             w,
             hh,
             &params(0, 0.0),
-            &[&h_a, &a[fin], g[fin], &rcv, &dist, &h_b, &wear, &deposit],
+            &[&h_a, &a[fin], g[fin], &rcv, &dist, &h_b, &deposit],
         );
-        std::mem::swap(&mut h_a, &mut h_b);
+        s.dispatch(
+            "fluvial_spread",
+            tir_kernels::FLUVIAL_SPREAD,
+            w,
+            hh,
+            &params(0, 0.0),
+            &[&h_a, &h_b, &h_c, &wear],
+        );
+        std::mem::swap(&mut h_a, &mut h_c);
         if p.diffusion > 0.0 {
             for _ in 0..sub {
                 s.dispatch(
@@ -731,7 +743,7 @@ mod tests {
              cut corr {cut_corr:.3}, log-area corr {area_corr:.3}, wear corr {wear_corr:.3}",
             rel * 100.0
         );
-        // Measured on M5 Pro: 0.065 %, 1.000, 0.98, 1.000. Per-cell log area is the loosest
+        // Measured on M5 Pro: 0.13 %, 0.999, 0.965, 0.999. Per-cell log area is the loosest
         // because a channel that moves by one cell on a flat decorrelates both cells.
         assert!(
             rel < 0.01,
@@ -861,8 +873,10 @@ mod tests {
         let key: Vec<f32> = (0..n as u32)
             .map(|i| terrace(i % w, i / w) + if (i / w) % 3 == 0 { 0.0 } else { 1.0 })
             .collect();
-        let (rcv_cpu, _) =
-            crate::simulate::fluvial::receivers_ordered(&hgt, &key, w as usize, h as usize, mpp);
+        let scatter = Scatter::new(ctx.extent, mpp, 3);
+        let (rcv_cpu, _) = crate::simulate::fluvial::receivers_ordered(
+            &hgt, &key, w as usize, h as usize, mpp, scatter,
+        );
         let mut s = Session::new(gpu);
         let (hb, lake, kb) = (s.buffer(&hgt), s.zeros(n), s.buffer(&key));
         let rcv = s.zeros(n);
@@ -889,9 +903,9 @@ mod tests {
             F(1.0),
             F(0.0),
             F(0.0),
-            U(0),
-            U(0),
-            U(0),
+            U(scatter.seed),
+            U(scatter.origin[0] as u32),
+            U(scatter.origin[1] as u32),
         ]);
         s.dispatch(
             "fluvial_rcv",
