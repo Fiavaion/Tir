@@ -1,13 +1,14 @@
 //! Masks on groups and nodes (Advanced): "Mask this group…", "Mask this node…", "Set
 //! result…" and "Cut out another group…" in the context menus, the group's Mask pin, its mask
-//! settings in the right panel, the selected group's mask in the viewport, and the Outliner.
+//! settings in the right panel, the selected group's mask in the viewport, and the Outliner
+//! with its show, solo and lock toggles.
 //!
 //! A mask is a real Layer With Mask node that is the group's result (`tir_core::groups`), so
 //! every edit here is one undoable action and nothing about cooking changes. Standard and
 //! Learning show masks but do not change them.
 
 use crate::groups_ui::{self, CanvasView, GroupOp, Item, Rep};
-use crate::{Core, Mode, TirApp};
+use crate::{Core, TirApp};
 use egui::Ui;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -245,28 +246,9 @@ pub(crate) fn mask_node_cmd(core: &mut Core, n: NodeId, source: Option<PinRef>) 
     }
 }
 
-/// The step that makes `exit` (an output inside group `id`) the group's result.
-pub fn set_result_action(g: &Graph, id: GroupId, exit: PinRef) -> Result<Action, String> {
-    let old = g.groups.get(&id).ok_or("That group no longer exists.")?;
-    if !g.group_nodes(id).contains(&exit.node) {
-        return Err("Choose an output on a node inside the group.".into());
-    }
-    if old.exit == Some(exit) {
-        return Err("That is already this group's result.".into());
-    }
-    let mut new = old.clone();
-    new.exit = Some(exit);
-    Ok(Action::Group {
-        label: "Set group result".into(),
-        actions: vec![Action::SetGroup {
-            old: old.clone(),
-            new,
-        }],
-    })
-}
-
+/// "Set result…": one undo step; the groups it sits in whose result was the same follow.
 pub(crate) fn set_result_cmd(core: &mut Core, id: GroupId, exit: PinRef) {
-    match set_result_action(&core.project.graph, id, exit) {
+    match tir_core::groups::set_group_exit(&core.project.graph, id, exit) {
         Ok(a) => core.pending.push(a),
         Err(e) => core.status = e,
     }
@@ -458,7 +440,7 @@ fn result_menu(core: &mut Core, grp: &tir_core::Group, inside: &BTreeSet<NodeId>
         .max_height(320.0)
         .show(ui, |ui| {
             for (p, label) in choices {
-                let mark = if grp.exit == Some(p) { "✓ " } else { "" };
+                let mark = if grp.exit == Some(p) { "✔ " } else { "" };
                 if ui.button(format!("{mark}{label}")).clicked() {
                     set_result_cmd(core, grp.id, p);
                     ui.close();
@@ -470,7 +452,7 @@ fn result_menu(core: &mut Core, grp: &tir_core::Group, inside: &BTreeSet<NodeId>
 /// The groups "Cut out another group…" offers for group `id`, each with why it cannot be cut
 /// out, if it cannot. Worked out once per graph state while the submenu stays open.
 pub(crate) fn cut_out_choices(core: &Core, cv: &mut CanvasView, id: GroupId) -> CutOutChoices {
-    let key = (core.load_count, core.edits, id);
+    let key = (core.load_count, core.revision, id);
     if let Some((k, choices)) = &cv.cut_out_cache
         && *k == key
     {
@@ -566,14 +548,11 @@ pub(crate) fn mask_settings(app: &mut TirApp, ui: &mut Ui) {
             let (pin, _) = groups_ui::pin_info(&app.core, w.from, false);
             ui.label(format!("From {} › {pin}", label_of(&app.core, w.from.node)));
         }
-        None if node.params.get("invert").is_some_and(|v| v.as_bool()) => {
-            ui.label(
-                "Nothing is wired into the Mask pin yet and Invert is on, so the group does not \
-                 apply anywhere.",
-            );
-        }
         None => {
-            ui.label("Nothing is wired into the Mask pin yet, so the whole group applies.");
+            ui.label(
+                "Nothing is wired into the Mask pin yet, so the whole group applies. Invert \
+                 takes effect once a mask is wired.",
+            );
         }
     }
     let advanced = groups_ui::allowed(app.core.mode, GroupOp::Edit);
@@ -605,26 +584,113 @@ pub(crate) fn mask_settings(app: &mut TirApp, ui: &mut Ui) {
     ui.separator();
 }
 
-/// The Outliner's rows: every group as (depth, id), each followed by the groups inside it.
-pub fn outliner_rows(g: &Graph) -> Vec<(usize, GroupId)> {
+/// One row of the Outliner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    Group(GroupId),
+    Node(NodeId),
+}
+
+/// The Outliner's rows as (depth, row): each group followed by the groups inside it and then
+/// its own nodes; the nodes in no group come last.
+pub fn outliner_rows(g: &Graph) -> Vec<(usize, Row)> {
     fn visit(
         g: &Graph,
         parent: Option<GroupId>,
         depth: usize,
         seen: &mut BTreeSet<GroupId>,
-        out: &mut Vec<(usize, GroupId)>,
+        out: &mut Vec<(usize, Row)>,
     ) {
         for (id, grp) in &g.groups {
             if grp.parent == parent && seen.insert(*id) {
-                out.push((depth, *id));
+                out.push((depth, Row::Group(*id)));
                 visit(g, Some(*id), depth + 1, seen, out);
             }
         }
+        let members: Vec<NodeId> = match parent {
+            Some(p) => g.groups[&p].members.iter().copied().collect(),
+            None => g
+                .nodes
+                .keys()
+                .copied()
+                .filter(|n| g.group_of(*n).is_none())
+                .collect(),
+        };
+        out.extend(
+            members
+                .into_iter()
+                .filter(|n| g.nodes.contains_key(n))
+                .map(|n| (depth, Row::Node(n))),
+        );
     }
     let mut out = vec![];
     let mut seen = BTreeSet::new();
     visit(g, None, 0, &mut seen, &mut out);
     out
+}
+
+/// The Outliner's eye on a group: hide it (its nodes cook as if bypassed) or show it again.
+/// One undo step.
+pub fn show_group_action(g: &Graph, id: GroupId, show: bool) -> Option<Action> {
+    let old = g.groups.get(&id)?;
+    (old.hidden == show).then(|| {
+        let mut new = old.clone();
+        new.hidden = !show;
+        Action::SetGroup {
+            old: old.clone(),
+            new,
+        }
+    })
+}
+
+/// The Outliner's lock on a group. One undo step.
+pub fn lock_group_action(g: &Graph, id: GroupId, lock: bool) -> Option<Action> {
+    let old = g.groups.get(&id)?;
+    (old.locked != lock).then(|| {
+        let mut new = old.clone();
+        new.locked = lock;
+        Action::SetGroup {
+            old: old.clone(),
+            new,
+        }
+    })
+}
+
+/// The Outliner's lock on a node. One undo step.
+pub fn lock_node_action(g: &Graph, n: NodeId, lock: bool) -> Option<Action> {
+    let old = g.nodes.get(&n)?.locked;
+    (old != lock).then_some(Action::SetLocked {
+        node: n,
+        old,
+        new: lock,
+    })
+}
+
+/// The node the viewport shows while group `id` is soloed: its result's node.
+pub fn solo_node_of(g: &Graph, id: GroupId) -> Option<NodeId> {
+    g.groups.get(&id)?.exit.map(|p| p.node)
+}
+
+/// Solo `node` in the viewport, or stop when it is soloed already (view state, not saved).
+pub(crate) fn toggle_solo(core: &mut Core, node: NodeId) {
+    core.solo = if core.solo == Some(node) {
+        None
+    } else {
+        Some(node)
+    };
+    core.cook_rev += 1;
+}
+
+/// The Outliner's solo on a group: the viewport shows only the group's result.
+pub(crate) fn solo_group(core: &mut Core, id: GroupId) {
+    match solo_node_of(core.graph(), id) {
+        Some(n) => toggle_solo(core, n),
+        None => {
+            core.status = "This group has no result to show yet. Right-click it and choose \
+                           Set result…"
+                .into()
+        }
+    }
 }
 
 /// Select group `id` and bring it into view on the canvas, going up a level when it is not
@@ -634,13 +700,12 @@ pub(crate) fn select_and_frame(core: &mut Core, cv: &mut CanvasView, id: GroupId
     let Some(grp) = g.groups.get(&id) else {
         return;
     };
-    let force = core.mode == Mode::Learning;
-    if groups_ui::group_rep(g, cv.view, force, id) == Rep::Hidden {
+    if groups_ui::group_rep(g, cv.view, id) == Rep::Hidden {
         cv.enter(g, grp.parent);
     }
     let size = egui::vec2(180.0, 140.0);
     let at = |p: [f32; 2]| egui::Rect::from_min_size(egui::pos2(p[0], p[1]), size);
-    let r = match groups_ui::group_rep(g, cv.view, force, id) {
+    let r = match groups_ui::group_rep(g, cv.view, id) {
         Rep::Collapsed(c) => g.groups.get(&c).map(|x| at(x.pos)),
         _ => cv.frames.get(&id).copied().or_else(|| {
             let r = g
@@ -659,8 +724,27 @@ pub(crate) fn select_and_frame(core: &mut Core, cv: &mut CanvasView, id: GroupId
     core.selected = None;
 }
 
-/// The Outliner (Advanced, View ▸ Outliner): every group as a tree, with its colour, name,
-/// collapse toggle, mask and a switch that bypasses all its nodes.
+/// Select node `n` and bring it into view, looking inside its group when it is not shown as
+/// a node at the current level.
+pub(crate) fn select_node_and_frame(core: &mut Core, cv: &mut CanvasView, n: NodeId) {
+    let g = core.graph();
+    let Some(node) = g.nodes.get(&n) else {
+        return;
+    };
+    if groups_ui::node_rep(g, cv.view, n) != Rep::Node(n) {
+        cv.enter(g, g.group_of(n));
+    }
+    cv.look_at = Some(egui::Rect::from_min_size(
+        egui::pos2(node.pos[0], node.pos[1]),
+        egui::vec2(180.0, 140.0),
+    ));
+    cv.selected_group = None;
+    core.selected = Some(n);
+}
+
+/// The Outliner (Advanced, View ▸ Outliner): every group and node as a tree. A group shows
+/// its colour, name, collapse toggle, mask and a switch that bypasses all its nodes; every
+/// row has show, solo and lock toggles.
 pub(crate) fn outliner(app: &mut TirApp, ui: &mut Ui) {
     if !app.show_outliner || !groups_ui::allowed(app.core.mode, GroupOp::Edit) {
         return;
@@ -672,28 +756,149 @@ pub(crate) fn outliner(app: &mut TirApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.heading("Outliner");
                 if crate::panels::small_button(ui, true, "×", "Close the Outliner")
-                    .on_hover_text("Close the Outliner (View ▸ Outliner opens it again)")
+                    .on_hover_text("Close the Outliner (View > Outliner opens it again)")
                     .clicked()
                 {
                     app.show_outliner = false;
                 }
             });
             let rows = outliner_rows(app.core.graph());
-            if rows.is_empty() {
+            if app.core.graph().groups.is_empty() {
                 ui.label(
                     egui::RichText::new(
                         "No groups yet. Select nodes on the canvas and press ⌘G to group them.",
                     )
                     .weak(),
                 );
-                return;
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for (depth, id) in rows {
-                    outliner_row(app, ui, depth, id);
+                for (depth, row) in rows {
+                    match row {
+                        Row::Group(id) => outliner_row(app, ui, depth, id),
+                        Row::Node(n) => outliner_node_row(app, ui, depth, n),
+                    }
                 }
             });
         });
+}
+
+/// The Outliner's toggle labels: short words, since its default fonts have no eye or lock
+/// symbol.
+const OUTLINER_SHOW: &str = "Show";
+const OUTLINER_SOLO: &str = "Solo";
+const OUTLINER_LOCK: &str = "Lock";
+/// Every label the Outliner draws as a button symbol, to check against the fonts.
+#[cfg(test)]
+const OUTLINER_SYMBOLS: [&str; 8] = [
+    OUTLINER_SHOW,
+    OUTLINER_SOLO,
+    OUTLINER_LOCK,
+    "+",
+    "−",
+    "×",
+    "Mask",
+    "Bypass",
+];
+
+/// A small on/off button in an Outliner row, read out as a checkbox called `name`.
+fn toggle(ui: &mut Ui, enabled: bool, on: bool, symbol: &str, name: &str) -> egui::Response {
+    let r = ui.add_enabled(enabled, egui::Button::selectable(on, symbol).small());
+    let name = name.to_string();
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, &name));
+    r
+}
+
+/// The show, solo and lock toggles of a row. `shown` and `locked` are the row's state, `soloed`
+/// whether the viewport shows only it. Returns which toggle was clicked.
+fn row_toggles(
+    ui: &mut Ui,
+    read_only: bool,
+    name: &str,
+    shown: bool,
+    soloed: bool,
+    locked: bool,
+) -> Option<RowToggle> {
+    let mut hit = None;
+    let r = toggle(
+        ui,
+        !read_only,
+        shown,
+        OUTLINER_SHOW,
+        &format!("Show {name}"),
+    )
+    .on_hover_text(if shown {
+        "Shown. Click to hide it: it is left out of the terrain, as if bypassed."
+    } else {
+        "Hidden: left out of the terrain, as if bypassed. Click to show it again."
+    });
+    if r.clicked() {
+        hit = Some(RowToggle::Show);
+    }
+    let r =
+        toggle(ui, true, soloed, OUTLINER_SOLO, &format!("Solo {name}")).on_hover_text(if soloed {
+            "The viewport shows only this. Click to show the whole terrain again."
+        } else {
+            "Show only this in the viewport"
+        });
+    if r.clicked() {
+        hit = Some(RowToggle::Solo);
+    }
+    let r = toggle(
+        ui,
+        !read_only,
+        locked,
+        OUTLINER_LOCK,
+        &format!("Lock {name}"),
+    )
+    .on_hover_text(if locked {
+        "Locked: its settings, wires and place cannot be changed. Click to unlock."
+    } else {
+        "Lock it, so its settings, wires and place cannot be changed by accident"
+    });
+    if r.clicked() {
+        hit = Some(RowToggle::Lock);
+    }
+    hit
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowToggle {
+    Show,
+    Solo,
+    Lock,
+}
+
+fn outliner_node_row(app: &mut TirApp, ui: &mut Ui, depth: usize, n: NodeId) {
+    let g = app.core.graph();
+    let Some(node) = g.nodes.get(&n).cloned() else {
+        return;
+    };
+    let name = format!("{} {}", label_of(&app.core, n), n.0);
+    let read_only = app.core.replay.is_some();
+    ui.horizontal(|ui| {
+        ui.add_space(depth as f32 * 14.0 + 16.0);
+        let r = ui
+            .selectable_label(app.core.selected == Some(n), &name)
+            .on_hover_text("Click to select this node and show it on the canvas");
+        if r.clicked() {
+            select_node_and_frame(&mut app.core, &mut app.canvas, n);
+        }
+        let soloed = app.core.solo == Some(n);
+        match row_toggles(ui, read_only, &name, !node.bypass, soloed, node.locked) {
+            Some(RowToggle::Show) => app.core.pending.push(Action::SetBypass {
+                node: n,
+                old: node.bypass,
+                new: !node.bypass,
+            }),
+            Some(RowToggle::Solo) => toggle_solo(&mut app.core, n),
+            Some(RowToggle::Lock) => {
+                if let Some(a) = lock_node_action(app.core.graph(), n, !node.locked) {
+                    app.core.pending.push(a);
+                }
+            }
+            None => {}
+        }
+    });
 }
 
 fn outliner_row(app: &mut TirApp, ui: &mut Ui, depth: usize, id: GroupId) {
@@ -761,6 +966,22 @@ fn outliner_row(app: &mut TirApp, ui: &mut Ui, depth: usize, id: GroupId) {
         {
             app.core.pending.push(a);
         }
+        let g = app.core.graph();
+        let soloed = app.core.solo.is_some() && app.core.solo == solo_node_of(g, id);
+        match row_toggles(ui, read_only, &name, !grp.hidden, soloed, grp.locked) {
+            Some(RowToggle::Show) => {
+                if let Some(a) = show_group_action(g, id, grp.hidden) {
+                    app.core.pending.push(a);
+                }
+            }
+            Some(RowToggle::Solo) => solo_group(&mut app.core, id),
+            Some(RowToggle::Lock) => {
+                if let Some(a) = lock_group_action(g, id, !grp.locked) {
+                    app.core.pending.push(a);
+                }
+            }
+            None => {}
+        }
     });
 }
 
@@ -804,7 +1025,7 @@ mod tests {
     }
 
     fn core_of(p: Project) -> Core {
-        Core::new(p, tir_nodes::shared_registry(), Mode::Advanced)
+        Core::new(p, tir_nodes::shared_registry(), crate::Mode::Advanced)
     }
 
     fn drain(core: &mut Core) {
@@ -927,7 +1148,36 @@ mod tests {
         // Outside the group, or the result already: refused plainly.
         set_result_cmd(&mut core, gid, pin(ids[3], 0));
         assert_eq!(core.status, "Choose an output on a node inside the group.");
-        assert!(set_result_action(&before, gid, pin(ids[2], 0)).is_err());
+        set_result_cmd(&mut core, gid, pin(ids[2], 0));
+        assert_eq!(core.status, "That is already this group's result.");
+        assert!(core.pending.is_empty());
+    }
+
+    #[test]
+    fn set_result_on_a_nested_group_moves_the_outer_result_in_one_step() {
+        let (mut core, ids, outer, inner) = nested_core();
+        // Inner = {terrace}; make Outer's result Inner's too, then move Inner's result.
+        let g = core.project.graph.clone();
+        let mut og = g.groups[&outer].clone();
+        og.exit = Some(pin(ids[2], 0));
+        core.apply(Action::SetGroup {
+            old: g.groups[&outer].clone(),
+            new: og,
+        });
+        let m = NodeId(core.project.graph.next_id);
+        mask_node_cmd(&mut core, ids[2], None);
+        drain(&mut core);
+        // Masking the terrace already moved both results onto its Layer With Mask; set Inner's
+        // back to the terrace and Outer's follows.
+        assert_eq!(core.graph().groups[&outer].exit, Some(pin(m, 0)));
+        let steps = core.project.history.log.len();
+        set_result_cmd(&mut core, inner, pin(ids[2], 0));
+        drain(&mut core);
+        assert_eq!(core.project.history.log.len(), steps + 1, "one step");
+        assert_eq!(core.graph().groups[&inner].exit, Some(pin(ids[2], 0)));
+        assert_eq!(core.graph().groups[&outer].exit, Some(pin(ids[2], 0)));
+        core.undo();
+        assert_eq!(core.graph().groups[&outer].exit, Some(pin(m, 0)));
     }
 
     #[test]
@@ -1010,10 +1260,103 @@ mod tests {
         group(&mut g, "Other", &ids[2..3]); // 2
         group(&mut g, "Inner", &ids[1..2]); // 3, inside Outer
         let rows = outliner_rows(&g);
+        use Row::{Group as G, Node as N};
         assert_eq!(
             rows,
-            vec![(0, GroupId(1)), (1, GroupId(3)), (0, GroupId(2))]
+            vec![
+                (0, G(GroupId(1))),
+                (1, G(GroupId(3))),
+                (2, N(ids[1])),
+                (1, N(ids[0])),
+                (0, G(GroupId(2))),
+                (1, N(ids[2])),
+                (0, N(ids[3])),
+            ]
         );
+    }
+
+    #[test]
+    fn hiding_a_group_bypasses_it_in_the_cook_and_undoes() {
+        let (mut core, ids, gid) = setup();
+        let shown = cooks(&core, ids[3]).unwrap();
+        let steps = core.project.history.log.len();
+        let rev = core.cook_rev;
+        core.apply(show_group_action(core.graph(), gid, false).unwrap());
+        assert!(core.cook_rev > rev, "hiding recooks");
+        assert_eq!(core.project.history.log.len(), steps + 1);
+        assert!(
+            show_group_action(core.graph(), gid, false).is_none(),
+            "already hidden"
+        );
+        let hidden = cooks(&core, ids[3]).unwrap();
+        // The same as bypassing every node in it, without touching their own Bypass.
+        let mut g = core.project.graph.clone();
+        g.groups.get_mut(&gid).unwrap().hidden = false;
+        for n in [ids[1], ids[2]] {
+            g.node_mut(n).unwrap().bypass = true;
+        }
+        let mut p = Project::new("t");
+        p.graph = g;
+        assert_eq!(hidden.data, cooks(&core_of(p), ids[3]).unwrap().data);
+        assert_ne!(hidden.data, shown.data);
+        assert!(!core.graph().nodes[&ids[1]].bypass);
+        core.undo();
+        assert!(!core.graph().groups[&gid].hidden);
+        assert_eq!(cooks(&core, ids[3]).unwrap().data, shown.data);
+    }
+
+    #[test]
+    fn locking_from_the_outliner_is_undoable_and_blocks_edits() {
+        let (mut core, ids, gid) = setup();
+        let rev = core.cook_rev;
+        core.apply(lock_group_action(core.graph(), gid, true).unwrap());
+        assert_eq!(core.cook_rev, rev, "a lock does not recook");
+        let before = core.graph().clone();
+        core.set_param(ids[1], "seed", tir_core::ParamValue::Int(4321));
+        assert_eq!(core.status, crate::LOCKED);
+        assert_eq!(*core.graph(), before, "nothing changed");
+        // Hiding and soloing a locked group still work.
+        core.apply(show_group_action(core.graph(), gid, false).unwrap());
+        assert!(core.graph().groups[&gid].hidden);
+        solo_group(&mut core, gid);
+        assert_eq!(core.solo, Some(ids[2]));
+        // A node outside the group can be locked on its own.
+        core.apply(lock_node_action(core.graph(), ids[0], true).unwrap());
+        assert!(core.graph().is_locked(ids[0]));
+        core.status.clear();
+        core.apply(Action::Disconnect {
+            wire: core.graph().input_wire(pin(ids[4], 0)).unwrap(),
+        });
+        assert!(
+            core.status.is_empty(),
+            "wires out of a locked node may change"
+        );
+        core.undo();
+        core.undo();
+        core.undo();
+        assert!(!core.graph().is_locked(ids[0]));
+        core.undo();
+        assert!(!core.graph().groups[&gid].locked);
+    }
+
+    #[test]
+    fn soloing_a_group_shows_its_result_and_is_not_saved() {
+        let (mut core, ids, gid) = setup();
+        let edits = core.project.history.log.len();
+        let rev = core.cook_rev;
+        solo_group(&mut core, gid);
+        assert_eq!(core.solo, Some(ids[2]), "the group's result");
+        assert!(core.cook_rev > rev);
+        assert!(!core.is_dirty() && core.project.history.log.len() == edits);
+        solo_group(&mut core, gid);
+        assert_eq!(core.solo, None, "a second click shows everything again");
+        // A group with no result says so.
+        let mut g = core.project.graph.clone();
+        g.groups.get_mut(&gid).unwrap().exit = None;
+        core.project.graph = g;
+        solo_group(&mut core, gid);
+        assert_eq!(core.solo, None);
+        assert!(core.status.contains("Set result"));
     }
 
     #[test]
@@ -1057,7 +1400,7 @@ mod tests {
         let mut g = core.project.graph.clone();
         g.groups.get_mut(&gid).unwrap().collapsed = true;
         let mut snarl = egui_snarl::Snarl::new();
-        let (sids, pins) = crate::canvas::update_snarl(&mut snarl, &g, None, false);
+        let (sids, pins) = crate::canvas::update_snarl(&mut snarl, &g, None);
         let last = pins[&gid].inputs.len() - 1;
         let to = egui_snarl::InPinId {
             node: sids[&Item::Group(gid)],
@@ -1271,7 +1614,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_mask_pin_cooks_as_the_whole_group() {
+    fn an_empty_mask_pin_cooks_as_the_whole_group_even_inverted() {
         let (mut core, ids, gid) = setup();
         let unmasked = cooks(&core, ids[3]).unwrap();
         mask_group_cmd(&mut core, &mut CanvasView::default(), gid, None);
@@ -1282,6 +1625,15 @@ mod tests {
         for (a, b) in masked.data.iter().zip(&unmasked.data) {
             assert!((a - b).abs() < 1e-3, "{a} vs {b}");
         }
+        // Invert with nothing wired is ignored: still the whole group, not none of it.
+        core.set_param(m, "invert", tir_core::ParamValue::Bool(true));
+        let inverted = cooks(&core, core.graph().result_node().unwrap()).unwrap();
+        assert_eq!(inverted.data, masked.data);
+        // Once a mask is wired, Invert works again.
+        let a = crate::canvas::wire_action(core.graph(), pin(ids[4], 0), pin(m, MASK_INPUT));
+        core.apply(a.unwrap());
+        let wired = cooks(&core, core.graph().result_node().unwrap()).unwrap();
+        assert_ne!(wired.data, masked.data);
     }
 
     #[test]
@@ -1462,5 +1814,134 @@ mod tests {
         // Turning the view off needs no cook.
         assert!(mv.follow(None));
         assert!(mv.mask.is_none() && !mv.needs_cook());
+    }
+
+    #[test]
+    fn every_outliner_symbol_is_in_the_default_fonts() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        for s in OUTLINER_SYMBOLS {
+            for c in s.chars() {
+                assert!(
+                    crate::glyph_tests::drawable(&ctx, c),
+                    "{c:?} in {s:?} would draw as a box"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hiding_then_showing_leaves_no_step_and_nothing_unsaved() {
+        let (mut core, _, gid) = setup();
+        assert!(!core.is_dirty());
+        let depth = core.project.history.undo_depth();
+        let log = core.project.history.log.len();
+        core.apply(show_group_action(core.graph(), gid, false).unwrap());
+        assert!(core.is_dirty());
+        core.apply(show_group_action(core.graph(), gid, true).unwrap());
+        assert!(!core.is_dirty(), "back as it was");
+        assert_eq!(core.project.history.undo_depth(), depth, "no undo entry");
+        assert_eq!(core.project.history.log.len(), log);
+        assert!(!core.project.history.can_undo());
+        // The same for lock then unlock.
+        core.apply(lock_group_action(core.graph(), gid, true).unwrap());
+        core.apply(lock_group_action(core.graph(), gid, false).unwrap());
+        assert!(!core.is_dirty());
+        assert_eq!(core.project.history.undo_depth(), depth);
+        // A toggle after another edit is its own step: undo takes off just the hide.
+        let old = core.graph().groups[&gid].clone();
+        let mut renamed = old.clone();
+        renamed.name = "Renamed".into();
+        core.apply(Action::SetGroup { old, new: renamed });
+        core.apply(show_group_action(core.graph(), gid, false).unwrap());
+        assert_eq!(core.project.history.undo_depth(), depth + 2);
+        core.undo();
+        let g = core.graph();
+        assert!(!g.groups[&gid].hidden && g.groups[&gid].name == "Renamed");
+    }
+
+    #[test]
+    fn removing_a_node_that_feeds_a_locked_node_is_refused() {
+        let (mut core, ids, _) = setup();
+        // The noise feeds the warp (in Steps) and the height select; lock the select.
+        core.apply(lock_node_action(core.graph(), ids[4], true).unwrap());
+        let before = core.project.graph.clone();
+        core.remove_node(ids[0]);
+        assert_eq!(
+            core.project.graph, before,
+            "its wire into the locked node stays"
+        );
+        assert_eq!(core.status, crate::LOCKED);
+        // Unlocked, it goes.
+        core.apply(lock_node_action(core.graph(), ids[4], false).unwrap());
+        core.remove_node(ids[0]);
+        assert!(!core.graph().nodes.contains_key(&ids[0]));
+    }
+
+    #[test]
+    fn locked_messages_point_to_where_the_lock_can_be_undone() {
+        let (mut core, ids, _) = setup();
+        core.apply(lock_node_action(core.graph(), ids[1], true).unwrap());
+        core.mode = crate::Mode::Learning;
+        core.set_param(ids[1], "seed", tir_core::ParamValue::Int(4321));
+        assert_eq!(core.status, crate::LOCKED_ELSEWHERE);
+        assert!(core.status.contains("Advanced"));
+        core.mode = crate::Mode::Advanced;
+        core.set_param(ids[1], "seed", tir_core::ParamValue::Int(4321));
+        assert_eq!(core.status, crate::LOCKED);
+    }
+
+    #[test]
+    fn new_seeds_skip_locked_nodes_and_say_how_many() {
+        let (mut core, ids, gid) = setup();
+        let seed = |c: &Core, n: NodeId| c.graph().nodes[&n].params.get("seed").cloned();
+        core.apply(lock_group_action(core.graph(), gid, true).unwrap());
+        let (warp, noise) = (seed(&core, ids[1]), seed(&core, ids[0]));
+        core.new_seeds_for_everything();
+        assert_eq!(seed(&core, ids[1]), warp, "the locked warp keeps its seed");
+        assert_ne!(
+            seed(&core, ids[0]),
+            noise,
+            "the noise outside gets a new one"
+        );
+        assert!(
+            core.status.contains("except 1 locked node"),
+            "{}",
+            core.status
+        );
+    }
+
+    #[test]
+    fn a_change_made_while_a_step_is_open_keeps_the_project_unsaved() {
+        let (mut core, _, gid) = setup();
+        let rev = core.revision;
+        core.apply(show_group_action(core.graph(), gid, false).unwrap());
+        // Something outside the history, such as Save light and camera.
+        core.mark_changed();
+        core.apply(show_group_action(core.graph(), gid, true).unwrap());
+        assert!(
+            core.is_dirty(),
+            "the light and camera change is still unsaved"
+        );
+        // The revision only ever goes up, even though the cancelled step wound `edits` back.
+        assert_eq!(core.revision, rev + 3);
+    }
+
+    #[test]
+    fn cut_out_choices_follow_a_cancelled_step() {
+        let (mut core, tidy, _, _, _) = cut_out_core();
+        let mut cv = CanvasView::default();
+        let first = cut_out_choices(&core, &mut cv, tidy);
+        // Hide and show again: the graph is as it was, but the cache key has moved on.
+        core.apply(show_group_action(core.graph(), GroupId(1), false).unwrap());
+        core.apply(show_group_action(core.graph(), GroupId(1), true).unwrap());
+        let key = cv.cut_out_cache.as_ref().unwrap().0;
+        assert_eq!(cut_out_choices(&core, &mut cv, tidy), first);
+        assert_ne!(
+            cv.cut_out_cache.as_ref().unwrap().0,
+            key,
+            "worked out again"
+        );
     }
 }

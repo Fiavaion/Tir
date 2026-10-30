@@ -94,7 +94,7 @@ node!(
     .param(ParamSchema::boolean(
         "invert",
         "Invert mask",
-        "Swap where A and B show.",
+        "Swap where A and B show. Ignored while nothing is wired into the mask.",
         false
     ))
     .param(ParamSchema::float(
@@ -121,10 +121,10 @@ node!(
         let b = input_field(inputs, 1, "b")?;
         let inv = p_bool(p, "invert");
         let strength = p_f32(p, "strength");
-        // Nothing wired into the mask: it is white everywhere (black when inverted).
+        // Nothing wired into the mask: unmasked, B everywhere, and Invert is ignored (an
+        // inverted empty mask would hide B everywhere, which no one means).
         let Some(m) = opt_field(inputs, 2) else {
-            let t = if inv { 0.0 } else { strength };
-            return Ok(vec![height(zip(a, b, |x, y| x + (y - x) * t))]);
+            return Ok(vec![height(zip(a, b, |x, y| x + (y - x) * strength))]);
         };
         // Soften the mask itself (it arrives normalised), in world units like Blur.
         let soften = p_f32(p, "soften_m");
@@ -330,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn layer_with_mask_without_a_mask_applies_b_everywhere() {
+    fn layer_with_mask_without_a_mask_applies_b_everywhere_even_inverted() {
         use tir_core::ParamValue::{Bool, Float};
         assert!(LayerWithMask.schema().inputs[2].optional);
         let mut p = LayerWithMask.schema().default_params();
@@ -343,6 +343,20 @@ mod tests {
         let half = layer_masked(&p, false);
         assert_eq!(half.get(3, 9), a(3, 9) + (100.0 - a(3, 9)) * 0.5);
         p.insert("invert".into(), Bool(true));
-        assert_eq!(layer_masked(&p, false).get(3, 9), a(3, 9), "inverted: A");
+        assert_eq!(
+            layer_masked(&p, false).data,
+            half.data,
+            "Invert is ignored with no mask"
+        );
+        // Wired, Invert still swaps.
+        assert_ne!(
+            layer_masked(&p, true).data,
+            layer(&{
+                let mut q = p.clone();
+                q.insert("invert".into(), Bool(false));
+                q
+            })
+            .data
+        );
     }
 }

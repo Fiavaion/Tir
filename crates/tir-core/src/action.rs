@@ -55,6 +55,12 @@ pub enum Action {
         old: String,
         new: String,
     },
+    /// Lock or unlock a node (the Outliner's lock).
+    SetLocked {
+        node: NodeId,
+        old: bool,
+        new: bool,
+    },
     SetOutput {
         old: Option<NodeId>,
         new: Option<NodeId>,
@@ -151,6 +157,11 @@ impl Action {
                 old: new,
                 new: old,
             },
+            Action::SetLocked { node, old, new } => Action::SetLocked {
+                node,
+                old: new,
+                new: old,
+            },
             Action::SetOutput { old, new } => Action::SetOutput { old: new, new: old },
             Action::Group { label, actions } => Action::Group {
                 label,
@@ -178,6 +189,13 @@ impl Action {
                 }
             }
             Action::SetNote { .. } => "Edit note".into(),
+            Action::SetLocked { new, .. } => {
+                if *new {
+                    "Lock".into()
+                } else {
+                    "Unlock".into()
+                }
+            }
             Action::SetOutput { .. } => "Set output".into(),
             Action::Group { label, .. } => label.clone(),
             Action::SetPromoted { old, new } => match new.len().cmp(&old.len()) {
@@ -211,6 +229,18 @@ impl Action {
                     }
                 } else if new.pos != old.pos {
                     "Move group".into()
+                } else if new.hidden != old.hidden {
+                    if new.hidden {
+                        "Hide group".into()
+                    } else {
+                        "Show group".into()
+                    }
+                } else if new.locked != old.locked {
+                    if new.locked {
+                        "Lock group".into()
+                    } else {
+                        "Unlock group".into()
+                    }
                 } else {
                     "Edit group".into()
                 }
@@ -218,16 +248,20 @@ impl Action {
         }
     }
 
-    /// Moves, notes, slider edits and group collapse or moves are cosmetic: nothing to
-    /// recook, and Replay's timeline steps over them (they are still applied, so node
-    /// positions stay right).
+    /// Moves, notes, locks, slider edits and group collapse, moves or locks are cosmetic:
+    /// nothing to recook, and Replay's timeline steps over them (they are still applied, so
+    /// node positions stay right).
     pub fn is_cosmetic(&self) -> bool {
         match self {
-            Action::MoveNode { .. } | Action::SetNote { .. } | Action::SetPromoted { .. } => true,
+            Action::MoveNode { .. }
+            | Action::SetNote { .. }
+            | Action::SetLocked { .. }
+            | Action::SetPromoted { .. } => true,
             Action::SetGroup { old, new } => {
                 let mut layout = old.clone();
                 layout.collapsed = new.collapsed;
                 layout.pos = new.pos;
+                layout.locked = new.locked;
                 layout == *new
             }
             // A step made only of cosmetic parts (moving a whole group by its title bar).
@@ -235,6 +269,67 @@ impl Action {
                 !actions.is_empty() && actions.iter().all(Action::is_cosmetic)
             }
             _ => false,
+        }
+    }
+
+    /// True for an edit that leaves everything as it was, bit for bit (0.0 and -0.0 differ).
+    pub fn is_no_op(&self) -> bool {
+        let same_value = |a: &ParamValue, b: &ParamValue| {
+            let (mut x, mut y) = (vec![], vec![]);
+            a.hash_bytes(&mut x);
+            b.hash_bytes(&mut y);
+            x == y
+        };
+        let same_pos = |a: &[f32; 2], b: &[f32; 2]| a.map(f32::to_bits) == b.map(f32::to_bits);
+        match self {
+            Action::SetParam { old, new, .. } => old.as_ref().is_some_and(|o| same_value(o, new)),
+            Action::MoveNode { old, new, .. } => same_pos(old, new),
+            Action::SetBypass { old, new, .. } | Action::SetLocked { old, new, .. } => old == new,
+            Action::SetGroup { old, new } => old == new && same_pos(&old.pos, &new.pos),
+            Action::SetMaterials { old, new } => old == new,
+            Action::SetPromoted { old, new } => old == new,
+            _ => false,
+        }
+    }
+
+    /// True when this edit would change something locked in `g`: a locked node's parameters,
+    /// the wiring into it, its place, note, group or removal, or a locked group's members,
+    /// name, colour, place, entry or result. Bypass (a node's Show toggle), the output, and a
+    /// group's collapse, show and lock are never refused, so a locked thing can still be
+    /// hidden and unlocked.
+    pub fn edits_locked(&self, g: &Graph) -> bool {
+        let node = |n: &NodeId| g.is_locked(*n);
+        let group = |grp: &Group| {
+            (g.groups.contains_key(&grp.id) && g.group_locked(grp.id))
+                || grp.members.iter().any(node)
+        };
+        match self {
+            Action::AddNode { .. }
+            | Action::SetBypass { .. }
+            | Action::SetLocked { .. }
+            | Action::SetOutput { .. }
+            | Action::SetPromoted { .. }
+            | Action::SetMaterials { .. } => false,
+            // Removing a node also cuts its wires, so it is refused when one feeds a locked
+            // node, as unwiring that node would be.
+            Action::RemoveNode { node: n, wires, .. } => {
+                node(&n.id) || wires.iter().any(|w| node(&w.to.node))
+            }
+            Action::Connect { wire } | Action::Disconnect { wire } => node(&wire.to.node),
+            Action::SetParam { node: n, .. }
+            | Action::MoveNode { node: n, .. }
+            | Action::SetNote { node: n, .. } => node(n),
+            Action::Group { actions, .. } => actions.iter().any(|a| a.edits_locked(g)),
+            Action::CreateGroup { group: grp } => grp.members.iter().any(node),
+            Action::DeleteGroup { group: grp } => group(grp),
+            Action::SetGroup { old, new } => {
+                let mut toggles = old.clone();
+                toggles.collapsed = new.collapsed;
+                toggles.hidden = new.hidden;
+                toggles.locked = new.locked;
+                let moved = old.members.symmetric_difference(&new.members).any(node);
+                toggles != *new && (g.group_locked(old.id) || moved)
+            }
         }
     }
 
@@ -274,6 +369,10 @@ impl Action {
             }
             Action::SetNote { node, new, .. } => {
                 g.node_mut(*node)?.note = new.clone();
+                Ok(())
+            }
+            Action::SetLocked { node, new, .. } => {
+                g.node_mut(*node)?.locked = *new;
                 Ok(())
             }
             Action::SetOutput { new, .. } => {
@@ -332,6 +431,9 @@ pub struct History {
     /// The next action starts its own undo step even if it could merge (see [`Self::seal`]).
     #[serde(skip)]
     sealed: bool,
+    /// The last `apply` cancelled out the step it merged into.
+    #[serde(skip)]
+    cancelled: bool,
 }
 
 impl History {
@@ -405,6 +507,8 @@ impl History {
                 }
                 // Only edits of the same kind (two renames, two moves) coalesce, so a move cannot
                 // swallow an earlier rename or collapse into its undo step.
+                // A show/hide or lock toggle can only merge with the toggle straight back,
+                // which cancels the step out (dropped below).
                 (Some(Action::SetGroup { old, new }), Action::SetGroup { old: o2, new: g2 })
                     if new.id == g2.id
                         && self.redo.is_empty()
@@ -429,27 +533,40 @@ impl History {
                 }
                 _ => false,
             };
+        // A merged step that ends where it started (hide then show, a slider dragged back)
+        // changes nothing: it leaves the undo stack, and the next edit starts its own step.
+        self.cancelled = coalesced && self.undo.last().is_some_and(Action::is_no_op);
+        if self.cancelled {
+            self.undo.pop();
+            self.sealed = true;
+        }
         // Coalesce the log too, so a drag is one entry and `compact` stays consistent with
         // the undo stack.
         if coalesced && let Some(last) = self.log.last_mut() {
-            match (&mut last.action, &action) {
+            let merged = match (&mut last.action, &action) {
                 (Action::MoveNode { new, .. }, Action::MoveNode { new: p2, .. }) => {
                     *new = *p2;
-                    return Ok(());
+                    true
                 }
                 (Action::SetParam { new, .. }, Action::SetParam { new: v2, .. }) => {
                     *new = v2.clone();
-                    return Ok(());
+                    true
                 }
                 (Action::SetGroup { new, .. }, Action::SetGroup { new: g2, .. }) => {
                     *new = g2.clone();
-                    return Ok(());
+                    true
                 }
                 (Action::SetMaterials { new, .. }, Action::SetMaterials { new: m2, .. }) => {
                     *new = m2.clone();
-                    return Ok(());
+                    true
                 }
-                _ => {}
+                _ => false,
+            };
+            if merged {
+                if self.cancelled {
+                    self.log.pop();
+                }
+                return Ok(());
             }
         }
         if !coalesced {
@@ -464,6 +581,17 @@ impl History {
             undo: false,
         });
         Ok(())
+    }
+
+    /// True when the last `apply` merged into the step before and the two cancelled out, so
+    /// that step is gone.
+    pub fn last_cancelled(&self) -> bool {
+        self.cancelled
+    }
+
+    /// How many steps undo can take.
+    pub fn undo_depth(&self) -> usize {
+        self.undo.len()
     }
 
     pub fn can_undo(&self) -> bool {
@@ -550,8 +678,20 @@ impl History {
     }
 }
 
+/// True when applying `actions` in turn would change anything locked: the check the
+/// assistant makes before applying a plan, so a plan is applied whole or not at all.
+pub fn plan_edits_locked(g: &Graph, actions: &[Action]) -> bool {
+    let mut scratch = g.clone();
+    actions.iter().any(|a| {
+        let locked = a.edits_locked(&scratch);
+        // A step that does not apply is reported when the plan is applied for real.
+        let _ = a.apply(&mut scratch);
+        locked
+    })
+}
+
 /// Which of a group's fields differ between `a` and `b`.
-fn group_fields(a: &Group, b: &Group) -> [bool; 8] {
+fn group_fields(a: &Group, b: &Group) -> [bool; 10] {
     [
         a.name != b.name,
         a.colour != b.colour,
@@ -561,6 +701,8 @@ fn group_fields(a: &Group, b: &Group) -> [bool; 8] {
         a.pos != b.pos,
         a.entry != b.entry,
         a.exit != b.exit,
+        a.hidden != b.hidden,
+        a.locked != b.locked,
     ]
 }
 
@@ -613,6 +755,7 @@ mod tests {
             pos: [0.0; 2],
             bypass: false,
             note: String::new(),
+            locked: false,
         }
     }
 
@@ -1300,5 +1443,245 @@ mod tests {
         assert_eq!(a.describe(), "Collapse group");
         new.name = "H".into();
         assert!(!Action::SetGroup { old, new }.is_cosmetic());
+    }
+
+    #[test]
+    fn locks_and_hiding_are_undoable_and_only_hiding_recooks() {
+        use crate::graph::{Group, GroupId};
+        let old = Group::new(GroupId(1), "G", [NodeId(1)]);
+        let mut hidden = old.clone();
+        hidden.hidden = true;
+        let hide = Action::SetGroup {
+            old: old.clone(),
+            new: hidden,
+        };
+        assert!(!hide.is_cosmetic(), "hiding changes what cooks");
+        assert_eq!(hide.describe(), "Hide group");
+        assert_eq!(hide.invert().describe(), "Show group");
+        let mut locked = old.clone();
+        locked.locked = true;
+        let lock = Action::SetGroup { old, new: locked };
+        assert!(lock.is_cosmetic());
+        assert_eq!(lock.describe(), "Lock group");
+        let mut g = Graph::new();
+        let n = g.add_node("t", Params::new(), [0.0; 2]);
+        let a = Action::SetLocked {
+            node: n,
+            old: false,
+            new: true,
+        };
+        assert!(a.is_cosmetic());
+        a.apply(&mut g).unwrap();
+        assert!(g.is_locked(n));
+        assert_eq!(a.invert().describe(), "Unlock");
+        a.invert().apply(&mut g).unwrap();
+        assert!(!g.is_locked(n));
+    }
+
+    #[test]
+    fn edits_to_locked_things_are_recognised() {
+        use crate::graph::{Group, GroupId};
+        let mut g = Graph::new();
+        let a = g.add_node("t", Params::new(), [0.0; 2]);
+        let b = g.add_node("t", Params::new(), [0.0; 2]);
+        let free = g.add_node("t", Params::new(), [0.0; 2]);
+        g.connect(pin(a, 0), pin(b, 0)).unwrap();
+        let gid = GroupId(1);
+        g.create_group(Group::new(gid, "G", [b])).unwrap();
+        g.groups.get_mut(&gid).unwrap().locked = true;
+        let set = |node| Action::SetParam {
+            node,
+            name: "v".into(),
+            old: None,
+            new: crate::ParamValue::Float(1.0),
+        };
+        let mv = |node| Action::MoveNode {
+            node,
+            old: [0.0; 2],
+            new: [1.0; 2],
+        };
+        assert!(set(b).edits_locked(&g) && mv(b).edits_locked(&g));
+        assert!(!set(free).edits_locked(&g) && !mv(a).edits_locked(&g));
+        let wire = crate::Wire {
+            from: pin(a, 0),
+            to: pin(b, 0),
+        };
+        assert!(
+            Action::Disconnect { wire }.edits_locked(&g),
+            "wiring into it"
+        );
+        assert!(Action::remove_node(&g, b).unwrap().edits_locked(&g));
+        let grouped = Action::Group {
+            label: "x".into(),
+            actions: vec![set(free), mv(b)],
+        };
+        assert!(grouped.edits_locked(&g), "any part");
+        // The group: renaming or taking members is refused; collapse, show and unlock are not.
+        let old = g.groups[&gid].clone();
+        let with = |f: &dyn Fn(&mut Group)| {
+            let mut new = old.clone();
+            f(&mut new);
+            Action::SetGroup {
+                old: old.clone(),
+                new,
+            }
+            .edits_locked(&g)
+        };
+        assert!(with(&|x| x.name = "H".into()));
+        assert!(with(&|x| x.pos = [5.0, 5.0]));
+        assert!(with(&|x| {
+            x.members.insert(free);
+        }));
+        assert!(!with(&|x| x.collapsed = true));
+        assert!(!with(&|x| x.hidden = true));
+        assert!(!with(&|x| x.locked = false));
+        assert!(Action::DeleteGroup { group: old.clone() }.edits_locked(&g));
+        // A locked node outside any group, and its own toggles.
+        g.node_mut(free).unwrap().locked = true;
+        assert!(set(free).edits_locked(&g));
+        for ok in [
+            Action::SetBypass {
+                node: free,
+                old: false,
+                new: true,
+            },
+            Action::SetLocked {
+                node: free,
+                old: true,
+                new: false,
+            },
+        ] {
+            assert!(!ok.edits_locked(&g));
+        }
+    }
+
+    #[test]
+    fn a_merged_step_that_ends_where_it_began_is_dropped() {
+        use crate::graph::{Group, GroupId};
+        let mut g = Graph::new();
+        let n = g.add_node("t", Params::new(), [0.0; 2]);
+        g.create_group(Group::new(GroupId(1), "G", [n])).unwrap();
+        let mut h = History::new();
+        let set = |old: f32, new: f32| Action::SetParam {
+            node: n,
+            name: "v".into(),
+            old: Some(crate::ParamValue::Float(old)),
+            new: crate::ParamValue::Float(new),
+        };
+        // A slider dragged away and back.
+        h.apply(&mut g, set(1.0, 2.0)).unwrap();
+        h.apply(&mut g, set(2.0, 1.0)).unwrap();
+        assert!(h.last_cancelled() && !h.can_undo() && h.log.is_empty());
+        // Hide then show.
+        let shown = g.groups[&GroupId(1)].clone();
+        let mut hidden = shown.clone();
+        hidden.hidden = true;
+        h.apply(
+            &mut g,
+            Action::SetGroup {
+                old: shown.clone(),
+                new: hidden.clone(),
+            },
+        )
+        .unwrap();
+        assert!(!h.last_cancelled());
+        h.apply(
+            &mut g,
+            Action::SetGroup {
+                old: hidden,
+                new: shown,
+            },
+        )
+        .unwrap();
+        assert!(h.last_cancelled() && !h.can_undo() && h.log.is_empty());
+        // The next edit starts its own step rather than merging into an older one.
+        h.apply(&mut g, set(1.0, 3.0)).unwrap();
+        assert_eq!(h.undo_depth(), 1);
+    }
+
+    #[test]
+    fn a_cancelled_step_seals_so_the_next_edit_starts_its_own() {
+        let mut g = Graph::new();
+        let n = g.add_node("t", Params::new(), [0.0; 2]);
+        let mut h = History::new();
+        let set = |old: f32, new: f32| Action::SetParam {
+            node: n,
+            name: "v".into(),
+            old: Some(crate::ParamValue::Float(old)),
+            new: crate::ParamValue::Float(new),
+        };
+        let mv = |old: f32, new: f32| Action::MoveNode {
+            node: n,
+            old: [old, 0.0],
+            new: [new, 0.0],
+        };
+        h.apply(&mut g, set(1.0, 2.0)).unwrap();
+        h.apply(&mut g, mv(0.0, 5.0)).unwrap();
+        h.apply(&mut g, mv(5.0, 0.0)).unwrap();
+        assert!(h.last_cancelled());
+        h.apply(&mut g, set(2.0, 3.0)).unwrap();
+        assert_eq!(h.undo_depth(), 2, "not merged into the first set");
+    }
+
+    #[test]
+    fn a_no_op_is_exact_to_the_bit() {
+        let n = NodeId(1);
+        let set = |old: f32, new: f32| Action::SetParam {
+            node: n,
+            name: "v".into(),
+            old: Some(crate::ParamValue::Float(old)),
+            new: crate::ParamValue::Float(new),
+        };
+        assert!(set(1.0, 1.0).is_no_op());
+        assert!(!set(0.0, -0.0).is_no_op());
+        let mv = Action::MoveNode {
+            node: n,
+            old: [0.0, 0.0],
+            new: [-0.0, 0.0],
+        };
+        assert!(!mv.is_no_op());
+    }
+
+    #[test]
+    fn a_plan_is_locked_when_any_step_is() {
+        let mut g = Graph::new();
+        let a = g.add_node("t", Params::new(), [0.0; 2]);
+        let b = g.add_node("t", Params::new(), [0.0; 2]);
+        g.node_mut(b).unwrap().locked = true;
+        let wire = |to| Action::Connect {
+            wire: crate::Wire {
+                from: pin(a, 0),
+                to: pin(to, 0),
+            },
+        };
+        let c = NodeId(g.next_id);
+        let add = Action::AddNode {
+            node: Node {
+                id: c,
+                type_id: "t".into(),
+                params: Params::new(),
+                pos: [0.0; 2],
+                bypass: false,
+                note: String::new(),
+                locked: false,
+            },
+        };
+        // Wiring into a node the plan adds is fine; wiring into the locked one is not.
+        assert!(!plan_edits_locked(&g, &[add.clone(), wire(c)]));
+        assert!(plan_edits_locked(&g, &[add, wire(c), wire(b)]));
+    }
+
+    #[test]
+    fn removing_a_node_is_refused_when_it_feeds_a_locked_node() {
+        let mut g = Graph::new();
+        let a = g.add_node("t", Params::new(), [0.0; 2]);
+        let b = g.add_node("t", Params::new(), [0.0; 2]);
+        g.connect(pin(a, 0), pin(b, 0)).unwrap();
+        g.node_mut(b).unwrap().locked = true;
+        assert!(Action::remove_node(&g, a).unwrap().edits_locked(&g));
+        // Fed by a locked node is fine: only the removed node's own inputs go.
+        g.node_mut(b).unwrap().locked = false;
+        g.node_mut(a).unwrap().locked = true;
+        assert!(!Action::remove_node(&g, b).unwrap().edits_locked(&g));
     }
 }

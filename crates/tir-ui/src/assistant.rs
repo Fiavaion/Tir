@@ -240,7 +240,7 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
                     app.assistant.save_settings();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("✕").clicked() {
+                    if ui.small_button("×").clicked() {
                         app.assistant.open = false;
                     }
                     if ui.small_button("Clear").clicked() {
@@ -343,12 +343,7 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
                         }
                     }
                     if apply && let Some((_, plan)) = app.assistant.pending.take() {
-                        let actions: Vec<Action> = plan.actions;
-                        for a in actions {
-                            app.core.apply(a);
-                        }
-                        app.core.status =
-                            "Assistant changes applied (⌘Z undoes them one by one).".into();
+                        apply_plan(&mut app.core, plan.actions);
                     }
                     if discard {
                         app.assistant.pending = None;
@@ -459,6 +454,67 @@ fn settings_ui(app: &mut TirApp, ui: &mut Ui) {
             if changed {
                 app.assistant.save_settings();
             }
+        }
+    }
+}
+
+/// Apply the assistant's plan, each action its own undo step. A plan that would change
+/// anything locked is applied not at all, and the status says why.
+pub(crate) fn apply_plan(core: &mut crate::Core, actions: Vec<Action>) {
+    if tir_core::plan_edits_locked(&core.project.graph, &actions) {
+        core.status = crate::locked_message(core.mode).into();
+        return;
+    }
+    for a in actions {
+        core.apply(a);
+    }
+    core.status = "Assistant changes applied (⌘Z undoes them one by one).".into();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::{Graph, NodeId, ParamValue, Params};
+
+    fn core(mode: Mode) -> (crate::Core, NodeId, NodeId) {
+        let mut g = Graph::new();
+        let a = g.add_node("t", Params::new(), [0.0; 2]);
+        let b = g.add_node("t", Params::new(), [0.0; 2]);
+        g.node_mut(b).unwrap().locked = true;
+        let mut p = tir_project::Project::new("t");
+        p.graph = g;
+        (
+            crate::Core::new(p, tir_nodes::shared_registry(), mode),
+            a,
+            b,
+        )
+    }
+
+    fn set(node: NodeId) -> Action {
+        Action::SetParam {
+            node,
+            name: "v".into(),
+            old: None,
+            new: ParamValue::Float(1.0),
+        }
+    }
+
+    #[test]
+    fn a_plan_touching_a_locked_node_applies_nothing_and_says_why() {
+        for (mode, msg) in [
+            (Mode::Advanced, crate::LOCKED),
+            (Mode::Standard, crate::LOCKED_ELSEWHERE),
+        ] {
+            let (mut core, a, b) = core(mode);
+            let before = core.project.graph.clone();
+            apply_plan(&mut core, vec![set(a), set(b)]);
+            assert_eq!(core.project.graph, before, "nothing applied");
+            assert!(!core.project.history.can_undo());
+            assert_eq!(core.status, msg);
+            // A plan that leaves locked nodes alone goes through.
+            apply_plan(&mut core, vec![set(a)]);
+            assert!(core.graph().nodes[&a].params.contains_key("v"));
+            assert!(core.status.starts_with("Assistant changes applied"));
         }
     }
 }

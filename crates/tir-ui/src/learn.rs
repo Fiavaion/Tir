@@ -48,7 +48,7 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.heading("Lessons");
         if ui
-            .small_button("I know this ✕")
+            .small_button("I know this ×")
             .on_hover_text("Hide the lessons. They never block the canvas.")
             .clicked()
         {
@@ -120,9 +120,9 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
                 let right = app.learn.answer == step.answer;
                 ui.label(
                     egui::RichText::new(if right {
-                        "✓ You predicted it."
+                        "✔ You predicted it."
                     } else {
-                        "✗ Not quite. Look at the viewport."
+                        "✖ Not quite. Look at the viewport."
                     })
                     .color(if right {
                         egui::Color32::from_rgb(0, 158, 115)
@@ -152,7 +152,7 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
             });
             if passes {
                 ui.label(
-                    egui::RichText::new("✓ Done!").color(egui::Color32::from_rgb(0, 158, 115)),
+                    egui::RichText::new("✔ Done!").color(egui::Color32::from_rgb(0, 158, 115)),
                 );
             } else {
                 ui.label("Change the graph or the sliders until this is satisfied.");
@@ -211,7 +211,7 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
                 if sim >= 0.95 {
                     ui.label(
                         egui::RichText::new(
-                            "✓ That works! (Any wiring with the same result counts.)",
+                            "✔ That works! (Any wiring with the same result counts.)",
                         )
                         .color(egui::Color32::from_rgb(0, 158, 115)),
                     );

@@ -120,7 +120,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                 if ui
                     .add_enabled(
                         app.core.project.history.can_redo(),
-                        egui::Button::new("Redo   ⇧⌘Z"),
+                        egui::Button::new("Redo   Shift+⌘Z"),
                     )
                     .clicked()
                 {
@@ -159,7 +159,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                         ui.close();
                     }
                     if ui
-                        .add_enabled(editable, egui::Button::new("Ungroup   ⇧⌘G"))
+                        .add_enabled(editable, egui::Button::new("Ungroup   Shift+⌘G"))
                         .on_hover_text("Remove the selected group; its nodes stay where they are.")
                         .clicked()
                     {
@@ -189,8 +189,8 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                 ui.separator();
                 if app.core.mode.advanced() {
                     ui.checkbox(&mut app.show_outliner, "Outliner").on_hover_text(
-                        "A side panel listing every group, nested groups inside their parents, \
-                         with their masks",
+                        "A side panel listing every group and node, nested groups inside their \
+                         parents, with their masks and show, solo and lock switches",
                     );
                 }
                 if app.core.mode == Mode::Learning
@@ -329,14 +329,14 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .small_button(if app.unreal.auto { "Unreal ●" } else { "Unreal" })
+                    .small_button(if app.unreal.auto { "Unreal ⚫" } else { "Unreal" })
                     .on_hover_text("Send the terrain to a running Unreal editor")
                     .clicked()
                 {
                     app.unreal.open = !app.unreal.open;
                 }
                 if ui
-                    .small_button(if app.assistant.open { "Assistant ▾" } else { "Assistant" })
+                    .small_button(if app.assistant.open { "Assistant ⏷" } else { "Assistant" })
                     .on_hover_text("Ask for changes in plain language")
                     .clicked()
                 {
@@ -596,8 +596,12 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
             new: bypass,
         });
     }
+    let locked = app.core.graph().is_locked(id);
+    if locked {
+        ui.label(egui::RichText::new(crate::locked_message(app.core.mode)).weak());
+    }
     for ps in &schema.params {
-        param_row(app, ui, &node, &schema, ps, read_only, true);
+        param_row(app, ui, &node, &schema, ps, read_only || locked, true);
     }
     let _ = Unit::None;
 }
@@ -720,8 +724,8 @@ pub(crate) fn param_row(
         let (symbol, help, name) = match (promoted_at.is_some(), advanced) {
             (true, true) => ("★", "Edit or remove this setting's slider", "Edit slider"),
             (true, false) => ("★", "Remove from the sliders", "Remove slider"),
-            (false, true) => ("↑", "Make a slider for this setting", "Make a slider for"),
-            (false, false) => ("↑", "Promote to the sliders", "Promote to the sliders:"),
+            (false, true) => ("⬆", "Make a slider for this setting", "Make a slider for"),
+            (false, false) => ("⬆", "Promote to the sliders", "Promote to the sliders:"),
         };
         let promote = small_button(ui, !read_only, symbol, &format!("{name} {}", ps.label))
             .on_hover_text(help);
@@ -868,7 +872,7 @@ pub fn build_window(app: &mut TirApp, ctx: &egui::Context) {
                 }
             });
             if tir_ue::is_valid_size(app.build.res) {
-                ui.label("✓ Unreal-valid size");
+                ui.label("✔ Unreal-valid size");
             } else {
                 ui.label(format!("not an Unreal size; the sidecar suggests {}", tir_ue::nearest_valid_size(app.build.res).vertices));
             }

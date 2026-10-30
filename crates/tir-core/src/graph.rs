@@ -35,6 +35,9 @@ pub struct Node {
     pub bypass: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// Locked in the Outliner: its parameters, wiring, place and group cannot be changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// Stable group identity within a graph.
@@ -70,6 +73,12 @@ pub struct Group {
     /// The output pin that is the group's result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<PinRef>,
+    /// Hidden in the Outliner: every node in it cooks as if bypassed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Locked in the Outliner: the nodes in it, and the group itself, cannot be changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 impl Group {
@@ -84,6 +93,8 @@ impl Group {
             pos: [0.0; 2],
             entry: None,
             exit: None,
+            hidden: false,
+            locked: false,
         }
     }
 }
@@ -149,6 +160,7 @@ impl Graph {
             pos,
             bypass: false,
             note: String::new(),
+            locked: false,
         });
         id
     }
@@ -224,6 +236,46 @@ impl Graph {
             }
         }
         false
+    }
+
+    /// `start` and the groups it sits in, innermost first (only groups that exist).
+    pub fn group_chain(&self, start: Option<GroupId>) -> Vec<GroupId> {
+        let mut v = vec![];
+        let mut cur = start;
+        while let Some(id) = cur {
+            // Bounded so a malformed parent loop read from disk cannot hang.
+            let Some(grp) = self.groups.get(&id) else {
+                break;
+            };
+            if v.contains(&id) {
+                break;
+            }
+            v.push(id);
+            cur = grp.parent;
+        }
+        v
+    }
+
+    /// True when node `id` cooks as bypassed: its own Bypass, or a hidden group it sits in.
+    pub fn is_bypassed(&self, id: NodeId) -> bool {
+        self.nodes.get(&id).is_some_and(|n| n.bypass)
+            || self
+                .group_chain(self.group_of(id))
+                .iter()
+                .any(|g| self.groups[g].hidden)
+    }
+
+    /// True when group `id`, or a group it sits in, is locked.
+    pub fn group_locked(&self, id: GroupId) -> bool {
+        self.group_chain(Some(id))
+            .iter()
+            .any(|g| self.groups[g].locked)
+    }
+
+    /// True when node `id` is locked, or sits in a locked group.
+    pub fn is_locked(&self, id: NodeId) -> bool {
+        self.nodes.get(&id).is_some_and(|n| n.locked)
+            || self.group_of(id).is_some_and(|g| self.group_locked(g))
     }
 
     /// Every node in `group`, including those in groups nested inside it.

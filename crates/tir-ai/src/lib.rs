@@ -407,11 +407,20 @@ pub fn graph_prompt(graph: &Graph) -> String {
                 format!("{k}={v}")
             })
             .collect();
+        // A node in a hidden group cooks as bypassed; a locked one cannot be changed.
+        let state = if n.bypass {
+            " (bypassed)"
+        } else if graph.is_bypassed(id) {
+            " (hidden)"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "node {} {}{} {{{}}}\n",
+            "node {} {}{}{} {{{}}}\n",
             id.0,
             n.type_id,
-            if n.bypass { " (bypassed)" } else { "" },
+            state,
+            if graph.is_locked(id) { " (locked)" } else { "" },
             params.join(", ")
         ));
     }
@@ -432,12 +441,14 @@ pub fn graph_prompt(graph: &Graph) -> String {
     for g in graph.groups.values() {
         let nodes: Vec<String> = g.members.iter().map(|n| n.0.to_string()).collect();
         out.push_str(&format!(
-            "group {} {:?}{} nodes [{}] entry {} exit {}\n",
+            "group {} {:?}{}{}{} nodes [{}] entry {} exit {}\n",
             g.id.0,
             g.name,
             g.parent
                 .map(|p| format!(" inside group {}", p.0))
                 .unwrap_or_default(),
+            if g.hidden { " (hidden)" } else { "" },
+            if g.locked { " (locked)" } else { "" },
             nodes.join(", "),
             pin(g.entry),
             pin(g.exit)
@@ -1083,6 +1094,7 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
                     pos: [cursor, 120.0],
                     bypass: false,
                     note: String::new(),
+                    locked: false,
                 };
                 g.nodes.insert(nid, node.clone());
                 aliases.insert(id.clone(), nid);
@@ -1347,6 +1359,9 @@ pub fn describe(a: &Action) -> String {
             format!("{} node {}", if *new { "bypass" } else { "enable" }, node.0)
         }
         Action::SetNote { node, .. } => format!("note on node {}", node.0),
+        Action::SetLocked { node, new, .. } => {
+            format!("{} node {}", if *new { "lock" } else { "unlock" }, node.0)
+        }
         Action::SetOutput { new, .. } => match new {
             Some(n) => format!("output = node {}", n.0),
             None => "output = none".into(),
@@ -1652,6 +1667,18 @@ mod tests {
             text.contains("group 1 \"Steps\" nodes [2, 3] entry 2.0 exit 3.0"),
             "{text}"
         );
+        assert!(!text.contains("(hidden)") && !text.contains("(locked)"));
+        // Hidden and locked show in the prompt, on the group and on its nodes.
+        let mut shown = g.clone();
+        let flags = shown.groups.get_mut(&tir_core::GroupId(1)).unwrap();
+        flags.hidden = true;
+        flags.locked = true;
+        let text = graph_prompt(&shown);
+        assert!(
+            text.contains("group 1 \"Steps\" (hidden) (locked) nodes"),
+            "{text}"
+        );
+        assert!(text.contains(" (hidden) (locked) {"), "{text}");
         assert_eq!(
             describe(p.actions.last().unwrap()),
             "group 1 \"Steps\" (nodes 2, 3)"
@@ -1702,6 +1729,7 @@ mod tests {
                 pos: [0.0, 0.0],
                 bypass: false,
                 note: String::new(),
+                locked: false,
             },
         );
         let r = parse_reply(
@@ -1884,6 +1912,7 @@ mod tests {
                 pos: [0.0, 0.0],
                 bypass: false,
                 note: String::new(),
+                locked: false,
             },
         );
         g.output = Some(id);

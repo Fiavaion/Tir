@@ -214,10 +214,14 @@ The revised design uses only real, visible nodes.
   - `parent: Option<GroupId>`;
   - `collapsed` and `pos`;
   - `entry: Option<PinRef>`, the internal input pin that "the land underneath" feeds;
-  - `exit: Option<PinRef>`, the output pin that is the group's result.
+  - `exit: Option<PinRef>`, the output pin that is the group's result;
+  - `hidden` and `locked`, the Outliner's toggles (30 Oct evening decision; serde defaults, not written when off).
 - Exposed parameters are not a separate list. The existing promoted sliders (`Project.promoted`) are shown on a collapsed group when their node is a member, so one mechanism owns this.
 - Nodes stay in the flat graph, and wires stay node to node. The canvas derives the group's pins from the wires that cross its boundary, with `entry` and `exit` marked.
-- Nothing about cooking changes, so grouped and ungrouped output is identical by construction.
+- Nothing about cooking changes, so grouped and ungrouped output is identical by construction. The one exception is a hidden group: its nodes cook as if bypassed (`Graph::is_bypassed`, used by the engine, its cache key, the lint and the water checks).
+- **Set result** on a nested group also moves the result of each group it sits in whose result was the same pin (`tir_core::groups::set_group_exit`), so the outer groups' exits follow. One undo step.
+- **Modes (30 Oct evening decision):** every mode, Learning included, can open groups, collapse and expand them and edit the nodes inside, as Standard does. Learning no longer shows every group collapsed. Changing the groups themselves (make, ungroup, rename, recolour, members, entry, masks) stays Advanced.
+- **Double-clicking a group's name opens it**, in every mode. Rename is in the group's right-click menu (Advanced).
 - Rules:
   - A node belongs to at most one group at each level.
   - Members share the group's parent.
@@ -236,6 +240,7 @@ The revised design uses only real, visible nodes.
   - `soften_m` (edge softness in metres, default 0), applied to the mask in world units.
   
   At the defaults, existing scenes keep byte-identical output. The node keeps its schema, unit test and help entry.
+- **Invert with no mask wired is ignored (30 Oct evening decision):** an empty mask pin means unmasked, so the whole group applies even with Invert on. Before, an empty pin read as white, which Invert turned black, so the group did nothing. Layer With Mask has no GPU kernel, so the CPU path is the only one. A saved graph with an inverted, unwired Layer With Mask now cooks differently (B everywhere instead of A).
 - Because the node is real, everything that walks the graph sees it, with no special cases:
   - the engine, the cache and the GPU;
   - the cycle check in `connect`;
@@ -259,7 +264,17 @@ The revised design uses only real, visible nodes.
   - `CreateGroup { group }`;
   - `DeleteGroup { group }`;
   - `SetGroup { old, new }`.
-- `SetGroup` changes that only touch `collapsed` or `pos` are cosmetic: they are not replayed and do not trigger a cook. Repeated SetGroup edits to the same group coalesce like SetParam.
+- `SetGroup` changes that only touch `collapsed`, `pos` or `locked` are cosmetic: they are not replayed and do not trigger a cook. Hiding or showing a group recooks. Repeated SetGroup edits to the same group coalesce like SetParam, only when they change the same fields. Show/hide and lock toggles never merge, except a toggle straight back: a merged step that ends where it began (hide then show, a slider dragged back) is dropped from undo and the log, and the project is no longer unsaved because of it.
+- `SetLocked { node, old, new }` locks a node; it is cosmetic.
+
+### Outliner show, solo and lock (30 Oct evening decision)
+- The Outliner lists every group and, under it, its nodes; nodes in no group come last. Each row has Show, Solo and Lock toggles.
+- **Show:** a hidden group's nodes cook as if bypassed, without changing their own Bypass, so showing it again restores them as they were. A node's Show toggle is its Bypass. Undoable.
+- **Solo:** the viewport shows only the group's result node (or the node), through the existing solo mechanism. View state, not saved, not in the undo history.
+- **Lock:** `Core::apply` refuses any edit to a locked node, or a node in a locked group (parameters, wires into it, moving, removing, its note, its group membership), and a locked group's name, colour, place, members, entry and result, with a status message. Removing an unlocked node that feeds a locked one is refused too, since it cuts that wire. Outside Advanced the message says to switch to Advanced, where the Outliner is. The canvas puts back anything dragged; sliders on locked nodes are greyed out; an assistant plan that touches anything locked is not applied at all, in the app or by `tir ai --apply` (`tir_core::plan_edits_locked`); New seeds for everything skips locked nodes and says how many. The assistant's graph prompt marks hidden and locked nodes and groups. Show, solo, collapse, Bypass and unlocking always work. Undoable; saved in `graph.toml`.
+- The Outliner's toggles are labelled in words, which read more plainly than symbols. A test checks that every character in tir-ui's strings draws in egui's default fonts (by rendering it, since `Fonts::has_glyph` wrongly reports characters in the emoji font as missing); arrows, ticks and similar marks that do not draw were replaced.
+- The Outliner's existing "Bypass" switch on a group (bypass every node in it) stays beside Show.
+- A cancelled step winds the unsaved state back only to where that step began, and never past a change made outside the history in between (such as Save light and camera).
 - Groups appear in the assistant's graph prompt and edit vocabulary.
 
 ### Acceptance (CPU and GPU compared within the existing parity tolerances, never bytes across backends)

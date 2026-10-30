@@ -42,6 +42,22 @@ pub struct BuildReport {
     pub warnings: Vec<String>,
 }
 
+/// Why `tir ai --apply` applied nothing.
+pub const PLAN_LOCKED: &str = "The plan changes something locked, so nothing was applied. \
+     Unlock it in the app's Outliner (Advanced mode) first.";
+
+/// Apply an assistant plan to `p`, each action its own undo step, after the same lock check
+/// the app's Assistant panel makes: a plan that changes anything locked is applied not at all.
+pub fn apply_assistant_plan(p: &mut Project, actions: Vec<tir_core::Action>) -> Result<()> {
+    if tir_core::plan_edits_locked(&p.graph, &actions) {
+        bail!(PLAN_LOCKED);
+    }
+    for a in actions {
+        p.history.apply(&mut p.graph, a)?;
+    }
+    Ok(())
+}
+
 pub fn make_engine(cpu: bool) -> Engine {
     let reg = tir_nodes::shared_registry();
     let backend = if cpu {

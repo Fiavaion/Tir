@@ -186,6 +186,7 @@ pub fn cut_out_group(
         pos: [at[0] + 110.0, at[1] + 200.0],
         bypass: false,
         note: format!("Where “{}” changed the land", b.name),
+        locked: false,
     };
     let mut actions = vec![Action::AddNode { node: change }];
     for (from, pin) in [(before, 0), (after, 1)] {
@@ -232,12 +233,12 @@ fn cut_out_reason(e: String) -> String {
     }
 }
 
-/// True if `node` is a water node or downstream of one (bypassed ones do nothing).
+/// True if `node` is a water node or downstream of one (bypassed or hidden ones do nothing).
 fn after_water(g: &Graph, node: NodeId) -> bool {
     g.ancestors_topo(node).iter().any(|id| {
         g.nodes
             .get(id)
-            .is_some_and(|n| !n.bypass && WATER.contains(&n.type_id.as_str()))
+            .is_some_and(|n| !g.is_bypassed(*id) && WATER.contains(&n.type_id.as_str()))
     })
 }
 
@@ -263,6 +264,7 @@ fn insert_mask(
         pos: [exit_pos[0] + 220.0, exit_pos[1]],
         bypass: false,
         note: String::new(),
+        locked: false,
     };
     let to = |pin| PinRef { node: id, pin };
     let outs: Vec<Wire> = g.wires.iter().filter(|w| w.from == exit).copied().collect();
@@ -554,6 +556,40 @@ pub fn set_group_entry(
     )
 }
 
+/// "Set result": make `exit`, an output on a node inside group `id`, the group's result. Each
+/// group it sits in whose result was the old one follows, so the outer groups' results move
+/// with it. One undoable step.
+pub fn set_group_exit(g: &Graph, id: GroupId, exit: PinRef) -> Result<Action, String> {
+    let grp = g.groups.get(&id).ok_or("That group no longer exists.")?;
+    if !g.group_nodes(id).contains(&exit.node) {
+        return Err("Choose an output on a node inside the group.".into());
+    }
+    let old_exit = grp.exit;
+    if old_exit == Some(exit) {
+        return Err("That is already this group's result.".into());
+    }
+    let actions: Vec<Action> = g
+        .group_chain(Some(id))
+        .into_iter()
+        .filter_map(|gid| {
+            let old = g.groups.get(&gid)?.clone();
+            let follows = gid == id || (old_exit.is_some() && old.exit == old_exit);
+            follows.then(|| {
+                let mut new = old.clone();
+                new.exit = Some(exit);
+                Action::SetGroup { old, new }
+            })
+        })
+        .collect();
+    checked(
+        g,
+        Action::Group {
+            label: "Set group result".into(),
+            actions,
+        },
+    )
+}
+
 /// Return `a` if it applies cleanly to a copy of `g`, else a plain reason.
 fn checked(g: &Graph, a: Action) -> Result<Action, String> {
     a.apply(&mut g.clone()).map_err(plain)?;
@@ -805,6 +841,51 @@ mod tests {
         assert_eq!(g.group_of(m), Some(GroupId(3)));
         assert_eq!(g.groups[&outer].exit, Some(pin(m, 0)));
         assert_eq!(g.output, Some(m));
+    }
+
+    #[test]
+    fn setting_a_nested_groups_result_moves_its_parents_result_too() {
+        let (mut g, ids, [outer, _, tidy]) = nested();
+        // Deep = {remap} inside Tidy inside Outer: remap is the result of all three. A blur
+        // after remap joins Deep.
+        let deep = g.next_group_id();
+        let mut d = Group::new(deep, "Deep", [ids[3]]);
+        d.parent = Some(tidy);
+        d.exit = Some(pin(ids[3], 0));
+        Action::CreateGroup { group: d }.apply(&mut g).unwrap();
+        let blur = g.add_node("blur", Params::new(), [0.0; 2]);
+        g.connect(pin(ids[3], 0), pin(blur, 0)).unwrap();
+        for a in join_group(&mut g.clone(), blur, Some(deep), None).unwrap() {
+            a.apply(&mut g).unwrap();
+        }
+        assert_eq!(g.group_of(blur), Some(deep));
+        // Setting Deep's result moves Tidy's and Outer's with it, in one undo step.
+        let a = set_group_exit(&g, deep, pin(blur, 0)).unwrap();
+        round_trip(&mut g, &a);
+        for gid in [deep, tidy, outer] {
+            assert_eq!(g.groups[&gid].exit, Some(pin(blur, 0)), "{gid:?}");
+        }
+        // Setting Tidy's moves Outer's but not Deep's, which sits inside it.
+        let a = set_group_exit(&g, tidy, pin(ids[3], 0)).unwrap();
+        let mut g2 = g.clone();
+        round_trip(&mut g2, &a);
+        assert_eq!(g2.groups[&outer].exit, Some(pin(ids[3], 0)));
+        assert_eq!(g2.groups[&deep].exit, Some(pin(blur, 0)));
+        // A parent whose result is something else keeps it.
+        g.groups.get_mut(&outer).unwrap().exit = Some(pin(ids[2], 0));
+        let a = set_group_exit(&g, deep, pin(ids[3], 0)).unwrap();
+        a.apply(&mut g).unwrap();
+        assert_eq!(g.groups[&tidy].exit, Some(pin(ids[3], 0)));
+        assert_eq!(g.groups[&outer].exit, Some(pin(ids[2], 0)));
+        // Refusals, in plain words.
+        assert_eq!(
+            set_group_exit(&g, deep, pin(ids[3], 0)),
+            Err("That is already this group's result.".into())
+        );
+        assert_eq!(
+            set_group_exit(&g, deep, pin(ids[1], 0)),
+            Err("Choose an output on a node inside the group.".into())
+        );
     }
 
     #[test]

@@ -72,6 +72,7 @@ fn a_height_change_after_rivers_is_flagged() {
         pos: [0.0, 0.0],
         bypass: false,
         note: String::new(),
+        locked: false,
     };
     p.history
         .apply(&mut p.graph, Action::AddNode { node })

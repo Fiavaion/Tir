@@ -563,7 +563,7 @@ fn panel(core: &mut Core, st: &mut MaterialsState, dir: &Option<PathBuf>, ui: &m
                     show = shown.then_some(i);
                 }
                 if standard {
-                    if crate::panels::small_button(ui, i > 0, "↑", &format!("Move {} up", l.name))
+                    if crate::panels::small_button(ui, i > 0, "⬆", &format!("Move {} up", l.name))
                         .clicked()
                     {
                         swap = Some((i - 1, i));
@@ -571,14 +571,14 @@ fn panel(core: &mut Core, st: &mut MaterialsState, dir: &Option<PathBuf>, ui: &m
                     if crate::panels::small_button(
                         ui,
                         i + 1 < n,
-                        "↓",
+                        "⬇",
                         &format!("Move {} down", l.name),
                     )
                     .clicked()
                     {
                         swap = Some((i, i + 1));
                     }
-                    if crate::panels::small_button(ui, n > 1, "✕", &format!("Remove {}", l.name))
+                    if crate::panels::small_button(ui, n > 1, "×", &format!("Remove {}", l.name))
                         .on_hover_text("Remove this layer")
                         .clicked()
                     {

@@ -24,14 +24,14 @@ fn rivers_last(graph: &Graph, registry: &Registry) -> Vec<String> {
     };
     let changes_height = |id: NodeId| {
         let n = &graph.nodes[&id];
-        !n.bypass
+        !graph.is_bypassed(id)
             && registry
                 .schema(&n.type_id)
                 .is_some_and(|s| s.outputs.iter().any(|o| o.kind == DataKind::Height))
     };
     let is_rivers = |id: NodeId| {
         let n = &graph.nodes[&id];
-        n.type_id == "rivers" && !n.bypass
+        n.type_id == "rivers" && !graph.is_bypassed(id)
     };
     // `from` changes what the result shows without a Rivers in between to lay the water again.
     let shows = |from: NodeId| {
