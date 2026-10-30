@@ -183,8 +183,8 @@ fn copy_dir(from: &Path, to: &Path, skip: &[&str], overwrite: bool) -> Result<()
     Ok(())
 }
 
-/// Copy `lessons/` and `assets/` (with any folders inside them) from `from` into the project
-/// folder `dir`, without overwriting anything already there.
+/// Copy `lessons/`, `assets/` and `materials/` (with any folders inside them) from `from` into
+/// the project folder `dir`, without overwriting anything already there.
 fn copy_staged(from: &Path, dir: &Path) -> Result<()> {
     for sub in ["lessons", "assets", "materials"] {
         if from.join(sub).is_dir() {
@@ -192,6 +192,15 @@ fn copy_staged(from: &Path, dir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Save As into another folder: bring along the files the project reads from its old one
+/// (lessons, assets and the material's textures).
+pub(crate) fn carry_files(old: Option<&Path>, new: &Path) -> Result<()> {
+    match old {
+        Some(o) if o != new && o.is_dir() => copy_staged(o, new),
+        _ => Ok(()),
+    }
 }
 
 /// Write a copy of `project` called `name` into My Presets (`root`), with the lessons and
@@ -812,6 +821,27 @@ mod tests {
             std::fs::read_to_string(to.join("lessons/01.toml")).unwrap(),
             "mine"
         );
+    }
+
+    #[test]
+    fn save_as_brings_the_material_textures_along() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("a.tir"), tmp.path().join("b.tir"));
+        let mut p = Project::new("A");
+        let mut m = tir_core::Materials::starter();
+        m.layers[0].albedo = Some("materials/mud.png".into());
+        p.materials = Some(m);
+        p.save(&old).unwrap();
+        std::fs::write(old.join("materials/mud.png"), "mud").unwrap();
+        p.save(&new).unwrap();
+        carry_files(Some(&old), &new).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(new.join("materials/mud.png")).unwrap(),
+            "mud"
+        );
+        // Saving where it already lives copies nothing; an untitled project has nothing to copy.
+        carry_files(Some(&new), &new).unwrap();
+        carry_files(None, &new).unwrap();
     }
 
     #[test]

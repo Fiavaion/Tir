@@ -324,6 +324,59 @@ pub fn write_python_fallback(dir: &Path) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+/// For tests that check `tir_import.py` with plain Python (no editor).
+#[doc(hidden)]
+pub mod testing {
+    use std::ffi::OsStr;
+    use std::process::Command;
+
+    /// The Python 3 interpreter to run. On a developer's machine it is required: a missing one
+    /// fails the test, so the check cannot silently stop running. On a build machine (`CI` set)
+    /// without one, the test is skipped with a note.
+    pub fn python3() -> Option<&'static str> {
+        for p in [
+            "python3",
+            "/opt/homebrew/bin/python3",
+            "/usr/local/bin/python3",
+        ] {
+            if Command::new(p)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+            {
+                return Some(p);
+            }
+        }
+        if std::env::var_os("CI").is_some() {
+            eprintln!(
+                "note: python3 not found; skipping the tir_import.py check on this CI machine"
+            );
+            return None;
+        }
+        panic!(
+            "python3 is needed to check tir_import.py; install it (or set CI=1 on a build machine without it)"
+        );
+    }
+
+    /// Run `script` with `python3 -B -c` and `args`, panicking with its error output when it
+    /// fails. Returns its standard output, or `None` when skipped (see [`python3`]).
+    pub fn run_python<S: AsRef<OsStr>>(script: &str, args: &[S]) -> Option<String> {
+        let py = python3()?;
+        let out = Command::new(py)
+            .args(["-B", "-c", script])
+            .args(args)
+            .output()
+            .expect("running python3");
+        assert!(
+            out.status.success(),
+            "python failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,17 +510,34 @@ mod tests {
     }
 
     /// The material block is untrusted input: check its validation with plain Python (no editor),
-    /// when an interpreter is around.
+    /// on Tír's own golden sample and on hand-made bad blocks. Needs python3 (see
+    /// [`testing::python3`]).
     #[test]
     fn python_material_validation() {
         let d = std::env::temp_dir().join(format!("tir_ue_mat_{}", std::process::id()));
         write_python_fallback(&d).unwrap();
         std::fs::write(d.join("tex-0123456789abcdef.png"), b"png").unwrap();
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("sub/tex-0123456789abcdef.png"), b"png").unwrap();
+        let sample = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/spikes/ue-headless/material_sidecar_sample.json"
+        );
         let script = r#"
-import sys
+import json, os, sys
 sys.path.insert(0, sys.argv[1])
 import tir_import as t
 d = sys.argv[1]
+# Tir's golden sample (written by the build, see tir-cli/tests/materials.rs) parses, paint layers included.
+side = json.load(open(sys.argv[2]))
+gold = side["ue"]["material"]
+for l in gold["layers"]:
+    for role in ("albedo", "normal", "roughness"):
+        if l.get(role):
+            open(os.path.join(d, l[role]), "wb").write(b"x")
+g = t.parse_material(gold, d)
+assert [l["name"] for l in g["layers"]] == [l["name"] for l in gold["layers"]]
+assert all(t.layer_name_ok(l["name"]) for l in side["ue"]["layers"])
 def layer(**kw):
     l = {"name": "Grass", "albedo": "tex-0123456789abcdef.png", "normal": None, "roughness": None,
          "tiling_m": 4.0, "tint": [1, 1, 1], "roughness_scale": 1.0, "blend": "weight", "sharpness": 0.5,
@@ -476,7 +546,12 @@ def layer(**kw):
     return l
 ok = t.parse_material({"version": 1, "layers": [layer(), layer(name="Rock", albedo=None, blend="height")]}, d)
 assert ok["normal_convention"] == "directx"
-assert ok["layers"][0]["albedo"][1] == "T_tex_0123456789abcdef", ok
+assert ok["layers"][0]["albedo"][1] == "T_tex_0123456789abcdef_C", ok
+# One file as colour and as roughness: two assets, each imported with its own settings.
+both = t.parse_material({"version": 1, "layers": [layer(roughness="tex-0123456789abcdef.png")]}, d)
+assert both["layers"][0]["albedo"][1] != both["layers"][0]["roughness"][1], both
+# Tir's smallest tiling, a float32 0.05 widened to double, is accepted.
+t.parse_material({"version": 1, "layers": [layer(tiling_m=0.05000000074505806)]}, d)
 same = t.material_sig(ok) == t.material_sig(t.parse_material(
     {"version": 1, "layers": [layer(tiling_m=9.0), layer(name="Rock", albedo=None, blend="height")]}, d))
 assert same, "tiling is not structure"
@@ -496,6 +571,19 @@ bad = [
     {"version": 1, "layers": [layer(roughness_scale=True)]},
     {"version": 1, "layers": [layer(blend="alpha")]},
     {"version": 1, "normal_convention": "metal", "layers": [layer()]},
+    # The version is the integer 1, nothing that merely compares equal to it.
+    {"version": True, "layers": [layer()]},
+    {"version": 1.0, "layers": [layer()]},
+    {"version": "1", "layers": [layer()]},
+    {"layers": [layer()]},
+    # Texture paths are plain file names in the push folder.
+    {"version": 1, "layers": [layer(albedo="sub/tex-0123456789abcdef.png")]},
+    {"version": 1, "layers": [layer(albedo="./tex-0123456789abcdef.png")]},
+    # Below Tir's smallest tiling.
+    {"version": 1, "layers": [layer(tiling_m=0.049)]},
+    # Names Tir used to make, which Unreal's layer assets cannot take.
+    {"version": 1, "layers": [layer(name="Layer 4")]},
+    {"version": 1, "layers": [layer(name="Wet-mud")]},
 ]
 for b in bad:
     try:
@@ -505,20 +593,10 @@ for b in bad:
     raise AssertionError("accepted %r" % b)
 print("ok")
 "#;
-        for py in ["python3", "/opt/homebrew/bin/python3"] {
-            if let Ok(out) = std::process::Command::new(py)
-                .args(["-B", "-c", script])
-                .arg(&d)
-                .output()
-            {
-                assert!(
-                    out.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                break;
-            }
-        }
+        let ran = testing::run_python(script, &[d.as_os_str(), std::ffi::OsStr::new(sample)]);
         let _ = std::fs::remove_dir_all(&d);
+        if let Some(out) = ran {
+            assert_eq!(out.trim(), "ok");
+        }
     }
 }

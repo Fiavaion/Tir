@@ -302,11 +302,45 @@ def patch_texture(png, name, ue):
     tex = unreal.EditorAssetLibrary.load_asset(paths[0]) if paths else None
     if not isinstance(tex, unreal.Texture2D):
         raise RuntimeError("importing %s gave %s" % (png, tex))
-    tex.set_editor_property("srgb", False)
-    tex.set_editor_property("compression_settings", pick(unreal.TextureCompressionSettings, "TC_GRAYSCALE", "TC_HDR"))
-    tex.set_editor_property("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
+    patch_texture_settings(tex)
     save_asset(tex)
     return tex
+
+
+def patch_texture_settings(tex):
+    """Linear, grayscale, no mips: set only what differs (each change rebuilds the texture), then wait until
+    the texture is built."""
+    for key, value in (("srgb", False),
+                       ("compression_settings", pick(unreal.TextureCompressionSettings, "TC_GRAYSCALE", "TC_HDR")),
+                       ("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)):
+        if tex.get_editor_property(key) != value:
+            tex.set_editor_property(key, value)
+    wait_texture_ready(tex)
+
+
+# How long a push waits for one patch texture to build before going ahead with a warning.
+TEXTURE_WAIT_S = 120
+
+
+def texture_built(tex):
+    """True once the texture's platform data is its real size. While it builds, the editor serves a small
+    placeholder (32 x 32, no real mips); a landscape patch that reads it then paints nothing."""
+    built = tex.blueprint_get_built_texture_size()
+    return tex.blueprint_get_size_x() == int(built.x) and tex.blueprint_get_size_y() == int(built.y)
+
+
+def wait_texture_ready(tex, timeout=None):
+    """Finish compiling and wait until `tex` is built, up to `timeout` seconds. True when it is."""
+    import time
+    deadline = time.time() + (TEXTURE_WAIT_S if timeout is None else timeout)
+    while True:
+        finish_compiling()
+        if step("texture built", lambda: texture_built(tex), True):
+            return True
+        if time.time() > deadline:
+            log("WARNING: %s is still building" % tex.get_name())
+            return False
+        time.sleep(0.1)
 
 
 def finish_compiling():
@@ -458,12 +492,17 @@ TIR_ROOT = "/Game/Tir/"
 MAT_DIR = "/Game/Tir/Materials"
 TEX_DIR = "/Game/Tir/Materials/Textures"
 # Bump when the base material's graph changes, so existing projects get a new base, not a stale one.
-GRAPH_VERSION = 1
+GRAPH_VERSION = 2
 MAX_MATERIAL_LAYERS = 8
 TEXTURE_EXTS = (".png", ".jpg", ".jpeg", ".tga")
 # Name of the derived parameter Tir always sets: one landscape quad in metres (X, Y), so tiling is in metres.
 QUAD_PARAM = "Tir Quad Size (m)"
 SENT_TAG = "TirSent"
+# The smallest tiling Tir sends (tir_core::material::MIN_TILING_M); a float32 0.05 widens to just above it.
+MIN_TILING_M = 0.05
+# Texture asset suffix per role: one file used as albedo and as roughness becomes two assets, each with the
+# right sRGB and compression settings.
+ROLE_SUFFIX = {"albedo": "C", "normal": "N", "roughness": "R"}
 
 
 def _number(v, what, lo=None, hi=None):
@@ -486,9 +525,13 @@ def parse_material(spec, folder):
     with texture paths resolved inside the push folder, or raises ValueError."""
     if not isinstance(spec, dict):
         raise ValueError("material must be an object")
-    if spec.get("version", 1) != 1:
+    version = spec.get("version")
+    # type(), not isinstance(): True is an int in Python, and 1.0 is not what Tir writes.
+    if type(version) is int and version > 1:
         raise ValueError("material version %r is newer than this tir_import.py; update the bridge scripts"
-                         % spec.get("version"))
+                         % version)
+    if type(version) is not int or version != 1:
+        raise ValueError("material version must be the integer 1, got %r" % (version,))
     conv = spec.get("normal_convention", "directx")
     if conv not in ("directx", "opengl"):
         raise ValueError("normal_convention must be directx or opengl, got %r" % conv)
@@ -510,16 +553,16 @@ def parse_material(spec, folder):
             if f is None:
                 out[role] = None
                 continue
-            if not isinstance(f, str):
-                raise ValueError("%s %s must be a file name" % (n, role))
-            stem, ext = os.path.splitext(os.path.basename(f))
+            if not isinstance(f, str) or "/" in f or "\\" in f or f != os.path.basename(f):
+                raise ValueError("%s %s must be a plain file name in the push folder, got %r" % (n, role, f))
+            stem, ext = os.path.splitext(f)
             if ext.lower() not in TEXTURE_EXTS or not layer_name_ok(stem.replace("-", "_")):
                 raise ValueError("%s %s: unsupported texture file %r" % (n, role, f))
             path = inside(folder, f)
             if not os.path.isfile(path):
                 raise ValueError("%s %s: %s is missing from the push" % (n, role, f))
-            out[role] = (path, "T_" + stem.replace("-", "_"))
-        out["tiling_m"] = _number(l.get("tiling_m", 4.0), n + " tiling_m", 0.01, 100000.0)
+            out[role] = (path, "T_%s_%s" % (stem.replace("-", "_"), ROLE_SUFFIX[role]))
+        out["tiling_m"] = _number(l.get("tiling_m", 4.0), n + " tiling_m", MIN_TILING_M, 100000.0)
         out["tint"] = _rgb(l.get("tint", [1.0, 1.0, 1.0]), n + " tint")
         out["roughness_scale"] = _number(l.get("roughness_scale", 1.0), n + " roughness_scale", 0.0, 4.0)
         out["blend"] = l.get("blend", "weight")
@@ -540,8 +583,8 @@ def material_sig(spec):
 
 
 def import_material_texture(path, name, role, convention):
-    """/Game/Tir/Materials/Textures/<name>, imported once per content hash and reused after that.
-    Albedo is sRGB; normal maps get normal-map compression (green flipped for OpenGL-convention files);
+    """/Game/Tir/Materials/Textures/<name>, imported once per content hash and role (T_tex_<hash>_<C|N|R>) and
+    reused after that. Albedo is sRGB; normal maps get normal-map compression (green flipped for OpenGL-convention files);
     roughness is linear."""
     eal = unreal.EditorAssetLibrary
     asset = "%s/%s" % (TEX_DIR, name)
@@ -596,7 +639,8 @@ def build_base_material(path, spec, textures):
     times "<L> Tint"; three Landscape Layer Blends (base colour, normal, roughness), weight or height blend.
     Height blend uses the albedo's luminance, sharpened by "<L> Sharpness". Missing maps fall back to the
     layer's colour, a flat normal and a constant roughness. Samplers use the shared wrap sampler so all
-    8 layers x 3 maps fit."""
+    8 layers x 3 maps fit. Where the paint layers' weights add up to less than 1 (an import gap), the first
+    layer fills the rest, so no pixel renders black."""
     mel = unreal.MaterialEditingLibrary
     folder, name = path.rsplit("/", 1)
     mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
@@ -641,6 +685,7 @@ def build_base_material(path, spec, textures):
         blends[prop] = node("MaterialExpressionLandscapeLayerBlend", 0, k * 400)
         blends[prop].set_editor_property("layers", blend_inputs())
     lum_w = node("MaterialExpressionConstant3Vector", -2000, 0, constant=unreal.LinearColor(0.2126, 0.7152, 0.0722, 1))
+    first = {}  # the first layer's (expression, output) per blend: it fills weight gaps
     for i, l in enumerate(spec["layers"]):
         n, y = l["name"], i * 700
         group = n
@@ -671,10 +716,11 @@ def build_base_material(path, spec, textures):
         base = mul(colour, tint, -1000, y, colour_out, _out(tint, "RGB"))
         link(base, blends["base"], "Layer " + n)
         if "normal" in maps:
-            link(maps["normal"], blends["normal"], "Layer " + n, "RGB")
+            normal = (maps["normal"], "RGB")
         else:
-            flat = node("MaterialExpressionConstant3Vector", -1000, y + 200, constant=unreal.LinearColor(0, 0, 1, 1))
-            link(flat, blends["normal"], "Layer " + n)
+            normal = (node("MaterialExpressionConstant3Vector", -1000, y + 200,
+                           constant=unreal.LinearColor(0, 0, 1, 1)), "")
+        link(normal[0], blends["normal"], "Layer " + n, normal[1])
         rscale = node("MaterialExpressionScalarParameter", -1200, y + 400, parameter_name="%s Roughness" % n,
                       default_value=l["roughness_scale"], group=group)
         if "roughness" in maps:
@@ -683,6 +729,8 @@ def build_base_material(path, spec, textures):
             rough = node("MaterialExpressionMultiply", -1000, y + 400, const_a=0.85)
             link(rscale, rough, "B")
         link(rough, blends["rough"], "Layer " + n)
+        if i == 0:
+            first = {"base": (base, ""), "normal": normal, "rough": (rough, "")}
         if l["blend"] == "height":
             # height = saturate((luminance - 0.5) * (1 + 15 * sharpness) + 0.5)
             sharp = node("MaterialExpressionScalarParameter", -1200, y + 550, parameter_name="%s Sharpness" % n,
@@ -706,9 +754,30 @@ def build_base_material(path, spec, textures):
             link(h5, hs, "")
             for b in blends.values():
                 link(hs, b, "Height " + n)
-    mel.connect_material_property(blends["base"], "", unreal.MaterialProperty.MP_BASE_COLOR)
-    mel.connect_material_property(blends["normal"], "", unreal.MaterialProperty.MP_NORMAL)
-    mel.connect_material_property(blends["rough"], "", unreal.MaterialProperty.MP_ROUGHNESS)
+    # gap = saturate(1 - the layers' weights summed); each output = blend + gap * the first layer's value.
+    total = None
+    for i, l in enumerate(spec["layers"]):
+        w = node("MaterialExpressionLandscapeLayerSample", 0, -800 - i * 100, parameter_name=l["name"],
+                 preview_weight=0.0)
+        if total is not None:
+            s = node("MaterialExpressionAdd", 200, -800 - i * 100)
+            link(total, s, "A")
+            link(w, s, "B")
+            w = s
+        total = w
+    one_minus = node("MaterialExpressionOneMinus", 400, -800)
+    link(total, one_minus, "")
+    gap = node("MaterialExpressionSaturate", 550, -800)
+    link(one_minus, gap, "")
+    for k, (prop, pin) in enumerate((("base", unreal.MaterialProperty.MP_BASE_COLOR),
+                                     ("normal", unreal.MaterialProperty.MP_NORMAL),
+                                     ("rough", unreal.MaterialProperty.MP_ROUGHNESS))):
+        src, out = first[prop]
+        fill = mul(src, gap, 400, k * 400 + 200, out)
+        filled = node("MaterialExpressionAdd", 600, k * 400)
+        link(blends[prop], filled, "A")
+        link(fill, filled, "B")
+        mel.connect_material_property(filled, "", pin)
     mel.recompile_material(mat)
     save_asset(mat)
     log("created base material %s" % path)
@@ -731,6 +800,8 @@ def _fmt(v):
 def set_student_params(mi, spec):
     """Tiling, tint, roughness and sharpness: set each only when the instance still holds what Tir sent last
     time (stored as asset metadata tags), or on the first send. A value the student changed is kept.
+    Tir always writes the instance's own override, even when it equals the parent's default: a value left to
+    the parent would change under the student when a later push swaps the parent for another base.
     Returns warnings."""
     mel, eal = unreal.MaterialEditingLibrary, unreal.EditorAssetLibrary
     scalars = set(str(n) for n in mel.get_scalar_parameter_names(mi))
@@ -758,12 +829,11 @@ def set_student_params(mi, spec):
             except ValueError:
                 last = None
             if last is None or _same(have, last):
-                if not _same(have, value):
-                    if vector:
-                        mel.set_material_instance_vector_parameter_value(
-                            mi, param, unreal.LinearColor(value[0], value[1], value[2], 1.0))
-                    else:
-                        mel.set_material_instance_scalar_parameter_value(mi, param, value)
+                if vector:
+                    mel.set_material_instance_vector_parameter_value(
+                        mi, param, unreal.LinearColor(value[0], value[1], value[2], 1.0))
+                else:
+                    mel.set_material_instance_scalar_parameter_value(mi, param, value)
             elif not _same(have, value):
                 warnings.append("kept your %s = %s in %s (Tir sent %s)" % (param, _fmt(have), mi.get_name(),
                                                                          _fmt(value)))
@@ -771,10 +841,49 @@ def set_student_params(mi, spec):
     return warnings
 
 
-def instance_name(land):
+def _label(land):
     label = step("landscape label", land.get_actor_label, "") or land.get_name()
-    clean = "".join(c if c.isascii() and c.isalnum() else "_" for c in str(label)).strip("_")[:48]
-    return "MI_Tir_" + (clean or "Landscape")
+    return "".join(c if c.isascii() and c.isalnum() else "_" for c in str(label)).strip("_")[:40] or "Landscape"
+
+
+def instance_name(land):
+    """MI_Tir_<label>_<6 hex of the actor's path>: two landscapes with the same label get their own instance."""
+    import hashlib
+    tag = hashlib.sha1(str(land.get_path_name()).encode()).hexdigest()[:6]
+    return "MI_Tir_%s_%s" % (_label(land), tag)
+
+
+def ensure_base_material(base_path, spec, textures):
+    """The base material at base_path, built when missing. A build that fails part-way is deleted, so a
+    half-built base is never reused by the next push."""
+    eal = unreal.EditorAssetLibrary
+    if eal.does_asset_exist(base_path):
+        return eal.load_asset(base_path)
+    try:
+        return build_base_material(base_path, spec, textures)
+    except Exception:
+        if eal.does_asset_exist(base_path):
+            step("delete the half-built %s" % base_path, lambda: eal.delete_asset(base_path))
+        raise
+
+
+def adopt_old_instance(land, mi_path):
+    """Instances made before the name carried the actor's path were MI_Tir_<label>. When this landscape still
+    uses one, its copy becomes this landscape's instance, with the student's values and Tir's last-sent tags,
+    so updating the bridge does not undo the student's tweaks. Returns the copy, or None."""
+    eal = unreal.EditorAssetLibrary
+    current = land.get_editor_property("landscape_material")
+    old_path = "%s/MI_Tir_%s" % (MAT_DIR, _label(land))
+    if current is None or current.get_path_name().split(".")[0] != old_path:
+        return None
+    mi = eal.duplicate_asset(old_path, mi_path)
+    if mi is None:
+        return None
+    for k, v in (eal.get_metadata_tag_values(current) or {}).items():
+        if str(k).startswith(SENT_TAG + "."):
+            eal.set_metadata_tag(mi, str(k), v)
+    log("copied %s to %s" % (old_path, mi_path))
+    return mi
 
 
 def ensure_landscape_material(land, raw, folder):
@@ -789,14 +898,12 @@ def ensure_landscape_material(land, raw, folder):
                 textures[(l["name"], role)] = import_material_texture(l[role][0], l[role][1], role, conv)
     finish_compiling()
     eal, mel = unreal.EditorAssetLibrary, unreal.MaterialEditingLibrary
-    base_path = "%s/M_TirLandscape_%s" % (MAT_DIR, material_sig(spec))
-    if eal.does_asset_exist(base_path):
-        base = eal.load_asset(base_path)
-    else:
-        base = build_base_material(base_path, spec, textures)
+    base = ensure_base_material("%s/M_TirLandscape_%s" % (MAT_DIR, material_sig(spec)), spec, textures)
     name = instance_name(land)
     mi_path = "%s/%s" % (MAT_DIR, name)
     if eal.does_asset_exist(mi_path):
+        mi = eal.load_asset(mi_path)
+    elif step("adopt the old instance", lambda: adopt_old_instance(land, mi_path)) is not None:
         mi = eal.load_asset(mi_path)
     else:
         mi = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
@@ -841,7 +948,10 @@ def choose_material(land, meta, layers, folder):
     if raw is None:
         if current is None or current.get_path_name().split(".")[0] == MATERIAL_PATH:
             return ensure_material(), []
-        return current, []  # a Tir instance from an earlier push with a material: keep it
+        # A Tir material from an earlier push that had one. This push has none (the student stopped using it
+        # in Tir), so its layers are the surface colours, which only the simple material shows.
+        return ensure_material(), ["switched back to Tir's simple material: this push has no landscape material "
+                                   "(%s is kept in %s)" % (current.get_name(), MAT_DIR)]
     try:
         mi, names, warnings = ensure_landscape_material(land, raw, folder)
     except Exception as exc:
@@ -898,6 +1008,9 @@ def apply_layers(land, comp, meta, folder, world):
         if tex is None:
             warnings.append("could not read the %s weightmap" % n)
             continue
+        if not wait_texture_ready(tex, timeout=5):
+            warnings.append("the %s weightmap was still building in Unreal after %d s, so that paint layer may be "
+                            "empty; send again" % (n, TEXTURE_WAIT_S))
         comp.create_weight_patch(n, tex_mode, no_alpha)
         comp.set_weight_patch_texture_asset(n, tex)
         applied.append(n)
@@ -957,11 +1070,7 @@ def _apply_patch(land, tex, meta, world, folder):
 
     src = pick(unreal.LandscapeTexturePatchSourceMode, "TEXTURE_ASSET")
     step("patch source mode", lambda: comp.set_height_source_mode(src))
-    step("texture srgb off", lambda: tex.set_editor_property("srgb", False))
-    step("texture compression", lambda: tex.set_editor_property(
-        "compression_settings", pick(unreal.TextureCompressionSettings, "TC_GRAYSCALE", "TC_HDR")))
-    step("texture no mips", lambda: tex.set_editor_property(
-        "mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS))
+    step("height texture settings", lambda: patch_texture_settings(tex))
     comp.set_height_texture_asset(tex)
 
     # ZERO_TO_ONE: world_cm = (v - zero_in_encoding) * world_space_encoding_scale

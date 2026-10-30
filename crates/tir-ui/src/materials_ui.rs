@@ -3,7 +3,7 @@
 //! one undo step. Texture files are chosen and copied into the project's `materials/` folder on
 //! a worker thread, and texture colours are read on one too, so the window never waits.
 
-use crate::{Mode, TirApp};
+use crate::{Core, Mode, TirApp};
 use egui::{Context, Ui};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -64,7 +64,10 @@ const STARTER_SETS: [&str; 3] = ["Grass", "Rock", "Snow"];
 /// Image types Unreal's side imports.
 const TEXTURE_TYPES: [&str; 4] = ["png", "jpg", "jpeg", "tga"];
 
-type PickResult = Result<(usize, Slot, String), String>;
+/// A finished texture pick: the layer it is for (by name, which is unique, so a reorder or
+/// removal while the file dialog was open cannot put it on another layer), the slot and the
+/// copied file's project path.
+type PickResult = Result<(String, Slot, String), String>;
 /// A texture file: the project folder it is read from and its path there.
 type TextureKey = (Option<PathBuf>, String);
 
@@ -88,6 +91,11 @@ pub struct MaterialsState {
     swatch_tx: Sender<(TextureKey, [f32; 3])>,
     swatch_rx: Receiver<(TextureKey, [f32; 3])>,
     message: String,
+    /// The layer whose name is being typed and the text so far; it becomes the layer's name
+    /// on Enter or when the field loses focus, so a half-typed name is never sent.
+    naming: Option<(usize, String)>,
+    /// The typed name had characters Unreal does not take.
+    name_hint: bool,
 }
 
 impl Default for MaterialsState {
@@ -106,6 +114,8 @@ impl Default for MaterialsState {
             swatch_tx,
             swatch_rx,
             message: String::new(),
+            naming: None,
+            name_hint: false,
         }
     }
 }
@@ -169,9 +179,7 @@ impl MaterialsState {
                         if self.swatch_pending.insert(key.clone()) {
                             let tx = self.swatch_tx.clone();
                             std::thread::spawn(move || {
-                                let c = tir_cli::materials::read_texture(key.0.as_deref(), &key.1)
-                                    .ok()
-                                    .and_then(|b| tir_cli::materials::mean_albedo(&b))
+                                let c = tir_cli::materials::texture_mean(key.0.as_deref(), &key.1)
                                     .unwrap_or(tir_cli::materials::NO_ALBEDO);
                                 let _ = tx.send((key, c));
                             });
@@ -226,10 +234,10 @@ pub fn graph_masks(g: &Graph, reg: &Registry) -> Vec<(String, LayerMask)> {
     v
 }
 
-/// A new layer's name: "Layer N", free among `m`'s names.
+/// A new layer's name: "Layer_N", free among `m`'s names.
 pub fn new_layer_name(m: &Materials) -> String {
     (m.layers.len() + 1..)
-        .map(|i| format!("Layer {i}"))
+        .map(|i| format!("Layer_{i}"))
         .find(|n| !m.layers.iter().any(|l| l.name.eq_ignore_ascii_case(n)))
         .expect("a free name")
 }
@@ -284,8 +292,9 @@ pub fn copy_texture(dir: &Path, from: &Path) -> Result<String, String> {
     unreachable!()
 }
 
-/// Ask for a texture file and copy it into the project, all on a worker thread.
-fn start_pick(app: &mut TirApp, layer: usize, slot: Slot) {
+/// Ask for a texture file for layer `layer` and copy it into the project, all on a worker
+/// thread.
+fn start_pick(app: &mut TirApp, layer: String, slot: Slot) {
     let Some(dir) = app
         .core
         .project
@@ -313,6 +322,27 @@ fn start_pick(app: &mut TirApp, layer: usize, slot: Slot) {
     app.materials.message.clear();
 }
 
+/// Put a picked texture on the layer it was chosen for, wherever that layer is now. A pick
+/// for a layer that was renamed or removed meanwhile is dropped with a message.
+fn land_pick(core: &mut Core, st: &mut MaterialsState, layer: &str, slot: Slot, path: String) {
+    let mut m = core.project.materials.clone();
+    match m
+        .as_mut()
+        .and_then(|m| m.layers.iter_mut().find(|l| l.name == layer))
+    {
+        Some(l) => {
+            *slot.of(l) = Some(path);
+            core.set_materials(m);
+        }
+        None => {
+            st.message = format!(
+                "The layer {layer} was renamed or removed while the file was being chosen; \
+                 choose the file again."
+            );
+        }
+    }
+}
+
 /// Finish a texture pick and collect texture colours read on the workers.
 fn poll(app: &mut TirApp, ctx: &Context) {
     while let Ok((key, c)) = app.materials.swatch_rx.try_recv() {
@@ -326,12 +356,7 @@ fn poll(app: &mut TirApp, ctx: &Context) {
     match rx.try_recv() {
         Ok(Ok((layer, slot, path))) => {
             app.materials.pick = None;
-            if let Some(mut m) = app.core.project.materials.clone()
-                && let Some(l) = m.layers.get_mut(layer)
-            {
-                *slot.of(l) = Some(path);
-                app.core.set_materials(Some(m));
-            }
+            land_pick(&mut app.core, &mut app.materials, &layer, slot, path);
         }
         Ok(Err(e)) => {
             app.materials.pick = None;
@@ -382,27 +407,62 @@ fn file_label(p: &Option<String>) -> String {
     }
 }
 
-pub fn window(app: &mut TirApp, ctx: &Context) {
-    poll(app, ctx);
-    if !app.materials.open {
-        if app.materials.show.is_some() {
-            set_shown(app, None);
-        }
-        return;
-    }
-    let mut open = true;
-    egui::Window::new("Material")
-        .open(&mut open)
-        .default_width(560.0)
-        .vscroll(true)
-        .show(ctx, |ui| body(app, ui));
-    app.materials.open = open;
+/// What a frame of the panel asks of the app beyond the material itself.
+#[derive(Debug, Default, PartialEq)]
+struct PanelOut {
+    /// The layer to show on the terrain.
+    show: Option<usize>,
+    /// A texture file to ask for: the layer's name and the slot.
+    pick: Option<(String, Slot)>,
 }
 
-fn body(app: &mut TirApp, ui: &mut Ui) {
-    let mode = app.core.mode;
+/// The layer to show: what the panel asked for, as long as the panel was drawn this frame and
+/// the material has that layer. Closing or collapsing the panel, or undoing the material away,
+/// stops showing it.
+fn shown_after(materials: &Option<Materials>, out: Option<&PanelOut>) -> Option<usize> {
+    out?.show
+        .filter(|i| materials.as_ref().is_some_and(|m| *i < m.layers.len()))
+}
+
+pub fn window(app: &mut TirApp, ctx: &Context) {
+    poll(app, ctx);
+    let mut out = None;
+    if app.materials.open {
+        let dir = app
+            .core
+            .project
+            .dir
+            .clone()
+            .or_else(|| app.presets.staging_dir(app.core.load_count));
+        let mut open = true;
+        let drawn = egui::Window::new("Material")
+            .open(&mut open)
+            .default_width(560.0)
+            .vscroll(true)
+            .show(ctx, |ui| panel(&mut app.core, &mut app.materials, &dir, ui));
+        app.materials.open = open;
+        out = drawn.and_then(|r| r.inner).filter(|_| open);
+    }
+    let show = shown_after(&app.core.project.materials, out.as_ref());
+    set_shown(app, show);
+    if let Some((layer, slot)) = out.and_then(|o| o.pick) {
+        start_pick(app, layer, slot);
+    }
+}
+
+/// True when two colours differ by more than float noise (the colour button turns a colour
+/// into hue, saturation and value and back, which can move it by a rounding error).
+fn colour_moved(a: [f32; 3], b: [f32; 3]) -> bool {
+    a.iter().zip(&b).any(|(x, y)| (x - y).abs() > 1e-4)
+}
+
+/// One frame of the Material panel. The material is only replaced when a widget reports a
+/// change, so drawing it never adds an undo step. `dir` is where texture files are read from.
+fn panel(core: &mut Core, st: &mut MaterialsState, dir: &Option<PathBuf>, ui: &mut Ui) -> PanelOut {
+    let mode = core.mode;
     let standard = mode != Mode::Learning;
-    let Some(mut m) = app.core.project.materials.clone() else {
+    let Some(mut m) = core.project.materials.clone() else {
+        st.naming = None;
         ui.label(
             "A landscape material gives the terrain real textures in Unreal: grass on the \
              flats, rock on steep ground and snow up high, each its own paint layer.",
@@ -413,50 +473,41 @@ fn body(app: &mut TirApp, ui: &mut Ui) {
             .on_hover_text("Start from the free starter textures; change anything afterwards")
             .clicked()
         {
-            app.core.set_materials(Some(Materials::starter()));
+            core.set_materials(Some(Materials::starter()));
         }
-        return;
+        return PanelOut::default();
     };
     ui.label(
         "Each layer shows where its mask says, sharing the ground where masks overlap; the \
          first layer fills wherever no mask reaches. The preview shows each layer's average \
          colour.",
     );
-    if !app.materials.message.is_empty() {
-        ui.colored_label(
-            egui::Color32::from_rgb(220, 160, 60),
-            &app.materials.message,
-        );
+    if !st.message.is_empty() {
+        ui.colored_label(egui::Color32::from_rgb(220, 160, 60), &st.message);
     }
-    if app.materials.pick.is_some() {
+    if st.pick.is_some() {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label("Waiting for a texture file…");
         });
     }
-    let dir = app
-        .core
-        .project
-        .dir
-        .clone()
-        .or_else(|| app.presets.staging_dir(app.core.load_count));
     let masks = if mode.advanced() {
-        graph_masks(&app.core.project.graph, &app.core.registry)
+        graph_masks(&core.project.graph, &core.registry)
     } else {
         vec![]
     };
+    // A drag continues while the pointer stays down after the frame it was pressed.
+    let dragging = ui.input(|i| i.pointer.primary_down() && !i.pointer.primary_pressed());
+    // Some(continues_drag) once a widget reports a change this frame.
+    let mut edit: Option<bool> = None;
     let n = m.layers.len();
     let mut remove = None;
     let mut swap = None;
     let mut pick = None;
-    let mut show = app.materials.show;
+    let mut show = st.show;
     for i in 0..n {
-        let swatch = app.materials.swatch(&dir, &m.layers[i]);
-        let mask_text = mask_label(
-            &app.core.project.graph,
-            &app.core.registry,
-            &m.layers[i].mask,
-        );
+        let swatch = st.swatch(dir, &m.layers[i]);
+        let mask_text = mask_label(&core.project.graph, &core.registry, &m.layers[i].mask);
         let l = &mut m.layers[i];
         ui.separator();
         ui.push_id(i, |ui| {
@@ -464,13 +515,41 @@ fn body(app: &mut TirApp, ui: &mut Ui) {
                 let (r, p) = ui.allocate_painter(egui::vec2(20.0, 20.0), egui::Sense::hover());
                 p.rect_filled(r.rect, 3.0, colour32(swatch));
                 if standard {
-                    let mut name = l.name.clone();
-                    if ui
-                        .add(egui::TextEdit::singleline(&mut name).desired_width(140.0))
-                        .on_hover_text("The paint layer's name in Unreal")
-                        .changed()
-                    {
-                        l.name = plain_name(&name);
+                    let id = ui.make_persistent_id("name");
+                    let typing = ui.memory(|mem| mem.has_focus(id));
+                    let mut text = match &st.naming {
+                        Some((j, s)) if *j == i && typing => s.clone(),
+                        _ => l.name.clone(),
+                    };
+                    let r = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut text)
+                                .id(id)
+                                .desired_width(140.0),
+                        )
+                        .on_hover_text(
+                            "The paint layer's name in Unreal: letters, digits and _ \
+                             (press Enter to use it)",
+                        );
+                    if r.changed() {
+                        let typed = tir_core::material::typed_name(&text);
+                        st.name_hint = typed != text;
+                        st.naming = Some((i, typed));
+                    }
+                    if r.lost_focus() {
+                        if let Some((j, s)) = st.naming.take()
+                            && j == i
+                        {
+                            let name = plain_name(&s);
+                            if !name.is_empty() && name != l.name {
+                                l.name = name;
+                                edit = Some(false);
+                            }
+                        }
+                        st.name_hint = false;
+                    } else if !typing && st.naming.as_ref().is_some_and(|(j, _)| *j == i) {
+                        st.naming = None;
+                        st.name_hint = false;
                     }
                 } else {
                     ui.strong(&l.name);
@@ -507,6 +586,9 @@ fn body(app: &mut TirApp, ui: &mut Ui) {
                     }
                 }
             });
+            if st.name_hint && st.naming.as_ref().is_some_and(|(j, _)| *j == i) {
+                ui.small("Unreal takes letters, digits and _ only: spaces and - become _.");
+            }
             ui.horizontal(|ui| {
                 ui.label("Where");
                 if standard {
@@ -534,13 +616,17 @@ fn body(app: &mut TirApp, ui: &mut Ui) {
                             if changed {
                                 names.sort_by_key(|x| SURFACE_LAYERS.iter().position(|s| s == x));
                                 l.mask = LayerMask::Surface { surface: names };
+                                edit = Some(false);
                             }
                             if !masks.is_empty() {
                                 ui.separator();
                                 ui.label("Or a mask from the graph:");
                                 for (label, gm) in &masks {
-                                    if ui.selectable_label(l.mask == *gm, label).clicked() {
+                                    if ui.selectable_label(l.mask == *gm, label).clicked()
+                                        && l.mask != *gm
+                                    {
                                         l.mask = gm.clone();
+                                        edit = Some(false);
                                     }
                                 }
                             }
@@ -560,11 +646,13 @@ fn body(app: &mut TirApp, ui: &mut Ui) {
                                 if ui.button(set).clicked() {
                                     *slot.of(l) =
                                         starter_texture(set, slot.key()).map(String::from);
+                                    edit = Some(false);
                                     ui.close();
                                 }
                             }
                             if ui.button("None").clicked() {
                                 *slot.of(l) = None;
+                                edit = Some(false);
                                 ui.close();
                             }
                         })
@@ -573,14 +661,11 @@ fn body(app: &mut TirApp, ui: &mut Ui) {
                     });
                     if standard
                         && ui
-                            .add_enabled(
-                                app.materials.pick.is_none(),
-                                egui::Button::new("Choose file…"),
-                            )
+                            .add_enabled(st.pick.is_none(), egui::Button::new("Choose file…"))
                             .on_hover_text("Copy a picture into this project's materials folder")
                             .clicked()
                     {
-                        pick = Some((i, slot));
+                        pick = Some((l.name.clone(), slot));
                     }
                 });
             }
@@ -589,30 +674,52 @@ fn body(app: &mut TirApp, ui: &mut Ui) {
                     ui.label("Tiling").on_hover_text(
                         "How many metres one copy of the texture covers before it repeats",
                     );
-                    ui.add(
-                        egui::DragValue::new(&mut l.tiling_m)
-                            .range(0.01..=10_000.0)
-                            .speed(0.05)
-                            .suffix(" m"),
-                    );
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut l.tiling_m)
+                                .range(tir_core::material::MIN_TILING_M..=10_000.0)
+                                .speed(0.05)
+                                .suffix(" m"),
+                        )
+                        .changed()
+                    {
+                        edit = Some(dragging);
+                    }
                     ui.label("Tint")
                         .on_hover_text("Multiplies the texture's colour");
-                    ui.color_edit_button_rgb(&mut l.tint);
+                    let mut tint = l.tint;
+                    if ui.color_edit_button_rgb(&mut tint).changed() && colour_moved(l.tint, tint) {
+                        l.tint = tint;
+                        edit = Some(dragging);
+                    }
                     ui.label("Roughness")
                         .on_hover_text("Scales the roughness texture: lower is shinier");
-                    ui.add(egui::Slider::new(&mut l.roughness_scale, 0.0..=2.0));
+                    if ui
+                        .add(egui::Slider::new(&mut l.roughness_scale, 0.0..=2.0))
+                        .changed()
+                    {
+                        edit = Some(dragging);
+                    }
                 });
                 ui.horizontal(|ui| {
                     ui.label("Blend").on_hover_text(
                         "Weight: a smooth cross-fade. Height: the bumps of the texture poke \
                          through its neighbours, like rocks through grass.",
                     );
-                    ui.radio_value(&mut l.blend, Blend::Weight, "Weight");
-                    ui.radio_value(&mut l.blend, Blend::Height, "Height");
+                    let weight = ui.radio_value(&mut l.blend, Blend::Weight, "Weight");
+                    let height = ui.radio_value(&mut l.blend, Blend::Height, "Height");
+                    if weight.changed() || height.changed() {
+                        edit = Some(false);
+                    }
                     if l.blend == Blend::Height {
                         ui.label("Sharpness")
                             .on_hover_text("0 is a soft edge, 1 a crisp one");
-                        ui.add(egui::Slider::new(&mut l.sharpness, 0.0..=1.0));
+                        if ui
+                            .add(egui::Slider::new(&mut l.sharpness, 0.0..=1.0))
+                            .changed()
+                        {
+                            edit = Some(dragging);
+                        }
                     }
                 });
             }
@@ -629,6 +736,7 @@ fn body(app: &mut TirApp, ui: &mut Ui) {
             {
                 let name = new_layer_name(&m);
                 m.layers.push(MaterialLayer::new(&name));
+                edit = Some(false);
             }
             if ui
                 .button("Reset to starter material")
@@ -636,6 +744,7 @@ fn body(app: &mut TirApp, ui: &mut Ui) {
                 .clicked()
             {
                 m = Materials::starter();
+                edit = Some(false);
             }
             if ui
                 .button("Stop using a material")
@@ -648,12 +757,13 @@ fn body(app: &mut TirApp, ui: &mut Ui) {
     }
     ui.small("Starter textures: Poly Haven (polyhaven.com), CC0.");
     if stop {
-        set_shown(app, None);
-        app.core.set_materials(None);
-        return;
+        st.naming = None;
+        core.set_materials(None);
+        return PanelOut::default();
     }
     if let Some((a, b)) = swap {
         m.layers.swap(a, b);
+        edit = Some(false);
         show = show.map(|s| {
             if s == a {
                 b
@@ -666,18 +776,15 @@ fn body(app: &mut TirApp, ui: &mut Ui) {
     }
     if let Some(i) = remove {
         m.layers.remove(i);
+        edit = Some(false);
         show = show
             .filter(|s| *s != i)
             .map(|s| if s > i { s - 1 } else { s });
     }
-    show = show.filter(|s| *s < m.layers.len());
-    if app.core.project.materials.is_some() {
-        app.core.set_materials(m.sanitised());
+    if let Some(continues_drag) = edit {
+        core.edit_materials(m.sanitised(), continues_drag);
     }
-    set_shown(app, show);
-    if let Some((i, slot)) = pick {
-        start_pick(app, i, slot);
-    }
+    PanelOut { show, pick }
 }
 
 #[cfg(test)]
@@ -697,10 +804,11 @@ mod tests {
         core.set_materials(Some(Materials::starter()));
         assert!(core.cook_rev > rev, "the preview changes");
         let structure = core.structure_rev;
+        // One drag: the first edit starts the step, the rest continue it.
         for t in [5.0, 6.0, 7.0] {
             let mut m = core.project.materials.clone().unwrap();
             m.layers[2].tiling_m = t;
-            core.set_materials(Some(m));
+            core.edit_materials(Some(m), t > 5.0);
         }
         assert_eq!(core.structure_rev, structure, "the canvas is left alone");
         assert_eq!(
@@ -715,6 +823,271 @@ mod tests {
         core.redo();
         core.redo();
         assert_eq!(core.project.materials.unwrap().layers[2].tiling_m, 7.0);
+    }
+
+    fn standard_core(materials: Option<Materials>) -> Core {
+        let mut p = Project::new("t");
+        p.materials = materials;
+        let mut core = Core::new(
+            Project::new("t"),
+            tir_nodes::shared_registry(),
+            Mode::Standard,
+        );
+        core.load_project(p);
+        core
+    }
+
+    /// One frame of the panel, headless.
+    fn frame(
+        ctx: &egui::Context,
+        core: &mut Core,
+        st: &mut MaterialsState,
+        events: Vec<egui::Event>,
+    ) -> PanelOut {
+        let mut out = PanelOut::default();
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(input, |ui| out = panel(core, st, &None, ui));
+        full.textures_delta.clear();
+        out
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// A tint the colour button cannot round-trip through hue, saturation and value exactly.
+    fn drifting_tint() -> [f32; 3] {
+        use egui::ecolor::{Hsva, Rgba};
+        (1..10_000)
+            .map(|k| {
+                let x = k as f32 / 10_007.0;
+                [x, (x * 7.0).fract(), (x * 13.0).fract()]
+            })
+            .find(|c| {
+                let rgba = Rgba::from_rgb(c[0], c[1], c[2]);
+                Rgba::from(Hsva::from(rgba)) != rgba
+            })
+            .expect("a colour that drifts")
+    }
+
+    #[test]
+    fn drawing_the_panel_adds_no_undo_steps() {
+        let mut m = Materials::starter();
+        m.layers[0].tint = drifting_tint();
+        m.layers[1].blend = Blend::Height;
+        let mut core = standard_core(Some(m.clone()));
+        let mut st = MaterialsState::default();
+        let ctx = egui::Context::default();
+        let steps = core.project.history.log.len();
+        for _ in 0..10 {
+            frame(&ctx, &mut core, &mut st, vec![]);
+        }
+        assert_eq!(core.project.history.log.len(), steps, "drawing made edits");
+        assert!(!core.is_dirty());
+        assert_eq!(core.project.materials.as_ref(), Some(&m));
+        // A tint change is one step; drawing after its undo keeps the redo.
+        let mut tinted = m.clone();
+        tinted.layers[0].tint = [0.5, 0.25, 0.125];
+        core.set_materials(Some(tinted.clone()));
+        frame(&ctx, &mut core, &mut st, vec![]);
+        core.undo();
+        for _ in 0..10 {
+            frame(&ctx, &mut core, &mut st, vec![]);
+        }
+        assert!(core.project.history.can_redo(), "drawing cleared the redo");
+        assert_eq!(core.project.materials.as_ref(), Some(&m));
+        core.redo();
+        assert_eq!(core.project.materials.as_ref(), Some(&tinted));
+        core.undo();
+        assert!(
+            !core.project.history.can_undo(),
+            "nothing else was recorded"
+        );
+    }
+
+    #[test]
+    fn a_broken_material_file_is_reported_when_the_project_opens() {
+        let mut p = Project::new("t");
+        p.materials_error = Some("materials.toml: expected a number".into());
+        let mut core = standard_core(None);
+        core.load_project(p);
+        assert!(
+            core.status.contains("could not be read") && core.status.contains("expected a number"),
+            "{}",
+            core.status
+        );
+    }
+
+    #[test]
+    fn the_colour_button_ignores_float_noise() {
+        let t = drifting_tint();
+        let rgba = egui::Rgba::from_rgb(t[0], t[1], t[2]);
+        let back = egui::Rgba::from(egui::ecolor::Hsva::from(rgba));
+        assert!(!colour_moved(t, [back[0], back[1], back[2]]));
+        assert!(colour_moved(t, [t[0] + 0.01, t[1], t[2]]));
+    }
+
+    #[test]
+    fn the_shown_layer_clears_without_a_material_or_a_drawn_panel() {
+        let mut core = standard_core(Some(Materials::starter()));
+        let mut st = MaterialsState::default();
+        let ctx = egui::Context::default();
+        st.show(Some(1));
+        let out = frame(&ctx, &mut core, &mut st, vec![]);
+        assert_eq!(shown_after(&core.project.materials, Some(&out)), Some(1));
+        // The panel closed or collapsed: nothing shown.
+        assert_eq!(shown_after(&core.project.materials, None), None);
+        // Undo takes the material away.
+        core.set_materials(None);
+        let out = frame(&ctx, &mut core, &mut st, vec![]);
+        assert_eq!(shown_after(&core.project.materials, Some(&out)), None);
+        // A layer that is no longer there.
+        let one = Some(Materials {
+            layers: vec![MaterialLayer::new("A")],
+        });
+        let stale = PanelOut {
+            show: Some(2),
+            pick: None,
+        };
+        assert_eq!(shown_after(&one, Some(&stale)), None);
+    }
+
+    #[test]
+    fn a_picked_texture_lands_on_its_layer_wherever_it_moved() {
+        let mut core = standard_core(Some(Materials::starter()));
+        let mut st = MaterialsState::default();
+        // The file dialog was open for Grass (layer 0) while the layers were reordered.
+        let mut m = core.project.materials.clone().unwrap();
+        m.layers.swap(0, 1);
+        core.set_materials(Some(m));
+        land_pick(
+            &mut core,
+            &mut st,
+            "Grass",
+            Slot::Albedo,
+            "materials/moss.png".into(),
+        );
+        let m = core.project.materials.clone().unwrap();
+        assert_eq!(m.layers[1].name, "Grass");
+        assert_eq!(m.layers[1].albedo.as_deref(), Some("materials/moss.png"));
+        assert_ne!(m.layers[0].albedo.as_deref(), Some("materials/moss.png"));
+        // A layer removed meanwhile: nothing changes, and the student is told.
+        let steps = core.project.history.log.len();
+        land_pick(
+            &mut core,
+            &mut st,
+            "Mud",
+            Slot::Albedo,
+            "materials/x.png".into(),
+        );
+        assert_eq!(core.project.history.log.len(), steps);
+        assert!(st.message.contains("Mud"), "{}", st.message);
+    }
+
+    #[test]
+    fn a_layer_name_is_used_only_when_typing_ends() {
+        let mut core = standard_core(Some(Materials::starter()));
+        let mut st = MaterialsState::default();
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut core, &mut st, vec![]);
+        // Tab focuses the first layer's name.
+        frame(&ctx, &mut core, &mut st, vec![key(egui::Key::Tab)]);
+        frame(&ctx, &mut core, &mut st, vec![]);
+        let (steps, cook) = (core.project.history.log.len(), core.cook_rev);
+        frame(
+            &ctx,
+            &mut core,
+            &mut st,
+            vec![egui::Event::Text("Mud bank!".into())],
+        );
+        frame(&ctx, &mut core, &mut st, vec![]);
+        assert!(
+            st.naming
+                .as_ref()
+                .is_some_and(|(i, s)| *i == 0 && s.ends_with("Mud_bank")),
+            "{:?}",
+            st.naming
+        );
+        assert!(st.name_hint, "the student is told why ! went");
+        assert_eq!(
+            (core.project.history.log.len(), core.cook_rev),
+            (steps, cook),
+            "a half-typed name is not sent"
+        );
+        frame(&ctx, &mut core, &mut st, vec![key(egui::Key::Enter)]);
+        frame(&ctx, &mut core, &mut st, vec![]);
+        let name = core.project.materials.as_ref().unwrap().layers[0]
+            .name
+            .clone();
+        assert!(name.ends_with("Mud_bank"), "{name}");
+        assert_eq!(core.project.history.log.len(), steps + 1);
+        assert!(st.naming.is_none() && !st.name_hint);
+    }
+
+    /// Every name Tír makes passes `tir_import.py`'s check: run its `parse_material` (plain
+    /// python3, no editor) on a material built by Add layer up to 8, a duplicate and a name with
+    /// spaces typed in, and on the golden sample. Needs python3 (see `tir_ue::testing`).
+    #[test]
+    fn generated_layer_names_pass_unreals_check() {
+        let mut m = Materials {
+            layers: vec![MaterialLayer::new("Grass")],
+        };
+        while m.layers.len() < MAX_LAYERS {
+            let name = new_layer_name(&m);
+            m.layers.push(MaterialLayer::new(&name));
+        }
+        m.layers[1].name = plain_name("Grass");
+        m.layers[2].name = plain_name("Wet mud-bank!");
+        m.layers[3].name = plain_name("  ");
+        m.layers[4].tiling_m = 0.0;
+        let m = m.sanitised().unwrap();
+        let names: Vec<&str> = m.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names[1..4], ["Grass_2", "Wet_mud_bank", "Layer_4"]);
+        let d = tempfile::tempdir().unwrap();
+        tir_ue::write_python_fallback(d.path()).unwrap();
+        let (spec, warnings) = tir_cli::materials::export(&m, None, d.path()).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let spec_path = d.path().join("spec.json");
+        std::fs::write(&spec_path, serde_json::to_string(&spec).unwrap()).unwrap();
+        let sample = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/spikes/ue-headless/material_sidecar_sample.json"
+        );
+        let script = r#"
+import json, os, sys
+d = sys.argv[1]
+sys.path.insert(0, d)
+import tir_import as t
+mine = json.load(open(sys.argv[2]))
+got = t.parse_material(mine, d)
+assert [l["name"] for l in got["layers"]] == [l["name"] for l in mine["layers"]]
+side = json.load(open(sys.argv[3]))
+gold = side["ue"]["material"]
+for l in gold["layers"]:
+    for role in ("albedo", "normal", "roughness"):
+        if l.get(role):
+            open(os.path.join(d, l[role]), "wb").write(b"x")
+t.parse_material(gold, d)
+assert all(t.layer_name_ok(l["name"]) for l in side["ue"]["layers"])
+print("ok")
+"#;
+        let args = [
+            d.path().as_os_str(),
+            spec_path.as_os_str(),
+            std::ffi::OsStr::new(sample),
+        ];
+        if let Some(out) = tir_ue::testing::run_python(script, &args) {
+            assert_eq!(out.trim(), "ok");
+        }
     }
 
     #[test]
@@ -915,9 +1288,9 @@ mod tests {
             "Surface: Rock + Scree"
         );
         let mut m = Materials::starter();
-        assert_eq!(new_layer_name(&m), "Layer 4");
-        m.layers.push(MaterialLayer::new("Layer 4"));
-        assert_eq!(new_layer_name(&m), "Layer 5");
+        assert_eq!(new_layer_name(&m), "Layer_4");
+        m.layers.push(MaterialLayer::new("Layer_4"));
+        assert_eq!(new_layer_name(&m), "Layer_5");
         assert_eq!(file_label(&m.layers[0].albedo), "starter grass");
 
         let proj = tempfile::tempdir().unwrap();

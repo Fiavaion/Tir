@@ -151,6 +151,23 @@ fn build_sends_material_layers_textures_and_the_contract_sample() {
 }
 
 #[test]
+fn a_missing_texture_leaves_out_only_that_texture() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("gone.tir");
+    let mut p = project(&proj);
+    p.materials.as_mut().unwrap().layers[1].albedo = Some("materials/deleted.png".into());
+    let rep = build(&p, &tmp.path().join("out"));
+    assert_eq!(rep.layers, vec!["Grass", "Rock", "Snow"]);
+    assert_eq!(rep.warnings.len(), 1, "{:?}", rep.warnings);
+    assert!(rep.warnings[0].contains("Rock"), "{:?}", rep.warnings);
+    let side = tir_io::read_sidecar(&rep.sidecar_path).unwrap();
+    let imp: tir_ue::UeImport = serde_json::from_value(side.ue.unwrap()).unwrap();
+    let mat = imp.material.unwrap();
+    assert_eq!(mat.layers[1].albedo, None);
+    assert!(mat.layers[1].normal.is_some() && mat.layers[0].albedo.is_some());
+}
+
+#[test]
 fn a_project_without_a_material_sends_the_surface_layers_as_before() {
     let tmp = tempfile::tempdir().unwrap();
     let proj = tmp.path().join("plain.tir");

@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 /// Unreal's landscape material blends at most this many layers comfortably.
 pub const MAX_LAYERS: usize = 8;
 
+/// The smallest tiling Tír sends, in metres. `tir_import.py` refuses less (`MIN_TILING_M`).
+pub const MIN_TILING_M: f32 = 0.05;
+
 /// The seven layers of Tír's surface model, which a layer mask can pick from.
 pub const SURFACE_LAYERS: [&str; 7] =
     ["Grass", "Soil", "Scree", "Rock", "Riverbed", "Snow", "Sand"];
@@ -157,6 +160,10 @@ impl MaterialLayer {
     }
 }
 
+/// Indices into `changed_fields` of the settings edited by dragging (tiling, tint, roughness,
+/// sharpness). Names, masks, textures and the blend type are discrete edits.
+const DRAGGED_FIELDS: [usize; 4] = [5, 6, 7, 9];
+
 impl Materials {
     /// Grass on flats, rock on steep ground, snow up high: the seven surface layers split
     /// three ways.
@@ -170,8 +177,9 @@ impl Materials {
         }
     }
 
-    /// Bring hand-edited values into range: 1 to 8 layers, unique plain names, finite numbers
-    /// in their ranges. Returns `None` when no layers are left.
+    /// Bring hand-edited values into range: 1 to 8 layers, unique plain names (see
+    /// [`plain_name`]; an empty one becomes `Layer_N`, a clash `Name_2`), finite numbers in
+    /// their ranges. Returns `None` when no layers are left.
     pub fn sanitised(mut self) -> Option<Self> {
         self.layers.truncate(MAX_LAYERS);
         if self.layers.is_empty() {
@@ -181,17 +189,17 @@ impl Materials {
         for (i, l) in self.layers.iter_mut().enumerate() {
             let mut name = plain_name(&l.name);
             if name.is_empty() {
-                name = format!("Layer {}", i + 1);
+                name = format!("Layer_{}", i + 1);
             }
             let base = name.clone();
             let mut n = 2;
             while seen.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
-                name = format!("{base} {n}");
+                name = format!("{base}_{n}");
                 n += 1;
             }
             seen.push(name.clone());
             l.name = name;
-            l.tiling_m = finite_or(l.tiling_m, default_tiling()).clamp(0.01, 10_000.0);
+            l.tiling_m = finite_or(l.tiling_m, default_tiling()).clamp(MIN_TILING_M, 10_000.0);
             l.tint = l.tint.map(|c| finite_or(c, 1.0).clamp(0.0, 4.0));
             l.roughness_scale = finite_or(l.roughness_scale, 1.0).clamp(0.0, 2.0);
             l.sharpness = finite_or(l.sharpness, 0.5).clamp(0.0, 1.0);
@@ -203,8 +211,9 @@ impl Materials {
         Some(self)
     }
 
-    /// When `a → b` and `b → c` change the same field of the same layer and nothing else
-    /// (a slider drag), the two edits are one undo step.
+    /// When `a → b` and `b → c` change the same dragged setting (tiling, tint, roughness or
+    /// sharpness) of the same layer and nothing else, the two edits can be one undo step.
+    /// Where one drag ends and the next begins is the panel's call (`History::seal`).
     pub fn same_edit(a: &Materials, b: &Materials, c: &Materials) -> bool {
         fn one(x: &Materials, y: &Materials) -> Option<(usize, usize)> {
             if x.layers.len() != y.layers.len() {
@@ -215,7 +224,13 @@ impl Materials {
                 let f = l.changed_fields(m);
                 match f.iter().filter(|c| **c).count() {
                     0 => {}
-                    1 if found.is_none() => found = Some((i, f.iter().position(|c| *c)?)),
+                    1 if found.is_none() => {
+                        let field = f.iter().position(|c| *c)?;
+                        if !DRAGGED_FIELDS.contains(&field) {
+                            return None;
+                        }
+                        found = Some((i, field));
+                    }
                     _ => return None,
                 }
             }
@@ -230,14 +245,26 @@ fn finite_or(v: f32, d: f32) -> f32 {
     if v.is_finite() { v } else { d }
 }
 
-/// Letters, digits, spaces, `-` and `_` only: Unreal names layer assets after it.
+/// The longest layer name Tír makes (Unreal's side accepts up to 64).
+pub const MAX_NAME_LEN: usize = 32;
+
+/// A layer name as it is being typed: ASCII letters, digits and `_` only, the same rule as
+/// `layer_name_ok` in `tir_import.py` (Unreal names layer assets after it). Spaces and `-`
+/// become `_`; anything else is dropped.
+pub fn typed_name(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            c if c.is_ascii_alphanumeric() || c == '_' => Some(c),
+            ' ' | '-' => Some('_'),
+            _ => None,
+        })
+        .take(MAX_NAME_LEN)
+        .collect()
+}
+
+/// A finished layer name: [`typed_name`] without leading or trailing `_`. May be empty.
 pub fn plain_name(s: &str) -> String {
-    let s: String = s
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
-        .take(32)
-        .collect();
-    s.trim().to_string()
+    typed_name(s).trim_matches('_').to_string()
 }
 
 #[cfg(test)]
@@ -278,7 +305,7 @@ mod tests {
         let s = m.sanitised().unwrap();
         assert_eq!(s.layers.len(), MAX_LAYERS);
         assert_eq!(s.layers[0].name, "grass");
-        assert_eq!(s.layers[1].name, "Grass 2");
+        assert_eq!(s.layers[1].name, "Grass_2");
         assert_eq!(s.layers[2].tiling_m, 4.0);
         assert_eq!(s.layers[2].sharpness, 1.0);
         assert_eq!(
@@ -307,5 +334,77 @@ mod tests {
         // Back where it started, then on: still one drag.
         assert!(Materials::same_edit(&a, &a, &b));
         assert!(!Materials::same_edit(&a, &b, &b));
+    }
+
+    #[test]
+    fn discrete_edits_are_never_the_same_edit() {
+        let a = Materials::starter();
+        let edits: [fn(&mut MaterialLayer, usize); 4] = [
+            |l, k| l.albedo = Some(format!("materials/{k}.png")),
+            |l, k| {
+                l.blend = if k % 2 == 0 {
+                    Blend::Height
+                } else {
+                    Blend::Weight
+                }
+            },
+            |l, k| {
+                l.mask = LayerMask::Surface {
+                    surface: SURFACE_LAYERS[..k].iter().map(|s| s.to_string()).collect(),
+                }
+            },
+            |l, k| l.name = format!("Name{k}"),
+        ];
+        for edit in edits {
+            let mut b = a.clone();
+            edit(&mut b.layers[0], 2);
+            let mut c = b.clone();
+            edit(&mut c.layers[0], 3);
+            assert!(!Materials::same_edit(&a, &b, &c), "{:?}", c.layers[0]);
+        }
+    }
+
+    #[test]
+    fn names_follow_unreals_plain_name_rule() {
+        // tir_import.py's layer_name_ok: ASCII letters, digits and _, 1 to 64 characters.
+        let ok = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        assert_eq!(plain_name(" Wet mud-bank! "), "Wet_mud_bank");
+        assert_eq!(typed_name("Wet mud "), "Wet_mud_");
+        assert_eq!(plain_name("Éire/ß"), "ire");
+        let long = "x".repeat(80);
+        let m = Materials {
+            layers: ["", "Grass", "grass", "a b", "a-b", "a_b", "--", &long]
+                .iter()
+                .map(|n| MaterialLayer::new(n))
+                .collect(),
+        }
+        .sanitised()
+        .unwrap();
+        let names: Vec<&str> = m.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names[..7],
+            [
+                "Layer_1", "Grass", "grass_2", "a_b", "a_b_2", "a_b_3", "Layer_7"
+            ]
+        );
+        assert!(names.iter().all(|n| ok(n)), "{names:?}");
+    }
+
+    #[test]
+    fn the_smallest_tiling_survives_the_trip_to_python() {
+        let mut l = MaterialLayer::new("A");
+        l.tiling_m = 0.0;
+        let m = Materials { layers: vec![l] }.sanitised().unwrap();
+        assert_eq!(m.layers[0].tiling_m, MIN_TILING_M);
+        // f32 widened to f64 in the JSON must not fall below tir_import.py's MIN_TILING_M.
+        let json: f64 = serde_json::to_string(&m.layers[0].tiling_m)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(json >= 0.05, "{json}");
     }
 }

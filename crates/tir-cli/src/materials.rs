@@ -7,8 +7,9 @@ use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 use tir_core::{
     CancelToken, ColourField, CookTarget, Engine, Field, Graph, LayerMask, Materials, NodeId, Value,
 };
@@ -157,6 +158,39 @@ pub fn read_texture(dir: Option<&Path>, path: &str) -> Result<Cow<'static, [u8]>
     anyhow::bail!("the texture `{path}` is missing or outside the project folder")
 }
 
+/// A texture file as the caches know it: where it is read from, when it last changed and its
+/// size. A changed file gets a new key, so nothing stale is served.
+type FileKey = (PathBuf, Option<SystemTime>, u64);
+
+/// The cache key of the texture [`read_texture`] would read, or `None` when there is none.
+fn texture_key(dir: Option<&Path>, path: &str) -> Option<FileKey> {
+    if let Some(d) = dir
+        && let Ok(full) = tir_nodes::util::resolve_project_path(Some(d), path, "material")
+        && let Ok(md) = std::fs::metadata(&full)
+        && md.is_file()
+    {
+        return Some((full, md.modified().ok(), md.len()));
+    }
+    tir_project::starter::bytes(path).map(|b| (PathBuf::from(path), None, b.len() as u64))
+}
+
+/// `key`'s entry in `cache`, made by `make` the first time.
+fn cached<V: Clone>(
+    cache: &'static OnceLock<Mutex<HashMap<FileKey, V>>>,
+    key: FileKey,
+    make: impl FnOnce() -> V,
+) -> V {
+    let cache = cache.get_or_init(Default::default);
+    if let Some(v) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+        return v;
+    }
+    let v = make();
+    if let Ok(mut c) = cache.lock() {
+        c.insert(key, v.clone());
+    }
+    v
+}
+
 /// First 16 hex digits of the SHA-256 of `bytes`.
 pub fn content_hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -168,12 +202,16 @@ pub fn content_hash(bytes: &[u8]) -> String {
 
 /// `tex-<hash>.<ext>`: the name a texture gets in a push, so Unreal imports each once.
 pub fn texture_file_name(bytes: &[u8], path: &str) -> String {
+    texture_name(&content_hash(bytes), path)
+}
+
+fn texture_name(hash: &str, path: &str) -> String {
     let ext = Path::new(path)
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric()) && !e.is_empty())
         .unwrap_or_else(|| "bin".into());
-    format!("tex-{}.{ext}", content_hash(bytes))
+    format!("tex-{hash}.{ext}")
 }
 
 /// Linear 0..1 to sRGB 0..1.
@@ -198,12 +236,6 @@ fn srgb_to_linear(c: u8) -> f32 {
 /// The mean colour of an sRGB image, in linear RGB, from about 65 000 evenly spaced pixels.
 /// `None` when the bytes are not an image Tír can read.
 pub fn mean_albedo(bytes: &[u8]) -> Option<[f32; 3]> {
-    static CACHE: OnceLock<Mutex<HashMap<String, [f32; 3]>>> = OnceLock::new();
-    let key = content_hash(bytes);
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(c) = cache.lock().ok()?.get(&key) {
-        return Some(*c);
-    }
     let img = image::load_from_memory(bytes).ok()?.to_rgb8();
     let n = img.as_raw().len() / 3;
     let step = (n / 65_536).max(1);
@@ -215,65 +247,112 @@ pub fn mean_albedo(bytes: &[u8]) -> Option<[f32; 3]> {
         }
         count += 1.0;
     }
-    let mean = sum.map(|s| (s / count.max(1.0)) as f32);
-    if let Ok(mut c) = cache.lock() {
-        c.insert(key, mean);
-    }
-    Some(mean)
+    Some(sum.map(|s| (s / count.max(1.0)) as f32))
+}
+
+/// The mean colour (linear) of the texture at `path`, read once per file version (path,
+/// modified time and size). `None` when it is missing or not an image.
+pub fn texture_mean(dir: Option<&Path>, path: &str) -> Option<[f32; 3]> {
+    static MEANS: OnceLock<Mutex<HashMap<FileKey, Option<[f32; 3]>>>> = OnceLock::new();
+    let key = texture_key(dir, path)?;
+    cached(&MEANS, key, || {
+        read_texture(dir, path).ok().and_then(|b| mean_albedo(&b))
+    })
 }
 
 /// A layer's colour without textures, linear: its colour texture's mean, or mid grey.
 pub fn fallback(l: &tir_core::MaterialLayer, dir: Option<&Path>) -> [f32; 3] {
     l.albedo
         .as_deref()
-        .and_then(|p| read_texture(dir, p).ok())
-        .and_then(|b| mean_albedo(&b))
+        .and_then(|p| texture_mean(dir, p))
         .unwrap_or(NO_ALBEDO)
 }
 
+/// Copy one texture into `out` as `tex-<hash>.<ext>` (skipped when it is there already) and
+/// return that name. The hash is cached per file version, so an unchanged file is not read
+/// again for a push that already has it.
+fn export_texture(dir: Option<&Path>, p: &str, out: &Path) -> Result<String> {
+    static HASHES: OnceLock<Mutex<HashMap<FileKey, String>>> = OnceLock::new();
+    let ext = Path::new(p)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    anyhow::ensure!(
+        tir_ue::TEXTURE_EXTENSIONS.contains(&ext.as_str()),
+        "`{p}` is not a PNG, JPG or TGA image"
+    );
+    let key = texture_key(dir, p)
+        .with_context(|| format!("`{p}` is missing or outside the project folder"))?;
+    let mut bytes = None;
+    let hash = cached(&HASHES, key, || {
+        bytes = read_texture(dir, p).ok();
+        bytes.as_deref().map(content_hash).unwrap_or_default()
+    });
+    anyhow::ensure!(!hash.is_empty(), "`{p}` could not be read");
+    let name = texture_name(&hash, p);
+    let to = out.join(&name);
+    if !to.exists() {
+        let bytes = match bytes {
+            Some(b) => b,
+            None => read_texture(dir, p)?,
+        };
+        std::fs::write(&to, &bytes).with_context(|| format!("writing {}", to.display()))?;
+    }
+    Ok(name)
+}
+
 /// Write the material's textures into `out` (each file once, named by content) and describe
-/// them for Unreal.
-pub fn export(m: &Materials, dir: Option<&Path>, out: &Path) -> Result<tir_ue::MaterialSpec> {
+/// them for Unreal. A texture that cannot be sent (missing, outside the project folder, not an
+/// image Unreal's side imports) is left out with a warning: its layer shows its plain colour
+/// instead, and the rest of the push goes ahead.
+pub fn export(
+    m: &Materials,
+    dir: Option<&Path>,
+    out: &Path,
+) -> Result<(tir_ue::MaterialSpec, Vec<String>)> {
     std::fs::create_dir_all(out)?;
     let mut layers = vec![];
+    let mut warnings = vec![];
     for l in &m.layers {
-        let tex = |p: &Option<String>| -> Result<Option<String>> {
-            let Some(p) = p else { return Ok(None) };
-            let ext = Path::new(p)
-                .extension()
-                .map(|e| e.to_string_lossy().to_ascii_lowercase())
-                .unwrap_or_default();
-            anyhow::ensure!(
-                tir_ue::TEXTURE_EXTENSIONS.contains(&ext.as_str()),
-                "layer {}: `{p}` must be a PNG, JPG or TGA image",
-                l.name
-            );
-            let bytes = read_texture(dir, p).with_context(|| format!("layer {}", l.name))?;
-            let name = texture_file_name(&bytes, p);
-            let to = out.join(&name);
-            if !to.exists() {
-                std::fs::write(&to, &bytes).with_context(|| format!("writing {}", to.display()))?;
-            }
-            Ok(Some(name))
+        let mut tex = |what: &str, p: &Option<String>| -> Option<String> {
+            let p = p.as_deref()?;
+            export_texture(dir, p, out)
+                .map_err(|e| {
+                    warnings.push(format!(
+                        "Layer {}: the {what} texture was left out ({e:#}).",
+                        l.name
+                    ))
+                })
+                .ok()
+        };
+        let albedo = tex("colour", &l.albedo);
+        let normal = tex("normal", &l.normal);
+        let roughness = tex("roughness", &l.roughness);
+        let fallback = match albedo {
+            Some(_) => fallback(l, dir),
+            None => NO_ALBEDO,
         };
         layers.push(tir_ue::MaterialLayerSpec {
             name: l.name.clone(),
-            albedo: tex(&l.albedo)?,
-            normal: tex(&l.normal)?,
-            roughness: tex(&l.roughness)?,
+            albedo,
+            normal,
+            roughness,
             tiling_m: l.tiling_m,
             tint: l.tint,
             roughness_scale: l.roughness_scale,
             blend: l.blend,
             sharpness: l.sharpness,
-            fallback: fallback(l, dir).map(linear_to_srgb),
+            fallback: fallback.map(linear_to_srgb),
         });
     }
-    Ok(tir_ue::MaterialSpec {
-        version: tir_ue::MATERIAL_SPEC_VERSION,
-        normal_convention: tir_ue::NORMAL_CONVENTION.into(),
-        layers,
-    })
+    Ok((
+        tir_ue::MaterialSpec {
+            version: tir_ue::MATERIAL_SPEC_VERSION,
+            normal_convention: tir_ue::NORMAL_CONVENTION.into(),
+            layers,
+        },
+        warnings,
+    ))
 }
 
 /// The preview colour: each layer's mean colour times its tint, blended by `w`.
@@ -489,7 +568,8 @@ mod tests {
         let mut m = Materials::starter();
         m.layers[0].roughness = Some("materials/mine.PNG".into());
         m.layers[1].roughness = Some("materials/copy.png".into());
-        let spec = export(&m, Some(proj.path()), out.path()).unwrap();
+        let (spec, warnings) = export(&m, Some(proj.path()), out.path()).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
         let r0 = spec.layers[0].roughness.clone().unwrap();
         assert_eq!(spec.layers[1].roughness.as_ref(), Some(&r0));
         assert_eq!(r0, format!("tex-{}.png", content_hash(b"same bytes")));
@@ -515,15 +595,81 @@ mod tests {
             "{s:?} {r:?}"
         );
         assert!((r[0] - r[2]).abs() < 0.1, "{r:?}");
-        // Paths outside the project are refused.
-        m.layers[0].albedo = Some("../../etc/passwd".into());
-        assert!(export(&m, Some(proj.path()), out.path()).is_err());
-        m.layers[0].albedo = Some("/etc/hosts".into());
-        assert!(export(&m, Some(proj.path()), out.path()).is_err());
-        // Only the formats Unreal's side imports.
-        std::fs::write(proj.path().join("materials/a.tif"), b"x").unwrap();
-        m.layers[0].albedo = Some("materials/a.tif".into());
-        assert!(export(&m, Some(proj.path()), out.path()).is_err());
+    }
+
+    /// A real PNG of one colour.
+    fn png(rgb: [u8; 3]) -> Vec<u8> {
+        let mut b = std::io::Cursor::new(vec![]);
+        image::RgbImage::from_pixel(4, 4, image::Rgb(rgb))
+            .write_to(&mut b, image::ImageFormat::Png)
+            .unwrap();
+        b.into_inner()
+    }
+
+    #[test]
+    fn textures_outside_the_project_are_left_out_not_read() {
+        // root/proj.tir is the project; root/secret.png sits beside it, outside.
+        let root = tempfile::tempdir().unwrap();
+        let proj = root.path().join("proj.tir");
+        std::fs::create_dir_all(proj.join("materials")).unwrap();
+        let secret = root.path().join("secret.png");
+        std::fs::write(&secret, png([200, 0, 0])).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&secret, proj.join("materials/link.png")).unwrap();
+        let mut outside = vec!["../secret.png".to_string(), secret.display().to_string()];
+        if cfg!(unix) {
+            outside.push("materials/link.png".into());
+        }
+        // Missing, and not a format Unreal's side imports.
+        std::fs::write(proj.join("materials/a.tif"), b"x").unwrap();
+        let refused = outside
+            .iter()
+            .cloned()
+            .chain(["materials/gone.png".into(), "materials/a.tif".into()]);
+        for p in refused {
+            let out = tempfile::tempdir().unwrap();
+            let mut m = Materials::starter();
+            m.layers[0].albedo = Some(p.clone());
+            let (spec, warnings) = export(&m, Some(&proj), out.path()).unwrap();
+            assert_eq!(spec.layers[0].albedo, None, "{p}");
+            assert_eq!(
+                spec.layers[0].fallback,
+                NO_ALBEDO.map(linear_to_srgb),
+                "{p}"
+            );
+            assert!(
+                warnings.len() == 1 && warnings[0].contains("Layer Grass: the colour texture"),
+                "{p}: {warnings:?}"
+            );
+            // The rest of the material still goes.
+            assert!(spec.layers[0].normal.is_some() && spec.layers[1].albedo.is_some());
+            for e in std::fs::read_dir(out.path()).unwrap() {
+                let b = std::fs::read(e.unwrap().path()).unwrap();
+                assert_ne!(b, png([200, 0, 0]), "{p}: the outside file was copied");
+            }
+        }
+    }
+
+    #[test]
+    fn texture_colours_are_cached_per_file_version() {
+        let proj = tempfile::tempdir().unwrap();
+        let f = proj.path().join("materials/c.png");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let (red, blue) = (png([255, 0, 0]), png([0, 0, 255]));
+        assert_eq!(red.len(), blue.len());
+        std::fs::write(&f, &red).unwrap();
+        let when = std::fs::metadata(&f).unwrap().modified().unwrap();
+        let mean = || texture_mean(Some(proj.path()), "materials/c.png").unwrap();
+        assert!(mean()[0] > 0.9);
+        // Same path, size and time: the cached colour, without reading the file.
+        std::fs::write(&f, &blue).unwrap();
+        let file = std::fs::File::options().write(true).open(&f).unwrap();
+        file.set_modified(when).unwrap();
+        assert!(mean()[0] > 0.9);
+        // A newer file is read again.
+        file.set_modified(when + std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(mean()[2] > 0.9 && mean()[0] < 0.1);
     }
 
     #[test]

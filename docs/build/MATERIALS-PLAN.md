@@ -27,7 +27,7 @@ Written 30 Oct 2026 from the owner's request:
 
 ```toml
 [[layer]]
-name = "Grass"                 # paint layer name in Unreal (plain name)
+name = "Grass"                 # paint layer name in Unreal: ASCII letters, digits and _ only
 mask = { surface = ["Grass", "Soil", "Riverbed", "Sand"] }   # or { node = 12, pin = 0 }
 albedo = "materials/grass_albedo.jpg"      # project-relative, confined to the project folder
 normal = "materials/grass_normal.png"      # optional
@@ -52,7 +52,11 @@ sharpness = 0.5                # height blend contrast, 0..1
 - Textures are copied into `<project>/materials/` when picked, so the project folder stays portable. Paths are confined like `resolve_project_path`.
 - The starter pack is embedded in the app and copied in on first use.
 
-**Tiling and other values** are in world units: `tiling_m` is in metres. The tint is linear.
+**Tiling and other values** are in world units: `tiling_m` is in metres, at least 0.05 (`MIN_TILING_M` on both sides; a float32 0.05 widens to just above it). The tint is linear.
+
+**Layer names** follow one rule on both sides (`plain_name` in Tír, `layer_name_ok` in `tir_import.py`): ASCII letters, digits and `_`, up to 32 characters from Tír (Unreal accepts 64). The panel turns typed spaces and `-` into `_` as you type, says why other characters went, and uses the name on Enter or when the field loses focus. Generated names are `Layer_4`, and a clash becomes `Grass_2`.
+
+**A `materials.toml` that cannot be read** does not stop the project opening: it opens without a material, the status line says why, and saving leaves the file alone until a new material replaces it.
 
 ## Push sidecar (contract between Tír and Unreal)
 
@@ -72,7 +76,8 @@ sharpness = 0.5                # height blend contrast, 0..1
 
 - Texture files are written into the push folder, named by content hash (`tex-<sha256-16>.<ext>`). Unreal imports a hash once and reuses it after that.
 - Every material layer name is also a weight-blended paint layer in the same push. `fallback` is the mean albedo colour, used when a layer has no albedo.
-- `version` is exactly 1; Unreal refuses any other version.
+- `version` is the integer 1 (not `true`, not `1.0`); Unreal refuses anything else.
+- Texture entries are plain file names in the push folder, never paths. A texture Tír cannot send (missing, outside the project folder, not PNG/JPG/TGA) is left out with a warning in the push report; its layer shows its plain colour and the rest of the push goes ahead. An untitled copy reads its textures from its staging folder, and Save As copies `materials/` along.
 - **`fallback` is sRGB (0–1)**, as a colour picker shows it; Unreal converts it to linear (^2.2). `tint` stays linear.
 - **`normal_convention`** is one field for the whole material: `"directx"` (the default when absent) or `"opengl"`, for which Unreal flips the green channel. Tír writes `"directx"`: the starter normals are DirectX already, and a student's own normal map is sent as it is.
 - Texture file names match `tex-<stem>.(png|jpg|jpeg|tga)`, the stem being letters, digits, `-` and `_`. Tír only accepts textures with those extensions.
@@ -85,17 +90,20 @@ sharpness = 0.5                # height blend contrast, 0..1
   - texture parameters `<L> Albedo`, `<L> Normal` and `<L> Roughness`, using shared wrap samplers so 8 layers fit;
   - `LandscapeLayerCoords` driven by `<L> Tiling (m)`;
   - scalars `<L> Roughness` and `<L> Sharpness`, and the vector `<L> Tint`.
-- A Landscape Layer Blend combines the layers, as weight blend or height blend.
-- The base material is built once per structure. A new structure gives a new base.
+- A Landscape Layer Blend combines the layers, as weight blend or height blend. Where the paint layers' weights add up to less than 1 (an import gap), the first layer fills the rest, so nothing renders black.
+- Every patch texture (height and weightmaps) is waited on until it is built (real size, not the editor's 32 × 32 placeholder) before the patch uses it; one still building after 120 s is used anyway and the ack warns that its layer may be empty.
+- The base material is built once per structure. A new structure gives a new base. A build that fails part-way is deleted, so the next push builds it again rather than reusing half a material.
 
-**Instance** `/Game/Tir/Materials/MI_Tir_<landscape label>`, whose parent is the matching base.
+**Instance** `/Game/Tir/Materials/MI_Tir_<landscape label>_<hash>`, whose parent is the matching base. `<hash>` is 6 hex digits of the landscape actor's path, so two landscapes with the same label get their own instance. A landscape still using an instance from before the hash (`MI_Tir_<label>`) gets a copy of it, with the student's values and Tír's last-sent tags.
 - Tír always sets the textures.
 - For tiling, tint, roughness and sharpness, Tír sets a parameter only if the instance's value still equals what Tír sent last time. The last-sent values are stored as asset metadata tags. A value the student changed in Unreal is never overwritten, and the ack warns that the student's value was kept.
+- When Tír sets a value it always writes the instance's own override, even if it equals the parent's default, so a later change of base cannot move it.
 
-**Textures** are imported to `/Game/Tir/Materials/Textures/`. Normal maps get normal-map compression, and roughness maps are linear (no sRGB).
+**Textures** are imported to `/Game/Tir/Materials/Textures/T_tex_<hash>_<C|N|R>`, one asset per file and role, so one file used as colour and as roughness gets the right settings for each. Normal maps get normal-map compression, and roughness maps are linear (no sRGB).
 
 **Assigning the material**
 - The landscape gets the instance when it has no material or already has a Tír material.
+- A push without a material block switches a Tír textured material back to the simple `M_TirLayers` (the seven surface layers), and the ack says so.
 - Otherwise its own material is kept, with the existing warning, which now names the layers its blend needs.
 
 **Headless test:** `scripts/ue-bridge-test.sh` gains a material check:

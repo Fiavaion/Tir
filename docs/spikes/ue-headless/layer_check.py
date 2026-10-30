@@ -63,7 +63,8 @@ def heights(folder, n=5):
 
 def check(folder, expected_names=None, tag="TIRBR"):
     """{ok, layers: {name: stats}, target_layers, material}. ok needs every layer within 0.2 mean absolute
-    difference, cells the weightmap calls "mostly this layer" (> 0.7) above 0.4, and some weight somewhere."""
+    difference, cells the weightmap calls "mostly this layer" (> 0.7) above 0.4, any layer with weight in its
+    weightmap (> 0.05 at a sample) reading some weight back, and some weight somewhere."""
     out = {"ok": False, "layers": {}}
     try:
         latest = json.load(open(os.path.join(folder, "latest.json")))
@@ -83,11 +84,14 @@ def check(folder, expected_names=None, tag="TIRBR"):
             diff = sum(abs(a - b) for a, b in zip(want, got[l["name"]])) / len(want)
             strong = [g for a, g in zip(want, got[l["name"]]) if a > 0.7]
             held = all(g > 0.4 for g in strong)
+            # A layer that reads all zero where its weightmap has weight never arrived. Thin mask layers
+            # (Flow, Deposit) stay under the mean-difference bar even then, so check it on its own.
+            arrived = max(got[l["name"]]) > 0 or max(want) <= 0.05
             out["layers"][l["name"]] = {"mean_abs_diff": round(diff, 3), "max_got": max(got[l["name"]]),
-                                        "strong_cells": len(strong), "strong_held": held}
+                                        "strong_cells": len(strong), "strong_held": held, "arrived": arrived}
             unreal.log("%s layer %s: png %s" % (tag, l["name"], [round(v, 2) for v in want]))
             unreal.log("%s layer %s: ue  %s" % (tag, l["name"], got[l["name"]]))
-            good = good and diff < 0.2 and held
+            good = good and diff < 0.2 and held and arrived
         out["ok"] = good and any(v["max_got"] > 0 for v in out["layers"].values())
         out["target_layers"] = [str(x) for x in land.get_target_layer_names()]
         mat = land.get_editor_property("landscape_material")

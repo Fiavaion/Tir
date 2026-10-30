@@ -3715,6 +3715,7 @@ dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+ "tempfile",
  "tir-core",
 ]
 

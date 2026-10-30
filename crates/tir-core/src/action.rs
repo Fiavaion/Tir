@@ -329,9 +329,17 @@ pub struct History {
     pub log: Vec<LogEntry>,
     #[serde(skip)]
     started: Option<std::time::Instant>,
+    /// The next action starts its own undo step even if it could merge (see [`Self::seal`]).
+    #[serde(skip)]
+    sealed: bool,
 }
 
 impl History {
+    /// End the current drag: the next action is its own undo step.
+    pub fn seal(&mut self) {
+        self.sealed = true;
+    }
+
     pub fn new() -> Self {
         History {
             started: Some(std::time::Instant::now()),
@@ -368,57 +376,59 @@ impl History {
         caption: &str,
     ) -> Result<(), GraphError> {
         apply_action(g, promoted, materials, &action)?;
+        let sealed = std::mem::take(&mut self.sealed);
         // Coalesce consecutive edits of the same parameter (slider drags) into one undo step.
-        let coalesced = match (self.undo.last_mut(), &action) {
-            (
-                Some(Action::SetParam {
-                    node, name, new, ..
-                }),
-                Action::SetParam {
-                    node: n2,
-                    name: nm2,
-                    new: v2,
-                    ..
-                },
-            ) if node == n2 && name == nm2 && self.redo.is_empty() => {
-                *new = v2.clone();
-                true
-            }
-            (
-                Some(Action::MoveNode { node, new, .. }),
-                Action::MoveNode {
-                    node: n2, new: p2, ..
-                },
-            ) if node == n2 && self.redo.is_empty() => {
-                *new = *p2;
-                true
-            }
-            // Only edits of the same kind (two renames, two moves) coalesce, so a move cannot
-            // swallow an earlier rename or collapse into its undo step.
-            (Some(Action::SetGroup { old, new }), Action::SetGroup { old: o2, new: g2 })
-                if new.id == g2.id
-                    && self.redo.is_empty()
-                    && group_fields(old, new) == group_fields(o2, g2) =>
-            {
-                *new = g2.clone();
-                true
-            }
-            // Dragging one material setting is one step, as dragging a node's slider is.
-            (
-                Some(Action::SetMaterials {
-                    old: Some(a),
-                    new: Some(b),
-                }),
-                Action::SetMaterials {
-                    old: Some(b2),
-                    new: Some(c),
-                },
-            ) if b == b2 && self.redo.is_empty() && Materials::same_edit(a, b, c) => {
-                *b = c.clone();
-                true
-            }
-            _ => false,
-        };
+        let coalesced = !sealed
+            && match (self.undo.last_mut(), &action) {
+                (
+                    Some(Action::SetParam {
+                        node, name, new, ..
+                    }),
+                    Action::SetParam {
+                        node: n2,
+                        name: nm2,
+                        new: v2,
+                        ..
+                    },
+                ) if node == n2 && name == nm2 && self.redo.is_empty() => {
+                    *new = v2.clone();
+                    true
+                }
+                (
+                    Some(Action::MoveNode { node, new, .. }),
+                    Action::MoveNode {
+                        node: n2, new: p2, ..
+                    },
+                ) if node == n2 && self.redo.is_empty() => {
+                    *new = *p2;
+                    true
+                }
+                // Only edits of the same kind (two renames, two moves) coalesce, so a move cannot
+                // swallow an earlier rename or collapse into its undo step.
+                (Some(Action::SetGroup { old, new }), Action::SetGroup { old: o2, new: g2 })
+                    if new.id == g2.id
+                        && self.redo.is_empty()
+                        && group_fields(old, new) == group_fields(o2, g2) =>
+                {
+                    *new = g2.clone();
+                    true
+                }
+                // Dragging one material setting is one step, as dragging a node's slider is.
+                (
+                    Some(Action::SetMaterials {
+                        old: Some(a),
+                        new: Some(b),
+                    }),
+                    Action::SetMaterials {
+                        old: Some(b2),
+                        new: Some(c),
+                    },
+                ) if b == b2 && self.redo.is_empty() && Materials::same_edit(a, b, c) => {
+                    *b = c.clone();
+                    true
+                }
+                _ => false,
+            };
         // Coalesce the log too, so a drag is one entry and `compact` stays consistent with
         // the undo stack.
         if coalesced && let Some(last) = self.log.last_mut() {
@@ -955,6 +965,30 @@ mod tests {
         }
         assert_eq!(replayed, Some(added));
         assert_eq!(rg, graph);
+    }
+
+    #[test]
+    fn a_sealed_history_starts_a_new_step() {
+        let mut g = Graph::new();
+        let mut h = History::new();
+        let (mut promoted, mut materials) = (vec![], Some(Materials::starter()));
+        // Two separate drags of the same tiling: two undo steps.
+        for t in [5.0, 6.0, 7.0, 8.0] {
+            if t == 7.0 {
+                h.seal();
+            }
+            let mut m = materials.clone().unwrap();
+            m.layers[0].tiling_m = t;
+            let a = Action::SetMaterials {
+                old: materials.clone(),
+                new: Some(m),
+            };
+            h.apply_in(&mut g, &mut promoted, &mut materials, a, "")
+                .unwrap();
+        }
+        assert_eq!(h.log.len(), 2);
+        assert!(h.undo_in(&mut g, &mut promoted, &mut materials).unwrap());
+        assert_eq!(materials.as_ref().unwrap().layers[0].tiling_m, 6.0);
     }
 
     #[test]

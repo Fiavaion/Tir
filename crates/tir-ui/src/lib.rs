@@ -440,11 +440,20 @@ impl Core {
         });
     }
 
-    /// Replace the landscape material as one undo step (a drag of one setting merges into
-    /// one); nothing happens when it is unchanged.
+    /// Replace the landscape material as its own undo step; nothing happens when it is
+    /// unchanged.
     pub fn set_materials(&mut self, new: Option<tir_core::Materials>) {
+        self.edit_materials(new, false);
+    }
+
+    /// Replace the landscape material. With `continues_drag` (the pointer is still down on the
+    /// same slider) it merges into the previous step when that changed the same setting.
+    pub fn edit_materials(&mut self, new: Option<tir_core::Materials>, continues_drag: bool) {
         if new == self.project.materials {
             return;
+        }
+        if !continues_drag {
+            self.project.history.seal();
         }
         self.apply(Action::SetMaterials {
             old: self.project.materials.clone(),
@@ -544,6 +553,12 @@ impl Core {
         self.load_count += 1;
         self.structure_rev += 1;
         self.cook_rev += 1;
+        if let Some(e) = &self.project.materials_error {
+            self.status = format!(
+                "The landscape material could not be read, so it is off ({e}). \
+                 materials.toml is left as it is: fix it and reopen the project."
+            );
+        }
     }
 }
 
@@ -898,10 +913,15 @@ impl TirApp {
             if d.extension().is_none_or(|e| e != "tir") {
                 d.set_extension("tir");
             }
+            let old = self.core.project.dir.clone();
             match self.core.project.save(&d) {
                 Ok(()) => {
                     self.core.mark_saved();
                     self.core.status = format!("Saved {}", d.display());
+                    if let Err(e) = presets::carry_files(old.as_deref(), &d) {
+                        self.core.status =
+                            format!("Saved, but the textures and assets were not copied: {e}");
+                    }
                     self.finish_staged_save(&d);
                     self.recent = recent::remember(&d);
                     return true;

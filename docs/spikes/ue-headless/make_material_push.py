@@ -2,7 +2,8 @@
 # Usage: python3 make_material_push.py <bridge folder>
 # Copies the latest push into <bridge>/mat-1 and <bridge>/mat-2 and adds a 3-layer ue.material block with small
 # generated textures named by content hash (tex-<sha256-16>.<ext>), as Tir writes them. mat-2 differs from
-# mat-1 only in its tiling values. Plain Python, no dependencies.
+# mat-1 only in its tiling values. Rock uses one file as its colour and its roughness. mat-3 is the same push
+# with no material block (the student stopped using a material in Tir). Plain Python, no dependencies.
 import hashlib
 import json
 import os
@@ -49,7 +50,7 @@ def material(t, grass_tiling, rock_tiling):
             {"name": "Grass", "albedo": t["grass_albedo"], "normal": t["grass_normal"], "roughness": t["grass_rough"],
              "tiling_m": grass_tiling, "tint": [1.0, 1.0, 1.0], "roughness_scale": 1.0, "blend": "weight",
              "sharpness": 0.5, "fallback": [0.22, 0.36, 0.12]},
-            {"name": "Rock", "albedo": t["rock_albedo"], "normal": t["rock_normal"], "roughness": None,
+            {"name": "Rock", "albedo": t["rock_albedo"], "normal": t["rock_normal"], "roughness": t["rock_albedo"],
              "tiling_m": rock_tiling, "tint": [0.9, 0.9, 0.9], "roughness_scale": 0.8, "blend": "height",
              "sharpness": 0.6, "fallback": [0.34, 0.31, 0.28]},
             # No textures at all: fallback colour, flat normal, constant roughness.
@@ -74,6 +75,10 @@ def main():
         with open(os.path.join(dst, os.path.basename(src_side)), "w") as fh:
             json.dump(meta, fh, indent=1)
         print("material push %s: Grass tiling %g m, Rock tiling %g m" % (dst, grass, rock))
+    dst = os.path.join(bridge, "mat-3")
+    shutil.rmtree(dst, ignore_errors=True)
+    shutil.copytree(src, dst)
+    print("material push %s: no material block" % dst)
 
 
 if __name__ == "__main__":

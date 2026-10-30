@@ -283,6 +283,11 @@ fn main() -> Result<()> {
             ignore_memory,
         } => {
             let mut p = Project::load(&project)?;
+            if let Some(e) = &p.materials_error {
+                eprintln!(
+                    "warning: the landscape material could not be read and is left out ({e})"
+                );
+            }
             if starter_material && p.materials.is_none() {
                 p.materials = Some(tir_core::Materials::starter());
             }
@@ -323,6 +328,9 @@ fn main() -> Result<()> {
             if !rep.layers.is_empty() {
                 println!("layers  {}", rep.layers.join(", "));
             }
+            for w in &rep.warnings {
+                eprintln!("warning: {w}");
+            }
             println!("notes   {}", rep.cheat_sheet_path.display());
             if let Ok(b) = tir_cli::estimate_build_bytes(&p.graph, &engine, res, !no_layers) {
                 println!(
@@ -341,6 +349,11 @@ fn main() -> Result<()> {
             starter_material,
         } => {
             let mut p = Project::load(&project)?;
+            if let Some(e) = &p.materials_error {
+                eprintln!(
+                    "warning: the landscape material could not be read and is left out ({e})"
+                );
+            }
             if starter_material && p.materials.is_none() {
                 p.materials = Some(tir_core::Materials::starter());
             }
@@ -368,6 +381,9 @@ fn main() -> Result<()> {
             );
             if !rep.layers.is_empty() {
                 println!("material layers: {}", rep.layers.join(", "));
+            }
+            for w in &rep.warnings {
+                eprintln!("warning: {w}");
             }
             println!("in Unreal's Python console once:");
             println!("  {}", tir_ue::console_command(&rep.bridge_dir));

@@ -37,6 +37,8 @@ pub struct BuildReport {
     pub seconds: f64,
     pub backend: String,
     pub nodes_cooked: usize,
+    /// What was left out of an otherwise good build (a texture that could not be read).
+    pub warnings: Vec<String>,
 }
 
 pub fn make_engine(cpu: bool) -> Engine {
@@ -219,13 +221,16 @@ pub fn build(
         sidecar.height_max_m,
         &project.meta.ue.edit_layer,
     );
+    let mut warnings = vec![];
     if opts.layers {
         // A material's layers replace the surface model's; its extra masks still go.
         let images = match &project.materials {
             Some(m) => {
                 let surface = layers::surface_layers(&graph, engine, &cooked, colour_node, height)?;
                 let w = materials::weights(m, &surface, &cooked, height.data.len());
-                imp.material = Some(materials::export(m, dir, &opts.out)?);
+                let (spec, left_out) = materials::export(m, dir, &opts.out)?;
+                imp.material = Some(spec);
+                warnings = left_out;
                 materials::paint_layers(m, &w, surface)
             }
             None => layers::paint_layers(&graph, engine, &cooked, colour_node, height)?,
@@ -272,6 +277,7 @@ pub fn build(
             .map(|b| b.name().to_string())
             .unwrap_or_else(|| "cpu".into()),
         nodes_cooked: stats.cooked,
+        warnings,
     })
 }
 
@@ -283,6 +289,8 @@ pub struct PushReport {
     pub res: u32,
     /// Paint layers sent with the push.
     pub layers: Vec<String>,
+    /// What was left out of the push (see [`BuildReport::warnings`]).
+    pub warnings: Vec<String>,
 }
 
 /// The `send_to_unreal` node's settings, if the graph has one: (layer, resolution).
@@ -369,6 +377,7 @@ pub fn push(
         seconds: t0.elapsed().as_secs_f64(),
         res,
         layers: rep.layers,
+        warnings: rep.warnings,
     })
 }
 

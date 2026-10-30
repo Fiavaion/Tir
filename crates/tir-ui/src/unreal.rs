@@ -3,7 +3,9 @@
 
 use crate::TirApp;
 use egui::Context;
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
+use tir_project::Project;
 
 pub struct UnrealState {
     pub open: bool,
@@ -57,11 +59,37 @@ impl UnrealState {
     }
 }
 
+/// The open project as a worker builds or pushes it: an untitled copy reads its textures and
+/// assets from its staging folder until it is saved.
+pub(crate) fn build_copy(project: &Project, staging: Option<PathBuf>) -> Project {
+    let mut p = project.clone();
+    if p.dir.is_none() {
+        p.dir = staging;
+    }
+    p
+}
+
+/// "Push 3 (1009²) written in 2.1 s", then anything left out of it.
+fn push_summary(rep: &tir_cli::PushReport) -> String {
+    let mut s = format!(
+        "Push {} ({}²) written in {:.1} s",
+        rep.seq, rep.res, rep.seconds
+    );
+    for w in &rep.warnings {
+        s.push_str("\n⚠ ");
+        s.push_str(w);
+    }
+    s
+}
+
 fn start_push(app: &mut TirApp) {
     if app.unreal.running.is_some() {
         return;
     }
-    let project = app.core.project.clone();
+    let project = build_copy(
+        &app.core.project,
+        app.presets.staging_dir(app.core.load_count),
+    );
     let engine = app.engine.clone();
     let (res, layer, fit, layers) = (
         app.unreal.res,
@@ -97,10 +125,7 @@ pub fn tick(app: &mut TirApp, ctx: &Context) {
         app.unreal.running = None;
         match r {
             Ok(rep) => {
-                app.unreal.last = format!(
-                    "Push {} ({}²) written in {:.1} s",
-                    rep.seq, rep.res, rep.seconds
-                );
+                app.unreal.last = push_summary(&rep);
                 app.unreal.last_seq = Some(rep.seq);
             }
             Err(e) => app.unreal.last = format!("Push failed: {e}"),
@@ -286,4 +311,65 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
             }
         });
     app.unreal.open = open;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An untitled copy's own texture lives in its staging folder: the push must send it,
+    /// not leave it out.
+    #[test]
+    fn an_untitled_copy_pushes_the_textures_in_its_staging_folder() {
+        let staging = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(staging.path().join("materials")).unwrap();
+        let mut b = std::io::Cursor::new(vec![]);
+        image::RgbImage::from_pixel(4, 4, image::Rgb([10, 200, 30]))
+            .write_to(&mut b, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = b.into_inner();
+        std::fs::write(staging.path().join("materials/moss.png"), &bytes).unwrap();
+        let mut p = Project::new("Untitled");
+        let mut m = tir_core::Materials::starter();
+        m.layers[0].albedo = Some("materials/moss.png".into());
+        p.materials = Some(m);
+        let copy = build_copy(&p, Some(staging.path().to_path_buf()));
+        let (spec, warnings) = tir_cli::materials::export(
+            copy.materials.as_ref().unwrap(),
+            copy.dir.as_deref(),
+            out.path(),
+        )
+        .unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            spec.layers[0].albedo.as_deref(),
+            Some(tir_cli::materials::texture_file_name(&bytes, "moss.png").as_str())
+        );
+        // A saved project keeps its own folder.
+        let mut saved = p.clone();
+        saved.dir = Some(out.path().to_path_buf());
+        assert_eq!(
+            build_copy(&saved, Some(staging.path().into())).dir,
+            saved.dir
+        );
+    }
+
+    #[test]
+    fn a_push_lists_what_it_left_out() {
+        let rep = tir_cli::PushReport {
+            seq: 3,
+            bridge_dir: PathBuf::new(),
+            height_path: PathBuf::new(),
+            seconds: 1.0,
+            res: 505,
+            layers: vec![],
+            warnings: vec!["Layer Rock: the colour texture was left out.".into()],
+        };
+        let s = push_summary(&rep);
+        assert!(
+            s.starts_with("Push 3 (505²)") && s.contains("Layer Rock"),
+            "{s}"
+        );
+    }
 }

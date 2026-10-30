@@ -231,6 +231,9 @@ pub struct Project {
     pub promoted: Vec<Promoted>,
     /// The landscape material (`materials.toml`); `None` when the project has none.
     pub materials: Option<Materials>,
+    /// Why `materials.toml` could not be read at load. The project opens without a material,
+    /// and saving leaves the file alone until a new material replaces it.
+    pub materials_error: Option<String>,
     pub history: History,
 }
 
@@ -298,7 +301,10 @@ impl Project {
             Some(m) => {
                 std::fs::write(&mat, materials_to_toml(m)?)?;
                 starter::install(dir, m)?;
+                self.materials_error = None;
             }
+            // A file that could not be read is kept for the student to fix.
+            None if self.materials_error.is_some() && self.dir.as_deref() == Some(dir) => {}
             // Removing the material removes its file; the textures stay in materials/.
             None if mat.exists() => std::fs::remove_file(&mat)?,
             None => {}
@@ -319,9 +325,14 @@ impl Project {
             Ok(s) => toml::from_str(&s).context("promoted.toml")?,
             Err(_) => PromotedDoc::default(),
         };
-        let materials = match std::fs::read_to_string(dir.join("materials.toml")) {
-            Ok(s) => materials_from_toml(&s)?,
-            Err(_) => None,
+        // A broken material must not lock the student out of their terrain.
+        let (materials, materials_error) = match std::fs::read_to_string(dir.join("materials.toml"))
+            .map(|s| materials_from_toml(&s))
+        {
+            Ok(Ok(m)) => (m, None),
+            Ok(Err(e)) => (None, Some(format!("{e:#}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
+            Err(e) => (None, Some(format!("materials.toml: {e}"))),
         };
         let mut history = History::new();
         if let Ok(s) = std::fs::read_to_string(dir.join("history.jsonl")) {
@@ -338,6 +349,7 @@ impl Project {
             graph: graph.into(),
             promoted: promoted.sliders,
             materials,
+            materials_error,
             history,
         })
     }
@@ -659,6 +671,36 @@ mask = { node = 12, pin = 0 }
         q.save(dir.path()).unwrap();
         assert!(!dir.path().join("materials.toml").exists());
         assert_eq!(Project::load(dir.path()).unwrap().materials, None);
+    }
+
+    #[test]
+    fn a_broken_material_file_does_not_stop_the_project_or_get_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.save(dir.path()).unwrap();
+        let mat = dir.path().join("materials.toml");
+        let broken = "[[layer]]\nname = \"Grass\"\ntiling_m = \"four\"\n";
+        std::fs::write(&mat, broken).unwrap();
+        let mut q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.graph_toml().unwrap(), p.graph_toml().unwrap());
+        assert_eq!(q.materials, None);
+        assert!(
+            q.materials_error
+                .as_deref()
+                .unwrap()
+                .contains("materials.toml"),
+            "{:?}",
+            q.materials_error
+        );
+        // Saving keeps the file as it was.
+        q.save(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&mat).unwrap(), broken);
+        // A new material replaces it.
+        q.materials = Some(Materials::starter());
+        q.save(dir.path()).unwrap();
+        assert!(q.materials_error.is_none());
+        let r = Project::load(dir.path()).unwrap();
+        assert_eq!(r.materials, Some(Materials::starter()));
     }
 
     #[test]

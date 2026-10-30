@@ -150,7 +150,8 @@ try:
                                        l["roughness_scale"])
         for role, pn in (("albedo", "Albedo"), ("normal", "Normal"), ("roughness", "Roughness Map")):
             t = mel.get_material_instance_texture_parameter_value(mi, "%s %s" % (nm, pn))
-            want = "T_" + os.path.splitext(l[role])[0].replace("-", "_") if l.get(role) else None
+            want = "T_%s_%s" % (os.path.splitext(l[role])[0].replace("-", "_"), tir_import.ROLE_SUFFIX[role]) \
+                if l.get(role) else None
             params["%s %s" % (nm, pn)] = (t.get_name() if t else None, want)
     q = mel.get_material_instance_vector_parameter_value(mi, tir_import.QUAD_PARAM)
     s = land.get_actor_transform().scale3d

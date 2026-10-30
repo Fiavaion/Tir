@@ -1,5 +1,5 @@
 # Headless check of the textured landscape material (sidecar ue.material). Loads a level with a Landscape and
-# imports two hand-made pushes from the bridge folder TIR_BRIDGE (mat-1, mat-2, written by
+# imports three hand-made pushes from the bridge folder TIR_BRIDGE (mat-1, mat-2, mat-3 without a material, written by
 # make_material_push.py). Between them it plays the student: changes Rock Tiling (m) on the instance.
 # Writes material-check.json: {ok, checks: {name: bool}, ...}.
 import os, sys, json
@@ -47,7 +47,8 @@ try:
     tex1 = assets(tir_import.TEX_DIR, "T_tex_")
     out["bases"], out["textures"] = bases, tex1
     checks["one base material"] = len(bases) == 1
-    checks["five textures imported"] = len(tex1) == 5
+    # Five files; Rock's colour file is also its roughness, so it is two assets (one per role).
+    checks["six textures imported"] = len(tex1) == 6
     checks["instance exists"] = eal.does_asset_exist(mi_path)
     mi = eal.load_asset(mi_path)
     base = eal.load_asset("%s/%s" % (tir_import.MAT_DIR, bases[0])) if bases else None
@@ -59,7 +60,12 @@ try:
     out["scalar_params"] = sorted(str(n) for n in mel.get_scalar_parameter_names(mi))
     out["vector_params"] = sorted(str(n) for n in mel.get_vector_parameter_names(mi))
     checks["texture params"] = out["texture_params"] == sorted(
-        ["Grass Albedo", "Grass Normal", "Grass Roughness Map", "Rock Albedo", "Rock Normal"])
+        ["Grass Albedo", "Grass Normal", "Grass Roughness Map", "Rock Albedo", "Rock Normal", "Rock Roughness Map"])
+    r_alb = mel.get_material_instance_texture_parameter_value(mi, "Rock Albedo")
+    r_rgh = mel.get_material_instance_texture_parameter_value(mi, "Rock Roughness Map")
+    checks["one file as colour and roughness: two assets, each set for its role"] = \
+        r_alb is not None and r_rgh is not None and r_alb != r_rgh and r_alb.get_editor_property("srgb") and \
+        not r_rgh.get_editor_property("srgb")
     checks["scalar params"] = set(["Grass Tiling (m)", "Rock Tiling (m)", "Soil Tiling (m)", "Grass Roughness",
                                    "Rock Roughness", "Soil Roughness", "Rock Sharpness"]) <= set(out["scalar_params"])
     checks["vector params"] = set(["Grass Tint", "Rock Tint", "Soil Tint", "Soil Colour",
@@ -103,6 +109,17 @@ try:
     stats = mel.get_statistics(base)
     out["base_stats"] = str(stats)
     checks["base material compiles"] = stats.get_editor_property("num_pixel_shader_instructions") > 0
+    # The student stops using a material in Tir: the next push switches back to the simple material.
+    ack3, log3 = push(3)
+    checks["push 3 ok"] = bool(ack3 and ack3.get("ok"))
+    mat = land.get_editor_property("landscape_material")
+    out["push3_material"] = mat.get_path_name() if mat else None
+    checks["no material block: back to M_TirLayers"] = bool(mat) and \
+        mat.get_path_name().split(".")[0] == tir_import.MATERIAL_PATH
+    out["push3_warnings"] = ack3.get("warnings", []) if ack3 else []
+    checks["the ack says it switched back"] = any("switched back" in w for w in out["push3_warnings"])
+    checks["no weightmap still building"] = not any("still building" in w for a in (ack1, ack2, ack3) if a
+                                                   for w in a.get("warnings", []))
 except Exception:
     import traceback
     out["error"] = traceback.format_exc()
