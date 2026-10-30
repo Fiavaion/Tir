@@ -1,5 +1,6 @@
 // Write the solved heights (a + min(0, g) once fluvial_jump has resolved every chain), drop a
-// share of the loosened rock where the channel flattens, and accumulate wear and deposit.
+// share of the loosened rock where the channel flattens, and accumulate deposit (wear is
+// accumulated by fluvial_spread, from the spread change).
 // Mirrors the tail of the per-cell loop in fluvial::fluvial.
 @group(0) @binding(1) var<storage, read> hgt: array<f32>;
 @group(0) @binding(2) var<storage, read> a: array<f32>;
@@ -7,8 +8,7 @@
 @group(0) @binding(4) var<storage, read> rcv: array<u32>;
 @group(0) @binding(5) var<storage, read> dist: array<f32>;
 @group(0) @binding(6) var<storage, read_write> hout: array<f32>;
-@group(0) @binding(7) var<storage, read_write> wear: array<f32>;
-@group(0) @binding(8) var<storage, read_write> deposit: array<f32>;
+@group(0) @binding(7) var<storage, read_write> deposit: array<f32>;
 
 // Height of a cell once its map has been composed down to the outlet.
 fn solved_at(j: u32) -> f32 { return a[j] + min(0.0, g[j]); }
@@ -21,9 +21,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let r = rcv[i];
     if (r == i) {
         // An outlet: its own map (uplift, or a hollow's edge sill cut towards its floor).
-        let o = solved_at(i);
-        if (b > o) { wear[i] += b - o; }
-        hout[i] = o;
+        hout[i] = solved_at(i);
         return;
     }
     let target_h = min(solved_at(r), b);
@@ -35,7 +33,5 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let drop = carry * (1.0 - min(slope / 0.08, 1.0));
     hi += drop * 0.25;
     deposit[i] += drop * 0.25;
-    let d = b - hi;
-    if (d > 0.0) { wear[i] += d; }
     hout[i] = hi;
 }

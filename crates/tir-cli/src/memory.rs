@@ -31,9 +31,9 @@ pub const USABLE_SHARE: f64 = 0.65;
 /// node's outputs, then rounded up.
 fn working_bytes_per_cell(type_id: &str, gpu: bool) -> u64 {
     match (type_id, gpu) {
-        // 19 GPU buffers plus the CPU-side breached surface (Priority-Flood) every few steps.
-        ("erosion", true) => 90,
-        ("erosion", false) => 60,
+        // 20 GPU buffers plus the CPU-side breached surface (Priority-Flood) every few steps.
+        ("erosion", true) => 94,
+        ("erosion", false) => 64,
         ("hydraulic_erode", true) => 125,
         ("hydraulic_erode", false) => 85,
         // CPU only: some twenty arrays for routing, lakes and carving.
@@ -218,8 +218,8 @@ mod tests {
         let big = estimate_build_bytes(&engine, &g, &[out], 8129, 0) - BASE_BYTES;
         let ratio = big as f64 / small as f64;
         assert!((ratio - 64.9).abs() < 0.1, "{ratio}");
-        // CPU erosion at 8129²: its working set, its input and four outputs, 80 B a cell.
-        assert_eq!(big, (80.0 * 8129.0 * 8129.0 * SLACK) as u64);
+        // CPU erosion at 8129²: its working set, its input and four outputs, 84 B a cell.
+        assert_eq!(big, (84.0 * 8129.0 * 8129.0 * SLACK) as u64);
         let (g2, ids2) = chain(&["fractal_noise", "blur"]);
         let plain = estimate_build_bytes(&engine, &g2, &[ids2[1]], 8129, 0);
         assert!(plain < big / 4, "{plain} vs {big}");
