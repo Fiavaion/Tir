@@ -107,7 +107,9 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   meanders use 2000+ m at a 9 km extent.
 - **layer_with_mask**: A where the mask is black, B where it is white. `strength` 0–1 scales
   how much of B shows (1 default); `soften_m` blurs the mask's edge over that many metres
-  (0 default, 50–300 for a natural fade). Mask land before `rivers`, never after it.
+  (0 default, 50–300 for a natural fade). The mask input (2) is optional: left empty it counts
+  as white everywhere, so B covers A (scaled by `strength`; `invert` then shows only A). Mask
+  land before `rivers`, never after it.
 - **change_mask** (in 0 `before`, in 1 `after`): white where the two heights differ by more
   than `threshold_m`, fading in over `edge_m` more. Wire a step's input and output into it to
   get that step's footprint ("where did the erosion or the crater change the land?"), then

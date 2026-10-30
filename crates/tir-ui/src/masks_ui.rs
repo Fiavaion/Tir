@@ -10,21 +10,13 @@ use crate::groups_ui::{self, CanvasView, GroupOp, Item, Rep};
 use crate::{Core, Mode, TirApp};
 use egui::Ui;
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use tir_core::groups::MASK_INPUT;
+pub use tir_core::groups::masking_node;
 use tir_core::{Action, DataKind, Field, Graph, GroupId, NodeId, PinRef, Registry, Value};
 
-/// The `mask` input of Layer With Mask.
-const MASK_INPUT: u16 = 2;
 const LAYER_WITH_MASK: &str = "layer_with_mask";
 pub(crate) const NEEDS_ADVANCED: &str = "Switch to Advanced mode (View menu) to change masks.";
-
-/// The Layer With Mask that masks group `id`: the group's result, when that is a Layer With
-/// Mask directly inside it.
-pub fn masking_node(g: &Graph, id: GroupId) -> Option<NodeId> {
-    let grp = g.groups.get(&id)?;
-    let exit = grp.exit?;
-    let is_mask = g.nodes.get(&exit.node)?.type_id == LAYER_WITH_MASK;
-    (exit.pin == 0 && is_mask && grp.members.contains(&exit.node)).then_some(exit.node)
-}
 
 /// The input pin a masked group shows as its Mask pin.
 pub fn mask_pin(g: &Graph, id: GroupId) -> Option<PinRef> {
@@ -58,6 +50,59 @@ pub fn overlay_for(g: &Graph, reg: &Registry, id: GroupId) -> Option<MaskOverlay
         strength: get("strength").map_or(1.0, |v| v.as_f32()),
         soften_m: get("soften_m").map_or(0.0, |v| v.as_f32()),
     })
+}
+
+/// The Mask view: the overlay wanted for the selected group and the mask cooked for it. Its
+/// revision is separate from `Core::cook_rev`, so showing a mask is never a terrain change
+/// (the Unreal auto-push follows `cook_rev`).
+#[derive(Default)]
+pub struct MaskView {
+    pub overlay: Option<MaskOverlay>,
+    /// Bumps when the overlay changes to one that needs cooking.
+    pub rev: u64,
+    /// The revision a cook was last asked for, and the last one whose mask arrived.
+    pub requested: u64,
+    pub cooked: u64,
+    pub mask: Option<Arc<Field>>,
+}
+
+impl MaskView {
+    /// Show `want` from now on. True when that changed what is shown.
+    pub fn follow(&mut self, want: Option<MaskOverlay>) -> bool {
+        if want == self.overlay {
+            return false;
+        }
+        self.mask = None;
+        if want.is_some() {
+            self.rev += 1;
+        }
+        self.overlay = want;
+        true
+    }
+
+    /// True while the overlay shown has no complete mask cooked for it yet.
+    pub fn needs_cook(&self) -> bool {
+        self.overlay.is_some() && self.cooked != self.rev
+    }
+
+    /// Take the mask a cook sent, if it was cooked for the overlay shown now (`for_overlay`,
+    /// at overlay revision `rev`). A mask cooked for another group or other settings is
+    /// dropped.
+    pub fn accept(
+        &mut self,
+        rev: u64,
+        for_overlay: &Option<MaskOverlay>,
+        mask: Option<Arc<Field>>,
+        partial: bool,
+    ) {
+        if *for_overlay != self.overlay {
+            return;
+        }
+        self.mask = mask;
+        if !partial {
+            self.cooked = rev;
+        }
+    }
 }
 
 /// The mask `o` describes, from the cooked `value` of its source, at `px_per_metre`: what
@@ -148,6 +193,36 @@ pub(crate) fn mask_group_cmd(
             } else {
                 "Masked. Wire a mask into the group's Mask pin.".into()
             };
+        }
+        Err(e) => core.status = e,
+    }
+}
+
+/// "Change mask…" on a masked group: wire `source` into its Mask pin in place of what is
+/// there, or (with `None`) empty the pin. One undo step.
+pub(crate) fn change_mask_cmd(core: &mut Core, id: GroupId, source: Option<PinRef>) {
+    let g = &core.project.graph;
+    let Some(to) = mask_pin(g, id) else {
+        core.status = "This group has no mask.".into();
+        return;
+    };
+    let action = match (source, g.input_wire(to)) {
+        (Some(from), _) => crate::canvas::wire_action(g, from, to),
+        (None, Some(wire)) => Ok(Action::Disconnect { wire }),
+        (None, None) => return,
+    };
+    match action {
+        Ok(a) => core.pending.push(a),
+        Err(e) => core.status = e,
+    }
+}
+
+/// "Remove mask": the group's result is what it was before it was masked. One undo step.
+pub(crate) fn remove_mask_cmd(core: &mut Core, id: GroupId) {
+    match tir_core::groups::unmask_group(&core.project.graph, id) {
+        Ok(a) => {
+            core.pending.push(a);
+            core.status = "Mask removed: the whole group applies again.".into();
         }
         Err(e) => core.status = e,
     }
@@ -250,7 +325,7 @@ pub fn all_bypassed(g: &Graph, id: GroupId) -> bool {
 }
 
 /// A menu entry that is either a submenu or, when `refusal` says why not, a greyed-out item
-/// whose tooltip gives the reason.
+/// with the reason written under it.
 fn menu_or_refusal(
     ui: &mut Ui,
     text: &str,
@@ -259,14 +334,18 @@ fn menu_or_refusal(
     add: impl FnOnce(&mut Ui),
 ) {
     match refusal {
-        Some(why) => {
-            ui.add_enabled(false, egui::Button::new(text))
-                .on_disabled_hover_text(why);
-        }
+        Some(why) => refused(ui, text, &why),
         None => {
             ui.menu_button(text, add).response.on_hover_text(help);
         }
     }
+}
+
+/// A greyed-out menu item with the reason under it, in weak text, as well as on hover.
+fn refused(ui: &mut Ui, text: &str, why: &str) {
+    ui.add_enabled(false, egui::Button::new(text))
+        .on_disabled_hover_text(why);
+    ui.label(egui::RichText::new(why).weak().small());
 }
 
 /// The choices of mask: an empty Mask pin to wire later, or any mask already in the graph.
@@ -306,18 +385,36 @@ pub(crate) fn group_menu_items(core: &mut Core, cv: &mut CanvasView, id: GroupId
         return;
     };
     let inside = g.group_nodes(id);
-    let refusal = group_refusal(g, &core.registry, id);
     let mut pick = None;
-    menu_or_refusal(
-        ui,
-        "Mask this group…",
-        "Choose where this group applies: white keeps its result, black keeps the land \
-         underneath.",
-        refusal,
-        |ui| pick = source_menu(core, &inside, ui),
-    );
-    if let Some(source) = pick {
-        mask_group_cmd(core, cv, id, source);
+    if masking_node(g, id).is_some() {
+        // Already masked: change or remove that mask rather than stacking another.
+        ui.menu_button("Change mask…", |ui| pick = source_menu(core, &inside, ui))
+            .response
+            .on_hover_text("Wire a different mask into this group's Mask pin, or empty it");
+        if let Some(source) = pick {
+            change_mask_cmd(core, id, source);
+        }
+        if ui
+            .button("Remove mask")
+            .on_hover_text("Take the mask away: the whole group applies again")
+            .clicked()
+        {
+            remove_mask_cmd(core, id);
+            ui.close();
+        }
+    } else {
+        let refusal = group_refusal(g, &core.registry, id);
+        menu_or_refusal(
+            ui,
+            "Mask this group…",
+            "Choose where this group applies: white keeps its result, black keeps the land \
+             underneath.",
+            refusal,
+            |ui| pick = source_menu(core, &inside, ui),
+        );
+        if let Some(source) = pick {
+            mask_group_cmd(core, cv, id, source);
+        }
     }
     ui.menu_button("Set result…", |ui| result_menu(core, &grp, &inside, ui))
         .response
@@ -370,9 +467,17 @@ fn result_menu(core: &mut Core, grp: &tir_core::Group, inside: &BTreeSet<NodeId>
         });
 }
 
-fn cut_out_menu(core: &mut Core, cv: &mut CanvasView, id: GroupId, ui: &mut Ui) {
+/// The groups "Cut out another group…" offers for group `id`, each with why it cannot be cut
+/// out, if it cannot. Worked out once per graph state while the submenu stays open.
+pub(crate) fn cut_out_choices(core: &Core, cv: &mut CanvasView, id: GroupId) -> CutOutChoices {
+    let key = (core.load_count, core.edits, id);
+    if let Some((k, choices)) = &cv.cut_out_cache
+        && *k == key
+    {
+        return choices.clone();
+    }
     let g = core.graph();
-    let others: Vec<(GroupId, String, Option<String>)> = g
+    let choices: CutOutChoices = g
         .groups
         .keys()
         .filter(|o| **o != id)
@@ -381,18 +486,29 @@ fn cut_out_menu(core: &mut Core, cv: &mut CanvasView, id: GroupId, ui: &mut Ui) 
             (*o, group_name(g, *o), why)
         })
         .collect();
+    cv.cut_out_cache = Some((key, choices.clone()));
+    choices
+}
+
+/// Other groups as (id, name, why it cannot be cut out).
+pub(crate) type CutOutChoices = Vec<(GroupId, String, Option<String>)>;
+
+fn cut_out_menu(core: &mut Core, cv: &mut CanvasView, id: GroupId, ui: &mut Ui) {
+    let others = cut_out_choices(core, cv, id);
     if others.is_empty() {
         ui.label("There is no other group to cut out.");
         return;
     }
     ui.label(egui::RichText::new("Keep this group off the land changed by").weak());
     for (o, name, why) in others {
-        let r = ui.add_enabled(why.is_none(), egui::Button::new(&name));
-        if let Some(why) = why {
-            r.on_disabled_hover_text(why);
-        } else if r.clicked() {
-            cut_out_cmd(core, cv, id, o);
-            ui.close();
+        match why {
+            Some(why) => refused(ui, &name, &why),
+            None => {
+                if ui.button(&name).clicked() {
+                    cut_out_cmd(core, cv, id, o);
+                    ui.close();
+                }
+            }
         }
     }
 }
@@ -449,6 +565,12 @@ pub(crate) fn mask_settings(app: &mut TirApp, ui: &mut Ui) {
         Some(w) => {
             let (pin, _) = groups_ui::pin_info(&app.core, w.from, false);
             ui.label(format!("From {} › {pin}", label_of(&app.core, w.from.node)));
+        }
+        None if node.params.get("invert").is_some_and(|v| v.as_bool()) => {
+            ui.label(
+                "Nothing is wired into the Mask pin yet and Invert is on, so the group does not \
+                 apply anywhere.",
+            );
         }
         None => {
             ui.label("Nothing is wired into the Mask pin yet, so the whole group applies.");
@@ -1017,6 +1139,7 @@ mod tests {
             water_node: None,
             coarse_res: None,
             mask_overlay: Some(o.clone()),
+            overlay_rev: 7,
         });
         let t0 = std::time::Instant::now();
         let resp = loop {
@@ -1033,5 +1156,310 @@ mod tests {
             .unwrap();
         let want = effective_mask(v[0].clone(), &o, 33.0 / target.extent.size_m[0]).unwrap();
         assert_eq!(got.data, want.data);
+        assert_eq!((resp.overlay, resp.overlay_rev), (Some(o), 7), "tagged");
+    }
+
+    /// Cook `node` of the core's graph at a small size.
+    fn cooks(core: &Core, node: NodeId) -> Result<Field, String> {
+        let engine = tir_core::Engine::new(tir_nodes::shared_registry());
+        let t = tir_core::CookTarget::square(33, core.project.meta.extent);
+        let (v, _) = engine
+            .cook(core.graph(), node, &t, &tir_core::CancelToken::new(), None)
+            .map_err(|e| e.to_string())?;
+        Ok((**v[0].field().unwrap()).clone())
+    }
+
+    /// Apply what a command queued as one step, check it cooks, then that undo restores
+    /// `before` exactly, redo gives the same graph, and the log replays to it.
+    fn one_step_that_cooks(core: &mut Core, before: &Graph) {
+        let steps = core.project.history.log.len();
+        assert!(!core.pending.is_empty(), "refused: {}", core.status);
+        drain(core);
+        assert_eq!(core.project.history.log.len(), steps + 1, "{}", core.status);
+        let after = core.project.graph.clone();
+        let result = after.result_node().unwrap();
+        cooks(core, result).expect("cooks");
+        core.undo();
+        let mut now = core.project.graph.clone();
+        now.next_id = before.next_id;
+        assert_eq!(now, *before, "undo");
+        core.redo();
+        assert_eq!(core.project.graph, after, "redo");
+        let mut replayed = before.clone();
+        for e in &core.project.history.log {
+            e.action.apply(&mut replayed).unwrap();
+        }
+        replayed.next_id = after.next_id;
+        assert_eq!(replayed, after, "log replay");
+    }
+
+    /// noise → warp → terrace → remap (the result) and a height select on the noise; Outer =
+    /// {warp, terrace, remap}, Inner = {terrace} inside it.
+    fn nested_core() -> (Core, [NodeId; 5], GroupId, GroupId) {
+        let (core, ids, steps) = setup();
+        let mut g = core.project.graph.clone();
+        tir_core::groups::ungroup(&g, steps)
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let group = |g: &mut Graph, name: &str, n: &[NodeId]| {
+            let id = g.next_group_id();
+            tir_core::groups::group_nodes(g, name, n)
+                .unwrap()
+                .apply(g)
+                .unwrap();
+            id
+        };
+        let outer = group(&mut g, "Outer", &ids[1..4]);
+        let inner = group(&mut g, "Inner", &ids[2..3]);
+        assert_eq!(g.groups[&inner].parent, Some(outer));
+        let mut p = Project::new("t");
+        p.graph = g;
+        (core_of(p), ids, outer, inner)
+    }
+
+    #[test]
+    fn masking_inside_a_nested_group_works_from_every_command() {
+        // Mask the inner group.
+        let (mut core, ids, outer, inner) = nested_core();
+        let before = core.project.graph.clone();
+        mask_group_cmd(
+            &mut core,
+            &mut CanvasView::default(),
+            inner,
+            Some(pin(ids[4], 0)),
+        );
+        one_step_that_cooks(&mut core, &before);
+        let m = masking_node(core.graph(), inner).unwrap();
+        assert!(core.graph().group_nodes(outer).contains(&m));
+        // Mask the node inside it.
+        let (mut core, ids, _, inner) = nested_core();
+        let before = core.project.graph.clone();
+        mask_node_cmd(&mut core, ids[2], None);
+        one_step_that_cooks(&mut core, &before);
+        assert_eq!(core.graph().group_of(NodeId(before.next_id)), Some(inner));
+        // Cut a group at the top level out of a group inside another: Mesas = {warp} at the
+        // top, Outer = {terrace, remap}, Dunes = {terrace} inside Outer.
+        let (core, ids, _) = setup();
+        let mut g = core.project.graph.clone();
+        tir_core::groups::ungroup(&g, GroupId(1))
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        for (name, n) in [
+            ("Mesas", &ids[1..2]),
+            ("Outer", &ids[2..4]),
+            ("Dunes", &ids[2..3]),
+        ] {
+            tir_core::groups::group_nodes(&g, name, n)
+                .unwrap()
+                .apply(&mut g)
+                .unwrap();
+        }
+        let (mesas, outer, dunes) = (GroupId(1), GroupId(2), GroupId(3));
+        assert_eq!(g.groups[&dunes].parent, Some(outer));
+        let mut p = Project::new("t");
+        p.graph = g;
+        let mut core = core_of(p);
+        let before = core.project.graph.clone();
+        cut_out_cmd(&mut core, &mut CanvasView::default(), dunes, mesas);
+        one_step_that_cooks(&mut core, &before);
+        let change = NodeId(before.next_id);
+        assert_eq!(core.graph().group_of(change), Some(outer), "beside Dunes");
+        assert!(masking_node(core.graph(), dunes).is_some());
+    }
+
+    #[test]
+    fn an_empty_mask_pin_cooks_as_the_whole_group() {
+        let (mut core, ids, gid) = setup();
+        let unmasked = cooks(&core, ids[3]).unwrap();
+        mask_group_cmd(&mut core, &mut CanvasView::default(), gid, None);
+        drain(&mut core);
+        let m = masking_node(core.graph(), gid).unwrap();
+        assert!(core.graph().input_wire(pin(m, MASK_INPUT)).is_none());
+        let masked = cooks(&core, core.graph().result_node().unwrap()).expect("cooks");
+        for (a, b) in masked.data.iter().zip(&unmasked.data) {
+            assert!((a - b).abs() < 1e-3, "{a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn a_masked_group_changes_or_removes_its_mask_instead_of_stacking() {
+        let (mut core, ids, gid) = setup();
+        let before = core.project.graph.clone();
+        mask_group_cmd(
+            &mut core,
+            &mut CanvasView::default(),
+            gid,
+            Some(pin(ids[4], 0)),
+        );
+        drain(&mut core);
+        let m = masking_node(core.graph(), gid).unwrap();
+        let into_mask = |c: &Core| c.graph().input_wire(pin(m, MASK_INPUT)).map(|w| w.from);
+        let steps = core.project.history.log.len();
+        // Change mask: one step each, the same Layer With Mask.
+        change_mask_cmd(&mut core, gid, Some(pin(ids[0], 0)));
+        drain(&mut core);
+        assert_eq!(into_mask(&core), Some(pin(ids[0], 0)));
+        change_mask_cmd(&mut core, gid, None);
+        drain(&mut core);
+        assert_eq!(into_mask(&core), None);
+        assert_eq!(core.project.history.log.len(), steps + 2);
+        let lwm = |c: &Core| {
+            c.graph()
+                .nodes
+                .values()
+                .filter(|n| n.type_id == LAYER_WITH_MASK)
+                .count()
+        };
+        assert_eq!(lwm(&core), 1, "no stacking");
+        // Remove mask: one step back to the unmasked wiring.
+        remove_mask_cmd(&mut core, gid);
+        drain(&mut core);
+        assert_eq!(core.project.history.log.len(), steps + 3);
+        let mut now = core.project.graph.clone();
+        now.next_id = before.next_id;
+        assert_eq!(now, before);
+        core.undo();
+        assert_eq!(masking_node(core.graph(), gid), Some(m));
+    }
+
+    /// Steps and Tidy = {remap}, Tidy cut out of Steps: (core, Tidy, its Layer With Mask, the
+    /// Change Mask, the graph before the cut).
+    fn cut_out_core() -> (Core, GroupId, NodeId, NodeId, Graph) {
+        let (mut core, ids, steps) = setup();
+        let mut g = core.project.graph.clone();
+        tir_core::groups::group_nodes(&g, "Tidy", &[ids[3]])
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let tidy = GroupId(steps.0 + 1);
+        core.project.graph = g;
+        let before = core.project.graph.clone();
+        cut_out_cmd(&mut core, &mut CanvasView::default(), tidy, steps);
+        drain(&mut core);
+        let lwm = masking_node(core.graph(), tidy).unwrap();
+        let change = core
+            .graph()
+            .input_wire(pin(lwm, MASK_INPUT))
+            .unwrap()
+            .from
+            .node;
+        (core, tidy, lwm, change, before)
+    }
+
+    #[test]
+    fn deleting_a_cut_out_mask_or_its_group_takes_the_change_mask_too() {
+        // Delete the group and its nodes.
+        let (mut core, tidy, _, change, _) = cut_out_core();
+        let masked = core.project.graph.clone();
+        let a = groups_ui::delete_group_and_nodes(core.graph(), tidy).unwrap();
+        core.apply(a);
+        assert!(!core.graph().nodes.contains_key(&change));
+        core.undo();
+        assert_eq!(core.project.graph, masked, "one undo step");
+        // Delete just its Layer With Mask.
+        let (mut core, _, lwm, change, _) = cut_out_core();
+        let masked = core.project.graph.clone();
+        core.remove_node(lwm);
+        assert!(!core.graph().nodes.contains_key(&change));
+        core.undo();
+        assert_eq!(core.project.graph, masked, "one undo step");
+        // A Change Mask that also feeds something else stays.
+        let (mut core, _, lwm, change, _) = cut_out_core();
+        let other = core.add_node("blend", [0.0, 600.0]).unwrap();
+        core.apply(Action::Connect {
+            wire: tir_core::Wire {
+                from: pin(change, 0),
+                to: pin(other, 2),
+            },
+        });
+        core.remove_node(lwm);
+        assert!(core.graph().nodes.contains_key(&change));
+    }
+
+    #[test]
+    fn cut_out_choices_are_worked_out_once_per_edit() {
+        let (mut core, tidy, _, _, _) = cut_out_core();
+        let mut cv = CanvasView::default();
+        let first = cut_out_choices(&core, &mut cv, tidy);
+        assert_eq!(first.len(), 1);
+        // A change behind the edit counter's back is not seen: the answer is the cached one.
+        core.project.graph.groups.get_mut(&GroupId(1)).unwrap().name = "Renamed".into();
+        assert_eq!(cut_out_choices(&core, &mut cv, tidy), first);
+        // An edit makes it work them out again.
+        let g = core.graph();
+        let mut new = g.groups[&GroupId(1)].clone();
+        new.name = "Steps again".into();
+        let old = g.groups[&GroupId(1)].clone();
+        core.apply(Action::SetGroup { old, new });
+        assert_eq!(cut_out_choices(&core, &mut cv, tidy)[0].1, "Steps again");
+    }
+
+    /// Every piece of text drawn by `add` in one headless frame.
+    fn drawn_text(add: impl FnMut(&mut Ui)) -> String {
+        let ctx = egui::Context::default();
+        let mut add = add;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| add(ui));
+        out.textures_delta.clear();
+        let mut text = String::new();
+        for s in out.shapes {
+            if let egui::Shape::Text(t) = s.shape {
+                text.push_str(t.galley.text());
+                text.push('\n');
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn refusals_are_written_under_the_greyed_out_item() {
+        let why = "Mask the land before the water: put Rivers after this group.";
+        let text = drawn_text(|ui| {
+            menu_or_refusal(ui, "Mask this group…", "help", Some(why.into()), |_| {});
+        });
+        assert!(
+            text.contains("Mask this group…") && text.contains(why),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn showing_a_mask_is_not_a_terrain_change_and_stale_masks_are_dropped() {
+        let (mut core, ids, gid) = setup();
+        mask_group_cmd(
+            &mut core,
+            &mut CanvasView::default(),
+            gid,
+            Some(pin(ids[4], 0)),
+        );
+        drain(&mut core);
+        let o = overlay_for(core.graph(), &core.registry, gid).unwrap();
+        let cook_rev = core.cook_rev;
+        let mut mv = MaskView::default();
+        assert!(mv.follow(Some(o.clone())));
+        assert!(!mv.follow(Some(o.clone())), "no change");
+        assert_eq!(
+            core.cook_rev, cook_rev,
+            "no recook of the terrain, no Unreal push"
+        );
+        assert!(mv.needs_cook());
+        // A mask cooked for other settings (or none) is dropped.
+        let other = MaskOverlay {
+            invert: true,
+            ..o.clone()
+        };
+        let f = Arc::new(Field::new(2, 2, tir_core::Extent::square(2.0)));
+        mv.accept(mv.rev, &Some(other), Some(f.clone()), false);
+        mv.accept(mv.rev, &None, Some(f.clone()), false);
+        assert!(mv.mask.is_none() && mv.needs_cook());
+        // A quick pass shows at once; only the full one counts as cooked.
+        mv.accept(mv.rev, &Some(o.clone()), Some(f.clone()), true);
+        assert!(mv.mask.is_some() && mv.needs_cook());
+        mv.accept(mv.rev, &Some(o), Some(f), false);
+        assert!(!mv.needs_cook());
+        // Turning the view off needs no cook.
+        assert!(mv.follow(None));
+        assert!(mv.mask.is_none() && !mv.needs_cook());
     }
 }

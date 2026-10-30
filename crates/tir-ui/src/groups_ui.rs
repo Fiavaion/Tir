@@ -347,7 +347,8 @@ pub fn next_group_name(g: &Graph) -> String {
         .unwrap_or_default()
 }
 
-/// One undoable step that removes group `id`, the groups inside it, and every node in them.
+/// One undoable step that removes group `id`, the groups inside it, and every node in them,
+/// with a Change Mask that only fed a mask among them (from "Cut out another group").
 pub fn delete_group_and_nodes(g: &Graph, id: GroupId) -> Result<Action, String> {
     if !g.groups.contains_key(&id) {
         return Err("That group no longer exists.".into());
@@ -361,20 +362,15 @@ pub fn delete_group_and_nodes(g: &Graph, id: GroupId) -> Result<Action, String> 
         .collect();
     inner.sort_by(|a, b| b.cmp(a));
     let mut actions = vec![];
-    let mut step = |scratch: &mut Graph, a: Action| -> Result<(), String> {
-        a.apply(scratch).map_err(|e| e.to_string())?;
-        actions.push(a);
-        Ok(())
-    };
     for (_, c) in inner {
-        let group = scratch.groups[&c].clone();
-        step(&mut scratch, Action::DeleteGroup { group })?;
+        let a = Action::DeleteGroup {
+            group: scratch.groups[&c].clone(),
+        };
+        a.apply(&mut scratch).map_err(|e| e.to_string())?;
+        actions.push(a);
     }
-    for n in g.group_nodes(id) {
-        if let Some(a) = Action::remove_node(&scratch, n) {
-            step(&mut scratch, a)?;
-        }
-    }
+    let nodes: Vec<NodeId> = g.group_nodes(id).into_iter().collect();
+    actions.extend(tir_core::groups::removal_steps(&mut scratch, &nodes)?);
     Ok(Action::Group {
         label: "Delete group".into(),
         actions,
@@ -484,6 +480,8 @@ pub struct CanvasView {
     /// The selected node as last seen, to notice a node being selected elsewhere.
     pub seen_selected: Option<NodeId>,
     presets: Option<(std::time::Instant, Vec<PathBuf>)>,
+    /// "Cut out another group…" choices and the (project, edit, group) they were made for.
+    pub cut_out_cache: Option<((u64, u64, GroupId), crate::masks_ui::CutOutChoices)>,
 }
 
 impl CanvasView {
@@ -1580,5 +1578,14 @@ mod tests {
             group_rep(&g3, Some(outer), false, new_group),
             Rep::Collapsed(new_group)
         );
+        // And while looking inside the inner group, two levels down.
+        let mut g4 = g.clone();
+        let ins = tir_core::groups::insert_as_group(&g, &src, &[], "Hills", [0.0; 2]).unwrap();
+        place_in_view(&g, ins, Some(inner))
+            .unwrap()
+            .apply(&mut g4)
+            .unwrap();
+        assert_eq!(g4.groups[&new_group].parent, Some(inner));
+        assert!(g4.group_nodes(outer).contains(&NodeId(g.next_id)));
     }
 }
