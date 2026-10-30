@@ -7,6 +7,16 @@ Presets as building blocks, groups, masks, Paint Mask, Paths and Direction, and 
 
 - Outliner visibility, solo and lock toggles are deferred pending your decision; the Outliner has collapse, select, mask and bypass only.
 
+## Unreal material end to end (30 Oct 2026)
+
+`scripts/ue-material-e2e.sh [scene.tir]` (logged, not gating, about 1.5 min): `tir push --starter-material --fit` of a real Scene (default River Gorge) into a scratch bridge, one headless editor run of `docs/spikes/ue-headless/run_material_e2e.py`, checks written to `ue-test/material-e2e/e2e-check.json`, and six PNGs rendered by a SceneCapture2D in Unreal (overview, mid view, grass/rock close-up; textured instance, then the flat M_TirLayers). It uses `-ExecCmds="py …"`, not `-ExecutePythonScript`, so the editor keeps ticking for shaders and captures. `TIR_E2E_SUN=0` keeps the sample level's own sun angle.
+
+- All 13 checks pass on River Gorge: heights (1.2 m mean off the push), Grass/Rock/Snow/Flow/Deposit layers, `MI_Tir_Landscape` on `M_TirLandscape_<sig>`, 9 textures imported once, tiling 4/8/6 m and quad size set, a re-push reuses everything.
+- **Intermittent bug, 2 of 7 imports** (warm DDC): `Weight_<layer> contains no miplevels!`. That weight patch then paints nothing. When it hit Grass, every grass area rendered black. The scripts print that log line when it happens.
+- **Viewer project**: `scripts/ue-viewer-project.sh` builds `~/Documents/Tir/Unreal/TirViewer/TirViewer.uproject`, which opens straight into `/Game/Tir/RiverGorge_Materials` (camera "Tir Gorge View", PlayerStart, sun at pitch -40). The reload is checked headlessly.
+- **UE 5.8 install needs a Verify** (Epic Launcher → UE 5.8 → Verify): one viewer run on 30 Oct saved the PCG plugin's sample level `SimpleForest.umap` inside the engine folder. The script now saves `/Game` only.
+- Look: rock lands on the gorge walls as intended. The starter grass reads tan/brown, not green. 4 m grass tiling repeats visibly at 100 m. Rock streaks on steep walls (top-down projection, no triplanar). No snow on River Gorge, whose peaks reach 1203 m.
+
 ## For Mark this morning
 
 **Decisions that need you**
