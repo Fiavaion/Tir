@@ -9,8 +9,11 @@
 #    with the flat M_TirLayers, into <out>/{textured,flat}-{overview,mid,closeup}.png.
 # 3. Delete the probe project's Content/.
 # Usage: scripts/ue-material-e2e.sh [scene.tir]   (default scenes/river-gorge.tir)
-# Env: TIR_E2E_OUT (default ue-test/material-e2e), TIR_E2E_SUN=0 keeps the level's own sun angle.
-# Exit 0 when every check in e2e-check.json passed and the editor did not assert; look at the PNGs yourself.
+# Env: TIR_E2E_OUT (default ue-test/material-e2e), TIR_E2E_SUN=0 keeps the level's own sun angle,
+#      TIR_E2E_SCALE pushes at that "Size in Unreal" (`tir push --scale`, e.g. 1km or 0.25); the check then wants
+#      the fitted landscape that size across.
+# Exit 0 when every check in e2e-check.json passed, all six views rendered and the editor did not assert or
+# crash; look at the PNGs yourself.
 set -e
 export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,7 +28,7 @@ export TIR_E2E_OUT="$OUT" TIR_E2E_SUN="${TIR_E2E_SUN:-1}"
 export TIR_BRIDGE_DIR="$OUT/bridge" TIR_BRIDGE="$OUT/bridge/Tir"
 t0=$SECONDS
 cargo build --release -p tir-cli >/dev/null
-"$ROOT/target/release/tir" push "$SCENE" --starter-material --fit
+"$ROOT/target/release/tir" push "$SCENE" --starter-material --fit ${TIR_E2E_SCALE:+--scale=$TIR_E2E_SCALE}
 echo "push: $((SECONDS - t0)) s"
 t1=$SECONDS
 # -ExecCmds keeps the editor running so the script can tick it; the script quits the editor itself.
@@ -37,6 +40,8 @@ grep -E "TIRE2E (load|wrote|switched|light|render failed|failed|done)|\[tir\] (W
   | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-300
 # A weight texture the landscape merged before it had any mips paints nothing (seen with a warm DDC).
 grep -E "Weight_.* contains no miplevels" "$OUT/ue.log" | sed 's/^.*LogTexture: //' | awk '!seen[$0]++' | cut -c1-160 || true
+# A base material that does not compile renders with the default material; show why.
+grep -iE "Failed to compile Material|M_TirLandscape.*(error|warning)" "$OUT/ue.log" | awk '!seen[$0]++' | cut -c1-300 | head -20 || true
 echo "--- checks ($OUT/e2e-check.json)"
 python3 -c '
 import json, sys
@@ -45,11 +50,15 @@ for k, v in d["checks"].items():
     print("  %-4s %s" % ("ok" if v else "FAIL", k))
 print("  heights: mean %s m, max %s m off the push" % (d.get("height_mean_abs_diff_m"), d.get("height_max_abs_diff_m")))
 print("  material: %s (parent %s)" % (d.get("landscape_material"), d.get("instance_parent")))
+print("  base material: %s pixel-shader instructions, %s texture samples" % (d.get("base_ps_instructions"), d.get("base_texture_samples")))
+print("  size in Unreal: %s x, landscape %s m" % (d.get("size_in_unreal"), d.get("landscape_extent_m")))
 for w in d.get("ack_warnings", []):
     print("  ack warning: " + w)
 print("  images: " + ", ".join(d.get("images", [])))
 if "error" in d:
     print(d["error"])
-sys.exit(0 if d["ok"] else 1)
+if len(d.get("images", [])) < 6:
+    print("  FAIL six rendered views (the editor stopped before rendering; see the log)")
+sys.exit(0 if d["ok"] and len(d.get("images", [])) >= 6 else 1)
 ' "$OUT/e2e-check.json"
-! grep -qE "Assertion failed|Fatal error" "$OUT/ue.log"
+! grep -qE "Assertion failed|Fatal error|Critical error" "$OUT/ue.log"

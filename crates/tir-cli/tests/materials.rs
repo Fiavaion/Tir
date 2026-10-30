@@ -150,6 +150,139 @@ fn build_sends_material_layers_textures_and_the_contract_sample() {
     );
 }
 
+/// "Size in Unreal" changes the landscape transform only: the height image, weightmaps,
+/// textures and material are the same bytes, the sidecar gains one `scale` field (tiling stays
+/// in real metres), and a real-size push writes no `scale` at all.
+#[test]
+fn size_in_unreal_changes_only_the_transform() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("sized.tir");
+    let mut p = project(&proj);
+    let real = build(&p, &tmp.path().join("real"));
+    p.meta.ue.scale = tir_cli::ue_scale::parse("500m", p.meta.extent.size_m[0]).unwrap();
+    assert_eq!(p.meta.ue.scale, 0.25);
+    let small = build(&p, &tmp.path().join("small"));
+    for (a, b) in std::fs::read_dir(tmp.path().join("real"))
+        .unwrap()
+        .flatten()
+        .map(|e| (e.path(), tmp.path().join("small").join(e.file_name())))
+    {
+        let ext = a.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ["png", "jpg", "py"].contains(&ext) {
+            assert_eq!(
+                std::fs::read(&a).unwrap(),
+                std::fs::read(&b).unwrap(),
+                "{a:?}"
+            );
+        }
+    }
+    let read = |r: &tir_cli::BuildReport| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(&r.sidecar_path).unwrap()).unwrap()
+    };
+    let (r, mut s) = (read(&real), read(&small));
+    assert!(r["ue"].get("scale").is_none(), "real size writes no scale");
+    assert_eq!(s["ue"]["scale"], serde_json::json!(0.25));
+    s["ue"].as_object_mut().unwrap().remove("scale");
+    assert_eq!(r, s, "nothing else in the sidecar changes, tiling included");
+    let imp: tir_ue::UeImport = serde_json::from_value(read(&small)["ue"].clone()).unwrap();
+    let span = imp.ue_xy_scale() / 100.0 * (imp.layout.vertices - 1) as f32;
+    assert!((span - 500.0).abs() < 0.01, "{span}");
+    let notes = std::fs::read_to_string(&small.cheat_sheet_path).unwrap();
+    assert!(notes.contains("25 % of real size"), "{notes}");
+    // An out-of-range factor is refused before anything is cooked.
+    p.meta.ue.scale = 0.0;
+    let engine = tir_cli::make_engine(true);
+    let err = tir_cli::build(
+        &p,
+        &engine,
+        &tir_cli::BuildOptions {
+            res: 33,
+            out: tmp.path().join("bad"),
+            format: "png16".into(),
+            overrides: vec![],
+            cpu: true,
+            name: None,
+            layers: true,
+            memory_check: false,
+        },
+        &CancelToken::new(),
+    );
+    assert!(err.is_err() && !tmp.path().join("bad").exists());
+}
+
+/// The extreme sizes `tir build --scale` accepts reach Unreal and are accepted there: a float32
+/// 0.01 widens to 0.0099999998 in the JSON, which `tir_import.py`'s `world_meta` must not refuse.
+#[test]
+fn the_smallest_and_largest_size_in_unreal_are_accepted_by_unreal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("bounds.tir");
+    project(&proj);
+    let py = tmp.path().join("py");
+    tir_ue::write_python_fallback(&py).unwrap();
+    let mut sidecars = vec![];
+    for (i, scale) in ["0.01", "10"].iter().enumerate() {
+        let out = tmp.path().join(format!("out{i}"));
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_tir"))
+            .args([
+                "build",
+                proj.to_str().unwrap(),
+                "--res",
+                "33",
+                "--cpu",
+                "--no-layers",
+            ])
+            .args([
+                "--name",
+                "terrain",
+                "--scale",
+                scale,
+                "--out",
+                out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        sidecars.push(out.join("terrain.json"));
+    }
+    let script = r#"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import tir_import as t
+for path, want in zip(sys.argv[2:], (0.01, 10.0)):
+    meta = json.load(open(path))
+    w = t.world_meta(meta)
+    assert abs(w["ue"]["size_in_unreal"] - want) < 1e-6 * want, w["ue"]
+    assert abs(w["extent"]["size_m"][0] - 2000.0 * want) < 1e-3 * want, w["extent"]
+print("ok")
+"#;
+    let mut args = vec![py.into_os_string()];
+    args.extend(sidecars.into_iter().map(|p| p.into_os_string()));
+    if let Some(out) = tir_ue::testing::run_python(script, &args) {
+        assert_eq!(out.trim(), "ok");
+    }
+    // Just outside the range, the CLI refuses before building.
+    for bad in ["0.0099", "10.01"] {
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_tir"))
+            .args([
+                "build",
+                proj.to_str().unwrap(),
+                "--res",
+                "33",
+                "--cpu",
+                "--scale",
+                bad,
+            ])
+            .args(["--out", tmp.path().join("bad").to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(!run.status.success(), "{bad}");
+    }
+}
+
 #[test]
 fn a_missing_texture_leaves_out_only_that_texture() {
     let tmp = tempfile::tempdir().unwrap();

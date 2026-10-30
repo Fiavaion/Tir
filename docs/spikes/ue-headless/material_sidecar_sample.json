@@ -78,14 +78,15 @@
           "name": "Rock",
           "normal": "tex-bfeb600e05ba714b.png",
           "roughness": "tex-e98b9c8ffb35513b.jpg",
-          "roughness_scale": 1.0,
+          "roughness_scale": 1.600000023841858,
           "sharpness": 0.5,
           "tiling_m": 8.0,
           "tint": [
             1.0,
             1.0,
             1.0
-          ]
+          ],
+          "triplanar": true
         },
         {
           "albedo": "tex-523a4e69c90b96d7.jpg",

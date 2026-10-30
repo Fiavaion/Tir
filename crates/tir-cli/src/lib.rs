@@ -11,6 +11,7 @@ pub mod layers;
 pub mod materials;
 pub mod memory;
 pub mod snapshot;
+pub mod ue_scale;
 pub mod water;
 
 pub struct BuildOptions {
@@ -167,6 +168,12 @@ pub fn build(
         (16..=16384).contains(&opts.res),
         "--res must be between 16 and 16384"
     );
+    anyhow::ensure!(
+        ue_scale::valid(project.meta.ue.scale),
+        "Size in Unreal must be between {} and {} times real size",
+        tir_project::MIN_UE_SCALE,
+        tir_project::MAX_UE_SCALE
+    );
     if opts.memory_check {
         check_build_memory(&graph, engine, opts.res, opts.layers).map_err(anyhow::Error::msg)?;
     }
@@ -221,6 +228,7 @@ pub fn build(
         sidecar.height_max_m,
         &project.meta.ue.edit_layer,
     );
+    imp.scale = project.meta.ue.scale;
     let mut warnings = vec![];
     if opts.layers {
         // A material's layers replace the surface model's; its extra masks still go.

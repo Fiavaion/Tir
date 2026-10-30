@@ -87,8 +87,12 @@ meta = json.load(open(sidecar))
 spec = meta["ue"]["material"]
 land = [l for l in tir_import.find_landscapes() if isinstance(l, unreal.Landscape)][0]
 world = tir_import.get_world()
-size_cm = [float(v) * 100.0 for v in meta["extent"]["size_m"]]
-lo_m, hi_m = float(meta["height_min_m"]), float(meta["height_max_m"])
+# Sizes as Unreal builds them ("Size in Unreal", ue.scale): extent and heights scaled together.
+scale = float(meta["ue"].get("scale", 1.0))
+wmeta = tir_import.world_meta(meta)
+size_cm = [float(v) * 100.0 for v in wmeta["extent"]["size_m"]]
+lo_m, hi_m = float(wmeta["height_min_m"]), float(wmeta["height_max_m"])
+out["size_in_unreal"] = scale
 x0 = y0 = 0.0
 try:
     ack1 = tir_bridge.process_once(folder, force=True)
@@ -98,6 +102,12 @@ try:
     checks["ack ok"] = bool(ack1 and ack1.get("ok"))
     out["ack_warnings"] = ack1.get("warnings", []) if ack1 else []
     x0, y0 = tir_import.terrain_corner(land)
+    # The fitted landscape spans the terrain at its size in Unreal.
+    _, ext = land.get_actor_bounds(False)
+    out["landscape_extent_m"] = [round(ext.x * 2.0 / 100.0, 1), round(ext.y * 2.0 / 100.0, 1)]
+    want_m = [c / 100.0 for c in size_cm]
+    checks["landscape spans %.0f m (%g x real size)" % (want_m[0], scale)] = all(
+        abs(a - b) <= 0.01 * b for a, b in zip(out["landscape_extent_m"], want_m))
     # Heights: n x n line traces against the landscape collision vs the pushed 16-bit PNG.
     w, h, hv = png_gray(os.path.splitext(sidecar)[0] + ".png")
     n, diffs, samples = 7, [], []
@@ -165,7 +175,8 @@ try:
         out["normal_flip_green"] is False
     stats = mel.get_statistics(parent)
     out["base_ps_instructions"] = stats.get_editor_property("num_pixel_shader_instructions")
-    out["base_samplers"] = stats.get_editor_property("num_samplers")
+    # num_samplers is not filled in on Metal (0 for any material); texture samples per pixel is what it reports.
+    out["base_texture_samples"] = stats.get_editor_property("num_pixel_texture_samples")
     checks["base material compiles"] = out["base_ps_instructions"] > 0
     # A second push of the same files reuses everything.
     ack2 = tir_bridge.process_once(folder, force=True)
@@ -217,8 +228,10 @@ def views():
     u, v = mix_spot()
     out["closeup_uv"] = [round(u, 3), round(v, 3)]
     tgt = unreal.Vector(x0 + u * size_cm[0], y0 + v * size_cm[1], ground(u, v))
-    # Mid: 900 m back and 400 m up, looking at the transition; close: 60 m back, 35 m up.
-    for name, back, up, fov in (("mid", 90000.0, 40000.0, 50.0), ("closeup", 6000.0, 3500.0, 60.0)):
+    # Mid: 900 m back and 400 m up (at most a quarter of the terrain back), looking at the transition;
+    # close: 60 m back, 35 m up, in Unreal metres at any size, as a walker sees the tiling.
+    mid = min(90000.0, 0.25 * max(size_cm))
+    for name, back, up, fov in (("mid", mid, mid * 0.45, 50.0), ("closeup", 6000.0, 3500.0, 60.0)):
         e = unreal.Vector(tgt.x - back * 0.7071, tgt.y - back * 0.7071, 0.0)
         e.z = max(tgt.z, ground((e.x - x0) / size_cm[0], (e.y - y0) / size_cm[1])) + up
         vs.append((name, e, tgt, fov))

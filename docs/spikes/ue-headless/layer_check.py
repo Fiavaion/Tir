@@ -43,7 +43,7 @@ def heights(folder, n=5):
     """Ground height (m) on an n x n grid over the pushed terrain, by line traces against the landscape's
     collision: CPU data saved with the level, so it reads the same before saving and after reopening."""
     latest = json.load(open(os.path.join(folder, "latest.json")))
-    meta = json.load(open(tir_import.inside(folder, latest["sidecar"])))
+    meta = tir_import.world_meta(json.load(open(tir_import.inside(folder, latest["sidecar"]))))
     land = [l for l in tir_import.find_landscapes() if isinstance(l, unreal.Landscape)][0]
     world = tir_import.get_world()
     ext_cm = [float(v) * 100.0 for v in meta["extent"]["size_m"]]

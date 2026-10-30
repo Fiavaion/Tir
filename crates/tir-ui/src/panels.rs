@@ -898,6 +898,7 @@ pub fn build_window(app: &mut TirApp, ctx: &egui::Context) {
                 app.build.out = rfd::FileDialog::new().pick_folder();
             }
         });
+        crate::unreal::size_control(ui, &mut app.core, "build");
         memory_note(ui, &app.core.project.graph, &app.engine, app.build.res, true);
         let busy = app.build.running.is_some();
         if ui.add_enabled(!busy && app.build.out.is_some(), egui::Button::new("Build")).clicked() {

@@ -1,0 +1,95 @@
+{
+  "exported": "2026-10-30T20:36:07.108Z",
+  "answers": {
+    "scale_approach": {
+      "question": "1. The landscape was too big to walk around. What should change?",
+      "choice": "scale_on_push",
+      "choice_text": "\"Size in Unreal\" option when sending (e.g. 1, 2, 4 km or full size). The whole terrain is shrunk to fit, mountains included, so it keeps its look but is smaller than real life.",
+      "notes": "only for testing realworld scale should be the default as well as having a scale option in the landscape editor"
+    },
+    "scale_target": {
+      "question": "2. How big should a student's landscape be in Unreal by default?",
+      "choice": "real",
+      "choice_text": "Real size, as now",
+      "notes": null
+    },
+    "rock_triplanar": {
+      "question": "3. Rock stretches on steep walls. Project it from all sides (triplanar)?",
+      "choice": "yes",
+      "choice_text": "Yes, on rock only",
+      "notes": null
+    },
+    "tiling_variation": {
+      "question": "4. Hide the repeating texture pattern seen from a distance?",
+      "choice": "macro",
+      "choice_text": "Yes: a large-scale colour variation plus a second, larger tiling blended in with distance",
+      "notes": null
+    },
+    "rock_gloss": {
+      "question": "5. Rock looked slightly glossy. Make it more matte by default?",
+      "choice": "yes",
+      "choice_text": "Yes",
+      "notes": null
+    },
+    "learning_groups": {
+      "question": "6. In Learning mode, can students look inside groups?",
+      "choice": "full",
+      "choice_text": "Yes, with full editing",
+      "notes": null
+    },
+    "group_doubleclick": {
+      "question": "7. What should double-clicking a group's name do?",
+      "choice": "open",
+      "choice_text": "Open it",
+      "notes": "right click to briing up menu with a rename option"
+    },
+    "set_result_parents": {
+      "question": "8. When you use \"Set result\" on a group inside another group, should the outer group update too?",
+      "choice": "yes",
+      "choice_text": "Yes",
+      "notes": null
+    },
+    "invert_empty_mask": {
+      "question": "9. If a group has Invert on but no mask wired in, what should happen?",
+      "choice": "ignore",
+      "choice_text": "Invert is ignored until a mask is wired in",
+      "notes": null
+    },
+    "outliner_toggles": {
+      "question": "10. Show, solo and lock buttons in the Outliner?",
+      "choice": "yes",
+      "choice_text": "Yes, all three",
+      "notes": null
+    },
+    "presets_recent": {
+      "question": "11. Should saved presets appear in File → Open Recent?",
+      "choice": "yes",
+      "choice_text": "Yes",
+      "notes": null
+    },
+    "next": {
+      "question": "12. Which should I build after the scale and look fixes?",
+      "choice": "paint_mask",
+      "choice_text": "Paint Mask: paint masks onto the terrain in the viewport",
+      "notes": "can we do all 3 please"
+    },
+    "layer_names": {
+      "question": "13. Paint-layer names in Unreal are always Grass, Rock, Snow and so on, even in a desert. Should they follow the biome?",
+      "choice": "keep",
+      "choice_text": "Keep fixed names",
+      "notes": null
+    },
+    "memory_limit": {
+      "question": "14. Builds are refused above 65 % of the Mac's memory, and the app can't override this. Change it?",
+      "choice": "keep",
+      "choice_text": "Keep as is",
+      "notes": null
+    },
+    "scene_tweaks": {
+      "question": "15. Scene tweaks: the Alpine Range hollow is 544 m deep, Alpine Massif has lakes although its brief says \"streams\", and Terraced Hills has a pond. Any to change?",
+      "choice": null,
+      "choice_text": null,
+      "notes": null
+    }
+  }
+}
