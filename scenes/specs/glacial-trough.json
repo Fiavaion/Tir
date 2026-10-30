@@ -138,7 +138,7 @@
 ,
  "promoted": [
   {"node": "remap", "param": "high", "label": "Peak height", "min": 1000, "max": 2800, "unit": "Metres", "help": "Height of the highest peaks."},
-  {"node": "trough", "param": "width", "label": "Trough width", "min": 150, "max": 500, "unit": "Metres", "help": "Width of the flat valley floor the glacier left."},
+  {"node": "trough", "param": "width", "label": "Trough width", "min": 150, "max": 500, "unit": "Metres", "help": "Width of the flat valley floor the glacier left.", "section": "Shape"},
   {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 600, "max": 3000, "unit": "Metres", "help": "Snow lies above this height."},
   {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 500000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
   {"node": "ridges", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],

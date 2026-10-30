@@ -1,9 +1,13 @@
 //! Presets as starting points: "Start from this" (a new untitled copy of a shipped Scene,
 //! Recipe or My Preset that records where it came from) and File ▸ Save as My Preset, which
-//! keeps the project in ~/Documents/Tir/Presets/<name>.tir with a rendered `thumb.jpg`.
+//! keeps a copy of the project in ~/Documents/Tir/Presets/<name>.tir with a rendered
+//! `thumb.jpg`. The open project stays where it was (or untitled), so the student still saves
+//! their own work with Save.
 //!
-//! The picture is rendered on a worker thread with its own engine, as the assistant's
-//! snapshots are, so the window never waits for it.
+//! The preset is written, its lessons and assets copied and its picture rendered on a worker
+//! thread with its own engine, as the assistant's snapshots are, so the window never waits.
+//! It is built in a hidden folder beside the others and renamed into place at the end, so a
+//! failure never leaves half a preset in My Presets.
 
 use crate::TirApp;
 use anyhow::{Context as _, Result};
@@ -96,11 +100,23 @@ pub fn scan_presets(root: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// True when `dir` is a preset folder directly inside `root` (the only thing Delete removes).
+/// True when `dir` is a preset folder directly inside `root` (the only thing Delete removes):
+/// a real folder, not a link to one elsewhere.
 pub fn is_preset_dir(root: &Path, dir: &Path) -> bool {
     dir.parent() == Some(root)
         && dir.extension().is_some_and(|e| e == "tir")
+        && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
         && dir.join("project.toml").is_file()
+}
+
+/// Delete the preset folder `dir`, refusing anything that is not a preset directly inside
+/// `root`.
+pub fn delete_preset(root: &Path, dir: &Path) -> Result<()> {
+    if !is_preset_dir(root, dir) {
+        anyhow::bail!("{} is not a preset in {}", dir.display(), root.display());
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
 }
 
 /// Content hash of a project folder's graph and sliders (hex FNV-64).
@@ -113,7 +129,8 @@ pub fn content_hash(dir: &Path) -> String {
 /// Write `source` into `staging` (replacing whatever is there) and load it as a new untitled
 /// project: same graph, sliders, history and settings, `dir` unset so the first Save asks
 /// where to put it, and `based_on` recording the source. Lessons and assets stay in `staging`
-/// until that first save copies them.
+/// until that first save copies them. The caller gives a fresh folder, so a failure leaves the
+/// open copy's staging folder alone.
 pub fn start_from(source: &Source, staging: &Path) -> Result<Project> {
     if staging.exists() {
         std::fs::remove_dir_all(staging)?;
@@ -128,7 +145,7 @@ pub fn start_from(source: &Source, staging: &Path) -> Result<Project> {
             ("recipe", slug.clone())
         }
         Source::Preset(dir) => {
-            copy_dir(dir, staging, &["cache", THUMB_FILE])?;
+            copy_dir(dir, staging, &["cache", THUMB_FILE], true)?;
             ("preset", crate::recent::display_name(dir))
         }
     };
@@ -144,8 +161,9 @@ pub fn start_from(source: &Source, staging: &Path) -> Result<Project> {
     Ok(p)
 }
 
-/// Copy a folder tree, leaving out top-level entries named in `skip`.
-fn copy_dir(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
+/// Copy a folder tree, leaving out top-level entries named in `skip`. Links are not followed.
+/// With `overwrite` false, files already at the destination are kept.
+fn copy_dir(from: &Path, to: &Path, skip: &[&str], overwrite: bool) -> Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from).with_context(|| from.display().to_string())? {
         let e = e?;
@@ -154,31 +172,71 @@ fn copy_dir(from: &Path, to: &Path, skip: &[&str]) -> Result<()> {
             continue;
         }
         let ty = e.file_type()?;
+        let dest = to.join(&name);
         if ty.is_dir() {
-            copy_dir(&e.path(), &to.join(&name), &[])?;
-        } else if ty.is_file() {
-            std::fs::copy(e.path(), to.join(&name))?;
+            copy_dir(&e.path(), &dest, &[], overwrite)?;
+        } else if ty.is_file() && (overwrite || !dest.exists()) {
+            std::fs::copy(e.path(), dest)?;
         }
     }
     Ok(())
 }
 
-/// Copy `lessons/` and `assets/` from a staging folder into a project just saved at `dir`,
-/// without overwriting anything already there.
-fn copy_staged(staging: &Path, dir: &Path) -> Result<()> {
+/// Copy `lessons/` and `assets/` (with any folders inside them) from `from` into the project
+/// folder `dir`, without overwriting anything already there.
+fn copy_staged(from: &Path, dir: &Path) -> Result<()> {
     for sub in ["lessons", "assets"] {
-        let Ok(rd) = std::fs::read_dir(staging.join(sub)) else {
-            continue;
-        };
-        std::fs::create_dir_all(dir.join(sub))?;
-        for e in rd.flatten() {
-            let to = dir.join(sub).join(e.file_name());
-            if e.file_type().is_ok_and(|t| t.is_file()) && !to.exists() {
-                std::fs::copy(e.path(), to)?;
-            }
+        if from.join(sub).is_dir() {
+            copy_dir(&from.join(sub), &dir.join(sub), &[], false)?;
         }
     }
     Ok(())
+}
+
+/// Write a copy of `project` called `name` into My Presets (`root`), with the lessons and
+/// assets from `from` (the open project's folder, or an untitled copy's staging folder) and the
+/// picture `thumb` renders. It is built in a hidden folder in `root` and renamed into place
+/// last, so a failure leaves nothing behind. A picture that cannot be made does not stop the
+/// save; its error comes back with the preset's folder.
+pub fn write_preset(
+    project: &Project,
+    from: Option<&Path>,
+    root: &Path,
+    name: &str,
+    thumb: impl FnOnce(&Project) -> Result<Vec<u8>>,
+) -> Result<(PathBuf, Option<String>)> {
+    let shown = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let folder = sanitise_name(&shown);
+    std::fs::create_dir_all(root)?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = root.join(format!(".{folder}.partial-{}-{nanos}", std::process::id()));
+    let built = (|| -> Result<(PathBuf, Option<String>)> {
+        let mut copy = project.clone();
+        if !shown.is_empty() {
+            copy.meta.name = shown.clone();
+        }
+        copy.save(&tmp)?;
+        if let Some(from) = from {
+            copy_staged(from, &tmp)?;
+        }
+        let warning = match thumb(&copy).and_then(|jpg| {
+            std::fs::write(tmp.join(THUMB_FILE), jpg)?;
+            Ok(())
+        }) {
+            Ok(()) => None,
+            Err(e) => Some(e.to_string()),
+        };
+        let dest = free_preset_dir(root, &folder);
+        std::fs::rename(&tmp, &dest)?;
+        Ok((dest, warning))
+    })();
+    if built.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    built
 }
 
 /// Encode RGBA8 pixels as a JPEG (alpha dropped).
@@ -215,7 +273,11 @@ pub fn render_thumb(
     encode_jpeg(&rgba, opts.width, opts.height)
 }
 
-/// App-side state: the staging folder of an untitled copy, the name dialog, the picture job
+/// What the Save as My Preset worker sends back: the preset's folder and, when its picture
+/// could not be made, why.
+type PresetJob = Receiver<Result<(PathBuf, Option<String>)>>;
+
+/// App-side state: the staging folder of an untitled copy, the name dialog, the preset job
 /// and the toast.
 #[derive(Default)]
 pub struct PresetState {
@@ -223,7 +285,11 @@ pub struct PresetState {
     staging: Option<(PathBuf, u64)>,
     /// Name typed in the Save as My Preset dialog while it is open.
     name_dialog: Option<String>,
-    job: Option<(String, Receiver<Result<()>>)>,
+    /// The name field takes the keyboard on the dialog's first frame only.
+    focus_name: bool,
+    /// Staging folders made so far, so each "Start from this" builds into a fresh one.
+    starts: u64,
+    job: Option<(String, PresetJob)>,
     toast: Option<(String, f64)>,
 }
 
@@ -240,6 +306,15 @@ impl PresetState {
     pub fn ask_name(&mut self, current: &str) {
         let name = if current == "Untitled" { "" } else { current };
         self.name_dialog = Some(name.to_string());
+        self.focus_name = true;
+    }
+
+    /// Remove a staging folder that is no longer the open copy's, unless a preset is still
+    /// being copied from it (it is in the temporary folder, so it is cleared later anyway).
+    fn discard_staging(&self, dir: &Path) {
+        if self.job.is_none() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
@@ -248,12 +323,17 @@ fn staging_root() -> PathBuf {
 }
 
 impl TirApp {
-    /// Open a new untitled copy of `source`.
+    /// Open a new untitled copy of `source`. It is built in a fresh staging folder; only
+    /// when that works does it replace the open project (and its staging folder).
     pub(crate) fn start_from_ui(&mut self, source: Source) {
-        let staging = staging_root().join("copy.tir");
+        self.presets.starts += 1;
+        let staging = staging_root().join(format!("copy-{}.tir", self.presets.starts));
         match start_from(&source, &staging) {
             Ok(p) => {
                 let recipe = matches!(source, Source::Recipe(_));
+                if let Some((old, _)) = self.presets.staging.take() {
+                    self.presets.discard_staging(&old);
+                }
                 self.core.load_project(p);
                 // Lessons are read from the staging folder until the first save copies them.
                 self.core.project.dir = Some(staging.clone());
@@ -267,7 +347,10 @@ impl TirApp {
                                     name, or use File ▸ Save as My Preset."
                     .into();
             }
-            Err(e) => self.core.status = format!("Could not start a new copy: {e}"),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                self.core.status = format!("Could not start a new copy: {e}");
+            }
         }
     }
 
@@ -277,33 +360,23 @@ impl TirApp {
             if let Err(e) = copy_staged(&staging, dir) {
                 self.core.status = format!("Saved, but the lessons were not copied: {e}");
             }
-            let _ = std::fs::remove_dir_all(&staging);
+            self.presets.discard_staging(&staging);
         }
         self.presets.staging = None;
     }
 
-    /// Save the open project as a My Preset called `name` and start rendering its picture.
+    /// Save a copy of the open project as a My Preset called `name`, on a worker thread. The
+    /// open project keeps its folder (an untitled copy stays untitled): nothing about it is
+    /// saved by this, so its unsaved changes still count as unsaved.
     fn save_preset(&mut self, name: &str, ctx: &egui::Context) {
-        let root = presets_root();
-        let shown = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        let dir = free_preset_dir(&root, &sanitise_name(&shown));
-        let previous = self.core.project.meta.name.clone();
-        if !shown.is_empty() {
-            self.core.project.meta.name = shown;
-        }
-        if let Err(e) = std::fs::create_dir_all(&root)
-            .map_err(anyhow::Error::from)
-            .and_then(|_| self.core.project.save(&dir))
-        {
-            self.core.project.meta.name = previous;
-            self.core.status = format!("Could not save the preset: {e}");
-            return;
-        }
-        self.finish_staged_save(&dir);
-        self.recent = crate::recent::remember(&dir);
-        let label = crate::recent::display_name(&dir);
-        self.core.status = format!("Saved {label} to My Presets");
-
+        // The folder name write_preset gives it (before any " 2" for a clash).
+        let label = sanitise_name(&name.split_whitespace().collect::<Vec<_>>().join(" "));
+        let from = self
+            .core
+            .project
+            .dir
+            .clone()
+            .or_else(|| self.presets.staging_dir(self.core.load_count));
         let size = self.core.project.meta.extent.size_m[0].max(1.0);
         let s = &self.viewport.settings;
         let cam = &self.viewport.camera;
@@ -322,14 +395,13 @@ impl TirApp {
             no_colour: false,
         };
         let project = self.core.project.clone();
+        let root = presets_root();
+        let name = name.to_string();
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let engine = tir_cli::make_engine(false);
-            let r = render_thumb(&engine, &project, &opts).and_then(|jpg| {
-                let dir = project.dir.as_deref().context("preset has no folder")?;
-                std::fs::write(dir.join(THUMB_FILE), jpg)?;
-                Ok(())
+            let r = write_preset(&project, from.as_deref(), &root, &name, |p| {
+                render_thumb(&tir_cli::make_engine(false), p, &opts)
             });
             let _ = tx.send(r);
             ctx.request_repaint();
@@ -363,7 +435,7 @@ fn name_dialog(app: &mut TirApp, ctx: &egui::Context) {
         edit.widget_info(|| {
             egui::WidgetInfo::text_edit(true, String::new(), name.clone(), "Preset name")
         });
-        if !edit.has_focus() && !edit.lost_focus() {
+        if std::mem::take(&mut app.presets.focus_name) {
             edit.request_focus();
         }
         if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -400,9 +472,13 @@ fn toast(app: &mut TirApp, ctx: &egui::Context) {
         match rx.try_recv() {
             Ok(r) => {
                 let msg = match r {
-                    Ok(()) => format!("Saved {label} to My Presets"),
-                    Err(e) => format!("Saved {label}; its picture could not be made ({e})"),
+                    Ok((_, None)) => format!("Saved a copy as {label} in My Presets"),
+                    Ok((_, Some(e))) => {
+                        format!("Saved a copy as {label}; its picture could not be made ({e})")
+                    }
+                    Err(e) => format!("Could not save the preset {label}: {e}"),
                 };
+                app.core.status = msg.clone();
                 app.presets.toast = Some((msg, now + 4.0));
                 app.presets.job = None;
             }
@@ -411,7 +487,7 @@ fn toast(app: &mut TirApp, ctx: &egui::Context) {
         }
     }
     let text = match (&app.presets.job, &app.presets.toast) {
-        (Some((label, _)), _) => Some((format!("Saving {label}: making its picture…"), true)),
+        (Some((label, _)), _) => Some((format!("Saving a copy as {label}…"), true)),
         (None, Some((msg, until))) if now < *until => Some((msg.clone(), false)),
         _ => None,
     };
@@ -572,6 +648,154 @@ mod tests {
             let again = std::fs::read(tmp.path().join("project.toml")).unwrap();
             assert_eq!(built, again, "{}", r.slug);
         }
+    }
+
+    fn fake_thumb(_: &Project) -> Result<Vec<u8>> {
+        Ok(b"jpeg".to_vec())
+    }
+
+    /// The glue behind File ▸ Save as My Preset, with the app's Core: open River Gorge, change
+    /// it, save a copy as a preset; the open project stays where it was, still unsaved, and the
+    /// preset has the change, the lesson, the assets and a picture. Then Start from it, and
+    /// Delete only ever removes a preset folder.
+    #[test]
+    fn save_as_my_preset_writes_a_copy_and_leaves_the_open_project_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let open = tmp.path().join("Scenes").join("river-gorge.tir");
+        let project = tir_learn::build_scene("river-gorge", &open).unwrap();
+        std::fs::create_dir_all(open.join("assets/masks")).unwrap();
+        std::fs::write(open.join("assets/masks/m.png"), b"png").unwrap();
+        let mut core =
+            crate::Core::new(project, tir_nodes::shared_registry(), crate::Mode::Standard);
+        let p = core.project.promoted[1].clone();
+        core.set_param(p.node, &p.param, tir_core::ParamValue::Float(p.min));
+        assert!(core.is_dirty());
+
+        let root = tmp.path().join("Presets");
+        let (dir, warning) = write_preset(
+            &core.project,
+            core.project.dir.as_deref(),
+            &root,
+            "  My   gorge ",
+            fake_thumb,
+        )
+        .unwrap();
+        assert_eq!(warning, None);
+        assert_eq!(dir, root.join("My gorge.tir"));
+        assert_eq!(
+            core.project.dir.as_deref(),
+            Some(open.as_path()),
+            "not moved"
+        );
+        assert_eq!(core.project.meta.name, "River Gorge", "not renamed");
+        assert!(core.is_dirty(), "the open project is still unsaved");
+        assert_eq!(
+            scan_presets(&root),
+            vec![dir.clone()],
+            "no half-made folder"
+        );
+
+        let q = Project::load(&dir).unwrap();
+        assert_eq!(q.meta.name, "My gorge");
+        assert_eq!(q.graph, core.project.graph, "the change is in the preset");
+        assert_eq!(q.lesson_files().len(), 1);
+        assert_eq!(
+            std::fs::read(dir.join("assets/masks/m.png")).unwrap(),
+            b"png"
+        );
+        assert_eq!(std::fs::read(dir.join(THUMB_FILE)).unwrap(), b"jpeg");
+
+        // The same name again gets a number; a picture that fails still saves the preset.
+        let (again, warning) = write_preset(&core.project, None, &root, "My gorge", |_| {
+            anyhow::bail!("no GPU")
+        })
+        .unwrap();
+        assert_eq!(again, root.join("My gorge 2.tir"));
+        assert_eq!(warning.as_deref(), Some("no GPU"));
+        assert!(!again.join(THUMB_FILE).exists());
+
+        // Start from the preset: an untitled copy with its lesson in the staging folder.
+        let staging = tmp.path().join("staging.tir");
+        let s = start_from(&Source::Preset(dir.clone()), &staging).unwrap();
+        assert_eq!(s.dir, None);
+        assert_eq!(s.graph, q.graph);
+        assert_eq!(s.meta.based_on.unwrap().slug, "My gorge");
+        assert!(staging.join("lessons/01-lesson.toml").is_file());
+        assert!(staging.join("assets/masks/m.png").is_file());
+
+        // Delete is confined to preset folders directly inside the presets folder.
+        for outside in [
+            open.clone(),
+            root.join("..").join("Scenes").join("river-gorge.tir"),
+            root.clone(),
+            root.join("My gorge.tir").join("lessons"),
+        ] {
+            assert!(
+                delete_preset(&root, &outside).is_err(),
+                "{}",
+                outside.display()
+            );
+        }
+        assert!(open.join("project.toml").is_file());
+        #[cfg(unix)]
+        {
+            let link = root.join("Link.tir");
+            std::os::unix::fs::symlink(&open, &link).unwrap();
+            assert!(
+                delete_preset(&root, &link).is_err(),
+                "a link is not followed"
+            );
+            assert!(open.join("project.toml").is_file());
+        }
+        delete_preset(&root, &again).unwrap();
+        assert!(!again.exists());
+        assert!(dir.exists());
+    }
+
+    #[test]
+    fn a_failed_preset_leaves_nothing_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Presets");
+        let p = Project::new("Hills");
+        // Lessons that cannot be copied: a missing source folder is fine, an unreadable one
+        // is not.
+        let from = tmp.path().join("from.tir");
+        std::fs::create_dir_all(from.join("lessons")).unwrap();
+        std::fs::write(from.join("lessons/01.toml"), "x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(from.join("lessons"), std::fs::Permissions::from_mode(0o000))
+                .unwrap();
+            assert!(write_preset(&p, Some(&from), &root, "Hills", fake_thumb).is_err());
+            std::fs::set_permissions(from.join("lessons"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+        let (dir, _) = write_preset(&p, Some(&from), &root, "Hills", fake_thumb).unwrap();
+        assert!(dir.join("lessons/01.toml").is_file());
+    }
+
+    #[test]
+    fn staged_lessons_and_assets_are_copied_with_their_folders_without_overwriting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("a"), tmp.path().join("b"));
+        std::fs::create_dir_all(from.join("assets/deep/er")).unwrap();
+        std::fs::create_dir_all(from.join("lessons")).unwrap();
+        std::fs::write(from.join("assets/deep/er/x.png"), "new").unwrap();
+        std::fs::write(from.join("lessons/01.toml"), "new").unwrap();
+        std::fs::create_dir_all(to.join("lessons")).unwrap();
+        std::fs::write(to.join("lessons/01.toml"), "mine").unwrap();
+        copy_staged(&from, &to).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(to.join("assets/deep/er/x.png")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(to.join("lessons/01.toml")).unwrap(),
+            "mine"
+        );
     }
 
     #[test]

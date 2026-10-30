@@ -204,11 +204,28 @@ mod tests {
         }
     }
 
+    /// Sliders on a rivers node that shape the valley rather than the water.
+    const WIDTH_AS_SHAPE: [(&str, &str); 3] = [
+        ("glacial-trough", "Trough width"),
+        ("scottish-glen", "Glen floor width"),
+        ("wadi-canyon", "Wadi width"),
+    ];
+
     #[test]
     fn every_scene_promoted_toml_is_unchanged_by_load_and_save() {
         for s in all_scenes() {
             let sliders = tir_project::promoted_from_toml(s.promoted_toml).unwrap();
-            assert!(sliders.iter().all(|p| p.section.is_none()), "{}", s.slug);
+            // A section is written only where a spec chooses one (a rivers node used to carve
+            // a valley floor is Shape, not Water).
+            for p in &sliders {
+                assert_eq!(
+                    p.section.is_some(),
+                    WIDTH_AS_SHAPE.contains(&(s.slug, p.label.as_str())),
+                    "{}: {}",
+                    s.slug,
+                    p.label
+                );
+            }
             assert_eq!(
                 tir_project::promoted_to_toml(&sliders).unwrap(),
                 s.promoted_toml,
@@ -253,6 +270,9 @@ mod tests {
                 }
                 if pr.label == "Snow line" {
                     assert_eq!(*sec, Section::Surface, "{}", s.slug);
+                }
+                if WIDTH_AS_SHAPE.contains(&(s.slug, pr.label.as_str())) {
+                    assert_eq!(*sec, Section::Shape, "{}: {}", s.slug, pr.label);
                 }
             }
         }

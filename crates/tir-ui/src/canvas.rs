@@ -400,7 +400,7 @@ impl SnarlViewer<NodeId> for Viewer<'_> {
         snarl: &Snarl<NodeId>,
     ) -> egui::Frame {
         let id = snarl[node];
-        if self.core.highlight == Some(id) {
+        if self.core.hovered.or(self.core.highlight) == Some(id) {
             default.stroke(egui::Stroke::new(3.0, Color32::from_rgb(230, 159, 0)))
         } else if self.core.selected == Some(id) {
             default.stroke(egui::Stroke::new(2.0, Color32::from_rgb(86, 180, 233)))

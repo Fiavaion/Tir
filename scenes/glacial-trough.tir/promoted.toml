@@ -24,6 +24,7 @@ min = 150.0
 max = 500.0
 unit = "Metres"
 help = "Width of the flat valley floor the glacier left."
+section = "shape"
 
 [[sliders]]
 node = 8

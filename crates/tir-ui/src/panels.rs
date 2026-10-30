@@ -1,6 +1,6 @@
 //! Menus, status bar, parameter panel, Simple view, Replay bar and the Build dialog.
 
-use crate::{Mode, ReplayState, TirApp};
+use crate::{Mode, Replace, ReplayState, TirApp};
 use egui::Ui;
 use tir_core::{Node, NodeSchema, ParamKind, ParamSchema, ParamValue, Unit};
 
@@ -9,7 +9,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
         egui::containers::menu::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if ui.button("New project").clicked() {
-                    app.new_project();
+                    app.replace_project(Replace::Empty);
                     ui.close();
                 }
                 if ui
@@ -35,7 +35,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                             .on_hover_text(r.description)
                             .clicked()
                         {
-                            app.open_recipe_ui(r.slug);
+                            app.replace_project(Replace::Recipe(r.slug.into()));
                             ui.close();
                         }
                     }
@@ -51,13 +51,13 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                             group = sc.group;
                         }
                         if ui.button(sc.name).on_hover_text(sc.description).clicked() {
-                            app.open_scene_ui(sc.slug);
+                            app.replace_project(Replace::Scene(sc.slug.into()));
                             ui.close();
                         }
                     }
                 });
                 if ui.button("Open…").clicked() {
-                    app.open();
+                    app.replace_project(Replace::Browse);
                     ui.close();
                 }
                 ui.add_enabled_ui(!app.recent.is_empty(), |ui| {
@@ -68,7 +68,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                                 .on_hover_text(d.display().to_string())
                                 .clicked()
                             {
-                                app.open_path(&d);
+                                app.replace_project(Replace::Path(d.clone()));
                                 ui.close();
                             }
                         }
@@ -389,17 +389,18 @@ pub fn right_panel(app: &mut TirApp, ui: &mut Ui) {
                     Mode::Learning => "Simple view sliders",
                     Mode::Standard | Mode::Advanced => "Project sliders",
                 };
-                let mut highlight = None;
+                let mut hovered = None;
                 if !app.core.project.promoted.is_empty() || app.core.mode == Mode::Learning {
-                    highlight = ui
+                    hovered = ui
                         .collapsing(sliders, |ui| crate::sliders::promoted_sliders(app, ui))
                         .body_returned
                         .flatten();
                 }
                 if app.core.mode != Mode::Learning {
-                    highlight = highlight.or(crate::sliders::every_setting(app, ui));
+                    hovered = hovered.or(crate::sliders::every_setting(app, ui));
                 }
-                app.core.highlight = highlight;
+                // A lesson's "Show me the node" (`highlight`) stays when nothing is hovered.
+                app.core.hovered = hovered;
                 ui.separator();
                 params_panel(app, ui);
                 if app.core.mode == Mode::Learning
@@ -422,7 +423,7 @@ pub fn simple_panel(app: &mut TirApp, ui: &mut Ui) {
                 ui.label(&app.core.project.meta.description);
             }
             ui.add_space(8.0);
-            app.core.highlight = crate::sliders::promoted_sliders(app, ui);
+            app.core.hovered = crate::sliders::promoted_sliders(app, ui);
             ui.add_space(16.0);
             if ui
                 .add(egui::Button::new(
@@ -472,10 +473,23 @@ pub fn simple_panel(app: &mut TirApp, ui: &mut Ui) {
                     .on_hover_text(r.description)
                     .clicked()
                 {
-                    app.open_recipe_ui(r.slug);
+                    app.replace_project(Replace::Recipe(r.slug.into()));
                 }
             }
         });
+}
+
+/// A small button with a target at least 24 points square, and `name` as the name a screen
+/// reader gives it (symbol buttons such as ↺ say nothing on their own).
+pub(crate) fn small_button(ui: &mut Ui, enabled: bool, text: &str, name: &str) -> egui::Response {
+    let r = ui.add_enabled(
+        enabled,
+        egui::Button::new(text)
+            .small()
+            .min_size(egui::vec2(24.0, 24.0)),
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    r
 }
 
 /// A labelled drop-down; `id` keeps combos with the same label apart.
@@ -584,6 +598,7 @@ pub(crate) fn param_row(
                     .add_enabled(
                         !read_only,
                         egui::Slider::new(f, *min..=*max)
+                            .clamping(egui::SliderClamping::Edits)
                             .logarithmic(*log && *min > 0.0)
                             .suffix(ps.unit.suffix())
                             .text(&ps.label),
@@ -595,7 +610,9 @@ pub(crate) fn param_row(
                 changed = ui
                     .add_enabled(
                         !read_only,
-                        egui::Slider::new(i, *min..=*max).text(&ps.label),
+                        egui::Slider::new(i, *min..=*max)
+                            .clamping(egui::SliderClamping::Edits)
+                            .text(&ps.label),
                     )
                     .on_hover_text(&ps.help)
                     .changed();
@@ -645,26 +662,31 @@ pub(crate) fn param_row(
             }
             _ => {}
         }
-        if ui
-            .add_enabled(!read_only, egui::Button::new("↺").small())
-            .on_hover_text("Reset to default")
-            .clicked()
+        if small_button(
+            ui,
+            !read_only,
+            "↺",
+            &format!("Reset {} to default", ps.label),
+        )
+        .on_hover_text("Reset to default")
+        .clicked()
         {
             v = ps.default_value();
             changed = true;
         }
+        // Learning mode keeps a lesson's sliders as they are: no promoting or removing.
+        if app.core.mode == Mode::Learning {
+            return;
+        }
         let advanced = app.core.mode.advanced();
-        let promote = ui
-            .add_enabled(
-                !read_only,
-                egui::Button::new(if promoted_at.is_some() { "★" } else { "↑" }).small(),
-            )
-            .on_hover_text(match (promoted_at.is_some(), advanced) {
-                (true, true) => "Edit or remove this setting's slider",
-                (true, false) => "Remove from the sliders",
-                (false, true) => "Make a slider for this setting",
-                (false, false) => "Promote to the sliders",
-            });
+        let (symbol, help, name) = match (promoted_at.is_some(), advanced) {
+            (true, true) => ("★", "Edit or remove this setting's slider", "Edit slider"),
+            (true, false) => ("★", "Remove from the sliders", "Remove slider"),
+            (false, true) => ("↑", "Make a slider for this setting", "Make a slider for"),
+            (false, false) => ("↑", "Promote to the sliders", "Promote to the sliders:"),
+        };
+        let promote = small_button(ui, !read_only, symbol, &format!("{name} {}", ps.label))
+            .on_hover_text(help);
         let list = app.core.project.promoted.clone();
         if advanced {
             let sections =
@@ -724,10 +746,10 @@ fn replay_bar(app: &mut TirApp, ui: &mut Ui) {
             r.pos = 0;
         }
         if ui.button("◀").clicked() {
-            r.pos = r.pos.saturating_sub(1);
+            r.pos = crate::replay_step(log, r.pos, false);
         }
         if ui.button("▶|").clicked() {
-            r.pos = (r.pos + 1).min(len);
+            r.pos = crate::replay_step(log, r.pos, true);
         }
         ui.add(egui::Slider::new(&mut r.speed, 0.5..=2.0).text("speed"));
     });

@@ -200,7 +200,8 @@ impl Action {
     }
 
     /// Moves, notes, slider edits and group collapse or moves are cosmetic: nothing to
-    /// recook, and replay skips them when building the lesson timeline.
+    /// recook, and Replay's timeline steps over them (they are still applied, so node
+    /// positions stay right).
     pub fn is_cosmetic(&self) -> bool {
         match self {
             Action::MoveNode { .. } | Action::SetNote { .. } | Action::SetPromoted { .. } => true,

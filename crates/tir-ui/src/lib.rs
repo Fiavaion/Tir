@@ -192,7 +192,10 @@ pub struct Core {
     pub registry: Arc<Registry>,
     pub selected: Option<NodeId>,
     pub solo: Option<NodeId>,
+    /// A node a lesson points at ("Show me the node"); stays until something replaces it.
     pub highlight: Option<NodeId>,
+    /// The node under the pointer in the sliders panel this frame; shown before `highlight`.
+    pub hovered: Option<NodeId>,
     pub thumbs: HashMap<NodeId, egui::TextureHandle>,
     pub pending: Vec<Action>,
     /// Bumps on every structural change (nodes/wires); the canvas rebuilds its snarl.
@@ -206,6 +209,10 @@ pub struct Core {
     pub replay: Option<ReplayState>,
     /// Bumps when a project is loaded, so the canvas view state starts fresh.
     pub load_count: u64,
+    /// Bumps on every change to the project (edits, undo, redo, a remembered view); compared
+    /// with `saved_edits` to tell whether there is anything unsaved.
+    edits: u64,
+    saved_edits: u64,
 }
 
 pub struct ReplayState {
@@ -214,6 +221,36 @@ pub struct ReplayState {
     pub speed: f32,
     pub last_tick: f64,
     pub graph: Graph,
+}
+
+/// True when undoing or redoing `a` needs the canvas rebuilt: it adds or removes nodes or
+/// wires, or moves a node (the canvas keeps its own node positions).
+fn rebuilds_canvas_on_undo(a: &Action) -> bool {
+    match a {
+        Action::MoveNode { .. } => true,
+        Action::Group { actions, .. } => actions.iter().any(rebuilds_canvas_on_undo),
+        a => !edits_in_place(a),
+    }
+}
+
+/// Where Replay's ◀ and ▶| (and playing) go from `pos`: one step, then on past cosmetic entries
+/// (moves, notes, slider edits), so every stop shows the graph change. Cosmetic entries are
+/// still applied by [`tir_core::History::replay`], so node positions stay right.
+pub(crate) fn replay_step(log: &[tir_core::LogEntry], pos: usize, forward: bool) -> usize {
+    let cosmetic = |p: usize| p > 0 && log.get(p - 1).is_some_and(|e| e.action.is_cosmetic());
+    let mut p = pos.min(log.len());
+    if forward {
+        p = (p + 1).min(log.len());
+        while p < log.len() && cosmetic(p) {
+            p += 1;
+        }
+    } else {
+        p = p.saturating_sub(1);
+        while cosmetic(p) {
+            p -= 1;
+        }
+    }
+    p
 }
 
 /// True when an action only edits nodes in place (no nodes or wires added or removed).
@@ -269,6 +306,45 @@ pub fn new_seeds_action(graph: &Graph, registry: &Registry, salt: u64) -> Option
 }
 
 impl Core {
+    pub fn new(project: Project, registry: Arc<Registry>, mode: Mode) -> Core {
+        Core {
+            project,
+            registry,
+            selected: None,
+            solo: None,
+            highlight: None,
+            hovered: None,
+            thumbs: HashMap::new(),
+            pending: vec![],
+            structure_rev: 1,
+            cook_rev: 1,
+            status: String::new(),
+            beginner_palette: mode == Mode::Learning,
+            mode,
+            search: String::new(),
+            replay: None,
+            load_count: 0,
+            edits: 0,
+            saved_edits: 0,
+        }
+    }
+
+    /// The open project has changes that are not saved: edits since it was loaded or last
+    /// saved, including in an untitled copy.
+    pub fn is_dirty(&self) -> bool {
+        self.edits != self.saved_edits
+    }
+
+    /// Something outside the history (such as the remembered light and camera) changed.
+    pub fn mark_changed(&mut self) {
+        self.edits += 1;
+    }
+
+    /// The project was just saved where it lives.
+    pub fn mark_saved(&mut self) {
+        self.saved_edits = self.edits;
+    }
+
     pub fn apply(&mut self, action: Action) {
         let structural = !edits_in_place(&action);
         let cosmetic = action.is_cosmetic();
@@ -278,6 +354,7 @@ impl Core {
             .apply_in(&mut p.graph, &mut p.promoted, action, "")
         {
             Ok(()) => {
+                self.edits += 1;
                 if structural {
                     self.structure_rev += 1;
                 }
@@ -292,7 +369,22 @@ impl Core {
     pub fn undo(&mut self) {
         let p = &mut self.project;
         if let Ok(true) = p.history.undo_in(&mut p.graph, &mut p.promoted) {
+            self.after_undo_or_redo();
+        }
+    }
+
+    /// Rebuild and recook only for what the step just undone or redone (the last log entry)
+    /// changed: a slider edit does neither, a parameter change only recooks.
+    fn after_undo_or_redo(&mut self) {
+        self.edits += 1;
+        let Some(a) = self.project.history.log.last().map(|e| &e.action) else {
+            return;
+        };
+        let (rebuild, recook) = (rebuilds_canvas_on_undo(a), !a.is_cosmetic());
+        if rebuild {
             self.structure_rev += 1;
+        }
+        if recook {
             self.cook_rev += 1;
         }
     }
@@ -304,8 +396,7 @@ impl Core {
     pub fn redo(&mut self) {
         let p = &mut self.project;
         if let Ok(true) = p.history.redo_in(&mut p.graph, &mut p.promoted) {
-            self.structure_rev += 1;
-            self.cook_rev += 1;
+            self.after_undo_or_redo();
         }
     }
 
@@ -398,12 +489,27 @@ impl Core {
         self.project = p;
         self.selected = None;
         self.solo = None;
+        self.highlight = None;
+        self.hovered = None;
+        self.saved_edits = self.edits;
         self.thumbs.clear();
         self.replay = None;
         self.load_count += 1;
         self.structure_rev += 1;
         self.cook_rev += 1;
     }
+}
+
+/// Something that replaces the open project; asked about first when it has unsaved changes.
+#[derive(Clone, Debug)]
+pub(crate) enum Replace {
+    Empty,
+    Recipe(String),
+    Scene(String),
+    Start(presets::Source),
+    Path(PathBuf),
+    /// File ▸ Open…: the folder is chosen after the question.
+    Browse,
 }
 
 pub struct TirApp {
@@ -434,6 +540,8 @@ pub struct TirApp {
     presets: presets::PresetState,
     /// Recently opened or saved project folders, newest first.
     recent: Vec<PathBuf>,
+    /// Waiting on "Discard unsaved changes?" before replacing the open project.
+    confirm_replace: Option<Replace>,
 }
 
 impl TirApp {
@@ -454,23 +562,7 @@ impl TirApp {
         let engine = Arc::new(Engine::new(registry.clone()).with_backend(Some(Arc::new(gpu))));
         let worker = CookWorker::spawn(engine.clone());
         let viewport = viewport::ViewportWidget::new(rs);
-        let mut core = Core {
-            project: Project::new("Untitled"),
-            registry,
-            selected: None,
-            solo: None,
-            highlight: None,
-            thumbs: HashMap::new(),
-            pending: vec![],
-            structure_rev: 1,
-            cook_rev: 1,
-            status: String::new(),
-            beginner_palette: true,
-            mode: Mode::Learning,
-            search: String::new(),
-            replay: None,
-            load_count: 0,
-        };
+        let mut core = Core::new(Project::new("Untitled"), registry, Mode::Learning);
         core.set_mode(load_mode());
         // Reopen the last project that is still on disk. TIR_RECIPE=<slug> overrides (scripted
         // runs), and the Alpine Range Recipe is the fallback so the app never starts empty.
@@ -516,6 +608,7 @@ impl TirApp {
             picker: picker::PickerState::new(),
             presets: presets::PresetState::default(),
             recent,
+            confirm_replace: None,
         };
         app.learn.reload(&app.core.project);
         app.apply_project_view();
@@ -691,7 +784,8 @@ impl TirApp {
         }
     }
 
-    fn save(&mut self, save_as: bool) {
+    /// Save (asking for a folder when untitled or `save_as`). True when it was saved.
+    fn save(&mut self, save_as: bool) -> bool {
         let dir = if save_as || self.core.project.dir.is_none() {
             rfd::FileDialog::new()
                 .set_title("Save project folder (name it something.tir)")
@@ -705,12 +799,75 @@ impl TirApp {
             }
             match self.core.project.save(&d) {
                 Ok(()) => {
+                    self.core.mark_saved();
                     self.core.status = format!("Saved {}", d.display());
                     self.finish_staged_save(&d);
                     self.recent = recent::remember(&d);
+                    return true;
                 }
                 Err(e) => self.core.status = format!("Save failed: {e}"),
             }
+        }
+        false
+    }
+
+    /// Replace the open project with `r`, first asking "Discard unsaved changes?" when the
+    /// open one has any.
+    pub(crate) fn replace_project(&mut self, r: Replace) {
+        if self.core.is_dirty() {
+            self.confirm_replace = Some(r);
+        } else {
+            self.do_replace(r);
+        }
+    }
+
+    fn do_replace(&mut self, r: Replace) {
+        match r {
+            Replace::Empty => self.new_project(),
+            Replace::Recipe(slug) => self.open_recipe_ui(&slug),
+            Replace::Scene(slug) => self.open_scene_ui(&slug),
+            Replace::Start(source) => self.start_from_ui(source),
+            Replace::Path(d) => self.open_path(&d),
+            Replace::Browse => self.open(),
+        }
+    }
+
+    /// "Discard unsaved changes to <name>?" with Save, Discard and Cancel.
+    fn confirm_replace_modal(&mut self, ctx: &egui::Context) {
+        let Some(r) = self.confirm_replace.clone() else {
+            return;
+        };
+        let name = self.core.project.meta.name.clone();
+        let (mut save, mut discard, mut cancel) = (false, false, false);
+        let modal = egui::Modal::new(egui::Id::new("discard-changes")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(format!("Discard unsaved changes to {name}?"));
+            ui.label(if self.core.project.dir.is_none() {
+                "This copy has not been saved yet. Save it first to keep your changes."
+            } else {
+                "Your changes since the last save will be lost unless you save them first."
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                save = ui.button("Save").clicked();
+                discard = ui.button("Discard").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if modal.should_close() {
+            cancel = true;
+        }
+        if save {
+            // A cancelled folder dialog or a failed save keeps the question open.
+            if self.save(false) {
+                self.confirm_replace = None;
+                self.do_replace(r);
+            }
+        } else if discard {
+            self.confirm_replace = None;
+            self.do_replace(r);
+        } else if cancel {
+            self.confirm_replace = None;
         }
     }
 
@@ -837,6 +994,7 @@ impl TirApp {
             pitch: Some(cam.pitch.to_degrees()),
             distance: Some(cam.distance / size),
         };
+        self.core.mark_changed();
         self.core.status = "Light and camera saved with the project (save to keep them)".into();
     }
 
@@ -847,7 +1005,7 @@ impl TirApp {
             if r.playing && now - r.last_tick > 0.9 / r.speed as f64 {
                 r.last_tick = now;
                 if r.pos < log.len() {
-                    r.pos += 1;
+                    r.pos = replay_step(&log, r.pos, true);
                 } else {
                     r.playing = false;
                 }
@@ -920,6 +1078,7 @@ impl eframe::App for TirApp {
         unreal::window(self, &ctx);
         picker::show(self, &ctx);
         presets::show(self, &ctx);
+        self.confirm_replace_modal(&ctx);
 
         // Apply actions queued by the canvas viewer, then sync.
         let pending = std::mem::take(&mut self.core.pending);
@@ -1019,23 +1178,11 @@ mod seed_tests {
         use tir_core::{ParamKind, ParamValue};
         let reg = tir_nodes::shared_registry();
         let dir = tempfile::tempdir().unwrap();
-        let mut core = Core {
-            project: tir_learn::build_scene("alpine-massif", dir.path()).unwrap(),
-            registry: reg.clone(),
-            selected: None,
-            solo: None,
-            highlight: None,
-            thumbs: HashMap::new(),
-            pending: vec![],
-            structure_rev: 1,
-            cook_rev: 1,
-            status: String::new(),
-            beginner_palette: true,
-            mode: Mode::Learning,
-            search: String::new(),
-            replay: None,
-            load_count: 0,
-        };
+        let mut core = Core::new(
+            tir_learn::build_scene("alpine-massif", dir.path()).unwrap(),
+            reg.clone(),
+            Mode::Learning,
+        );
         let seeds = |g: &Graph| -> Vec<ParamValue> {
             g.nodes
                 .values()
@@ -1099,23 +1246,11 @@ mod seed_tests {
         use tir_core::Section;
         let reg = tir_nodes::shared_registry();
         let dir = tempfile::tempdir().unwrap();
-        let mut core = Core {
-            project: tir_learn::build_scene("river-gorge", dir.path()).unwrap(),
-            registry: reg.clone(),
-            selected: None,
-            solo: None,
-            highlight: None,
-            thumbs: HashMap::new(),
-            pending: vec![],
-            structure_rev: 1,
-            cook_rev: 1,
-            status: String::new(),
-            beginner_palette: false,
-            mode: Mode::Advanced,
-            search: String::new(),
-            replay: None,
-            load_count: 0,
-        };
+        let mut core = Core::new(
+            tir_learn::build_scene("river-gorge", dir.path()).unwrap(),
+            reg.clone(),
+            Mode::Advanced,
+        );
         let graph = core.project.graph.clone();
         let start = core.project.promoted.clone();
         assert!(start.len() >= 3);
@@ -1172,6 +1307,131 @@ mod seed_tests {
         assert_eq!(ops.matches(r#""op":"set_promoted""#).count(), 12);
         let toml = std::fs::read_to_string(save.path().join("promoted.toml")).unwrap();
         assert_eq!(toml.matches("section = ").count(), 1, "{toml}");
+    }
+}
+
+#[cfg(test)]
+mod dirty_tests {
+    use super::*;
+    use tir_core::ParamValue;
+
+    fn gorge(dir: &std::path::Path) -> Core {
+        Core::new(
+            tir_learn::build_scene("river-gorge", dir).unwrap(),
+            tir_nodes::shared_registry(),
+            Mode::Advanced,
+        )
+    }
+
+    #[test]
+    fn changes_since_the_last_save_or_load_are_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = gorge(dir.path());
+        assert!(!core.is_dirty(), "just opened");
+        let p = core.project.promoted[1].clone();
+        core.set_param(p.node, &p.param, ParamValue::Float(p.min));
+        assert!(core.is_dirty());
+        core.mark_saved();
+        assert!(!core.is_dirty());
+        // A slider drag after a save coalesces into the same history entry, but is unsaved.
+        let len = core.project.history.log.len();
+        core.set_param(p.node, &p.param, ParamValue::Float(p.max));
+        assert_eq!(core.project.history.log.len(), len, "coalesced");
+        assert!(core.is_dirty());
+        core.mark_saved();
+        core.undo();
+        assert!(core.is_dirty(), "undo is a change too");
+        core.mark_saved();
+        core.set_promoted(vec![]);
+        assert!(core.is_dirty(), "slider edits are saved with the project");
+        core.mark_saved();
+        core.mark_changed();
+        assert!(core.is_dirty(), "remembered light and camera");
+        // Setting a value it already has is no change.
+        core.mark_saved();
+        let same = core.project.graph.nodes[&p.node].params[&p.param].clone();
+        core.set_param(p.node, &p.param, same);
+        assert!(!core.is_dirty());
+        // Loading another project starts clean, and an untitled copy with edits is unsaved.
+        core.load_project(Project::new("Untitled"));
+        assert!(!core.is_dirty());
+        core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        assert!(core.is_dirty());
+    }
+
+    #[test]
+    fn undo_and_redo_recook_and_rebuild_only_for_what_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = gorge(dir.path());
+        let revs = |c: &Core| (c.structure_rev, c.cook_rev);
+        // A slider edit (Advanced): neither.
+        let mut v = core.project.promoted.clone();
+        v[1].max -= 1.0;
+        core.set_promoted(v);
+        let before = revs(&core);
+        core.undo();
+        assert_eq!(revs(&core), before, "undoing a slider edit does not recook");
+        core.redo();
+        assert_eq!(revs(&core), before, "nor does redoing it");
+        // A parameter change: recook, no canvas rebuild.
+        let p = core.project.promoted[1].clone();
+        core.set_param(p.node, &p.param, ParamValue::Float(p.min));
+        let (s, c) = revs(&core);
+        core.undo();
+        assert_eq!(revs(&core), (s, c + 1));
+        // A move: the canvas is rebuilt to put the node back, nothing recooks.
+        let node = core.project.graph.nodes[&p.node].clone();
+        core.apply(Action::MoveNode {
+            node: p.node,
+            old: node.pos,
+            new: [node.pos[0] + 50.0, node.pos[1]],
+        });
+        let (s, c) = revs(&core);
+        core.undo();
+        assert_eq!(revs(&core), (s + 1, c));
+        assert_eq!(core.project.graph.nodes[&p.node].pos, node.pos);
+        // Removing a node: both.
+        let (s, c) = revs(&core);
+        core.remove_node(p.node);
+        core.undo();
+        assert_eq!(revs(&core), (s + 2, c + 2));
+    }
+
+    #[test]
+    fn replay_steps_over_cosmetic_entries() {
+        use tir_core::{History, LogEntry};
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = gorge(dir.path());
+        core.project.history = History::new();
+        let id = core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        core.apply(Action::MoveNode {
+            node: id,
+            old: [0.0, 0.0],
+            new: [10.0, 0.0],
+        });
+        core.set_promoted(vec![]);
+        core.set_param(id, "height", ParamValue::Float(300.0));
+        core.apply(Action::SetNote {
+            node: id,
+            old: String::new(),
+            new: "hi".into(),
+        });
+        let log: Vec<LogEntry> = core.project.history.log.clone();
+        let cosmetic: Vec<bool> = log.iter().map(|e| e.action.is_cosmetic()).collect();
+        assert_eq!(cosmetic, [false, true, true, false, true]);
+        // Forward: 0 → 1 (add), then past the move and slider edit to 4 (set), then to the end.
+        assert_eq!(replay_step(&log, 0, true), 1);
+        assert_eq!(replay_step(&log, 1, true), 4);
+        assert_eq!(replay_step(&log, 4, true), 5);
+        assert_eq!(replay_step(&log, 5, true), 5);
+        // Back: from the end to 4, then past the cosmetic entries to 1, then 0.
+        assert_eq!(replay_step(&log, 5, false), 4);
+        assert_eq!(replay_step(&log, 4, false), 1);
+        assert_eq!(replay_step(&log, 1, false), 0);
+        assert_eq!(replay_step(&log, 0, false), 0);
+        // The move is still applied when replaying past it.
+        let g = History::replay(&log, Some(4)).unwrap();
+        assert_eq!(g.nodes[&id].pos, [10.0, 0.0]);
     }
 }
 

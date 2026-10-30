@@ -14,6 +14,9 @@ spec = {
     {"node": "cone", "param": "height", "label": "Volcano height", "min": 800, "max": 3000,
      "unit": "Metres", "help": "..."}, ...],                 # unit: Metres, Degrees or Years
                                                              # (None for the one "Pattern" seed slider)
+                                                             # optional "section": Shape, Erosion,
+                                                             # Water or Surface, where the node type
+                                                             # would list it in the wrong one
   "lesson": {"title": "...", "steps": [                      # -> lessons/01-lesson.toml
     {"kind": "predict", "prompt": "...", "options": ["right", "wrong", ...], "answer": 0,
      "explain": "...", "bypass": "node"},                    # or "set": [node, param, value]
@@ -102,6 +105,20 @@ def graph_value(node, param):
     return toml_value(params[param])
 
 
+SECTIONS = ("Pattern", "Shape", "Erosion", "Water", "Surface")
+
+
+def section_line(p):
+    """`section = "shape"` when the spec chooses one; nothing otherwise, so the other
+    promoted.toml files stay byte-identical."""
+    s = p.get("section")
+    if s is None:
+        return ""
+    if s not in SECTIONS:
+        sys.exit(f"{slug}: slider {p['label']!r} has section {s!r}; use one of {', '.join(SECTIONS)}")
+    return f"section = {toml_value(s.lower())}\n"
+
+
 sliders = []
 # The Pattern slider comes first in the Simple view.
 for p in sorted(spec.get("promoted", []), key=lambda p: p["label"] != "Pattern"):
@@ -109,7 +126,8 @@ for p in sorted(spec.get("promoted", []), key=lambda p: p["label"] != "Pattern")
                    f"node = {ids[p['node']]}\nparam = {toml_value(p['param'])}\n"
                    f"label = {toml_value(p['label'])}\nmin = {toml_float(p['min'])}\n"
                    f"max = {toml_float(p['max'])}\nunit = {toml_value(p['unit'])}\n"
-                   f"help = {toml_value(p['help'])}\n")
+                   f"help = {toml_value(p['help'])}\n"
+                   + section_line(p))
 open(os.path.join(out, "promoted.toml"), "w").write("\n".join(sliders) if sliders else "sliders = []\n")
 
 lesson_path = os.path.join(out, "lessons", "01-lesson.toml")

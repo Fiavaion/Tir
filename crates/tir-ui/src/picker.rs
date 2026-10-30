@@ -5,7 +5,7 @@
 //! and compiled in, so the picker works the same from `cargo run` and the packaged app.
 //! They are decoded on a background thread the first time the picker opens.
 
-use crate::TirApp;
+use crate::{Replace, TirApp};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -278,7 +278,7 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
                                 .and_then(|k| app.picker.textures.get(&k));
                             let name = crate::recent::display_name(d);
                             let folder = crate::recent::display_folder(d);
-                            if card(ui, tex, &name, &folder).clicked() {
+                            if card(ui, tex, &name, &folder, &format!("Open {name}")).clicked() {
                                 choice = Some(Choice::Recent(i));
                             }
                         }
@@ -351,31 +351,24 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
             _ => None,
         };
         close = true;
-        match c {
-            Choice::Recipe(slug) => app.open_recipe_ui(slug),
-            Choice::Scene(slug) => app.open_scene_ui(slug),
-            Choice::StartRecipe(slug) => app.start_from_ui(Source::Recipe(slug.into())),
-            Choice::StartScene(slug) => app.start_from_ui(Source::Scene(slug.into())),
-            Choice::Preset(_) => {
-                if let Some(d) = preset {
-                    app.open_path(&d);
-                }
-            }
-            Choice::StartPreset(_) => {
-                if let Some(d) = preset {
-                    app.start_from_ui(Source::Preset(d));
-                }
-            }
+        // Everything but Delete replaces the open project, asking first about unsaved changes.
+        let replace = match c {
+            Choice::Recipe(slug) => Some(Replace::Recipe(slug.into())),
+            Choice::Scene(slug) => Some(Replace::Scene(slug.into())),
+            Choice::StartRecipe(slug) => Some(Replace::Start(Source::Recipe(slug.into()))),
+            Choice::StartScene(slug) => Some(Replace::Start(Source::Scene(slug.into()))),
+            Choice::Preset(_) => preset.map(Replace::Path),
+            Choice::StartPreset(_) => preset.map(|d| Replace::Start(Source::Preset(d))),
             Choice::DeletePreset(_) => {
                 app.picker.confirm_delete = preset;
                 close = false;
+                None
             }
-            Choice::Recent(i) => {
-                if let Some(d) = app.recent.get(i).cloned() {
-                    app.open_path(&d);
-                }
-            }
-            Choice::Empty => app.new_project(),
+            Choice::Recent(i) => app.recent.get(i).cloned().map(Replace::Path),
+            Choice::Empty => Some(Replace::Empty),
+        };
+        if let Some(r) = replace {
+            app.replace_project(r);
         }
     }
     if close {
@@ -414,19 +407,17 @@ fn confirm_delete(app: &mut TirApp, ctx: &egui::Context) {
         keep = true;
     }
     if delete {
-        let root = crate::presets::presets_root();
-        if crate::presets::is_preset_dir(&root, &dir) {
-            match std::fs::remove_dir_all(&dir) {
-                Ok(()) => {
-                    app.recent = crate::recent::forget(&dir);
-                    if app.core.project.dir.as_deref() == Some(dir.as_path()) {
-                        // The open project was that preset: the next Save asks where to put it.
-                        app.core.project.dir = None;
-                    }
-                    app.core.status = format!("Deleted {name}");
+        match crate::presets::delete_preset(&crate::presets::presets_root(), &dir) {
+            Ok(()) => {
+                app.recent = crate::recent::forget(&dir);
+                if app.core.project.dir.as_deref() == Some(dir.as_path()) {
+                    // The open project was that preset: the next Save asks where to put it.
+                    app.core.project.dir = None;
+                    app.core.mark_changed();
                 }
-                Err(e) => app.core.status = format!("Could not delete {name}: {e}"),
+                app.core.status = format!("Deleted {name}");
             }
+            Err(e) => app.core.status = format!("Could not delete {name}: {e}"),
         }
         app.picker.rescan_presets(ctx);
     }
@@ -455,7 +446,12 @@ fn action_card(
     let mut out = None;
     ui.vertical(|ui| {
         ui.set_width(CARD_W);
-        if card(ui, tex, name, description).clicked() {
+        let access = if start_mode {
+            format!("Start from {name}")
+        } else {
+            format!("Open {name}")
+        };
+        if card(ui, tex, name, description, &access).clicked() {
             out = Some(if start_mode {
                 CardAction::Start
             } else {
@@ -467,18 +463,26 @@ fn action_card(
         }
         ui.horizontal(|ui| {
             if !start_mode
-                && ui
-                    .small_button("Start from this")
-                    .on_hover_text(format!("{name}: {}", crate::presets::START_HELP))
-                    .clicked()
+                && crate::panels::small_button(
+                    ui,
+                    true,
+                    "Start from this",
+                    &format!("Start from {name}"),
+                )
+                .on_hover_text(format!("{name}: {}", crate::presets::START_HELP))
+                .clicked()
             {
                 out = Some(CardAction::Start);
             }
             if deletable
-                && ui
-                    .small_button("Delete…")
-                    .on_hover_text(format!("Remove {name} from My Presets"))
-                    .clicked()
+                && crate::panels::small_button(
+                    ui,
+                    true,
+                    "Delete…",
+                    &format!("Delete preset {name}"),
+                )
+                .on_hover_text(format!("Remove {name} from My Presets"))
+                .clicked()
             {
                 out = Some(CardAction::Delete);
             }
@@ -488,14 +492,16 @@ fn action_card(
 }
 
 /// One clickable card: thumbnail, name and a two-line description (full text on hover).
+/// `access` is what a screen reader says it does, such as "Open River Gorge".
 fn card(
     ui: &mut egui::Ui,
     tex: Option<&egui::TextureHandle>,
     name: &str,
     description: &str,
+    access: &str,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(CARD_W, CARD_H), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, access));
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact(&resp);
         let painter = ui.painter();
