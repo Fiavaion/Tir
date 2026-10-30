@@ -8,6 +8,7 @@ use tir_core::{CancelToken, CookTarget, Engine, NodeId, ParamValue, Value};
 use tir_project::Project;
 
 pub mod layers;
+pub mod memory;
 pub mod snapshot;
 pub mod water;
 
@@ -20,6 +21,8 @@ pub struct BuildOptions {
     pub name: Option<String>,
     /// Also write paint-layer weightmaps for the landscape material.
     pub layers: bool,
+    /// Refuse, with a plain message, a build that will not fit in this computer's memory.
+    pub memory_check: bool,
 }
 
 pub struct BuildReport {
@@ -66,6 +69,71 @@ pub fn parse_override(s: &str) -> Result<(NodeId, String, ParamValue)> {
     Ok((NodeId(id), param.trim().to_string(), v))
 }
 
+/// What a build cooks: the result node, the colour preview node if any, and every node whose
+/// outputs the build reads (result first, then the paint-layer sources).
+fn build_request(
+    graph: &tir_core::Graph,
+    engine: &Engine,
+    layers: bool,
+) -> Result<(NodeId, Option<NodeId>, Vec<NodeId>)> {
+    let out_node = graph.result_node().context("the graph has no nodes")?;
+    let colour_node = graph.topo_order().into_iter().rev().find(|id| {
+        let n = &graph.nodes[id];
+        engine.registry.schema(&n.type_id).is_some_and(|s| {
+            s.outputs
+                .first()
+                .is_some_and(|o| o.kind == tir_core::DataKind::Colour)
+        })
+    });
+    let mut nodes = vec![out_node];
+    if layers {
+        nodes.extend(layers::layer_sources(graph, colour_node));
+    }
+    Ok((out_node, colour_node, nodes))
+}
+
+/// Peak memory, in bytes, a build of `graph` at `res`² needs on this engine.
+pub fn estimate_build_bytes(
+    graph: &tir_core::Graph,
+    engine: &Engine,
+    res: u32,
+    layers: bool,
+) -> Result<u64> {
+    let (_, colour_node, mut nodes) = build_request(graph, engine, layers)?;
+    nodes.extend(colour_node);
+    let layer_count = if layers {
+        tir_nodes::colour::SURFACE_LAYERS.len() as u64 + 2
+    } else {
+        0
+    };
+    Ok(memory::estimate_build_bytes(
+        engine,
+        graph,
+        &nodes,
+        res,
+        layer_count,
+    ))
+}
+
+/// `Err` with a plain-language message (and a smaller size to try) when a build at `res`² will
+/// not fit in this computer's memory. `Ok` when it fits or the memory size is unknown.
+pub fn check_build_memory(
+    graph: &tir_core::Graph,
+    engine: &Engine,
+    res: u32,
+    layers: bool,
+) -> Result<(), String> {
+    let (Some(machine), Ok(need)) = (
+        memory::machine_memory_bytes(),
+        estimate_build_bytes(graph, engine, res, layers),
+    ) else {
+        return Ok(());
+    };
+    memory::check_fits(res, need, machine, |s| {
+        estimate_build_bytes(graph, engine, s, layers).unwrap_or(u64::MAX)
+    })
+}
+
 pub fn build(
     project: &Project,
     engine: &Engine,
@@ -81,17 +149,44 @@ pub fn build(
             .params
             .insert(param.clone(), v.clone());
     }
-    let out_node = graph.result_node().context("the graph has no nodes")?;
     anyhow::ensure!(
         (16..=16384).contains(&opts.res),
         "--res must be between 16 and 16384"
     );
+    if opts.memory_check {
+        check_build_memory(&graph, engine, opts.res, opts.layers).map_err(anyhow::Error::msg)?;
+    }
     let target = CookTarget::square(opts.res, project.meta.extent);
-    let (values, stats) = engine.cook(&graph, out_node, &target, cancel, project.dir.as_deref())?;
-    let height = values
-        .first()
+    // One cook for the height, the paint-layer sources and the colour preview: at full size
+    // the cache holds only a few fields, and separate cooks would run the erosion again.
+    let (out_node, colour_node, nodes) = build_request(&graph, engine, opts.layers)?;
+    let dir = project.dir.as_deref();
+    let (mut cooked, stats) = match colour_node {
+        Some(cn) => {
+            let mut with_colour = nodes.clone();
+            with_colour.push(cn);
+            // The colour preview is optional: a graph whose colour node cannot cook still builds.
+            match engine.cook_nodes(&graph, &with_colour, &target, cancel, dir) {
+                Ok(r) => r,
+                Err(tir_core::CookError::Cancelled) => {
+                    return Err(tir_core::CookError::Cancelled.into());
+                }
+                Err(_) => engine.cook_nodes(&graph, &nodes, &target, cancel, dir)?,
+            }
+        }
+        None => engine.cook_nodes(&graph, &nodes, &target, cancel, dir)?,
+    };
+    let colour = colour_node.and_then(|cn| match cooked.remove(&cn)?.first() {
+        Some(Value::Colour(c)) => Some(c.clone()),
+        _ => None,
+    });
+    let height = cooked
+        .get(&out_node)
+        .and_then(|v| v.first())
         .and_then(|v| v.field())
-        .context("result node has no scalar output")?;
+        .context("result node has no scalar output")?
+        .clone();
+    let height = &*height;
     std::fs::create_dir_all(&opts.out)?;
     let base = opts
         .name
@@ -111,24 +206,8 @@ pub fn build(
         sidecar.height_max_m,
         &project.meta.ue.edit_layer,
     );
-    let colour_node = graph.topo_order().into_iter().rev().find(|id| {
-        let n = &graph.nodes[id];
-        engine.registry.schema(&n.type_id).is_some_and(|s| {
-            s.outputs
-                .first()
-                .is_some_and(|o| o.kind == tir_core::DataKind::Colour)
-        })
-    });
     if opts.layers {
-        let images = layers::paint_layers(
-            &graph,
-            engine,
-            &target,
-            cancel,
-            project.dir.as_deref(),
-            colour_node,
-            height,
-        )?;
+        let images = layers::paint_layers(&graph, engine, &cooked, colour_node, height)?;
         for l in images {
             let file = format!("{base}.layer-{}.png", l.name);
             tir_io::export_gray8(height.w, height.h, &l.bytes, &opts.out.join(&file))?;
@@ -149,14 +228,12 @@ pub fn build(
     )?;
     let python_path = tir_ue::write_python_fallback(&opts.out)?;
 
-    // Colour preview: cook the first Colour-producing node if there is one.
+    drop(cooked);
+    // Colour preview: the last Colour-producing node, if there is one.
     let mut colour_path = None;
-    if let Some(cn) = colour_node
-        && let Ok((cv, _)) = engine.cook(&graph, cn, &target, cancel, project.dir.as_deref())
-        && let Some(Value::Colour(c)) = cv.first()
-    {
+    if let Some(c) = colour {
         let p = opts.out.join(format!("{base}.colour.png"));
-        tir_io::export_colour_png8(c, &p)?;
+        tir_io::export_colour_png8(&c, &p)?;
         colour_path = Some(p);
     }
     Ok(BuildReport {
@@ -234,6 +311,7 @@ pub fn push(
             cpu: false,
             name: Some("terrain".into()),
             layers: paint_layers,
+            memory_check: true,
         },
         cancel,
     )?;

@@ -3513,6 +3513,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "libc",
  "png",
  "serde_json",
  "tempfile",

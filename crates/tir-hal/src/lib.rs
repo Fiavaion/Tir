@@ -246,8 +246,23 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// A zeroed buffer of `len` f32. wgpu zeroes new buffers itself; uploading zeros would
+    /// stage a second copy of every buffer until the first submit (at 8129² erosion makes 19).
     pub fn zeros(&self, len: usize) -> Buf {
-        self.buffer(&vec![0.0f32; len.max(1)])
+        let size = (len.max(1) * 4) as u64;
+        let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("session"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Buf {
+            buffer,
+            len: size,
+            id: NEXT_BUF_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
     }
 
     /// Record one dispatch. Binding 0 = uniform params; bindings 1.. = `bufs` in order.

@@ -760,6 +760,31 @@ pub struct BuildDialog {
     pub last: String,
 }
 
+/// How much memory a build at `res`² needs, and a plain warning with a smaller size when this
+/// computer does not have it (the build itself refuses with the same words).
+pub fn memory_note(
+    ui: &mut Ui,
+    graph: &tir_core::Graph,
+    engine: &tir_core::Engine,
+    res: u32,
+    layers: bool,
+) {
+    let Ok(need) = tir_cli::estimate_build_bytes(graph, engine, res, layers) else {
+        return;
+    };
+    match tir_cli::check_build_memory(graph, engine, res, layers) {
+        Ok(()) => {
+            ui.label(format!(
+                "Needs about {} GB of memory.",
+                tir_cli::memory::gb(need)
+            ));
+        }
+        Err(msg) => {
+            ui.colored_label(egui::Color32::from_rgb(220, 90, 70), msg);
+        }
+    }
+}
+
 pub fn build_window(app: &mut TirApp, ctx: &egui::Context) {
     if app.build.res == 0 {
         app.build.res = app.core.project.meta.build_res;
@@ -797,13 +822,12 @@ pub fn build_window(app: &mut TirApp, ctx: &egui::Context) {
                 app.build.out = rfd::FileDialog::new().pick_folder();
             }
         });
-        let mem_mb = (app.build.res as u64 * app.build.res as u64 * 4 * 12) / (1024 * 1024);
-        ui.label(format!("Estimated working memory: about {mem_mb} MB."));
+        memory_note(ui, &app.core.project.graph, &app.engine, app.build.res, true);
         let busy = app.build.running.is_some();
         if ui.add_enabled(!busy && app.build.out.is_some(), egui::Button::new("Build")).clicked() {
             let project = app.core.project.clone();
             let engine = app.engine.clone();
-            let opts = tir_cli::BuildOptions { res: app.build.res, out: app.build.out.clone().unwrap(), format: app.build.format.clone(), overrides: vec![], cpu: false, name: None, layers: true };
+            let opts = tir_cli::BuildOptions { res: app.build.res, out: app.build.out.clone().unwrap(), format: app.build.format.clone(), overrides: vec![], cpu: false, name: None, layers: true, memory_check: true };
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let r = tir_cli::build(&project, &engine, &opts, &tir_core::CancelToken::new()).map(|rep| format!("Built {} in {:.1} s on {}. Notes: {}", rep.height_path.display(), rep.seconds, rep.backend, rep.cheat_sheet_path.display())).map_err(|e| e.to_string());
