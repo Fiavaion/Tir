@@ -574,8 +574,27 @@ impl SnarlViewer<Item> for Viewer<'_> {
             .filter(|w| w.from == from && !inside.contains(&w.to.node))
             .copied()
             .collect();
+        // A group's Mask pin is a wire into its masking node; outside Advanced it stays.
+        let g = self.core.graph();
+        let locked = !groups_ui::allowed(self.core.mode, GroupOp::Edit);
+        let mask_pins: BTreeSet<PinRef> = if locked {
+            g.groups
+                .keys()
+                .filter_map(|&c| crate::masks_ui::mask_pin(g, c))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let mut kept = false;
         for w in ws {
+            if mask_pins.contains(&w.to) {
+                kept = true;
+                continue;
+            }
             self.core.pending.push(Action::Disconnect { wire: w });
+        }
+        if kept {
+            self.core.status = crate::masks_ui::NEEDS_ADVANCED.into();
         }
     }
 
@@ -1376,7 +1395,12 @@ mod tests {
             };
             viewer.drop_inputs(&in_pin, &mut c.snarl);
             viewer.disconnect(&out_pin, &in_pin, &mut c.snarl);
-            let pending = std::mem::take(&mut core.pending);
+            // Clearing every wire from the mask's source keeps the Mask pin's wire too.
+            viewer.drop_outputs(&out_pin, &mut c.snarl);
+            let pending: Vec<Action> = std::mem::take(&mut core.pending)
+                .into_iter()
+                .filter(|act| !matches!(act, Action::Disconnect { wire } if *wire != wired))
+                .collect();
             if mode == Mode::Advanced {
                 assert_eq!(
                     pending.first(),
