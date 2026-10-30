@@ -21,6 +21,14 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     app.picker.open = true;
                     ui.close();
                 }
+                if ui
+                    .button("New from Scene…")
+                    .on_hover_text(crate::presets::START_HELP)
+                    .clicked()
+                {
+                    app.picker.open_to_start_from();
+                    ui.close();
+                }
                 ui.menu_button("Open Recipe", |ui| {
                     for r in tir_learn::all_recipes() {
                         if ui
@@ -74,6 +82,16 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                 }
                 if ui.button("Save As…").clicked() {
                     app.save(true);
+                    ui.close();
+                }
+                if ui
+                    .button("Save as My Preset…")
+                    .on_hover_text(
+                        "Keep this landscape with a picture, to start new projects from later",
+                    )
+                    .clicked()
+                {
+                    app.presets.ask_name(&app.core.project.meta.name);
                     ui.close();
                 }
                 ui.separator();
