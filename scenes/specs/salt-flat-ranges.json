@@ -2,7 +2,7 @@
  "name": "Salt Flat and Ranges",
  "description": "Basin and range: a dead-flat white salt pan filling a desert basin, bare rocky mountain ranges rising abruptly along both sides with alluvial fans at their feet.",
  "extent": 12000,
- "output": "detail",
+ "output": "pan",
  "camera": {
   "pitch": 18,
   "yaw": 90,
@@ -64,7 +64,7 @@
   "pan": [
    "clamp",
    {
-    "min": 220,
+    "min": 275,
     "max": 9000
    }
   ],
@@ -97,7 +97,7 @@
   "salt": [
    "sea",
    {
-    "level": 221,
+    "level": 275,
     "shore": 2
    }
   ],
@@ -107,7 +107,7 @@
     "biome": "desert",
     "snow_line": 9000,
     "variation": 0.8,
-    "sea_level": 221
+    "sea_level": 274
    }
   ]
  },
@@ -145,13 +145,13 @@
   [
    "warp",
    0,
-   "pan",
+   "erosion",
    0
   ],
   [
-   "pan",
+   "detail",
    0,
-   "erosion",
+   "pan",
    0
   ],
   [
@@ -167,13 +167,13 @@
    1
   ],
   [
-   "detail",
+   "pan",
    0,
    "salt",
    0
   ],
   [
-   "detail",
+   "pan",
    0,
    "colour",
    0
@@ -198,5 +198,5 @@
   {"node": "noise", "param": "height", "label": "Ruggedness", "min": 100, "max": 900, "unit": "Metres", "help": "Height of the rough peaks along the ranges."},
   {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."}],
  "lesson": {"title": "Salt Flat and Ranges: a basin with no way out", "steps": [
-  {"kind": "predict", "prompt": "Water runs into this basin from the ranges but has no outlet. What will happen if you bypass the Clamp that levels the basin floor?", "options": ["The ranges get taller", "The basin drains away", "The floor is no longer flat: the lowest hollows flood and the rest is bare ground"], "answer": 2, "explain": "In a dry basin with no outlet, water evaporates and leaves its salt behind. Each flood spreads a thin layer of mud and salt, keeping the floor flat. The Clamp stands in for that levelling.", "bypass": "pan"},
+  {"kind": "predict", "prompt": "Water runs into this basin from the ranges but has no outlet. What will happen if you bypass the Clamp that levels the basin floor?", "options": ["The ranges get taller", "The basin drains away", "The uneven basin floor lies below the salt level and floods as a shallow lake"], "answer": 2, "explain": "In a dry basin with no outlet, water evaporates and leaves its salt behind. Each flood spreads a thin layer of mud and salt over the lowest ground, filling it up into a dead-flat floor. The Clamp stands in for that filling.", "bypass": "pan"},
   {"kind": "modify", "prompt": "Streams from the ranges drop their gravel where they reach the basin, building fans. Give them longer: Erosion age 300 000 years or more.", "hints": ["Erosion age is the Age on the Erosion node."], "check": ["erosion", "age", 300000, null], "solution": 300000}]}}

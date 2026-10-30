@@ -64,7 +64,8 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   of the rise that is vertical (0.35 mesa, 0.6 massif, 0.9 sea cliff); `apron` is the scree
   slope angle (15° beach platform, 30–34° desert, 50° karst).
 - **ridge_line**: a straight ridge; `offset` ±36% places it off centre. Three with the same
-  angle = folded Appalachian ridges; a negative height = a straight valley (estuary).
+  angle = folded Appalachian ridges. Heights below 0 are clamped to 0: for a straight valley
+  (estuary) `blend subtract` a ridge_line from the land.
 - **crater**: `depth` and `rim` in metres, `radius` the bowl. A plane at −25..−42 plus a crater
   with rim 45–50 and the sea at 0 is an atoll.
 - **dunes**: `form` transverse (linked sinuous ridges), barchan (isolated crescents), linear
@@ -119,8 +120,9 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   more age or a tilt so it cuts the outlet itself.
 - A crater or caldera breached by a valley: erosion drains it through its rim. Shorter age
   (caldera 40k years) keeps it closed.
-- A salt pan or playa with gullies: erosion now cuts into it. Clamp the pan above its
-  basin's spill height (Salt Flat: clamp 220 m, salt 221 m) so the floor stays flat.
+- A salt pan or playa with gullies: erosion cuts into it. Put the `clamp` last, after erosion
+  and fine detail (Salt Flat: clamp 275 m, sea 275 m, surface_colour sea_level 274 for a white
+  pan). Water only a metre deep over a flat floor draws as stripes; keep a pan dry.
 - Water floating above the ground or running uphill = a height-changing node after rivers.
   Move rivers last.
 - Everything white on a flat coastal plain = the beach band; keep the plain's relief above

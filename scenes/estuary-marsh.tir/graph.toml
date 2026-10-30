@@ -7,7 +7,7 @@ type = "ridge_line"
 pos = [40.0, 100.0]
 
 [nodes.params]
-height = -260
+height = 260
 width = 2600
 angle = 90
 offset = 0
@@ -29,7 +29,7 @@ type = "blend"
 pos = [40.0, 540.0]
 
 [nodes.params]
-mode = "add"
+mode = "subtract"
 
 [[nodes]]
 id = 4
@@ -105,7 +105,7 @@ sea_level = 2
 
 [[wires]]
 [wires.from]
-node = 1
+node = 2
 pin = 0
 [wires.to]
 node = 3
@@ -113,7 +113,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 2
+node = 1
 pin = 0
 [wires.to]
 node = 3

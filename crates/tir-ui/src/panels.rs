@@ -231,7 +231,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     app.reveal_started = Some(ui.input(|i| i.time));
                     ui.close();
                 }
-                if ui.button("Replay how it was built").clicked() {
+                if can_replay(app) && ui.button("Replay how it was built").clicked() {
                     start_replay(app);
                     ui.close();
                 }
@@ -320,6 +320,11 @@ pub fn status_bar(app: &mut TirApp, ui: &mut Ui) {
     });
 }
 
+/// Scenes are written whole, with no construction log to replay.
+fn can_replay(app: &TirApp) -> bool {
+    app.core.project.meta.grade != "scene" && !app.core.project.history.log.is_empty()
+}
+
 fn start_replay(app: &mut TirApp) {
     let now = 0.0;
     app.core.replay = Some(ReplayState {
@@ -386,12 +391,27 @@ pub fn simple_panel(app: &mut TirApp, ui: &mut Ui) {
             }
             ui.label("Reveals the node graph behind these sliders.");
             ui.add_space(8.0);
-            if ui.button("Replay how it was built").clicked() {
-                start_replay(app);
+            let is_scene = app.core.project.meta.grade == "scene";
+            if can_replay(app) {
+                if ui.button("Replay how it was built").clicked() {
+                    start_replay(app);
+                }
+                ui.add_space(8.0);
             }
-            ui.add_space(8.0);
             ui.separator();
-            ui.label("Other Recipes");
+            let open_recipe = tir_learn::all_recipes()
+                .into_iter()
+                .find(|r| {
+                    r.grade == app.core.project.meta.grade && r.name == app.core.project.meta.name
+                })
+                .map(|r| r.slug);
+            ui.label(if is_scene {
+                "Recipes to learn from"
+            } else if open_recipe.is_some() {
+                "Other Recipes"
+            } else {
+                "Recipes"
+            });
             if ui
                 .small_button("Browse all scenes…")
                 .on_hover_text("Open the picker with every Recipe and Scene")
@@ -400,6 +420,9 @@ pub fn simple_panel(app: &mut TirApp, ui: &mut Ui) {
                 app.picker.open = true;
             }
             for r in tir_learn::all_recipes() {
+                if Some(r.slug) == open_recipe {
+                    continue;
+                }
                 if ui
                     .small_button(r.name)
                     .on_hover_text(r.description)

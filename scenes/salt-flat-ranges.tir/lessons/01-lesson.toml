@@ -6,10 +6,10 @@ prompt = "Water runs into this basin from the ranges but has no outlet. What wil
 options = [
     "The ranges get taller",
     "The basin drains away",
-    "The floor is no longer flat: the lowest hollows flood and the rest is bare ground",
+    "The uneven basin floor lies below the salt level and floods as a shallow lake",
 ]
 answer = 2
-explain = "In a dry basin with no outlet, water evaporates and leaves its salt behind. Each flood spreads a thin layer of mud and salt, keeping the floor flat. The Clamp stands in for that levelling."
+explain = "In a dry basin with no outlet, water evaporates and leaves its salt behind. Each flood spreads a thin layer of mud and salt over the lowest ground, filling it up into a dead-flat floor. The Clamp stands in for that filling."
 
 [steps.action]
 op = "set_bypass"

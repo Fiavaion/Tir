@@ -17,7 +17,7 @@
   "valley": [
    "ridge_line",
    {
-    "height": -260,
+    "height": 260,
     "width": 2600,
     "angle": 90,
     "offset": 0
@@ -35,7 +35,7 @@
   "sum": [
    "blend",
    {
-    "mode": "add"
+    "mode": "subtract"
    }
   ],
   "tilt": [
@@ -99,13 +99,13 @@
  },
  "wires": [
   [
-   "valley",
+   "hills",
    0,
    "sum",
    0
   ],
   [
-   "hills",
+   "valley",
    0,
    "sum",
    1

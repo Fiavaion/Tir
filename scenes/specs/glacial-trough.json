@@ -65,7 +65,7 @@
    {
     "min_area": 12,
     "width": 500,
-    "depth": 160,
+    "depth": 100,
     "valley": 1.0,
     "fill": 0.1
    }
