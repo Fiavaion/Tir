@@ -109,13 +109,14 @@ pub fn is_preset_dir(root: &Path, dir: &Path) -> bool {
         && dir.join("project.toml").is_file()
 }
 
-/// Delete the preset folder `dir`, refusing anything that is not a preset directly inside
-/// `root`.
+/// Move the preset folder `dir` to the Trash, refusing anything that is not a preset directly
+/// inside `root`. A failed move leaves the folder where it is; it is never deleted outright.
 pub fn delete_preset(root: &Path, dir: &Path) -> Result<()> {
     if !is_preset_dir(root, dir) {
         anyhow::bail!("{} is not a preset in {}", dir.display(), root.display());
     }
-    std::fs::remove_dir_all(dir)?;
+    trash::delete(dir)
+        .map_err(|e| anyhow::anyhow!("Could not move the preset to the Trash: {e}"))?;
     Ok(())
 }
 
@@ -747,9 +748,21 @@ mod tests {
             );
             assert!(open.join("project.toml").is_file());
         }
-        delete_preset(&root, &again).unwrap();
-        assert!(!again.exists());
         assert!(dir.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn delete_moves_a_real_preset_out_of_the_presets_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Presets");
+        // A unique name so the copy in the Trash is easy to spot.
+        let dir = root.join(format!("tir-test-delete-{}.tir", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("project.toml"), "name = \"x\"\n").unwrap();
+        delete_preset(&root, &dir).unwrap();
+        assert!(!dir.exists(), "the preset is gone from the Presets folder");
+        assert!(root.is_dir());
     }
 
     #[test]

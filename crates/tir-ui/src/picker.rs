@@ -75,6 +75,8 @@ pub struct PickerState {
     preset_decoding: Option<Decoded>,
     was_open: bool,
     confirm_delete: Option<std::path::PathBuf>,
+    /// A preset being moved to the Trash off the UI thread: its folder and the result.
+    trashing: Option<(std::path::PathBuf, Receiver<Result<(), String>>)>,
 }
 
 impl PickerState {
@@ -94,6 +96,7 @@ impl PickerState {
             preset_decoding: None,
             was_open: false,
             confirm_delete: None,
+            trashing: None,
         }
     }
 
@@ -377,9 +380,42 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
     }
 }
 
-/// "Delete this preset?" on top of the picker. The folder is removed only after the student
-/// confirms, and only when it is a preset folder directly inside Documents/Tir/Presets.
+/// Collect the result of a move to the Trash started by `confirm_delete`.
+fn finish_trashing(app: &mut TirApp, ctx: &egui::Context) {
+    let Some((dir, rx)) = app.picker.trashing.take() else {
+        return;
+    };
+    let name = crate::recent::display_name(&dir);
+    match rx.try_recv() {
+        Ok(Ok(())) => {
+            app.recent = crate::recent::forget(&dir);
+            if app.core.project.dir.as_deref() == Some(dir.as_path()) {
+                // The open project was that preset: the next Save asks where to put it.
+                app.core.project.dir = None;
+                app.core.mark_changed();
+            }
+            app.core.status = format!("Moved {name} to the Trash");
+            app.picker.rescan_presets(ctx);
+        }
+        Ok(Err(e)) => {
+            app.core.status = e;
+            app.picker.rescan_presets(ctx);
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => {
+            app.picker.trashing = Some((dir, rx));
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            app.core.status = "Could not move the preset to the Trash: the task stopped".into();
+        }
+    }
+}
+
+/// "Move this preset to the Trash?" on top of the picker. The folder is moved only after the
+/// student confirms, and only when it is a preset folder directly inside
+/// Documents/Tir/Presets. The move runs off the UI thread and never falls back to deleting.
 fn confirm_delete(app: &mut TirApp, ctx: &egui::Context) {
+    finish_trashing(app, ctx);
     let Some(dir) = app.picker.confirm_delete.clone() else {
         return;
     };
@@ -388,17 +424,14 @@ fn confirm_delete(app: &mut TirApp, ctx: &egui::Context) {
     let mut keep = false;
     let modal = egui::Modal::new(egui::Id::new("delete-preset")).show(ctx, |ui| {
         ui.set_width(340.0);
-        ui.heading(format!("Delete {name}?"));
-        ui.label(
-            "This removes the preset and its picture from Documents/Tir/Presets. It cannot \
-             be undone.",
-        );
+        ui.heading(format!("Move \u{201c}{name}\u{201d} to the Trash?"));
+        ui.label("You can put it back from the Trash in Finder.");
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui.button("Keep it").clicked() {
                 keep = true;
             }
-            if ui.button("Delete").clicked() {
+            if ui.button("Move to Trash").clicked() {
                 delete = true;
             }
         });
@@ -406,20 +439,17 @@ fn confirm_delete(app: &mut TirApp, ctx: &egui::Context) {
     if modal.should_close() {
         keep = true;
     }
-    if delete {
-        match crate::presets::delete_preset(&crate::presets::presets_root(), &dir) {
-            Ok(()) => {
-                app.recent = crate::recent::forget(&dir);
-                if app.core.project.dir.as_deref() == Some(dir.as_path()) {
-                    // The open project was that preset: the next Save asks where to put it.
-                    app.core.project.dir = None;
-                    app.core.mark_changed();
-                }
-                app.core.status = format!("Deleted {name}");
-            }
-            Err(e) => app.core.status = format!("Could not delete {name}: {e}"),
-        }
-        app.picker.rescan_presets(ctx);
+    if delete && app.picker.trashing.is_none() {
+        let (tx, rx) = channel();
+        let target = dir.clone();
+        std::thread::spawn(move || {
+            let result = crate::presets::delete_preset(&crate::presets::presets_root(), &target)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(result);
+        });
+        app.picker.trashing = Some((dir, rx));
+        app.core.status = format!("Moving {name} to the Trash…");
+        ctx.request_repaint();
     }
     if delete || keep {
         app.picker.confirm_delete = None;
