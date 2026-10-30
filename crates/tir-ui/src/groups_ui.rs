@@ -1,0 +1,1494 @@
+//! Groups on the canvas: what each node and group shows as at the current level (a node, a
+//! collapsed box, an expanded frame, or nothing), the pins a collapsed box derives from the
+//! wires crossing its edge, frames, drag-to-change-membership, the breadcrumb, and the group
+//! commands (⌘G, ⇧⌘G, rename, colour, set entry, delete, insert a Scene as a group).
+//!
+//! Groups are membership only: nodes and wires stay in the flat graph and every edit is one
+//! undoable action from `tir_core::groups` or `Action::SetGroup`.
+
+use crate::{Core, Mode, TirApp};
+use egui::{Color32, Pos2, Rect, Ui, Vec2};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
+use tir_core::{Action, DataKind, Graph, Group, GroupId, NodeId, PinRef};
+
+/// One thing on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Item {
+    Node(NodeId),
+    /// A collapsed group: one box with derived pins.
+    Group(GroupId),
+    /// The title bar of an expanded group, drawn over its frame.
+    Header(GroupId),
+}
+
+/// How a node or group appears at the current level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rep {
+    Node(NodeId),
+    /// Inside this collapsed group (the outermost collapsed one below the level shown).
+    Collapsed(GroupId),
+    /// An expanded group: a frame around its members.
+    Expanded(GroupId),
+    /// Not at this level (outside the group being looked inside, or the group itself).
+    Hidden,
+}
+
+/// What each mode may do with groups. Looking inside a group only changes what the canvas
+/// shows, so every mode may do it (also during Replay).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupOp {
+    /// Make, ungroup, rename, recolour, change members, set entry, delete, insert as group.
+    Edit,
+    /// Collapse or expand (a layout change).
+    Expand,
+}
+
+/// Advanced edits groups; Standard can also collapse and expand them; Learning shows every
+/// group collapsed.
+pub fn allowed(mode: Mode, op: GroupOp) -> bool {
+    match op {
+        GroupOp::Edit => mode == Mode::Advanced,
+        GroupOp::Expand => mode != Mode::Learning,
+    }
+}
+
+/// `start` and the groups it sits in, innermost first.
+fn chain(g: &Graph, start: Option<GroupId>) -> Vec<GroupId> {
+    let mut v = vec![];
+    let mut cur = start;
+    while let Some(id) = cur {
+        // Bounded so a malformed parent loop read from disk cannot hang.
+        if v.contains(&id) || v.len() > g.groups.len() {
+            break;
+        }
+        v.push(id);
+        cur = g.groups.get(&id).and_then(|x| x.parent);
+    }
+    v
+}
+
+/// The part of `chain` strictly inside `view`, or `None` when the chain is not inside it.
+fn inside_view(chain: &[GroupId], view: Option<GroupId>) -> Option<&[GroupId]> {
+    match view {
+        None => Some(chain),
+        Some(v) => chain.iter().position(|&x| x == v).map(|i| &chain[..i]),
+    }
+}
+
+fn is_collapsed(g: &Graph, id: GroupId, force: bool) -> bool {
+    force || g.groups.get(&id).is_some_and(|x| x.collapsed)
+}
+
+/// How node `n` appears when the canvas shows `view` (`None` = the whole graph). `force`
+/// shows every group collapsed (Learning mode).
+pub fn node_rep(g: &Graph, view: Option<GroupId>, force: bool, n: NodeId) -> Rep {
+    let ch = chain(g, g.group_of(n));
+    let Some(inner) = inside_view(&ch, view) else {
+        return Rep::Hidden;
+    };
+    match inner.iter().rev().find(|id| is_collapsed(g, **id, force)) {
+        Some(c) => Rep::Collapsed(*c),
+        None => Rep::Node(n),
+    }
+}
+
+/// How group `id` appears when the canvas shows `view`.
+pub fn group_rep(g: &Graph, view: Option<GroupId>, force: bool, id: GroupId) -> Rep {
+    let ch = chain(g, Some(id));
+    match inside_view(&ch, view) {
+        None | Some([]) => Rep::Hidden,
+        Some(inner) => match inner.iter().rev().find(|x| is_collapsed(g, **x, force)) {
+            Some(c) => Rep::Collapsed(*c),
+            None => Rep::Expanded(id),
+        },
+    }
+}
+
+/// The pins a collapsed group shows: each is a real pin on a member node. Inputs are the
+/// entry (if set) then every member input wired from outside the group; outputs are the exit
+/// (if set) then every member output wired to outside.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DerivedPins {
+    pub inputs: Vec<PinRef>,
+    pub outputs: Vec<PinRef>,
+}
+
+pub fn derived_pins(g: &Graph, id: GroupId) -> DerivedPins {
+    let Some(grp) = g.groups.get(&id) else {
+        return DerivedPins::default();
+    };
+    let inside = g.group_nodes(id);
+    let crossing_in: BTreeSet<PinRef> = g
+        .wires
+        .iter()
+        .filter(|w| inside.contains(&w.to.node) && !inside.contains(&w.from.node))
+        .map(|w| w.to)
+        .collect();
+    let crossing_out: BTreeSet<PinRef> = g
+        .wires
+        .iter()
+        .filter(|w| inside.contains(&w.from.node) && !inside.contains(&w.to.node))
+        .map(|w| w.from)
+        .collect();
+    let first_then = |first: Option<PinRef>, rest: BTreeSet<PinRef>| {
+        first
+            .into_iter()
+            .chain(rest.into_iter().filter(|p| Some(*p) != first))
+            .collect()
+    };
+    DerivedPins {
+        inputs: first_then(grp.entry, crossing_in),
+        outputs: first_then(grp.exit, crossing_out),
+    }
+}
+
+/// Space around a frame's contents, and above them for its title bar.
+pub const FRAME_PAD: f32 = 12.0;
+pub const TITLE_H: f32 = 34.0;
+
+/// The frame of every expanded group shown at `view`, from the rects of the items drawn last
+/// frame. Nodes in `exclude` (being dragged) are left out so the frame does not follow them.
+/// A frame holds its members, collapsed boxes inside it and the frames nested in it.
+pub fn frame_rects(
+    g: &Graph,
+    view: Option<GroupId>,
+    force: bool,
+    rects: &HashMap<Item, Rect>,
+    exclude: &BTreeSet<NodeId>,
+) -> BTreeMap<GroupId, Rect> {
+    let mut expanded: Vec<(usize, GroupId)> = g
+        .groups
+        .keys()
+        .filter(|id| group_rep(g, view, force, **id) == Rep::Expanded(**id))
+        .map(|id| (chain(g, Some(*id)).len(), *id))
+        .collect();
+    // Deepest first, so a frame can include the frames nested in it.
+    expanded.sort_by(|a, b| b.cmp(a));
+    let mut frames: BTreeMap<GroupId, Rect> = BTreeMap::new();
+    for (_, e) in expanded {
+        let mut r = Rect::NOTHING;
+        for (item, rect) in rects {
+            let inside = match *item {
+                Item::Node(n) => {
+                    !exclude.contains(&n)
+                        && g.group_nodes(e).contains(&n)
+                        && node_rep(g, view, force, n) == Rep::Node(n)
+                }
+                Item::Group(c) => c != e && g.group_within(c, e),
+                Item::Header(_) => false,
+            };
+            if inside {
+                r = r.union(*rect);
+            }
+        }
+        for (c, fr) in &frames {
+            if *c != e && g.group_within(*c, e) {
+                r = r.union(*fr);
+            }
+        }
+        if r.is_positive() {
+            let mut f = r.expand(FRAME_PAD);
+            f.min.y -= TITLE_H;
+            frames.insert(e, f);
+        }
+    }
+    frames
+}
+
+/// Where an expanded group's title bar sits: the top-left of its frame, or the group's
+/// stored position when the frame is empty.
+pub fn header_pos(frame: Option<&Rect>, pos: [f32; 2]) -> Pos2 {
+    match frame {
+        Some(f) => f.min + Vec2::new(FRAME_PAD / 2.0, 2.0),
+        None => Pos2::new(pos[0], pos[1]),
+    }
+}
+
+/// The membership change after dropping `moved` nodes (each at its centre) on the canvas
+/// showing `view`, as one undoable step: a node dropped inside an expanded group's frame joins
+/// it, and one dropped outside its group's frame leaves it. Only moves of one level in, one
+/// level out, or into a sibling group count; a group never loses its last member.
+pub fn membership_change(
+    g: &Graph,
+    view: Option<GroupId>,
+    moved: &[(NodeId, Pos2)],
+    frames: &BTreeMap<GroupId, Rect>,
+) -> Option<Action> {
+    let parent_of = |x: Option<GroupId>| x.and_then(|x| g.groups.get(&x)).and_then(|x| x.parent);
+    let mut work: BTreeMap<GroupId, Group> = BTreeMap::new();
+    let mut lost: BTreeSet<GroupId> = BTreeSet::new();
+    let mut gained: BTreeSet<GroupId> = BTreeSet::new();
+    for &(n, p) in moved {
+        if !g.nodes.contains_key(&n) {
+            continue;
+        }
+        let cur = g.group_of(n);
+        let target = frames
+            .iter()
+            .filter(|(_, r)| r.contains(p))
+            .max_by_key(|(id, _)| chain(g, Some(**id)).len())
+            .map(|(id, _)| *id)
+            .or(view);
+        if target == cur {
+            continue;
+        }
+        let into = target.is_some() && parent_of(target) == cur;
+        let out = cur.is_some() && parent_of(cur) == target;
+        let sideways = cur.is_some() && target.is_some() && parent_of(cur) == parent_of(target);
+        if !(into || out || sideways) {
+            continue;
+        }
+        if let (Some(h), true) = (cur, out || sideways) {
+            let grp = work.entry(h).or_insert_with(|| g.groups[&h].clone());
+            if grp.members.len() <= 1 {
+                continue;
+            }
+            grp.members.remove(&n);
+            if grp.entry.is_some_and(|p| p.node == n) {
+                grp.entry = None;
+            }
+            if grp.exit.is_some_and(|p| p.node == n) {
+                grp.exit = None;
+            }
+            lost.insert(h);
+        }
+        if let (Some(t), true) = (target, into || sideways) {
+            work.entry(t)
+                .or_insert_with(|| g.groups[&t].clone())
+                .members
+                .insert(n);
+            gained.insert(t);
+        }
+    }
+    // Members leave first, so they are back at the level the groups they join sit at.
+    let order = lost
+        .iter()
+        .chain(gained.iter().filter(|t| !lost.contains(t)));
+    let actions: Vec<Action> = order
+        .filter_map(|id| {
+            let new = work.get(id)?.clone();
+            let old = g.groups.get(id)?.clone();
+            (new != old).then_some(Action::SetGroup { old, new })
+        })
+        .collect();
+    let action = match actions.len() {
+        0 => return None,
+        1 => actions.into_iter().next()?,
+        _ => Action::Group {
+            label: "Change group members".into(),
+            actions,
+        },
+    };
+    action.apply(&mut g.clone()).ok().map(|_| action)
+}
+
+/// The breadcrumb from the whole graph down to `view`: (level, name), outermost first.
+pub fn breadcrumb(g: &Graph, view: Option<GroupId>) -> Vec<(Option<GroupId>, String)> {
+    let mut ch = chain(g, view);
+    ch.reverse();
+    let mut v = vec![(None, "Graph".to_string())];
+    v.extend(ch.into_iter().filter_map(|id| {
+        g.groups
+            .get(&id)
+            .map(|grp| (Some(id), display_name(grp).to_string()))
+    }));
+    v
+}
+
+fn display_name(grp: &Group) -> &str {
+    if grp.name.trim().is_empty() {
+        "Group"
+    } else {
+        &grp.name
+    }
+}
+
+/// "Group N" with the smallest N not already used.
+pub fn next_group_name(g: &Graph) -> String {
+    let used: BTreeSet<&str> = g.groups.values().map(|x| x.name.as_str()).collect();
+    (1..)
+        .map(|n| format!("Group {n}"))
+        .find(|name| !used.contains(name.as_str()))
+        .unwrap_or_default()
+}
+
+/// One undoable step that removes group `id`, the groups inside it, and every node in them.
+pub fn delete_group_and_nodes(g: &Graph, id: GroupId) -> Result<Action, String> {
+    if !g.groups.contains_key(&id) {
+        return Err("That group no longer exists.".into());
+    }
+    let mut scratch = g.clone();
+    let mut inner: Vec<(usize, GroupId)> = g
+        .groups
+        .keys()
+        .filter(|c| g.group_within(**c, id))
+        .map(|c| (chain(g, Some(*c)).len(), *c))
+        .collect();
+    inner.sort_by(|a, b| b.cmp(a));
+    let mut actions = vec![];
+    let mut step = |scratch: &mut Graph, a: Action| -> Result<(), String> {
+        a.apply(scratch).map_err(|e| e.to_string())?;
+        actions.push(a);
+        Ok(())
+    };
+    for (_, c) in inner {
+        let group = scratch.groups[&c].clone();
+        step(&mut scratch, Action::DeleteGroup { group })?;
+    }
+    for n in g.group_nodes(id) {
+        if let Some(a) = Action::remove_node(&scratch, n) {
+            step(&mut scratch, a)?;
+        }
+    }
+    Ok(Action::Group {
+        label: "Delete group".into(),
+        actions,
+    })
+}
+
+/// The steps that move freshly added, ungrouped `ids` into `view` (through each group above
+/// it, outermost first), applied to `scratch` as they are made.
+fn adopt(scratch: &mut Graph, ids: &BTreeSet<NodeId>, view: Option<GroupId>) -> Vec<Action> {
+    let mut path = chain(scratch, view);
+    path.reverse();
+    let mut out = vec![];
+    for gid in path {
+        let Some(old) = scratch.groups.get(&gid).cloned() else {
+            break;
+        };
+        let mut new = old.clone();
+        new.members.extend(ids.iter().copied());
+        let a = Action::SetGroup { old, new };
+        if a.apply(scratch).is_err() {
+            break;
+        }
+        out.push(a);
+    }
+    out
+}
+
+/// Make an insert (nodes added, then optionally a new group) land inside `view`: the new
+/// nodes join the group being looked inside, and a new group becomes its child.
+pub fn place_in_view(g: &Graph, action: Action, view: Option<GroupId>) -> Result<Action, String> {
+    if view.is_none() {
+        return Ok(action);
+    }
+    let (label, mut actions) = match action {
+        Action::Group { label, actions } => (label, actions),
+        a => (a.describe(), vec![a]),
+    };
+    let create = match actions.last() {
+        Some(Action::CreateGroup { .. }) => actions.pop(),
+        _ => None,
+    };
+    let mut scratch = g.clone();
+    let mut ids = BTreeSet::new();
+    for a in &actions {
+        a.apply(&mut scratch).map_err(|e| e.to_string())?;
+        if let Action::AddNode { node } = a {
+            ids.insert(node.id);
+        }
+    }
+    actions.extend(adopt(&mut scratch, &ids, view));
+    if let Some(Action::CreateGroup { mut group }) = create {
+        group.parent = view;
+        actions.push(Action::CreateGroup { group });
+    }
+    let out = Action::Group { label, actions };
+    out.apply(&mut g.clone()).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Frame colours: the colour-blind-safe set the canvas uses, muted, with plain names.
+pub const COLOURS: [(&str, [u8; 3]); 8] = [
+    ("Slate", [96, 128, 160]),
+    ("Blue", [0, 114, 178]),
+    ("Sky", [86, 180, 233]),
+    ("Green", [0, 158, 115]),
+    ("Yellow", [240, 228, 66]),
+    ("Orange", [230, 159, 0]),
+    ("Red", [213, 94, 0]),
+    ("Pink", [204, 121, 167]),
+];
+
+pub fn group_colour(grp: &Group) -> Color32 {
+    Color32::from_rgb(grp.colour[0], grp.colour[1], grp.colour[2])
+}
+
+/// Canvas state that is not part of the project: which level is shown, what is selected or
+/// being renamed, and last frame's layout.
+#[derive(Default)]
+pub struct CanvasView {
+    /// The group being looked inside; `None` shows the whole graph.
+    pub view: Option<GroupId>,
+    pub selected_group: Option<GroupId>,
+    /// Nodes selected on the canvas (shift-click or shift-drag), for ⌘G.
+    pub selection: Vec<NodeId>,
+    pub renaming: Option<(GroupId, String)>,
+    pub confirm_delete: Option<GroupId>,
+    /// Built with the snarl: each collapsed group's pins and the snarl id of every item.
+    pub pins: HashMap<GroupId, DerivedPins>,
+    pub sids: HashMap<Item, egui_snarl::NodeId>,
+    /// Last frame's rect of every item, in graph coordinates.
+    pub rects: HashMap<Item, Rect>,
+    pub frames: BTreeMap<GroupId, Rect>,
+    /// Nodes moved during the current drag (membership is decided on release).
+    pub dragging: BTreeSet<NodeId>,
+    /// An expanded group being moved by its title bar, and how far so far.
+    pub header_drag: Option<(GroupId, Vec2)>,
+    /// What the snarl was built for: structure revision, level, everything collapsed.
+    pub built: Option<(u64, Option<GroupId>, bool)>,
+    /// Graph-space rect to bring into view on the next frame.
+    pub look_at: Option<Rect>,
+    presets: Option<(std::time::Instant, Vec<PathBuf>)>,
+}
+
+impl CanvasView {
+    /// Show only what is inside `view` (or the whole graph) and frame it.
+    pub fn enter(&mut self, g: &Graph, view: Option<GroupId>) {
+        self.view = view;
+        self.selected_group = None;
+        self.renaming = None;
+        self.dragging.clear();
+        self.header_drag = None;
+        let nodes: Vec<NodeId> = match view {
+            Some(v) => g.group_nodes(v).into_iter().collect(),
+            None => g.nodes.keys().copied().collect(),
+        };
+        let r = nodes
+            .iter()
+            .filter_map(|n| g.nodes.get(n))
+            .map(|n| Rect::from_min_size(Pos2::new(n.pos[0], n.pos[1]), Vec2::new(180.0, 140.0)))
+            .fold(Rect::NOTHING, |a, b| a.union(b));
+        self.look_at = r.is_positive().then_some(r);
+    }
+
+    /// Forget a level, selection or rename that no longer exists (after undo, or a new project).
+    pub fn validate(&mut self, g: &Graph) {
+        if self.view.is_some_and(|v| !g.groups.contains_key(&v)) {
+            self.view = None;
+        }
+        if self
+            .selected_group
+            .is_some_and(|v| !g.groups.contains_key(&v))
+        {
+            self.selected_group = None;
+        }
+        if self
+            .renaming
+            .as_ref()
+            .is_some_and(|(v, _)| !g.groups.contains_key(v))
+        {
+            self.renaming = None;
+        }
+    }
+}
+
+/// Give a symbol-only button a spoken name.
+fn named(r: egui::Response, name: &str) -> egui::Response {
+    let name = name.to_string();
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.clone()));
+    r
+}
+
+fn node_label(core: &Core, n: NodeId) -> String {
+    core.graph()
+        .nodes
+        .get(&n)
+        .and_then(|node| core.registry.schema(&node.type_id))
+        .map(|s| s.label.clone())
+        .unwrap_or_else(|| "?".into())
+}
+
+/// Name and kind of a pin on a node.
+pub(crate) fn pin_info(core: &Core, p: PinRef, input: bool) -> (String, DataKind) {
+    core.graph()
+        .nodes
+        .get(&p.node)
+        .and_then(|n| core.registry.schema(&n.type_id))
+        .and_then(|s| {
+            if input { &s.inputs } else { &s.outputs }
+                .get(p.pin as usize)
+                .map(|x| (x.name.clone(), x.kind))
+        })
+        .unwrap_or(("?".into(), DataKind::Height))
+}
+
+/// Label and tooltip of a collapsed group's derived pin.
+pub(crate) fn derived_pin_label(
+    core: &Core,
+    grp: &Group,
+    p: PinRef,
+    input: bool,
+) -> (String, String) {
+    let (pin, _) = pin_info(core, p, input);
+    let node = node_label(core, p.node);
+    if input && grp.entry == Some(p) {
+        (
+            "▶ Land in".into(),
+            format!("Where the land underneath enters this group ({node} › {pin})."),
+        )
+    } else if !input && grp.exit == Some(p) {
+        (
+            "Result ▶".into(),
+            format!("This group's result ({node} › {pin})."),
+        )
+    } else {
+        (
+            format!("{node} › {pin}"),
+            format!("Wired to {node} › {pin} inside this group."),
+        )
+    }
+}
+
+fn set_group(core: &mut Core, new: Group) {
+    if let Some(old) = core.project.graph.groups.get(&new.id).cloned()
+        && old != new
+    {
+        core.pending.push(Action::SetGroup { old, new });
+    }
+}
+
+pub(crate) fn set_collapsed(core: &mut Core, cv: &CanvasView, id: GroupId, collapsed: bool) {
+    let Some(mut new) = core.project.graph.groups.get(&id).cloned() else {
+        return;
+    };
+    new.collapsed = collapsed;
+    if collapsed && let Some(f) = cv.frames.get(&id) {
+        new.pos = [f.min.x, f.min.y];
+    }
+    set_group(core, new);
+}
+
+fn commit_rename(core: &mut Core, id: GroupId, name: &str) {
+    let name = name.trim();
+    if name.is_empty() {
+        return;
+    }
+    if let Some(mut new) = core.project.graph.groups.get(&id).cloned() {
+        new.name = name.into();
+        set_group(core, new);
+    }
+}
+
+/// The title bar of a collapsed box (`boxed`) or an expanded frame: collapse toggle, name
+/// (double-click to rename in Advanced, to look inside otherwise) and Open.
+pub(crate) fn group_header(
+    core: &mut Core,
+    cv: &mut CanvasView,
+    id: GroupId,
+    boxed: bool,
+    read_only: bool,
+    ui: &mut Ui,
+) {
+    let Some(grp) = core.graph().groups.get(&id).cloned() else {
+        return;
+    };
+    let mode = core.mode;
+    if allowed(mode, GroupOp::Expand) && !read_only {
+        let (sym, name) = if boxed {
+            ("+", "Expand group")
+        } else {
+            ("-", "Collapse group")
+        };
+        let r = named(ui.small_button(sym), name).on_hover_text(name);
+        if r.clicked() {
+            set_collapsed(core, cv, id, !boxed);
+        }
+    }
+    let editing = allowed(mode, GroupOp::Edit) && !read_only;
+    match cv.renaming.as_mut() {
+        Some((rid, buf)) if *rid == id && editing => {
+            let r = ui.add(
+                egui::TextEdit::singleline(buf)
+                    .desired_width(140.0)
+                    .hint_text("Group name"),
+            );
+            r.request_focus();
+            let (enter, escape) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if escape {
+                cv.renaming = None;
+            } else if enter || r.lost_focus() {
+                let name = buf.clone();
+                cv.renaming = None;
+                commit_rename(core, id, &name);
+            }
+        }
+        _ => {
+            let r = ui
+                .add(
+                    egui::Label::new(egui::RichText::new(display_name(&grp)).strong())
+                        .sense(egui::Sense::click()),
+                )
+                .on_hover_text(if editing {
+                    "A group of nodes. Double-click to rename; right-click for more."
+                } else {
+                    "A group of nodes. Double-click to look inside; right-click for more."
+                });
+            if r.clicked() {
+                cv.selected_group = Some(id);
+                core.selected = None;
+            }
+            if r.double_clicked() {
+                if editing {
+                    cv.renaming = Some((id, grp.name.clone()));
+                } else {
+                    cv.enter(core.graph(), Some(id));
+                }
+            }
+        }
+    }
+    let r = ui
+        .small_button("Open")
+        .on_hover_text("Look inside this group: show only its nodes");
+    if r.clicked() {
+        cv.enter(core.graph(), Some(id));
+    }
+}
+
+/// The body of a collapsed box: its result's thumbnail, size, and the promoted sliders whose
+/// node is inside it.
+pub(crate) fn group_body(core: &mut Core, cv: &mut CanvasView, id: GroupId, ui: &mut Ui) {
+    let g = core.graph();
+    let Some(grp) = g.groups.get(&id) else {
+        return;
+    };
+    let members = g.group_nodes(id);
+    let count = members.len();
+    let thumb = grp.exit.and_then(|p| core.thumbs.get(&p.node)).cloned();
+    let mut open = false;
+    if let Some(t) = thumb {
+        let r = ui
+            .add(
+                egui::Image::new(&t)
+                    .fit_to_exact_size(egui::vec2(96.0, 96.0))
+                    .sense(egui::Sense::click()),
+            )
+            .on_hover_text("This group's result. Double-click to look inside.");
+        open |= r.double_clicked();
+    }
+    let r = ui
+        .add(
+            egui::Label::new(
+                egui::RichText::new(if count == 1 {
+                    "1 node".to_string()
+                } else {
+                    format!("{count} nodes")
+                })
+                .weak(),
+            )
+            .sense(egui::Sense::click()),
+        )
+        .on_hover_text("Double-click to look inside.");
+    open |= r.double_clicked();
+    if open {
+        cv.enter(core.graph(), Some(id));
+    }
+    let promoted: Vec<tir_core::Promoted> = core
+        .project
+        .promoted
+        .iter()
+        .filter(|p| members.contains(&p.node))
+        .cloned()
+        .collect();
+    if core.replay.is_some() {
+        return;
+    }
+    for p in promoted {
+        group_slider(core, &p, ui);
+    }
+}
+
+/// One promoted slider on a collapsed box.
+fn group_slider(core: &mut Core, p: &tir_core::Promoted, ui: &mut Ui) {
+    use tir_core::{ParamKind, ParamValue};
+    let Some(node) = core.project.graph.nodes.get(&p.node) else {
+        return;
+    };
+    let Some(ps) = core
+        .registry
+        .schema(&node.type_id)
+        .and_then(|s| s.param_schema(&p.param))
+        .cloned()
+    else {
+        return;
+    };
+    let mut v = ps.clamp(
+        node.params
+            .get(&p.param)
+            .cloned()
+            .unwrap_or_else(|| ps.default_value()),
+    );
+    let help = if p.help.is_empty() {
+        ps.help.clone()
+    } else {
+        p.help.clone()
+    };
+    let changed = match (&ps.kind, &mut v) {
+        (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
+            ui.horizontal(|ui| {
+                ui.label(&p.label);
+                ui.add(egui::DragValue::new(i)).changed()
+            })
+            .inner
+        }
+        (ParamKind::Int { .. }, ParamValue::Int(i)) => ui
+            .add(egui::Slider::new(i, p.min as i32..=p.max as i32).text(&p.label))
+            .changed(),
+        (ParamKind::Bool { .. }, ParamValue::Bool(b)) => ui.checkbox(b, &p.label).changed(),
+        (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => crate::panels::enum_combo(
+            ui,
+            egui::Id::new(("group-slider", p.node, &p.param)),
+            &p.label,
+            options,
+            s,
+        ),
+        (_, ParamValue::Float(f)) => {
+            let log = matches!(ps.kind, ParamKind::Float { log: true, .. }) && p.min > 0.0;
+            ui.add(
+                egui::Slider::new(f, p.min..=p.max)
+                    .logarithmic(log)
+                    .suffix(p.unit.suffix())
+                    .text(&p.label),
+            )
+            .on_hover_text(&help)
+            .changed()
+        }
+        _ => false,
+    };
+    if changed {
+        core.set_param(p.node, &p.param, v);
+    }
+}
+
+/// Right-click menu of a group (box or frame title).
+pub(crate) fn group_menu(
+    core: &mut Core,
+    cv: &mut CanvasView,
+    id: GroupId,
+    read_only: bool,
+    ui: &mut Ui,
+) {
+    let Some(grp) = core.graph().groups.get(&id).cloned() else {
+        return;
+    };
+    cv.selected_group = Some(id);
+    if ui
+        .button("Open group")
+        .on_hover_text("Look inside this group: show only its nodes")
+        .clicked()
+    {
+        cv.enter(core.graph(), Some(id));
+        ui.close();
+    }
+    if allowed(core.mode, GroupOp::Expand) && !read_only {
+        let label = if grp.collapsed { "Expand" } else { "Collapse" };
+        if ui.button(label).clicked() {
+            set_collapsed(core, cv, id, !grp.collapsed);
+            ui.close();
+        }
+    }
+    if !allowed(core.mode, GroupOp::Edit) || read_only {
+        if !read_only {
+            ui.label(
+                egui::RichText::new("Switch to Advanced mode (View menu) to change groups.").weak(),
+            );
+        }
+        return;
+    }
+    if ui.button("Rename").clicked() {
+        cv.renaming = Some((id, grp.name.clone()));
+        ui.close();
+    }
+    ui.menu_button("Colour", |ui| {
+        for (name, rgb) in COLOURS {
+            let c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+            let mark = if grp.colour == rgb { "● " } else { "■ " };
+            let r = ui.button(egui::RichText::new(format!("{mark}{name}")).color(c));
+            if r.clicked() {
+                let mut new = grp.clone();
+                new.colour = rgb;
+                set_group(core, new);
+                ui.close();
+            }
+        }
+    });
+    ui.menu_button("Set entry…", |ui| {
+        entry_menu(core, &grp, ui);
+    })
+    .response
+    .on_hover_text(
+        "Choose the input inside the group where the land underneath comes in. \
+         Then wire your land into the group's ▶ Land in pin.",
+    );
+    ui.separator();
+    if ui
+        .button("Ungroup   ⇧⌘G")
+        .on_hover_text("Remove the group; its nodes stay where they are")
+        .clicked()
+    {
+        ungroup(core, id);
+        ui.close();
+    }
+    if ui.button("Delete group and its nodes…").clicked() {
+        cv.confirm_delete = Some(id);
+        ui.close();
+    }
+}
+
+/// Every land (Height) input on a node inside the group, to choose the entry from.
+fn entry_menu(core: &mut Core, grp: &Group, ui: &mut Ui) {
+    let g = core.graph();
+    let inside = g.group_nodes(grp.id);
+    let mut choices: Vec<(PinRef, String)> = vec![];
+    for &n in &inside {
+        let Some(schema) = g
+            .nodes
+            .get(&n)
+            .and_then(|node| core.registry.schema(&node.type_id))
+        else {
+            continue;
+        };
+        for (i, pin) in schema.inputs.iter().enumerate() {
+            if pin.kind == DataKind::Height {
+                choices.push((
+                    PinRef {
+                        node: n,
+                        pin: i as u16,
+                    },
+                    format!("{} › {}", schema.label, pin.name),
+                ));
+            }
+        }
+    }
+    if choices.is_empty() {
+        ui.label("No node inside takes land in.");
+        return;
+    }
+    for (pin, label) in choices {
+        let mark = if grp.entry == Some(pin) { "✓ " } else { "" };
+        if ui
+            .button(format!("{mark}{label}"))
+            .on_hover_text(
+                "A wire from inside the group into this input is removed; a wire from \
+                 outside is kept.",
+            )
+            .clicked()
+        {
+            let g = core.graph();
+            let land = g
+                .input_wire(pin)
+                .map(|w| w.from)
+                .filter(|from| !inside.contains(&from.node));
+            match tir_core::groups::set_group_entry(g, grp.id, pin, land) {
+                Ok(a) => core.pending.push(a),
+                Err(e) => core.status = e,
+            }
+            ui.close();
+        }
+    }
+}
+
+fn sentence(e: &str) -> String {
+    let mut c = e.chars();
+    let mut s = match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    };
+    if !s.ends_with('.') {
+        s.push('.');
+    }
+    s
+}
+
+pub(crate) fn ungroup(core: &mut Core, id: GroupId) {
+    match tir_core::groups::ungroup(&core.project.graph, id) {
+        Ok(a) => core.pending.push(a),
+        Err(e) => core.status = sentence(&e),
+    }
+}
+
+/// ⌘G and Edit > Group: group the selected nodes under a default name.
+pub(crate) fn group_selection(app: &mut TirApp) {
+    if !allowed(app.core.mode, GroupOp::Edit) || app.core.replay.is_some() {
+        return;
+    }
+    let mut ids: Vec<NodeId> = app.canvas.selection.clone();
+    if let Some(n) = app.core.selected
+        && !ids.contains(&n)
+    {
+        ids.push(n);
+    }
+    if ids.is_empty() {
+        app.core.status =
+            "Select nodes first (shift-click them, or shift-drag around them), then press ⌘G."
+                .into();
+        return;
+    }
+    let g = &app.core.project.graph;
+    let name = next_group_name(g);
+    let id = g.next_group_id();
+    match tir_core::groups::group_nodes(g, &name, &ids) {
+        Ok(a) => {
+            app.core.apply(a);
+            app.canvas.selected_group = Some(id);
+            app.core.status = format!("Grouped {} nodes as {name}.", ids.len());
+        }
+        Err(e) => app.core.status = sentence(&e),
+    }
+}
+
+/// ⇧⌘G and Edit > Ungroup: the selected group, or the group of the selected node.
+pub(crate) fn ungroup_selection(app: &mut TirApp) {
+    if !allowed(app.core.mode, GroupOp::Edit) || app.core.replay.is_some() {
+        return;
+    }
+    let target = app.canvas.selected_group.or_else(|| {
+        app.core
+            .selected
+            .and_then(|n| app.core.project.graph.group_of(n))
+    });
+    match target {
+        Some(id) => {
+            ungroup(&mut app.core, id);
+            app.canvas.selected_group = None;
+        }
+        None => app.core.status = "Select a group first.".into(),
+    }
+}
+
+/// ⌘G and ⇧⌘G (Advanced). Shift+⌘G is read first so ⌘G does not take it.
+pub(crate) fn shortcuts(app: &mut TirApp, ctx: &egui::Context) {
+    use egui::{Key, Modifiers};
+    if !allowed(app.core.mode, GroupOp::Edit) || ctx.egui_wants_keyboard_input() {
+        return;
+    }
+    let (ungroup, group) = ctx.input_mut(|i| {
+        let u = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G);
+        (u, !u && i.consume_key(Modifiers::COMMAND, Key::G))
+    });
+    if ungroup {
+        ungroup_selection(app);
+    }
+    if group {
+        group_selection(app);
+    }
+}
+
+/// Delete with a group selected: ask first. True when a group was selected (the key is
+/// handled), so the node delete does not run too.
+pub(crate) fn ask_delete_group(app: &mut TirApp) -> bool {
+    let Some(id) = app.canvas.selected_group else {
+        return false;
+    };
+    if allowed(app.core.mode, GroupOp::Edit) {
+        app.canvas.confirm_delete = Some(id);
+    } else {
+        app.core.status = "Switch to Advanced mode (View menu) to change groups.".into();
+    }
+    true
+}
+
+/// The "Delete the group and its N nodes?" question.
+pub(crate) fn delete_dialog(app: &mut TirApp, ctx: &egui::Context) {
+    let Some(id) = app.canvas.confirm_delete else {
+        return;
+    };
+    let g = &app.core.project.graph;
+    let Some(grp) = g.groups.get(&id) else {
+        app.canvas.confirm_delete = None;
+        return;
+    };
+    let n = g.group_nodes(id).len();
+    let name = display_name(grp).to_string();
+    let mut choice = None;
+    let modal = egui::Modal::new(egui::Id::new("delete-group")).show(ctx, |ui| {
+        ui.heading(format!("Delete the group and its {n} nodes?"));
+        ui.label(format!(
+            "“{name}” and every node inside it are removed. Undo (⌘Z) brings them back."
+        ));
+        ui.horizontal(|ui| {
+            if ui.button("Delete group and nodes").clicked() {
+                choice = Some(true);
+            }
+            if ui
+                .button("Ungroup only")
+                .on_hover_text("Keep the nodes and remove just the group")
+                .clicked()
+            {
+                choice = Some(false);
+            }
+            if ui.button("Cancel").clicked() {
+                choice = None;
+                app.canvas.confirm_delete = None;
+            }
+        });
+    });
+    if modal.should_close() {
+        app.canvas.confirm_delete = None;
+    }
+    match choice {
+        Some(true) => {
+            match delete_group_and_nodes(&app.core.project.graph, id) {
+                Ok(a) => {
+                    let gone = app.core.project.graph.group_nodes(id);
+                    app.core.apply(a);
+                    if app.core.selected.is_some_and(|s| gone.contains(&s)) {
+                        app.core.selected = None;
+                    }
+                    if app.core.solo.is_some_and(|s| gone.contains(&s)) {
+                        app.core.solo = None;
+                    }
+                }
+                Err(e) => app.core.status = sentence(&e),
+            }
+            app.canvas.confirm_delete = None;
+            app.canvas.selected_group = None;
+        }
+        Some(false) => {
+            ungroup(&mut app.core, id);
+            app.canvas.confirm_delete = None;
+            app.canvas.selected_group = None;
+        }
+        None => {}
+    }
+}
+
+/// "Graph › River Gorge › Banks": click a level to go back up to it.
+pub(crate) fn breadcrumb_bar(app: &mut TirApp, ui: &mut Ui) {
+    if app.canvas.view.is_none() {
+        return;
+    }
+    let crumbs = breadcrumb(app.core.graph(), app.canvas.view);
+    let mut go = None;
+    ui.horizontal(|ui| {
+        let last = crumbs.len() - 1;
+        for (i, (level, name)) in crumbs.iter().enumerate() {
+            if i > 0 {
+                ui.label("›");
+            }
+            if i == last {
+                ui.label(egui::RichText::new(name).strong());
+            } else if ui
+                .link(name)
+                .on_hover_text(if level.is_none() {
+                    "Back to the whole graph"
+                } else {
+                    "Back up to this group"
+                })
+                .clicked()
+            {
+                go = Some(*level);
+            }
+        }
+        ui.label(
+            egui::RichText::new("  Showing only the nodes inside this group.")
+                .weak()
+                .small(),
+        );
+    });
+    if let Some(level) = go {
+        app.canvas.enter(app.core.graph(), level);
+    }
+}
+
+fn scene_list() -> &'static [(&'static str, &'static str, &'static str)] {
+    static LIST: std::sync::OnceLock<Vec<(&str, &str, &str)>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        tir_learn::all_scenes()
+            .into_iter()
+            .map(|s| (s.slug, s.name, s.group))
+            .collect()
+    })
+}
+
+/// Where an insert comes from.
+enum Source {
+    Scene(&'static str),
+    Recipe(&'static str, &'static str),
+    Preset(PathBuf),
+}
+
+/// The "Scenes…" submenu of the add-node menu (Advanced): copy a Scene, Recipe or one of My
+/// Presets into this graph as one collapsed group at `pos`.
+pub(crate) fn insert_menu(core: &mut Core, cv: &mut CanvasView, pos: Pos2, ui: &mut Ui) {
+    let mut pick = None;
+    ui.menu_button("Scenes…", |ui| {
+        ui.label(
+            egui::RichText::new(
+                "Add a whole landscape as one group. Its colour and export nodes are left out.",
+            )
+            .weak()
+            .small(),
+        );
+        egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .show(ui, |ui| {
+                let mut last_group = "";
+                for &(slug, name, group) in scene_list() {
+                    if group != last_group {
+                        ui.label(egui::RichText::new(group).strong());
+                        last_group = group;
+                    }
+                    if ui.button(name).clicked() {
+                        pick = Some(Source::Scene(slug));
+                    }
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Recipes").strong());
+                for r in tir_learn::all_recipes() {
+                    if ui.button(r.name).on_hover_text(r.description).clicked() {
+                        pick = Some(Source::Recipe(r.slug, r.name));
+                    }
+                }
+                let stale = cv
+                    .presets
+                    .as_ref()
+                    .is_none_or(|(t, _)| t.elapsed().as_secs() > 3);
+                if stale {
+                    cv.presets = Some((
+                        std::time::Instant::now(),
+                        crate::presets::scan_presets(&crate::presets::presets_root()),
+                    ));
+                }
+                let presets = cv.presets.as_ref().map(|p| p.1.clone()).unwrap_or_default();
+                if !presets.is_empty() {
+                    ui.separator();
+                    ui.label(egui::RichText::new("My Presets").strong());
+                    for dir in presets {
+                        let name = dir
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if ui.button(&name).clicked() {
+                            pick = Some(Source::Preset(dir));
+                        }
+                    }
+                }
+            });
+    });
+    let Some(src) = pick else {
+        return;
+    };
+    let g = &core.project.graph;
+    let p = [pos.x, pos.y];
+    let sinks = &tir_core::groups::SCENE_SINKS;
+    let made = match src {
+        Source::Scene(slug) => tir_learn::insert_scene_as_group(g, slug, p),
+        Source::Recipe(slug, name) => {
+            let dir = std::env::temp_dir().join(format!("tir-insert-{slug}.tir"));
+            tir_learn::build_recipe(slug, &dir)
+                .map_err(|e| format!("{e:#}"))
+                .and_then(|r| tir_core::groups::insert_as_group(g, &r.graph, sinks, name, p))
+        }
+        Source::Preset(dir) => {
+            let name = dir
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            std::fs::read_to_string(dir.join("graph.toml"))
+                .map_err(|e| e.to_string())
+                .and_then(|t| tir_project::graph_from_toml(&t).map_err(|e| format!("{e:#}")))
+                .and_then(|src| tir_core::groups::insert_as_group(g, &src, sinks, &name, p))
+        }
+    };
+    let id = g.next_group_id();
+    match made.and_then(|a| place_in_view(g, a, cv.view)) {
+        Ok(a) => {
+            core.pending.push(a);
+            cv.selected_group = Some(id);
+            core.status = "Added as a collapsed group. Right-click it and choose Set entry… \
+                           to feed it your land."
+                .into();
+        }
+        Err(e) => core.status = sentence(&e),
+    }
+    ui.close();
+}
+
+/// Add a node; inside a group it joins that group, in the same undo step.
+pub(crate) fn add_node_in_view(core: &mut Core, view: Option<GroupId>, type_id: &str, pos: Pos2) {
+    if view.is_none() {
+        core.add_node(type_id, [pos.x, pos.y]);
+        return;
+    }
+    let Some(schema) = core.registry.schema(type_id) else {
+        return;
+    };
+    let id = NodeId(core.project.graph.next_id);
+    let add = Action::AddNode {
+        node: tir_core::Node {
+            id,
+            type_id: type_id.into(),
+            params: schema.default_params(),
+            pos: [pos.x, pos.y],
+            bypass: false,
+            note: String::new(),
+        },
+    };
+    match place_in_view(&core.project.graph, add, view) {
+        Ok(a) => {
+            core.apply(a);
+            core.selected = Some(id);
+        }
+        Err(e) => core.status = sentence(&e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::Params;
+
+    fn pin(node: NodeId, pin: u16) -> PinRef {
+        PinRef { node, pin }
+    }
+
+    /// a → b → c → d, with b and c grouped (entry b:0, exit c:0).
+    fn chain_graph() -> (Graph, [NodeId; 4], GroupId) {
+        let mut g = Graph::new();
+        let ids = [0.0, 200.0, 400.0, 600.0].map(|x| g.add_node("t", Params::new(), [x, 0.0]));
+        for w in ids.windows(2) {
+            g.connect(pin(w[0], 0), pin(w[1], 0)).unwrap();
+        }
+        let a = tir_core::groups::group_nodes(&g, "Banks", &ids[1..3]).unwrap();
+        a.apply(&mut g).unwrap();
+        let gid = *g.groups.keys().next().unwrap();
+        (g, ids, gid)
+    }
+
+    fn collapse(g: &mut Graph, id: GroupId) {
+        g.groups.get_mut(&id).unwrap().collapsed = true;
+    }
+
+    #[test]
+    fn derived_pins_are_the_wires_crossing_the_edge_entry_and_exit_first() {
+        let (mut g, [_, b, c, d], gid) = chain_graph();
+        let grp = &g.groups[&gid];
+        assert_eq!(grp.entry, Some(pin(b, 0)));
+        assert_eq!(grp.exit, Some(pin(c, 0)));
+        let p = derived_pins(&g, gid);
+        assert_eq!(p.inputs, vec![pin(b, 0)]);
+        assert_eq!(p.outputs, vec![pin(c, 0)]);
+        // A second wire out of b to d's second input adds an output pin after the exit.
+        g.connect(pin(b, 0), pin(d, 1)).unwrap();
+        let p = derived_pins(&g, gid);
+        assert_eq!(p.outputs, vec![pin(c, 0), pin(b, 0)]);
+        // An unwired entry still shows, so land can be wired into it.
+        g.disconnect(pin(b, 0)).unwrap();
+        let p = derived_pins(&g, gid);
+        assert_eq!(p.inputs, vec![pin(b, 0)]);
+        // Wires inside the group are not pins.
+        assert!(!p.inputs.contains(&pin(c, 0)));
+    }
+
+    #[test]
+    fn reps_follow_collapse_view_and_learning() {
+        let (mut g, [a, b, _, _], gid) = chain_graph();
+        assert_eq!(node_rep(&g, None, false, a), Rep::Node(a));
+        assert_eq!(node_rep(&g, None, false, b), Rep::Node(b));
+        assert_eq!(group_rep(&g, None, false, gid), Rep::Expanded(gid));
+        // Learning shows every group collapsed.
+        assert_eq!(node_rep(&g, None, true, b), Rep::Collapsed(gid));
+        collapse(&mut g, gid);
+        assert_eq!(node_rep(&g, None, false, b), Rep::Collapsed(gid));
+        assert_eq!(group_rep(&g, None, false, gid), Rep::Collapsed(gid));
+        // Inside the group: its members are nodes, the rest is hidden, the group itself too.
+        assert_eq!(node_rep(&g, Some(gid), false, b), Rep::Node(b));
+        assert_eq!(node_rep(&g, Some(gid), false, a), Rep::Hidden);
+        assert_eq!(group_rep(&g, Some(gid), false, gid), Rep::Hidden);
+    }
+
+    #[test]
+    fn nested_groups_show_as_the_outermost_collapsed_one() {
+        let (mut g, [_, b, c, _], outer) = chain_graph();
+        tir_core::groups::group_nodes(&g, "Inner", &[c])
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let inner = g.groups.keys().copied().find(|k| *k != outer).unwrap();
+        collapse(&mut g, inner);
+        assert_eq!(node_rep(&g, None, false, c), Rep::Collapsed(inner));
+        assert_eq!(node_rep(&g, None, false, b), Rep::Node(b));
+        collapse(&mut g, outer);
+        assert_eq!(node_rep(&g, None, false, c), Rep::Collapsed(outer));
+        assert_eq!(group_rep(&g, None, false, inner), Rep::Collapsed(outer));
+        assert_eq!(
+            group_rep(&g, Some(outer), false, inner),
+            Rep::Collapsed(inner)
+        );
+        assert_eq!(
+            breadcrumb(&g, Some(inner)),
+            vec![
+                (None, "Graph".to_string()),
+                (Some(outer), "Banks".to_string()),
+                (Some(inner), "Inner".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn breadcrumb_at_the_top_is_just_the_graph() {
+        let (g, _, gid) = chain_graph();
+        assert_eq!(breadcrumb(&g, None), vec![(None, "Graph".to_string())]);
+        assert_eq!(breadcrumb(&g, Some(gid)).len(), 2);
+    }
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
+    }
+
+    #[test]
+    fn frames_wrap_members_and_skip_dragged_nodes() {
+        let (g, [a, b, c, _], gid) = chain_graph();
+        let rects: HashMap<Item, Rect> = [
+            (Item::Node(a), rect(0.0, 0.0, 100.0, 80.0)),
+            (Item::Node(b), rect(200.0, 0.0, 100.0, 80.0)),
+            (Item::Node(c), rect(400.0, 0.0, 100.0, 80.0)),
+        ]
+        .into();
+        let f = frame_rects(&g, None, false, &rects, &BTreeSet::new());
+        let fr = f[&gid];
+        assert!(fr.contains(Pos2::new(250.0, 40.0)) && fr.contains(Pos2::new(450.0, 40.0)));
+        assert!(!fr.contains(Pos2::new(50.0, 40.0)));
+        assert_eq!(fr.min.y, -FRAME_PAD - TITLE_H);
+        let f = frame_rects(&g, None, false, &rects, &[c].into());
+        assert!(!f[&gid].contains(Pos2::new(450.0, 40.0)));
+        // Collapsed groups have no frame.
+        assert!(frame_rects(&g, None, true, &rects, &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn dragging_a_node_into_or_out_of_a_frame_changes_membership_in_one_step() {
+        let (g, [a, b, _, d], gid) = chain_graph();
+        let frames: BTreeMap<GroupId, Rect> = [(gid, rect(190.0, -40.0, 320.0, 140.0))].into();
+        // a dropped inside the frame joins.
+        let act = membership_change(&g, None, &[(a, Pos2::new(250.0, 40.0))], &frames).unwrap();
+        let mut g2 = g.clone();
+        act.apply(&mut g2).unwrap();
+        assert_eq!(g2.group_of(a), Some(gid));
+        assert!(matches!(act, Action::SetGroup { .. }));
+        // b dropped outside leaves; it was the entry, so the entry is cleared.
+        let act = membership_change(&g, None, &[(b, Pos2::new(900.0, 40.0))], &frames).unwrap();
+        let mut g3 = g.clone();
+        act.apply(&mut g3).unwrap();
+        assert_eq!(g3.group_of(b), None);
+        assert_eq!(g3.groups[&gid].entry, None);
+        // Dropped where it already belongs: nothing.
+        assert!(membership_change(&g, None, &[(d, Pos2::new(900.0, 40.0))], &frames).is_none());
+        assert!(membership_change(&g, None, &[(b, Pos2::new(250.0, 40.0))], &frames).is_none());
+        // A group never loses its last member.
+        let mut g4 = g.clone();
+        membership_change(&g, None, &[(b, Pos2::new(900.0, 40.0))], &frames)
+            .unwrap()
+            .apply(&mut g4)
+            .unwrap();
+        let c = *g4.groups[&gid].members.iter().next().unwrap();
+        assert!(membership_change(&g4, None, &[(c, Pos2::new(900.0, 40.0))], &frames).is_none());
+    }
+
+    #[test]
+    fn moving_between_sibling_groups_is_one_undo_step() {
+        let (mut g, [a, b, _, _], g1) = chain_graph();
+        tir_core::groups::group_nodes(&g, "Other", &[a])
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let g2 = g.groups.keys().copied().find(|k| *k != g1).unwrap();
+        let frames: BTreeMap<GroupId, Rect> = [(g2, rect(-10.0, -40.0, 120.0, 140.0))].into();
+        let act = membership_change(&g, None, &[(b, Pos2::new(50.0, 40.0))], &frames).unwrap();
+        assert!(matches!(act, Action::Group { .. }));
+        let mut after = g.clone();
+        act.apply(&mut after).unwrap();
+        assert_eq!(after.group_of(b), Some(g2));
+        act.invert().apply(&mut after).unwrap();
+        assert_eq!(after, g);
+    }
+
+    #[test]
+    fn mode_rules() {
+        use GroupOp::*;
+        assert!(allowed(Mode::Advanced, Edit));
+        assert!(!allowed(Mode::Standard, Edit));
+        assert!(!allowed(Mode::Learning, Edit));
+        assert!(allowed(Mode::Standard, Expand) && allowed(Mode::Advanced, Expand));
+        assert!(!allowed(Mode::Learning, Expand));
+    }
+
+    #[test]
+    fn default_names_skip_used_ones() {
+        let (mut g, _, gid) = chain_graph();
+        assert_eq!(next_group_name(&g), "Group 1");
+        g.groups.get_mut(&gid).unwrap().name = "Group 1".into();
+        assert_eq!(next_group_name(&g), "Group 2");
+    }
+
+    #[test]
+    fn delete_group_and_nodes_is_one_undoable_step() {
+        let (mut g, [_, b, c, _], gid) = chain_graph();
+        tir_core::groups::group_nodes(&g, "Inner", &[c])
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let before = g.clone();
+        let act = delete_group_and_nodes(&g, gid).unwrap();
+        act.apply(&mut g).unwrap();
+        assert!(g.groups.is_empty());
+        assert!(!g.nodes.contains_key(&b) && !g.nodes.contains_key(&c));
+        act.invert().apply(&mut g).unwrap();
+        assert_eq!(g, before);
+    }
+
+    #[test]
+    fn inserts_inside_a_group_land_in_it() {
+        let (mut g, [_, _, c, _], outer) = chain_graph();
+        tir_core::groups::group_nodes(&g, "Inner", &[c])
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let inner = g.groups.keys().copied().find(|k| *k != outer).unwrap();
+        // A plain node added while looking inside the inner group.
+        let id = NodeId(g.next_id);
+        let add = Action::AddNode {
+            node: tir_core::Node {
+                id,
+                type_id: "t".into(),
+                params: Params::new(),
+                pos: [0.0; 2],
+                bypass: false,
+                note: String::new(),
+            },
+        };
+        let mut g2 = g.clone();
+        place_in_view(&g, add, Some(inner))
+            .unwrap()
+            .apply(&mut g2)
+            .unwrap();
+        assert_eq!(g2.group_of(id), Some(inner));
+        // A whole graph inserted as a group while looking inside the outer group.
+        let mut src = Graph::new();
+        let s1 = src.add_node("t", Params::new(), [0.0; 2]);
+        let s2 = src.add_node("t", Params::new(), [100.0, 0.0]);
+        src.connect(pin(s1, 0), pin(s2, 0)).unwrap();
+        src.output = Some(s2);
+        let ins = tir_core::groups::insert_as_group(&g, &src, &[], "Hills", [0.0; 2]).unwrap();
+        let new_group = g.next_group_id();
+        let mut g3 = g.clone();
+        place_in_view(&g, ins, Some(outer))
+            .unwrap()
+            .apply(&mut g3)
+            .unwrap();
+        assert_eq!(g3.groups[&new_group].parent, Some(outer));
+        assert!(g3.groups[&new_group].collapsed);
+        assert_eq!(
+            group_rep(&g3, Some(outer), false, new_group),
+            Rep::Collapsed(new_group)
+        );
+    }
+}
