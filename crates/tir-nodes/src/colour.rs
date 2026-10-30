@@ -656,7 +656,11 @@ impl<'a> SurfaceModel<'a> {
         b.mix(
             ROCK,
             pal.rock,
-            smoothstep(pal.rock_at, pal.rock_at + 0.25, slope) + wr * 0.5,
+            smoothstep(
+                pal.rock_at,
+                pal.rock_at + 0.25,
+                slope + ((n1 - 0.5) * 0.25 + (fine - 0.5) * 0.12) * variation,
+            ) + wr * 0.5,
         );
         b.mix(ROCK, pal.dark, smoothstep(0.95, 1.3, slope) * 0.5);
         // Channels are darker and wetter; valley floors a little lusher.

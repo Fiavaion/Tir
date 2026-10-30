@@ -2,6 +2,7 @@
 //! the viewport draws at its own height (not a flat sea plane).
 
 use crate::geology::nearest_to;
+use crate::noise::Fractal;
 use crate::shapes::node;
 use crate::simulate::flow::{DRAINAGE_SEED, breached_surface, fill_sinks, fill_sinks_to};
 use crate::simulate::fluvial::{receivers, stack};
@@ -15,6 +16,13 @@ use tir_core::{
 fn vw_of(half_width: f32, valley: f32) -> f32 {
     half_width * (1.0 + 12.0 * valley)
 }
+
+/// Seed of the noise that varies the banks along a river.
+const BANK_SEED: u32 = 0x6261_6e6b;
+/// Wavelength of that noise (metres).
+const BANK_NOISE_M: f32 = 420.0;
+/// Steepest a bank cut back into a valley side (a river bluff) rises (degrees).
+const BLUFF_MAX: f32 = 45.0;
 
 /// Walls of a cut through a rim rise this much steeper than the land around it, and at least
 /// as steep as reaching the cut's depth within `WALL_DEEP_M` (a deep cut is a gorge whatever
@@ -279,6 +287,7 @@ pub struct RiverResult {
 
 /// `min_area_m2`: drainage area at which a stream counts as a river. `width`/`depth` apply at
 /// that area and grow with the square root of the area. `valley` widens a gentle valley floor.
+#[allow(clippy::too_many_arguments)]
 pub fn rivers(
     src: &Field,
     min_area_m2: f32,
@@ -287,6 +296,7 @@ pub fn rivers(
     valley: f32,
     fill: f32,
     lake_depth: f32,
+    bank_noise: f32,
 ) -> RiverResult {
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
@@ -446,6 +456,9 @@ pub fn rivers(
     let mut drop = vec![0.0f32; n];
     let mut gorge = vec![0.0f32; n];
     let mut rmask = vec![0.0f32; n];
+    let mut bluff = src.data.clone();
+    // The hillside's steepness under a bluff, without the roughness of single cells.
+    let smooth = gaussian_blur(src, 2.0);
     for c in 0..n {
         let s = idx[c] as usize;
         let d = dist[c] * mpp;
@@ -457,7 +470,25 @@ pub fn rivers(
             height[c] = height[c].min(bed + dep[s] * t * t);
             rmask[c] = 1.0;
         } else {
-            let vw = vw_of(hw, valley);
+            // Bank roughness: the valley floor's width and the banks' steepness wander along
+            // the river (noise in world coordinates), so the line where the bank meets the
+            // land does not run at one distance from the water.
+            let [wx, wy] = src
+                .extent
+                .world_at((c % w) as u32, (c / w) as u32, src.w, src.h);
+            let rough = |k: u32| {
+                Fractal {
+                    octaves: 3,
+                    lacunarity: 2.0,
+                    gain: 0.5,
+                    seed: BANK_SEED.wrapping_add(k),
+                }
+                .fbm(wx / BANK_NOISE_M, wy / BANK_NOISE_M)
+                    * bank_noise
+            };
+            let (r0, r1, r2) = (rough(0), rough(1), rough(2));
+            let vw = vw_of(hw, valley) * (1.0 + 0.8 * r0).max(0.3);
+            let bank = bank * (1.0 + 0.6 * r1).max(0.4);
             // Only where the level was lowered below the cell's own (out of a hollow, over a
             // rim) is the channel a cut through the ground; a channel as deep as its Depth asks
             // keeps its own banks. In a cut the banks are no steeper than its walls.
@@ -480,6 +511,25 @@ pub fn rivers(
             // ground, not just the channel.
             if cut > 0.0 && d < vw + 1.5 * cut / wall {
                 gorge[c] = 1.0;
+            }
+            // Where the channel is cut into higher ground (a valley side, or a rim it cuts
+            // through), the bank rises from the water as a bluff a little steeper than the
+            // hillside, instead of a step at one distance from the water along the whole river.
+            // Where a bluff's foot meets the water (up to a channel width back from the edge)
+            // and how steep it is wander along the river; it fades into the ground at the end
+            // of its reach.
+            let (x, y) = ((c % w) as u32, (c / w) as u32);
+            let hill = smooth.slope_deg(x, y).to_radians().tan();
+            let back = (hill * WALL_OVER_LAND * (1.0 + 0.5 * r2))
+                .clamp(WALL_MIN.tan(), BLUFF_MAX.to_radians().tan());
+            let foot = hw * (1.0 + 2.0 * r0.max(0.0));
+            let reach = (foot - hw) + 2.5 * hw;
+            if d < hw + reach {
+                let p = lv + 0.3 + (d - foot).max(0.0) * back;
+                let fade = ((hw + reach - d) / (reach / 3.0)).min(1.0);
+                if p < src.data[c] {
+                    bluff[c] = src.data[c] - (src.data[c] - p) * fade;
+                }
             }
         }
         // How far the water surface is extrapolated away from the channel; it slopes down
@@ -509,6 +559,7 @@ pub fn rivers(
         s + (c - s) * m
     });
     let height = zip(&height, &carved, |h, c| h.min(c.max(h - 1.0)));
+    let height = zip(&height, &gaussian_blur(&mk(bluff), 1.5), f32::min);
     // Under the water the blur must not lift the bed: in a narrow cut through steep ground it
     // would dam the channel. The bed there is hidden, so its staircase does not show.
     let height = zip3(
@@ -575,6 +626,7 @@ pub fn rivers_with(src: &Field, p: &Params) -> RiverResult {
         p_f32(p, "valley"),
         p_f32(p, "fill"),
         p_f32(p, "lake_depth"),
+        p_f32(p, "bank_noise"),
     )
 }
 
@@ -649,6 +701,15 @@ node!(
         0.0,
         500.0,
         30.0
+    ))
+    .param(ParamSchema::float(
+        "bank_noise",
+        "Bank roughness",
+        "Varies the width and steepness of the banks along the river, so they do not follow the water as one even line. 0 = even banks.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.6
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
@@ -672,7 +733,7 @@ mod tests {
             let dy = (y as f32 - 32.0).abs();
             x as f32 * 0.5 + dy * 2.0 + 100.0
         });
-        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0);
+        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0);
         let mid = |x: u32| (32 * w + x) as usize;
         // Channel carved and wet along the trough, with a water surface above the bed.
         assert!(r.height.data[mid(10)] < f.data[mid(10)]);
@@ -683,6 +744,49 @@ mod tests {
         // Hillside stays dry: water level below ground away from the valley.
         let hill = (4 * w + 60) as usize;
         assert!(r.water.data[hill] < r.height.data[hill]);
+    }
+
+    #[test]
+    fn banks_cut_into_a_steep_valley_side_rise_as_bluffs_and_roughness_leaves_the_water() {
+        // A river much wider than its valley floor, whose lower sides are 39° walls: the
+        // channel cuts into them. The banks must rise back to the land without a cliff, and
+        // Bank roughness may move the banks but never the water in the channel.
+        let (w, h) = (96u32, 96u32);
+        let f = Field::from_fn(w, h, Extent::square(960.0), |x, y| {
+            let dy = (y as f32 - 48.0).abs();
+            x as f32 * 0.5 + dy.min(6.0) * 8.0 + (dy - 6.0).max(0.0) * 2.0 + 100.0
+        });
+        let even = rivers(&f, 50.0 * 50.0, 120.0, 4.0, 0.3, 0.85, 30.0, 0.0);
+        let rough = rivers(&f, 50.0 * 50.0, 120.0, 4.0, 0.3, 0.85, 30.0, 1.0);
+        for r in [&even, &rough] {
+            let mut steepest = 0.0f32;
+            for x in 10..86u32 {
+                for y in 1..h - 1 {
+                    let i = (y * w + x) as usize;
+                    if r.rivers.data[i] >= 1.0 {
+                        continue;
+                    }
+                    let rise = (r.height.data[i + w as usize] - r.height.data[i - w as usize])
+                        .abs()
+                        / 20.0;
+                    steepest = steepest.max(rise.atan().to_degrees());
+                }
+            }
+            assert!(steepest < 30.0, "bank {steepest:.0}°");
+        }
+        assert!(
+            even.height
+                .data
+                .iter()
+                .zip(&rough.height.data)
+                .any(|(a, b)| (a - b).abs() > 0.5),
+            "roughness moves the banks"
+        );
+        for i in 0..(w * h) as usize {
+            if even.course[i] {
+                assert_eq!(even.water.data[i], rough.water.data[i], "water at {i}");
+            }
+        }
     }
 
     #[test]
@@ -697,7 +801,7 @@ mod tests {
                 x as f32 * 0.1 + 60.0
             }
         });
-        let r = rivers(&f, 300.0 * 300.0, 20.0, 4.0, 0.3, 0.85, 30.0);
+        let r = rivers(&f, 300.0 * 300.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0);
         let trough = (20 * w + 10) as usize;
         assert!(
             r.water.data[trough] > r.height.data[trough],
@@ -717,7 +821,7 @@ mod tests {
     fn a_river_meanders_across_a_flat_floor() {
         // The river used to cross this floor as one straight line up from the outlet.
         let f = crate::simulate::flow::tests::flat_basin();
-        let r = rivers(&f, 200.0 * 200.0, 2.0, 1.0, 0.0, 0.85, 0.0);
+        let r = rivers(&f, 200.0 * 200.0, 2.0, 1.0, 0.0, 0.85, 0.0, 0.0);
         let chan: Vec<bool> = r.rivers.data.iter().map(|&v| v >= 0.99).collect();
         assert!(chan.iter().filter(|&&c| c).count() > 100, "a river forms");
         let run = crate::simulate::flow::tests::longest_grid_line(&chan, 200, 200);
@@ -739,7 +843,7 @@ mod tests {
         // The river runs down into a 200 m hollow 600 m across and must leave it over the rim.
         // It used to run down to the floor and climb back out, the water surface climbing too.
         let f = valley(200.0, 30.0);
-        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0);
+        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0);
         let w = 96usize;
         let mut i = 32 * w + 90;
         assert!(r.course[i], "a river starts upstream");
@@ -781,19 +885,19 @@ mod tests {
     fn shallow_hollows_become_lakes_and_deep_basins_keep_a_lake_on_their_floor() {
         let centre = (32 * 96 + 48) as usize;
         let shallow = valley(15.0, 8.0);
-        let r = rivers(&shallow, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0);
+        let r = rivers(&shallow, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0);
         assert!(
             r.water.data[centre] - r.height.data[centre] > 5.0,
             "hollow fills"
         );
         let deep = valley(200.0, 30.0);
-        let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0);
+        let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0);
         let d = r.water.data[centre] - r.height.data[centre];
         assert!(
             d > 15.0 && d < 45.0,
             "a lake about 30 m deep on the floor, {d} m"
         );
-        let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 500.0);
+        let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 500.0, 0.0);
         assert!(
             r.water.data[centre] - r.height.data[centre] > 100.0,
             "allowed: a deep lake"
