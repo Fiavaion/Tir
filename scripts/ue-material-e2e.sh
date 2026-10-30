@@ -50,7 +50,7 @@ for k, v in d["checks"].items():
     print("  %-4s %s" % ("ok" if v else "FAIL", k))
 print("  heights: mean %s m, max %s m off the push" % (d.get("height_mean_abs_diff_m"), d.get("height_max_abs_diff_m")))
 print("  material: %s (parent %s)" % (d.get("landscape_material"), d.get("instance_parent")))
-print("  base material: %s pixel-shader instructions, %s samplers" % (d.get("base_ps_instructions"), d.get("base_samplers")))
+print("  base material: %s pixel-shader instructions, %s texture samples" % (d.get("base_ps_instructions"), d.get("base_texture_samples")))
 print("  size in Unreal: %s x, landscape %s m" % (d.get("size_in_unreal"), d.get("landscape_extent_m")))
 for w in d.get("ack_warnings", []):
     print("  ack warning: " + w)

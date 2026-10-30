@@ -210,6 +210,79 @@ fn size_in_unreal_changes_only_the_transform() {
     assert!(err.is_err() && !tmp.path().join("bad").exists());
 }
 
+/// The extreme sizes `tir build --scale` accepts reach Unreal and are accepted there: a float32
+/// 0.01 widens to 0.0099999998 in the JSON, which `tir_import.py`'s `world_meta` must not refuse.
+#[test]
+fn the_smallest_and_largest_size_in_unreal_are_accepted_by_unreal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("bounds.tir");
+    project(&proj);
+    let py = tmp.path().join("py");
+    tir_ue::write_python_fallback(&py).unwrap();
+    let mut sidecars = vec![];
+    for (i, scale) in ["0.01", "10"].iter().enumerate() {
+        let out = tmp.path().join(format!("out{i}"));
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_tir"))
+            .args([
+                "build",
+                proj.to_str().unwrap(),
+                "--res",
+                "33",
+                "--cpu",
+                "--no-layers",
+            ])
+            .args([
+                "--name",
+                "terrain",
+                "--scale",
+                scale,
+                "--out",
+                out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        sidecars.push(out.join("terrain.json"));
+    }
+    let script = r#"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import tir_import as t
+for path, want in zip(sys.argv[2:], (0.01, 10.0)):
+    meta = json.load(open(path))
+    w = t.world_meta(meta)
+    assert abs(w["ue"]["size_in_unreal"] - want) < 1e-6 * want, w["ue"]
+    assert abs(w["extent"]["size_m"][0] - 2000.0 * want) < 1e-3 * want, w["extent"]
+print("ok")
+"#;
+    let mut args = vec![py.into_os_string()];
+    args.extend(sidecars.into_iter().map(|p| p.into_os_string()));
+    if let Some(out) = tir_ue::testing::run_python(script, &args) {
+        assert_eq!(out.trim(), "ok");
+    }
+    // Just outside the range, the CLI refuses before building.
+    for bad in ["0.0099", "10.01"] {
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_tir"))
+            .args([
+                "build",
+                proj.to_str().unwrap(),
+                "--res",
+                "33",
+                "--cpu",
+                "--scale",
+                bad,
+            ])
+            .args(["--out", tmp.path().join("bad").to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(!run.status.success(), "{bad}");
+    }
+}
+
 #[test]
 fn a_missing_texture_leaves_out_only_that_texture() {
     let tmp = tempfile::tempdir().unwrap();

@@ -214,7 +214,9 @@ def terrain_corner(land):
 
 
 # "Size in Unreal" (sidecar ue.scale, absent = 1): the factor Tir accepts (tir_project::MIN_UE_SCALE, MAX_UE_SCALE).
-MIN_SCALE, MAX_SCALE = 0.01, 10.0
+# Tir's float32 0.01 widens to 0.0099999998 in the JSON, so the bounds allow float32 rounding (one part in a
+# million, far more than float32's 6e-8 and far less than any factor a student would pick).
+MIN_SCALE, MAX_SCALE = 0.01 * (1.0 - 1e-6), 10.0 * (1.0 + 1e-6)
 
 
 def world_meta(meta):

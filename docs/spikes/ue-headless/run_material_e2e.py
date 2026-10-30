@@ -175,7 +175,8 @@ try:
         out["normal_flip_green"] is False
     stats = mel.get_statistics(parent)
     out["base_ps_instructions"] = stats.get_editor_property("num_pixel_shader_instructions")
-    out["base_samplers"] = stats.get_editor_property("num_samplers")
+    # num_samplers is not filled in on Metal (0 for any material); texture samples per pixel is what it reports.
+    out["base_texture_samples"] = stats.get_editor_property("num_pixel_texture_samples")
     checks["base material compiles"] = out["base_ps_instructions"] > 0
     # A second push of the same files reuses everything.
     ack2 = tir_bridge.process_once(folder, force=True)
