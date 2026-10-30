@@ -233,6 +233,19 @@ impl Builder {
             help: help.into(),
         });
     }
+
+    /// The Pattern slider: the seed of the recipe's main shape.
+    fn pattern(&mut self, node: NodeId) {
+        self.promote(
+            node,
+            "seed",
+            crate::scenes::PATTERN_LABEL,
+            1.0,
+            9999.0,
+            Unit::None,
+            crate::scenes::PATTERN_HELP,
+        );
+    }
 }
 
 fn predict(prompt: &str, options: &[&str], answer: usize, explain: &str, action: Action) -> Step {
@@ -446,15 +459,7 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
         Unit::Ratio,
         "More softness rounds the hilltops.",
     );
-    b.promote(
-        noise,
-        "seed",
-        "Seed",
-        1.0,
-        999.0,
-        Unit::None,
-        "A different random pattern.",
-    );
+    b.pattern(noise);
     vec![
         (
             "01-predict.toml".into(),
@@ -666,6 +671,7 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
         Unit::Years,
         "How long the cliffs have crumbled.",
     );
+    b.pattern(base);
     vec![
         (
             "01-predict.toml".into(),
@@ -891,6 +897,7 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
         Unit::Years,
         "How long it has rained.",
     );
+    b.pattern(rough);
     vec![
         (
             "01-predict.toml".into(),
@@ -1056,6 +1063,7 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
         Unit::Metres,
         "How much the ridges bend.",
     );
+    b.pattern(ridges);
     vec![
         (
             "01-predict.toml".into(),
@@ -1222,6 +1230,7 @@ fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
         Unit::Metres,
         "Height of the starting hills.",
     );
+    b.pattern(noise);
     vec![
         (
             "01-predict.toml".into(),
@@ -1419,6 +1428,7 @@ fn archipelago(b: &mut Builder) -> Vec<(String, Lesson)> {
         Unit::Metres,
         "Size of each island.",
     );
+    b.pattern(noise);
     short_lessons(
         "Archipelago",
         "What will happen if you bypass Remap?",
@@ -1527,6 +1537,7 @@ fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
         Unit::Metres,
         "Distance between the small dunes.",
     );
+    b.pattern(big);
     short_lessons(
         "Sand Sea",
         "What will happen if you bypass the small Dunes node?",
@@ -1642,6 +1653,7 @@ fn highland_moor(b: &mut Builder) -> Vec<(String, Lesson)> {
         Unit::Ratio,
         "Smaller numbers mean more, smaller streams.",
     );
+    b.pattern(noise);
     short_lessons(
         "Highland Moor",
         "What will happen if you bypass Rivers?",
@@ -1778,6 +1790,7 @@ fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
         Unit::Metres,
         "Thickness of the rock layers in the walls.",
     );
+    b.pattern(base);
     short_lessons(
         "Canyonlands",
         "What will happen if you bypass Rivers?",
@@ -1883,6 +1896,7 @@ fn badlands(b: &mut Builder) -> Vec<(String, Lesson)> {
         Unit::Metres,
         "Height of the hills before the rain.",
     );
+    b.pattern(base);
     short_lessons(
         "Badlands",
         "What will happen if you bypass Strata?",
@@ -1999,6 +2013,7 @@ fn fjord_coast(b: &mut Builder) -> Vec<(String, Lesson)> {
         Unit::Years,
         "How long rain and ice have worked.",
     );
+    b.pattern(ridges);
     short_lessons(
         "Fjord Coast",
         "What will happen if you bypass Remap?",
@@ -2058,6 +2073,18 @@ mod tests {
                 loaded.graph.nodes.len()
             );
             assert!(!loaded.promoted.is_empty());
+            let patterns: Vec<_> = loaded
+                .promoted
+                .iter()
+                .filter(|pr| pr.param == "seed")
+                .collect();
+            assert_eq!(patterns.len(), 1, "{}: one Pattern slider", r.slug);
+            assert_eq!(
+                patterns[0].label,
+                crate::scenes::PATTERN_LABEL,
+                "{}",
+                r.slug
+            );
             for pr in &loaded.promoted {
                 let n = loaded.graph.node(pr.node).unwrap();
                 assert!(

@@ -51,6 +51,12 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 
 ## Node notes
 
+- **seed** (every node that draws random numbers: fractal_noise, ridged_noise, billow, cells,
+  warp, dunes, strata, erosion, rivers, flow_wetness, surface_colour): another whole number
+  gives another version of the same landform with the same character. erosion's seed moves the
+  gullies, not how much the land wears down; rivers' seed moves the course across flats and the
+  bank wobble, not the river's size. Leave seeds alone unless asked for "another version" or
+  "a different pattern"; the defaults reproduce the shipped Scenes and Recipes exactly.
 - **fractal_noise / ridged_noise / billow**: `scale` is the largest feature; `height` is the
   peak-to-trough span. ridged_noise makes sharp crests and deep closed basins: tilt it with a
   slope_ramp (700–1200 m rise) or add fill_sinks so basins drain.

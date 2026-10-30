@@ -4,7 +4,9 @@
 use crate::geology::nearest_to;
 use crate::noise::Fractal;
 use crate::shapes::node;
-use crate::simulate::flow::{DRAINAGE_SEED, breached_surface, fill_sinks, fill_sinks_to};
+use crate::simulate::flow::{
+    ROUTING_DEFAULT_SEED, breached_surface, drainage_seed, fill_sinks, fill_sinks_to,
+};
 use crate::simulate::fluvial::{receivers, stack};
 use crate::util::*;
 use rayon::prelude::*;
@@ -17,8 +19,17 @@ fn vw_of(half_width: f32, valley: f32) -> f32 {
     half_width * (1.0 + 12.0 * valley)
 }
 
-/// Seed of the noise that varies the banks along a river.
+/// Seed of the noise that varies the banks along a river, at the default Rivers `seed`.
 const BANK_SEED: u32 = 0x6261_6e6b;
+
+/// (drainage noise, bank noise) seeds for a Rivers `seed`; at [`ROUTING_DEFAULT_SEED`] they are
+/// the fixed seeds Rivers used before it had a seed parameter.
+fn stream_seeds(seed: u32) -> (u32, u32) {
+    (
+        drainage_seed(seed),
+        tir_core::hash::derive_seed(BANK_SEED, seed, ROUTING_DEFAULT_SEED),
+    )
+}
 /// Wavelength of that noise (metres).
 const BANK_NOISE_M: f32 = 420.0;
 /// Steepest a bank cut back into a valley side (a river bluff) rises (degrees).
@@ -287,6 +298,7 @@ pub struct RiverResult {
 
 /// `min_area_m2`: drainage area at which a stream counts as a river. `width`/`depth` apply at
 /// that area and grow with the square root of the area. `valley` widens a gentle valley floor.
+/// `seed` picks the routing across flats and the bank roughness ([`stream_seeds`]).
 #[allow(clippy::too_many_arguments)]
 pub fn rivers(
     src: &Field,
@@ -297,7 +309,9 @@ pub fn rivers(
     fill: f32,
     lake_depth: f32,
     bank_noise: f32,
+    seed: u32,
 ) -> RiverResult {
+    let (drainage, bank_seed) = stream_seeds(seed);
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
     let mpp = src.extent.metres_per_px(src.w).max(1e-6);
@@ -305,7 +319,7 @@ pub fn rivers(
     // downhill and leave every hollow through a cut in its rim; across flats they meander
     // instead of ruling grid lines.
     let filled = fill_sinks(src, 0.0);
-    let route = breached_surface(src, DRAINAGE_SEED);
+    let route = breached_surface(src, drainage);
     let (rcv, _) = receivers(&route.data, w, hh, mpp);
     let a0 = min_area_m2.max(mpp * mpp);
     let (order, area, inside) = drain(&rcv, mpp, a0);
@@ -481,7 +495,7 @@ pub fn rivers(
                     octaves: 3,
                     lacunarity: 2.0,
                     gain: 0.5,
-                    seed: BANK_SEED.wrapping_add(k),
+                    seed: bank_seed.wrapping_add(k),
                 }
                 .fbm(wx / BANK_NOISE_M, wy / BANK_NOISE_M)
                     * bank_noise
@@ -627,6 +641,7 @@ pub fn rivers_with(src: &Field, p: &Params) -> RiverResult {
         p_f32(p, "fill"),
         p_f32(p, "lake_depth"),
         p_f32(p, "bank_noise"),
+        p_seed_or(p, "seed", ROUTING_DEFAULT_SEED),
     )
 }
 
@@ -710,6 +725,11 @@ node!(
         0.0,
         1.0,
         0.6
+    ))
+    .param(ParamSchema::seed_with(
+        "seed",
+        "Changes the river's exact course across flat ground and the wobble of its banks, without changing how big it is.",
+        ROUTING_DEFAULT_SEED
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
@@ -725,6 +745,31 @@ mod tests {
     use tir_core::Extent;
 
     #[test]
+    fn the_default_seed_is_the_routing_and_banks_rivers_had_before_it_had_a_seed() {
+        use crate::simulate::flow::DRAINAGE_SEED;
+        assert_eq!(
+            stream_seeds(ROUTING_DEFAULT_SEED),
+            (DRAINAGE_SEED, BANK_SEED)
+        );
+        let (d, b) = stream_seeds(2);
+        assert!(d != DRAINAGE_SEED && b != BANK_SEED);
+    }
+
+    #[test]
+    fn the_seed_changes_the_course_across_a_flat_and_the_banks() {
+        // The flat valley floor of the meander test: the course across it is the noise's choice.
+        let (w, h) = (96u32, 64u32);
+        let f = Field::from_fn(w, h, Extent::square(960.0), |x, y| {
+            let dy = (y as f32 - 32.0).abs();
+            100.0 + x as f32 * 0.02 + (dy - 12.0).max(0.0) * 3.0
+        });
+        let run = |seed| rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 1.0, seed);
+        let (a, b) = (run(1), run(2));
+        assert_ne!(a.height.data, b.height.data);
+        assert_eq!(b.height.data, run(2).height.data);
+    }
+
+    #[test]
     fn river_runs_down_a_tilted_valley() {
         // A V-shaped valley sloping towards x = 0: every column drains to the trough, which
         // drains out at the left edge.
@@ -733,7 +778,7 @@ mod tests {
             let dy = (y as f32 - 32.0).abs();
             x as f32 * 0.5 + dy * 2.0 + 100.0
         });
-        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0);
+        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1);
         let mid = |x: u32| (32 * w + x) as usize;
         // Channel carved and wet along the trough, with a water surface above the bed.
         assert!(r.height.data[mid(10)] < f.data[mid(10)]);
@@ -756,8 +801,8 @@ mod tests {
             let dy = (y as f32 - 48.0).abs();
             x as f32 * 0.5 + dy.min(6.0) * 8.0 + (dy - 6.0).max(0.0) * 2.0 + 100.0
         });
-        let even = rivers(&f, 50.0 * 50.0, 120.0, 4.0, 0.3, 0.85, 30.0, 0.0);
-        let rough = rivers(&f, 50.0 * 50.0, 120.0, 4.0, 0.3, 0.85, 30.0, 1.0);
+        let even = rivers(&f, 50.0 * 50.0, 120.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1);
+        let rough = rivers(&f, 50.0 * 50.0, 120.0, 4.0, 0.3, 0.85, 30.0, 1.0, 1);
         for r in [&even, &rough] {
             let mut steepest = 0.0f32;
             for x in 10..86u32 {
@@ -801,7 +846,7 @@ mod tests {
                 x as f32 * 0.1 + 60.0
             }
         });
-        let r = rivers(&f, 300.0 * 300.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0);
+        let r = rivers(&f, 300.0 * 300.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1);
         let trough = (20 * w + 10) as usize;
         assert!(
             r.water.data[trough] > r.height.data[trough],
@@ -821,7 +866,7 @@ mod tests {
     fn a_river_meanders_across_a_flat_floor() {
         // The river used to cross this floor as one straight line up from the outlet.
         let f = crate::simulate::flow::tests::flat_basin();
-        let r = rivers(&f, 200.0 * 200.0, 2.0, 1.0, 0.0, 0.85, 0.0, 0.0);
+        let r = rivers(&f, 200.0 * 200.0, 2.0, 1.0, 0.0, 0.85, 0.0, 0.0, 1);
         let chan: Vec<bool> = r.rivers.data.iter().map(|&v| v >= 0.99).collect();
         assert!(chan.iter().filter(|&&c| c).count() > 100, "a river forms");
         let run = crate::simulate::flow::tests::longest_grid_line(&chan, 200, 200);
@@ -843,7 +888,7 @@ mod tests {
         // The river runs down into a 200 m hollow 600 m across and must leave it over the rim.
         // It used to run down to the floor and climb back out, the water surface climbing too.
         let f = valley(200.0, 30.0);
-        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0);
+        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1);
         let w = 96usize;
         let mut i = 32 * w + 90;
         assert!(r.course[i], "a river starts upstream");
@@ -885,19 +930,19 @@ mod tests {
     fn shallow_hollows_become_lakes_and_deep_basins_keep_a_lake_on_their_floor() {
         let centre = (32 * 96 + 48) as usize;
         let shallow = valley(15.0, 8.0);
-        let r = rivers(&shallow, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0);
+        let r = rivers(&shallow, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1);
         assert!(
             r.water.data[centre] - r.height.data[centre] > 5.0,
             "hollow fills"
         );
         let deep = valley(200.0, 30.0);
-        let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0);
+        let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1);
         let d = r.water.data[centre] - r.height.data[centre];
         assert!(
             d > 15.0 && d < 45.0,
             "a lake about 30 m deep on the floor, {d} m"
         );
-        let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 500.0, 0.0);
+        let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 500.0, 0.0, 1);
         assert!(
             r.water.data[centre] - r.height.data[centre] > 100.0,
             "allowed: a deep lake"

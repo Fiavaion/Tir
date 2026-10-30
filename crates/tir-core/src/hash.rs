@@ -55,6 +55,14 @@ pub fn hash2(x: i32, y: i32, seed: u32) -> f32 {
     (h >> 8) as f32 / 16777216.0
 }
 
+/// The internal stream seed for a node's user `seed`: exactly `base` at the node's `default`
+/// seed (so projects saved before the node had a seed are unchanged), and a well-scrambled
+/// offset from it for any other seed.
+#[inline]
+pub fn derive_seed(base: u32, seed: u32, default: u32) -> u32 {
+    base.wrapping_add(hash_u32(seed).wrapping_sub(hash_u32(default)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,5 +73,14 @@ mod tests {
         assert_eq!(hash_u32(1), hash_u32(1));
         let v = hash2(3, -4, 7);
         assert!((0.0..1.0).contains(&v));
+    }
+
+    #[test]
+    fn derived_seed_is_the_base_at_the_default_and_differs_elsewhere() {
+        assert_eq!(derive_seed(0x7269_7672, 1, 1), 0x7269_7672);
+        assert_eq!(derive_seed(5, 7, 7), 5);
+        let seeds: std::collections::HashSet<u32> =
+            (1..=1000).map(|s| derive_seed(0x7269_7672, s, 1)).collect();
+        assert_eq!(seeds.len(), 1000);
     }
 }

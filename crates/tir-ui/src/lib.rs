@@ -199,12 +199,58 @@ pub struct ReplayState {
     pub graph: Graph,
 }
 
+/// True when an action only edits nodes in place (no nodes or wires added or removed).
+fn edits_in_place(a: &Action) -> bool {
+    match a {
+        Action::SetParam { .. } | Action::MoveNode { .. } | Action::SetNote { .. } => true,
+        Action::Group { actions, .. } => actions.iter().all(edits_in_place),
+        _ => false,
+    }
+}
+
+/// Label of the Edit menu item and of its undo step.
+pub const NEW_SEEDS: &str = "New seeds for everything";
+
+/// One undoable step that gives every Seed parameter in `graph` a new value in 1..=9999 (the
+/// range of a promoted seed slider), different from its current one. `salt` picks the values.
+pub fn new_seeds_action(graph: &Graph, registry: &Registry, salt: u64) -> Option<Action> {
+    use tir_core::{ParamKind, ParamValue};
+    let mut actions = vec![];
+    for (id, node) in &graph.nodes {
+        let Some(schema) = registry.schema(&node.type_id) else {
+            continue;
+        };
+        for p in &schema.params {
+            if !matches!(p.kind, ParamKind::Seed { .. }) {
+                continue;
+            }
+            let old = node
+                .params
+                .get(&p.name)
+                .cloned()
+                .unwrap_or_else(|| p.default_value());
+            let h = tir_core::hash::fnv64(format!("{salt}/{}/{}", id.0, p.name).as_bytes());
+            let mut new = (h % 9999) as i32 + 1;
+            if old == ParamValue::Int(new) {
+                new = new % 9999 + 1;
+            }
+            actions.push(Action::SetParam {
+                node: *id,
+                name: p.name.clone(),
+                old: Some(old),
+                new: ParamValue::Int(new),
+            });
+        }
+    }
+    (!actions.is_empty()).then(|| Action::Group {
+        label: NEW_SEEDS.into(),
+        actions,
+    })
+}
+
 impl Core {
     pub fn apply(&mut self, action: Action) {
-        let structural = !matches!(
-            action,
-            Action::SetParam { .. } | Action::MoveNode { .. } | Action::SetNote { .. }
-        );
+        let structural = !edits_in_place(&action);
         let cosmetic = action.is_cosmetic();
         match self.project.history.apply(&mut self.project.graph, action) {
             Ok(()) => {
@@ -234,6 +280,18 @@ impl Core {
         if let Ok(true) = self.project.history.redo(&mut self.project.graph) {
             self.structure_rev += 1;
             self.cook_rev += 1;
+        }
+    }
+
+    /// Edit > New seeds for everything: one undo step, then the usual background cook.
+    pub fn new_seeds_for_everything(&mut self) {
+        let salt = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        match new_seeds_action(&self.project.graph, &self.registry, salt) {
+            Some(a) => self.apply(a),
+            None => self.status = "Nothing in this project uses a random pattern yet.".into(),
         }
     }
 
@@ -915,6 +973,91 @@ pub fn open_recipe(slug: &str) -> anyhow::Result<Project> {
         recent::remember(&kept);
     }
     Project::load(&dir)
+}
+
+#[cfg(test)]
+mod seed_tests {
+    use super::*;
+
+    #[test]
+    fn new_seeds_change_every_seed_and_undo_in_one_step() {
+        use tir_core::{ParamKind, ParamValue};
+        let reg = tir_nodes::shared_registry();
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core {
+            project: tir_learn::build_scene("alpine-massif", dir.path()).unwrap(),
+            registry: reg.clone(),
+            selected: None,
+            solo: None,
+            highlight: None,
+            thumbs: HashMap::new(),
+            pending: vec![],
+            structure_rev: 1,
+            cook_rev: 1,
+            status: String::new(),
+            beginner_palette: true,
+            mode: Mode::Learning,
+            search: String::new(),
+            replay: None,
+            load_count: 0,
+        };
+        let seeds = |g: &Graph| -> Vec<ParamValue> {
+            g.nodes
+                .values()
+                .flat_map(|n| {
+                    let s = reg.schema(&n.type_id).unwrap();
+                    s.params
+                        .iter()
+                        .filter(|p| matches!(p.kind, ParamKind::Seed { .. }))
+                        .map(|p| n.params.get(&p.name).cloned().unwrap_or(p.default_value()))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        let before_graph = core.project.graph.clone();
+        let before = seeds(&before_graph);
+        assert!(
+            before.len() >= 4,
+            "the scene has noise, erosion, rivers and colour seeds"
+        );
+        let (structure, cook) = (core.structure_rev, core.cook_rev);
+        core.new_seeds_for_everything();
+        let after = seeds(&core.project.graph);
+        assert!(
+            before.iter().zip(&after).all(|(a, b)| a != b),
+            "every seed changes"
+        );
+        assert!(after.iter().all(|v| matches!(v, ParamValue::Int(1..=9999))));
+        assert_eq!(core.structure_rev, structure, "no structural change");
+        assert_eq!(core.cook_rev, cook + 1, "one recook");
+        assert_eq!(
+            core.project.history.undo_label().as_deref(),
+            Some(NEW_SEEDS)
+        );
+        core.undo();
+        // Undo writes an unset seed back as its default value, which cooks the same.
+        assert_eq!(
+            tir_learn::normalised_graph(&core.project.graph, &reg),
+            tir_learn::normalised_graph(&before_graph, &reg),
+            "one undo puts every seed back"
+        );
+        // Only seeds change.
+        core.redo();
+        for (id, n) in &core.project.graph.nodes {
+            let b = &before_graph.nodes[id];
+            for (k, v) in &n.params {
+                let seed = matches!(
+                    reg.schema(&n.type_id)
+                        .unwrap()
+                        .param_schema(k)
+                        .unwrap()
+                        .kind,
+                    ParamKind::Seed { .. }
+                );
+                assert!(seed || b.params.get(k) == Some(v), "{k} changed");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -105,7 +105,7 @@ node!(
         1.0,
         0.3
     ))
-    .param(ParamSchema::int("seed", "Seed", "Which layers are hard.", 0, 9999, 3)),
+    .param(ParamSchema::seed_with("seed", "Which layers are hard.", 3)),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let thickness = p_f32(p, "thickness").max(1.0);

@@ -33,3 +33,12 @@ min = 30.0
 max = 70.0
 unit = "Degrees"
 help = "The steepest the gullied rock can stand."
+
+[[sliders]]
+node = 1
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."

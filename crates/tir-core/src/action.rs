@@ -52,6 +52,11 @@ pub enum Action {
         old: Option<NodeId>,
         new: Option<NodeId>,
     },
+    /// Several actions applied, undone and redone as one step (e.g. New seeds for everything).
+    Group {
+        label: String,
+        actions: Vec<Action>,
+    },
 }
 
 impl Action {
@@ -102,6 +107,10 @@ impl Action {
                 new: old,
             },
             Action::SetOutput { old, new } => Action::SetOutput { old: new, new: old },
+            Action::Group { label, actions } => Action::Group {
+                label,
+                actions: actions.iter().rev().map(Action::invert).collect(),
+            },
         }
     }
 
@@ -123,6 +132,7 @@ impl Action {
             }
             Action::SetNote { .. } => "Edit note".into(),
             Action::SetOutput { .. } => "Set output".into(),
+            Action::Group { label, .. } => label.clone(),
         }
     }
 
@@ -161,6 +171,18 @@ impl Action {
             }
             Action::SetOutput { new, .. } => {
                 g.output = *new;
+                Ok(())
+            }
+            // All or nothing: a failure part-way undoes what was applied.
+            Action::Group { actions, .. } => {
+                for (i, a) in actions.iter().enumerate() {
+                    if let Err(e) = apply_action(g, a) {
+                        for done in actions[..i].iter().rev() {
+                            let _ = apply_action(g, &done.invert());
+                        }
+                        return Err(e);
+                    }
+                }
                 Ok(())
             }
         }
@@ -527,6 +549,54 @@ mod tests {
         h.undo(&mut g).unwrap();
         // The coalesced step's `old` was None, so undo writes the fallback value.
         assert_eq!(g.node(ai).unwrap().params["x"], ParamValue::Float(0.0));
+    }
+
+    #[test]
+    fn a_group_is_one_undo_step_and_round_trips_through_the_log() {
+        let mut g = Graph::new();
+        let mut h = History::new();
+        let (a, b) = (node(&mut g, "a"), node(&mut g, "b"));
+        let (ai, bi) = (a.id, b.id);
+        h.apply(&mut g, Action::AddNode { node: a }).unwrap();
+        h.apply(&mut g, Action::AddNode { node: b }).unwrap();
+        let set = |n: NodeId, old: i32, new: i32| Action::SetParam {
+            node: n,
+            name: "seed".into(),
+            old: Some(ParamValue::Int(old)),
+            new: ParamValue::Int(new),
+        };
+        for (n, v) in [(ai, 1), (bi, 2)] {
+            h.apply(&mut g, set(n, 0, v)).unwrap();
+        }
+        let before = g.clone();
+        let group = Action::Group {
+            label: "New seeds".into(),
+            actions: vec![set(ai, 1, 10), set(bi, 2, 20)],
+        };
+        h.apply(&mut g, group.clone()).unwrap();
+        assert_eq!(g.node(bi).unwrap().params["seed"], ParamValue::Int(20));
+        assert_eq!(h.undo_label().as_deref(), Some("New seeds"));
+        let after = g.clone();
+        h.undo(&mut g).unwrap();
+        assert_eq!(g, before, "one undo restores every seed");
+        h.redo(&mut g).unwrap();
+        assert_eq!(g, after);
+        assert_eq!(History::replay(&h.log, None).unwrap(), after);
+        let e = LogEntry {
+            t: 0.0,
+            action: group,
+            caption: String::new(),
+            undo: false,
+        };
+        let back: LogEntry = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert_eq!(back, e);
+        // A failing member leaves the graph as it was.
+        let bad = Action::Group {
+            label: "x".into(),
+            actions: vec![set(ai, 10, 99), set(NodeId(999), 0, 1)],
+        };
+        assert!(h.apply(&mut g, bad).is_err());
+        assert_eq!(g, after);
     }
 
     #[test]

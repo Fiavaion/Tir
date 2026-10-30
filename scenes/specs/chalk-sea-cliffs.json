@@ -202,7 +202,8 @@
   {"node": "cliff", "param": "top", "label": "Cliff height", "min": 60, "max": 300, "unit": "Metres", "help": "Height of the cliff top above the sea."},
   {"node": "cliff", "param": "apron", "label": "Platform slope", "min": 5, "max": 40, "unit": "Degrees", "help": "Slope of the rock platform the waves leave at the foot of the cliff."},
   {"node": "downs", "param": "height", "label": "Downland roll", "min": 20, "max": 300, "unit": "Metres", "help": "How much the downs rise and fall inland."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 10000, "max": 150000, "unit": "Years", "help": "How long rain has worn the downs."}],
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 10000, "max": 150000, "unit": "Years", "help": "How long rain has worn the downs."},
+  {"node": "wobble", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Chalk Sea Cliffs: the sea cuts back the land", "steps": [
   {"kind": "predict", "prompt": "Waves cut a notch at the foot of the chalk and the face above falls into the sea, which keeps the cliff sheer. What will happen if only a third of the rise is a vertical face (Cliff 0.3 on Plateau)?", "options": ["The cliff gets taller", "The sea floods the downs", "The sheer white wall becomes a steep slope above a low cliff"], "answer": 2, "explain": "Where the sea stops attacking the foot, a cliff weathers back into a slope. A sheer chalk cliff shows the waves are still cutting it back, often by tens of centimetres a year.", "set": ["cliff", "cliff", 0.3]},
   {"kind": "modify", "prompt": "Beachy Head, the highest chalk sea cliff in Britain, is about 160 m tall. Raise the Cliff height to 160 m or more.", "hints": ["Cliff height is the Top on the Plateau node."], "check": ["cliff", "top", 160, null], "solution": 165}]}}

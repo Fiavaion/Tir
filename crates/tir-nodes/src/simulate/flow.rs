@@ -93,9 +93,19 @@ pub fn fill_sinks_to(f: &Field, epsilon: f32, outlets: &[bool]) -> Field {
     }
 }
 
-/// Seed of the noise that steers water across flat ground. Fixed, so a terrain always drains
-/// the same way; the noise is a function of world position only.
+/// Seed of the noise that steers water across flat ground at the default `seed` of the nodes
+/// that route water (Erosion, Rivers, Flow / Wetness). The noise is a function of world
+/// position and seed only, so a terrain always drains the same way for one seed.
 pub const DRAINAGE_SEED: u32 = 0x7269_7672;
+
+/// Default `seed` of the nodes that route water; it gives exactly [`DRAINAGE_SEED`], the
+/// fixed seed they used before they had a seed parameter.
+pub const ROUTING_DEFAULT_SEED: u32 = 1;
+
+/// The drainage-noise seed for a routing node's `seed` parameter.
+pub fn drainage_seed(seed: u32) -> u32 {
+    tir_core::hash::derive_seed(DRAINAGE_SEED, seed, ROUTING_DEFAULT_SEED)
+}
 
 /// Wavelength of the meanders water takes across flats (metres).
 const MEANDER_M: f32 = 500.0;
@@ -293,9 +303,9 @@ fn flood(ground: &[f32], w: usize, h: usize, pot: &[f32]) -> (Vec<f32>, Vec<u32>
 
 /// Contributing area in cells (each cell contributes 1 plus everything upstream), routed over
 /// the [`breached_surface`] as Erosion and Rivers route: down the real ground, and out of
-/// hollows along their carved course.
-pub fn flow_accumulation(f: &Field, multi: bool) -> Field {
-    let filled = breached_surface(f, DRAINAGE_SEED);
+/// hollows along their carved course. `drainage` seeds the routing noise ([`drainage_seed`]).
+pub fn flow_accumulation(f: &Field, multi: bool, drainage: u32) -> Field {
+    let filled = breached_surface(f, drainage);
     let (w, h) = (filled.w as usize, filled.h as usize);
     let n = w * h;
     let mut order: Vec<usize> = (0..n).collect();
@@ -476,7 +486,7 @@ pub(crate) mod tests {
         // Constant-epsilon filling drained this floor along dead-straight grid lines: a trunk
         // running 80+ cells straight up from the outlet, fed by 45° diagonals.
         let f = flat_basin();
-        let acc = flow_accumulation(&f, false);
+        let acc = flow_accumulation(&f, false, DRAINAGE_SEED);
         let chan: Vec<bool> = acc.data.iter().map(|&a| a >= 300.0).collect();
         assert!(chan.iter().filter(|&&c| c).count() > 100, "a channel forms");
         let run = longest_grid_line(&chan, 200, 200);
@@ -538,7 +548,7 @@ pub(crate) mod tests {
     fn flow_accumulates_downhill() {
         let e = Extent::square(16.0);
         let f = Field::from_fn(16, 16, e, |x, _| (16 - x) as f32);
-        let acc = flow_accumulation(&f, false);
+        let acc = flow_accumulation(&f, false, DRAINAGE_SEED);
         assert!(acc.get(15, 8) > acc.get(0, 8));
         assert_eq!(acc.get(0, 8), 1.0);
         let total: f32 = acc.data.iter().sum();

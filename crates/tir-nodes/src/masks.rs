@@ -1,7 +1,7 @@
 //! Mask / selector nodes.
 
 use crate::shapes::node;
-use crate::simulate::flow::flow_accumulation;
+use crate::simulate::flow::{ROUTING_DEFAULT_SEED, drainage_seed, flow_accumulation};
 use crate::util::*;
 use tir_core::{
     CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
@@ -245,11 +245,20 @@ node!(
         "Spread water across several downhill neighbours for softer results.",
         true
     ))
+    .param(ParamSchema::seed_with(
+        "seed",
+        "Changes which way water wanders across flat ground, without changing how much land drains.",
+        ROUTING_DEFAULT_SEED
+    ))
     .reach(100000.0)
     .approximate(),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
-        let acc = flow_accumulation(src, p_bool(p, "multi"));
+        let acc = flow_accumulation(
+            src,
+            p_bool(p, "multi"),
+            drainage_seed(p_seed_or(p, "seed", ROUTING_DEFAULT_SEED)),
+        );
         let strength = p_f32(p, "strength");
         let cell_area = ctx.metres_per_px().powi(2);
         // Log-scaled contributing area normalised against the field's area.

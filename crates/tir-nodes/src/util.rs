@@ -19,6 +19,11 @@ pub fn p_str<'a>(p: &'a Params, name: &str) -> &'a str {
 pub fn p_seed(p: &Params, name: &str) -> u32 {
     p_i32(p, name) as u32
 }
+/// A seed that falls back to `default` when absent, for nodes whose default seed reproduces
+/// the fixed pattern they had before they had a seed.
+pub fn p_seed_or(p: &Params, name: &str, default: u32) -> u32 {
+    p.get(name).map(|v| v.as_i32() as u32).unwrap_or(default)
+}
 
 /// Resolve a user-supplied file path against the project folder. Absolute paths and any
 /// path that ends up outside the project folder are refused, so a shared project cannot

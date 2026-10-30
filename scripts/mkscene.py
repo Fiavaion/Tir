@@ -13,6 +13,7 @@ spec = {
   "promoted": [                                              # Simple-view sliders -> promoted.toml
     {"node": "cone", "param": "height", "label": "Volcano height", "min": 800, "max": 3000,
      "unit": "Metres", "help": "..."}, ...],                 # unit: Metres, Degrees or Years
+                                                             # (None for the one "Pattern" seed slider)
   "lesson": {"title": "...", "steps": [                      # -> lessons/01-lesson.toml
     {"kind": "predict", "prompt": "...", "options": ["right", "wrong", ...], "answer": 0,
      "explain": "...", "bypass": "node"},                    # or "set": [node, param, value]

@@ -29,6 +29,10 @@ pub struct Scene {
 /// The one lesson file every Scene ships.
 pub const SCENE_LESSON: &str = "01-lesson.toml";
 
+/// Label and help of the seed slider every Scene and Recipe promotes on its main shape.
+pub const PATTERN_LABEL: &str = "Pattern";
+pub const PATTERN_HELP: &str = "Try another version of this landscape with the same settings.";
+
 type RawScene = (
     &'static str,
     &'static str,
@@ -172,13 +176,37 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let p = build_scene(s.slug, dir.path()).unwrap();
             let g = normalised_graph(&p.graph, &reg);
+            // One Pattern slider (a seed on the main shape) plus 3 to 5 world-unit sliders.
+            let (pattern, world): (Vec<_>, Vec<_>) =
+                p.promoted.iter().partition(|pr| pr.param == "seed");
             assert!(
-                (3..=5).contains(&p.promoted.len()),
+                (3..=5).contains(&world.len()),
                 "{}: {} sliders",
                 s.slug,
-                p.promoted.len()
+                world.len()
             );
-            for pr in &p.promoted {
+            assert_eq!(pattern.len(), 1, "{}: one Pattern slider", s.slug);
+            let pr = pattern[0];
+            assert_eq!(
+                (pr.label.as_str(), pr.help.as_str()),
+                (PATTERN_LABEL, PATTERN_HELP),
+                "{}",
+                s.slug
+            );
+            let node = g.node(pr.node).unwrap();
+            assert!(
+                matches!(
+                    reg.schema(&node.type_id)
+                        .unwrap()
+                        .param_schema("seed")
+                        .unwrap()
+                        .kind,
+                    ParamKind::Seed { .. }
+                ),
+                "{}: Pattern is not a seed",
+                s.slug
+            );
+            for pr in world {
                 let what = format!("{}: slider {}", s.slug, pr.label);
                 assert!(
                     !pr.label.is_empty() && !pr.help.is_empty(),

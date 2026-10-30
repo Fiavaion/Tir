@@ -169,7 +169,8 @@
   {"node": "crater", "param": "radius", "label": "Crater radius", "min": 300, "max": 1500, "unit": "Metres", "help": "Size of the crater, from its centre to the rim."},
   {"node": "crater", "param": "depth", "label": "Crater depth", "min": 50, "max": 500, "unit": "Metres", "help": "Depth of the bowl."},
   {"node": "crater", "param": "rim", "label": "Rim height", "min": 0, "max": 150, "unit": "Metres", "help": "How high the rim stands above the plain."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 0, "max": 200000, "unit": "Years", "help": "How long rain has worn the crater since the impact."}],
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 0, "max": 200000, "unit": "Years", "help": "How long rain has worn the crater since the impact."},
+  {"node": "ejecta", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Meteor Crater: an impact in the desert", "steps": [
   {"kind": "predict", "prompt": "What will happen if you bypass the Ridged Noise around the crater?", "options": ["The crater fills in", "The rough blanket of rock thrown out around the crater disappears", "The rim gets higher"], "answer": 1, "explain": "An impact blasts rock out of the bowl and drops it as a hummocky blanket around the crater. The rim itself is bedrock bent up and folded back by the blast.", "bypass": "ejecta"},
   {"kind": "modify", "prompt": "Barringer Crater in Arizona is about 1.2 km across. Make this crater the same width: Crater radius 600 m or less.", "hints": ["Crater radius is the Radius on the Crater node."], "check": ["crater", "radius", null, 600], "solution": 600},

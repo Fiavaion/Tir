@@ -142,6 +142,15 @@ impl ParamSchema {
             kind: ParamKind::Seed { default: 1 },
         }
     }
+    /// A seed with its own help and default (a node whose pattern was fixed before it had a
+    /// seed keeps its old default, so saved projects look the same).
+    pub fn seed_with(name: &str, help: &str, default: u32) -> Self {
+        ParamSchema {
+            help: help.into(),
+            kind: ParamKind::Seed { default },
+            ..Self::seed(name)
+        }
+    }
     pub fn text(name: &str, label: &str, help: &str, default: &str) -> Self {
         ParamSchema {
             name: name.into(),

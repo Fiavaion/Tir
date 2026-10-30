@@ -862,7 +862,7 @@ node!(
         2.0,
         1.0
     ))
-    .param(ParamSchema::int("seed", "Seed", "Pattern of the colour patches.", 0, 9999, 7))
+    .param(ParamSchema::seed_with("seed", "Pattern of the colour patches.", 7))
     .param(ParamSchema::float(
         "sea_level",
         "Sea level",

@@ -8,6 +8,7 @@
 //! unconditionally stable in the incision term and O(n) per step.
 
 use crate::shapes::node;
+use crate::simulate::flow::ROUTING_DEFAULT_SEED;
 use crate::simulate::thermal::thermal_step;
 use crate::util::*;
 use rayon::prelude::*;
@@ -69,7 +70,8 @@ pub(crate) fn receivers(h: &[f32], w: usize, hh: usize, mpp: f32) -> (Vec<u32>, 
 }
 
 /// Seed of the scatter that chooses between the two neighbours bounding the true direction of
-/// steepest descent (combined with the world position of the cell and the step).
+/// steepest descent (combined with the world position of the cell and the step), at the
+/// default Erosion `seed`.
 pub const SCATTER_SEED: u32 = 0x6772_6f76;
 
 /// The random stream of [`receivers_ordered`] for one step: a cell's draw depends on its world
@@ -82,13 +84,16 @@ pub(crate) struct Scatter {
 }
 
 impl Scatter {
-    pub fn new(extent: tir_core::Extent, mpp: f32, step: u32) -> Self {
+    /// `seed` is the Erosion node's seed; at [`ROUTING_DEFAULT_SEED`] the stream is the one
+    /// used before the node had a seed.
+    pub fn new(extent: tir_core::Extent, mpp: f32, step: u32, seed: u32) -> Self {
         Scatter {
             origin: [
                 (extent.origin_m[0] / mpp).round() as i32,
                 (extent.origin_m[1] / mpp).round() as i32,
             ],
-            seed: SCATTER_SEED.wrapping_add(step.wrapping_mul(0x9e37_79b9)),
+            seed: tir_core::hash::derive_seed(SCATTER_SEED, seed, ROUTING_DEFAULT_SEED)
+                .wrapping_add(step.wrapping_mul(0x9e37_79b9)),
         }
     }
 }
@@ -333,6 +338,8 @@ pub struct FluvialParams {
     pub deposition: f32,
     /// Uplift (m/yr); keeps relief alive over long ages.
     pub uplift: f32,
+    /// The node's seed: which way the gullies wander (receiver draw and drainage noise).
+    pub seed: u32,
 }
 
 pub struct FluvialResult {
@@ -387,7 +394,7 @@ pub fn fluvial(
         src.w,
         src.h,
         src.extent,
-        crate::simulate::flow::DRAINAGE_SEED,
+        crate::simulate::flow::drainage_seed(p.seed),
     );
     for step in 0..steps {
         tick()?;
@@ -407,7 +414,7 @@ pub fn fluvial(
             key = route.data;
         }
         let routed: Vec<f32> = h.iter().zip(&lake).map(|(&v, &l)| v + l).collect();
-        let scatter = Scatter::new(src.extent, mpp, step);
+        let scatter = Scatter::new(src.extent, mpp, step, p.seed);
         let (rcv, dist) = receivers_ordered(&routed, &key, w, hh, mpp, scatter);
         let (order, segments) = stack_segments(&rcv);
         // Drainage area: donors before receivers.
@@ -647,6 +654,11 @@ node!(
         1.0,
         0.5
     ))
+    .param(ParamSchema::seed_with(
+        "seed",
+        "Changes which way the small gullies wander, without changing how much the land wears down.",
+        ROUTING_DEFAULT_SEED
+    ))
     .reach(100000.0)
     .approximate(),
     |ctx, inputs, p| {
@@ -663,6 +675,7 @@ node!(
             talus_deg: p_f32(p, "talus"),
             deposition: p_f32(p, "deposition"),
             uplift: 0.0,
+            seed: p_seed_or(p, "seed", ROUTING_DEFAULT_SEED),
         };
         let steps = if age > 0.0 { steps } else { 0 };
         let r = match crate::gpu::erosion(ctx, src, &params, age, steps, hardness.as_ref()) {
@@ -716,7 +729,7 @@ mod tests {
                 1000.0 - 0.3 * mpp * (x * a.cos() + y * a.sin())
             })
             .collect();
-        let scatter = Scatter::new(Extent::square(960.0), mpp, 5);
+        let scatter = Scatter::new(Extent::square(960.0), mpp, 5, 1);
         let (rcv, _) = receivers_ordered(&hgt, &hgt, w, h, mpp, scatter);
         let (mut sx, mut sy) = (0.0f64, 0.0f64);
         for y in 1..h - 1 {
@@ -730,8 +743,63 @@ mod tests {
         assert!((heading - 30.0).abs() < 1.5, "mean heading {heading:.1}°");
         // Deterministic for a step, different from step to step.
         assert_eq!(rcv, receivers_ordered(&hgt, &hgt, w, h, mpp, scatter).0);
-        let other = Scatter::new(Extent::square(960.0), mpp, 6);
+        let other = Scatter::new(Extent::square(960.0), mpp, 6, 1);
         assert_ne!(rcv, receivers_ordered(&hgt, &hgt, w, h, mpp, other).0);
+    }
+
+    #[test]
+    fn the_default_seed_draws_the_streams_erosion_drew_before_it_had_a_seed() {
+        // The constants and step formula Erosion used before it had a seed parameter.
+        let (e, mpp) = (Extent::square(960.0), 10.0);
+        for step in [0u32, 1, 7, 119] {
+            let old = SCATTER_SEED.wrapping_add(step.wrapping_mul(0x9e37_79b9));
+            assert_eq!(Scatter::new(e, mpp, step, ROUTING_DEFAULT_SEED).seed, old);
+            assert_ne!(Scatter::new(e, mpp, step, 2).seed, old);
+        }
+        assert_eq!(
+            crate::simulate::flow::drainage_seed(ROUTING_DEFAULT_SEED),
+            crate::simulate::flow::DRAINAGE_SEED
+        );
+        // A project saved before the seed existed has no `seed`: it cooks as the default.
+        assert_eq!(
+            p_seed_or(&Params::new(), "seed", ROUTING_DEFAULT_SEED),
+            ROUTING_DEFAULT_SEED
+        );
+    }
+
+    #[test]
+    fn the_seed_moves_the_gullies_but_not_how_much_the_land_wears_down() {
+        let e = Extent::square(3000.0);
+        let f = crate::noise::Fractal {
+            octaves: 5,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 9,
+        };
+        let src = Field::from_fn(96, 96, e, |x, y| {
+            300.0 * f.fbm(x as f32 / 30.0, y as f32 / 30.0) + 4.0 * y as f32
+        });
+        let run = |seed| {
+            let p = FluvialParams {
+                k: 4e-5,
+                m: 0.5,
+                diffusion: 0.01,
+                talus_deg: 38.0,
+                deposition: 0.3,
+                uplift: 0.0,
+                seed,
+            };
+            fluvial(&src, &p, 100_000.0, 40, None, || Ok(())).unwrap()
+        };
+        let (a, b) = (run(1), run(2));
+        assert_ne!(a.height, b.height, "another seed, other gullies");
+        assert_eq!(b.height, run(2).height, "same seed, same terrain");
+        let wear = |r: &FluvialResult| r.wear.iter().map(|&v| v as f64).sum::<f64>();
+        let (wa, wb) = (wear(&a), wear(&b));
+        assert!(
+            (wa - wb).abs() < 0.05 * wa,
+            "total wear {wa:.0} vs {wb:.0} m"
+        );
     }
 
     #[test]
@@ -809,6 +877,7 @@ mod tests {
             talus_deg: 50.0,
             deposition: 0.1,
             uplift: 0.0,
+            seed: 1,
         };
         let r = fluvial(&src, &p, 150_000.0, 120, None, || Ok(())).unwrap();
         let lock = grid_lock(&r.height, 128, 128);
@@ -831,6 +900,7 @@ mod tests {
             talus_deg: 38.0,
             deposition: 0.3,
             uplift: 0.0,
+            seed: 1,
         };
         let r = fluvial(&src, &p, 100_000.0, 30, None, || Ok(())).unwrap();
         let before: f32 = src.data.iter().sum();
@@ -865,6 +935,7 @@ mod stability_tests {
             talus_deg: 33.0,
             deposition: 0.7,
             uplift: 0.0,
+            seed: 1,
         };
         let r = fluvial(&f, &p, 250000.0, 4, None, || Ok(())).unwrap();
         assert!(r.height.iter().all(|v| v.is_finite()));
@@ -885,6 +956,7 @@ mod basin_tests {
             talus_deg: 38.0,
             deposition: 0.4,
             uplift: 0.0,
+            seed: 1,
         }
     }
 

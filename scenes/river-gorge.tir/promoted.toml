@@ -33,3 +33,12 @@ min = 20.0
 max = 150.0
 unit = "Metres"
 help = "Width of the river."
+
+[[sliders]]
+node = 1
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."

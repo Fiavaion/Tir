@@ -159,6 +159,73 @@ mod tests {
         }
     }
 
+    /// Every node that draws random numbers has a seed of the Seed kind (the New seed button,
+    /// Edit > New seeds for everything): another seed changes the result, and the same seed
+    /// gives the same result again.
+    #[test]
+    fn every_seed_changes_the_pattern_and_is_deterministic() {
+        use tir_core::{ParamKind, ParamValue};
+        let reg = registry();
+        let (w, h) = (96, 80);
+        let extent = Extent::square(4000.0);
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w,
+            h,
+            extent,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let bits = |v: &[Value]| -> Vec<Vec<u32>> {
+            v.iter()
+                .map(|v| match v {
+                    Value::Height(f) | Value::Mask(f) => {
+                        f.data.iter().map(|x| x.to_bits()).collect()
+                    }
+                    Value::Colour(c) => c.data.iter().flatten().map(|x| x.to_bits()).collect(),
+                })
+                .collect()
+        };
+        let mut seeded = vec![];
+        for schema in reg.schemas() {
+            let Some((name, default)) = schema.params.iter().find_map(|p| match p.kind {
+                ParamKind::Seed { default } => Some((p.name.clone(), default)),
+                _ => None,
+            }) else {
+                continue;
+            };
+            seeded.push(schema.type_id.clone());
+            let imp = reg.get(&schema.type_id).unwrap();
+            let inputs: Vec<Option<Value>> = schema
+                .inputs
+                .iter()
+                .map(|p| Some(gradient_input(p.kind, w, h, extent)))
+                .collect();
+            let mut params = schema.default_params();
+            let base = bits(&imp.cook(&ctx, &inputs, &params).unwrap());
+            params.insert(name, ParamValue::Int(default as i32 + 1));
+            let other = bits(&imp.cook(&ctx, &inputs, &params).unwrap());
+            assert_ne!(base, other, "{}: the seed changes nothing", schema.type_id);
+            let again = bits(&imp.cook(&ctx, &inputs, &params).unwrap());
+            assert_eq!(other, again, "{}: not deterministic", schema.type_id);
+        }
+        for t in [
+            "erosion",
+            "rivers",
+            "flow_wetness",
+            "dunes",
+            "strata",
+            "surface_colour",
+            "fractal_noise",
+            "ridged_noise",
+            "cells",
+            "warp",
+        ] {
+            assert!(seeded.iter().any(|s| s == t), "{t} has no seed");
+        }
+    }
+
     /// Generator nodes are functions of world space: cooking at 32² and at 64² then
     /// downsampling must agree closely.
     #[test]

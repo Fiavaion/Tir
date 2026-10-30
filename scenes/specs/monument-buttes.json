@@ -17,7 +17,8 @@
   {"node": "butte", "param": "top", "label": "Butte height", "min": 150, "max": 600, "unit": "Metres", "help": "Height of the butte tops."},
   {"node": "strata", "param": "thickness", "label": "Rock layer thickness", "min": 5, "max": 80, "unit": "Metres", "help": "Thickness of the hard and soft rock layers."},
   {"node": "butte", "param": "apron", "label": "Scree slope", "min": 20, "max": 45, "unit": "Degrees", "help": "Angle of the scree slopes below the cliffs."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."}],
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
+  {"node": "cells", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Monument Buttes: mesa, butte, spire", "steps": [
   {"kind": "predict", "prompt": "Each butte is what is left of an old plateau, kept flat by a hard caprock while its cliffs retreat. What will happen if the cliffs retreat further (Min 520 m on Height Select)?", "options": ["The buttes get taller", "The plain rises", "The buttes shrink to narrow towers and some disappear"], "answer": 2, "explain": "As its cliffs retreat, a wide mesa narrows to a butte, then a spire, then nothing. Monument Valley shows every stage.", "set": ["mask", "min", 520]},
   {"kind": "modify", "prompt": "Thicker rock layers give fewer, taller cliff bands. Set Rock layer thickness to 40 m or more.", "hints": ["Rock layer thickness is the Thickness on the Strata node."], "check": ["strata", "thickness", 40, null], "solution": 45}]}}

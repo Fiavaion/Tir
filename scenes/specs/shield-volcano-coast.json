@@ -204,7 +204,8 @@
   {"node": "shield", "param": "height", "label": "Volcano height", "min": 400, "max": 2500, "unit": "Metres", "help": "Height of the volcano above its base."},
   {"node": "shield", "param": "radius", "label": "Volcano radius", "min": 2000, "max": 6000, "unit": "Metres", "help": "How far the volcano spreads from its centre."},
   {"node": "drop", "param": "height", "label": "Island base", "min": -400, "max": -50, "unit": "Metres", "help": "The level the island is built on. Lower means it has sunk further into the sea."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 20000, "max": 400000, "unit": "Years", "help": "How long rain has cut valleys into the flanks."}],
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 20000, "max": 400000, "unit": "Years", "help": "How long rain has cut valleys into the flanks."},
+  {"node": "ribs", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Shield Volcano Coast: runny lava, heavy rain", "steps": [
   {"kind": "predict", "prompt": "What will happen if the rain works for 400 000 years instead of 80 000 (Age on Erosion)?", "options": ["The volcano grows taller", "The coast becomes a beach all round", "Rain cuts deeper, wider valleys into the flanks"], "answer": 2, "explain": "In Hawaii the old island of Kauai is cut by deep valleys, while the young Big Island is still smooth. Rain needs time.", "set": ["erosion", "age", 400000]},
   {"kind": "modify", "prompt": "Shield volcanoes are built of runny basalt lava that flows a long way before it sets, so they are broad and gentle. Make the volcano wider: Volcano radius 5500 m or more.", "hints": ["Volcano radius is the Radius on the Dome node."], "check": ["shield", "radius", 5500, null], "solution": 5600}]}}

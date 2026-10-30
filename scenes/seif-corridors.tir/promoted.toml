@@ -33,3 +33,12 @@ min = 0.5
 max = 30.0
 unit = "Metres"
 help = "Height of the small dunes in the corridors."
+
+[[sliders]]
+node = 1
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."

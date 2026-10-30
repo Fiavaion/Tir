@@ -170,7 +170,8 @@
   {"node": "remap", "param": "high", "label": "Ridge height", "min": 1200, "max": 3200, "unit": "Metres", "help": "How high the ridges rise above the valley floors."},
   {"node": "tilt", "param": "height", "label": "Dome height", "min": 300, "max": 1800, "unit": "Metres", "help": "How far the middle of the range is pushed up. A higher dome sends the valleys outwards."},
   {"node": "erosion", "param": "age", "label": "Erosion age", "min": 100000, "max": 1500000, "unit": "Years", "help": "How long rivers and frost have worked on the range."},
-  {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 1200, "max": 4000, "unit": "Metres", "help": "Snow lies above this height."}],
+  {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 1200, "max": 4000, "unit": "Metres", "help": "Snow lies above this height."},
+  {"node": "ridges", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Alpine Massif: how a range drains", "steps": [
   {"kind": "predict", "prompt": "Mountain ranges are usually highest along their core. Here the Dome node lifts the middle by 1300 m. What will happen if you bypass it?", "options": ["The middle sinks and the valleys lose the steady outward fall that drains them", "The peaks become sharper", "The rivers get wider"], "answer": 0, "explain": "Rivers run outwards from the high core of a range. Without that overall fall, water collects in the hollows between the ridges instead of draining away.", "bypass": "tilt"},
   {"kind": "modify", "prompt": "Older ranges have deeper, wider valleys and lower, rounder ridges. Let the rivers work for twice as long: Erosion age 1 000 000 years or more.", "hints": ["Erosion age is the Age on the Erosion node.", "Drag it to 1 000 000."], "check": ["erosion", "age", 1000000, null], "solution": 1000000},

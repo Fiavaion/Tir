@@ -340,7 +340,7 @@ pub fn erosion(
             U(scatter.origin[1] as u32),
         ])
     };
-    let params = |level: u32, c: f32| params_at(level, c, Scatter::new(src.extent, mpp, 0));
+    let params = |level: u32, c: f32| params_at(level, c, Scatter::new(src.extent, mpp, 0, p.seed));
     let thermal_params = pack_params(&[
         U(w),
         U(hh),
@@ -381,7 +381,7 @@ pub fn erosion(
         w,
         hh,
         src.extent,
-        crate::simulate::flow::DRAINAGE_SEED,
+        crate::simulate::flow::drainage_seed(p.seed),
     );
     for step in 0..steps {
         if ctx.cancel.is_cancelled() {
@@ -400,7 +400,7 @@ pub fn erosion(
             tir_kernels::FLUVIAL_RCV,
             w,
             hh,
-            &params_at(0, 0.0, Scatter::new(src.extent, mpp, step)),
+            &params_at(0, 0.0, Scatter::new(src.extent, mpp, step, p.seed)),
             &[
                 &h_a, &lake, &rcv, &dist, &cnt, &d[0], &d[1], &up[0], &len[0], &counter, &key,
             ],
@@ -687,6 +687,7 @@ mod tests {
             talus_deg: 40.0,
             deposition: 0.3,
             uplift: 0.0,
+            seed: 1,
         };
         (src, p)
     }
@@ -719,40 +720,51 @@ mod tests {
         };
         let (src, p) = erosion_case(&ctx);
         let (age, steps) = (200_000.0, 110);
-        let cpu = crate::simulate::fluvial::fluvial(&src, &p, age, steps, None, || Ok(())).unwrap();
-        let gpu = erosion(&ctx, &src, &p, age, steps, None).unwrap();
-        assert!(gpu.height.iter().all(|v| v.is_finite()));
-        let (lo, hi) = src.min_max();
-        let relief = hi - lo;
-        let mean_diff = cpu
-            .height
-            .iter()
-            .zip(&gpu.height)
-            .map(|(a, b)| (a - b).abs() as f64)
-            .sum::<f64>()
-            / src.data.len() as f64;
-        let rel = mean_diff / relief as f64;
-        // What erosion did, on each backend.
-        let cut = |h: &[f32]| -> Vec<f32> { h.iter().zip(&src.data).map(|(a, b)| a - b).collect() };
-        let cut_corr = correlation(&cut(&cpu.height), &cut(&gpu.height));
-        let log_area = |a: &[f32]| -> Vec<f32> { a.iter().map(|v| v.max(1.0).ln()).collect() };
-        let area_corr = correlation(&log_area(&cpu.area), &log_area(&gpu.area));
-        let wear_corr = correlation(&cpu.wear, &gpu.wear);
-        eprintln!(
-            "erosion GPU vs CPU: mean |dh| {mean_diff:.2} m = {:.3}% of relief, \
+        // The default seed and another one: both backends draw the same random streams.
+        let mut first_gpu: Option<Vec<f32>> = None;
+        for seed in [1, 4242] {
+            let p = FluvialParams { seed, ..p };
+            let cpu =
+                crate::simulate::fluvial::fluvial(&src, &p, age, steps, None, || Ok(())).unwrap();
+            let gpu = erosion(&ctx, &src, &p, age, steps, None).unwrap();
+            assert!(gpu.height.iter().all(|v| v.is_finite()));
+            let (lo, hi) = src.min_max();
+            let relief = hi - lo;
+            let mean_diff = cpu
+                .height
+                .iter()
+                .zip(&gpu.height)
+                .map(|(a, b)| (a - b).abs() as f64)
+                .sum::<f64>()
+                / src.data.len() as f64;
+            let rel = mean_diff / relief as f64;
+            // What erosion did, on each backend.
+            let cut =
+                |h: &[f32]| -> Vec<f32> { h.iter().zip(&src.data).map(|(a, b)| a - b).collect() };
+            let cut_corr = correlation(&cut(&cpu.height), &cut(&gpu.height));
+            let log_area = |a: &[f32]| -> Vec<f32> { a.iter().map(|v| v.max(1.0).ln()).collect() };
+            let area_corr = correlation(&log_area(&cpu.area), &log_area(&gpu.area));
+            let wear_corr = correlation(&cpu.wear, &gpu.wear);
+            eprintln!(
+                "erosion GPU vs CPU, seed {seed}: mean |dh| {mean_diff:.2} m = {:.3}% of relief, \
              cut corr {cut_corr:.3}, log-area corr {area_corr:.3}, wear corr {wear_corr:.3}",
-            rel * 100.0
-        );
-        // Measured on M5 Pro: 0.13 %, 0.999, 0.965, 0.999. Per-cell log area is the loosest
-        // because a channel that moves by one cell on a flat decorrelates both cells.
-        assert!(
-            rel < 0.01,
-            "mean height difference {:.2}% of relief",
-            rel * 100.0
-        );
-        assert!(cut_corr > 0.95, "erosion pattern correlation {cut_corr}");
-        assert!(area_corr > 0.75, "drainage area correlation {area_corr}");
-        assert!(wear_corr > 0.95, "wear correlation {wear_corr}");
+                rel * 100.0
+            );
+            // Measured on M5 Pro: 0.13 %, 0.999, 0.965, 0.999. Per-cell log area is the loosest
+            // because a channel that moves by one cell on a flat decorrelates both cells.
+            assert!(
+                rel < 0.01,
+                "mean height difference {:.2}% of relief",
+                rel * 100.0
+            );
+            assert!(cut_corr > 0.95, "erosion pattern correlation {cut_corr}");
+            assert!(area_corr > 0.75, "drainage area correlation {area_corr}");
+            assert!(wear_corr > 0.95, "wear correlation {wear_corr}");
+            match &first_gpu {
+                None => first_gpu = Some(gpu.height),
+                Some(h) => assert_ne!(h, &gpu.height, "the seed changes the GPU result"),
+            }
+        }
     }
 
     #[test]
@@ -836,6 +848,7 @@ mod tests {
             talus_deg: 38.0,
             deposition: 0.4,
             uplift: 0.0,
+            seed: 1,
         };
         let cpu =
             crate::simulate::fluvial::fluvial(&src, &p, 100_000.0, 60, None, || Ok(())).unwrap();
@@ -873,7 +886,7 @@ mod tests {
         let key: Vec<f32> = (0..n as u32)
             .map(|i| terrace(i % w, i / w) + if (i / w) % 3 == 0 { 0.0 } else { 1.0 })
             .collect();
-        let scatter = Scatter::new(ctx.extent, mpp, 3);
+        let scatter = Scatter::new(ctx.extent, mpp, 3, 1);
         let (rcv_cpu, _) = crate::simulate::fluvial::receivers_ordered(
             &hgt, &key, w as usize, h as usize, mpp, scatter,
         );

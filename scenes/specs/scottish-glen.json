@@ -145,7 +145,8 @@
   {"node": "remap", "param": "high", "label": "Hill height", "min": 500, "max": 1400, "unit": "Metres", "help": "Height of the highest hills."},
   {"node": "glen", "param": "width", "label": "Glen floor width", "min": 40, "max": 400, "unit": "Metres", "help": "Width of the flat floor of the glen."},
   {"node": "glen", "param": "lake_depth", "label": "Loch depth", "min": 0, "max": 300, "unit": "Metres", "help": "How deep the lochs in the glen floor can be."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 150000, "max": 500000, "unit": "Years", "help": "How long rain and rivers have worked on the land."}],
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 150000, "max": 500000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
+  {"node": "ridges", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Scottish Glen: ice, then rain", "steps": [
   {"kind": "predict", "prompt": "Glaciers deepened the glens unevenly and scooped basins out of the rock. What will happen if the lochs can be no deeper than 0 m (Lake Depth on Rivers)?", "options": ["The lochs disappear and the river cuts down through the rock lips between the basins", "The glen fills with ice", "The hills get taller"], "answer": 0, "explain": "Long, narrow lochs fill the basins the ice scooped out: Loch Morar is over 300 m deep. Without the water, the river must cut through every lip of rock to keep flowing.", "set": ["glen", "lake_depth", 0]},
   {"kind": "modify", "prompt": "Ben Nevis, Britain's highest mountain, is 1345 m tall. Raise the Hill height to 1300 m or more.", "hints": ["Hill height is the High on the Remap node."], "check": ["remap", "high", 1300, null], "solution": 1340}]}}

@@ -1269,6 +1269,10 @@ pub fn describe(a: &Action) -> String {
             Some(n) => format!("output = node {}", n.0),
             None => "output = none".into(),
         },
+        Action::Group { label, actions } => format!(
+            "{label}: {}",
+            actions.iter().map(describe).collect::<Vec<_>>().join("; ")
+        ),
     }
 }
 

@@ -592,7 +592,7 @@ node!(
         &["transverse", "barchan", "linear", "star"],
         0
     ))
-    .param(ParamSchema::int("seed", "Seed", "Which pattern of dunes.", 0, 9999, 1)),
+    .param(ParamSchema::seed_with("seed", "Which pattern of dunes.", 1)),
     |ctx, _inputs, p| {
         let wl = p_f32(p, "wavelength").max(1.0);
         let amp = p_f32(p, "height");

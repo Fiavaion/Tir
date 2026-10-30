@@ -33,3 +33,12 @@ min = 0.0
 max = 1200.0
 unit = "Metres"
 help = "How far the ridges are bent and twisted."
+
+[[sliders]]
+node = 1
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."

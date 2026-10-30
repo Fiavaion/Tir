@@ -110,6 +110,23 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     app.core.redo();
                     ui.close();
                 }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        app.core.replay.is_none(),
+                        egui::Button::new(crate::NEW_SEEDS),
+                    )
+                    .on_hover_text(
+                        "Try another version of the whole landscape: every random pattern \
+                         (noise, gullies, rivers, dunes, rock layers, colour patches) gets a \
+                         new seed and all your other settings stay the same. Undo brings the \
+                         old one back.",
+                    )
+                    .clicked()
+                {
+                    app.core.new_seeds_for_everything();
+                    ui.close();
+                }
             });
             ui.menu_button("View", |ui| {
                 ui.label("Mode");

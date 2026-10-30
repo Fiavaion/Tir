@@ -142,7 +142,8 @@
   {"node": "remap", "param": "high", "label": "Peak height", "min": 900, "max": 2600, "unit": "Metres", "help": "Height of the highest peaks."},
   {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 700, "max": 2500, "unit": "Metres", "help": "Snow lies above this height."},
   {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "warp", "param": "strength", "label": "Ridge bending", "min": 0, "max": 1200, "unit": "Metres", "help": "How far the ridges are bent and twisted."}],
+  {"node": "warp", "param": "strength", "label": "Ridge bending", "min": 0, "max": 1200, "unit": "Metres", "help": "How far the ridges are bent and twisted."},
+  {"node": "ridges", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Mountain Lakes: hollows left by ice", "steps": [
   {"kind": "predict", "prompt": "What will happen if you bypass the Sea node that holds the lakes?", "options": ["The lakes vanish and leave dry hollows in the valley floors", "The mountains sink", "The snow melts"], "answer": 0, "explain": "Glaciers scoop rock basins out of valley floors and leave ridges of debris, called moraines, that dam the valleys. When the ice melts, water fills the hollows. Lakes do not last: streams slowly fill them with sediment.", "bypass": "lakes"},
   {"kind": "modify", "prompt": "Raise the Peak height to 2200 m or more and look at how the snow spreads down the ridges.", "hints": ["Peak height is the High on the Remap node."], "check": ["remap", "high", 2200, null], "solution": 2300}]}}

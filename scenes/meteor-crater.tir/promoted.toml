@@ -33,3 +33,12 @@ min = 0.0
 max = 200000.0
 unit = "Years"
 help = "How long rain has worn the crater since the impact."
+
+[[sliders]]
+node = 4
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."
