@@ -43,16 +43,38 @@ const CARD_H: f32 = IMAGE_H + 64.0;
 enum Choice {
     Recipe(&'static str),
     Scene(&'static str),
+    StartRecipe(&'static str),
+    StartScene(&'static str),
+    Preset(usize),
+    StartPreset(usize),
+    DeletePreset(usize),
     Recent(usize),
     Empty,
 }
 
+/// What was pressed on a card with actions.
+#[derive(Clone, Copy, PartialEq)]
+enum CardAction {
+    Open,
+    Start,
+    Delete,
+}
+
+type Decoded = Receiver<(String, egui::ColorImage)>;
+
 pub struct PickerState {
     pub open: bool,
     pub show_at_startup: bool,
+    /// Opened from File ▸ New from Scene…: every card starts a new copy.
+    start_from: bool,
     textures: HashMap<String, egui::TextureHandle>,
-    decoding: Option<Receiver<(String, egui::ColorImage)>>,
+    decoding: Option<Decoded>,
     started: bool,
+    /// My Presets folders, rescanned each time the picker opens.
+    presets: Vec<std::path::PathBuf>,
+    preset_decoding: Option<Decoded>,
+    was_open: bool,
+    confirm_delete: Option<std::path::PathBuf>,
 }
 
 impl PickerState {
@@ -64,10 +86,44 @@ impl PickerState {
         PickerState {
             open: show_at_startup && !scripted,
             show_at_startup,
+            start_from: false,
             textures: HashMap::new(),
             decoding: None,
             started: false,
+            presets: vec![],
+            preset_decoding: None,
+            was_open: false,
+            confirm_delete: None,
         }
+    }
+
+    /// Open the picker so that choosing a card starts a new untitled copy.
+    pub fn open_to_start_from(&mut self) {
+        self.open = true;
+        self.start_from = true;
+    }
+
+    /// List My Presets again and decode their pictures on a worker thread.
+    fn rescan_presets(&mut self, ctx: &egui::Context) {
+        self.presets = crate::presets::scan_presets(&crate::presets::presets_root());
+        self.textures.retain(|k, _| !k.starts_with(PRESET_PREFIX));
+        let dirs = self.presets.clone();
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for d in dirs {
+                let img = std::fs::read(d.join(crate::presets::THUMB_FILE))
+                    .ok()
+                    .and_then(|b| decode(&b));
+                if let Some(img) = img
+                    && tx.send((preset_thumb_key(&d), img)).is_err()
+                {
+                    return;
+                }
+            }
+            ctx.request_repaint();
+        });
+        self.preset_decoding = Some(rx);
     }
 
     /// Start decoding every thumbnail on a worker thread (once).
@@ -92,23 +148,40 @@ impl PickerState {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.decoding else { return };
-        loop {
-            match rx.try_recv() {
-                Ok((key, img)) => {
-                    let tex =
-                        ctx.load_texture(format!("scene-thumb-{key}"), img, Default::default());
-                    self.textures.insert(key, tex);
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(30));
-                    break;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.decoding = None;
-                    break;
-                }
+        if drain(&mut self.decoding, &mut self.textures, ctx) {
+            self.decoding = None;
+        }
+        if drain(&mut self.preset_decoding, &mut self.textures, ctx) {
+            self.preset_decoding = None;
+        }
+    }
+}
+
+const PRESET_PREFIX: &str = "preset:";
+
+/// Picker texture key of a My Presets folder.
+pub fn preset_thumb_key(dir: &std::path::Path) -> String {
+    format!("{PRESET_PREFIX}{}", dir.display())
+}
+
+/// Turn decoded thumbnails into textures. True when the worker has finished.
+fn drain(
+    rx: &mut Option<Decoded>,
+    textures: &mut HashMap<String, egui::TextureHandle>,
+    ctx: &egui::Context,
+) -> bool {
+    let Some(rx) = rx else { return false };
+    loop {
+        match rx.try_recv() {
+            Ok((key, img)) => {
+                let tex = ctx.load_texture(format!("scene-thumb-{key}"), img, Default::default());
+                textures.insert(key, tex);
             }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                return false;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return true,
         }
     }
 }
@@ -131,7 +204,12 @@ fn load_show_at_startup() -> bool {
 /// Draw the picker when it is open.
 pub fn show(app: &mut TirApp, ctx: &egui::Context) {
     if !app.picker.open {
+        app.picker.was_open = false;
         return;
+    }
+    if !app.picker.was_open {
+        app.picker.was_open = true;
+        app.picker.rescan_presets(ctx);
     }
     app.picker.start_decoding(ctx);
     app.picker.poll(ctx);
@@ -140,29 +218,59 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
     let width = (screen.width() - 64.0).clamp(240.0, 1000.0);
     let list_h = (screen.height() - 220.0).max(160.0);
     let current = app.core.project.meta.name.clone();
+    let start_mode = app.picker.start_from;
     let mut choice = None;
     let mut close = false;
 
     let modal = egui::Modal::new(egui::Id::new("scene-picker")).show(ctx, |ui| {
         ui.set_width(width);
         ui.horizontal(|ui| {
-            ui.heading("Choose a landscape to start from");
+            ui.heading(if start_mode {
+                "Choose a landscape to make a new copy of"
+            } else {
+                "Choose a landscape to start from"
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Close").on_hover_text("Close (Esc)").clicked() {
                     close = true;
                 }
             });
         });
-        ui.label(
+        ui.label(if start_mode {
+            "You get an untitled copy to change and save under your own name; the original \
+             stays as it is."
+        } else {
             "Recipes are built step by step and come with lessons. Scenes are finished \
-             landscapes to explore and change.",
-        );
+             landscapes to explore and change. \"Start from this\" makes a copy of your own."
+        });
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
             .max_height(list_h)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                if !app.recent.is_empty() {
+                if !app.picker.presets.is_empty() {
+                    section(ui, "My Presets");
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, d) in app.picker.presets.iter().enumerate() {
+                            let tex = app.picker.textures.get(&preset_thumb_key(d));
+                            let name = crate::recent::display_name(d);
+                            match action_card(
+                                ui,
+                                tex,
+                                &name,
+                                "Saved in My Presets",
+                                start_mode,
+                                true,
+                            ) {
+                                Some(CardAction::Open) => choice = Some(Choice::Preset(i)),
+                                Some(CardAction::Start) => choice = Some(Choice::StartPreset(i)),
+                                Some(CardAction::Delete) => choice = Some(Choice::DeletePreset(i)),
+                                None => {}
+                            }
+                        }
+                    });
+                }
+                if !app.recent.is_empty() && !start_mode {
                     section(ui, "Recent");
                     ui.horizontal_wrapped(|ui| {
                         for (i, d) in app.recent.iter().enumerate() {
@@ -180,8 +288,10 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
                 ui.horizontal_wrapped(|ui| {
                     for r in tir_learn::all_recipes() {
                         let tex = app.picker.textures.get(&recipe_key(r.slug));
-                        if card(ui, tex, r.name, r.description).clicked() {
-                            choice = Some(Choice::Recipe(r.slug));
+                        match action_card(ui, tex, r.name, r.description, start_mode, false) {
+                            Some(CardAction::Open) => choice = Some(Choice::Recipe(r.slug)),
+                            Some(CardAction::Start) => choice = Some(Choice::StartRecipe(r.slug)),
+                            _ => {}
                         }
                     }
                 });
@@ -193,8 +303,12 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
                     ui.horizontal_wrapped(|ui| {
                         for s in scenes.iter().filter(|s| s.group == g) {
                             let tex = app.picker.textures.get(s.slug);
-                            if card(ui, tex, s.name, s.description).clicked() {
-                                choice = Some(Choice::Scene(s.slug));
+                            match action_card(ui, tex, s.name, s.description, start_mode, false) {
+                                Some(CardAction::Open) => choice = Some(Choice::Scene(s.slug)),
+                                Some(CardAction::Start) => {
+                                    choice = Some(Choice::StartScene(s.slug))
+                                }
+                                _ => {}
                             }
                         }
                     });
@@ -224,13 +338,38 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
         });
     });
 
-    if modal.should_close() {
+    if modal.should_close() && app.picker.confirm_delete.is_none() {
         close = true;
     }
+    confirm_delete(app, ctx);
     if let Some(c) = choice {
+        use crate::presets::Source;
+        let preset = match c {
+            Choice::Preset(i) | Choice::StartPreset(i) | Choice::DeletePreset(i) => {
+                app.picker.presets.get(i).cloned()
+            }
+            _ => None,
+        };
+        close = true;
         match c {
             Choice::Recipe(slug) => app.open_recipe_ui(slug),
             Choice::Scene(slug) => app.open_scene_ui(slug),
+            Choice::StartRecipe(slug) => app.start_from_ui(Source::Recipe(slug.into())),
+            Choice::StartScene(slug) => app.start_from_ui(Source::Scene(slug.into())),
+            Choice::Preset(_) => {
+                if let Some(d) = preset {
+                    app.open_path(&d);
+                }
+            }
+            Choice::StartPreset(_) => {
+                if let Some(d) = preset {
+                    app.start_from_ui(Source::Preset(d));
+                }
+            }
+            Choice::DeletePreset(_) => {
+                app.picker.confirm_delete = preset;
+                close = false;
+            }
             Choice::Recent(i) => {
                 if let Some(d) = app.recent.get(i).cloned() {
                     app.open_path(&d);
@@ -238,10 +377,61 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
             }
             Choice::Empty => app.new_project(),
         }
-        close = true;
     }
     if close {
         app.picker.open = false;
+        app.picker.start_from = false;
+    }
+}
+
+/// "Delete this preset?" on top of the picker. The folder is removed only after the student
+/// confirms, and only when it is a preset folder directly inside Documents/Tir/Presets.
+fn confirm_delete(app: &mut TirApp, ctx: &egui::Context) {
+    let Some(dir) = app.picker.confirm_delete.clone() else {
+        return;
+    };
+    let name = crate::recent::display_name(&dir);
+    let mut delete = false;
+    let mut keep = false;
+    let modal = egui::Modal::new(egui::Id::new("delete-preset")).show(ctx, |ui| {
+        ui.set_width(340.0);
+        ui.heading(format!("Delete {name}?"));
+        ui.label(
+            "This removes the preset and its picture from Documents/Tir/Presets. It cannot \
+             be undone.",
+        );
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.button("Keep it").clicked() {
+                keep = true;
+            }
+            if ui.button("Delete").clicked() {
+                delete = true;
+            }
+        });
+    });
+    if modal.should_close() {
+        keep = true;
+    }
+    if delete {
+        let root = crate::presets::presets_root();
+        if crate::presets::is_preset_dir(&root, &dir) {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => {
+                    app.recent = crate::recent::forget(&dir);
+                    if app.core.project.dir.as_deref() == Some(dir.as_path()) {
+                        // The open project was that preset: the next Save asks where to put it.
+                        app.core.project.dir = None;
+                    }
+                    app.core.status = format!("Deleted {name}");
+                }
+                Err(e) => app.core.status = format!("Could not delete {name}: {e}"),
+            }
+        }
+        app.picker.rescan_presets(ctx);
+    }
+    if delete || keep {
+        app.picker.confirm_delete = None;
     }
 }
 
@@ -249,6 +439,52 @@ fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(egui::RichText::new(title).strong().size(15.0));
     ui.add_space(2.0);
+}
+
+/// A card with a row of small buttons under it: "Start from this" (unless every card already
+/// starts a copy) and, for My Presets, "Delete…". Clicking the card itself opens it, or starts
+/// a copy in start mode.
+fn action_card(
+    ui: &mut egui::Ui,
+    tex: Option<&egui::TextureHandle>,
+    name: &str,
+    description: &str,
+    start_mode: bool,
+    deletable: bool,
+) -> Option<CardAction> {
+    let mut out = None;
+    ui.vertical(|ui| {
+        ui.set_width(CARD_W);
+        if card(ui, tex, name, description).clicked() {
+            out = Some(if start_mode {
+                CardAction::Start
+            } else {
+                CardAction::Open
+            });
+        }
+        if start_mode && !deletable {
+            return;
+        }
+        ui.horizontal(|ui| {
+            if !start_mode
+                && ui
+                    .small_button("Start from this")
+                    .on_hover_text(format!("{name}: {}", crate::presets::START_HELP))
+                    .clicked()
+            {
+                out = Some(CardAction::Start);
+            }
+            if deletable
+                && ui
+                    .small_button("Delete…")
+                    .on_hover_text(format!("Remove {name} from My Presets"))
+                    .clicked()
+            {
+                out = Some(CardAction::Delete);
+            }
+        });
+    });
+    out
 }
 
 /// One clickable card: thumbnail, name and a two-line description (full text on hover).

@@ -59,6 +59,23 @@ pub struct ProjectMeta {
     /// Preferred light and camera.
     #[serde(default, skip_serializing_if = "ViewMeta::is_empty")]
     pub view: ViewMeta,
+    /// The shipped Scene, Recipe or My Preset this project was started from. Absent on
+    /// projects made from scratch and on every project saved before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub based_on: Option<BasedOn>,
+}
+
+/// Where a project started: `kind` is "scene", "recipe" or "preset"; `slug` names it (a
+/// preset's folder name); `version` is the Tír version that made the copy and `hash` a content
+/// hash of the starting graph and sliders, so a later Tír can tell which edition it was.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasedOn {
+    pub kind: String,
+    pub slug: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hash: String,
 }
 
 fn default_units() -> String {
@@ -85,6 +102,7 @@ impl Default for ProjectMeta {
             description: String::new(),
             grade: String::new(),
             view: ViewMeta::default(),
+            based_on: None,
         }
     }
 }
@@ -464,6 +482,24 @@ mod tests {
                 .all(|w| q.graph.nodes.contains_key(&w.from.node))
         );
         assert_eq!(q.graph.wires.len(), 1);
+    }
+
+    #[test]
+    fn based_on_round_trips_and_is_absent_when_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        assert!(!p.project_toml().unwrap().contains("based_on"));
+        p.meta.based_on = Some(BasedOn {
+            kind: "scene".into(),
+            slug: "river-gorge".into(),
+            version: "0.1.0".into(),
+            hash: "0123456789abcdef".into(),
+        });
+        p.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("project.toml")).unwrap();
+        assert!(text.contains("[based_on]"), "{text}");
+        let q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.meta.based_on, p.meta.based_on);
     }
 
     #[test]

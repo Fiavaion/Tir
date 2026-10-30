@@ -88,12 +88,13 @@ pub fn display_folder(dir: &Path) -> String {
     }
 }
 
-/// Picker thumbnail key for a folder under Recipes/ or Scenes/, if it is one of those.
+/// Picker thumbnail key for a folder under Recipes/, Scenes/ or Presets/, if it is one of those.
 pub fn thumb_key(dir: &Path) -> Option<String> {
     let stem = dir.file_stem()?.to_string_lossy().into_owned();
     match dir.parent()?.file_name()?.to_str()? {
         "Recipes" => Some(format!("recipe-{stem}")),
         "Scenes" => Some(stem),
+        "Presets" => Some(crate::picker::preset_thumb_key(dir)),
         _ => None,
     }
 }
@@ -154,6 +155,10 @@ mod tests {
         assert_eq!(
             thumb_key(&p("/h/Documents/Tir/Scenes/caldera.tir")).as_deref(),
             Some("caldera")
+        );
+        assert_eq!(
+            thumb_key(&p("/h/Documents/Tir/Presets/My gorge.tir")).as_deref(),
+            Some("preset:/h/Documents/Tir/Presets/My gorge.tir")
         );
         assert_eq!(thumb_key(&p("/h/mine.tir")), None);
     }

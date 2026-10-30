@@ -6,6 +6,7 @@ mod cook;
 mod learn;
 mod panels;
 mod picker;
+mod presets;
 mod recent;
 mod sliders;
 pub mod unreal;
@@ -442,6 +443,8 @@ pub struct TirApp {
     pub assistant: assistant::AssistantState,
     pub unreal: unreal::UnrealState,
     picker: picker::PickerState,
+    /// Untitled copies ("Start from this") and Save as My Preset.
+    presets: presets::PresetState,
     /// Recently opened or saved project folders, newest first.
     recent: Vec<PathBuf>,
 }
@@ -524,6 +527,7 @@ impl TirApp {
             assistant: assistant::AssistantState::new(),
             unreal: unreal::UnrealState::default(),
             picker: picker::PickerState::new(),
+            presets: presets::PresetState::default(),
             recent,
         };
         app.learn.reload(&app.core.project);
@@ -606,7 +610,13 @@ impl TirApp {
             graph,
             node,
             target: CookTarget::square(self.preview_res, self.core.project.meta.extent),
-            project_dir: self.core.project.dir.clone(),
+            // An untitled copy reads its assets from the staging folder until it is saved.
+            project_dir: self
+                .core
+                .project
+                .dir
+                .clone()
+                .or_else(|| self.presets.staging_dir(self.core.load_count)),
             thumbs,
             thumb_res: 64,
             colour_node,
@@ -709,6 +719,7 @@ impl TirApp {
             match self.core.project.save(&d) {
                 Ok(()) => {
                     self.core.status = format!("Saved {}", d.display());
+                    self.finish_staged_save(&d);
                     self.recent = recent::remember(&d);
                 }
                 Err(e) => self.core.status = format!("Save failed: {e}"),
@@ -921,6 +932,7 @@ impl eframe::App for TirApp {
         panels::build_window(self, &ctx);
         unreal::window(self, &ctx);
         picker::show(self, &ctx);
+        presets::show(self, &ctx);
 
         // Apply actions queued by the canvas viewer, then sync.
         let pending = std::mem::take(&mut self.core.pending);
