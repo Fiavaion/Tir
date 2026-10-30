@@ -452,6 +452,410 @@ def ensure_material():
     return mat
 
 
+# Textured landscape material (sidecar ue.material, version 1). Tir owns a base material per structure,
+# M_TirLandscape_<sig>; the student tweaks MI_Tir_<landscape>, and those tweaks survive re-sends.
+TIR_ROOT = "/Game/Tir/"
+MAT_DIR = "/Game/Tir/Materials"
+TEX_DIR = "/Game/Tir/Materials/Textures"
+# Bump when the base material's graph changes, so existing projects get a new base, not a stale one.
+GRAPH_VERSION = 1
+MAX_MATERIAL_LAYERS = 8
+TEXTURE_EXTS = (".png", ".jpg", ".jpeg", ".tga")
+# Name of the derived parameter Tir always sets: one landscape quad in metres (X, Y), so tiling is in metres.
+QUAD_PARAM = "Tir Quad Size (m)"
+SENT_TAG = "TirSent"
+
+
+def _number(v, what, lo=None, hi=None):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
+        raise ValueError("%s must be a finite number, got %r" % (what, v))
+    v = float(v)
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        raise ValueError("%s = %g is out of range" % (what, v))
+    return v
+
+
+def _rgb(v, what):
+    if not isinstance(v, (list, tuple)) or len(v) != 3:
+        raise ValueError("%s must be three numbers, got %r" % (what, v))
+    return [_number(c, what, 0.0, 64.0) for c in v]
+
+
+def parse_material(spec, folder):
+    """Validate the sidecar's ue.material (untrusted input). Returns {normal_convention, layers: [...]}
+    with texture paths resolved inside the push folder, or raises ValueError."""
+    if not isinstance(spec, dict):
+        raise ValueError("material must be an object")
+    if spec.get("version", 1) != 1:
+        raise ValueError("material version %r is newer than this tir_import.py; update the bridge scripts"
+                         % spec.get("version"))
+    conv = spec.get("normal_convention", "directx")
+    if conv not in ("directx", "opengl"):
+        raise ValueError("normal_convention must be directx or opengl, got %r" % conv)
+    raw = spec.get("layers")
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_MATERIAL_LAYERS:
+        raise ValueError("a material needs 1 to %d layers" % MAX_MATERIAL_LAYERS)
+    layers, seen = [], set()
+    for l in raw:
+        if not isinstance(l, dict) or not layer_name_ok(l.get("name")):
+            raise ValueError("refusing a material layer name that is not a plain name: %r"
+                             % (l.get("name") if isinstance(l, dict) else l))
+        n = l["name"]
+        if n in seen:
+            raise ValueError("material layer %s appears twice" % n)
+        seen.add(n)
+        out = {"name": n}
+        for role in ("albedo", "normal", "roughness"):
+            f = l.get(role)
+            if f is None:
+                out[role] = None
+                continue
+            if not isinstance(f, str):
+                raise ValueError("%s %s must be a file name" % (n, role))
+            stem, ext = os.path.splitext(os.path.basename(f))
+            if ext.lower() not in TEXTURE_EXTS or not layer_name_ok(stem.replace("-", "_")):
+                raise ValueError("%s %s: unsupported texture file %r" % (n, role, f))
+            path = inside(folder, f)
+            if not os.path.isfile(path):
+                raise ValueError("%s %s: %s is missing from the push" % (n, role, f))
+            out[role] = (path, "T_" + stem.replace("-", "_"))
+        out["tiling_m"] = _number(l.get("tiling_m", 4.0), n + " tiling_m", 0.01, 100000.0)
+        out["tint"] = _rgb(l.get("tint", [1.0, 1.0, 1.0]), n + " tint")
+        out["roughness_scale"] = _number(l.get("roughness_scale", 1.0), n + " roughness_scale", 0.0, 4.0)
+        out["blend"] = l.get("blend", "weight")
+        if out["blend"] not in ("weight", "height"):
+            raise ValueError("%s blend must be weight or height, got %r" % (n, out["blend"]))
+        out["sharpness"] = _number(l.get("sharpness", 0.5), n + " sharpness", 0.0, 1.0)
+        out["fallback"] = _rgb(l.get("fallback", [0.5, 0.5, 0.5]), n + " fallback")
+        layers.append(out)
+    return {"normal_convention": conv, "layers": layers}
+
+
+def material_sig(spec):
+    """Short hash of the base material's structure: layer names, which maps exist, blend types."""
+    import hashlib
+    shape = [GRAPH_VERSION] + [[l["name"], l["albedo"] is not None, l["normal"] is not None,
+                                l["roughness"] is not None, l["blend"]] for l in spec["layers"]]
+    return hashlib.sha1(json.dumps(shape).encode()).hexdigest()[:10]
+
+
+def import_material_texture(path, name, role, convention):
+    """/Game/Tir/Materials/Textures/<name>, imported once per content hash and reused after that.
+    Albedo is sRGB; normal maps get normal-map compression (green flipped for OpenGL-convention files);
+    roughness is linear."""
+    eal = unreal.EditorAssetLibrary
+    asset = "%s/%s" % (TEX_DIR, name)
+    fresh = False
+    if eal.does_asset_exist(asset):
+        tex = eal.load_asset(asset)
+    else:
+        task = unreal.AssetImportTask()
+        for key, value in (("filename", path), ("destination_path", TEX_DIR), ("destination_name", name),
+                           ("replace_existing", False), ("automated", True), ("save", False)):
+            task.set_editor_property(key, value)
+        unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+        paths = list(task.get_editor_property("imported_object_paths") or [])
+        tex = eal.load_asset(paths[0]) if paths else None
+        fresh = True
+        log("imported texture %s (%s)" % (asset, role))
+    if not isinstance(tex, unreal.Texture2D):
+        raise RuntimeError("importing %s gave %s" % (os.path.basename(path), tex))
+    want = {"albedo": (("srgb", True), ("compression_settings", unreal.TextureCompressionSettings.TC_DEFAULT)),
+            "normal": (("srgb", False), ("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP),
+                       ("flip_green_channel", convention == "opengl")),
+            "roughness": (("srgb", False), ("compression_settings", unreal.TextureCompressionSettings.TC_MASKS))}[role]
+    changed = False
+    for key, value in want:
+        if tex.get_editor_property(key) != value:
+            tex.set_editor_property(key, value)
+            changed = True
+    if fresh or changed:
+        save_asset(tex)
+    return tex
+
+
+SAMPLER = {"albedo": "SAMPLERTYPE_COLOR", "normal": "SAMPLERTYPE_NORMAL", "roughness": "SAMPLERTYPE_MASKS"}
+
+
+def texture_param_name(layer, role):
+    # The roughness texture is "<L> Roughness Map": "<L> Roughness" is the scalar that scales it.
+    return "%s %s" % (layer, {"albedo": "Albedo", "normal": "Normal", "roughness": "Roughness Map"}[role])
+
+
+def _out(expr, *wanted):
+    """Output pin name: the first of `wanted` the expression has, else its default output."""
+    names = [str(n) for n in unreal.MaterialEditingLibrary.get_material_expression_output_names(expr)]
+    for w in wanted:
+        if w in names:
+            return w
+    return ""
+
+
+def build_base_material(path, spec, textures):
+    """M_TirLandscape_<sig>: per layer, textures sampled at LandscapeLayerCoords scaled to "<L> Tiling (m)",
+    times "<L> Tint"; three Landscape Layer Blends (base colour, normal, roughness), weight or height blend.
+    Height blend uses the albedo's luminance, sharpened by "<L> Sharpness". Missing maps fall back to the
+    layer's colour, a flat normal and a constant roughness. Samplers use the shared wrap sampler so all
+    8 layers x 3 maps fit."""
+    mel = unreal.MaterialEditingLibrary
+    folder, name = path.rsplit("/", 1)
+    mat = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+        name, folder, unreal.Material, unreal.MaterialFactoryNew())
+
+    def node(cls, x, y, **props):
+        e = mel.create_material_expression(mat, getattr(unreal, cls), x, y)
+        for k, v in props.items():
+            e.set_editor_property(k, v)
+        return e
+
+    def link(a, b, pin, out=""):
+        if not mel.connect_material_expressions(a, out, b, pin):
+            raise RuntimeError("could not connect %s.%s -> %s.%s" % (a.get_name(), out, b.get_name(), pin))
+
+    def mul(a, b, x, y, out_a="", out_b=""):
+        m = node("MaterialExpressionMultiply", x, y)
+        link(a, m, "A", out_a)
+        link(b, m, "B", out_b)
+        return m
+
+    def blend_inputs():
+        out = []
+        for l in spec["layers"]:
+            bi = unreal.LayerBlendInput()
+            bi.set_editor_property("layer_name", l["name"])
+            bi.set_editor_property("blend_type", unreal.LandscapeLayerBlendType.LB_HEIGHT_BLEND
+                                   if l["blend"] == "height" else unreal.LandscapeLayerBlendType.LB_WEIGHT_BLEND)
+            bi.set_editor_property("const_height_input", 0.5)
+            out.append(bi)
+        return out
+
+    wrap = unreal.SamplerSourceMode.SSM_WRAP_WORLD_GROUP_SETTINGS
+    coords = node("MaterialExpressionLandscapeLayerCoords", -2400, -300, mapping_scale=1.0)
+    quad = node("MaterialExpressionVectorParameter", -2400, -150, parameter_name=QUAD_PARAM,
+                default_value=unreal.LinearColor(1.0, 1.0, 0.0, 0.0), group="Tir")
+    quad_rg = node("MaterialExpressionComponentMask", -2200, -150, r=True, g=True, b=False, a=False)
+    link(quad, quad_rg, "", _out(quad, "RGB"))
+    metres = mul(coords, quad_rg, -2000, -250)  # landscape coordinates in metres
+    blends = {}
+    for k, prop in enumerate(("base", "normal", "rough")):
+        blends[prop] = node("MaterialExpressionLandscapeLayerBlend", 0, k * 400)
+        blends[prop].set_editor_property("layers", blend_inputs())
+    lum_w = node("MaterialExpressionConstant3Vector", -2000, 0, constant=unreal.LinearColor(0.2126, 0.7152, 0.0722, 1))
+    for i, l in enumerate(spec["layers"]):
+        n, y = l["name"], i * 700
+        group = n
+        tiling = node("MaterialExpressionScalarParameter", -1900, y, parameter_name="%s Tiling (m)" % n,
+                      default_value=l["tiling_m"], group=group)
+        uv = node("MaterialExpressionDivide", -1700, y)
+        link(metres, uv, "A")
+        link(tiling, uv, "B")
+        maps = {}
+        for k, role in enumerate(("albedo", "normal", "roughness")):
+            if l[role] is None:
+                continue
+            t = node("MaterialExpressionTextureSampleParameter2D", -1500, y + k * 220,
+                     parameter_name=texture_param_name(n, role), texture=textures[(n, role)], group=group,
+                     sampler_source=wrap, sampler_type=getattr(unreal.MaterialSamplerType, SAMPLER[role]))
+            link(uv, t, "UVs")
+            maps[role] = t
+        tint = node("MaterialExpressionVectorParameter", -1200, y, parameter_name="%s Tint" % n,
+                    default_value=unreal.LinearColor(l["tint"][0], l["tint"][1], l["tint"][2], 1.0), group=group)
+        if "albedo" in maps:
+            colour, colour_out = maps["albedo"], "RGB"
+        else:
+            # The sidecar's fallback is the mean albedo in sRGB, as in Tir's colour model.
+            fb = [c ** 2.2 for c in l["fallback"]]
+            colour = node("MaterialExpressionVectorParameter", -1500, y, parameter_name="%s Colour" % n,
+                          default_value=unreal.LinearColor(fb[0], fb[1], fb[2], 1.0), group=group)
+            colour_out = _out(colour, "RGB")
+        base = mul(colour, tint, -1000, y, colour_out, _out(tint, "RGB"))
+        link(base, blends["base"], "Layer " + n)
+        if "normal" in maps:
+            link(maps["normal"], blends["normal"], "Layer " + n, "RGB")
+        else:
+            flat = node("MaterialExpressionConstant3Vector", -1000, y + 200, constant=unreal.LinearColor(0, 0, 1, 1))
+            link(flat, blends["normal"], "Layer " + n)
+        rscale = node("MaterialExpressionScalarParameter", -1200, y + 400, parameter_name="%s Roughness" % n,
+                      default_value=l["roughness_scale"], group=group)
+        if "roughness" in maps:
+            rough = mul(maps["roughness"], rscale, -1000, y + 400, "R")
+        else:
+            rough = node("MaterialExpressionMultiply", -1000, y + 400, const_a=0.85)
+            link(rscale, rough, "B")
+        link(rough, blends["rough"], "Layer " + n)
+        if l["blend"] == "height":
+            # height = saturate((luminance - 0.5) * (1 + 15 * sharpness) + 0.5)
+            sharp = node("MaterialExpressionScalarParameter", -1200, y + 550, parameter_name="%s Sharpness" % n,
+                         default_value=l["sharpness"], group=group)
+            if "albedo" in maps:
+                lum = node("MaterialExpressionDotProduct", -1000, y + 550)
+                link(maps["albedo"], lum, "A", "RGB")
+                link(lum_w, lum, "B")
+            else:
+                lum = node("MaterialExpressionConstant", -1000, y + 550, r=0.5)
+            centred = node("MaterialExpressionSubtract", -850, y + 550, const_b=0.5)
+            link(lum, centred, "A")
+            gain = node("MaterialExpressionMultiply", -850, y + 650, const_a=15.0)
+            link(sharp, gain, "B")
+            gain1 = node("MaterialExpressionAdd", -700, y + 650, const_b=1.0)
+            link(gain, gain1, "A")
+            h = mul(centred, gain1, -600, y + 550)
+            h5 = node("MaterialExpressionAdd", -450, y + 550, const_b=0.5)
+            link(h, h5, "A")
+            hs = node("MaterialExpressionSaturate", -300, y + 550)
+            link(h5, hs, "")
+            for b in blends.values():
+                link(hs, b, "Height " + n)
+    mel.connect_material_property(blends["base"], "", unreal.MaterialProperty.MP_BASE_COLOR)
+    mel.connect_material_property(blends["normal"], "", unreal.MaterialProperty.MP_NORMAL)
+    mel.connect_material_property(blends["rough"], "", unreal.MaterialProperty.MP_ROUGHNESS)
+    mel.recompile_material(mat)
+    save_asset(mat)
+    log("created base material %s" % path)
+    return mat
+
+
+def _same(a, b):
+    if isinstance(a, (list, tuple)):
+        return isinstance(b, (list, tuple)) and len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    try:
+        return abs(float(a) - float(b)) <= 1e-4 * max(1.0, abs(float(a)))
+    except (TypeError, ValueError):
+        return False
+
+
+def _fmt(v):
+    return "(%s)" % ", ".join("%g" % c for c in v) if isinstance(v, (list, tuple)) else "%g" % v
+
+
+def set_student_params(mi, spec):
+    """Tiling, tint, roughness and sharpness: set each only when the instance still holds what Tir sent last
+    time (stored as asset metadata tags), or on the first send. A value the student changed is kept.
+    Returns warnings."""
+    mel, eal = unreal.MaterialEditingLibrary, unreal.EditorAssetLibrary
+    scalars = set(str(n) for n in mel.get_scalar_parameter_names(mi))
+    vectors = set(str(n) for n in mel.get_vector_parameter_names(mi))
+    warnings = []
+    for l in spec["layers"]:
+        n = l["name"]
+        wanted = [("%s Tiling (m)" % n, l["tiling_m"]), ("%s Tint" % n, l["tint"]),
+                  ("%s Roughness" % n, l["roughness_scale"])]
+        if l["blend"] == "height":
+            wanted.append(("%s Sharpness" % n, l["sharpness"]))
+        for param, value in wanted:
+            vector = isinstance(value, list)
+            if param not in (vectors if vector else scalars):
+                continue
+            if vector:
+                c = mel.get_material_instance_vector_parameter_value(mi, param)
+                have = [c.r, c.g, c.b]
+            else:
+                have = mel.get_material_instance_scalar_parameter_value(mi, param)
+            tag = "%s.%s" % (SENT_TAG, param)
+            last = eal.get_metadata_tag(mi, tag)
+            try:
+                last = json.loads(last) if last else None
+            except ValueError:
+                last = None
+            if last is None or _same(have, last):
+                if not _same(have, value):
+                    if vector:
+                        mel.set_material_instance_vector_parameter_value(
+                            mi, param, unreal.LinearColor(value[0], value[1], value[2], 1.0))
+                    else:
+                        mel.set_material_instance_scalar_parameter_value(mi, param, value)
+            elif not _same(have, value):
+                warnings.append("kept your %s = %s in %s (Tir sent %s)" % (param, _fmt(have), mi.get_name(),
+                                                                         _fmt(value)))
+            eal.set_metadata_tag(mi, tag, json.dumps(value))
+    return warnings
+
+
+def instance_name(land):
+    label = step("landscape label", land.get_actor_label, "") or land.get_name()
+    clean = "".join(c if c.isascii() and c.isalnum() else "_" for c in str(label)).strip("_")[:48]
+    return "MI_Tir_" + (clean or "Landscape")
+
+
+def ensure_landscape_material(land, raw, folder):
+    """Build (or reuse) the textured base material for this structure and the landscape's instance of it,
+    with textures always set and the student's tweaks kept. Returns (instance, layer names, warnings)."""
+    spec = parse_material(raw, folder)
+    conv = spec["normal_convention"]
+    textures = {}
+    for l in spec["layers"]:
+        for role in ("albedo", "normal", "roughness"):
+            if l[role] is not None:
+                textures[(l["name"], role)] = import_material_texture(l[role][0], l[role][1], role, conv)
+    finish_compiling()
+    eal, mel = unreal.EditorAssetLibrary, unreal.MaterialEditingLibrary
+    base_path = "%s/M_TirLandscape_%s" % (MAT_DIR, material_sig(spec))
+    if eal.does_asset_exist(base_path):
+        base = eal.load_asset(base_path)
+    else:
+        base = build_base_material(base_path, spec, textures)
+    name = instance_name(land)
+    mi_path = "%s/%s" % (MAT_DIR, name)
+    if eal.does_asset_exist(mi_path):
+        mi = eal.load_asset(mi_path)
+    else:
+        mi = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+            name, MAT_DIR, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+        log("created material instance %s" % mi_path)
+    if mi.get_editor_property("parent") != base:
+        mel.set_material_instance_parent(mi, base)
+        log("%s now uses %s" % (name, base.get_name()))
+    for (n, role), tex in textures.items():
+        mel.set_material_instance_texture_parameter_value(mi, texture_param_name(n, role), tex)
+    for l in spec["layers"]:
+        if l["albedo"] is None:
+            fb = [c ** 2.2 for c in l["fallback"]]
+            mel.set_material_instance_vector_parameter_value(
+                mi, "%s Colour" % l["name"], unreal.LinearColor(fb[0], fb[1], fb[2], 1.0))
+    s = land.get_actor_transform().scale3d
+    mel.set_material_instance_vector_parameter_value(
+        mi, QUAD_PARAM, unreal.LinearColor(s.x / 100.0, s.y / 100.0, 0.0, 0.0))
+    warnings = set_student_params(mi, spec)
+    mel.update_material_instance(mi)
+    save_asset(mi)
+    return mi, [l["name"] for l in spec["layers"]], warnings
+
+
+def is_tir_material(mat):
+    return mat is not None and mat.get_path_name().startswith(TIR_ROOT)
+
+
+def choose_material(land, meta, layers, folder):
+    """The material the landscape should carry, and warnings. With a sidecar material, a landscape with no
+    material or a Tir one gets Tir's instance; without one, today's simple colour material. A student's own
+    material is always kept."""
+    current = land.get_editor_property("landscape_material")
+    raw = meta["ue"].get("material")
+    if current is not None and not is_tir_material(current):
+        names = [l["name"] for l in layers if l.get("weight_blend", True)]
+        if raw is not None:
+            names = step("material layer names", lambda: [l["name"] for l in parse_material(raw, folder)["layers"]],
+                         names)
+        return current, ["kept your landscape material %s; for the layers to show, it needs a Landscape Layer "
+                         "Blend with layers named %s" % (current.get_name(), ", ".join(names))]
+    if raw is None:
+        if current is None or current.get_path_name().split(".")[0] == MATERIAL_PATH:
+            return ensure_material(), []
+        return current, []  # a Tir instance from an earlier push with a material: keep it
+    try:
+        mi, names, warnings = ensure_landscape_material(land, raw, folder)
+    except Exception as exc:
+        log("STEP FAILED: landscape material: %s" % exc)
+        return ensure_material(), ["the textured material was not built (%s); using the simple colour material"
+                                   % exc]
+    painted = set(l["name"] for l in layers)
+    missing = [n for n in names if n not in painted]
+    if missing:
+        warnings.append("material layers %s have no paint layer in this push, so they will not show"
+                        % ", ".join(missing))
+    return mi, warnings
+
+
 def apply_layers(land, comp, meta, folder, world):
     """Material layers: each weightmap in the sidecar becomes a weight patch on Tir's texture patch, painting
     the landscape target layer of the same name (created with a layer info if the landscape lacks it).
@@ -464,16 +868,8 @@ def apply_layers(land, comp, meta, folder, world):
         step("clear weight patches", comp.remove_all_weight_patches)
         prune_weight_textures(meta["ue"], [])
         return [], []
-    warnings = []
     infos = ensure_layer_infos(land, layers, folder)
-    current = land.get_editor_property("landscape_material")
-    if current is None or current.get_path_name().split(".")[0] == MATERIAL_PATH:
-        material = ensure_material()
-    else:
-        material = current
-        warnings.append("kept your landscape material %s; for the layers to show, it needs a Landscape Layer "
-                        "Blend with layers named %s" % (current.get_name(), ", ".join(
-                            l["name"] for l in layers if l.get("weight_blend", True))))
+    material, warnings = choose_material(land, meta, layers, folder)
     # The map wrapper aliases the actor's TargetLayers (the property itself is read-only to Python);
     # re-setting the material afterwards runs the landscape's post-edit-change, which registers them.
     targets = land.get_editor_property("target_layers")

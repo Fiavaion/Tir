@@ -6,8 +6,12 @@
 #    scratch map in the probe project.
 # 3. Run the editor again with run_reload.py: it reopens that map from disk and checks the patch
 #    still carries the layers and the same heights (the student saves and reopens their level).
-# 4. Delete the probe project's Content/ (the scratch map and Tir's assets).
-# Exit 0 when both acks, the layer check, the reload check, and heights before/after reload agree.
+# 4. Run the editor a third time with run_material.py on two hand-made pushes that carry a textured
+#    material (make_material_push.py): base material, instance, textures imported once, a changed tiling
+#    updates the instance, a value the student changed in between is kept and warned.
+# 5. Delete the probe project's Content/ (the scratch map and Tir's assets).
+# Exit 0 when both acks, the layer check, the reload check, heights before/after reload, and the material
+# check agree, and no editor run hit an assertion.
 set -e
 export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -50,3 +54,13 @@ echo "--- pulled after reopening the saved level, decoded by Tir (informational:
 "$TIR" pull-show --layer Tir || true
 # Heights are checked by line traces against the landscape collision, before saving and after reopening.
 grep -q '"layers_ok": true' "$TIR_BRIDGE/reload-check.json" && grep -q '"heights_ok": true' "$TIR_BRIDGE/reload-check.json"
+# Textured landscape material, from hand-made pushes in the same bridge folder.
+python3 "$SPIKE/make_material_push.py" "$TIR_BRIDGE"
+"$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_material.py" \
+  -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue-material.log" 2>&1 || true
+grep -E "TIRMAT|\[tir\]" "$WORK/ue-material.log" | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-400 | tail -40
+echo "--- material-check.json (log: $WORK/ue-material.log)"
+cat "$TIR_BRIDGE/material-check.json"
+grep -q '"ok": true' "$TIR_BRIDGE/material-check.json"
+# The editor must shut down cleanly after every run (an unnamed layer info, for one, asserts at exit).
+! grep -lE "Assertion failed|Fatal error" "$WORK/ue.log" "$WORK/ue-reload.log" "$WORK/ue-material.log"

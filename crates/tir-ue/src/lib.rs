@@ -344,10 +344,81 @@ mod tests {
         // Material layers go in as weight patches on named target layers.
         assert!(PYTHON_FALLBACK.contains("create_weight_patch"));
         assert!(PYTHON_FALLBACK.contains("LevelFactory"));
+        // The sidecar's textured material: base per structure, instance that keeps the student's values.
+        assert!(PYTHON_FALLBACK.contains("M_TirLandscape_"));
+        assert!(PYTHON_FALLBACK.contains("MI_Tir_"));
+        assert!(PYTHON_FALLBACK.contains("set_metadata_tag"));
+        assert!(PYTHON_FALLBACK.contains("TC_NORMALMAP"));
         let d = std::env::temp_dir().join(format!("tir_ue_test_{}", std::process::id()));
         let p = write_python_fallback(&d).unwrap();
         let s = std::fs::read_to_string(&p).unwrap();
         assert!(s.starts_with('#') || s.starts_with("import"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The material block is untrusted input: check its validation with plain Python (no editor),
+    /// when an interpreter is around.
+    #[test]
+    fn python_material_validation() {
+        let d = std::env::temp_dir().join(format!("tir_ue_mat_{}", std::process::id()));
+        write_python_fallback(&d).unwrap();
+        std::fs::write(d.join("tex-0123456789abcdef.png"), b"png").unwrap();
+        let script = r#"
+import sys
+sys.path.insert(0, sys.argv[1])
+import tir_import as t
+d = sys.argv[1]
+def layer(**kw):
+    l = {"name": "Grass", "albedo": "tex-0123456789abcdef.png", "normal": None, "roughness": None,
+         "tiling_m": 4.0, "tint": [1, 1, 1], "roughness_scale": 1.0, "blend": "weight", "sharpness": 0.5,
+         "fallback": [0.22, 0.36, 0.12]}
+    l.update(kw)
+    return l
+ok = t.parse_material({"version": 1, "layers": [layer(), layer(name="Rock", albedo=None, blend="height")]}, d)
+assert ok["normal_convention"] == "directx"
+assert ok["layers"][0]["albedo"][1] == "T_tex_0123456789abcdef", ok
+same = t.material_sig(ok) == t.material_sig(t.parse_material(
+    {"version": 1, "layers": [layer(tiling_m=9.0), layer(name="Rock", albedo=None, blend="height")]}, d))
+assert same, "tiling is not structure"
+assert t.material_sig(ok) != t.material_sig(t.parse_material({"version": 1, "layers": [layer()]}, d))
+bad = [
+    {"version": 2, "layers": [layer()]},
+    {"version": 1, "layers": []},
+    {"version": 1, "layers": [layer(name="L%d" % i) for i in range(9)]},
+    {"version": 1, "layers": [layer(name="Gr/ass")]},
+    {"version": 1, "layers": [layer(), layer()]},
+    {"version": 1, "layers": [layer(albedo="../escape.png")]},
+    {"version": 1, "layers": [layer(albedo="/etc/passwd")]},
+    {"version": 1, "layers": [layer(albedo="missing.png")]},
+    {"version": 1, "layers": [layer(tiling_m=float("nan"))]},
+    {"version": 1, "layers": [layer(tiling_m=0.0)]},
+    {"version": 1, "layers": [layer(tint=[1, 1])]},
+    {"version": 1, "layers": [layer(roughness_scale=True)]},
+    {"version": 1, "layers": [layer(blend="alpha")]},
+    {"version": 1, "normal_convention": "metal", "layers": [layer()]},
+]
+for b in bad:
+    try:
+        t.parse_material(b, d)
+    except ValueError:
+        continue
+    raise AssertionError("accepted %r" % b)
+print("ok")
+"#;
+        for py in ["python3", "/opt/homebrew/bin/python3"] {
+            if let Ok(out) = std::process::Command::new(py)
+                .args(["-B", "-c", script])
+                .arg(&d)
+                .output()
+            {
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                break;
+            }
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }
