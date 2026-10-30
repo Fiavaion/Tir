@@ -24,6 +24,7 @@ min = 40.0
 max = 400.0
 unit = "Metres"
 help = "Width of the flat floor of the glen."
+section = "shape"
 
 [[sliders]]
 node = 7

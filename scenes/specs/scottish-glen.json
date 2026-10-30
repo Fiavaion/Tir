@@ -143,7 +143,7 @@
 ,
  "promoted": [
   {"node": "remap", "param": "high", "label": "Hill height", "min": 500, "max": 1400, "unit": "Metres", "help": "Height of the highest hills."},
-  {"node": "glen", "param": "width", "label": "Glen floor width", "min": 40, "max": 400, "unit": "Metres", "help": "Width of the flat floor of the glen."},
+  {"node": "glen", "param": "width", "label": "Glen floor width", "min": 40, "max": 400, "unit": "Metres", "help": "Width of the flat floor of the glen.", "section": "Shape"},
   {"node": "glen", "param": "lake_depth", "label": "Loch depth", "min": 0, "max": 300, "unit": "Metres", "help": "How deep the lochs in the glen floor can be."},
   {"node": "erosion", "param": "age", "label": "Erosion age", "min": 150000, "max": 500000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
   {"node": "ridges", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],

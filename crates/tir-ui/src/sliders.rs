@@ -126,43 +126,9 @@ fn slider_row(
     };
     let mut changed = false;
     ui.horizontal(|ui| {
-        changed = match (&ps.kind, &mut v) {
-            (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
-                ui.label(&p.label);
-                let c = ui.add(egui::DragValue::new(i)).changed();
-                if ui.button("New seed").clicked() {
-                    *i = (*i).wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
-                    true
-                } else {
-                    c
-                }
-            }
-            (ParamKind::Int { .. }, ParamValue::Int(i)) => ui
-                .add(egui::Slider::new(i, p.min as i32..=p.max as i32).text(&p.label))
-                .changed(),
-            (ParamKind::Bool { .. }, ParamValue::Bool(b)) => ui.checkbox(b, &p.label).changed(),
-            (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => crate::panels::enum_combo(
-                ui,
-                egui::Id::new(("slider", p.node, &p.param)),
-                &p.label,
-                options,
-                s,
-            ),
-            (_, ParamValue::Float(f)) => {
-                let log = matches!(ps.kind, ParamKind::Float { log: true, .. }) && p.min > 0.0;
-                ui.add(
-                    egui::Slider::new(f, p.min..=p.max)
-                        .logarithmic(log)
-                        .suffix(p.unit.suffix())
-                        .text(&p.label),
-                )
-                .changed()
-            }
-            _ => false,
-        };
+        changed = slider_widget(ui, &ps.kind, p, &mut v);
         if app.core.mode.advanced() && app.core.replay.is_none() {
-            let r = ui
-                .small_button("✎")
+            let r = crate::panels::small_button(ui, true, "✎", &format!("Edit slider {}", p.label))
                 .on_hover_text("Edit this slider: its name, range, section and place in the list");
             slider_editor(
                 app,
@@ -180,6 +146,51 @@ fn slider_row(
     }
     if changed {
         app.core.set_param(p.node, &p.param, v);
+    }
+}
+
+/// The widget for one promoted slider; true when the student changed the value. A value
+/// outside the slider's range (after the range was narrowed) is shown at the end and left as
+/// it is until the student moves it: clamping it here would rewrite the parameter every frame.
+fn slider_widget(ui: &mut Ui, kind: &ParamKind, p: &Promoted, v: &mut ParamValue) -> bool {
+    match (kind, v) {
+        (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
+            ui.label(&p.label);
+            let c = ui.add(egui::DragValue::new(i)).changed();
+            if ui.button("New seed").clicked() {
+                *i = (*i).wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
+                true
+            } else {
+                c
+            }
+        }
+        (ParamKind::Int { .. }, ParamValue::Int(i)) => ui
+            .add(
+                egui::Slider::new(i, p.min as i32..=p.max as i32)
+                    .clamping(egui::SliderClamping::Edits)
+                    .text(&p.label),
+            )
+            .changed(),
+        (ParamKind::Bool { .. }, ParamValue::Bool(b)) => ui.checkbox(b, &p.label).changed(),
+        (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => crate::panels::enum_combo(
+            ui,
+            egui::Id::new(("slider", p.node, &p.param)),
+            &p.label,
+            options,
+            s,
+        ),
+        (_, ParamValue::Float(f)) => {
+            let log = matches!(kind, ParamKind::Float { log: true, .. }) && p.min > 0.0;
+            ui.add(
+                egui::Slider::new(f, p.min..=p.max)
+                    .clamping(egui::SliderClamping::Edits)
+                    .logarithmic(log)
+                    .suffix(p.unit.suffix())
+                    .text(&p.label),
+            )
+            .changed()
+        }
+        _ => false,
     }
 }
 
@@ -456,6 +467,46 @@ mod tests {
             help: String::new(),
             section: None,
         }
+    }
+
+    /// Draw `slider_widget` for `v` in a headless frame; returns (changed, value afterwards).
+    fn draw(kind: &ParamKind, p: &Promoted, mut v: ParamValue) -> (bool, ParamValue) {
+        let ctx = egui::Context::default();
+        let mut changed = false;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                changed |= slider_widget(ui, kind, p, &mut v);
+            });
+            out.textures_delta.clear();
+        }
+        (changed, v)
+    }
+
+    #[test]
+    fn a_value_outside_a_narrowed_range_survives_drawing() {
+        let reg = tir_nodes::shared_registry();
+        let ps = reg
+            .schema("erosion")
+            .unwrap()
+            .param_schema("age")
+            .unwrap()
+            .clone();
+        let mut p = slider("age");
+        (p.min, p.max) = (1000.0, 2000.0);
+        for v in [5000.0, 10.0] {
+            let (changed, after) = draw(&ps.kind, &p, ParamValue::Float(v));
+            assert!(!changed, "{v}: drawing alone must not change it");
+            assert_eq!(after, ParamValue::Float(v));
+        }
+        let int = ParamKind::Int {
+            min: 0,
+            max: 100,
+            default: 5,
+        };
+        (p.min, p.max) = (10.0, 20.0);
+        let (changed, after) = draw(&int, &p, ParamValue::Int(50));
+        assert!(!changed);
+        assert_eq!(after, ParamValue::Int(50));
     }
 
     #[test]

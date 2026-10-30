@@ -15,6 +15,7 @@ min = 30.0
 max = 400.0
 unit = "Metres"
 help = "Width of the canyon floor."
+section = "shape"
 
 [[sliders]]
 node = 6

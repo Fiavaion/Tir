@@ -150,8 +150,8 @@ impl Action {
         }
     }
 
-    /// Moves, notes and slider edits are cosmetic: nothing to recook, and replay skips them
-    /// when building the lesson timeline.
+    /// Moves, notes and slider edits are cosmetic: nothing to recook, and Replay's timeline
+    /// steps over them (they are still applied, so node positions stay right).
     pub fn is_cosmetic(&self) -> bool {
         matches!(
             self,
