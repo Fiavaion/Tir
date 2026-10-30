@@ -263,6 +263,11 @@ impl Viewer<'_> {
         }
     }
 
+    /// True when `p`, shown on canvas item `item`, is a collapsed group's Mask pin.
+    fn is_group_mask_pin(&self, item: Item, p: PinRef) -> bool {
+        matches!(item, Item::Group(c) if crate::masks_ui::mask_pin(self.core.graph(), c) == Some(p))
+    }
+
     /// True when node `n` is not shown at this level (outside the group being looked inside).
     fn outside(&self, n: NodeId) -> bool {
         groups_ui::node_rep(self.core.graph(), self.cv.view, self.force_collapsed(), n)
@@ -322,6 +327,11 @@ impl Viewer<'_> {
             return PinInfo::circle();
         };
         let (_, kind) = groups_ui::pin_info(self.core, p, input);
+        // A group's Mask pin sits apart from its other inputs.
+        let mask_pin = input && self.is_group_mask_pin(item, p);
+        if mask_pin {
+            ui.add_space(10.0);
+        }
         let (label, help) = match item {
             Item::Group(c) => match self.core.graph().groups.get(&c) {
                 Some(grp) => {
@@ -332,7 +342,11 @@ impl Viewer<'_> {
             },
             _ => self.node_pin_label(p, input),
         };
-        let r = ui.label(label);
+        let r = if mask_pin {
+            ui.label(egui::RichText::new(label).strong())
+        } else {
+            ui.label(label)
+        };
         if let Some(h) = help {
             r.on_hover_text(h);
         }
@@ -471,9 +485,10 @@ impl SnarlViewer<Item> for Viewer<'_> {
         if self.read_only {
             return;
         }
+        let to_item = snarl[to.id.node];
         let (Some(from), Some(to)) = (
             self.out_ref(snarl[from.id.node], from.id.output),
-            self.in_ref(snarl[to.id.node], to.id.input),
+            self.in_ref(to_item, to.id.input),
         ) else {
             return;
         };
@@ -483,8 +498,20 @@ impl SnarlViewer<Item> for Viewer<'_> {
             self.core.status = "Those pins carry different kinds of data. Only Height → Mask converts automatically.".into();
             return;
         }
+        let mask_pin = self.is_group_mask_pin(to_item, to);
+        if mask_pin && !groups_ui::allowed(self.core.mode, GroupOp::Edit) {
+            self.core.status = crate::masks_ui::NEEDS_ADVANCED.into();
+            return;
+        }
         match wire_action(self.core.graph(), from, to) {
-            Ok(a) => self.core.pending.push(a),
+            Ok(a) => {
+                self.core.pending.push(a);
+                if mask_pin && out_kind == DataKind::Height {
+                    self.core.status =
+                        "A height used as a mask is scaled to 0–1: the highest land is white."
+                            .into();
+                }
+            }
             Err(e) => self.core.status = e,
         }
     }
@@ -623,6 +650,9 @@ impl SnarlViewer<Item> for Viewer<'_> {
                 new: !bypass,
             });
             ui.close();
+        }
+        if groups_ui::allowed(self.core.mode, GroupOp::Edit) {
+            crate::masks_ui::node_menu_item(self.core, id, ui);
         }
         if ui.button("Set as output").clicked() {
             let old = self.core.graph().output;

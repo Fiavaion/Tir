@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use tir_core::{CancelToken, CookError, CookTarget, Engine, EngineStats, Graph, NodeId, Value};
+use tir_core::{
+    CancelToken, CookError, CookTarget, Engine, EngineStats, Field, Graph, NodeId, Value,
+};
 
 pub struct CookRequest {
     pub rev: u64,
@@ -23,6 +25,8 @@ pub struct CookRequest {
     /// Cook a quick low-resolution pass first and send it as a partial response, so the view
     /// moves at once while the full-resolution cook runs.
     pub coarse_res: Option<u32>,
+    /// The selected group's mask to show in the Mask view, cooked beside the result.
+    pub mask_overlay: Option<crate::masks_ui::MaskOverlay>,
 }
 
 pub struct CookResponse {
@@ -32,6 +36,8 @@ pub struct CookResponse {
     pub thumbs: Vec<(NodeId, Value)>,
     pub colour: Option<Value>,
     pub water: Option<Value>,
+    /// The effective mask of `CookRequest::mask_overlay`.
+    pub mask: Option<Arc<Field>>,
     pub millis: f64,
     /// True for the quick low-resolution pass; the full result follows with the same `rev`.
     pub partial: bool,
@@ -97,13 +103,27 @@ impl CookWorker {
                                 .ok()
                                 .and_then(|(v, _)| v.into_iter().nth(pin))
                         });
-                        Some((result, stats, colour, water))
+                        let mask = req.mask_overlay.as_ref().and_then(|o| {
+                            let (v, _) = engine
+                                .cook(
+                                    &req.graph,
+                                    o.source.node,
+                                    target,
+                                    &token,
+                                    req.project_dir.as_deref(),
+                                )
+                                .ok()?;
+                            let v = v.into_iter().nth(o.source.pin as usize)?;
+                            let px_per_metre = target.w as f32 / target.extent.size_m[0];
+                            crate::masks_ui::effective_mask(v, o, px_per_metre).map(Arc::new)
+                        });
+                        Some((result, stats, colour, water, mask))
                     };
                     if let Some(c) = req.coarse_res.filter(|&c| c < req.target.w) {
                         let coarse = CookTarget::square(c, req.target.extent);
                         match pass(&coarse) {
                             None => continue,
-                            Some((result, stats, colour, water)) => {
+                            Some((result, stats, colour, water, mask)) => {
                                 let _ = resp_tx.send(CookResponse {
                                     rev: req.rev,
                                     result,
@@ -111,13 +131,14 @@ impl CookWorker {
                                     thumbs: Vec::new(),
                                     colour,
                                     water,
+                                    mask,
                                     millis: t0.elapsed().as_secs_f64() * 1000.0,
                                     partial: true,
                                 });
                             }
                         }
                     }
-                    let Some((result, stats, colour, water)) = pass(&req.target) else {
+                    let Some((result, stats, colour, water, mask)) = pass(&req.target) else {
                         continue;
                     };
                     let millis = t0.elapsed().as_secs_f64() * 1000.0;
@@ -141,6 +162,7 @@ impl CookWorker {
                         thumbs,
                         colour,
                         water,
+                        mask,
                         millis,
                         partial: false,
                     });

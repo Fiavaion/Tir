@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const MASK_AFTER_WATER: &str = "Mask the land before the water: put Rivers after this group.";
 pub const MASK_NEEDS_ENTRY: &str = "Set where the land enters this group first.";
+pub const CUT_OUT_NEEDS_ENTRY: &str = "That group has no land input, so there is nothing to \
+     compare its result with. Set where the land enters it first.";
+const CUT_OUT_NEEDS_LAND: &str =
+    "Nothing is wired into where the land enters that group, so it has no footprint yet.";
 const MASK_NEEDS_LAND: &str =
     "Nothing is wired into where the land enters, so there is no land underneath to mask against.";
 const MASK_NODE_GENERATOR: &str =
@@ -136,6 +140,83 @@ pub fn mask_node(
         g.group_of(node),
         mask,
         "Mask this node",
+    )
+}
+
+/// "Cut out another group": mask group `id` so it leaves alone the land that group `other`
+/// changed. A Change Mask compares `other`'s land underneath with its result (its footprint),
+/// and `id` is masked by it inverted, all in one undoable step. The Change Mask sits beside
+/// `id`, at the level `id` sits at, so it shows wired into `id`'s Mask pin.
+pub fn cut_out_group(
+    g: &Graph,
+    registry: &Registry,
+    id: GroupId,
+    other: GroupId,
+) -> Result<Action, String> {
+    if id == other {
+        return Err("Choose a different group to cut out.".into());
+    }
+    let a = g.groups.get(&id).ok_or("That group no longer exists.")?;
+    let b = g.groups.get(&other).ok_or("That group no longer exists.")?;
+    let after = b
+        .exit
+        .ok_or("That group has no result yet, so it has no footprint to cut out.")?;
+    let entry = b.entry.ok_or(CUT_OUT_NEEDS_ENTRY)?;
+    let before = g.input_wire(entry).ok_or(CUT_OUT_NEEDS_LAND)?.from;
+    let cid = NodeId(g.next_id);
+    let at = a
+        .exit
+        .and_then(|p| g.nodes.get(&p.node))
+        .map_or(a.pos, |n| n.pos);
+    let change = Node {
+        id: cid,
+        type_id: "change_mask".into(),
+        params: registry
+            .schema("change_mask")
+            .map(|s| s.default_params())
+            .unwrap_or_default(),
+        pos: [at[0] + 110.0, at[1] + 200.0],
+        bypass: false,
+        note: format!("Where “{}” changed the land", b.name),
+    };
+    let mut actions = vec![Action::AddNode { node: change }];
+    for (from, pin) in [(before, 0), (after, 1)] {
+        actions.push(Action::Connect {
+            wire: Wire {
+                from,
+                to: PinRef { node: cid, pin },
+            },
+        });
+    }
+    if let Some(parent) = a.parent.and_then(|p| g.groups.get(&p)) {
+        let mut new = parent.clone();
+        new.members.insert(cid);
+        actions.push(Action::SetGroup {
+            old: parent.clone(),
+            new,
+        });
+    }
+    let mut scratch = g.clone();
+    for step in &actions {
+        step.apply(&mut scratch).map_err(|e| e.to_string())?;
+    }
+    let lwm = NodeId(scratch.next_id);
+    match mask_group(&scratch, registry, id, Some(PinRef { node: cid, pin: 0 }))? {
+        Action::Group { actions: inner, .. } => actions.extend(inner),
+        single => actions.push(single),
+    }
+    actions.push(Action::SetParam {
+        node: lwm,
+        name: "invert".into(),
+        old: Some(crate::ParamValue::Bool(false)),
+        new: crate::ParamValue::Bool(true),
+    });
+    checked(
+        g,
+        Action::Group {
+            label: format!("Cut out {}", b.name),
+            actions,
+        },
     )
 }
 
@@ -446,6 +527,58 @@ mod tests {
         assert_eq!(
             mask_group(&g, &reg, GroupId(1), None),
             Err(MASK_NEEDS_ENTRY.into())
+        );
+    }
+
+    #[test]
+    fn cutting_out_another_group_masks_by_its_footprint_inverted() {
+        let reg = Registry::new();
+        // plane → [warp] → [terrace] → remap: Mesas = {warp}, Dunes = {terrace}.
+        let (mut g, ids) = chain(&["plane", "warp", "terrace", "remap"]);
+        group_nodes(&g, "Mesas", &ids[1..2])
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        group_nodes(&g, "Dunes", &ids[2..3])
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let (mesas, dunes) = (GroupId(1), GroupId(2));
+        let before = g.clone();
+        let a = cut_out_group(&g, &reg, dunes, mesas).unwrap();
+        a.apply(&mut g).unwrap();
+        let change = NodeId(before.next_id);
+        let lwm = NodeId(before.next_id + 1);
+        assert_eq!(g.nodes[&change].type_id, "change_mask");
+        let into = |n: NodeId, p: u16| g.input_wire(pin(n, p)).map(|w| w.from);
+        assert_eq!(into(change, 0), Some(pin(ids[0], 0)), "before: Mesas' land");
+        assert_eq!(
+            into(change, 1),
+            Some(pin(ids[1], 0)),
+            "after: Mesas' result"
+        );
+        assert_eq!(into(lwm, 2), Some(pin(change, 0)));
+        assert_eq!(
+            g.nodes[&lwm].params.get("invert"),
+            Some(&crate::ParamValue::Bool(true))
+        );
+        assert_eq!(g.groups[&dunes].exit, Some(pin(lwm, 0)));
+        assert_eq!(g.group_of(change), None, "beside Dunes, not in it");
+        a.invert().apply(&mut g).unwrap();
+        g.next_id = before.next_id;
+        assert_eq!(g, before, "one undo step");
+        // Refusals: itself, and a group with no land input.
+        assert!(cut_out_group(&g, &reg, dunes, dunes).is_err());
+        let mut no_entry = g.clone();
+        no_entry.groups.get_mut(&mesas).unwrap().entry = None;
+        assert_eq!(
+            cut_out_group(&no_entry, &reg, dunes, mesas),
+            Err(CUT_OUT_NEEDS_ENTRY.into())
+        );
+        // Cutting Dunes out of Mesas would loop: Mesas' footprint would depend on Dunes.
+        assert_eq!(
+            cut_out_group(&g, &reg, mesas, dunes),
+            Err(MASK_CYCLE.into())
         );
     }
 

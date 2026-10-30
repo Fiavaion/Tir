@@ -5,6 +5,7 @@ mod canvas;
 mod cook;
 mod groups_ui;
 mod learn;
+mod masks_ui;
 mod panels;
 mod picker;
 mod presets;
@@ -533,6 +534,11 @@ pub struct TirApp {
     result: Option<Vec<Value>>,
     colour_result: Option<Arc<tir_core::ColourField>>,
     water_result: Option<Arc<tir_core::Field>>,
+    /// The selected group's mask for the Mask view, and what it was cooked for.
+    group_mask: Option<Arc<tir_core::Field>>,
+    mask_overlay: Option<masks_ui::MaskOverlay>,
+    /// View ▸ Outliner (Advanced).
+    show_outliner: bool,
     viewport: viewport::ViewportWidget,
     show_graph: bool,
     reveal_started: Option<f64>,
@@ -604,6 +610,9 @@ impl TirApp {
             result: None,
             colour_result: None,
             water_result: None,
+            group_mask: None,
+            mask_overlay: None,
+            show_outliner: false,
             viewport,
             show_graph: standard,
             reveal_started: None,
@@ -711,11 +720,32 @@ impl TirApp {
             colour_node,
             water_node,
             coarse_res: (self.preview_res > 256).then_some(256),
+            mask_overlay: self.mask_overlay.clone(),
         });
     }
 
     fn sync_snarl(&mut self) {
         canvas::sync_snarl(self);
+    }
+
+    /// In the Mask view, show the selected group's mask: when that changes (another group,
+    /// or its mask settings), ask the cook worker for it with the next cook.
+    fn follow_mask_overlay(&mut self) {
+        let want = if self.viewport.settings.overlay == tir_viewport::Overlay::Mask {
+            self.canvas
+                .selected_group
+                .and_then(|id| masks_ui::overlay_for(self.core.graph(), &self.core.registry, id))
+        } else {
+            None
+        };
+        if want != self.mask_overlay {
+            self.group_mask = None;
+            if want.is_some() {
+                self.core.cook_rev += 1;
+            }
+            self.mask_overlay = want;
+            self.viewport.dirty = true;
+        }
     }
 
     fn poll_cook(&mut self, ctx: &egui::Context) {
@@ -734,6 +764,7 @@ impl TirApp {
                         _ => None,
                     };
                     self.water_result = resp.water.as_ref().and_then(|v| v.field().cloned());
+                    self.group_mask = resp.mask;
                     self.result = Some(v);
                     self.viewport.dirty = true;
                     self.core.status.clear();
@@ -1051,6 +1082,7 @@ impl eframe::App for TirApp {
             self.show_graph = true;
         }
         if self.show_graph {
+            masks_ui::outliner(self, ui);
             panels::right_panel(self, ui);
             egui::Panel::bottom("canvas")
                 .resizable(true)
@@ -1069,11 +1101,15 @@ impl eframe::App for TirApp {
                     .as_ref()
                     .and_then(|v| v.first())
                     .and_then(|v| v.field().cloned());
-                let mask = self
-                    .result
-                    .as_ref()
-                    .and_then(|v| v.iter().find(|x| matches!(x, Value::Mask(_))))
-                    .and_then(|v| v.field().cloned());
+                // The selected group's mask when it has one, else the result's own.
+                let mask = match &self.mask_overlay {
+                    Some(_) => self.group_mask.clone(),
+                    None => self
+                        .result
+                        .as_ref()
+                        .and_then(|v| v.iter().find(|x| matches!(x, Value::Mask(_))))
+                        .and_then(|v| v.field().cloned()),
+                };
                 let colour = self.colour_result.clone();
                 let water = self.water_result.clone();
                 self.viewport.show(
@@ -1096,6 +1132,7 @@ impl eframe::App for TirApp {
             self.core.apply(a);
         }
         self.sync_snarl();
+        self.follow_mask_overlay();
         if self.cooked_rev != self.core.cook_rev && !self.core.graph().nodes.is_empty() {
             // Only one request per rev: remember the rev we asked for.
             if self.viewport.requested_rev != self.core.cook_rev {

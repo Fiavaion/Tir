@@ -187,6 +187,12 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     }
                 }
                 ui.separator();
+                if app.core.mode.advanced() {
+                    ui.checkbox(&mut app.show_outliner, "Outliner").on_hover_text(
+                        "A side panel listing every group, nested groups inside their parents, \
+                         with their masks",
+                    );
+                }
                 if app.core.mode == Mode::Learning
                     && ui
                         .button(if app.show_graph {
@@ -425,6 +431,7 @@ pub fn right_panel(app: &mut TirApp, ui: &mut Ui) {
                 // A lesson's "Show me the node" (`highlight`) stays when nothing is hovered.
                 app.core.hovered = hovered;
                 ui.separator();
+                crate::masks_ui::mask_settings(app, ui);
                 params_panel(app, ui);
                 if app.core.mode == Mode::Learning
                     && (app.learn.visible || !app.learn.lessons.is_empty())

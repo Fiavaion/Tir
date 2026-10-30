@@ -131,14 +131,24 @@ pub fn derived_pins(g: &Graph, id: GroupId) -> DerivedPins {
         .filter(|w| inside.contains(&w.from.node) && !inside.contains(&w.to.node))
         .map(|w| w.from)
         .collect();
-    let first_then = |first: Option<PinRef>, rest: BTreeSet<PinRef>| {
+    let first_then = |first: Option<PinRef>, rest: BTreeSet<PinRef>| -> Vec<PinRef> {
         first
             .into_iter()
             .chain(rest.into_iter().filter(|p| Some(*p) != first))
             .collect()
     };
+    // A masked group's Mask pin comes last, wired or not, so a mask can be wired into it.
+    let mask = crate::masks_ui::mask_pin(g, id).filter(|m| grp.entry != Some(*m));
+    let mut inputs = first_then(
+        grp.entry,
+        crossing_in
+            .into_iter()
+            .filter(|p| Some(*p) != mask)
+            .collect(),
+    );
+    inputs.extend(mask);
     DerivedPins {
-        inputs: first_then(grp.entry, crossing_in),
+        inputs,
         outputs: first_then(grp.exit, crossing_out),
     }
 }
@@ -572,6 +582,13 @@ pub(crate) fn derived_pin_label(
             "▶ Land in".into(),
             format!("Where the land underneath enters this group ({node} › {pin})."),
         )
+    } else if input && crate::masks_ui::mask_pin(core.graph(), grp.id) == Some(p) {
+        (
+            "Mask".into(),
+            "Where this group applies: white keeps its result, black keeps the land \
+             underneath. Wire any mask here; a height also works and is scaled to 0–1 first."
+                .into(),
+        )
     } else if !input && grp.exit == Some(p) {
         (
             "Result ▶".into(),
@@ -870,6 +887,7 @@ pub(crate) fn group_menu(
         "Choose the input inside the group where the land underneath comes in. \
          Then wire your land into the group's ▶ Land in pin.",
     );
+    crate::masks_ui::group_menu_items(core, cv, id, ui);
     ui.separator();
     if ui
         .button("Ungroup   ⇧⌘G")
