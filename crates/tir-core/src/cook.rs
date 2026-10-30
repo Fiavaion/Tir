@@ -1,6 +1,7 @@
 //! Pull-based cook engine with content-addressed caching and cancellation (PRD §5.4).
 //!
-//! A node's cache key is a hash of its type, parameters, bypass flag (its own, or a hidden
+//! A node's cache key is a hash of its type, parameters (except display-only ones such as a
+//! brush size), bypass flag (its own, or a hidden
 //! group it sits in), the keys of its connected inputs, and the target resolution and
 //! extent. Dirty propagation therefore falls out of key changes: editing a parameter changes
 //! the key of that node and every node downstream, and nothing else.
@@ -146,6 +147,9 @@ impl Engine {
         let mut buf = Vec::new();
         if let Some(schema) = self.registry.schema(&node.type_id) {
             for (k, v) in schema.normalise_params(&node.params) {
+                if schema.param_schema(&k).is_some_and(|p| p.display_only) {
+                    continue;
+                }
                 buf.extend_from_slice(k.as_bytes());
                 buf.push(0);
                 v.hash_bytes(&mut buf);

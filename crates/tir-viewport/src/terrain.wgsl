@@ -15,6 +15,7 @@ struct Uniforms {
     flags: vec4<f32>,        // use_colour, is_2d, mask_present, exaggeration
     eye: vec4<f32>,          // camera position, w = fog density (per metre)
     look: vec4<f32>,         // biome, snow_line_m, shadows (0/1), ao (0/1)
+    mask_col: vec4<f32>,     // Mask view colour
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var height_tex: texture_2d<f32>;
@@ -584,7 +585,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         col = mix(col, vec3<f32>(1.0, 0.2, 0.1), clamp(s * 1.3, 0.0, 1.0) * 0.8);
     } else if (overlay == 2u && u.flags.z > 0.5) {
         let m = textureSample(mask_tex, samp, i.uv).r;
-        col = mix(col, vec3<f32>(1.0, 0.85, 0.1), m * 0.85);
+        col = mix(col, u.mask_col.rgb, m * 0.85);
     } else if (overlay == 3u) {
         col = vec3<f32>(0.9) * (ndl * shadow * 0.85 + 0.15 * ao);
     }

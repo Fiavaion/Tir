@@ -611,6 +611,16 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
     if locked {
         ui.label(egui::RichText::new(crate::locked_message(app.core.mode)).weak());
     }
+    if node.type_id == tir_nodes::paint::PAINT_MASK {
+        ui.label(
+            egui::RichText::new(if crate::paint_ui::brush_allowed(app.core.mode) {
+                "Paint, erase and smooth it on the terrain in the viewport."
+            } else {
+                crate::paint_ui::PAINT_IN_ADVANCED
+            })
+            .weak(),
+        );
+    }
     for ps in &schema.params {
         param_row(app, ui, &node, &schema, ps, read_only || locked, true);
     }
@@ -713,7 +723,24 @@ pub(crate) fn param_row(
                     changed = true;
                 }
             }
+            (ParamKind::Strokes, ParamValue::Strokes(l)) => {
+                ui.label(format!("{}: {}", ps.label, l.summary()))
+                    .on_hover_text(&ps.help);
+                // Clearing every stroke is one undo step.
+                if !l.is_empty()
+                    && ui
+                        .add_enabled(!read_only, egui::Button::new("Clear").small())
+                        .on_hover_text("Take away every stroke")
+                        .clicked()
+                {
+                    v = ps.default_value();
+                    changed = true;
+                }
+            }
             _ => {}
+        }
+        if matches!(ps.kind, ParamKind::Strokes) {
+            return;
         }
         if small_button(
             ui,

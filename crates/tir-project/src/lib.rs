@@ -503,6 +503,89 @@ mod tests {
     }
 
     #[test]
+    fn painted_strokes_round_trip_through_graph_toml_and_history() {
+        use tir_core::{Falloff, Stroke, StrokeList, StrokeMode};
+        let mut p = sample();
+        let id = p.graph.alloc_id();
+        let node = Node {
+            id,
+            type_id: "paint_mask".into(),
+            params: Params::from([
+                (
+                    "strokes".to_string(),
+                    ParamValue::Strokes(StrokeList::default()),
+                ),
+                ("radius_m".to_string(), ParamValue::Float(150.0)),
+            ]),
+            pos: [0.0, 300.0],
+            bypass: false,
+            note: String::new(),
+            locked: false,
+        };
+        p.history
+            .apply(&mut p.graph, Action::AddNode { node })
+            .unwrap();
+        let strokes = [
+            Stroke {
+                mode: StrokeMode::Paint,
+                radius_m: 150.0,
+                strength: 1.0,
+                hardness: 0.3,
+                falloff: Falloff::Smooth,
+                points: vec![[1200.25, 800.5], [1300.0, 812.75], [1410.5, 840.0]],
+            },
+            Stroke {
+                mode: StrokeMode::Erase,
+                radius_m: 60.0,
+                strength: 0.5,
+                hardness: 0.0,
+                falloff: Falloff::Sharp,
+                points: vec![[1300.0, 812.75]],
+            },
+        ];
+        for s in strokes.clone() {
+            p.history
+                .apply(
+                    &mut p.graph,
+                    Action::AddStroke {
+                        node: id,
+                        stroke: s,
+                    },
+                )
+                .unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        p.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        assert!(text.contains("mode = \"erase\""), "{text}");
+        assert!(
+            text.contains(r#"points = "1200.25,800.5 1300,812.75 1410.5,840""#),
+            "one line per stroke: {text}"
+        );
+        let q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.graph, p.graph);
+        assert_eq!(
+            q.graph.nodes[&id].params["strokes"],
+            ParamValue::Strokes(StrokeList::new(strokes.to_vec()))
+        );
+        // The log holds each stroke once, not the whole list again, and replays.
+        let ops = std::fs::read_to_string(dir.path().join("history.jsonl")).unwrap();
+        assert_eq!(ops.matches(r#""op":"add_stroke""#).count(), 2);
+        assert_eq!(History::replay(&q.history.log, None).unwrap(), q.graph);
+        // Saving again is byte-identical.
+        let mut q = q;
+        q.save(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("graph.toml")).unwrap(),
+            text
+        );
+        // A graph from before Paint Mask loads unchanged and still has no strokes anywhere.
+        let old = sample().graph_toml().unwrap();
+        assert!(!old.contains("strokes"));
+        assert_eq!(graph_from_toml(&old).unwrap(), sample().graph);
+    }
+
+    #[test]
     fn size_in_unreal_is_saved_only_when_not_real_size() {
         let mut p = sample();
         let real = p.project_toml().unwrap();

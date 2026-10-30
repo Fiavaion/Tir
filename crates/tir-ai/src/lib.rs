@@ -374,6 +374,7 @@ pub fn library_prompt(registry: &Registry) -> String {
                 }
                 ParamKind::Seed { default } => format!("{}={default} [seed]", p.name),
                 ParamKind::Text { default } => format!("{}=\"{default}\"", p.name),
+                ParamKind::Strokes => format!("{}=[painted by the student; cannot be set]", p.name),
             })
             .collect();
         out.push_str(&format!(
@@ -403,6 +404,8 @@ pub fn graph_prompt(graph: &Graph) -> String {
                     ParamValue::Int(x) => format!("{x}"),
                     ParamValue::Bool(x) => format!("{x}"),
                     ParamValue::Enum(s) | ParamValue::Text(s) => format!("{s:?}"),
+                    // Strokes are counted, never listed point by point.
+                    ParamValue::Strokes(l) => format!("<{}>", l.summary()),
                 };
                 format!("{k}={v}")
             })
@@ -485,6 +488,7 @@ pub fn edits_for_graph(graph: &Graph) -> Vec<serde_json::Value> {
                     ParamValue::Int(x) => serde_json::json!(x),
                     ParamValue::Bool(x) => serde_json::json!(x),
                     ParamValue::Enum(s) | ParamValue::Text(s) => serde_json::json!(s),
+                    ParamValue::Strokes(l) => serde_json::to_value(l).unwrap_or_default(),
                 };
                 (k.clone(), v)
             })
@@ -987,6 +991,8 @@ fn json_to_param(kind: &ParamKind, v: &serde_json::Value) -> Option<ParamValue> 
                 .map(|o| ParamValue::Enum(o.clone()))
         }),
         ParamKind::Text { .. } => v.as_str().map(|s| ParamValue::Text(s.to_string())),
+        // Painting is done by hand in the viewport.
+        ParamKind::Strokes => None,
     }
 }
 
@@ -1317,15 +1323,7 @@ pub fn describe(a: &Action) -> String {
             let params: Vec<String> = node
                 .params
                 .iter()
-                .map(|(k, v)| {
-                    let v = match v {
-                        ParamValue::Float(x) => format!("{x}"),
-                        ParamValue::Int(x) => format!("{x}"),
-                        ParamValue::Bool(x) => format!("{x}"),
-                        ParamValue::Enum(s) | ParamValue::Text(s) => s.clone(),
-                    };
-                    format!("{k}={v}")
-                })
+                .map(|(k, v)| format!("{k}={}", v.describe()))
                 .collect();
             format!(
                 "add {} (node {}) {}",
@@ -1346,13 +1344,7 @@ pub fn describe(a: &Action) -> String {
         Action::SetParam {
             node, name, new, ..
         } => {
-            let v = match new {
-                ParamValue::Float(x) => format!("{x}"),
-                ParamValue::Int(x) => format!("{x}"),
-                ParamValue::Bool(x) => format!("{x}"),
-                ParamValue::Enum(s) | ParamValue::Text(s) => s.clone(),
-            };
-            format!("set node {}.{name} = {v}", node.0)
+            format!("set node {}.{name} = {}", node.0, new.describe())
         }
         Action::MoveNode { node, .. } => format!("move node {}", node.0),
         Action::SetBypass { node, new, .. } => {
@@ -1408,6 +1400,9 @@ pub fn describe(a: &Action) -> String {
             ),
             None => "material: none".into(),
         },
+        Action::AddStroke { node, .. } | Action::RemoveStroke { node, .. } => {
+            format!("{} on node {}", a.describe().to_lowercase(), node.0)
+        }
     }
 }
 
@@ -1616,6 +1611,58 @@ mod tests {
         };
         assert_eq!(describe(&a), "sliders: Erosion age (node 4.age)");
         assert_eq!(describe(&a.invert()), "sliders: none");
+    }
+
+    #[test]
+    fn a_paint_mask_is_described_by_its_stroke_count_and_cannot_be_painted_by_a_plan() {
+        use tir_core::{Falloff, Stroke, StrokeList, StrokeMode};
+        let reg = tir_nodes::shared_registry();
+        let stroke = |mode| Stroke {
+            mode,
+            radius_m: 80.0,
+            strength: 1.0,
+            hardness: 0.2,
+            falloff: Falloff::Smooth,
+            points: vec![[1234.5, 678.25], [1300.0, 700.0]],
+        };
+        let mut g = Graph::new();
+        let mut params = reg.schema("paint_mask").unwrap().default_params();
+        params.insert(
+            "strokes".into(),
+            ParamValue::Strokes(StrokeList::new(vec![
+                stroke(StrokeMode::Paint),
+                stroke(StrokeMode::Paint),
+                stroke(StrokeMode::Erase),
+            ])),
+        );
+        let id = g.add_node("paint_mask", params, [0.0, 0.0]);
+        let text = graph_prompt(&g);
+        assert!(
+            text.contains("strokes=<3 strokes (2 paint, 1 erase)>"),
+            "{text}"
+        );
+        assert!(!text.contains("1234.5"), "no points: {text}");
+        assert!(library_prompt(&reg).contains("strokes=[painted by the student; cannot be set]"));
+        assert_eq!(
+            describe(&Action::AddStroke {
+                node: id,
+                stroke: stroke(StrokeMode::Erase)
+            }),
+            format!("erase stroke on node {}", id.0)
+        );
+        // A plan cannot paint: strokes are not a value it can set, so the edit is skipped.
+        let r = parse_reply(&format!(
+            r#"{{"say":"","edits":[{{"op":"set","node":"{}","param":"strokes","value":[]}}]}}"#,
+            id.0
+        ))
+        .unwrap();
+        let p = plan(&r.edits, &g, &reg).unwrap();
+        assert!(p.actions.is_empty());
+        assert!(
+            p.warnings.iter().any(|w| w.contains("strokes")),
+            "{:?}",
+            p.warnings
+        );
     }
 
     #[test]

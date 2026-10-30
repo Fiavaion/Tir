@@ -7,6 +7,7 @@ mod groups_ui;
 mod learn;
 mod masks_ui;
 mod materials_ui;
+mod paint_ui;
 mod panels;
 mod picker;
 mod presets;
@@ -291,7 +292,9 @@ fn edits_in_place(a: &Action) -> bool {
         | Action::SetNote { .. }
         | Action::SetLocked { .. }
         | Action::SetPromoted { .. }
-        | Action::SetMaterials { .. } => true,
+        | Action::SetMaterials { .. }
+        | Action::AddStroke { .. }
+        | Action::RemoveStroke { .. } => true,
         // Moving a group: the canvas has already moved it.
         Action::SetGroup { old, new } => {
             let mut moved = old.clone();
@@ -302,6 +305,9 @@ fn edits_in_place(a: &Action) -> bool {
         _ => false,
     }
 }
+
+/// The size of the quick terrain cooks while a brush stroke is painted.
+const LIVE_RES: u32 = 256;
 
 /// Label of the Edit menu item and of its undo step.
 pub const NEW_SEEDS: &str = "New seeds for everything";
@@ -424,7 +430,7 @@ impl Core {
             return;
         }
         let structural = !edits_in_place(&action);
-        let cosmetic = action.is_cosmetic();
+        let cosmetic = self.cosmetic(&action);
         let p = &mut self.project;
         let depth = p.history.undo_depth();
         match p
@@ -472,13 +478,30 @@ impl Core {
         let Some(a) = self.project.history.log.last().map(|e| &e.action) else {
             return;
         };
-        let (rebuild, recook) = (rebuilds_canvas_on_undo(a), !a.is_cosmetic());
+        let (rebuild, recook) = (rebuilds_canvas_on_undo(a), !self.cosmetic(a));
         if rebuild {
             self.structure_rev += 1;
         }
         if recook {
             self.cook_rev += 1;
         }
+    }
+
+    /// Nothing to recook: a cosmetic edit, or a setting that never changes what its node makes
+    /// (a Paint Mask's brush size, name or colour).
+    fn cosmetic(&self, a: &Action) -> bool {
+        a.is_cosmetic()
+            || match a {
+                Action::SetParam { node, name, .. } => self
+                    .project
+                    .graph
+                    .nodes
+                    .get(node)
+                    .and_then(|n| self.registry.schema(&n.type_id))
+                    .and_then(|s| s.param_schema(name))
+                    .is_some_and(|p| p.display_only),
+                _ => false,
+            }
     }
 
     pub fn undo_last_is_disconnect(&self) -> bool {
@@ -710,6 +733,11 @@ pub struct TirApp {
     recent: Vec<PathBuf>,
     /// Waiting on "Discard unsaved changes?" before replacing the open project.
     confirm_replace: Option<Replace>,
+    /// The Paint Mask brush.
+    paint: paint_ui::PaintState,
+    /// Cook again at full size although nothing changed: a stroke's quick low-resolution look
+    /// is showing and the stroke was cancelled.
+    force_cook: bool,
 }
 
 impl TirApp {
@@ -782,6 +810,8 @@ impl TirApp {
             presets: presets::PresetState::default(),
             recent,
             confirm_replace: None,
+            paint: paint_ui::PaintState::default(),
+            force_cook: false,
         };
         app.learn.reload(&app.core.project);
         app.apply_project_view();
@@ -808,7 +838,18 @@ impl TirApp {
     }
 
     fn request_cook(&mut self) {
-        let graph = self.core.graph().clone();
+        self.send_cook(self.core.graph().clone(), false);
+    }
+
+    /// Cook the terrain at low resolution with the brush stroke painted so far: the view keeps
+    /// up while the stroke is drawn, and the full cook follows when it is added.
+    fn request_live_cook(&mut self) {
+        if let Some(g) = self.paint.live_graph(&self.core) {
+            self.send_cook(g, true);
+        }
+    }
+
+    fn send_cook(&mut self, graph: Graph, live: bool) {
         let reg = self.core.registry.clone();
         let wired: Vec<NodeId> = graph.cookable_in_order(|n, pin| {
             reg.schema(&n.type_id)
@@ -827,7 +868,9 @@ impl TirApp {
                 .is_some_and(|o| o.kind != tir_core::DataKind::Colour)
         });
         let Some(node) = preferred.filter(|n| wired.contains(n)).or(fallback) else {
-            self.result = None;
+            if !live {
+                self.result = None;
+            }
             return;
         };
         let thumbs: Vec<NodeId> = graph
@@ -841,6 +884,7 @@ impl TirApp {
                     .is_some_and(|s| !s.outputs.is_empty())
             })
             .collect();
+        let thumbs = if live { vec![] } else { thumbs };
         let colour_node = graph.topo_order().into_iter().rev().find(|id| {
             self.core
                 .registry
@@ -862,7 +906,14 @@ impl TirApp {
             rev: self.core.cook_rev,
             graph,
             node,
-            target: CookTarget::square(self.preview_res, self.core.project.meta.extent),
+            target: CookTarget::square(
+                if live {
+                    LIVE_RES.min(self.preview_res)
+                } else {
+                    self.preview_res
+                },
+                self.core.project.meta.extent,
+            ),
             // An untitled copy reads its assets from the staging folder until it is saved.
             project_dir: self
                 .core
@@ -874,8 +925,8 @@ impl TirApp {
             thumb_res: 64,
             colour_node,
             water_node,
-            coarse_res: (self.preview_res > 256).then_some(256),
-            mask_overlay: self.mask_view.overlay.clone(),
+            coarse_res: (self.preview_res > 256 && !live).then_some(256),
+            mask_overlay: self.mask_view.overlay.clone().filter(|_| !live),
             overlay_rev: self.mask_view.rev,
             material: self
                 .core
@@ -884,14 +935,75 @@ impl TirApp {
                 .clone()
                 .map(|materials| cook::MaterialRequest {
                     materials,
-                    show: self.materials.shown_request(),
+                    show: self.materials.shown_request().filter(|_| !live),
                     textured: self.viewport.settings.textured,
                 }),
+            live,
         });
+    }
+
+    /// Node `n`'s Paint Mask as cooked for the Mask view at the preview size, when that cook
+    /// is complete and current.
+    fn cooked_paint_mask(&self, n: NodeId) -> Option<Arc<tir_core::Field>> {
+        let current = self.cooked_rev == self.core.cook_rev
+            && !self.cook_partial
+            && self.mask_view.cooked == self.mask_view.rev
+            && self
+                .mask_view
+                .overlay
+                .as_ref()
+                .is_some_and(|o| o.source.node == n && o.source.pin == 0);
+        self.mask_view.mask.clone().filter(|_| current)
     }
 
     fn sync_snarl(&mut self) {
         canvas::sync_snarl(self);
+    }
+
+    /// One frame of the Paint Mask brush on the viewport's response: paint, draw the cursor
+    /// and the brush's toolbar, and ask for the quick cook while a stroke is drawn.
+    fn brush_frame(
+        &mut self,
+        ui: &mut egui::Ui,
+        node: NodeId,
+        resp: &egui::Response,
+        cooked: Option<Arc<tir_core::Field>>,
+    ) {
+        let view = paint_ui::BrushView {
+            surface: self.viewport.surface(),
+            camera: &self.viewport.camera,
+            rect: resp.rect,
+            res: self.preview_res,
+            extent: self.core.project.meta.extent,
+            cooked,
+            now: ui.input(|i| i.time),
+        };
+        let out = self.paint.input(&mut self.core, node, resp, &view);
+        let alt = ui.input(|i| i.modifiers.alt);
+        if let Some(centre) = self.paint.hover.filter(|_| !alt) {
+            let brush = paint_ui::brush_of(&self.core, node, self.paint.tool);
+            let colour = paint_ui::overlay_colour(&self.core.project.graph, node);
+            paint_ui::draw_cursor(&ui.painter_at(resp.rect), &view, centre, &brush, colour);
+        }
+        drop(view);
+        if out.started || out.ended {
+            self.viewport.reload_mask();
+        } else if let Some(p) = out.patch {
+            self.viewport.mask_patch = Some(match self.viewport.mask_patch {
+                Some(q) => paint_ui::union(p, q),
+                None => p,
+            });
+        }
+        if out.live_cook {
+            self.request_live_cook();
+        }
+        if out.ended && self.cook_partial {
+            self.force_cook = true;
+        }
+        if self.paint.painting() || out.ended {
+            ui.ctx().request_repaint();
+        }
+        paint_ui::toolbar_overlay(ui, &mut self.paint, &mut self.core, node, resp.rect);
     }
 
     /// In the Mask view, show the selected group's mask: when that changes (another group,
@@ -903,6 +1015,19 @@ impl TirApp {
     /// changing its mask). Choosing a group's mask unticks the material layer; ticking a
     /// material layer hides the group's mask until another group or mask is chosen.
     fn follow_mask_overlay(&mut self) {
+        // The selected Paint Mask, while its brush is active.
+        if let Some(n) = paint_ui::brush_node(&self.core) {
+            let want = masks_ui::MaskOverlay {
+                source: tir_core::PinRef { node: n, pin: 0 },
+                invert: false,
+                strength: 1.0,
+                soften_m: 0.0,
+            };
+            if self.mask_view.follow(Some(want)) {
+                self.viewport.dirty = true;
+            }
+            return;
+        }
         let group = self
             .canvas
             .selected_group
@@ -1281,9 +1406,27 @@ impl eframe::App for TirApp {
                     .as_ref()
                     .and_then(|v| v.first())
                     .and_then(|v| v.field().cloned());
+                // The selected Paint Mask's brush: its layer shows in its colour.
+                let brush = paint_ui::brush_node(&self.core);
+                if brush.is_none() && self.paint.cancel() {
+                    self.force_cook |= self.cook_partial;
+                }
+                let paint_colour =
+                    brush.map(|n| paint_ui::overlay_colour(&self.core.project.graph, n));
+                if self.viewport.painting != paint_colour {
+                    self.viewport.painting = paint_colour;
+                    self.viewport.dirty = true;
+                }
+                let extent = self.core.project.meta.extent;
+                let cooked = brush.and_then(|n| self.cooked_paint_mask(n));
+                if let Some(n) = brush {
+                    self.paint
+                        .sync(&self.core, n, self.preview_res, extent, cooked.clone());
+                }
                 // A material layer shown on the terrain, else the selected group's mask when it
                 // has one, else the result's own.
                 let mask = match &self.mask_view.overlay {
+                    _ if brush.is_some() => self.mask_view.mask.clone(),
                     _ if self.materials.shown_layer().is_some() => self.materials.mask.clone(),
                     Some(_) => self.mask_view.mask.clone(),
                     None => self
@@ -1295,14 +1438,21 @@ impl eframe::App for TirApp {
                 let colour = self.colour_result.clone();
                 let water = self.water_result.clone();
                 let look = self.material_look.clone();
-                self.viewport.show(
+                // The stroke being painted (or the committed mask) is shown by reference, so
+                // the brush can keep writing into it in place.
+                let painted = brush.and_then(|n| self.paint.shown(n));
+                let resp = self.viewport.show(
                     ui,
                     height.as_deref(),
                     colour.as_deref(),
-                    mask.as_deref(),
+                    painted.or(mask.as_deref()),
                     water.as_deref(),
                     look.as_ref(),
                 );
+                match brush {
+                    Some(n) => self.brush_frame(ui, n, &resp, cooked),
+                    None => paint_ui::standard_hint(ui, &self.core, resp.rect),
+                }
             });
         panels::build_window(self, &ctx);
         unreal::window(self, &ctx);
@@ -1319,6 +1469,7 @@ impl eframe::App for TirApp {
         self.sync_snarl();
         self.follow_mask_overlay();
         let stale = self.cooked_rev != self.core.cook_rev
+            || self.force_cook
             || self.mask_view.needs_cook()
             || self.materials.needs_cook()
             || self.viewport.textured_requested != self.viewport.textured_rev;
@@ -1328,7 +1479,9 @@ impl eframe::App for TirApp {
                 || self.mask_view.requested != self.mask_view.rev
                 || self.materials.requested != self.materials.view_rev
                 || self.viewport.textured_requested != self.viewport.textured_rev
+                || self.force_cook
             {
+                self.force_cook = false;
                 self.viewport.textured_requested = self.viewport.textured_rev;
                 self.viewport.requested_rev = self.core.cook_rev;
                 self.mask_view.requested = self.mask_view.rev;
