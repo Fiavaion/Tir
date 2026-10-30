@@ -1,0 +1,544 @@
+//! The landscape material (`materials.toml`) at build time: per-layer weights from the surface
+//! model or graph masks, the textures written into a push by content hash, and the M1 viewport
+//! preview (each layer's mean colour times its tint, blended by the weights).
+
+use crate::layers::LayerImage;
+use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+use tir_core::{
+    CancelToken, ColourField, CookTarget, Engine, Field, Graph, LayerMask, Materials, NodeId, Value,
+};
+
+/// Linear colour of a layer that has no colour texture (mid grey).
+pub const NO_ALBEDO: [f32; 3] = [0.214, 0.214, 0.214];
+
+/// Graph nodes whose outputs the material's masks read.
+pub fn mask_sources(graph: &Graph, m: &Materials) -> Vec<NodeId> {
+    let mut v: Vec<NodeId> = m
+        .layers
+        .iter()
+        .filter_map(|l| match l.mask {
+            LayerMask::Node { node, .. } if graph.nodes.contains_key(&node) => Some(node),
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Each material layer's weight per pixel, summing to 1 everywhere: the layer's mask (the sum
+/// of its surface-model layers, or a graph mask), divided by the total where masks overlap,
+/// with the first layer filling wherever they leave a gap (Splat Mixer's rule). `surface` holds
+/// the surface model's weight-blended layers; a missing graph mask counts as empty.
+pub fn weights(
+    m: &Materials,
+    surface: &[LayerImage],
+    cooked: &HashMap<NodeId, Vec<Value>>,
+    n: usize,
+) -> Vec<Vec<f32>> {
+    let raw: Vec<Vec<f32>> = m
+        .layers
+        .iter()
+        .map(|l| match &l.mask {
+            LayerMask::Surface { surface: names } => {
+                let mut w = vec![0.0f32; n];
+                for img in surface
+                    .iter()
+                    .filter(|i| i.weight_blend && names.contains(&i.name))
+                {
+                    for (a, &b) in w.iter_mut().zip(&img.bytes) {
+                        *a += f32::from(b) / 255.0;
+                    }
+                }
+                w
+            }
+            LayerMask::Node { node, pin } => cooked
+                .get(node)
+                .and_then(|v| v.get(*pin as usize))
+                .and_then(|v| v.field())
+                .filter(|f| f.data.len() == n)
+                .map(|f| f.data.iter().map(|x| x.clamp(0.0, 1.0)).collect())
+                .unwrap_or_else(|| vec![0.0; n]),
+        })
+        .collect();
+    normalise(raw)
+}
+
+/// Make per-pixel weights sum to 1: overlaps are divided by the total, gaps go to layer 0.
+pub fn normalise(mut w: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    let Some(n) = w.first().map(|l| l.len()) else {
+        return w;
+    };
+    for i in 0..n {
+        let sum: f32 = w.iter().map(|l| l[i].max(0.0)).sum();
+        if sum > 1.0 {
+            for l in w.iter_mut() {
+                l[i] = l[i].max(0.0) / sum;
+            }
+        } else {
+            for l in w.iter_mut() {
+                l[i] = l[i].max(0.0);
+            }
+            w[0][i] += 1.0 - sum;
+        }
+    }
+    w
+}
+
+/// 8-bit weightmaps that sum to exactly 255 at every pixel (largest remainders round up).
+pub fn quantise(w: &[Vec<f32>]) -> Vec<Vec<u8>> {
+    let Some(n) = w.first().map(|l| l.len()) else {
+        return vec![];
+    };
+    let mut out = vec![vec![0u8; n]; w.len()];
+    let mut order: Vec<(f32, usize)> = Vec::with_capacity(w.len());
+    for i in 0..n {
+        let mut total = 0u32;
+        order.clear();
+        for (k, l) in w.iter().enumerate() {
+            let x = l[i].clamp(0.0, 1.0) * 255.0;
+            let f = x.floor();
+            out[k][i] = f as u8;
+            total += f as u32;
+            order.push((x - f, k));
+        }
+        // Stable: equal remainders go to the earlier layer.
+        order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        for &(_, k) in order.iter().take(255u32.saturating_sub(total) as usize) {
+            out[k][i] = out[k][i].saturating_add(1);
+        }
+    }
+    out
+}
+
+/// The paint layers for a push with a material: one weight-blended layer per material layer
+/// (kept even where it is nowhere, since the material names it), then the surface model's
+/// extra masks that do not clash with a layer name.
+pub fn paint_layers(m: &Materials, w: &[Vec<f32>], extras: Vec<LayerImage>) -> Vec<LayerImage> {
+    let mut out: Vec<LayerImage> = m
+        .layers
+        .iter()
+        .zip(quantise(w))
+        .map(|(l, bytes)| LayerImage {
+            name: l.name.clone(),
+            bytes,
+            weight_blend: true,
+        })
+        .collect();
+    for e in extras.into_iter().filter(|e| !e.weight_blend) {
+        if !m
+            .layers
+            .iter()
+            .any(|l| l.name.eq_ignore_ascii_case(&e.name))
+        {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// A texture's bytes: the file inside the project folder, else the built-in starter file of
+/// that name. Paths outside the project folder are refused.
+pub fn read_texture(dir: Option<&Path>, path: &str) -> Result<Cow<'static, [u8]>> {
+    if let Some(d) = dir
+        && let Ok(full) = tir_nodes::util::resolve_project_path(Some(d), path, "material")
+        && let Ok(b) = std::fs::read(full)
+    {
+        return Ok(Cow::Owned(b));
+    }
+    if let Some(b) = tir_project::starter::bytes(path) {
+        return Ok(Cow::Borrowed(b));
+    }
+    anyhow::bail!("the texture `{path}` is missing or outside the project folder")
+}
+
+/// First 16 hex digits of the SHA-256 of `bytes`.
+pub fn content_hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `tex-<hash>.<ext>`: the name a texture gets in a push, so Unreal imports each once.
+pub fn texture_file_name(bytes: &[u8], path: &str) -> String {
+    let ext = Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric()) && !e.is_empty())
+        .unwrap_or_else(|| "bin".into());
+    format!("tex-{}.{ext}", content_hash(bytes))
+}
+
+/// Linear 0..1 to sRGB 0..1.
+pub fn linear_to_srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn srgb_to_linear(c: u8) -> f32 {
+    let c = f32::from(c) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The mean colour of an sRGB image, in linear RGB, from about 65 000 evenly spaced pixels.
+/// `None` when the bytes are not an image Tír can read.
+pub fn mean_albedo(bytes: &[u8]) -> Option<[f32; 3]> {
+    static CACHE: OnceLock<Mutex<HashMap<String, [f32; 3]>>> = OnceLock::new();
+    let key = content_hash(bytes);
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(c) = cache.lock().ok()?.get(&key) {
+        return Some(*c);
+    }
+    let img = image::load_from_memory(bytes).ok()?.to_rgb8();
+    let n = img.as_raw().len() / 3;
+    let step = (n / 65_536).max(1);
+    let mut sum = [0.0f64; 3];
+    let mut count = 0.0f64;
+    for px in img.as_raw().as_chunks::<3>().0.iter().step_by(step) {
+        for k in 0..3 {
+            sum[k] += f64::from(srgb_to_linear(px[k]));
+        }
+        count += 1.0;
+    }
+    let mean = sum.map(|s| (s / count.max(1.0)) as f32);
+    if let Ok(mut c) = cache.lock() {
+        c.insert(key, mean);
+    }
+    Some(mean)
+}
+
+/// A layer's colour without textures, linear: its colour texture's mean, or mid grey.
+pub fn fallback(l: &tir_core::MaterialLayer, dir: Option<&Path>) -> [f32; 3] {
+    l.albedo
+        .as_deref()
+        .and_then(|p| read_texture(dir, p).ok())
+        .and_then(|b| mean_albedo(&b))
+        .unwrap_or(NO_ALBEDO)
+}
+
+/// Write the material's textures into `out` (each file once, named by content) and describe
+/// them for Unreal.
+pub fn export(m: &Materials, dir: Option<&Path>, out: &Path) -> Result<tir_ue::MaterialSpec> {
+    std::fs::create_dir_all(out)?;
+    let mut layers = vec![];
+    for l in &m.layers {
+        let tex = |p: &Option<String>| -> Result<Option<String>> {
+            let Some(p) = p else { return Ok(None) };
+            let ext = Path::new(p)
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            anyhow::ensure!(
+                tir_ue::TEXTURE_EXTENSIONS.contains(&ext.as_str()),
+                "layer {}: `{p}` must be a PNG, JPG or TGA image",
+                l.name
+            );
+            let bytes = read_texture(dir, p).with_context(|| format!("layer {}", l.name))?;
+            let name = texture_file_name(&bytes, p);
+            let to = out.join(&name);
+            if !to.exists() {
+                std::fs::write(&to, &bytes).with_context(|| format!("writing {}", to.display()))?;
+            }
+            Ok(Some(name))
+        };
+        layers.push(tir_ue::MaterialLayerSpec {
+            name: l.name.clone(),
+            albedo: tex(&l.albedo)?,
+            normal: tex(&l.normal)?,
+            roughness: tex(&l.roughness)?,
+            tiling_m: l.tiling_m,
+            tint: l.tint,
+            roughness_scale: l.roughness_scale,
+            blend: l.blend,
+            sharpness: l.sharpness,
+            fallback: fallback(l, dir).map(linear_to_srgb),
+        });
+    }
+    Ok(tir_ue::MaterialSpec {
+        version: tir_ue::MATERIAL_SPEC_VERSION,
+        normal_convention: tir_ue::NORMAL_CONVENTION.into(),
+        layers,
+    })
+}
+
+/// The preview colour: each layer's mean colour times its tint, blended by `w`.
+pub fn preview_colour(
+    m: &Materials,
+    dir: Option<&Path>,
+    w: &[Vec<f32>],
+    like: &Field,
+) -> ColourField {
+    let colours: Vec<[f32; 3]> = m
+        .layers
+        .iter()
+        .map(|l| {
+            let f = fallback(l, dir);
+            [f[0] * l.tint[0], f[1] * l.tint[1], f[2] * l.tint[2]]
+        })
+        .collect();
+    let mut c = ColourField::new(like.w, like.h, like.extent);
+    for (i, px) in c.data.iter_mut().enumerate() {
+        let mut rgb = [0.0f32; 3];
+        for (l, col) in w.iter().zip(&colours) {
+            for k in 0..3 {
+                rgb[k] += l[i] * col[k];
+            }
+        }
+        *px = [rgb[0], rgb[1], rgb[2], 1.0];
+    }
+    c
+}
+
+/// What the viewport shows for a material: the blended colour and each layer's weight.
+pub struct MaterialPreview {
+    pub colour: Arc<ColourField>,
+    pub weights: Vec<Arc<Field>>,
+}
+
+/// Cook what the material reads (surface model and graph masks) at `target` and blend the
+/// preview colour over `height`, the result being shown. Runs on the cook worker.
+#[allow(clippy::too_many_arguments)]
+pub fn preview(
+    graph: &Graph,
+    engine: &Engine,
+    m: &Materials,
+    colour_node: Option<NodeId>,
+    height: &Field,
+    target: &CookTarget,
+    cancel: &CancelToken,
+    dir: Option<&Path>,
+) -> Result<MaterialPreview> {
+    let mut nodes = crate::layers::layer_sources(graph, colour_node);
+    nodes.extend(mask_sources(graph, m));
+    let cooked = if nodes.is_empty() {
+        HashMap::new()
+    } else {
+        engine.cook_nodes(graph, &nodes, target, cancel, dir)?.0
+    };
+    let surface = crate::layers::surface_layers(graph, engine, &cooked, colour_node, height)?;
+    let w = weights(m, &surface, &cooked, height.data.len());
+    let colour = Arc::new(preview_colour(m, dir, &w, height));
+    let weights = w
+        .into_iter()
+        .map(|data| {
+            Arc::new(Field {
+                data,
+                ..Field::new(height.w, height.h, height.extent)
+            })
+        })
+        .collect();
+    Ok(MaterialPreview { colour, weights })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::{Extent, MaterialLayer};
+
+    fn img(name: &str, v: u8, n: usize) -> LayerImage {
+        LayerImage {
+            name: name.into(),
+            bytes: vec![v; n],
+            weight_blend: true,
+        }
+    }
+
+    fn assert_sums_to_one(w: &[Vec<f32>]) {
+        for i in 0..w[0].len() {
+            let s: f32 = w.iter().map(|l| l[i]).sum();
+            assert!((s - 1.0).abs() < 1e-5, "pixel {i}: {s}");
+        }
+        for q in quantise(w)
+            .iter()
+            .fold(vec![0u32; w[0].len()], |mut acc, l| {
+                for (a, &b) in acc.iter_mut().zip(l) {
+                    *a += u32::from(b);
+                }
+                acc
+            })
+        {
+            assert_eq!(q, 255);
+        }
+    }
+
+    #[test]
+    fn surface_layer_names_match_the_surface_model() {
+        assert_eq!(
+            tir_core::material::SURFACE_LAYERS,
+            tir_nodes::colour::SURFACE_LAYERS
+        );
+    }
+
+    #[test]
+    fn surface_groups_split_and_normalise() {
+        let n = 4;
+        let surface = vec![
+            img("Grass", 100, n),
+            img("Soil", 50, n),
+            img("Rock", 60, n),
+            img("Snow", 45, n),
+        ];
+        let w = weights(&Materials::starter(), &surface, &HashMap::new(), n);
+        assert_eq!(w.len(), 3);
+        assert!((w[0][0] - 150.0 / 255.0).abs() < 1e-5);
+        assert!((w[1][0] - 60.0 / 255.0).abs() < 1e-5);
+        assert!((w[2][0] - 45.0 / 255.0).abs() < 1e-5);
+        assert_sums_to_one(&w);
+    }
+
+    #[test]
+    fn graph_masks_mixed_with_surface_groups_and_gaps_go_to_the_first_layer() {
+        let n = 3;
+        let e = Extent::square(10.0);
+        let mut mask = Field::new(3, 1, e);
+        mask.data = vec![0.0, 0.5, 1.0];
+        let cooked = HashMap::from([(
+            NodeId(7),
+            vec![
+                Value::Height(Arc::new(Field::new(3, 1, e))),
+                Value::Mask(Arc::new(mask)),
+            ],
+        )]);
+        let mut m = Materials::starter();
+        m.layers[2].mask = LayerMask::Node {
+            node: NodeId(7),
+            pin: 1,
+        };
+        // Only rock from the surface model, 0.4 everywhere.
+        let surface = vec![img("Rock", 102, n)];
+        let w = weights(&m, &surface, &cooked, n);
+        // Pixel 0: rock 0.4, snow 0, the gap of 0.6 is grass.
+        assert!((w[0][0] - 0.6).abs() < 1e-5 && (w[1][0] - 0.4).abs() < 1e-5);
+        // Pixel 2: rock 0.4 + snow 1.0 overlap and are divided by 1.4.
+        assert!(w[0][2].abs() < 1e-6 && (w[2][2] - 1.0 / 1.4).abs() < 1e-5);
+        assert_sums_to_one(&w);
+        // A mask whose node is gone is empty, so the first layer fills.
+        let w = weights(&m, &[], &HashMap::new(), n);
+        assert!(w[0].iter().all(|&x| (x - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn one_and_eight_layers() {
+        let n = 5;
+        let one = Materials {
+            layers: vec![MaterialLayer::new("Only")],
+        };
+        let w = weights(&one, &[], &HashMap::new(), n);
+        assert_eq!(w, vec![vec![1.0; n]]);
+        assert_sums_to_one(&w);
+        let surface: Vec<LayerImage> = tir_core::material::SURFACE_LAYERS
+            .iter()
+            .enumerate()
+            .map(|(i, s)| img(s, (i * 13) as u8, n))
+            .collect();
+        let eight = Materials {
+            layers: (0..8)
+                .map(|i| {
+                    let mut l = MaterialLayer::new(&format!("L{i}"));
+                    l.mask = LayerMask::Surface {
+                        surface: vec![tir_core::material::SURFACE_LAYERS[i % 7].into()],
+                    };
+                    l
+                })
+                .collect(),
+        };
+        let w = weights(&eight, &surface, &HashMap::new(), n);
+        assert_eq!(w.len(), 8);
+        assert_sums_to_one(&w);
+        let p = paint_layers(&eight, &w, vec![]);
+        assert_eq!(p.len(), 8);
+        assert!(p.iter().all(|l| l.weight_blend));
+    }
+
+    #[test]
+    fn quantised_weights_sum_to_255_even_when_thirds() {
+        let w = normalise(vec![
+            vec![1.0 / 3.0; 2],
+            vec![1.0 / 3.0; 2],
+            vec![1.0 / 3.0; 2],
+        ]);
+        let q = quantise(&w);
+        assert_eq!(
+            u32::from(q[0][0]) + u32::from(q[1][0]) + u32::from(q[2][0]),
+            255
+        );
+    }
+
+    #[test]
+    fn textures_are_hashed_deduplicated_and_confined() {
+        let proj = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(proj.path().join("materials")).unwrap();
+        std::fs::write(proj.path().join("materials/mine.PNG"), b"same bytes").unwrap();
+        std::fs::write(proj.path().join("materials/copy.png"), b"same bytes").unwrap();
+        let mut m = Materials::starter();
+        m.layers[0].roughness = Some("materials/mine.PNG".into());
+        m.layers[1].roughness = Some("materials/copy.png".into());
+        let spec = export(&m, Some(proj.path()), out.path()).unwrap();
+        let r0 = spec.layers[0].roughness.clone().unwrap();
+        assert_eq!(spec.layers[1].roughness.as_ref(), Some(&r0));
+        assert_eq!(r0, format!("tex-{}.png", content_hash(b"same bytes")));
+        assert_eq!(content_hash(b"abc"), "ba7816bf8f01cfea");
+        // Starter textures come from the app when the project folder has none yet.
+        let a = spec.layers[0].albedo.as_ref().unwrap();
+        assert!(
+            a.starts_with("tex-") && a.ends_with(".jpg") && a.len() == 24,
+            "{a}"
+        );
+        // 3 albedo + 3 normal + 3 starter roughness (grass and rock replaced) - 2 + 1 shared.
+        let files = std::fs::read_dir(out.path()).unwrap().count();
+        assert_eq!(files, 8);
+        // Grass is olive (more green than blue), snow is bright, rock is grey.
+        let [g, r, s] = [0, 1, 2].map(|i| spec.layers[i].fallback);
+        // sRGB, as the contract says.
+        let lin = fallback(&m.layers[2], None);
+        assert!((s[0] - linear_to_srgb(lin[0])).abs() < 1e-6 && s[0] > lin[0]);
+        assert_eq!(spec.normal_convention, "directx");
+        assert!(g[1] > 1.2 * g[2] && g[0] < 1.5 * g[1], "{g:?}");
+        assert!(
+            s.iter().zip(r).all(|(&c, d)| c > 0.3 && c > d),
+            "{s:?} {r:?}"
+        );
+        assert!((r[0] - r[2]).abs() < 0.1, "{r:?}");
+        // Paths outside the project are refused.
+        m.layers[0].albedo = Some("../../etc/passwd".into());
+        assert!(export(&m, Some(proj.path()), out.path()).is_err());
+        m.layers[0].albedo = Some("/etc/hosts".into());
+        assert!(export(&m, Some(proj.path()), out.path()).is_err());
+        // Only the formats Unreal's side imports.
+        std::fs::write(proj.path().join("materials/a.tif"), b"x").unwrap();
+        m.layers[0].albedo = Some("materials/a.tif".into());
+        assert!(export(&m, Some(proj.path()), out.path()).is_err());
+    }
+
+    #[test]
+    fn starter_pack_decodes_at_its_sizes() {
+        for (_, slot, path) in tir_core::material::STARTER_TEXTURES {
+            let b = tir_project::starter::bytes(path).unwrap();
+            let img = image::load_from_memory(b).unwrap();
+            let want = if slot == "normal" { 512 } else { 1024 };
+            assert_eq!((img.width(), img.height()), (want, want), "{path}");
+            if slot == "normal" {
+                // Mostly facing up: blue high, red and green around the middle.
+                let rgb = img.to_rgb8();
+                let px = rgb.get_pixel(256, 256);
+                assert!(px[2] > 128, "{path}: {px:?}");
+            }
+        }
+    }
+}

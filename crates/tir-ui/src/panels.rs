@@ -205,6 +205,14 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     app.show_graph = !app.show_graph;
                     ui.close();
                 }
+                if ui
+                    .button("Material…")
+                    .on_hover_text("The landscape material sent to Unreal: layers, masks and textures")
+                    .clicked()
+                {
+                    app.materials.open = true;
+                    ui.close();
+                }
                 if ui.button("Reset camera").clicked() {
                     app.viewport
                         .reset_camera(app.core.project.meta.extent.size_m[0]);

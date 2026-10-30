@@ -1,0 +1,201 @@
+//! A project with a landscape material: the build writes one weight-blended paint layer per
+//! material layer, the textures by content hash and the sidecar's `material` block (the
+//! contract with `tir_import.py`, kept as a sample in docs/spikes/ue-headless), and the preview
+//! colour is the layers' mean colours blended by their weights.
+
+use std::path::Path;
+use tir_core::{
+    Blend, CancelToken, CookTarget, Extent, Graph, LayerMask, MaterialLayer, Materials, NodeId,
+    ParamValue, PinRef,
+};
+use tir_project::Project;
+
+const SAMPLE: &str = "../../docs/spikes/ue-headless/material_sidecar_sample.json";
+
+fn add(g: &mut Graph, t: &str, params: &[(&str, ParamValue)]) -> NodeId {
+    let reg = tir_nodes::registry();
+    let mut p = reg.schema(t).unwrap().default_params();
+    for (k, v) in params {
+        p.insert((*k).into(), v.clone());
+    }
+    g.add_node(t, p, [0.0, 0.0])
+}
+
+/// A mountain painted by a Surface Colour node, with a Height Select the material can use.
+fn graph() -> (Graph, NodeId) {
+    let mut g = Graph::new();
+    let m = add(&mut g, "mountain", &[]);
+    let c = add(
+        &mut g,
+        "surface_colour",
+        &[("snow_line", ParamValue::Float(900.0))],
+    );
+    let sel = add(
+        &mut g,
+        "height_select",
+        &[
+            ("min", ParamValue::Float(800.0)),
+            ("softness", ParamValue::Float(200.0)),
+        ],
+    );
+    let pin = |node, pin| PinRef { node, pin };
+    g.connect(pin(m, 0), pin(c, 0)).unwrap();
+    g.connect(pin(m, 0), pin(sel, 0)).unwrap();
+    g.output = Some(m);
+    (g, sel)
+}
+
+fn project(dir: &Path) -> Project {
+    let mut p = Project::new("Material Sample");
+    p.meta.extent = Extent::square(2000.0);
+    p.graph = graph().0;
+    let mut m = Materials::starter();
+    m.layers[1].blend = Blend::Height;
+    p.materials = Some(m);
+    p.save(dir).unwrap();
+    p
+}
+
+fn build(p: &Project, out: &Path) -> tir_cli::BuildReport {
+    let engine = tir_cli::make_engine(true);
+    tir_cli::build(
+        p,
+        &engine,
+        &tir_cli::BuildOptions {
+            res: 33,
+            out: out.to_path_buf(),
+            format: "png16".into(),
+            overrides: vec![],
+            cpu: true,
+            name: Some("terrain".into()),
+            layers: true,
+            memory_check: false,
+        },
+        &CancelToken::new(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn build_sends_material_layers_textures_and_the_contract_sample() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("sample.tir");
+    let p = project(&proj);
+    let out = tmp.path().join("out");
+    let rep = build(&p, &out);
+    // The material's layers replace the seven surface layers.
+    assert_eq!(rep.layers, vec!["Grass", "Rock", "Snow"]);
+    let side = tir_io::read_sidecar(&rep.sidecar_path).unwrap();
+    let imp: tir_ue::UeImport = serde_json::from_value(side.ue.clone().unwrap()).unwrap();
+    let mat = imp.material.as_ref().unwrap();
+    // Contract points the Unreal side relies on: version 1, DirectX normals, sRGB fallback.
+    assert_eq!(
+        (mat.version, mat.normal_convention.as_str()),
+        (1, "directx")
+    );
+    let lin = tir_cli::materials::fallback(&p.materials.as_ref().unwrap().layers[0], Some(&proj));
+    assert!((mat.layers[0].fallback[0] - tir_cli::materials::linear_to_srgb(lin[0])).abs() < 1e-6);
+    let blended: Vec<&str> = imp
+        .layers
+        .iter()
+        .filter(|l| l.weight_blend)
+        .map(|l| l.name.as_str())
+        .collect();
+    let names: Vec<&str> = mat.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(blended, names, "every material layer is a paint layer");
+    // Weightmaps add up to 255 at every pixel.
+    let images: Vec<Vec<u8>> = imp
+        .layers
+        .iter()
+        .map(|l| {
+            image::open(out.join(&l.file))
+                .unwrap()
+                .to_luma8()
+                .into_raw()
+        })
+        .collect();
+    for i in 0..images[0].len() {
+        let s: u32 = images.iter().map(|b| u32::from(b[i])).sum();
+        assert_eq!(s, 255, "pixel {i}");
+    }
+    // Each texture is in the push folder, named by its content.
+    for l in &mat.layers {
+        for t in [&l.albedo, &l.normal, &l.roughness].into_iter().flatten() {
+            let b = std::fs::read(out.join(t)).unwrap();
+            assert_eq!(*t, tir_cli::materials::texture_file_name(&b, t));
+        }
+    }
+    let notes = std::fs::read_to_string(&rep.cheat_sheet_path).unwrap();
+    assert!(notes.contains("## Landscape material"), "{notes}");
+
+    // The same build again is byte-identical.
+    let again = build(&p, &tmp.path().join("again"));
+    assert_eq!(
+        std::fs::read(&rep.sidecar_path).unwrap(),
+        std::fs::read(&again.sidecar_path).unwrap()
+    );
+
+    // The contract sample Unreal's side is written against (TIR_BLESS=1 rewrites it).
+    let mut sample = serde_json::to_value(&side).unwrap();
+    sample["generator"] = "tir".into();
+    let text = serde_json::to_string_pretty(&sample).unwrap() + "\n";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(SAMPLE);
+    if std::env::var_os("TIR_BLESS").is_some() {
+        std::fs::write(&path, &text).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap_or_default(),
+        text,
+        "the sidecar contract changed; check it with the Unreal side, then rerun with TIR_BLESS=1"
+    );
+}
+
+#[test]
+fn a_project_without_a_material_sends_the_surface_layers_as_before() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("plain.tir");
+    let mut p = project(&proj);
+    p.materials = None;
+    let rep = build(&p, &tmp.path().join("out"));
+    assert!(rep.layers.contains(&"Soil".to_string()), "{:?}", rep.layers);
+    let side = tir_io::read_sidecar(&rep.sidecar_path).unwrap();
+    assert!(side.ue.unwrap().get("material").is_none());
+}
+
+#[test]
+fn preview_colour_is_the_weighted_mean_colours() {
+    let (g, sel) = graph();
+    let mut m = Materials {
+        layers: vec![MaterialLayer::starter("Grass", &[], 4.0), {
+            let mut l = MaterialLayer::starter("Snow", &[], 6.0);
+            l.mask = LayerMask::Node { node: sel, pin: 0 };
+            l.tint = [0.5, 0.8, 1.0];
+            l
+        }],
+    };
+    m.layers[0].tint = [1.0, 0.9, 0.7];
+    let engine = tir_cli::make_engine(true);
+    let target = CookTarget::square(24, Extent::square(2000.0));
+    let token = CancelToken::new();
+    let (h, _) = engine
+        .cook(&g, g.output.unwrap(), &target, &token, None)
+        .unwrap();
+    let h = h[0].field().unwrap();
+    let (mask, _) = engine.cook(&g, sel, &target, &token, None).unwrap();
+    let mask = mask[0].field().unwrap();
+    let pv = tir_cli::materials::preview(&g, &engine, &m, None, h, &target, &token, None).unwrap();
+    let col = |i: usize| {
+        let f = tir_cli::materials::fallback(&m.layers[i], None);
+        [0, 1, 2].map(|k| f[k] * m.layers[i].tint[k])
+    };
+    let (c0, c1) = (col(0), col(1));
+    assert!(mask.data.iter().any(|&v| v > 0.5) && mask.data.iter().any(|&v| v < 0.5));
+    for (i, px) in pv.colour.data.iter().enumerate() {
+        let w1 = mask.data[i].clamp(0.0, 1.0);
+        for k in 0..3 {
+            let want = (1.0 - w1) * c0[k] + w1 * c1[k];
+            assert!((px[k] - want).abs() < 1e-4, "pixel {i}: {px:?}");
+        }
+        assert!((pv.weights[1].data[i] - w1).abs() < 1e-6);
+    }
+}

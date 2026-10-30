@@ -6,6 +6,7 @@
 //! `*_in` methods take them too; the graph-only methods leave slider edits without effect.
 
 use crate::graph::{Graph, GraphError, Group, Node, NodeId, Wire};
+use crate::material::Materials;
 use crate::promoted::Promoted;
 use crate::schema::ParamValue;
 use serde::{Deserialize, Serialize};
@@ -82,6 +83,12 @@ pub enum Action {
         old: Group,
         new: Group,
     },
+    /// Replace the project's landscape material as a whole (`None`: no material, the surface
+    /// colours paint the terrain). The graph is untouched.
+    SetMaterials {
+        old: Option<Materials>,
+        new: Option<Materials>,
+    },
 }
 
 impl Action {
@@ -150,6 +157,7 @@ impl Action {
                 actions: actions.iter().rev().map(Action::invert).collect(),
             },
             Action::SetPromoted { old, new } => Action::SetPromoted { old: new, new: old },
+            Action::SetMaterials { old, new } => Action::SetMaterials { old: new, new: old },
         }
     }
 
@@ -176,6 +184,17 @@ impl Action {
                 std::cmp::Ordering::Greater => "Promote slider".into(),
                 std::cmp::Ordering::Less => "Remove slider".into(),
                 std::cmp::Ordering::Equal => "Edit sliders".into(),
+            },
+            Action::SetMaterials { old, new } => match (old, new) {
+                (None, Some(_)) => "Use a material".into(),
+                (Some(_), None) => "Remove the material".into(),
+                (Some(o), Some(n)) if n.layers.len() > o.layers.len() => {
+                    "Add material layer".into()
+                }
+                (Some(o), Some(n)) if n.layers.len() < o.layers.len() => {
+                    "Remove material layer".into()
+                }
+                _ => "Edit material".into(),
             },
             Action::CreateGroup { .. } => "Group".into(),
             Action::DeleteGroup { .. } => "Ungroup".into(),
@@ -219,13 +238,18 @@ impl Action {
         }
     }
 
-    /// Apply to a graph alone; a slider edit has no effect.
+    /// Apply to a graph alone; a slider or material edit has no effect.
     pub fn apply(&self, g: &mut Graph) -> Result<(), GraphError> {
-        self.apply_in(g, &mut Vec::new())
+        self.apply_in(g, &mut Vec::new(), &mut None)
     }
 
-    /// Apply to a graph and the project's promoted sliders (ids are preserved).
-    pub fn apply_in(&self, g: &mut Graph, promoted: &mut Vec<Promoted>) -> Result<(), GraphError> {
+    /// Apply to a graph, the project's promoted sliders and its material (ids are preserved).
+    pub fn apply_in(
+        &self,
+        g: &mut Graph,
+        promoted: &mut Vec<Promoted>,
+        materials: &mut Option<Materials>,
+    ) -> Result<(), GraphError> {
         match self {
             Action::AddNode { node } => {
                 g.insert_node(node.clone());
@@ -259,9 +283,9 @@ impl Action {
             // All or nothing: a failure part-way undoes what was applied.
             Action::Group { actions, .. } => {
                 for (i, a) in actions.iter().enumerate() {
-                    if let Err(e) = apply_action(g, promoted, a) {
+                    if let Err(e) = apply_action(g, promoted, materials, a) {
                         for done in actions[..i].iter().rev() {
-                            let _ = apply_action(g, promoted, &done.invert());
+                            let _ = apply_action(g, promoted, materials, &done.invert());
                         }
                         return Err(e);
                     }
@@ -270,6 +294,10 @@ impl Action {
             }
             Action::SetPromoted { new, .. } => {
                 *promoted = new.clone();
+                Ok(())
+            }
+            Action::SetMaterials { new, .. } => {
+                *materials = new.clone();
                 Ok(())
             }
             Action::CreateGroup { group } => g.create_group(group.clone()),
@@ -318,7 +346,7 @@ impl History {
 
     /// Apply an action, push it on the undo stack and the log, and clear redo.
     pub fn apply(&mut self, g: &mut Graph, action: Action) -> Result<(), GraphError> {
-        self.apply_in(g, &mut Vec::new(), action, "")
+        self.apply_in(g, &mut Vec::new(), &mut None, action, "")
     }
 
     pub fn apply_captioned(
@@ -327,18 +355,19 @@ impl History {
         action: Action,
         caption: &str,
     ) -> Result<(), GraphError> {
-        self.apply_in(g, &mut Vec::new(), action, caption)
+        self.apply_in(g, &mut Vec::new(), &mut None, action, caption)
     }
 
-    /// [`Self::apply_captioned`] on a graph and the project's promoted sliders.
+    /// [`Self::apply_captioned`] on a graph, the project's promoted sliders and its material.
     pub fn apply_in(
         &mut self,
         g: &mut Graph,
         promoted: &mut Vec<Promoted>,
+        materials: &mut Option<Materials>,
         action: Action,
         caption: &str,
     ) -> Result<(), GraphError> {
-        apply_action(g, promoted, &action)?;
+        apply_action(g, promoted, materials, &action)?;
         // Coalesce consecutive edits of the same parameter (slider drags) into one undo step.
         let coalesced = match (self.undo.last_mut(), &action) {
             (
@@ -374,6 +403,20 @@ impl History {
                 *new = g2.clone();
                 true
             }
+            // Dragging one material setting is one step, as dragging a node's slider is.
+            (
+                Some(Action::SetMaterials {
+                    old: Some(a),
+                    new: Some(b),
+                }),
+                Action::SetMaterials {
+                    old: Some(b2),
+                    new: Some(c),
+                },
+            ) if b == b2 && self.redo.is_empty() && Materials::same_edit(a, b, c) => {
+                *b = c.clone();
+                true
+            }
             _ => false,
         };
         // Coalesce the log too, so a drag is one entry and `compact` stays consistent with
@@ -390,6 +433,10 @@ impl History {
                 }
                 (Action::SetGroup { new, .. }, Action::SetGroup { new: g2, .. }) => {
                     *new = g2.clone();
+                    return Ok(());
+                }
+                (Action::SetMaterials { new, .. }, Action::SetMaterials { new: m2, .. }) => {
+                    *new = m2.clone();
                     return Ok(());
                 }
                 _ => {}
@@ -420,19 +467,20 @@ impl History {
     }
 
     pub fn undo(&mut self, g: &mut Graph) -> Result<bool, GraphError> {
-        self.undo_in(g, &mut Vec::new())
+        self.undo_in(g, &mut Vec::new(), &mut None)
     }
 
     pub fn undo_in(
         &mut self,
         g: &mut Graph,
         promoted: &mut Vec<Promoted>,
+        materials: &mut Option<Materials>,
     ) -> Result<bool, GraphError> {
         let Some(a) = self.undo.pop() else {
             return Ok(false);
         };
         let inv = a.invert();
-        apply_action(g, promoted, &inv)?;
+        apply_action(g, promoted, materials, &inv)?;
         self.redo.push(a);
         let t = self.now();
         self.log.push(LogEntry {
@@ -445,18 +493,19 @@ impl History {
     }
 
     pub fn redo(&mut self, g: &mut Graph) -> Result<bool, GraphError> {
-        self.redo_in(g, &mut Vec::new())
+        self.redo_in(g, &mut Vec::new(), &mut None)
     }
 
     pub fn redo_in(
         &mut self,
         g: &mut Graph,
         promoted: &mut Vec<Promoted>,
+        materials: &mut Option<Materials>,
     ) -> Result<bool, GraphError> {
         let Some(a) = self.redo.pop() else {
             return Ok(false);
         };
-        apply_action(g, promoted, &a)?;
+        apply_action(g, promoted, materials, &a)?;
         self.undo.push(a.clone());
         let t = self.now();
         self.log.push(LogEntry {
@@ -472,7 +521,7 @@ impl History {
     pub fn replay(log: &[LogEntry], upto: Option<usize>) -> Result<Graph, GraphError> {
         let mut g = Graph::new();
         for e in log.iter().take(upto.unwrap_or(log.len())) {
-            apply_action(&mut g, &mut Vec::new(), &e.action)?;
+            apply_action(&mut g, &mut Vec::new(), &mut None, &e.action)?;
         }
         Ok(g)
     }
@@ -506,7 +555,12 @@ fn group_fields(a: &Group, b: &Group) -> [bool; 8] {
 }
 
 /// `RemoveNode` carries wires so that it can be inverted; applying its inverse restores both.
-fn apply_action(g: &mut Graph, promoted: &mut Vec<Promoted>, a: &Action) -> Result<(), GraphError> {
+fn apply_action(
+    g: &mut Graph,
+    promoted: &mut Vec<Promoted>,
+    materials: &mut Option<Materials>,
+    a: &Action,
+) -> Result<(), GraphError> {
     match a {
         // A RemoveNode produced by `invert()` of a RemoveNode is a restore request only when the
         // node is absent; a genuine remove targets a present node.
@@ -528,7 +582,7 @@ fn apply_action(g: &mut Graph, promoted: &mut Vec<Promoted>, a: &Action) -> Resu
             }
             Ok(())
         }
-        other => other.apply_in(g, promoted),
+        other => other.apply_in(g, promoted, materials),
     }
 }
 
@@ -768,8 +822,14 @@ mod tests {
         let a = node(&mut g, "a");
         let mut h = History::new();
         let mut promoted = vec![];
-        h.apply_in(&mut g, &mut promoted, Action::AddNode { node: a }, "")
-            .unwrap();
+        h.apply_in(
+            &mut g,
+            &mut promoted,
+            &mut None,
+            Action::AddNode { node: a },
+            "",
+        )
+        .unwrap();
         let graph = g.clone();
         // Promote, promote, rename + range + section, reorder, remove: one undo step each.
         let mut states = vec![vec![]];
@@ -787,6 +847,7 @@ mod tests {
             h.apply_in(
                 &mut g,
                 &mut promoted,
+                &mut None,
                 Action::SetPromoted {
                     old,
                     new: next.clone(),
@@ -800,11 +861,11 @@ mod tests {
         assert_eq!(g, graph, "slider edits leave the graph alone");
         assert_eq!(h.undo_label().as_deref(), Some("Remove slider"));
         for want in states.iter().rev().skip(1) {
-            assert!(h.undo_in(&mut g, &mut promoted).unwrap());
+            assert!(h.undo_in(&mut g, &mut promoted, &mut None).unwrap());
             assert_eq!(&promoted, want);
         }
         for want in states.iter().skip(1) {
-            assert!(h.redo_in(&mut g, &mut promoted).unwrap());
+            assert!(h.redo_in(&mut g, &mut promoted, &mut None).unwrap());
             assert_eq!(&promoted, want);
         }
         // The construction log round-trips through JSON and still replays the graph.
@@ -822,9 +883,78 @@ mod tests {
         let mut replayed = vec![];
         let mut rg = Graph::new();
         for e in &h.log {
-            apply_action(&mut rg, &mut replayed, &e.action).unwrap();
+            apply_action(&mut rg, &mut replayed, &mut None, &e.action).unwrap();
         }
         assert_eq!(&replayed, states.last().unwrap());
+    }
+
+    #[test]
+    fn material_edits_undo_redo_coalesce_and_round_trip_through_the_log() {
+        let mut g = Graph::new();
+        let a = node(&mut g, "a");
+        let mut h = History::new();
+        let (mut promoted, mut materials) = (vec![], None);
+        h.apply_in(
+            &mut g,
+            &mut promoted,
+            &mut materials,
+            Action::AddNode { node: a },
+            "",
+        )
+        .unwrap();
+        let graph = g.clone();
+        let starter = Materials::starter();
+        let set = |old: &Option<Materials>, new: Option<Materials>| Action::SetMaterials {
+            old: old.clone(),
+            new,
+        };
+        let a1 = set(&materials, Some(starter.clone()));
+        assert!(!a1.is_cosmetic(), "the preview changes");
+        h.apply_in(&mut g, &mut promoted, &mut materials, a1, "")
+            .unwrap();
+        assert_eq!(h.undo_label().as_deref(), Some("Use a material"));
+        // A tiling drag: three edits, one step and one log entry.
+        for t in [5.0, 6.0, 7.0] {
+            let mut m = materials.clone().unwrap();
+            m.layers[0].tiling_m = t;
+            let a = set(&materials, Some(m));
+            h.apply_in(&mut g, &mut promoted, &mut materials, a, "")
+                .unwrap();
+        }
+        assert_eq!(h.log.len(), 3);
+        let mut added = materials.clone().unwrap();
+        added
+            .layers
+            .push(crate::material::MaterialLayer::new("Mud"));
+        let a = set(&materials, Some(added.clone()));
+        h.apply_in(&mut g, &mut promoted, &mut materials, a, "")
+            .unwrap();
+        assert_eq!(h.undo_label().as_deref(), Some("Add material layer"));
+        assert_eq!(g, graph, "material edits leave the graph alone");
+        assert!(h.undo_in(&mut g, &mut promoted, &mut materials).unwrap());
+        assert_eq!(materials.as_ref().unwrap().layers[0].tiling_m, 7.0);
+        assert!(h.undo_in(&mut g, &mut promoted, &mut materials).unwrap());
+        assert_eq!(materials, Some(starter));
+        assert!(h.undo_in(&mut g, &mut promoted, &mut materials).unwrap());
+        assert_eq!(materials, None);
+        while h.redo_in(&mut g, &mut promoted, &mut materials).unwrap() {}
+        assert_eq!(materials.as_ref(), Some(&added));
+        for e in &h.log {
+            let s = serde_json::to_string(e).unwrap();
+            assert_eq!(&serde_json::from_str::<LogEntry>(&s).unwrap(), e, "{s}");
+        }
+        assert!(
+            serde_json::to_string(&h.log[1])
+                .unwrap()
+                .contains(r#""op":"set_materials""#)
+        );
+        let mut replayed = None;
+        let mut rg = Graph::new();
+        for e in &h.log {
+            apply_action(&mut rg, &mut vec![], &mut replayed, &e.action).unwrap();
+        }
+        assert_eq!(replayed, Some(added));
+        assert_eq!(rg, graph);
     }
 
     #[test]

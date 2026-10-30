@@ -246,6 +246,36 @@ mod tests {
     }
 
     #[test]
+    fn every_scene_has_no_material_and_its_files_ignore_one() {
+        const FILES: [&str; 4] = [
+            "project.toml",
+            "graph.toml",
+            "promoted.toml",
+            "history.jsonl",
+        ];
+        for s in all_scenes() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut p = build_scene(s.slug, dir.path()).unwrap();
+            assert!(p.materials.is_none(), "{}", s.slug);
+            p.save(dir.path()).unwrap();
+            assert!(!dir.path().join("materials.toml").exists(), "{}", s.slug);
+            assert!(!dir.path().join("materials").exists(), "{}", s.slug);
+            let read = || FILES.map(|f| std::fs::read(dir.path().join(f)).unwrap());
+            let plain = read();
+            // Adding a material touches only materials.toml and materials/; removing it again
+            // leaves the project files exactly as they were.
+            p.materials = Some(tir_core::Materials::starter());
+            p.save(dir.path()).unwrap();
+            assert!(dir.path().join("materials.toml").exists());
+            assert_eq!(read(), plain, "{}", s.slug);
+            p.materials = None;
+            p.save(dir.path()).unwrap();
+            assert!(!dir.path().join("materials.toml").exists());
+            assert_eq!(read(), plain, "{}", s.slug);
+        }
+    }
+
+    #[test]
     fn every_scene_slider_has_a_section_and_pattern_is_the_seed() {
         use tir_core::Section;
         let reg = tir_nodes::shared_registry();

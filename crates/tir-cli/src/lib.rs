@@ -8,6 +8,7 @@ use tir_core::{CancelToken, CookTarget, Engine, NodeId, ParamValue, Value};
 use tir_project::Project;
 
 pub mod layers;
+pub mod materials;
 pub mod memory;
 pub mod snapshot;
 pub mod water;
@@ -69,25 +70,36 @@ pub fn parse_override(s: &str) -> Result<(NodeId, String, ParamValue)> {
     Ok((NodeId(id), param.trim().to_string(), v))
 }
 
-/// What a build cooks: the result node, the colour preview node if any, and every node whose
-/// outputs the build reads (result first, then the paint-layer sources).
-fn build_request(
-    graph: &tir_core::Graph,
-    engine: &Engine,
-    layers: bool,
-) -> Result<(NodeId, Option<NodeId>, Vec<NodeId>)> {
-    let out_node = graph.result_node().context("the graph has no nodes")?;
-    let colour_node = graph.topo_order().into_iter().rev().find(|id| {
+/// The node whose first output is the colour preview: the last one in the graph.
+pub fn colour_node(graph: &tir_core::Graph, engine: &Engine) -> Option<NodeId> {
+    graph.topo_order().into_iter().rev().find(|id| {
         let n = &graph.nodes[id];
         engine.registry.schema(&n.type_id).is_some_and(|s| {
             s.outputs
                 .first()
                 .is_some_and(|o| o.kind == tir_core::DataKind::Colour)
         })
-    });
+    })
+}
+
+/// What a build cooks: the result node, the colour preview node if any, and every node whose
+/// outputs the build reads (result first, then the paint-layer sources and the material's
+/// graph masks).
+fn build_request(
+    graph: &tir_core::Graph,
+    engine: &Engine,
+    layers: bool,
+    materials: Option<&tir_core::Materials>,
+) -> Result<(NodeId, Option<NodeId>, Vec<NodeId>)> {
+    let out_node = graph.result_node().context("the graph has no nodes")?;
+    let colour_node = colour_node(graph, engine);
     let mut nodes = vec![out_node];
     if layers {
         nodes.extend(layers::layer_sources(graph, colour_node));
+        if let Some(m) = materials {
+            nodes.extend(materials::mask_sources(graph, m));
+        }
+        nodes.dedup();
     }
     Ok((out_node, colour_node, nodes))
 }
@@ -99,7 +111,7 @@ pub fn estimate_build_bytes(
     res: u32,
     layers: bool,
 ) -> Result<u64> {
-    let (_, colour_node, mut nodes) = build_request(graph, engine, layers)?;
+    let (_, colour_node, mut nodes) = build_request(graph, engine, layers, None)?;
     nodes.extend(colour_node);
     let layer_count = if layers {
         tir_nodes::colour::SURFACE_LAYERS.len() as u64 + 2
@@ -159,7 +171,8 @@ pub fn build(
     let target = CookTarget::square(opts.res, project.meta.extent);
     // One cook for the height, the paint-layer sources and the colour preview: at full size
     // the cache holds only a few fields, and separate cooks would run the erosion again.
-    let (out_node, colour_node, nodes) = build_request(&graph, engine, opts.layers)?;
+    let (out_node, colour_node, nodes) =
+        build_request(&graph, engine, opts.layers, project.materials.as_ref())?;
     let dir = project.dir.as_deref();
     let (mut cooked, stats) = match colour_node {
         Some(cn) => {
@@ -207,7 +220,16 @@ pub fn build(
         &project.meta.ue.edit_layer,
     );
     if opts.layers {
-        let images = layers::paint_layers(&graph, engine, &cooked, colour_node, height)?;
+        // A material's layers replace the surface model's; its extra masks still go.
+        let images = match &project.materials {
+            Some(m) => {
+                let surface = layers::surface_layers(&graph, engine, &cooked, colour_node, height)?;
+                let w = materials::weights(m, &surface, &cooked, height.data.len());
+                imp.material = Some(materials::export(m, dir, &opts.out)?);
+                materials::paint_layers(m, &w, surface)
+            }
+            None => layers::paint_layers(&graph, engine, &cooked, colour_node, height)?,
+        };
         for l in images {
             let file = format!("{base}.layer-{}.png", l.name);
             tir_io::export_gray8(height.w, height.h, &l.bytes, &opts.out.join(&file))?;

@@ -1382,6 +1382,17 @@ pub fn describe(a: &Action) -> String {
             new.id.0,
             new.name
         ),
+        Action::SetMaterials { new, .. } => match new {
+            Some(m) => format!(
+                "material: {}",
+                m.layers
+                    .iter()
+                    .map(|l| l.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            None => "material: none".into(),
+        },
     }
 }
 
@@ -1590,6 +1601,16 @@ mod tests {
         };
         assert_eq!(describe(&a), "sliders: Erosion age (node 4.age)");
         assert_eq!(describe(&a.invert()), "sliders: none");
+    }
+
+    #[test]
+    fn describes_material_edits() {
+        let a = Action::SetMaterials {
+            old: None,
+            new: Some(tir_core::Materials::starter()),
+        };
+        assert_eq!(describe(&a), "material: Grass, Rock, Snow");
+        assert_eq!(describe(&a.invert()), "material: none");
     }
 
     #[test]

@@ -61,6 +61,7 @@ sharpness = 0.5                # height blend contrast, 0..1
 ```json
 "material": {
   "version": 1,
+  "normal_convention": "directx",
   "layers": [
     { "name": "Grass", "albedo": "tex-3f2a….jpg", "normal": "tex-91c0….png", "roughness": null,
       "tiling_m": 4.0, "tint": [1,1,1], "roughness_scale": 1.0, "blend": "weight", "sharpness": 0.5,
@@ -71,6 +72,11 @@ sharpness = 0.5                # height blend contrast, 0..1
 
 - Texture files are written into the push folder, named by content hash (`tex-<sha256-16>.<ext>`). Unreal imports a hash once and reuses it after that.
 - Every material layer name is also a weight-blended paint layer in the same push. `fallback` is the mean albedo colour, used when a layer has no albedo.
+- `version` is exactly 1; Unreal refuses any other version.
+- **`fallback` is sRGB (0–1)**, as a colour picker shows it; Unreal converts it to linear (^2.2). `tint` stays linear.
+- **`normal_convention`** is one field for the whole material: `"directx"` (the default when absent) or `"opengl"`, for which Unreal flips the green channel. Tír writes `"directx"`: the starter normals are DirectX already, and a student's own normal map is sent as it is.
+- Texture file names match `tex-<stem>.(png|jpg|jpeg|tga)`, the stem being letters, digits, `-` and `_`. Tír only accepts textures with those extensions.
+- A generated sample of the whole sidecar is `docs/spikes/ue-headless/material_sidecar_sample.json` (test `crates/tir-cli/tests/materials.rs`; `TIR_BLESS=1` rewrites it). Its textures are the starter files in `assets/materials/starter/`, named by the first 16 hex digits of their SHA-256.
 
 ## Unreal side (`tir_import.py`)
 
@@ -124,7 +130,7 @@ A **Material** panel, opened from the View menu and the "Send to Unreal" window.
 ## Starter pack
 
 - Three CC0 texture sets from Poly Haven (polyhaven.com, CC0, no attribution required; we credit them anyway): a grass or meadow ground, a grey rock face, and snow.
-- Each is 1K and has colour (JPG), normal (PNG, OpenGL convention converted for Unreal if needed) and roughness (JPG). Total under 8 MB.
+- Each has colour (JPG, 1K), normal (PNG) and roughness (JPG, 1K). Total under 8 MB, so the normal maps are 512² 8-bit PNGs, taken from Poly Haven's DirectX variant (`nor_dx`) and renormalised after downscaling; no green flip is needed for Unreal.
 - They go in `assets/materials/starter/`, with a `LICENSE-CC0.txt` and a `CREDITS.md` naming each source page.
 - They are embedded in the app (`include_bytes!`), as the thumbnails are. The app stays fully offline; the pack is fetched once during development only.
 

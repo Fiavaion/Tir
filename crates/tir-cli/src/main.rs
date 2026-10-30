@@ -49,6 +49,10 @@ enum Cmd {
         /// Skip the material-layer weightmaps (`<name>.layer-<layer>.png`).
         #[arg(long)]
         no_layers: bool,
+        /// Use the starter landscape material (grass, rock, snow) when the project has no
+        /// materials.toml.
+        #[arg(long)]
+        starter_material: bool,
         /// Build even when the size looks too big for this computer's memory.
         #[arg(long)]
         ignore_memory: bool,
@@ -69,6 +73,10 @@ enum Cmd {
         /// Send the height only, without the material layers (paint-layer weightmaps).
         #[arg(long)]
         no_layers: bool,
+        /// Use the starter landscape material (grass, rock, snow) when the project has no
+        /// materials.toml.
+        #[arg(long)]
+        starter_material: bool,
     },
     /// Ask the running Unreal editor for its landscape heights (answered through the bridge;
     /// read with an Unreal Landscape In node or `tir pull-show`).
@@ -271,9 +279,13 @@ fn main() -> Result<()> {
             cpu,
             name,
             no_layers,
+            starter_material,
             ignore_memory,
         } => {
-            let p = Project::load(&project)?;
+            let mut p = Project::load(&project)?;
+            if starter_material && p.materials.is_none() {
+                p.materials = Some(tir_core::Materials::starter());
+            }
             let mut engine = make_engine(cpu);
             // One build per process: the build keeps what it needs, a cache would only hold
             // full-size copies of fields nobody reads again.
@@ -326,8 +338,12 @@ fn main() -> Result<()> {
             layer,
             fit,
             no_layers,
+            starter_material,
         } => {
-            let p = Project::load(&project)?;
+            let mut p = Project::load(&project)?;
+            if starter_material && p.materials.is_none() {
+                p.materials = Some(tir_core::Materials::starter());
+            }
             let mut engine = make_engine(false);
             engine.budget_bytes = 0; // one build per process, as in `build`
             let (node_layer, node_res) =

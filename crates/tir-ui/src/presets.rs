@@ -185,7 +185,7 @@ fn copy_dir(from: &Path, to: &Path, skip: &[&str], overwrite: bool) -> Result<()
 /// Copy `lessons/` and `assets/` (with any folders inside them) from `from` into the project
 /// folder `dir`, without overwriting anything already there.
 fn copy_staged(from: &Path, dir: &Path) -> Result<()> {
-    for sub in ["lessons", "assets"] {
+    for sub in ["lessons", "assets", "materials"] {
         if from.join(sub).is_dir() {
             copy_dir(&from.join(sub), &dir.join(sub), &[], false)?;
         }

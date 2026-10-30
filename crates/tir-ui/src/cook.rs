@@ -27,6 +27,14 @@ pub struct CookRequest {
     pub coarse_res: Option<u32>,
     /// The selected group's mask to show in the Mask view, cooked beside the result.
     pub mask_overlay: Option<crate::masks_ui::MaskOverlay>,
+    /// The project's landscape material: its blended mean colours replace the colour node's.
+    pub material: Option<MaterialRequest>,
+}
+
+pub struct MaterialRequest {
+    pub materials: tir_core::Materials,
+    /// Layer whose weight to send back for "Show on terrain".
+    pub show: Option<usize>,
 }
 
 pub struct CookResponse {
@@ -38,6 +46,8 @@ pub struct CookResponse {
     pub water: Option<Value>,
     /// The effective mask of `CookRequest::mask_overlay`.
     pub mask: Option<Arc<Field>>,
+    /// The weight of the material layer `MaterialRequest::show`.
+    pub material_mask: Option<Arc<Field>>,
     pub millis: f64,
     /// True for the quick low-resolution pass; the full result follows with the same `rev`.
     pub partial: bool,
@@ -117,13 +127,32 @@ impl CookWorker {
                             let px_per_metre = target.w as f32 / target.extent.size_m[0];
                             crate::masks_ui::effective_mask(v, o, px_per_metre).map(Arc::new)
                         });
-                        Some((result, stats, colour, water, mask))
+                        // A material paints the preview with its layers' mean colours.
+                        let mut colour = colour;
+                        let mut material_mask = None;
+                        if let (Some(mr), Ok(v)) = (&req.material, &result)
+                            && let Some(h) = v.first().and_then(|v| v.field())
+                            && let Ok(pv) = tir_cli::materials::preview(
+                                &req.graph,
+                                &engine,
+                                &mr.materials,
+                                req.colour_node,
+                                h,
+                                target,
+                                &token,
+                                req.project_dir.as_deref(),
+                            )
+                        {
+                            colour = Some(Value::Colour(pv.colour));
+                            material_mask = mr.show.and_then(|i| pv.weights.get(i).cloned());
+                        }
+                        Some((result, stats, colour, water, (mask, material_mask)))
                     };
                     if let Some(c) = req.coarse_res.filter(|&c| c < req.target.w) {
                         let coarse = CookTarget::square(c, req.target.extent);
                         match pass(&coarse) {
                             None => continue,
-                            Some((result, stats, colour, water, mask)) => {
+                            Some((result, stats, colour, water, (mask, material_mask))) => {
                                 let _ = resp_tx.send(CookResponse {
                                     rev: req.rev,
                                     result,
@@ -132,13 +161,16 @@ impl CookWorker {
                                     colour,
                                     water,
                                     mask,
+                                    material_mask,
                                     millis: t0.elapsed().as_secs_f64() * 1000.0,
                                     partial: true,
                                 });
                             }
                         }
                     }
-                    let Some((result, stats, colour, water, mask)) = pass(&req.target) else {
+                    let Some((result, stats, colour, water, (mask, material_mask))) =
+                        pass(&req.target)
+                    else {
                         continue;
                     };
                     let millis = t0.elapsed().as_secs_f64() * 1000.0;
@@ -163,6 +195,7 @@ impl CookWorker {
                         colour,
                         water,
                         mask,
+                        material_mask,
                         millis,
                         partial: false,
                     });

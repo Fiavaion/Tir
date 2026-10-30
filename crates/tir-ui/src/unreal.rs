@@ -186,8 +186,24 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                 &mut app.unreal.fit,
                 "Fit the landscape to the terrain (moves and scales the Landscape actor)",
             );
-            ui.checkbox(&mut app.unreal.layers, "Send material layers")
-                .on_hover_text("Grass, rock, snow, sand… as landscape paint layers, from this graph's surface colours");
+            let layers_help = match &app.core.project.materials {
+                Some(m) => format!(
+                    "The material's {} layers, their textures and the paint layers that place them",
+                    m.layers.len()
+                ),
+                None => "Grass, rock, snow, sand… as landscape paint layers, from this graph's surface colours".into(),
+            };
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut app.unreal.layers, "Send material layers")
+                    .on_hover_text(layers_help);
+                if ui
+                    .button("Material…")
+                    .on_hover_text("Choose the landscape material's layers and textures")
+                    .clicked()
+                {
+                    app.materials.open = true;
+                }
+            });
             ui.checkbox(&mut app.unreal.auto, "Send after every change");
             ui.horizontal(|ui| {
                 let busy = app.unreal.busy();

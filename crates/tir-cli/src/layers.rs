@@ -65,6 +65,21 @@ pub fn paint_layers(
     colour_node: Option<NodeId>,
     height: &Field,
 ) -> Result<Vec<LayerImage>> {
+    let mut layers = surface_layers(graph, engine, cooked, colour_node, height)?;
+    // A layer that is nowhere would only clutter the landscape's layer list.
+    layers.retain(|l| l.bytes.iter().any(|&b| b > 0));
+    Ok(layers)
+}
+
+/// [`paint_layers`] before empty layers are dropped: the surface model's weight-blended
+/// layers, then its extra masks.
+pub fn surface_layers(
+    graph: &Graph,
+    engine: &Engine,
+    cooked: &HashMap<NodeId, Vec<Value>>,
+    colour_node: Option<NodeId>,
+    height: &Field,
+) -> Result<Vec<LayerImage>> {
     let cook_input = |node: NodeId, pin: u16| -> Result<Option<std::sync::Arc<Field>>> {
         let Some(w) = graph.input_wire(PinRef { node, pin }) else {
             return Ok(None);
@@ -85,7 +100,7 @@ pub fn paint_layers(
             })
             .collect()
     };
-    let mut layers = match surface_node(graph, colour_node) {
+    Ok(match surface_node(graph, colour_node) {
         Some(id) if graph.nodes[&id].type_id == "splat_mixer" => {
             let v = cooked.get(&id).context("splat mixer was not cooked")?;
             let masks: Vec<Vec<u8>> = v
@@ -141,10 +156,7 @@ pub fn paint_layers(
                 None,
             ),
         ),
-    };
-    // A layer that is nowhere would only clutter the landscape's layer list.
-    layers.retain(|l| l.bytes.iter().any(|&b| b > 0));
-    Ok(layers)
+    })
 }
 
 #[cfg(test)]

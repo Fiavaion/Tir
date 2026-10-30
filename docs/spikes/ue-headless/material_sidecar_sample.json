@@ -1,0 +1,119 @@
+{
+  "attribution": [],
+  "encoding": "linear16",
+  "extent": {
+    "origin_m": [
+      0.0,
+      0.0
+    ],
+    "size_m": [
+      2000.0,
+      2000.0
+    ]
+  },
+  "format": "png16",
+  "generator": "tir",
+  "height": 33,
+  "height_max_m": 1500.0,
+  "height_min_m": 187.44581604003906,
+  "metres_per_pixel": 60.60606002807617,
+  "ue": {
+    "edit_layer": "Tir",
+    "height_max_m": 1500.0,
+    "height_min_m": 187.44581604003903,
+    "layers": [
+      {
+        "file": "terrain.layer-Grass.png",
+        "name": "Grass",
+        "weight_blend": true
+      },
+      {
+        "file": "terrain.layer-Rock.png",
+        "name": "Rock",
+        "weight_blend": true
+      },
+      {
+        "file": "terrain.layer-Snow.png",
+        "name": "Snow",
+        "weight_blend": true
+      }
+    ],
+    "layout": {
+      "components_per_side": 4,
+      "quads_per_section": 63,
+      "sections_per_component": 2,
+      "vertices": 505
+    },
+    "location_z_cm": 84372.2890625,
+    "material": {
+      "layers": [
+        {
+          "albedo": "tex-cfa40bc9d9417d18.jpg",
+          "blend": "weight",
+          "fallback": [
+            0.6020011901855469,
+            0.5218480229377747,
+            0.360556960105896
+          ],
+          "name": "Grass",
+          "normal": "tex-6ef9f8dca07ea1dc.png",
+          "roughness": "tex-0c2a1d91aacb8e54.jpg",
+          "roughness_scale": 1.0,
+          "sharpness": 0.5,
+          "tiling_m": 4.0,
+          "tint": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        {
+          "albedo": "tex-0b5f0418eb1e6861.jpg",
+          "blend": "height",
+          "fallback": [
+            0.4652334451675415,
+            0.4229733347892761,
+            0.37037354707717896
+          ],
+          "name": "Rock",
+          "normal": "tex-bfeb600e05ba714b.png",
+          "roughness": "tex-e98b9c8ffb35513b.jpg",
+          "roughness_scale": 1.0,
+          "sharpness": 0.5,
+          "tiling_m": 8.0,
+          "tint": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        {
+          "albedo": "tex-523a4e69c90b96d7.jpg",
+          "blend": "weight",
+          "fallback": [
+            0.6492505073547363,
+            0.6488759517669678,
+            0.6565919518470764
+          ],
+          "name": "Snow",
+          "normal": "tex-b643b1a43a0ebad8.png",
+          "roughness": "tex-b6dea8039ac2a5be.jpg",
+          "roughness_scale": 1.0,
+          "sharpness": 0.5,
+          "tiling_m": 6.0,
+          "tint": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      ],
+      "normal_convention": "directx",
+      "version": 1
+    },
+    "raw_zero_m": 843.722900390625,
+    "xy_scale": 396.8253784179687,
+    "z_scale": 256.3838806152344
+  },
+  "width": 33
+}

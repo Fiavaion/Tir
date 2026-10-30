@@ -93,6 +93,52 @@ pub struct UeImport {
     /// Paint-layer weightmaps written next to the heightmap (none when not exported).
     #[serde(default)]
     pub layers: Vec<PaintLayer>,
+    /// The landscape material to build from the paint layers, when the project has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<MaterialSpec>,
+}
+
+/// Version of the `material` block; Unreal refuses a newer one with a plain message.
+pub const MATERIAL_SPEC_VERSION: u32 = 1;
+
+/// The landscape material in a push (the Tír ⇄ Unreal contract in `docs/build/MATERIALS-PLAN.md`).
+/// Every layer name is also a weight-blended paint layer of the same push.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaterialSpec {
+    pub version: u32,
+    /// "directx" (green down, Unreal's own) or "opengl" (Unreal flips green).
+    #[serde(default = "directx")]
+    pub normal_convention: String,
+    pub layers: Vec<MaterialLayerSpec>,
+}
+
+/// Normal maps Tír sends are in Unreal's own (DirectX) convention.
+pub const NORMAL_CONVENTION: &str = "directx";
+
+fn directx() -> String {
+    NORMAL_CONVENTION.into()
+}
+
+/// Texture files Unreal's side imports.
+pub const TEXTURE_EXTENSIONS: [&str; 4] = ["png", "jpg", "jpeg", "tga"];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MaterialLayerSpec {
+    pub name: String,
+    /// Texture files in the push folder, named `tex-<first 16 hex of sha256>.<ext>`.
+    pub albedo: Option<String>,
+    /// DirectX convention (green down), as Unreal expects.
+    pub normal: Option<String>,
+    pub roughness: Option<String>,
+    /// Metres one texture repeat covers.
+    pub tiling_m: f32,
+    /// Linear RGB.
+    pub tint: [f32; 3],
+    pub roughness_scale: f32,
+    pub blend: tir_core::Blend,
+    pub sharpness: f32,
+    /// Mean albedo colour, sRGB 0..1 (before the tint); the colour to use without textures.
+    pub fallback: [f32; 3],
 }
 
 /// One paint layer (weightmap) for the landscape material: an 8-bit greyscale PNG the size of
@@ -130,6 +176,7 @@ pub fn plan_import(
         raw_zero_m: mid,
         edit_layer: edit_layer.to_string(),
         layers: Vec::new(),
+        material: None,
     }
 }
 
@@ -191,6 +238,39 @@ Check: the landscape should span {span:.0} m on each side and rise {range:.2} m 
         span = imp.xy_scale / 100.0 * (l.vertices - 1) as f32,
         range = imp.height_max_m - imp.height_min_m,
         layers = layers_section(&imp.layers),
+    ) + &material_section(imp.material.as_ref())
+}
+
+/// The material part of the cheat sheet; empty when the push has no material.
+fn material_section(m: Option<&MaterialSpec>) -> String {
+    let Some(m) = m else {
+        return String::new();
+    };
+    let rows: String = m
+        .layers
+        .iter()
+        .map(|l| {
+            let tex = |t: &Option<String>| t.as_deref().map_or("none".into(), |f| format!("`{f}`"));
+            format!(
+                "- **{}**: colour {}, normal {}, roughness {}; repeats every {:.2} m\n",
+                l.name,
+                tex(&l.albedo),
+                tex(&l.normal),
+                tex(&l.roughness),
+                l.tiling_m
+            )
+        })
+        .collect();
+    format!(
+        "\n## Landscape material\n\n\
+This push carries a landscape material with {n} layer(s), one per paint layer above:\n\n{rows}\n\
+**With the Tír bridge** a base material `M_TirLandscape_…` and an instance `MI_Tir_<landscape>` are \
+built in `/Game/Tir/Materials/` and given to the landscape. Change tiling, tint, roughness or \
+sharpness on the instance in Unreal: Tír keeps your values when it sends again.\n\n\
+**By hand:** import the textures (normal maps are DirectX style; set roughness maps to linear, not \
+sRGB), then in your landscape material give each layer a Landscape Layer Blend input with the same \
+name, sampling its textures with Landscape Layer Coords at the tiling above.\n",
+        n = m.layers.len(),
     )
 }
 
@@ -327,6 +407,26 @@ mod tests {
         let s = cheat_sheet(&i, "t.png");
         assert!(s.contains("## Material layers") && s.contains("`t.layer-Grass.png`"));
         assert!(s.contains("Extra masks") && s.contains("**Flow**"));
+        assert!(!s.contains("Landscape material"));
+        i.material = Some(MaterialSpec {
+            version: MATERIAL_SPEC_VERSION,
+            normal_convention: NORMAL_CONVENTION.into(),
+            layers: vec![MaterialLayerSpec {
+                name: "Grass".into(),
+                albedo: Some("tex-0123456789abcdef.jpg".into()),
+                normal: None,
+                roughness: None,
+                tiling_m: 4.0,
+                tint: [1.0; 3],
+                roughness_scale: 1.0,
+                blend: tir_core::Blend::Weight,
+                sharpness: 0.5,
+                fallback: [0.2, 0.3, 0.1],
+            }],
+        });
+        let s = cheat_sheet(&i, "t.png");
+        assert!(s.contains("## Landscape material") && s.contains("`tex-0123456789abcdef.jpg`"));
+        assert!(s.contains("every 4.00 m"), "{s}");
         // Sidecars written before paint layers existed still read.
         let mut old = serde_json::to_value(imp()).unwrap();
         old.as_object_mut().unwrap().remove("layers");

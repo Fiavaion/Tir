@@ -6,6 +6,7 @@ mod cook;
 mod groups_ui;
 mod learn;
 mod masks_ui;
+mod materials_ui;
 mod panels;
 mod picker;
 mod presets;
@@ -262,7 +263,8 @@ fn edits_in_place(a: &Action) -> bool {
         Action::SetParam { .. }
         | Action::MoveNode { .. }
         | Action::SetNote { .. }
-        | Action::SetPromoted { .. } => true,
+        | Action::SetPromoted { .. }
+        | Action::SetMaterials { .. } => true,
         // Moving a group: the canvas has already moved it.
         Action::SetGroup { old, new } => {
             let mut moved = old.clone();
@@ -360,7 +362,7 @@ impl Core {
         let p = &mut self.project;
         match p
             .history
-            .apply_in(&mut p.graph, &mut p.promoted, action, "")
+            .apply_in(&mut p.graph, &mut p.promoted, &mut p.materials, action, "")
         {
             Ok(()) => {
                 self.edits += 1;
@@ -377,7 +379,10 @@ impl Core {
 
     pub fn undo(&mut self) {
         let p = &mut self.project;
-        if let Ok(true) = p.history.undo_in(&mut p.graph, &mut p.promoted) {
+        if let Ok(true) = p
+            .history
+            .undo_in(&mut p.graph, &mut p.promoted, &mut p.materials)
+        {
             self.after_undo_or_redo();
         }
     }
@@ -404,7 +409,10 @@ impl Core {
 
     pub fn redo(&mut self) {
         let p = &mut self.project;
-        if let Ok(true) = p.history.redo_in(&mut p.graph, &mut p.promoted) {
+        if let Ok(true) = p
+            .history
+            .redo_in(&mut p.graph, &mut p.promoted, &mut p.materials)
+        {
             self.after_undo_or_redo();
         }
     }
@@ -428,6 +436,18 @@ impl Core {
         }
         self.apply(Action::SetPromoted {
             old: self.project.promoted.clone(),
+            new,
+        });
+    }
+
+    /// Replace the landscape material as one undo step (a drag of one setting merges into
+    /// one); nothing happens when it is unchanged.
+    pub fn set_materials(&mut self, new: Option<tir_core::Materials>) {
+        if new == self.project.materials {
+            return;
+        }
+        self.apply(Action::SetMaterials {
+            old: self.project.materials.clone(),
             new,
         });
     }
@@ -537,6 +557,9 @@ pub struct TirApp {
     /// The selected group's mask for the Mask view, and what it was cooked for.
     group_mask: Option<Arc<tir_core::Field>>,
     mask_overlay: Option<masks_ui::MaskOverlay>,
+    /// The Material panel, and the weight of the layer it shows on the terrain.
+    materials: materials_ui::MaterialsState,
+    material_mask: Option<Arc<tir_core::Field>>,
     /// View ▸ Outliner (Advanced).
     show_outliner: bool,
     viewport: viewport::ViewportWidget,
@@ -612,6 +635,8 @@ impl TirApp {
             water_result: None,
             group_mask: None,
             mask_overlay: None,
+            materials: materials_ui::MaterialsState::default(),
+            material_mask: None,
             show_outliner: false,
             viewport,
             show_graph: standard,
@@ -721,6 +746,15 @@ impl TirApp {
             water_node,
             coarse_res: (self.preview_res > 256).then_some(256),
             mask_overlay: self.mask_overlay.clone(),
+            material: self
+                .core
+                .project
+                .materials
+                .clone()
+                .map(|materials| cook::MaterialRequest {
+                    materials,
+                    show: self.materials.shown_layer(),
+                }),
         });
     }
 
@@ -765,6 +799,7 @@ impl TirApp {
                     };
                     self.water_result = resp.water.as_ref().and_then(|v| v.field().cloned());
                     self.group_mask = resp.mask;
+                    self.material_mask = resp.material_mask;
                     self.result = Some(v);
                     self.viewport.dirty = true;
                     self.core.status.clear();
@@ -1101,8 +1136,10 @@ impl eframe::App for TirApp {
                     .as_ref()
                     .and_then(|v| v.first())
                     .and_then(|v| v.field().cloned());
-                // The selected group's mask when it has one, else the result's own.
+                // A material layer shown on the terrain, else the selected group's mask when it
+                // has one, else the result's own.
                 let mask = match &self.mask_overlay {
+                    _ if self.materials.shown_layer().is_some() => self.material_mask.clone(),
                     Some(_) => self.group_mask.clone(),
                     None => self
                         .result
@@ -1122,6 +1159,7 @@ impl eframe::App for TirApp {
             });
         panels::build_window(self, &ctx);
         unreal::window(self, &ctx);
+        materials_ui::window(self, &ctx);
         picker::show(self, &ctx);
         presets::show(self, &ctx);
         self.confirm_replace_modal(&ctx);

@@ -6,6 +6,8 @@
 //!   project.toml    metadata, units, extent, UE target, attribution
 //!   graph.toml      nodes (stable ids), params, wires
 //!   promoted.toml   Simple-view sliders
+//!   materials.toml  optional landscape material for Unreal (absent: none)
+//!   materials/      texture files the material uses
 //!   history.jsonl   construction log (append-only; compactable)
 //!   lessons/*.toml  optional lesson scripts (read by tir-learn)
 //!   assets/         imported images
@@ -16,7 +18,9 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tir_core::{Extent, Graph, Group, History, LogEntry, Node, NodeId, Wire};
-pub use tir_core::{Promoted, Section};
+pub use tir_core::{Materials, Promoted, Section};
+
+pub mod starter;
 
 pub const FORMAT_VERSION: u32 = 1;
 
@@ -225,7 +229,20 @@ pub struct Project {
     pub meta: ProjectMeta,
     pub graph: Graph,
     pub promoted: Vec<Promoted>,
+    /// The landscape material (`materials.toml`); `None` when the project has none.
+    pub materials: Option<Materials>,
     pub history: History,
+}
+
+/// Parse a `materials.toml` string; a file with no layers reads as no material.
+pub fn materials_from_toml(text: &str) -> Result<Option<Materials>> {
+    let m: Materials = toml::from_str(text).context("materials.toml")?;
+    Ok(m.sanitised())
+}
+
+/// The `materials.toml` text for `m`.
+pub fn materials_to_toml(m: &Materials) -> Result<String> {
+    Ok(toml::to_string_pretty(m)?)
 }
 
 impl Project {
@@ -276,6 +293,16 @@ impl Project {
         std::fs::write(dir.join("graph.toml"), self.graph_toml()?)?;
         std::fs::write(dir.join("promoted.toml"), self.promoted_toml()?)?;
         std::fs::write(dir.join("history.jsonl"), self.history_jsonl()?)?;
+        let mat = dir.join("materials.toml");
+        match &self.materials {
+            Some(m) => {
+                std::fs::write(&mat, materials_to_toml(m)?)?;
+                starter::install(dir, m)?;
+            }
+            // Removing the material removes its file; the textures stay in materials/.
+            None if mat.exists() => std::fs::remove_file(&mat)?,
+            None => {}
+        }
         self.dir = Some(dir.to_path_buf());
         Ok(())
     }
@@ -292,6 +319,10 @@ impl Project {
             Ok(s) => toml::from_str(&s).context("promoted.toml")?,
             Err(_) => PromotedDoc::default(),
         };
+        let materials = match std::fs::read_to_string(dir.join("materials.toml")) {
+            Ok(s) => materials_from_toml(&s)?,
+            Err(_) => None,
+        };
         let mut history = History::new();
         if let Ok(s) = std::fs::read_to_string(dir.join("history.jsonl")) {
             // A torn or hand-edited line must not lock the student out of their project.
@@ -306,6 +337,7 @@ impl Project {
             meta,
             graph: graph.into(),
             promoted: promoted.sliders,
+            materials,
             history,
         })
     }
@@ -558,6 +590,75 @@ mod tests {
         let mut q = q;
         q.history.apply(&mut q.graph, un).unwrap();
         assert_eq!(q.graph_toml().unwrap(), sample().graph_toml().unwrap());
+    }
+
+    #[test]
+    fn materials_round_trip_and_are_absent_until_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.save(dir.path()).unwrap();
+        assert!(!dir.path().join("materials.toml").exists());
+        assert!(!dir.path().join("materials").exists());
+        let mut m = Materials::starter();
+        m.layers[2].mask = tir_core::LayerMask::Node {
+            node: NodeId(2),
+            pin: 1,
+        };
+        m.layers[1].blend = tir_core::Blend::Height;
+        m.layers[0].tint = [0.9, 1.0, 0.8];
+        p.materials = Some(m.clone());
+        p.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("materials.toml")).unwrap();
+        assert!(
+            text.contains("[[layer]]") && text.contains("tiling_m = 4.0"),
+            "{text}"
+        );
+        assert!(text.contains("blend = \"height\""), "{text}");
+        // The starter textures were copied in on first use.
+        for (_, _, path) in tir_core::material::STARTER_TEXTURES {
+            assert!(dir.path().join(path).is_file(), "{path}");
+        }
+        let q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.materials, Some(m));
+        // Saving again gives the same text.
+        let mut q = q;
+        q.save(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("materials.toml")).unwrap(),
+            text
+        );
+        // The plan's hand-written form reads too.
+        let hand = r#"
+[[layer]]
+name = "Grass"
+mask = { surface = ["Grass", "Soil", "Riverbed", "Sand"] }
+albedo = "materials/grass_albedo.jpg"
+tiling_m = 4.0
+tint = [1.0, 1.0, 1.0]
+roughness_scale = 1.0
+blend = "weight"
+sharpness = 0.5
+
+[[layer]]
+name = "Cliffs"
+mask = { node = 12, pin = 0 }
+"#;
+        let h = materials_from_toml(hand).unwrap().unwrap();
+        assert_eq!(h.layers.len(), 2);
+        assert_eq!(
+            h.layers[1].mask,
+            tir_core::LayerMask::Node {
+                node: NodeId(12),
+                pin: 0
+            }
+        );
+        assert_eq!(h.layers[1].tiling_m, 4.0);
+        assert_eq!(materials_from_toml("").unwrap(), None);
+        // Removing the material removes the file.
+        q.materials = None;
+        q.save(dir.path()).unwrap();
+        assert!(!dir.path().join("materials.toml").exists());
+        assert_eq!(Project::load(dir.path()).unwrap().materials, None);
     }
 
     #[test]

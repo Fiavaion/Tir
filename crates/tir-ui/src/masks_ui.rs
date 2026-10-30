@@ -1017,6 +1017,7 @@ mod tests {
             water_node: None,
             coarse_res: None,
             mask_overlay: Some(o.clone()),
+            material: None,
         });
         let t0 = std::time::Instant::now();
         let resp = loop {
