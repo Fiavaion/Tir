@@ -19,25 +19,24 @@ pub fn kind_colour(k: DataKind) -> Color32 {
     }
 }
 
-/// Build the snarl for the level `view` shows (`None` = the whole graph): nodes at this level,
-/// a box for each collapsed group, a title bar for each expanded one, and the wires between
-/// them. Wires into or out of a collapsed group attach to its derived pins. `force` shows
-/// every group collapsed (Learning mode).
-pub fn build_snarl(
+/// Bring the snarl in line with the level `view` shows (`None` = the whole graph): nodes at
+/// this level, a box for each collapsed group, a title bar for each expanded one, and the
+/// wires between them. Wires into or out of a collapsed group attach to its derived pins.
+/// `force` shows every group collapsed (Learning mode).
+///
+/// Items still shown keep their snarl id, so the canvas selection stays on the same items, and
+/// take their position from the graph. New items are added before gone ones are removed, so no
+/// new item takes over the id of a removed (perhaps selected) one.
+pub fn update_snarl(
+    snarl: &mut Snarl<Item>,
     g: &Graph,
     view: Option<GroupId>,
     force: bool,
-) -> (
-    Snarl<Item>,
-    HashMap<Item, SId>,
-    HashMap<GroupId, groups_ui::DerivedPins>,
-) {
-    let mut s = Snarl::new();
-    let mut map: HashMap<Item, SId> = HashMap::new();
+) -> (HashMap<Item, SId>, HashMap<GroupId, groups_ui::DerivedPins>) {
+    let mut want: Vec<(Item, egui::Pos2)> = vec![];
     for (id, n) in &g.nodes {
         if groups_ui::node_rep(g, view, force, *id) == Rep::Node(*id) {
-            let item = Item::Node(*id);
-            map.insert(item, s.insert_node(egui::pos2(n.pos[0], n.pos[1]), item));
+            want.push((Item::Node(*id), egui::pos2(n.pos[0], n.pos[1])));
         }
     }
     let mut pins = HashMap::new();
@@ -50,10 +49,30 @@ pub fn build_snarl(
             Rep::Expanded(_) => Item::Header(*id),
             _ => continue,
         };
-        map.insert(
-            item,
-            s.insert_node(egui::pos2(grp.pos[0], grp.pos[1]), item),
-        );
+        want.push((item, egui::pos2(grp.pos[0], grp.pos[1])));
+    }
+    let have: HashMap<Item, SId> = snarl.node_ids().map(|(sid, item)| (*item, sid)).collect();
+    let mut map: HashMap<Item, SId> = HashMap::new();
+    for (item, pos) in want {
+        let sid = match have.get(&item) {
+            Some(&sid) => {
+                if let Some(info) = snarl.get_node_info_mut(sid) {
+                    info.pos = pos;
+                }
+                sid
+            }
+            None => snarl.insert_node(pos, item),
+        };
+        map.insert(item, sid);
+    }
+    for (item, sid) in have {
+        if !map.contains_key(&item) {
+            snarl.remove_node(sid);
+        }
+    }
+    let old_wires: Vec<(OutPinId, InPinId)> = snarl.wires().collect();
+    for (from, to) in old_wires {
+        snarl.disconnect(from, to);
     }
     let end = |p: PinRef, input: bool| -> Option<(Item, usize)> {
         match groups_ui::node_rep(g, view, force, p.node) {
@@ -76,7 +95,7 @@ pub fn build_snarl(
             continue;
         }
         if let (Some(a), Some(b)) = (map.get(&a), map.get(&b)) {
-            s.connect(
+            snarl.connect(
                 OutPinId {
                     node: *a,
                     output: ap,
@@ -88,26 +107,53 @@ pub fn build_snarl(
             );
         }
     }
-    (s, map, pins)
+    (map, pins)
 }
 
-/// Rebuild the snarl when the graph's structure, the level shown or the mode's collapsing
-/// changed.
+/// Bring the snarl up to date when the graph's structure, the level shown or the mode's
+/// collapsing changed.
 pub fn sync_snarl(app: &mut TirApp) {
-    app.canvas.validate(app.core.graph());
-    let force = app.core.mode == crate::Mode::Learning;
-    let key = (app.core.structure_rev, app.canvas.view, force);
-    if app.canvas.built == Some(key) {
+    sync_canvas(&mut app.core, &mut app.snarl, &mut app.canvas);
+}
+
+pub(crate) fn sync_canvas(core: &mut Core, snarl: &mut Snarl<Item>, cv: &mut CanvasView) {
+    if cv.loaded != core.load_count {
+        cv.reset(core.load_count);
+    }
+    cv.validate(core.graph());
+    // A node selected anywhere (the canvas, a panel, a lesson) replaces a selected group.
+    if core.selected != cv.seen_selected {
+        if core.selected.is_some() {
+            cv.selected_group = None;
+        }
+        cv.seen_selected = core.selected;
+    }
+    let force = core.mode == crate::Mode::Learning;
+    let key = (core.structure_rev, cv.view, force);
+    if cv.built == Some(key) {
         return;
     }
-    let (snarl, sids, pins) = build_snarl(app.core.graph(), app.canvas.view, force);
-    app.snarl = snarl;
-    app.canvas.sids = sids;
-    app.canvas.pins = pins;
-    app.canvas
-        .rects
-        .retain(|item, _| app.canvas.sids.contains_key(item));
-    app.canvas.built = Some(key);
+    let (sids, pins) = update_snarl(snarl, core.graph(), cv.view, force);
+    cv.sids = sids;
+    cv.pins = pins;
+    let sids = &cv.sids;
+    cv.rects.retain(|item, _| sids.contains_key(item));
+    cv.built = Some(key);
+    // A node not shown as a node at this level cannot stay selected (Delete would remove it
+    // unseen), nor soloed when it is outside the level altogether.
+    let rep = |core: &Core, n: NodeId| groups_ui::node_rep(core.graph(), cv.view, force, n);
+    if let Some(n) = core.selected
+        && rep(core, n) != Rep::Node(n)
+    {
+        core.selected = None;
+        cv.seen_selected = None;
+    }
+    if let Some(n) = core.solo
+        && rep(core, n) == Rep::Hidden
+    {
+        core.solo = None;
+        core.cook_rev += 1;
+    }
 }
 
 /// Hillshade for Height, grey for Mask, RGB for Colour (FR-G2).
@@ -154,6 +200,24 @@ pub fn thumbnail_image(v: &Value) -> egui::ColorImage {
             egui::ColorImage::from_rgb([c.w as usize, c.h as usize], &rgb)
         }
     }
+}
+
+/// The step that wires `from` into `to`, replacing the wire already in `to`: one undo step,
+/// checked on a copy of the graph, so a refused wire (one that makes a loop) leaves the old
+/// wire in place.
+pub(crate) fn wire_action(g: &Graph, from: PinRef, to: PinRef) -> Result<Action, String> {
+    let connect = Action::Connect {
+        wire: Wire { from, to },
+    };
+    let action = match g.input_wire(to) {
+        Some(existing) => Action::Group {
+            label: "Connect".into(),
+            actions: vec![Action::Disconnect { wire: existing }, connect],
+        },
+        None => connect,
+    };
+    action.apply(&mut g.clone()).map_err(|e| e.to_string())?;
+    Ok(action)
 }
 
 struct Viewer<'a> {
@@ -419,14 +483,10 @@ impl SnarlViewer<Item> for Viewer<'_> {
             self.core.status = "Those pins carry different kinds of data. Only Height → Mask converts automatically.".into();
             return;
         }
-        if let Some(existing) = self.core.graph().input_wire(to) {
-            self.core
-                .pending
-                .push(Action::Disconnect { wire: existing });
+        match wire_action(self.core.graph(), from, to) {
+            Ok(a) => self.core.pending.push(a),
+            Err(e) => self.core.status = e,
         }
-        self.core.pending.push(Action::Connect {
-            wire: Wire { from, to },
-        });
     }
 
     fn disconnect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<Item>) {
@@ -688,25 +748,24 @@ impl SnarlViewer<Item> for Viewer<'_> {
 
 /// Place each expanded group's title bar at the top of its frame (frames come from last
 /// frame's layout), unless one is being dragged.
-fn layout_frames(app: &mut TirApp) {
-    let g = app.core.graph();
-    let force = app.core.mode == crate::Mode::Learning;
-    let exclude = if app.core.mode.advanced() {
-        app.canvas.dragging.clone()
+fn layout_frames(core: &Core, snarl: &mut Snarl<Item>, cv: &mut CanvasView) {
+    let g = core.graph();
+    let force = core.mode == crate::Mode::Learning;
+    let exclude = if core.mode.advanced() {
+        cv.dragging.clone()
     } else {
         BTreeSet::new()
     };
-    app.canvas.frames =
-        groups_ui::frame_rects(g, app.canvas.view, force, &app.canvas.rects, &exclude);
-    if app.canvas.header_drag.is_some() {
+    cv.frames = groups_ui::frame_rects(g, cv.view, force, &cv.rects, &exclude);
+    if cv.header_drag.is_some() {
         return;
     }
-    for (item, sid) in &app.canvas.sids {
+    for (item, sid) in &cv.sids {
         if let Item::Header(gid) = item
             && let Some(grp) = g.groups.get(gid)
-            && let Some(info) = app.snarl.get_node_info_mut(*sid)
+            && let Some(info) = snarl.get_node_info_mut(*sid)
         {
-            info.pos = groups_ui::header_pos(app.canvas.frames.get(gid), grp.pos);
+            info.pos = groups_ui::header_pos(cv.frames.get(gid), grp.pos);
         }
     }
 }
@@ -720,7 +779,7 @@ pub fn show(app: &mut TirApp, ui: &mut Ui) {
     }
     groups_ui::breadcrumb_bar(app, ui);
     let read_only = app.core.replay.is_some();
-    layout_frames(app);
+    layout_frames(&app.core, &mut app.snarl, &mut app.canvas);
     let before: HashMap<SId, egui::Pos2> = app
         .snarl
         .nodes_pos_ids()
@@ -748,23 +807,35 @@ pub fn show(app: &mut TirApp, ui: &mut Ui) {
         })
         .collect();
     if !read_only {
-        sync_moves(app, ui, &before);
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        sync_moves(
+            &mut app.core,
+            &mut app.snarl,
+            &mut app.canvas,
+            primary_down,
+            &before,
+        );
     }
     groups_ui::delete_dialog(app, ui.ctx());
 }
 
 /// Move everything inside expanded group `gid` on the canvas by `d` (its title bar was
 /// dragged); the graph is updated once, when the drag ends.
-fn shift_group_items(app: &mut TirApp, gid: GroupId, d: egui::Vec2) {
-    let g = app.core.graph();
+fn shift_group_items(
+    g: &Graph,
+    snarl: &mut Snarl<Item>,
+    cv: &CanvasView,
+    gid: GroupId,
+    d: egui::Vec2,
+) {
     let nodes = g.group_nodes(gid);
-    for (item, sid) in &app.canvas.sids {
+    for (item, sid) in &cv.sids {
         let inside = match *item {
             Item::Node(n) => nodes.contains(&n),
             Item::Group(c) => g.group_within(c, gid),
             Item::Header(c) => c != gid && g.group_within(c, gid),
         };
-        if inside && let Some(info) = app.snarl.get_node_info_mut(*sid) {
+        if inside && let Some(info) = snarl.get_node_info_mut(*sid) {
             info.pos += d;
         }
     }
@@ -803,12 +874,20 @@ fn group_move(g: &Graph, gid: GroupId, d: egui::Vec2) -> Option<Action> {
     })
 }
 
-/// Sync what was dragged on the canvas back to the graph: node moves (coalesced per drag),
-/// collapsed boxes, whole groups by their title bar, and (Advanced) membership on release.
-fn sync_moves(app: &mut TirApp, ui: &Ui, before: &HashMap<SId, egui::Pos2>) {
-    let primary_down = ui.input(|i| i.pointer.primary_down());
+/// Sync what was dragged on the canvas back to the graph when the button is released: the
+/// nodes and collapsed boxes moved, with any change of group membership (Advanced), as one
+/// undo step, and a whole group moved by its title bar as another. Only items that moved on
+/// the canvas this frame (compared with `before`) count as dragged, so an undo or redo that
+/// leaves the snarl out of step with the graph is never turned into a new edit.
+pub(crate) fn sync_moves(
+    core: &mut Core,
+    snarl: &mut Snarl<Item>,
+    cv: &mut CanvasView,
+    primary_down: bool,
+    before: &HashMap<SId, egui::Pos2>,
+) {
     let mut header_moves = vec![];
-    for (sid, pos, item) in app.snarl.nodes_pos_ids() {
+    for (sid, pos, item) in snarl.nodes_pos_ids() {
         if let Item::Header(gid) = item
             && let Some(b) = before.get(&sid)
             && (pos - *b).length() > 0.0
@@ -817,82 +896,403 @@ fn sync_moves(app: &mut TirApp, ui: &Ui, before: &HashMap<SId, egui::Pos2>) {
         }
     }
     for (gid, d) in header_moves {
-        shift_group_items(app, gid, d);
-        app.canvas.header_drag = match app.canvas.header_drag {
+        shift_group_items(&core.project.graph, snarl, cv, gid, d);
+        cv.header_drag = match cv.header_drag {
             Some((g0, total)) if g0 == gid => Some((gid, total + d)),
             _ => Some((gid, d)),
         };
     }
-    let g = &app.core.project.graph;
-    let (skip_nodes, skip_group) = match app.canvas.header_drag {
+    let g = &core.project.graph;
+    let (skip_nodes, skip_group) = match cv.header_drag {
         Some((gid, _)) => (g.group_nodes(gid), Some(gid)),
         None => (BTreeSet::new(), None),
     };
-    let mut moves = vec![];
-    for (_, pos, item) in app.snarl.nodes_pos_ids() {
+    let starting = cv.dragging.is_empty() && cv.dragged_boxes.is_empty();
+    for (sid, pos, item) in snarl.nodes_pos_ids() {
+        if before.get(&sid).is_none_or(|b| *b == pos) {
+            continue;
+        }
         match *item {
-            Item::Node(id) => {
-                if skip_nodes.contains(&id) {
-                    continue;
-                }
-                if let Some(n) = g.nodes.get(&id)
-                    && (n.pos[0] - pos.x).abs() + (n.pos[1] - pos.y).abs() > 0.5
-                {
-                    moves.push(Action::MoveNode {
-                        node: id,
-                        old: n.pos,
-                        new: [pos.x, pos.y],
-                    });
-                    if primary_down {
-                        app.canvas.dragging.insert(id);
-                    }
-                }
+            Item::Node(id) if !skip_nodes.contains(&id) => {
+                cv.dragging.insert(id);
             }
-            Item::Group(c) => {
-                if skip_group.is_some_and(|s| g.group_within(c, s)) {
-                    continue;
-                }
-                if let Some(grp) = g.groups.get(&c)
-                    && (grp.pos[0] - pos.x).abs() + (grp.pos[1] - pos.y).abs() > 0.5
-                {
-                    let mut new = grp.clone();
-                    new.pos = [pos.x, pos.y];
-                    moves.push(Action::SetGroup {
-                        old: grp.clone(),
-                        new,
-                    });
-                }
+            Item::Group(c) if !skip_group.is_some_and(|s| g.group_within(c, s)) => {
+                cv.dragged_boxes.insert(c);
             }
-            Item::Header(_) => {}
+            _ => {}
         }
     }
-    for m in moves {
-        app.core.apply(m);
+    if starting && (!cv.dragging.is_empty() || !cv.dragged_boxes.is_empty()) {
+        // This frame's frames were laid out before anything moved.
+        cv.drag_frames = Some(cv.frames.clone());
     }
     if primary_down {
         return;
     }
-    if let Some((gid, d)) = app.canvas.header_drag.take()
-        && let Some(a) = group_move(&app.core.project.graph, gid, d)
+    if let Some((gid, d)) = cv.header_drag.take()
+        && let Some(a) = group_move(&core.project.graph, gid, d)
     {
-        app.core.apply(a);
+        core.apply(a);
     }
-    let dragged = std::mem::take(&mut app.canvas.dragging);
-    if dragged.is_empty() || !groups_ui::allowed(app.core.mode, GroupOp::Edit) {
-        return;
+    let nodes = std::mem::take(&mut cv.dragging);
+    let boxes = std::mem::take(&mut cv.dragged_boxes);
+    let frames = cv.drag_frames.take();
+    let (action, note) = drag_action(core, snarl, cv, &nodes, &boxes, frames);
+    if let Some(a) = action {
+        core.apply(a);
     }
-    let g = &app.core.project.graph;
-    let moved: Vec<(NodeId, egui::Pos2)> = dragged
-        .iter()
-        .filter_map(|n| {
-            let centre = app.canvas.rects.get(&Item::Node(*n)).map(|r| r.center());
-            centre
-                .or_else(|| g.nodes.get(n).map(|x| egui::pos2(x.pos[0], x.pos[1])))
-                .map(|c| (*n, c))
-        })
-        .collect();
-    let frames = groups_ui::frame_rects(g, app.canvas.view, false, &app.canvas.rects, &dragged);
-    if let Some(a) = groups_ui::membership_change(g, app.canvas.view, &moved, &frames) {
-        app.core.apply(a);
+    if let Some(note) = note {
+        core.status = note;
+    }
+}
+
+/// The one undo step for a finished drag of `nodes` and `boxes`, and a status note.
+fn drag_action(
+    core: &Core,
+    snarl: &Snarl<Item>,
+    cv: &CanvasView,
+    nodes: &BTreeSet<NodeId>,
+    boxes: &BTreeSet<GroupId>,
+    frames: Option<std::collections::BTreeMap<GroupId, egui::Rect>>,
+) -> (Option<Action>, Option<String>) {
+    let g = &core.project.graph;
+    let pos_of = |item: Item| {
+        let info = snarl.get_node_info(*cv.sids.get(&item)?)?;
+        Some(info.pos)
+    };
+    let far = |a: [f32; 2], b: egui::Pos2| (a[0] - b.x).abs() + (a[1] - b.y).abs() > 0.5;
+    let mut actions = vec![];
+    for n in nodes {
+        if let (Some(node), Some(pos)) = (g.nodes.get(n), pos_of(Item::Node(*n)))
+            && far(node.pos, pos)
+        {
+            actions.push(Action::MoveNode {
+                node: *n,
+                old: node.pos,
+                new: [pos.x, pos.y],
+            });
+        }
+    }
+    for c in boxes {
+        if let (Some(grp), Some(pos)) = (g.groups.get(c), pos_of(Item::Group(*c)))
+            && far(grp.pos, pos)
+        {
+            let mut new = grp.clone();
+            new.pos = [pos.x, pos.y];
+            actions.push(Action::SetGroup {
+                old: grp.clone(),
+                new,
+            });
+        }
+    }
+    let mut label = "Move".to_string();
+    let mut note = None;
+    if groups_ui::allowed(core.mode, GroupOp::Edit) && !nodes.is_empty() {
+        let mut moved_graph = g.clone();
+        for a in &actions {
+            let _ = a.apply(&mut moved_graph);
+        }
+        let moved: Vec<(NodeId, egui::Rect)> = nodes
+            .iter()
+            .filter_map(|n| {
+                let at = moved_graph.nodes.get(n)?.pos;
+                let r = cv.rects.get(&Item::Node(*n)).copied().unwrap_or_else(|| {
+                    egui::Rect::from_min_size(egui::pos2(at[0], at[1]), egui::Vec2::ZERO)
+                });
+                Some((*n, r))
+            })
+            .collect();
+        let frames = frames.unwrap_or_else(|| cv.frames.clone());
+        let m = groups_ui::membership_change(&moved_graph, cv.view, &moved, &frames);
+        note = m.note;
+        if let Some(a) = m.action {
+            label = a.describe();
+            match a {
+                Action::Group { actions: inner, .. } => actions.extend(inner),
+                a => actions.push(a),
+            }
+        }
+    }
+    let action = match actions.len() {
+        0 => None,
+        1 => actions.pop(),
+        _ => Some(Action::Group { label, actions }),
+    };
+    (action, note)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Mode;
+    use tir_core::Params;
+    use tir_project::Project;
+
+    fn pin(node: NodeId, pin: u16) -> PinRef {
+        PinRef { node, pin }
+    }
+
+    /// a → b → c → d and a lone e: Banks = {b, c} (entry b:0, exit c:0) expanded, and
+    /// Hill = {e} collapsed.
+    fn setup() -> (Core, [NodeId; 5], GroupId, GroupId) {
+        let mut g = Graph::new();
+        let ids = [
+            [0.0, 0.0],
+            [200.0, 0.0],
+            [400.0, 0.0],
+            [600.0, 0.0],
+            [0.0, 400.0],
+        ]
+        .map(|p| g.add_node("t", Params::new(), p));
+        for w in ids[..4].windows(2) {
+            g.connect(pin(w[0], 0), pin(w[1], 0)).unwrap();
+        }
+        let banks = g.next_group_id();
+        tir_core::groups::group_nodes(&g, "Banks", &ids[1..3])
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let hill = g.next_group_id();
+        tir_core::groups::group_nodes(&g, "Hill", &ids[4..])
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let h = g.groups.get_mut(&hill).unwrap();
+        h.collapsed = true;
+        h.pos = [0.0, 400.0];
+        let mut p = Project::new("t");
+        p.graph = g;
+        let core = Core::new(p, tir_nodes::shared_registry(), Mode::Advanced);
+        (core, ids, banks, hill)
+    }
+
+    /// The canvas without a window: the snarl and its view state.
+    #[derive(Default)]
+    struct Canvas {
+        snarl: Snarl<Item>,
+        cv: CanvasView,
+    }
+
+    impl Canvas {
+        /// One frame of the app's update, with an optional drag of one item by `d` while the
+        /// button is `down`.
+        fn frame(&mut self, core: &mut Core, drag: Option<(Item, egui::Vec2)>, down: bool) {
+            sync_canvas(core, &mut self.snarl, &mut self.cv);
+            layout_frames(core, &mut self.snarl, &mut self.cv);
+            let before: HashMap<SId, egui::Pos2> = self
+                .snarl
+                .nodes_pos_ids()
+                .map(|(sid, pos, _)| (sid, pos))
+                .collect();
+            if let Some((item, d)) = drag {
+                let sid = self.cv.sids[&item];
+                self.snarl.get_node_info_mut(sid).unwrap().pos += d;
+            }
+            // What final_node_rect records while the widget draws.
+            for (_, pos, item) in self.snarl.nodes_pos_ids() {
+                self.cv.rects.insert(
+                    *item,
+                    egui::Rect::from_min_size(pos, egui::vec2(100.0, 80.0)),
+                );
+            }
+            sync_moves(core, &mut self.snarl, &mut self.cv, down, &before);
+            for a in std::mem::take(&mut core.pending) {
+                core.apply(a);
+            }
+            sync_canvas(core, &mut self.snarl, &mut self.cv);
+        }
+
+        /// Press, drag `item` by `d`, release.
+        fn drag(&mut self, core: &mut Core, item: Item, d: egui::Vec2) {
+            self.frame(core, Some((item, d)), true);
+            self.frame(core, None, false);
+        }
+    }
+
+    #[test]
+    fn undo_gets_past_a_box_move_to_a_group_delete() {
+        let (mut core, [_, b, c, _, _], banks, hill) = setup();
+        let mut cv = Canvas::default();
+        cv.frame(&mut core, None, false);
+        let del = groups_ui::delete_group_and_nodes(&core.project.graph, banks).unwrap();
+        core.apply(del);
+        cv.frame(&mut core, None, false);
+        cv.drag(&mut core, Item::Group(hill), egui::vec2(50.0, 0.0));
+        assert_eq!(core.project.graph.groups[&hill].pos, [50.0, 400.0]);
+        core.undo();
+        cv.frame(&mut core, None, false);
+        assert_eq!(core.project.graph.groups[&hill].pos, [0.0, 400.0]);
+        assert!(
+            core.project.history.can_redo(),
+            "nothing re-applied the move"
+        );
+        core.undo();
+        cv.frame(&mut core, None, false);
+        assert!(core.project.graph.nodes.contains_key(&b));
+        assert!(core.project.graph.nodes.contains_key(&c));
+        assert!(core.project.graph.groups.contains_key(&banks));
+        core.redo();
+        cv.frame(&mut core, None, false);
+        core.redo();
+        cv.frame(&mut core, None, false);
+        assert!(!core.project.graph.nodes.contains_key(&b));
+        assert_eq!(core.project.graph.groups[&hill].pos, [50.0, 400.0]);
+    }
+
+    #[test]
+    fn nudging_the_result_node_keeps_it_in_its_group() {
+        let (mut core, [_, _, c, _, _], banks, _) = setup();
+        let mut cv = Canvas::default();
+        cv.frame(&mut core, None, false);
+        cv.frame(&mut core, None, false);
+        cv.drag(&mut core, Item::Node(c), egui::vec2(10.0, 0.0));
+        let g = &core.project.graph;
+        assert_eq!(g.nodes[&c].pos, [410.0, 0.0]);
+        assert_eq!(g.group_of(c), Some(banks));
+        assert_eq!(g.groups[&banks].exit, Some(pin(c, 0)));
+    }
+
+    #[test]
+    fn dragging_a_node_into_a_frame_is_one_undo_step() {
+        let (mut core, [a, ..], banks, _) = setup();
+        let mut cv = Canvas::default();
+        cv.frame(&mut core, None, false);
+        cv.frame(&mut core, None, false);
+        let before = core.project.graph.clone();
+        // a's centre lands between b and c, inside the Banks frame.
+        cv.frame(
+            &mut core,
+            Some((Item::Node(a), egui::vec2(150.0, 0.0))),
+            true,
+        );
+        cv.frame(
+            &mut core,
+            Some((Item::Node(a), egui::vec2(100.0, 0.0))),
+            true,
+        );
+        cv.frame(&mut core, None, false);
+        assert_eq!(core.project.graph.group_of(a), Some(banks));
+        assert_eq!(core.project.graph.nodes[&a].pos, [250.0, 0.0]);
+        core.undo();
+        assert_eq!(
+            core.project.graph, before,
+            "move and membership undo together"
+        );
+    }
+
+    #[test]
+    fn a_selected_node_that_is_no_longer_shown_is_deselected() {
+        let (mut core, [a, b, ..], banks, _) = setup();
+        let mut cv = Canvas::default();
+        cv.frame(&mut core, None, false);
+        core.selected = Some(b);
+        let old = core.project.graph.groups[&banks].clone();
+        let mut new = old.clone();
+        new.collapsed = true;
+        core.apply(Action::SetGroup { old, new });
+        cv.frame(&mut core, None, false);
+        assert_eq!(core.selected, None, "b is inside a collapsed box");
+        // Looking inside Banks hides a: its selection and solo go.
+        core.selected = Some(a);
+        core.solo = Some(a);
+        cv.frame(&mut core, None, false);
+        cv.cv.enter(core.graph(), Some(banks));
+        cv.frame(&mut core, None, false);
+        assert_eq!(core.selected, None);
+        assert_eq!(core.solo, None);
+    }
+
+    #[test]
+    fn canvas_ids_follow_their_items_across_rebuilds() {
+        let (mut core, [a, b, c, d, _], banks, _) = setup();
+        let mut cv = Canvas::default();
+        cv.frame(&mut core, None, false);
+        let old = cv.cv.sids.clone();
+        let gone = [
+            old[&Item::Node(b)],
+            old[&Item::Node(c)],
+            old[&Item::Header(banks)],
+        ];
+        let old_group = core.project.graph.groups[&banks].clone();
+        let mut new = old_group.clone();
+        new.collapsed = true;
+        core.apply(Action::SetGroup {
+            old: old_group,
+            new,
+        });
+        cv.frame(&mut core, None, false);
+        let now = &cv.cv.sids;
+        assert_eq!(now[&Item::Node(a)], old[&Item::Node(a)]);
+        assert_eq!(now[&Item::Node(d)], old[&Item::Node(d)]);
+        // The new box does not take over an id that a removed (maybe selected) item had.
+        assert!(!gone.contains(&now[&Item::Group(banks)]));
+        for (item, sid) in now {
+            assert_eq!(cv.snarl.get_node(*sid), Some(item));
+        }
+    }
+
+    #[test]
+    fn loading_a_project_starts_the_canvas_fresh() {
+        let (mut core, _, banks, _) = setup();
+        let mut cv = Canvas::default();
+        cv.frame(&mut core, None, false);
+        cv.cv.enter(core.graph(), Some(banks));
+        cv.cv.selected_group = Some(banks);
+        cv.frame(&mut core, None, false);
+        // Another project with a group of the same id.
+        let (other, ..) = setup();
+        core.load_project(other.project);
+        cv.frame(&mut core, None, false);
+        assert_eq!(cv.cv.view, None);
+        assert_eq!(cv.cv.selected_group, None);
+    }
+
+    #[test]
+    fn selecting_a_node_elsewhere_deselects_the_group() {
+        let (mut core, [a, ..], banks, _) = setup();
+        let mut cv = Canvas::default();
+        cv.frame(&mut core, None, false);
+        cv.cv.selected_group = Some(banks);
+        core.selected = None;
+        cv.frame(&mut core, None, false);
+        assert_eq!(
+            cv.cv.selected_group,
+            Some(banks),
+            "clicking a group keeps it"
+        );
+        core.selected = Some(a);
+        cv.frame(&mut core, None, false);
+        assert_eq!(cv.cv.selected_group, None);
+    }
+
+    #[test]
+    fn rewiring_an_input_is_one_step_and_a_refused_wire_keeps_the_old_one() {
+        let (mut core, [a, b, c, d, _], ..) = setup();
+        let before = core.project.graph.clone();
+        // d → b would close a loop b → c → d → b: refused, and a → b stays.
+        assert!(wire_action(&core.project.graph, pin(d, 0), pin(b, 0)).is_err());
+        // a → c replaces b → c in one undo step.
+        let act = wire_action(&core.project.graph, pin(a, 0), pin(c, 0)).unwrap();
+        core.apply(act);
+        let g = &core.project.graph;
+        assert_eq!(g.input_wire(pin(c, 0)).map(|w| w.from), Some(pin(a, 0)));
+        core.undo();
+        assert_eq!(core.project.graph, before);
+    }
+
+    #[test]
+    fn moving_a_group_by_its_title_is_one_step_without_a_recook() {
+        let (mut core, [_, b, c, _, _], banks, _) = setup();
+        let mut cv = Canvas::default();
+        cv.frame(&mut core, None, false);
+        cv.frame(&mut core, None, false);
+        let rev = core.cook_rev;
+        let len = core.project.history.log.len();
+        cv.drag(&mut core, Item::Header(banks), egui::vec2(0.0, 30.0));
+        let g = &core.project.graph;
+        assert_eq!(g.nodes[&b].pos, [200.0, 30.0]);
+        assert_eq!(g.nodes[&c].pos, [400.0, 30.0]);
+        assert_eq!(core.project.history.log.len(), len + 1);
+        assert_eq!(core.cook_rev, rev, "a move does not recook");
     }
 }

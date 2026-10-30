@@ -9,5 +9,5 @@ pub mod recipes;
 pub mod scenes;
 
 pub use lesson::{Lesson, Step, StepKind, check_lesson, load_lessons, normalised_graph};
-pub use recipes::{Recipe, all_recipes, build_recipe};
+pub use recipes::{Recipe, all_recipes, build_recipe, insert_recipe_as_group};
 pub use scenes::{Scene, all_scenes, build_scene, insert_scene_as_group};

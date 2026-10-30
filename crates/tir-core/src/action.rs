@@ -211,6 +211,10 @@ impl Action {
                 layout.pos = new.pos;
                 layout == *new
             }
+            // A step made only of cosmetic parts (moving a whole group by its title bar).
+            Action::Group { actions, .. } => {
+                !actions.is_empty() && actions.iter().all(Action::is_cosmetic)
+            }
             _ => false,
         }
     }
@@ -360,8 +364,12 @@ impl History {
                 *new = *p2;
                 true
             }
-            (Some(Action::SetGroup { new, .. }), Action::SetGroup { new: g2, .. })
-                if new.id == g2.id && self.redo.is_empty() =>
+            // Only edits of the same kind (two renames, two moves) coalesce, so a move cannot
+            // swallow an earlier rename or collapse into its undo step.
+            (Some(Action::SetGroup { old, new }), Action::SetGroup { old: o2, new: g2 })
+                if new.id == g2.id
+                    && self.redo.is_empty()
+                    && group_fields(old, new) == group_fields(o2, g2) =>
             {
                 *new = g2.clone();
                 true
@@ -481,6 +489,20 @@ impl History {
         }
         out
     }
+}
+
+/// Which of a group's fields differ between `a` and `b`.
+fn group_fields(a: &Group, b: &Group) -> [bool; 8] {
+    [
+        a.name != b.name,
+        a.colour != b.colour,
+        a.members != b.members,
+        a.parent != b.parent,
+        a.collapsed != b.collapsed,
+        a.pos != b.pos,
+        a.entry != b.entry,
+        a.exit != b.exit,
+    ]
 }
 
 /// `RemoveNode` carries wires so that it can be inverted; applying its inverse restores both.
@@ -895,7 +917,7 @@ mod tests {
             h.apply(&mut g, Action::CreateGroup { group: clash })
                 .is_err()
         );
-        // Rename then add a member: two SetGroup edits on one group coalesce into one step.
+        // Rename then add a member: edits of different kinds stay separate undo steps.
         let mut renamed = grp.clone();
         renamed.name = "Gorge".into();
         h.apply(
@@ -919,7 +941,10 @@ mod tests {
         assert_eq!(g.groups[&grp.id], bigger);
         assert_eq!(h.undo_label().as_deref(), Some("Change group members"));
         h.undo(&mut g).unwrap();
-        assert_eq!(g.groups[&grp.id], grp, "one undo for the coalesced edits");
+        assert_eq!(
+            g.groups[&grp.id], renamed,
+            "the member change is its own step"
+        );
         h.redo(&mut g).unwrap();
         let grouped = g.clone();
         assert_eq!(History::replay(&h.log, None).unwrap(), grouped);
@@ -1023,6 +1048,77 @@ mod tests {
             let s = serde_json::to_string(e).unwrap();
             assert_eq!(&serde_json::from_str::<LogEntry>(&s).unwrap(), e, "{s}");
         }
+    }
+
+    #[test]
+    fn only_group_edits_of_the_same_kind_coalesce() {
+        use crate::graph::{Group, GroupId};
+        let mut g = Graph::new();
+        let mut h = History::new();
+        let [_, b, c] = chain(&mut g, &mut h);
+        let grp = Group::new(GroupId(1), "Valley", [b, c]);
+        h.apply(&mut g, Action::CreateGroup { group: grp.clone() })
+            .unwrap();
+        let set = |h: &mut History, g: &mut Graph, f: &dyn Fn(&mut Group)| {
+            let old = g.groups[&GroupId(1)].clone();
+            let mut new = old.clone();
+            f(&mut new);
+            h.apply(g, Action::SetGroup { old, new }).unwrap();
+        };
+        set(&mut h, &mut g, &|x| x.name = "Gorge".into());
+        let renamed = g.groups[&GroupId(1)].clone();
+        // Two moves coalesce with each other, but not into the rename before them.
+        set(&mut h, &mut g, &|x| x.pos = [10.0, 0.0]);
+        set(&mut h, &mut g, &|x| x.pos = [20.0, 0.0]);
+        h.undo(&mut g).unwrap();
+        assert_eq!(
+            g.groups[&GroupId(1)],
+            renamed,
+            "the rename survives undoing the move"
+        );
+        h.undo(&mut g).unwrap();
+        assert_eq!(g.groups[&GroupId(1)], grp);
+        // Two renames in a row are one step, like a slider drag.
+        set(&mut h, &mut g, &|x| x.name = "A".into());
+        set(&mut h, &mut g, &|x| x.name = "B".into());
+        h.undo(&mut g).unwrap();
+        assert_eq!(g.groups[&GroupId(1)], grp);
+    }
+
+    #[test]
+    fn a_step_of_only_cosmetic_parts_is_cosmetic() {
+        use crate::graph::{Group, GroupId};
+        let old = Group::new(GroupId(1), "G", [NodeId(1)]);
+        let mut new = old.clone();
+        new.pos = [10.0, 20.0];
+        let move_group = Action::Group {
+            label: "Move group".into(),
+            actions: vec![
+                Action::MoveNode {
+                    node: NodeId(1),
+                    old: [0.0; 2],
+                    new: [10.0, 20.0],
+                },
+                Action::SetGroup {
+                    old: old.clone(),
+                    new: new.clone(),
+                },
+            ],
+        };
+        assert!(move_group.is_cosmetic());
+        new.name = "H".into();
+        let rename = Action::Group {
+            label: "x".into(),
+            actions: vec![Action::SetGroup { old, new }],
+        };
+        assert!(!rename.is_cosmetic());
+        assert!(
+            !Action::Group {
+                label: "empty".into(),
+                actions: vec![]
+            }
+            .is_cosmetic()
+        );
     }
 
     #[test]

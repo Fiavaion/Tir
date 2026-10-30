@@ -88,6 +88,28 @@ pub fn all_recipes() -> Vec<Recipe> {
 
 /// Build a Recipe into `dir` (a `*.tir/` folder) and return the saved project.
 pub fn build_recipe(slug: &str, dir: &Path) -> Result<Project> {
+    let (mut p, lessons) = recipe_in_memory(slug)?;
+    p.save(dir)?;
+    for (name, lesson) in lessons {
+        std::fs::write(dir.join("lessons").join(name), lesson.to_toml()?)?;
+    }
+    Ok(p)
+}
+
+/// One undoable step that copies Recipe `slug` into `host` as a collapsed group at `pos`
+/// (named `name`), without its colour and output nodes. Built in memory: nothing is written.
+pub fn insert_recipe_as_group(
+    host: &tir_core::Graph,
+    slug: &str,
+    name: &str,
+    pos: [f32; 2],
+) -> std::result::Result<Action, String> {
+    let (p, _) = recipe_in_memory(slug).map_err(|e| format!("{e:#}"))?;
+    tir_core::groups::insert_as_group(host, &p.graph, &tir_core::groups::SCENE_SINKS, name, pos)
+}
+
+/// A Recipe's project and lessons, built in memory.
+fn recipe_in_memory(slug: &str) -> Result<(Project, Vec<(String, Lesson)>)> {
     let recipe = all_recipes()
         .into_iter()
         .find(|r| r.slug == slug)
@@ -107,12 +129,7 @@ pub fn build_recipe(slug: &str, dir: &Path) -> Result<Project> {
         "fjord-coast" => fjord_coast(&mut b),
         _ => unreachable!(),
     };
-    let mut p = b.project;
-    p.save(dir)?;
-    for (name, lesson) in lessons {
-        std::fs::write(dir.join("lessons").join(name), lesson.to_toml()?)?;
-    }
-    Ok(p)
+    Ok((b.project, lessons))
 }
 
 struct Builder {
@@ -2043,6 +2060,20 @@ mod tests {
     use super::*;
     use crate::lesson::{check_lesson, load_lessons};
     use tir_core::{CancelToken, CookTarget, Engine, History};
+
+    #[test]
+    fn a_recipe_inserts_as_a_group_built_in_memory() {
+        let tmp = std::env::temp_dir().join("tir-insert-rolling-hills.tir");
+        let existed = tmp.exists();
+        let host = tir_core::Graph::new();
+        let a = insert_recipe_as_group(&host, "rolling-hills", "Rolling Hills", [0.0; 2]).unwrap();
+        let mut g = host.clone();
+        a.apply(&mut g).unwrap();
+        assert_eq!(g.groups.len(), 1);
+        assert!(!g.nodes.is_empty());
+        assert!(existed || !tmp.exists(), "nothing is written to disk");
+        assert!(insert_recipe_as_group(&host, "no-such", "x", [0.0; 2]).is_err());
+    }
 
     #[test]
     fn every_recipe_builds_replays_cooks_and_passes_lesson_check() {

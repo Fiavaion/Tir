@@ -167,12 +167,13 @@ pub fn frame_rects(
     expanded.sort_by(|a, b| b.cmp(a));
     let mut frames: BTreeMap<GroupId, Rect> = BTreeMap::new();
     for (_, e) in expanded {
+        let members = g.group_nodes(e);
         let mut r = Rect::NOTHING;
         for (item, rect) in rects {
             let inside = match *item {
                 Item::Node(n) => {
                     !exclude.contains(&n)
-                        && g.group_nodes(e).contains(&n)
+                        && members.contains(&n)
                         && node_rep(g, view, force, n) == Rep::Node(n)
                 }
                 Item::Group(c) => c != e && g.group_within(c, e),
@@ -205,28 +206,39 @@ pub fn header_pos(frame: Option<&Rect>, pos: [f32; 2]) -> Pos2 {
     }
 }
 
-/// The membership change after dropping `moved` nodes (each at its centre) on the canvas
-/// showing `view`, as one undoable step: a node dropped inside an expanded group's frame joins
-/// it, and one dropped outside its group's frame leaves it. Only moves of one level in, one
-/// level out, or into a sibling group count; a group never loses its last member.
+/// What dropping dragged nodes does to group membership: one undoable step (if anything
+/// changes) and a note for the status bar when a drop was refused or cleared an entry.
+#[derive(Debug, Default)]
+pub struct Membership {
+    pub action: Option<Action>,
+    pub note: Option<String>,
+}
+
+/// The membership change after dropping `moved` nodes (each with its rect on the canvas
+/// showing `view`), judged against `frames` as they were before the drag. A node whose centre
+/// is dropped inside an expanded group's frame joins it; one leaves its group only when its
+/// whole rect is outside that group's frame, so a nudge near the edge changes nothing. Only
+/// moves of one level in, one level out, or into a sibling group count. A group never loses
+/// its last member or its result node; a node that leaves as the entry clears the entry.
 pub fn membership_change(
     g: &Graph,
     view: Option<GroupId>,
-    moved: &[(NodeId, Pos2)],
+    moved: &[(NodeId, Rect)],
     frames: &BTreeMap<GroupId, Rect>,
-) -> Option<Action> {
+) -> Membership {
     let parent_of = |x: Option<GroupId>| x.and_then(|x| g.groups.get(&x)).and_then(|x| x.parent);
     let mut work: BTreeMap<GroupId, Group> = BTreeMap::new();
     let mut lost: BTreeSet<GroupId> = BTreeSet::new();
     let mut gained: BTreeSet<GroupId> = BTreeSet::new();
-    for &(n, p) in moved {
+    let mut note = None;
+    for &(n, rect) in moved {
         if !g.nodes.contains_key(&n) {
             continue;
         }
         let cur = g.group_of(n);
         let target = frames
             .iter()
-            .filter(|(_, r)| r.contains(p))
+            .filter(|(_, r)| r.contains(rect.center()))
             .max_by_key(|(id, _)| chain(g, Some(**id)).len())
             .map(|(id, _)| *id)
             .or(view);
@@ -240,16 +252,25 @@ pub fn membership_change(
             continue;
         }
         if let (Some(h), true) = (cur, out || sideways) {
+            let clearly_out = frames.get(&h).is_some_and(|f| !f.intersects(rect));
+            if !clearly_out {
+                continue;
+            }
             let grp = work.entry(h).or_insert_with(|| g.groups[&h].clone());
             if grp.members.len() <= 1 {
+                continue;
+            }
+            if grp.exit.is_some_and(|p| p.node == n) {
+                note = Some("This node is the group's result; set another result first.".into());
                 continue;
             }
             grp.members.remove(&n);
             if grp.entry.is_some_and(|p| p.node == n) {
                 grp.entry = None;
-            }
-            if grp.exit.is_some_and(|p| p.node == n) {
-                grp.exit = None;
+                note = Some(format!(
+                    "“{}” has no land input now. Right-click it and choose Set entry… to pick one.",
+                    display_name(grp)
+                ));
             }
             lost.insert(h);
         }
@@ -273,14 +294,17 @@ pub fn membership_change(
         })
         .collect();
     let action = match actions.len() {
-        0 => return None,
-        1 => actions.into_iter().next()?,
-        _ => Action::Group {
+        0 => None,
+        1 => actions.into_iter().next(),
+        _ => Some(Action::Group {
             label: "Change group members".into(),
             actions,
-        },
+        }),
     };
-    action.apply(&mut g.clone()).ok().map(|_| action)
+    Membership {
+        action: action.filter(|a| a.apply(&mut g.clone()).is_ok()),
+        note,
+    }
 }
 
 /// The breadcrumb from the whole graph down to `view`: (level, name), outermost first.
@@ -433,14 +457,22 @@ pub struct CanvasView {
     /// Last frame's rect of every item, in graph coordinates.
     pub rects: HashMap<Item, Rect>,
     pub frames: BTreeMap<GroupId, Rect>,
-    /// Nodes moved during the current drag (membership is decided on release).
+    /// Nodes moved during the current drag (moves and membership are applied on release).
     pub dragging: BTreeSet<NodeId>,
+    /// Collapsed boxes moved during the current drag.
+    pub dragged_boxes: BTreeSet<GroupId>,
+    /// The frames as they were when the current drag began, to judge membership against.
+    pub drag_frames: Option<BTreeMap<GroupId, Rect>>,
     /// An expanded group being moved by its title bar, and how far so far.
     pub header_drag: Option<(GroupId, Vec2)>,
     /// What the snarl was built for: structure revision, level, everything collapsed.
     pub built: Option<(u64, Option<GroupId>, bool)>,
     /// Graph-space rect to bring into view on the next frame.
     pub look_at: Option<Rect>,
+    /// The project this view belongs to (`Core::load_count`).
+    pub loaded: u64,
+    /// The selected node as last seen, to notice a node being selected elsewhere.
+    pub seen_selected: Option<NodeId>,
     presets: Option<(std::time::Instant, Vec<PathBuf>)>,
 }
 
@@ -451,6 +483,8 @@ impl CanvasView {
         self.selected_group = None;
         self.renaming = None;
         self.dragging.clear();
+        self.dragged_boxes.clear();
+        self.drag_frames = None;
         self.header_drag = None;
         let nodes: Vec<NodeId> = match view {
             Some(v) => g.group_nodes(v).into_iter().collect(),
@@ -462,6 +496,15 @@ impl CanvasView {
             .map(|n| Rect::from_min_size(Pos2::new(n.pos[0], n.pos[1]), Vec2::new(180.0, 140.0)))
             .fold(Rect::NOTHING, |a, b| a.union(b));
         self.look_at = r.is_positive().then_some(r);
+    }
+
+    /// Start fresh for the project loaded as `load_count`.
+    pub fn reset(&mut self, load_count: u64) {
+        *self = CanvasView {
+            loaded: load_count,
+            presets: self.presets.take(),
+            ..CanvasView::default()
+        };
     }
 
     /// Forget a level, selection or rename that no longer exists (after undo, or a new project).
@@ -1181,12 +1224,7 @@ pub(crate) fn insert_menu(core: &mut Core, cv: &mut CanvasView, pos: Pos2, ui: &
     let sinks = &tir_core::groups::SCENE_SINKS;
     let made = match src {
         Source::Scene(slug) => tir_learn::insert_scene_as_group(g, slug, p),
-        Source::Recipe(slug, name) => {
-            let dir = std::env::temp_dir().join(format!("tir-insert-{slug}.tir"));
-            tir_learn::build_recipe(slug, &dir)
-                .map_err(|e| format!("{e:#}"))
-                .and_then(|r| tir_core::groups::insert_as_group(g, &r.graph, sinks, name, p))
-        }
+        Source::Recipe(slug, name) => tir_learn::insert_recipe_as_group(g, slug, name, p),
         Source::Preset(dir) => {
             let name = dir
                 .file_stem()
@@ -1364,33 +1402,61 @@ mod tests {
         assert!(frame_rects(&g, None, true, &rects, &BTreeSet::new()).is_empty());
     }
 
+    /// A node's rect on the canvas, centred on (x, y).
+    fn at(x: f32, y: f32) -> Rect {
+        Rect::from_center_size(Pos2::new(x, y), Vec2::new(100.0, 80.0))
+    }
+
     #[test]
     fn dragging_a_node_into_or_out_of_a_frame_changes_membership_in_one_step() {
         let (g, [a, b, _, d], gid) = chain_graph();
         let frames: BTreeMap<GroupId, Rect> = [(gid, rect(190.0, -40.0, 320.0, 140.0))].into();
         // a dropped inside the frame joins.
-        let act = membership_change(&g, None, &[(a, Pos2::new(250.0, 40.0))], &frames).unwrap();
+        let act = membership_change(&g, None, &[(a, at(250.0, 40.0))], &frames)
+            .action
+            .unwrap();
         let mut g2 = g.clone();
         act.apply(&mut g2).unwrap();
         assert_eq!(g2.group_of(a), Some(gid));
         assert!(matches!(act, Action::SetGroup { .. }));
-        // b dropped outside leaves; it was the entry, so the entry is cleared.
-        let act = membership_change(&g, None, &[(b, Pos2::new(900.0, 40.0))], &frames).unwrap();
+        // b dropped outside leaves; it was the entry, so the entry is cleared, and said so.
+        let m = membership_change(&g, None, &[(b, at(900.0, 40.0))], &frames);
+        assert!(m.note.is_some());
         let mut g3 = g.clone();
-        act.apply(&mut g3).unwrap();
+        m.action.unwrap().apply(&mut g3).unwrap();
         assert_eq!(g3.group_of(b), None);
         assert_eq!(g3.groups[&gid].entry, None);
         // Dropped where it already belongs: nothing.
-        assert!(membership_change(&g, None, &[(d, Pos2::new(900.0, 40.0))], &frames).is_none());
-        assert!(membership_change(&g, None, &[(b, Pos2::new(250.0, 40.0))], &frames).is_none());
+        let none = |g: &Graph, n: NodeId, r: Rect| {
+            membership_change(g, None, &[(n, r)], &frames)
+                .action
+                .is_none()
+        };
+        assert!(none(&g, d, at(900.0, 40.0)));
+        assert!(none(&g, b, at(250.0, 40.0)));
+        // Still touching the frame it was in: not clearly out, so it stays.
+        assert!(none(&g, b, at(150.0, 40.0)));
         // A group never loses its last member.
         let mut g4 = g.clone();
-        membership_change(&g, None, &[(b, Pos2::new(900.0, 40.0))], &frames)
-            .unwrap()
-            .apply(&mut g4)
+        g4.groups.get_mut(&gid).unwrap().exit = None;
+        let act = membership_change(&g4, None, &[(b, at(900.0, 40.0))], &frames)
+            .action
             .unwrap();
+        act.apply(&mut g4).unwrap();
         let c = *g4.groups[&gid].members.iter().next().unwrap();
-        assert!(membership_change(&g4, None, &[(c, Pos2::new(900.0, 40.0))], &frames).is_none());
+        assert!(none(&g4, c, at(900.0, 40.0)));
+    }
+
+    #[test]
+    fn the_result_node_cannot_be_dragged_out_of_its_group() {
+        let (g, [_, _, c, _], gid) = chain_graph();
+        let frames: BTreeMap<GroupId, Rect> = [(gid, rect(190.0, -40.0, 320.0, 140.0))].into();
+        let m = membership_change(&g, None, &[(c, at(900.0, 40.0))], &frames);
+        assert!(m.action.is_none());
+        assert_eq!(
+            m.note.as_deref(),
+            Some("This node is the group's result; set another result first.")
+        );
     }
 
     #[test]
@@ -1401,8 +1467,14 @@ mod tests {
             .apply(&mut g)
             .unwrap();
         let g2 = g.groups.keys().copied().find(|k| *k != g1).unwrap();
-        let frames: BTreeMap<GroupId, Rect> = [(g2, rect(-10.0, -40.0, 120.0, 140.0))].into();
-        let act = membership_change(&g, None, &[(b, Pos2::new(50.0, 40.0))], &frames).unwrap();
+        let frames: BTreeMap<GroupId, Rect> = [
+            (g1, rect(190.0, -40.0, 320.0, 140.0)),
+            (g2, rect(-10.0, -40.0, 120.0, 140.0)),
+        ]
+        .into();
+        let act = membership_change(&g, None, &[(b, at(50.0, 40.0))], &frames)
+            .action
+            .unwrap();
         assert!(matches!(act, Action::Group { .. }));
         let mut after = g.clone();
         act.apply(&mut after).unwrap();

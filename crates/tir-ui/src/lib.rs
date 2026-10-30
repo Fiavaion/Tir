@@ -225,10 +225,11 @@ pub struct ReplayState {
 }
 
 /// True when undoing or redoing `a` needs the canvas rebuilt: it adds or removes nodes or
-/// wires, or moves a node (the canvas keeps its own node positions).
+/// wires, or moves a node or a group (the canvas keeps its own positions).
 fn rebuilds_canvas_on_undo(a: &Action) -> bool {
     match a {
         Action::MoveNode { .. } => true,
+        Action::SetGroup { old, new } if old.pos != new.pos => true,
         Action::Group { actions, .. } => actions.iter().any(rebuilds_canvas_on_undo),
         a => !edits_in_place(a),
     }
