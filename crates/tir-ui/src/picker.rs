@@ -36,6 +36,9 @@ fn recipe_key(slug: &str) -> String {
 
 const CARD_W: f32 = 208.0;
 const IMAGE_H: f32 = 130.0;
+/// Space between cards, and room kept in the picker for the scroll bar.
+const CARD_GAP: f32 = 8.0;
+const EXTRA_W: f32 = 24.0;
 const CARD_H: f32 = IMAGE_H + 64.0;
 
 /// What a card opens.
@@ -218,7 +221,7 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
     app.picker.poll(ctx);
 
     let screen = ctx.content_rect();
-    let width = (screen.width() - 64.0).clamp(240.0, 1000.0);
+    let width = modal_width(screen.width());
     let list_h = (screen.height() - 220.0).max(160.0);
     let current = app.core.project.meta.name.clone();
     let start_mode = app.picker.start_from;
@@ -253,49 +256,36 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
             .show(ui, |ui| {
                 if !app.picker.presets.is_empty() {
                     section(ui, "My Presets");
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, d) in app.picker.presets.iter().enumerate() {
-                            let tex = app.picker.textures.get(&preset_thumb_key(d));
-                            let name = crate::recent::display_name(d);
-                            match action_card(
-                                ui,
-                                tex,
-                                &name,
-                                "Saved in My Presets",
-                                start_mode,
-                                true,
-                            ) {
-                                Some(CardAction::Open) => choice = Some(Choice::Preset(i)),
-                                Some(CardAction::Start) => choice = Some(Choice::StartPreset(i)),
-                                Some(CardAction::Delete) => choice = Some(Choice::DeletePreset(i)),
-                                None => {}
-                            }
+                    card_row(ui, app.picker.presets.iter().enumerate(), |ui, (i, d)| {
+                        let tex = app.picker.textures.get(&preset_thumb_key(d));
+                        let name = crate::recent::display_name(d);
+                        match action_card(ui, tex, &name, "Saved in My Presets", start_mode, true) {
+                            Some(CardAction::Open) => choice = Some(Choice::Preset(i)),
+                            Some(CardAction::Start) => choice = Some(Choice::StartPreset(i)),
+                            Some(CardAction::Delete) => choice = Some(Choice::DeletePreset(i)),
+                            None => {}
                         }
                     });
                 }
                 if !app.recent.is_empty() && !start_mode {
                     section(ui, "Recent");
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, d) in app.recent.iter().enumerate() {
-                            let tex = crate::recent::thumb_key(d)
-                                .and_then(|k| app.picker.textures.get(&k));
-                            let name = crate::recent::display_name(d);
-                            let folder = crate::recent::display_folder(d);
-                            if card(ui, tex, &name, &folder, &format!("Open {name}")).clicked() {
-                                choice = Some(Choice::Recent(i));
-                            }
+                    card_row(ui, app.recent.iter().enumerate(), |ui, (i, d)| {
+                        let tex =
+                            crate::recent::thumb_key(d).and_then(|k| app.picker.textures.get(&k));
+                        let name = crate::recent::display_name(d);
+                        let folder = crate::recent::display_folder(d);
+                        if card(ui, tex, &name, &folder, &format!("Open {name}")).clicked() {
+                            choice = Some(Choice::Recent(i));
                         }
                     });
                 }
                 section(ui, "Recipes");
-                ui.horizontal_wrapped(|ui| {
-                    for r in tir_learn::all_recipes() {
-                        let tex = app.picker.textures.get(&recipe_key(r.slug));
-                        match action_card(ui, tex, r.name, r.description, start_mode, false) {
-                            Some(CardAction::Open) => choice = Some(Choice::Recipe(r.slug)),
-                            Some(CardAction::Start) => choice = Some(Choice::StartRecipe(r.slug)),
-                            _ => {}
-                        }
+                card_row(ui, tir_learn::all_recipes(), |ui, r| {
+                    let tex = app.picker.textures.get(&recipe_key(r.slug));
+                    match action_card(ui, tex, r.name, r.description, start_mode, false) {
+                        Some(CardAction::Open) => choice = Some(Choice::Recipe(r.slug)),
+                        Some(CardAction::Start) => choice = Some(Choice::StartRecipe(r.slug)),
+                        _ => {}
                     }
                 });
                 let scenes = tir_learn::all_scenes();
@@ -303,16 +293,12 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
                 groups.dedup();
                 for g in groups {
                     section(ui, &format!("Scenes: {g}"));
-                    ui.horizontal_wrapped(|ui| {
-                        for s in scenes.iter().filter(|s| s.group == g) {
-                            let tex = app.picker.textures.get(s.slug);
-                            match action_card(ui, tex, s.name, s.description, start_mode, false) {
-                                Some(CardAction::Open) => choice = Some(Choice::Scene(s.slug)),
-                                Some(CardAction::Start) => {
-                                    choice = Some(Choice::StartScene(s.slug))
-                                }
-                                _ => {}
-                            }
+                    card_row(ui, scenes.iter().filter(|s| s.group == g), |ui, s| {
+                        let tex = app.picker.textures.get(s.slug);
+                        match action_card(ui, tex, s.name, s.description, start_mode, false) {
+                            Some(CardAction::Open) => choice = Some(Choice::Scene(s.slug)),
+                            Some(CardAction::Start) => choice = Some(Choice::StartScene(s.slug)),
+                            _ => {}
                         }
                     });
                 }
@@ -456,6 +442,35 @@ fn confirm_delete(app: &mut TirApp, ctx: &egui::Context) {
     }
 }
 
+/// Width of the picker: as many whole cards per row as fit on screen with a margin, plus room
+/// for the scroll bar and the window frame. Never wider than the screen.
+fn modal_width(screen_w: f32) -> f32 {
+    let avail = (screen_w - 64.0).max(CARD_W + EXTRA_W);
+    let step = CARD_W + CARD_GAP;
+    let cols = ((avail - EXTRA_W + CARD_GAP) / step).floor().max(1.0);
+    cols * step - CARD_GAP + EXTRA_W
+}
+
+/// Lay cards out in rows of as many whole cards as fit in the available width, then wrap.
+/// `horizontal_wrapped` cannot do this: it only wraps between plain widgets, and a card is a
+/// nested layout, so every card stayed on one line and stretched the picker far off screen.
+fn card_row<T>(
+    ui: &mut egui::Ui,
+    items: impl IntoIterator<Item = T>,
+    mut add: impl FnMut(&mut egui::Ui, T),
+) {
+    let cols = (((ui.available_width() + CARD_GAP) / (CARD_W + CARD_GAP)).floor() as usize).max(1);
+    let mut items = items.into_iter().peekable();
+    while items.peek().is_some() {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = CARD_GAP;
+            for item in items.by_ref().take(cols) {
+                add(ui, item);
+            }
+        });
+    }
+}
+
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(egui::RichText::new(title).strong().size(15.0));
@@ -592,6 +607,83 @@ fn card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run the picker's layout (modal, scroll area, card rows) on a screen `screen_w` points
+    /// wide and return the screen, the modal's rect and every card's rect.
+    fn layout_at(screen_w: f32, start_mode: bool) -> (egui::Rect, egui::Rect, Vec<egui::Rect>) {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(screen_w, 1210.0));
+        let mut modal_rect = egui::Rect::NOTHING;
+        let mut cards = vec![];
+        for _ in 0..4 {
+            cards.clear();
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                let width = modal_width(ctx.content_rect().width());
+                let m = egui::Modal::new(egui::Id::new("scene-picker")).show(&ctx, |ui| {
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        ui.heading("Choose a landscape to make a new copy of");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let _ = ui.button("Close");
+                        });
+                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(600.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for n in [3usize, 9, 14] {
+                                card_row(ui, 0..n, |ui, i| {
+                                    let r = ui.scope(|ui| {
+                                        action_card(ui, None, "Name", "Desc", start_mode, i == 0)
+                                    });
+                                    cards.push(r.response.rect);
+                                });
+                            }
+                        });
+                });
+                modal_rect = m.response.rect;
+            });
+            out.textures_delta.clear();
+        }
+        (screen, modal_rect, cards)
+    }
+
+    #[test]
+    fn the_picker_fits_the_screen_and_wraps_its_cards() {
+        for start_mode in [false, true] {
+            for w in [900.0, 1682.0, 2560.0] {
+                let (screen, modal, cards) = layout_at(w, start_mode);
+                let at = format!("width {w}, start_mode {start_mode}");
+                assert!(
+                    modal.left() >= 0.0 && modal.right() <= screen.right(),
+                    "{at}: modal {modal:?}"
+                );
+                let mut xs: Vec<f32> = cards.iter().map(|c| c.left().round()).collect();
+                xs.sort_by(f32::total_cmp);
+                xs.dedup();
+                for c in &cards {
+                    assert!(
+                        c.left() >= modal.left(),
+                        "{at}: card {c:?} left of modal {modal:?}"
+                    );
+                    assert!(
+                        c.right() <= modal.right(),
+                        "{at}: card {c:?} past modal {modal:?}"
+                    );
+                }
+                assert_eq!(
+                    xs.len(),
+                    ((modal.width() - EXTRA_W) / (CARD_W + CARD_GAP)).round() as usize,
+                    "{at}: columns {xs:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_scene_and_recipe_has_a_thumbnail() {
