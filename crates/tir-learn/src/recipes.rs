@@ -231,6 +231,7 @@ impl Builder {
             max,
             unit,
             help: help.into(),
+            section: None,
         });
     }
 

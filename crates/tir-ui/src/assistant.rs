@@ -358,7 +358,7 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 let hint = match app.core.mode {
                     Mode::Learning => "Ask what a node does, or say what you want to change…",
-                    Mode::Standard => "Describe the change…",
+                    Mode::Standard | Mode::Advanced => "Describe the change…",
                 };
                 let edit = egui::TextEdit::singleline(&mut app.assistant.input)
                     .hint_text(hint)

@@ -7,6 +7,7 @@ mod learn;
 mod panels;
 mod picker;
 mod recent;
+mod sliders;
 pub mod unreal;
 mod viewport;
 
@@ -53,19 +54,45 @@ fn gpu_options() -> egui_wgpu::WgpuConfiguration {
 }
 
 /// Learning mode shows the Simple view, lessons, Replay and the beginner palette; Standard mode
-/// hides the teaching layer and opens straight into the node graph.
+/// hides the teaching layer and opens straight into the node graph; Advanced mode is Standard
+/// plus the tools for editing the project's structure (such as editing promoted sliders).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Learning,
     Standard,
+    Advanced,
 }
 
 impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Learning, Mode::Standard, Mode::Advanced];
+
     pub fn label(self) -> &'static str {
         match self {
             Mode::Learning => "Learning",
             Mode::Standard => "Standard",
+            Mode::Advanced => "Advanced",
         }
+    }
+
+    /// The Advanced-only tools are shown. Everything Standard shows, Advanced shows too, so
+    /// "at least Standard" is `mode != Mode::Learning`.
+    pub fn advanced(self) -> bool {
+        self == Mode::Advanced
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Mode::Learning => "learning",
+            Mode::Standard => "standard",
+            Mode::Advanced => "advanced",
+        }
+    }
+
+    fn from_key(key: &str) -> Mode {
+        Mode::ALL
+            .into_iter()
+            .find(|m| m.key() == key)
+            .unwrap_or(Mode::Learning)
     }
 }
 
@@ -86,29 +113,18 @@ fn read_settings(path: &std::path::Path) -> toml::Table {
 }
 
 fn mode_from(table: &toml::Table) -> Mode {
-    match table.get("mode").and_then(|v| v.as_str()) {
-        Some("standard") => Mode::Standard,
-        _ => Mode::Learning,
-    }
+    Mode::from_key(table.get("mode").and_then(|v| v.as_str()).unwrap_or(""))
 }
 
 pub fn load_mode() -> Mode {
     if let Ok(v) = std::env::var("TIR_MODE") {
-        return if v == "standard" {
-            Mode::Standard
-        } else {
-            Mode::Learning
-        };
+        return Mode::from_key(&v);
     }
     mode_from(&read_settings(&settings_path()))
 }
 
 pub fn save_mode(mode: Mode) {
-    let name = match mode {
-        Mode::Learning => "learning",
-        Mode::Standard => "standard",
-    };
-    save_setting("mode", &format!("\"{name}\""));
+    save_setting("mode", &format!("\"{}\"", mode.key()));
 }
 
 /// Set one top-level key (`value` is a TOML literal such as `"standard"` in quotes, `true` or
@@ -202,7 +218,10 @@ pub struct ReplayState {
 /// True when an action only edits nodes in place (no nodes or wires added or removed).
 fn edits_in_place(a: &Action) -> bool {
     match a {
-        Action::SetParam { .. } | Action::MoveNode { .. } | Action::SetNote { .. } => true,
+        Action::SetParam { .. }
+        | Action::MoveNode { .. }
+        | Action::SetNote { .. }
+        | Action::SetPromoted { .. } => true,
         Action::Group { actions, .. } => actions.iter().all(edits_in_place),
         _ => false,
     }
@@ -252,7 +271,11 @@ impl Core {
     pub fn apply(&mut self, action: Action) {
         let structural = !edits_in_place(&action);
         let cosmetic = action.is_cosmetic();
-        match self.project.history.apply(&mut self.project.graph, action) {
+        let p = &mut self.project;
+        match p
+            .history
+            .apply_in(&mut p.graph, &mut p.promoted, action, "")
+        {
             Ok(()) => {
                 if structural {
                     self.structure_rev += 1;
@@ -266,7 +289,8 @@ impl Core {
     }
 
     pub fn undo(&mut self) {
-        if let Ok(true) = self.project.history.undo(&mut self.project.graph) {
+        let p = &mut self.project;
+        if let Ok(true) = p.history.undo_in(&mut p.graph, &mut p.promoted) {
             self.structure_rev += 1;
             self.cook_rev += 1;
         }
@@ -277,7 +301,8 @@ impl Core {
     }
 
     pub fn redo(&mut self) {
-        if let Ok(true) = self.project.history.redo(&mut self.project.graph) {
+        let p = &mut self.project;
+        if let Ok(true) = p.history.redo_in(&mut p.graph, &mut p.promoted) {
             self.structure_rev += 1;
             self.cook_rev += 1;
         }
@@ -293,6 +318,17 @@ impl Core {
             Some(a) => self.apply(a),
             None => self.status = "Nothing in this project uses a random pattern yet.".into(),
         }
+    }
+
+    /// Replace the promoted sliders as one undo step; nothing happens when they are unchanged.
+    pub fn set_promoted(&mut self, new: Vec<tir_core::Promoted>) {
+        if new == self.project.promoted {
+            return;
+        }
+        self.apply(Action::SetPromoted {
+            old: self.project.promoted.clone(),
+            new,
+        });
     }
 
     pub fn set_param(&mut self, node: NodeId, name: &str, value: tir_core::ParamValue) {
@@ -464,7 +500,7 @@ impl TirApp {
                 }
             }
         }
-        let standard = core.mode == Mode::Standard;
+        let standard = core.mode != Mode::Learning;
         let mut app = TirApp {
             core,
             engine,
@@ -737,7 +773,7 @@ impl TirApp {
             Ok(p) => {
                 self.core.load_project(p);
                 self.learn.reload(&self.core.project);
-                self.show_graph = self.core.mode == Mode::Standard;
+                self.show_graph = self.core.mode != Mode::Learning;
                 self.reveal_started = None;
                 self.apply_project_view();
                 self.remember_open_project();
@@ -845,7 +881,7 @@ impl eframe::App for TirApp {
         panels::status_bar(self, ui);
         assistant::panel(self, ui);
 
-        if self.core.mode == Mode::Standard {
+        if self.core.mode != Mode::Learning {
             self.show_graph = true;
         }
         if self.show_graph {
@@ -1058,6 +1094,86 @@ mod seed_tests {
             }
         }
     }
+
+    #[test]
+    fn slider_edits_are_undoable_and_saved_in_the_history() {
+        use tir_core::Section;
+        let reg = tir_nodes::shared_registry();
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core {
+            project: tir_learn::build_scene("river-gorge", dir.path()).unwrap(),
+            registry: reg.clone(),
+            selected: None,
+            solo: None,
+            highlight: None,
+            thumbs: HashMap::new(),
+            pending: vec![],
+            structure_rev: 1,
+            cook_rev: 1,
+            status: String::new(),
+            beginner_palette: false,
+            mode: Mode::Advanced,
+            search: String::new(),
+            replay: None,
+            load_count: 0,
+        };
+        let graph = core.project.graph.clone();
+        let start = core.project.promoted.clone();
+        assert!(start.len() >= 3);
+        let mut states = vec![start.clone()];
+        let edit = |core: &mut Core,
+                    states: &mut Vec<Vec<tir_core::Promoted>>,
+                    f: &dyn Fn(&mut Vec<tir_core::Promoted>)| {
+            let mut v = core.project.promoted.clone();
+            f(&mut v);
+            core.set_promoted(v.clone());
+            assert_eq!(core.project.promoted, v);
+            states.push(v);
+        };
+        let (structure, cook) = (core.structure_rev, core.cook_rev);
+        edit(&mut core, &mut states, &|v| {
+            v[1].label = "Canyon depth".into();
+            v[1].min = 500.0;
+            v[1].max = 800.0;
+        });
+        edit(&mut core, &mut states, &|v| {
+            v[2].section = Some(Section::Water)
+        });
+        edit(&mut core, &mut states, &|v| v.swap(1, 2));
+        edit(&mut core, &mut states, &|v| {
+            v.pop();
+        });
+        // Nothing changed is no step.
+        core.set_promoted(core.project.promoted.clone());
+        assert_eq!(
+            core.project.history.undo_label().as_deref(),
+            Some("Remove slider")
+        );
+        assert_eq!(
+            (core.structure_rev, core.cook_rev),
+            (structure, cook),
+            "slider edits neither rebuild the canvas nor recook"
+        );
+        for want in states.iter().rev().skip(1) {
+            core.undo();
+            assert_eq!(&core.project.promoted, want);
+        }
+        for want in states.iter().skip(1) {
+            core.redo();
+            assert_eq!(&core.project.promoted, want);
+        }
+        assert_eq!(core.project.graph, graph);
+        // The edits are saved in history.jsonl and in promoted.toml, and load back.
+        let save = tempfile::tempdir().unwrap();
+        core.project.save(save.path()).unwrap();
+        let back = Project::load(save.path()).unwrap();
+        assert_eq!(back.promoted, *states.last().unwrap());
+        assert_eq!(back.history.log, core.project.history.log);
+        let ops = std::fs::read_to_string(save.path().join("history.jsonl")).unwrap();
+        assert_eq!(ops.matches(r#""op":"set_promoted""#).count(), 12);
+        let toml = std::fs::read_to_string(save.path().join("promoted.toml")).unwrap();
+        assert_eq!(toml.matches("section = ").count(), 1, "{toml}");
+    }
 }
 
 #[cfg(test)]
@@ -1111,6 +1227,29 @@ mod settings_tests {
             std::fs::read_to_string(dir.path().join("settings.toml.bak")).unwrap(),
             SAMPLE
         );
+    }
+
+    #[test]
+    fn every_mode_round_trips_through_the_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.toml");
+        std::fs::write(&p, SAMPLE).unwrap();
+        for m in Mode::ALL {
+            save_setting_at(&p, "mode", &format!("\"{}\"", m.key()));
+            assert_eq!(mode_from(&read_settings(&p)), m);
+        }
+        assert!(
+            std::fs::read_to_string(&p)
+                .unwrap()
+                .contains("mode = \"advanced\"")
+        );
+        assert_eq!(
+            Mode::from_key("expert"),
+            Mode::Learning,
+            "unknown falls back"
+        );
+        assert!(Mode::Advanced.advanced());
+        assert!(!Mode::Standard.advanced() && !Mode::Learning.advanced());
     }
 
     #[test]

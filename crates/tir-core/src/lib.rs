@@ -11,6 +11,7 @@ pub mod graph;
 pub mod hash;
 pub mod lint;
 pub mod node;
+pub mod promoted;
 pub mod schema;
 
 pub use action::{Action, History, LogEntry};
@@ -18,4 +19,5 @@ pub use cook::{CookTarget, Engine, EngineStats};
 pub use field::{ColourField, DataKind, Extent, Field, Value};
 pub use graph::{Graph, Node, NodeId, PinRef, Wire};
 pub use node::{CancelToken, CookCtx, CookError, NodeImpl, Registry};
+pub use promoted::{Promoted, Section};
 pub use schema::{NodeSchema, ParamKind, ParamSchema, ParamValue, Params, PinSchema, Unit};

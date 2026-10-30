@@ -149,6 +149,60 @@ mod tests {
     use tir_core::{CancelToken, CookTarget, Engine};
 
     #[test]
+    fn every_scene_promoted_toml_is_unchanged_by_load_and_save() {
+        for s in all_scenes() {
+            let sliders = tir_project::promoted_from_toml(s.promoted_toml).unwrap();
+            assert!(sliders.iter().all(|p| p.section.is_none()), "{}", s.slug);
+            assert_eq!(
+                tir_project::promoted_to_toml(&sliders).unwrap(),
+                s.promoted_toml,
+                "{}: promoted.toml changes on re-save",
+                s.slug
+            );
+            // Through a full project save too.
+            let dir = tempfile::tempdir().unwrap();
+            let mut p = build_scene(s.slug, dir.path()).unwrap();
+            p.save(dir.path()).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("promoted.toml")).unwrap(),
+                s.promoted_toml,
+                "{}",
+                s.slug
+            );
+        }
+    }
+
+    #[test]
+    fn every_scene_slider_has_a_section_and_pattern_is_the_seed() {
+        use tir_core::Section;
+        let reg = tir_nodes::shared_registry();
+        for s in all_scenes() {
+            let dir = tempfile::tempdir().unwrap();
+            let p = build_scene(s.slug, dir.path()).unwrap();
+            let sections: Vec<Section> = p
+                .promoted
+                .iter()
+                .map(|pr| pr.resolved_section(&p.graph, &reg))
+                .collect();
+            assert_eq!(sections[0], Section::Pattern, "{}", s.slug);
+            assert_eq!(
+                sections.iter().filter(|x| **x == Section::Pattern).count(),
+                1,
+                "{}",
+                s.slug
+            );
+            for (pr, sec) in p.promoted.iter().zip(&sections) {
+                if pr.label == "Erosion age" {
+                    assert_eq!(*sec, Section::Erosion, "{}", s.slug);
+                }
+                if pr.label == "Snow line" {
+                    assert_eq!(*sec, Section::Surface, "{}", s.slug);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_scene_loads_and_cooks() {
         let reg = tir_nodes::shared_registry();
         let engine = Engine::new(reg.clone());

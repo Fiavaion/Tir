@@ -2,8 +2,7 @@
 
 use crate::{Mode, ReplayState, TirApp};
 use egui::Ui;
-use tir_core::{ParamKind, ParamValue, Unit};
-use tir_project::Promoted;
+use tir_core::{Node, NodeSchema, ParamKind, ParamSchema, ParamValue, Unit};
 
 pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
     egui::Panel::top("menu").show(ui, |ui| {
@@ -130,10 +129,11 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
             });
             ui.menu_button("View", |ui| {
                 ui.label("Mode");
-                for m in [Mode::Learning, Mode::Standard] {
+                for m in Mode::ALL {
                     let help = match m {
                         Mode::Learning => "Simple view, lessons, Replay and the beginner node palette.",
                         Mode::Standard => "Straight to the node graph with the full node library; the teaching layer is hidden.",
+                        Mode::Advanced => "Everything in Standard, plus tools for changing how the project is put together, such as editing its sliders.",
                     };
                     if ui
                         .radio(app.core.mode == m, m.label())
@@ -287,12 +287,13 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                 {
                     app.assistant.open = !app.assistant.open;
                 }
-                // Segmented control; this row lays out right to left, so Standard is added first.
-                for m in [Mode::Standard, Mode::Learning] {
+                // Segmented control; this row lays out right to left, so Advanced is added first.
+                for m in Mode::ALL.into_iter().rev() {
                     let active = app.core.mode == m;
                     let help = match m {
                         Mode::Learning => "Learning mode: Simple view, lessons, Replay and the beginner palette.",
                         Mode::Standard => "Standard mode: straight to the node graph with the full node library.",
+                        Mode::Advanced => "Advanced mode: everything in Standard, plus editing the project's sliders.",
                     };
                     if ui
                         .selectable_label(active, m.label())
@@ -368,12 +369,20 @@ pub fn right_panel(app: &mut TirApp, ui: &mut Ui) {
                 }
                 let sliders = match app.core.mode {
                     Mode::Learning => "Simple view sliders",
-                    Mode::Standard => "Project sliders",
+                    Mode::Standard | Mode::Advanced => "Project sliders",
                 };
+                let mut highlight = None;
                 if !app.core.project.promoted.is_empty() || app.core.mode == Mode::Learning {
-                    ui.collapsing(sliders, |ui| promoted_sliders(app, ui));
-                    ui.separator();
+                    highlight = ui
+                        .collapsing(sliders, |ui| crate::sliders::promoted_sliders(app, ui))
+                        .body_returned
+                        .flatten();
                 }
+                if app.core.mode != Mode::Learning {
+                    highlight = highlight.or(crate::sliders::every_setting(app, ui));
+                }
+                app.core.highlight = highlight;
+                ui.separator();
                 params_panel(app, ui);
                 if app.core.mode == Mode::Learning
                     && (app.learn.visible || !app.learn.lessons.is_empty())
@@ -395,7 +404,7 @@ pub fn simple_panel(app: &mut TirApp, ui: &mut Ui) {
                 ui.label(&app.core.project.meta.description);
             }
             ui.add_space(8.0);
-            promoted_sliders(app, ui);
+            app.core.highlight = crate::sliders::promoted_sliders(app, ui);
             ui.add_space(16.0);
             if ui
                 .add(egui::Button::new(
@@ -451,89 +460,18 @@ pub fn simple_panel(app: &mut TirApp, ui: &mut Ui) {
         });
 }
 
-/// Promoted sliders (FR-G7 / FR-L2). Hovering a slider highlights its node on the canvas.
-fn promoted_sliders(app: &mut TirApp, ui: &mut Ui) {
-    let promoted: Vec<Promoted> = app.core.project.promoted.clone();
-    if promoted.is_empty() {
-        ui.label("No sliders yet. Promote a parameter from the node panel with the ↑ button.");
-        return;
-    }
-    let mut highlight = None;
-    for p in promoted {
-        let Some(node) = app.core.project.graph.nodes.get(&p.node) else {
-            continue;
-        };
-        let schema = app.core.registry.schema(&node.type_id).cloned();
-        let Some(ps) = schema
-            .as_ref()
-            .and_then(|s| s.param_schema(&p.param).cloned())
-        else {
-            continue;
-        };
-        // Through the schema, so a whole number saved for a float parameter (`height = 1700`,
-        // as Scene graphs write it) still gets its slider.
-        let mut v = ps.clamp(
-            node.params
-                .get(&p.param)
-                .cloned()
-                .unwrap_or_else(|| ps.default_value()),
-        );
-        let changed = match (&ps.kind, &mut v) {
-            (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
-                ui.horizontal(|ui| {
-                    ui.label(&p.label);
-                    let c = ui.add(egui::DragValue::new(i)).changed();
-                    if ui.button("New seed").clicked() {
-                        *i = (*i).wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
-                        return true;
-                    }
-                    c
-                })
-                .inner
-            }
-            (ParamKind::Int { .. }, ParamValue::Int(i)) => ui
-                .add(egui::Slider::new(i, p.min as i32..=p.max as i32).text(&p.label))
-                .changed(),
-            (ParamKind::Bool { .. }, ParamValue::Bool(b)) => ui.checkbox(b, &p.label).changed(),
-            (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => {
-                enum_combo(ui, &p.label, options, s)
-            }
-            (_, ParamValue::Float(f)) => {
-                let log = matches!(ps.kind, ParamKind::Float { log: true, .. }) && p.min > 0.0;
-                ui.add(
-                    egui::Slider::new(f, p.min..=p.max)
-                        .logarithmic(log)
-                        .suffix(p.unit.suffix())
-                        .text(&p.label),
-                )
-                .changed()
-            }
-            _ => false,
-        };
-        let r = ui.label(
-            egui::RichText::new(if p.help.is_empty() {
-                ps.help.clone()
-            } else {
-                p.help.clone()
-            })
-            .weak()
-            .small(),
-        );
-        if r.hovered() || ui.rect_contains_pointer(r.rect.expand2(egui::vec2(0.0, 24.0))) {
-            highlight = Some(p.node);
-        }
-        if changed {
-            app.core.set_param(p.node, &p.param, v);
-        }
-    }
-    app.core.highlight = highlight;
-}
-
-fn enum_combo(ui: &mut Ui, label: &str, options: &[String], s: &mut String) -> bool {
+/// A labelled drop-down; `id` keeps combos with the same label apart.
+pub(crate) fn enum_combo(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    options: &[String],
+    s: &mut String,
+) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
-        egui::ComboBox::from_id_salt(label)
+        egui::ComboBox::from_id_salt(id)
             .selected_text(s.clone())
             .show_ui(ui, |ui| {
                 for o in options {
@@ -589,128 +527,159 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
         });
     }
     for ps in &schema.params {
-        // Through the schema: a whole number saved for a float parameter still gets a slider.
-        let mut v = ps.clamp(
-            node.params
-                .get(&ps.name)
-                .cloned()
-                .unwrap_or_else(|| ps.default_value()),
-        );
-        let promoted = app
-            .core
-            .project
-            .promoted
-            .iter()
-            .any(|p| p.node == id && p.param == ps.name);
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            match (&ps.kind, &mut v) {
-                (ParamKind::Float { min, max, log, .. }, ParamValue::Float(f)) => {
-                    changed = ui
-                        .add_enabled(
-                            !read_only,
-                            egui::Slider::new(f, *min..=*max)
-                                .logarithmic(*log && *min > 0.0)
-                                .suffix(ps.unit.suffix())
-                                .text(&ps.label),
-                        )
-                        .changed();
-                }
-                (ParamKind::Int { min, max, .. }, ParamValue::Int(i)) => {
-                    changed = ui
-                        .add_enabled(
-                            !read_only,
-                            egui::Slider::new(i, *min..=*max).text(&ps.label),
-                        )
-                        .changed();
-                }
-                (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
-                    ui.label(&ps.label);
-                    changed = ui
-                        .add_enabled(!read_only, egui::DragValue::new(i))
-                        .changed();
-                    if ui
-                        .add_enabled(!read_only, egui::Button::new("New"))
-                        .clicked()
-                    {
-                        *i = (*i).wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
-                        changed = true;
-                    }
-                }
-                (ParamKind::Bool { .. }, ParamValue::Bool(b)) => {
-                    changed = ui
-                        .add_enabled(!read_only, egui::Checkbox::new(b, &ps.label))
-                        .changed();
-                }
-                (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => {
-                    changed = enum_combo(ui, &ps.label, options, s);
-                }
-                (ParamKind::Text { .. }, ParamValue::Text(t)) => {
-                    ui.label(&ps.label);
-                    changed = ui
-                        .add_enabled(!read_only, egui::TextEdit::singleline(t))
-                        .changed();
-                    if ps.name == "path"
-                        && ui.button("…").clicked()
-                        && let Some(f) = rfd::FileDialog::new()
-                            .add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff"])
-                            .pick_file()
-                    {
-                        *t = f.display().to_string();
-                        changed = true;
-                    }
-                }
-                _ => {}
-            }
-            if ui
-                .add_enabled(!read_only, egui::Button::new("↺").small())
-                .on_hover_text("Reset to default")
-                .clicked()
-            {
-                v = ps.default_value();
-                changed = true;
-            }
-            let promote = ui
-                .add_enabled(
-                    !read_only,
-                    egui::Button::new(if promoted { "★" } else { "↑" }).small(),
-                )
-                .on_hover_text(if promoted {
-                    "Remove from Simple view"
-                } else {
-                    "Promote to the Simple view sliders"
-                });
-            if promote.clicked() {
-                if promoted {
-                    app.core
-                        .project
-                        .promoted
-                        .retain(|p| !(p.node == id && p.param == ps.name));
-                } else {
-                    let (min, max) = match ps.kind {
-                        ParamKind::Float { min, max, .. } => (min, max),
-                        ParamKind::Int { min, max, .. } => (min as f32, max as f32),
-                        ParamKind::Seed { .. } => (1.0, 9999.0),
-                        _ => (0.0, 1.0),
-                    };
-                    app.core.project.promoted.push(Promoted {
-                        node: id,
-                        param: ps.name.clone(),
-                        label: format!("{} {}", schema.label, ps.label),
-                        min,
-                        max,
-                        unit: ps.unit,
-                        help: ps.help.clone(),
-                    });
-                }
-            }
-        });
-        ui.label(egui::RichText::new(&ps.help).weak().small());
-        if changed && !read_only {
-            app.core.set_param(id, &ps.name, v);
-        }
+        param_row(app, ui, &node, &schema, ps, read_only, true);
     }
     let _ = Unit::None;
+}
+
+/// One parameter of `node`: its widget (with the unit and the help on hover), reset, and the
+/// promote button. Shared by the node panel and "Show every setting". `show_help` also writes
+/// the help under the widget.
+pub(crate) fn param_row(
+    app: &mut TirApp,
+    ui: &mut Ui,
+    node: &Node,
+    schema: &NodeSchema,
+    ps: &ParamSchema,
+    read_only: bool,
+    show_help: bool,
+) {
+    let id = node.id;
+    // Through the schema: a whole number saved for a float parameter still gets a slider.
+    let mut v = ps.clamp(
+        node.params
+            .get(&ps.name)
+            .cloned()
+            .unwrap_or_else(|| ps.default_value()),
+    );
+    let promoted_at = app
+        .core
+        .project
+        .promoted
+        .iter()
+        .position(|p| p.node == id && p.param == ps.name);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        match (&ps.kind, &mut v) {
+            (ParamKind::Float { min, max, log, .. }, ParamValue::Float(f)) => {
+                changed = ui
+                    .add_enabled(
+                        !read_only,
+                        egui::Slider::new(f, *min..=*max)
+                            .logarithmic(*log && *min > 0.0)
+                            .suffix(ps.unit.suffix())
+                            .text(&ps.label),
+                    )
+                    .on_hover_text(&ps.help)
+                    .changed();
+            }
+            (ParamKind::Int { min, max, .. }, ParamValue::Int(i)) => {
+                changed = ui
+                    .add_enabled(
+                        !read_only,
+                        egui::Slider::new(i, *min..=*max).text(&ps.label),
+                    )
+                    .on_hover_text(&ps.help)
+                    .changed();
+            }
+            (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
+                ui.label(&ps.label).on_hover_text(&ps.help);
+                changed = ui
+                    .add_enabled(!read_only, egui::DragValue::new(i))
+                    .changed();
+                if ui
+                    .add_enabled(!read_only, egui::Button::new("New"))
+                    .clicked()
+                {
+                    *i = (*i).wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
+                    changed = true;
+                }
+            }
+            (ParamKind::Bool { .. }, ParamValue::Bool(b)) => {
+                changed = ui
+                    .add_enabled(!read_only, egui::Checkbox::new(b, &ps.label))
+                    .on_hover_text(&ps.help)
+                    .changed();
+            }
+            (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => {
+                changed = enum_combo(
+                    ui,
+                    egui::Id::new(("param", id, &ps.name)),
+                    &ps.label,
+                    options,
+                    s,
+                );
+            }
+            (ParamKind::Text { .. }, ParamValue::Text(t)) => {
+                ui.label(&ps.label).on_hover_text(&ps.help);
+                changed = ui
+                    .add_enabled(!read_only, egui::TextEdit::singleline(t))
+                    .changed();
+                if ps.name == "path"
+                    && ui.button("…").clicked()
+                    && let Some(f) = rfd::FileDialog::new()
+                        .add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff"])
+                        .pick_file()
+                {
+                    *t = f.display().to_string();
+                    changed = true;
+                }
+            }
+            _ => {}
+        }
+        if ui
+            .add_enabled(!read_only, egui::Button::new("↺").small())
+            .on_hover_text("Reset to default")
+            .clicked()
+        {
+            v = ps.default_value();
+            changed = true;
+        }
+        let advanced = app.core.mode.advanced();
+        let promote = ui
+            .add_enabled(
+                !read_only,
+                egui::Button::new(if promoted_at.is_some() { "★" } else { "↑" }).small(),
+            )
+            .on_hover_text(match (promoted_at.is_some(), advanced) {
+                (true, true) => "Edit or remove this setting's slider",
+                (true, false) => "Remove from the sliders",
+                (false, true) => "Make a slider for this setting",
+                (false, false) => "Promote to the sliders",
+            });
+        let list = app.core.project.promoted.clone();
+        if advanced {
+            let sections =
+                crate::sliders::sections_of(&list, &app.core.project.graph, &app.core.registry);
+            let (init, existing) = match promoted_at {
+                Some(i) => (list[i].clone(), Some((&list[..], &sections[..], i))),
+                None => (crate::sliders::new_slider(id, schema, ps), None),
+            };
+            crate::sliders::slider_editor(
+                app,
+                &promote,
+                if show_help { "param" } else { "every" },
+                ps.kind.clone(),
+                init,
+                existing,
+            );
+        } else if promote.clicked() {
+            let mut list = list;
+            match promoted_at {
+                Some(i) => {
+                    list.remove(i);
+                }
+                None => list.push(crate::sliders::new_slider(id, schema, ps)),
+            }
+            app.core.set_promoted(list);
+        }
+    });
+    if show_help {
+        ui.label(egui::RichText::new(&ps.help).weak().small());
+    }
+    if changed && !read_only {
+        app.core.set_param(id, &ps.name, v);
+    }
 }
 
 fn replay_bar(app: &mut TirApp, ui: &mut Ui) {
