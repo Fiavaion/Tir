@@ -751,8 +751,11 @@ mod tests {
         assert!(dir.exists());
     }
 
+    /// Moves a real folder to the user's Trash, so it runs only when asked:
+    /// `cargo test -p tir-ui -- --ignored delete_moves`.
     #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "puts a folder in the real Trash"]
     fn delete_moves_a_real_preset_out_of_the_presets_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("Presets");
