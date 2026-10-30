@@ -1273,6 +1273,17 @@ pub fn describe(a: &Action) -> String {
             "{label}: {}",
             actions.iter().map(describe).collect::<Vec<_>>().join("; ")
         ),
+        Action::SetPromoted { new, .. } => {
+            let sliders: Vec<String> = new
+                .iter()
+                .map(|p| format!("{} (node {}.{})", p.label, p.node.0, p.param))
+                .collect();
+            if sliders.is_empty() {
+                "sliders: none".into()
+            } else {
+                format!("sliders: {}", sliders.join(", "))
+            }
+        }
     }
 }
 
@@ -1462,6 +1473,26 @@ pub fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describes_slider_edits() {
+        let p = tir_core::Promoted {
+            node: NodeId(4),
+            param: "age".into(),
+            label: "Erosion age".into(),
+            min: 0.0,
+            max: 1.0,
+            unit: tir_core::Unit::Years,
+            help: String::new(),
+            section: None,
+        };
+        let a = Action::SetPromoted {
+            old: vec![],
+            new: vec![p],
+        };
+        assert_eq!(describe(&a), "sliders: Erosion age (node 4.age)");
+        assert_eq!(describe(&a.invert()), "sliders: none");
+    }
 
     #[test]
     fn plans_add_set_wire_against_a_real_registry() {

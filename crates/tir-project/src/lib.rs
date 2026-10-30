@@ -15,7 +15,8 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use tir_core::{Extent, Graph, History, LogEntry, Node, NodeId, Unit, Wire};
+use tir_core::{Extent, Graph, History, LogEntry, Node, NodeId, Wire};
+pub use tir_core::{Promoted, Section};
 
 pub const FORMAT_VERSION: u32 = 1;
 
@@ -118,20 +119,6 @@ impl ViewMeta {
     }
 }
 
-/// A parameter promoted to the Simple view (PRD FR-G7).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Promoted {
-    pub node: NodeId,
-    pub param: String,
-    pub label: String,
-    pub min: f32,
-    pub max: f32,
-    #[serde(default)]
-    pub unit: Unit,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub help: String,
-}
-
 /// graph.toml on disk: arrays instead of id-keyed maps so TOML stays readable.
 #[derive(Serialize, Deserialize)]
 struct GraphDoc {
@@ -185,6 +172,19 @@ struct PromotedDoc {
     sliders: Vec<Promoted>,
 }
 
+/// Parse a `promoted.toml` string (used for the compiled-in Scenes).
+pub fn promoted_from_toml(text: &str) -> Result<Vec<Promoted>> {
+    let doc: PromotedDoc = toml::from_str(text).context("promoted.toml")?;
+    Ok(doc.sliders)
+}
+
+/// The `promoted.toml` text for `sliders`.
+pub fn promoted_to_toml(sliders: &[Promoted]) -> Result<String> {
+    Ok(toml::to_string_pretty(&PromotedDoc {
+        sliders: sliders.to_vec(),
+    })?)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Project {
     pub dir: Option<PathBuf>,
@@ -216,9 +216,7 @@ impl Project {
     }
 
     pub fn promoted_toml(&self) -> Result<String> {
-        Ok(toml::to_string_pretty(&PromotedDoc {
-            sliders: self.promoted.clone(),
-        })?)
+        promoted_to_toml(&self.promoted)
     }
 
     pub fn history_jsonl(&self) -> Result<String> {
@@ -320,7 +318,7 @@ fn migrate(meta: &mut ProjectMeta) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tir_core::{Action, ParamValue, Params, PinRef};
+    use tir_core::{Action, ParamValue, Params, PinRef, Unit};
 
     fn sample() -> Project {
         let mut p = Project::new("Test Island");
@@ -375,6 +373,7 @@ mod tests {
             max: 2000.0,
             unit: Unit::Metres,
             help: String::new(),
+            section: None,
         });
         p.meta.attribution.push("Test data".into());
         p
@@ -399,6 +398,22 @@ mod tests {
         q.save(dir.path()).unwrap();
         let g2 = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
         assert_eq!(g1, g2);
+    }
+
+    #[test]
+    fn a_chosen_section_is_saved_and_an_unset_one_is_not_written() {
+        let mut p = sample();
+        let plain = p.promoted_toml().unwrap();
+        assert!(!plain.contains("section"), "{plain}");
+        p.promoted[0].section = Some(Section::Erosion);
+        let s = p.promoted_toml().unwrap();
+        assert!(s.contains("section = \"erosion\""), "{s}");
+        assert_eq!(promoted_from_toml(&s).unwrap(), p.promoted);
+        assert_eq!(
+            promoted_from_toml(&plain).unwrap()[0].node,
+            NodeId(1),
+            "files without sections still load"
+        );
     }
 
     #[test]

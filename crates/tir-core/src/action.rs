@@ -2,9 +2,11 @@
 //!
 //! Every edit to a graph is an `Action`. Actions are invertible, so undo applies the inverse,
 //! and the construction log is the ordered list of actions applied, which `replay` can feed
-//! back into an empty graph.
+//! back into an empty graph. Promoted sliders live beside the graph in the project, so the
+//! `*_in` methods take them too; the graph-only methods leave slider edits without effect.
 
 use crate::graph::{Graph, GraphError, Node, NodeId, Wire};
+use crate::promoted::Promoted;
 use crate::schema::ParamValue;
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +58,12 @@ pub enum Action {
     Group {
         label: String,
         actions: Vec<Action>,
+    },
+    /// Replace the project's promoted sliders as a whole: promote, remove, rename, change the
+    /// range or section, reorder. The graph is untouched.
+    SetPromoted {
+        old: Vec<Promoted>,
+        new: Vec<Promoted>,
     },
 }
 
@@ -111,6 +119,7 @@ impl Action {
                 label,
                 actions: actions.iter().rev().map(Action::invert).collect(),
             },
+            Action::SetPromoted { old, new } => Action::SetPromoted { old: new, new: old },
         }
     }
 
@@ -133,16 +142,30 @@ impl Action {
             Action::SetNote { .. } => "Edit note".into(),
             Action::SetOutput { .. } => "Set output".into(),
             Action::Group { label, .. } => label.clone(),
+            Action::SetPromoted { old, new } => match new.len().cmp(&old.len()) {
+                std::cmp::Ordering::Greater => "Promote slider".into(),
+                std::cmp::Ordering::Less => "Remove slider".into(),
+                std::cmp::Ordering::Equal => "Edit sliders".into(),
+            },
         }
     }
 
-    /// Moves are cosmetic; replay skips them when building the lesson timeline.
+    /// Moves, notes and slider edits are cosmetic: nothing to recook, and replay skips them
+    /// when building the lesson timeline.
     pub fn is_cosmetic(&self) -> bool {
-        matches!(self, Action::MoveNode { .. } | Action::SetNote { .. })
+        matches!(
+            self,
+            Action::MoveNode { .. } | Action::SetNote { .. } | Action::SetPromoted { .. }
+        )
     }
 
-    /// Apply to a graph. Returns the action actually applied (ids are preserved).
+    /// Apply to a graph alone; a slider edit has no effect.
     pub fn apply(&self, g: &mut Graph) -> Result<(), GraphError> {
+        self.apply_in(g, &mut Vec::new())
+    }
+
+    /// Apply to a graph and the project's promoted sliders (ids are preserved).
+    pub fn apply_in(&self, g: &mut Graph, promoted: &mut Vec<Promoted>) -> Result<(), GraphError> {
         match self {
             Action::AddNode { node } => {
                 g.insert_node(node.clone());
@@ -176,13 +199,17 @@ impl Action {
             // All or nothing: a failure part-way undoes what was applied.
             Action::Group { actions, .. } => {
                 for (i, a) in actions.iter().enumerate() {
-                    if let Err(e) = apply_action(g, a) {
+                    if let Err(e) = apply_action(g, promoted, a) {
                         for done in actions[..i].iter().rev() {
-                            let _ = apply_action(g, &done.invert());
+                            let _ = apply_action(g, promoted, &done.invert());
                         }
                         return Err(e);
                     }
                 }
+                Ok(())
+            }
+            Action::SetPromoted { new, .. } => {
+                *promoted = new.clone();
                 Ok(())
             }
         }
@@ -228,7 +255,7 @@ impl History {
 
     /// Apply an action, push it on the undo stack and the log, and clear redo.
     pub fn apply(&mut self, g: &mut Graph, action: Action) -> Result<(), GraphError> {
-        self.apply_captioned(g, action, "")
+        self.apply_in(g, &mut Vec::new(), action, "")
     }
 
     pub fn apply_captioned(
@@ -237,7 +264,18 @@ impl History {
         action: Action,
         caption: &str,
     ) -> Result<(), GraphError> {
-        apply_action(g, &action)?;
+        self.apply_in(g, &mut Vec::new(), action, caption)
+    }
+
+    /// [`Self::apply_captioned`] on a graph and the project's promoted sliders.
+    pub fn apply_in(
+        &mut self,
+        g: &mut Graph,
+        promoted: &mut Vec<Promoted>,
+        action: Action,
+        caption: &str,
+    ) -> Result<(), GraphError> {
+        apply_action(g, promoted, &action)?;
         // Coalesce consecutive edits of the same parameter (slider drags) into one undo step.
         let coalesced = match (self.undo.last_mut(), &action) {
             (
@@ -305,11 +343,19 @@ impl History {
     }
 
     pub fn undo(&mut self, g: &mut Graph) -> Result<bool, GraphError> {
+        self.undo_in(g, &mut Vec::new())
+    }
+
+    pub fn undo_in(
+        &mut self,
+        g: &mut Graph,
+        promoted: &mut Vec<Promoted>,
+    ) -> Result<bool, GraphError> {
         let Some(a) = self.undo.pop() else {
             return Ok(false);
         };
         let inv = a.invert();
-        apply_action(g, &inv)?;
+        apply_action(g, promoted, &inv)?;
         self.redo.push(a);
         let t = self.now();
         self.log.push(LogEntry {
@@ -322,10 +368,18 @@ impl History {
     }
 
     pub fn redo(&mut self, g: &mut Graph) -> Result<bool, GraphError> {
+        self.redo_in(g, &mut Vec::new())
+    }
+
+    pub fn redo_in(
+        &mut self,
+        g: &mut Graph,
+        promoted: &mut Vec<Promoted>,
+    ) -> Result<bool, GraphError> {
         let Some(a) = self.redo.pop() else {
             return Ok(false);
         };
-        apply_action(g, &a)?;
+        apply_action(g, promoted, &a)?;
         self.undo.push(a.clone());
         let t = self.now();
         self.log.push(LogEntry {
@@ -341,7 +395,7 @@ impl History {
     pub fn replay(log: &[LogEntry], upto: Option<usize>) -> Result<Graph, GraphError> {
         let mut g = Graph::new();
         for e in log.iter().take(upto.unwrap_or(log.len())) {
-            apply_action(&mut g, &e.action)?;
+            apply_action(&mut g, &mut Vec::new(), &e.action)?;
         }
         Ok(g)
     }
@@ -361,7 +415,7 @@ impl History {
 }
 
 /// `RemoveNode` carries wires so that it can be inverted; applying its inverse restores both.
-fn apply_action(g: &mut Graph, a: &Action) -> Result<(), GraphError> {
+fn apply_action(g: &mut Graph, promoted: &mut Vec<Promoted>, a: &Action) -> Result<(), GraphError> {
     match a {
         // A RemoveNode produced by `invert()` of a RemoveNode is a restore request only when the
         // node is absent; a genuine remove targets a present node.
@@ -379,7 +433,7 @@ fn apply_action(g: &mut Graph, a: &Action) -> Result<(), GraphError> {
             }
             Ok(())
         }
-        other => other.apply(g),
+        other => other.apply_in(g, promoted),
     }
 }
 
@@ -597,6 +651,83 @@ mod tests {
         };
         assert!(h.apply(&mut g, bad).is_err());
         assert_eq!(g, after);
+    }
+
+    #[test]
+    fn slider_edits_undo_redo_and_round_trip_through_the_log() {
+        use crate::promoted::Section;
+        use crate::schema::Unit;
+        let slider = |param: &str, label: &str| Promoted {
+            node: NodeId(1),
+            param: param.into(),
+            label: label.into(),
+            min: 0.0,
+            max: 100.0,
+            unit: Unit::Metres,
+            help: String::new(),
+            section: None,
+        };
+        let mut g = Graph::new();
+        let a = node(&mut g, "a");
+        let mut h = History::new();
+        let mut promoted = vec![];
+        h.apply_in(&mut g, &mut promoted, Action::AddNode { node: a }, "")
+            .unwrap();
+        let graph = g.clone();
+        // Promote, promote, rename + range + section, reorder, remove: one undo step each.
+        let mut states = vec![vec![]];
+        let one = vec![slider("height", "Height")];
+        let two = vec![slider("height", "Height"), slider("width", "Width")];
+        let mut edited = two.clone();
+        edited[1].label = "Valley width".into();
+        edited[1].min = 10.0;
+        edited[1].max = 500.0;
+        edited[1].section = Some(Section::Water);
+        let reordered = vec![edited[1].clone(), edited[0].clone()];
+        let removed = vec![edited[1].clone()];
+        for next in [one, two, edited, reordered, removed] {
+            let old = promoted.clone();
+            h.apply_in(
+                &mut g,
+                &mut promoted,
+                Action::SetPromoted {
+                    old,
+                    new: next.clone(),
+                },
+                "",
+            )
+            .unwrap();
+            assert_eq!(promoted, next);
+            states.push(next);
+        }
+        assert_eq!(g, graph, "slider edits leave the graph alone");
+        assert_eq!(h.undo_label().as_deref(), Some("Remove slider"));
+        for want in states.iter().rev().skip(1) {
+            assert!(h.undo_in(&mut g, &mut promoted).unwrap());
+            assert_eq!(&promoted, want);
+        }
+        for want in states.iter().skip(1) {
+            assert!(h.redo_in(&mut g, &mut promoted).unwrap());
+            assert_eq!(&promoted, want);
+        }
+        // The construction log round-trips through JSON and still replays the graph.
+        for e in &h.log {
+            let s = serde_json::to_string(e).unwrap();
+            assert_eq!(&serde_json::from_str::<LogEntry>(&s).unwrap(), e, "{s}");
+        }
+        assert!(
+            serde_json::to_string(&h.log[1])
+                .unwrap()
+                .contains(r#""op":"set_promoted""#)
+        );
+        assert_eq!(History::replay(&h.log, None).unwrap(), graph);
+        // Replaying the log onto the sliders too ends where the edits did.
+        let mut replayed = vec![];
+        let mut rg = Graph::new();
+        for e in &h.log {
+            apply_action(&mut rg, &mut replayed, &e.action).unwrap();
+        }
+        assert_eq!(&replayed, states.last().unwrap());
     }
 
     #[test]
