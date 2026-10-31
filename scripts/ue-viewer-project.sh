@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Make an Unreal project to open and look at: a Scene pushed with the starter landscape material, imported into
 # a copy of the probe project and saved as a level that opens on start. Headless; never opens the GUI editor.
+# A crash fails the run without opening a crash-report dialog.
 # Usage: scripts/ue-viewer-project.sh [scene.tir]   (default scenes/river-gorge.tir)
 # Env: TIR_VIEWER (default ~/Documents/Tir/Unreal/TirViewer, outside the repo), TIR_VIEWER_MAP
 # (default /Game/Tir/RiverGorge_Materials). Rebuilds the folder's Content/ and Push/ each time.
@@ -30,7 +31,8 @@ cargo build --release -p tir-cli >/dev/null
 "$ROOT/target/release/tir" push "$SCENE" --starter-material --fit
 for step in save check; do
   perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$VIEW/TirViewer.uproject" \
-    -ExecutePythonScript="$SPIKE/run_viewer_$step.py" -unattended -nopause -nosplash -stdout -FullStdOutLogOutput \
+    -ExecutePythonScript="$SPIKE/run_viewer_$step.py" \
+    '-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False' -unattended -nopause -nosplash -stdout -FullStdOutLogOutput \
     > "$VIEW/Push/ue-$step.log" 2>&1 || true
   grep -E "TIRV[WC] (load|import|save|check|done)|\[tir\] (WARNING|STEP FAILED)" "$VIEW/Push/ue-$step.log" \
     | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-400
