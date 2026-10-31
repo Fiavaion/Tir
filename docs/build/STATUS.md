@@ -42,8 +42,9 @@ Last updated 31 Oct 2026, late morning: river guide (5C) merged after its fifth 
 
 ## Next tasks, in order
 
-1. Answer the 31 Oct form, then apply the answers (includes the guide gravity rule and Drawn River look).
-2. Advanced phase 6 leftovers from the answers (splines via Python if chosen; lessons in the app picker).
+1. Finish the 31 Oct answers (owner answered; all recommended options): Direction reach 1500 m, Advanced lessons in the picker, pull back to real size (in review); Drawn River varied bends; paths to Unreal as Landscape Splines via Python. Merge each after verify, then rebuild and notarise.
+2. M6 hardening: soak test, accessibility.
+3. Later: the AI plan ([AI-PLAN.md](AI-PLAN.md)): sketch → Paths and masks, retrieval with embeddings, reference photo → graph, tutor, `tir mcp`. Starts after the 31 Oct answers and the next build; the owner's choices are asked by form first.
 
 # Earlier: 30 Oct 2026, end of day
 
