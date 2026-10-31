@@ -39,6 +39,9 @@ use tir_core::{
 
 pub const PATH: &str = "path";
 
+/// Default Direction reach (`falloff_m`), metres beyond the edge (owner decision 31 Oct 2026).
+pub const DEFAULT_REACH_M: f32 = 1500.0;
+
 /// The colours a Path can show its mask and lines in while its paths are edited (sRGB):
 /// cyan first, then the Paint Mask layer colours.
 pub const PATH_COLOURS: [(&str, [u8; 3]); 7] = [
@@ -438,7 +441,7 @@ node!(
         Unit::Metres,
         0.0,
         10000.0,
-        800.0
+        DEFAULT_REACH_M
     ))
     .param(
         ParamSchema::enumeration(
@@ -634,6 +637,8 @@ mod tests {
     use super::*;
     use tir_core::{PathList, PathPoint};
 
+    /// A test style with an 800 m Direction reach (shorter than the 1500 m default, so the fade
+    /// fits inside the 4096 m test maps with room to spare).
     fn style(profile: Profile, roughness: f32) -> Style {
         Style {
             profile,
@@ -1028,7 +1033,7 @@ mod tests {
             );
             assert!(on[2] > 0.88, "strength on the line {on:?}");
             sure += on[2];
-            // Nothing beyond the reach (half-width up to 450 m, edge 200 m, reach 800 m).
+            // Nothing beyond the reach (half-width up to 450 m, edge 200 m, test reach 800 m).
             let n = [-c.tangent[1], c.tangent[0]];
             let at = |k: f32| d.at_world(c.pos[0] + n[0] * k, c.pos[1] + n[1] * k);
             for k in [-2000.0, 2000.0] {
@@ -1075,7 +1080,7 @@ mod tests {
             assert!((0.0..=1.0).contains(&v[2]));
         }
         // Across a straight path the strength is full over the width, then falls smoothly
-        // and steadily to nothing over the edge plus the reach (300 + 200 + 800 m).
+        // and steadily to nothing over the edge plus the test reach (300 + 200 + 800 m).
         let line = path(&[[300.0, 2048.0], [3800.0, 2048.0]], 600.0, 300.0);
         let (_, _, d) = rasterise(&[line], &st, 512, 512, e);
         let across: Vec<(f32, f32)> = (256..512)
@@ -1167,6 +1172,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn direction_reach_defaults_to_1500_m_beyond_the_edge() {
+        let reg = crate::registry();
+        let p = reg.schema(PATH).unwrap().default_params();
+        assert_eq!(p["falloff_m"].as_f32(), 1500.0);
+        let st = Style::from_params(&p);
+        assert_eq!(st.falloff_m, 1500.0);
+        // Across a straight path 600 m wide: full over the half-width, fading over the edge
+        // plus the default reach (300 + edge + 1500 m), nothing beyond.
+        let e = Extent::square(8192.0);
+        let edge = st.edge(300.0);
+        let line = path(&[[300.0, 4096.0], [7900.0, 4096.0]], 600.0, 300.0);
+        let (_, _, d) = rasterise(&[line], &st, 1024, 1024, e);
+        let at = |k: f32| d.at_world(4096.0, 4096.0 + k)[2];
+        assert_eq!(at(0.0), 1.0);
+        assert!(at(300.0 + edge + 1400.0) > 0.0, "still steering inside the reach");
+        assert_eq!(at(300.0 + edge + 1500.0 + 20.0), 0.0, "nothing past the reach");
     }
 
     #[test]
