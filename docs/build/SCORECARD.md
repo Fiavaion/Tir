@@ -39,3 +39,14 @@
 | Unreal material e2e | delegated-implement | needed UE runs | — | passed 13/13 | agent saved an engine package; script fixed to save /Game only |
 
 **Debrief.** Lead kept diagnosis, plans and synthesis; implement agents built every slice and verify reviewed each one. Each review found real defects, mostly undo traps and Unreal edge cases, so keep verify on every slice. Two agent-safety incidents (a desktop screenshot of another app; an engine file overwritten), both now forbidden in briefs. No Fable calls.
+
+## 31 Oct 2026
+
+| task | handled_by | why | effort | outcome | notes |
+|---|---|---|---|---|---|
+| Paths 5C River Guide | delegated-implement, Opus 5.5, med | multi-file slice | — | 5 verify rounds; merged after a lead lesson-text fix | carving replaced by steering only; bench guard, lake clamp |
+| 5C final review | delegated-verify, Opus 5.5, high | merge gate | high | FAIL on lesson honesty only | 487-case whole-map probe, 0 water failures |
+| Lesson cap + plan scope | self | 2-line fix | low | passed lesson-check and lesson test | max 1500 m |
+| Merge, CI, notarise | self | | low | CI 499 passed; notarised | |
+
+**Debrief.** The water rules were the hard part: four reviews in a row found real breaches (contour runs, perched benches, lake rises), and each fix needed a new gate case. Keep the whole-map water probe in reviews of anything touching routing. No Fable calls.
