@@ -173,7 +173,8 @@ fn guided_stats(g: &Graph, rivers: NodeId, path: &Path, res: u32, e: Extent) -> 
 /// Bounds for [`guided_stats`] on the Drawn River, whatever its seeds, as measured over Pattern
 /// and path seeds 1–16 at 505 and 1009: the river runs along at least 90% of the line (above
 /// that is its source), at most 11 m from it on average and 99 m at worst, and its longest
-/// straight run is 495 m at 505 (349 m on average; 337 m for the shipped Scene) and 357 m at
+/// straight run is 495 m at 505 (path seed 16, one 19.8 m cell under the bound; 349 m on
+/// average; 337 m for the shipped Scene) and 357 m at
 /// 1009. The longest runs are diagonal, where the drawn line (with the Path's roughness) runs
 /// at about 45° to the fall line: there the only other step either side of the line's
 /// direction is level, which the follow rule refuses, so the river can only step diagonally.
