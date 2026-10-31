@@ -1,0 +1,83 @@
+{
+  "exported": "2026-10-31T19:18:00.864Z",
+  "answers": {
+    "paint_standard": {
+      "question": "1. Should Paint Mask brushes work in Standard mode, as well as in Advanced?",
+      "choice": "advanced_only",
+      "choice_text": "Advanced only, as now",
+      "notes": null
+    },
+    "path_profile": {
+      "question": "2. A Path's profile (Ridge, Valley, Plateau, Channel) is set per node, so a ridge and a valley need two Path nodes. OK?",
+      "choice": "per_node",
+      "choice_text": "Per node is fine",
+      "notes": null
+    },
+    "direction_reach": {
+      "question": "3. How far should a path's Direction reach by default?",
+      "choice": "1500",
+      "choice_text": "1500 m",
+      "notes": null
+    },
+    "warp_combs": {
+      "question": "4. Warp with a Direction wired in now combs the land into streaks along the line, rather than stretching features. Is that what you meant by combed?",
+      "choice": "yes",
+      "choice_text": "Yes, streaks are right",
+      "notes": null
+    },
+    "select_scope": {
+      "question": "5. The Select tool (V) puts the brush away only while that node stays selected. Selecting it again brings the brush back. OK?",
+      "choice": "yes",
+      "choice_text": "Yes",
+      "notes": null
+    },
+    "smooth_key": {
+      "question": "6. Smooth is on the S key (next to the ⌘S save shortcut). It never fires with ⌘ held. Keep it?",
+      "choice": "keep",
+      "choice_text": "Keep S",
+      "notes": null
+    },
+    "guide_gravity": {
+      "question": "7. A guided river follows your line only where water can flow downhill along it. Where it can't, the river leaves the line, and nothing is carved. OK?",
+      "choice": "ok",
+      "choice_text": "Yes, gravity wins",
+      "notes": null
+    },
+    "drawn_river_look": {
+      "question": "8. The Drawn River Scene's river is a very regular wave on a smooth plain. Make it less regular?",
+      "choice": "vary",
+      "choice_text": "Yes, vary the bends so it looks natural",
+      "notes": null
+    },
+    "lesson_shipping": {
+      "question": "9. The two Advanced lessons (Mask a group, Draw a range) live in the project folder, not in the app. How should students get them?",
+      "choice": "in_app",
+      "choice_text": "Build them into the app's picker, like Scenes",
+      "notes": null
+    },
+    "splines": {
+      "question": "10. Tír paths can go into Unreal as Landscape Splines (data plus optional road meshes) using Python. But Unreal can't reshape or paint the ground with them over Tír's landscape; that needs a C++ plugin. Build the Python part now?",
+      "choice": "python_now",
+      "choice_text": "Yes, build spline data and meshes now",
+      "notes": null
+    },
+    "pull_scale": {
+      "question": "11. Pulling a landscape back from Unreal that was sent at a smaller size brings it back at the smaller size. Scale it back to real size on pull?",
+      "choice": "yes",
+      "choice_text": "Yes, scale back to real size",
+      "notes": null
+    },
+    "far_repeat": {
+      "question": "12. A faint repeat still shows on large rock walls seen from about 6 km. Remove it?",
+      "choice": "leave",
+      "choice_text": "Leave it, it's minor",
+      "notes": null
+    },
+    "anything_else": {
+      "question": "13. Anything else you noticed in the new build?",
+      "choice": null,
+      "choice_text": null,
+      "notes": null
+    }
+  }
+}
