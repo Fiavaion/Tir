@@ -1313,6 +1313,61 @@ mod tests {
     }
 
     #[test]
+    fn a_lake_is_flat_even_beside_the_river_flowing_in() {
+        // Rivers running down into hollows of several depths and widths, some over steep walls:
+        // over every cell of a lake whose land lies below the lake's surface, the water is that
+        // one level. Such cells near an inflow used to take the river's higher water instead,
+        // tilting the lake up towards it.
+        let mut lakes_seen = 0;
+        for (pit, radius) in [(15.0, 8.0), (30.0, 12.0), (60.0, 10.0), (120.0, 25.0)] {
+            let f = valley(pit, radius);
+            let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.6, 1, None);
+            let (w, h) = (96usize, 64usize);
+            let wet = |i: usize| r.lake[i] && r.water.data[i] > r.height.data[i] + 0.05;
+            let mut seen = vec![false; w * h];
+            for s in 0..w * h {
+                if seen[s] || !wet(s) {
+                    continue;
+                }
+                seen[s] = true;
+                let (mut todo, mut cells) = (vec![s], vec![]);
+                while let Some(i) = todo.pop() {
+                    cells.push(i);
+                    let (x, y) = (i % w, i / w);
+                    for (ok, j) in [
+                        (x > 0, i.wrapping_sub(1)),
+                        (x + 1 < w, i + 1),
+                        (y > 0, i.wrapping_sub(w)),
+                        (y + 1 < h, i + w),
+                    ] {
+                        if ok && !seen[j] && wet(j) {
+                            seen[j] = true;
+                            todo.push(j);
+                        }
+                    }
+                }
+                lakes_seen += 1;
+                let lo = cells
+                    .iter()
+                    .map(|&i| r.water.data[i])
+                    .fold(f32::INFINITY, f32::min);
+                for &i in &cells {
+                    if f.data[i] < lo {
+                        assert!(
+                            r.water.data[i] - lo < 1e-3,
+                            "the lake in a {pit} m hollow stands at {lo:.2} m but at {:.2} m over ({}, {})",
+                            r.water.data[i],
+                            i % w,
+                            i / w
+                        );
+                    }
+                }
+            }
+        }
+        assert!(lakes_seen >= 3, "{lakes_seen} lakes");
+    }
+
+    #[test]
     fn shallow_hollows_become_lakes_and_deep_basins_keep_a_lake_on_their_floor() {
         let centre = (32 * 96 + 48) as usize;
         let shallow = valley(15.0, 8.0);

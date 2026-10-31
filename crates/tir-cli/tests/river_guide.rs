@@ -156,23 +156,24 @@ fn guided_stats(g: &Graph, rivers: NodeId, path: &Path, res: u32, e: Extent) -> 
     let chan = cook(&engine, g, rivers, res, e, 2);
     let (along, covered) = line_to_river(&chan, path, 100.0);
     let (mean, worst) = mean_worst(&along);
-    let run = longest_grid_run(&courses(&engine, g, rivers, res, e), path, 300.0);
+    let run = longest_grid_run(&courses(&engine, g, rivers, res, e), path, RUN_NEAR_M);
     [covered, mean, worst, run as f32 * e.size_m[0] / res as f32]
 }
 
 /// Bounds for [`guided_stats`] on the Drawn River, whatever its seeds, as measured over Pattern
-/// and path seeds 1–16 at 505 and 1009: the river runs along at least 88% of the line (above
-/// that is its source), at most 51 m from it on average and 285 m at worst.
-///
-/// Its longest straight run is about 1.1 km at both resolutions (1129 m at most). That is a
-/// known limit, not a target. Water steps to one of eight neighbours, so a river that follows
-/// a drawn line closely, where the line runs between the grid's directions, takes the same
-/// step until it drifts a cell off the line. A stretch of the drawn meander that runs at about
-/// 45° for a kilometre becomes a kilometre of diagonal.
+/// and path seeds 1–16 at 505 and 1009: the river runs along at least 90% of the line (above
+/// that is its source), at most 11 m from it on average and 99 m at worst, and its longest
+/// straight run is 475 m at 505 (312 m on average; 277 m for the shipped Scene) and 436 m at
+/// 1009. The longest runs are diagonal, where the drawn line (with the Path's roughness) runs
+/// at about 45° to the fall line: there the only other step either side of the line's
+/// direction is level, which the follow rule refuses, so the river can only step diagonally.
 const MIN_COVERED: f32 = 0.85;
-const MAX_MEAN_M: f32 = 55.0;
-const MAX_WORST_M: f32 = 300.0;
-const MAX_RUN_M: f32 = 1150.0;
+const MAX_MEAN_M: f32 = 20.0;
+const MAX_WORST_M: f32 = 120.0;
+const MAX_RUN_M: f32 = 500.0;
+/// The straight-run measure counts course cells this near the drawn line: the guided river,
+/// not the side streams running straight down the plain towards it.
+const RUN_NEAR_M: f32 = 60.0;
 
 /// The Drawn River with its hills' seed (the Pattern slider) or its path's seed set, measured
 /// at each resolution; returns the failures, printing every line.
@@ -248,7 +249,7 @@ fn the_drawn_river_follows_its_line() {
         100.0 * covered
     );
     assert!(
-        mean < 50.0 && worst < 250.0,
+        mean <= MAX_MEAN_M && worst <= MAX_WORST_M,
         "mean {mean:.0} m, worst {worst:.0} m"
     );
     assert!(run <= MAX_RUN_M, "a straight run of {run:.0} m");
