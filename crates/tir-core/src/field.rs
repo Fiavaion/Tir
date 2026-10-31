@@ -51,6 +51,9 @@ pub enum DataKind {
     Mask,
     /// RGBA f32.
     Colour,
+    /// Which way the land runs: a unit axis per cell and how strongly it holds (see
+    /// [`DirectionField`]).
+    Direction,
 }
 
 impl DataKind {
@@ -64,6 +67,7 @@ impl DataKind {
             DataKind::Height => "Height",
             DataKind::Mask => "Mask",
             DataKind::Colour => "Colour",
+            DataKind::Direction => "Direction",
         }
     }
 }
@@ -226,12 +230,73 @@ impl ColourField {
     }
 }
 
+/// "Which way should the land run here?" (ADVANCED-PLAN decision 5): per cell, a unit axis in
+/// world space (x east, y north) and a strength, 0 (no preference) to 1.
+///
+/// It is an axis, not an arrow: (x, y) and (−x, −y) say the same thing, so every value is kept
+/// with x ≥ 0 (see [`axis`]) and anything that reads it must not depend on the sign: a
+/// mountain range runs both ways along its line. Where the strength is 0 the axis is
+/// meaningless; [`DirectionField::new`] fills it with east.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirectionField {
+    pub w: u32,
+    pub h: u32,
+    pub extent: Extent,
+    /// Per cell: axis x, axis y, strength.
+    pub data: Vec<[f32; 3]>,
+}
+
+impl DirectionField {
+    /// No preference anywhere.
+    pub fn new(w: u32, h: u32, extent: Extent) -> Self {
+        DirectionField {
+            w,
+            h,
+            extent,
+            data: vec![[1.0, 0.0, 0.0]; (w * h) as usize],
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, x: u32, y: u32) -> [f32; 3] {
+        self.data[(y * self.w + x) as usize]
+    }
+
+    /// The cell whose centre is nearest world point (wx, wy), clamped to the extent.
+    pub fn at_world(&self, wx: f32, wy: f32) -> [f32; 3] {
+        let px = (wx - self.extent.origin_m[0]) / self.extent.size_m[0] * self.w as f32;
+        let py = (wy - self.extent.origin_m[1]) / self.extent.size_m[1] * self.h as f32;
+        let x = (px.floor() as i64).clamp(0, self.w as i64 - 1) as u32;
+        let y = (py.floor() as i64).clamp(0, self.h as i64 - 1) as u32;
+        self.get(x, y)
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.data.len() * 12
+    }
+}
+
+/// The axis of (x, y) as Direction keeps it: unit length with x ≥ 0 (east when (x, y) is 0).
+pub fn axis(x: f32, y: f32) -> [f32; 2] {
+    let len = (x * x + y * y).sqrt();
+    if !len.is_finite() || len <= 0.0 {
+        return [1.0, 0.0];
+    }
+    let (x, y) = (x / len, y / len);
+    if x < 0.0 || (x == 0.0 && y < 0.0) {
+        [-x, -y]
+    } else {
+        [x, y]
+    }
+}
+
 /// A value travelling along a wire.
 #[derive(Clone, Debug)]
 pub enum Value {
     Height(Arc<Field>),
     Mask(Arc<Field>),
     Colour(Arc<ColourField>),
+    Direction(Arc<DirectionField>),
 }
 
 impl Value {
@@ -240,6 +305,7 @@ impl Value {
             Value::Height(_) => DataKind::Height,
             Value::Mask(_) => DataKind::Mask,
             Value::Colour(_) => DataKind::Colour,
+            Value::Direction(_) => DataKind::Direction,
         }
     }
 
@@ -247,13 +313,20 @@ impl Value {
     pub fn field(&self) -> Option<&Arc<Field>> {
         match self {
             Value::Height(f) | Value::Mask(f) => Some(f),
-            Value::Colour(_) => None,
+            Value::Colour(_) | Value::Direction(_) => None,
         }
     }
 
     pub fn colour(&self) -> Option<&Arc<ColourField>> {
         match self {
             Value::Colour(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn direction(&self) -> Option<&Arc<DirectionField>> {
+        match self {
+            Value::Direction(d) => Some(d),
             _ => None,
         }
     }
@@ -271,6 +344,7 @@ impl Value {
         match self {
             Value::Height(f) | Value::Mask(f) => f.bytes(),
             Value::Colour(c) => c.bytes(),
+            Value::Direction(d) => d.bytes(),
         }
     }
 
@@ -278,6 +352,7 @@ impl Value {
         match self {
             Value::Height(f) | Value::Mask(f) => (f.w, f.h),
             Value::Colour(c) => (c.w, c.h),
+            Value::Direction(d) => (d.w, d.h),
         }
     }
 }
@@ -307,5 +382,34 @@ mod tests {
         let (lo, hi) = m.field().unwrap().min_max();
         assert_eq!((lo, hi), (0.0, 1.0));
         assert!(Value::Height(f).coerce(DataKind::Colour).is_none());
+    }
+
+    #[test]
+    fn direction_connects_only_to_direction() {
+        use DataKind::*;
+        for k in [Height, Mask, Colour] {
+            assert!(!k.accepts(Direction), "Direction into {k:?}");
+            assert!(!Direction.accepts(k), "{k:?} into Direction");
+        }
+        assert!(Direction.accepts(Direction));
+        let d = Value::Direction(Arc::new(DirectionField::new(4, 4, Extent::square(4.0))));
+        assert_eq!(d.kind(), Direction);
+        assert!(d.field().is_none());
+        assert!(d.clone().coerce(Height).is_none() && d.clone().coerce(Mask).is_none());
+        assert_eq!(d.bytes(), 16 * 12);
+        let f = Value::Height(Arc::new(Field::new(4, 4, Extent::square(4.0))));
+        assert!(f.coerce(Direction).is_none());
+    }
+
+    #[test]
+    fn an_axis_is_unit_length_and_points_east_of_north() {
+        assert_eq!(axis(-2.0, 0.0), [1.0, 0.0]);
+        assert_eq!(axis(0.0, -3.0), [0.0, 1.0]);
+        let a = axis(-1.0, 1.0);
+        assert!(a[0] > 0.0 && a[1] < 0.0 && ((a[0].hypot(a[1])) - 1.0).abs() < 1e-6);
+        assert_eq!(axis(0.0, 0.0), [1.0, 0.0]);
+        assert_eq!(axis(f32::NAN, 1.0), [1.0, 0.0]);
+        let f = DirectionField::new(2, 2, Extent::square(10.0));
+        assert_eq!(f.at_world(-100.0, 100.0), [1.0, 0.0, 0.0]);
     }
 }

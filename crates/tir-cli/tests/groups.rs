@@ -41,6 +41,9 @@ fn cooked_bits(engine: &Engine, g: &Graph, p: &Project, res: u32) -> Vec<u32> {
                 Value::Colour(c) => {
                     bits.extend(c.data.iter().flatten().map(|x| x.to_bits()));
                 }
+                Value::Direction(d) => {
+                    bits.extend(d.data.iter().flatten().map(|x| x.to_bits()));
+                }
             }
         }
     }

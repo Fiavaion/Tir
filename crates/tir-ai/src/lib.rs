@@ -335,6 +335,14 @@ pub struct Reply {
     pub edits: Vec<Edit>,
 }
 
+/// What a pin carries, for the library: nothing for Height (most pins), else its kind.
+fn kind_tag(k: DataKind) -> String {
+    match k {
+        DataKind::Height => String::new(),
+        k => format!("({})", k.label()),
+    }
+}
+
 /// The node library in a compact form the model can plan with.
 pub fn library_prompt(registry: &Registry) -> String {
     let mut out = String::new();
@@ -348,13 +356,16 @@ pub fn library_prompt(registry: &Registry) -> String {
             .inputs
             .iter()
             .enumerate()
-            .map(|(i, p)| format!("{i}:{}{}", p.name, if p.optional { "?" } else { "" }))
+            .map(|(i, p)| {
+                let opt = if p.optional { "?" } else { "" };
+                format!("{i}:{}{}{opt}", p.name, kind_tag(p.kind))
+            })
             .collect();
         let outs: Vec<String> = s
             .outputs
             .iter()
             .enumerate()
-            .map(|(i, p)| format!("{i}:{}", p.name))
+            .map(|(i, p)| format!("{i}:{}{}", p.name, kind_tag(p.kind)))
             .collect();
         let params: Vec<String> = s
             .params
@@ -646,7 +657,7 @@ Each edit is one of:\n\
   {{\"op\":\"output\",\"node\":\"<id or alias>\"}}\n\
   {{\"op\":\"group\",\"name\":\"<name>\",\"nodes\":[\"<id or alias>\", ...],\"entry\":\"<id>.<input pin>\",\"exit\":\"<id>.<output pin>\"}}\n\
   {{\"op\":\"ungroup\",\"group\":<group id>}}\n\
-Rules: groups only label nodes for the student (entry is where the land underneath goes in, exit is the group's result); they never change the terrain. Existing nodes are referred to by their numeric id as a string (\"5\"). New nodes get an alias you choose (\"e1\") and may be referred to by it in later edits of the same reply. An input pin holds one wire; wiring to a busy pin replaces the wire. Parameters are world units (metres, degrees, years), never pixels. Only use node types and parameter names from the library. To answer a question without changing anything, return an empty edits list. If the request is impossible with these nodes, say so in \"say\" and return no edits.\n\
+Rules: groups only label nodes for the student (entry is where the land underneath goes in, exit is the group's result); they never change the terrain. Existing nodes are referred to by their numeric id as a string (\"5\"). New nodes get an alias you choose (\"e1\") and may be referred to by it in later edits of the same reply. An input pin holds one wire; wiring to a busy pin replaces the wire. Pins carry Height (untagged in the library), Mask, Colour or Direction; a wire must join pins of the same kind, except that a Height may go into a Mask input. A Direction (from a path's out 2) says which way the land runs and goes only into a Direction input. Parameters are world units (metres, degrees, years), never pixels. Only use node types and parameter names from the library. To answer a question without changing anything, return an empty edits list. If the request is impossible with these nodes, say so in \"say\" and return no edits.\n\
 Terrain practice: keep the base shape low in detail; erosion (type erosion) is what makes land look real, and fine noise goes after erosion; surface_colour takes the erosion's flow (out 1) and deposit (out 3) pins; rivers go after erosion; strata hardness goes into erosion's hardness input; sea needs a level and the viewport draws it.\n\
 {voice}\n\n\
 The project is {extent_m} m across.{}\n\n\
@@ -1721,6 +1732,33 @@ mod tests {
             "{:?}",
             p.warnings
         );
+    }
+
+    #[test]
+    fn a_plan_wires_a_direction_only_into_a_direction_input() {
+        let reg = tir_nodes::shared_registry();
+        let lib = library_prompt(&reg);
+        assert!(lib.contains("2:direction(Direction)"), "{lib}");
+        assert!(lib.contains("0:direction(Direction)?"), "{lib}");
+        assert!(system_prompt(&reg, &Graph::new(), 8000.0, None, true).contains("Direction"));
+        let mut g = Graph::new();
+        let path = g.add_node(
+            "path",
+            reg.schema("path").unwrap().default_params(),
+            [0.0; 2],
+        );
+        let reply = |to: &str, input: u16| {
+            parse_reply(&format!(
+                r#"{{"say":"","edits":[{{"op":"add","id":"n","type":"{to}","params":{{}}}},{{"op":"wire","from":"{}","out":2,"to":"n","input":{input}}}]}}"#,
+                path.0
+            ))
+            .unwrap()
+        };
+        // Into a noise node's Direction input it plans; into a height input it is refused.
+        let ok = plan(&reply("ridged_noise", 0).edits, &g, &reg).unwrap();
+        assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
+        let err = plan(&reply("terrace", 0).edits, &g, &reg).unwrap_err();
+        assert!(format!("{err}").contains("Direction"), "{err}");
     }
 
     #[test]

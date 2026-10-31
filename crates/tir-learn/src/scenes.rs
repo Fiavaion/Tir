@@ -68,6 +68,7 @@ scenes! {
         "mountain-lakes" => "Mountain Lakes",
         "scottish-glen" => "Scottish Glen",
         "appalachian-folds" => "Appalachian Folds",
+        "guided-range" => "Guided Range",
     ],
     "Volcanic and craters": [
         "caldera" => "Caldera",

@@ -320,7 +320,7 @@ fn bypass(
     inputs: &[Option<Value>],
     target: &CookTarget,
 ) -> Vec<Value> {
-    use crate::field::{ColourField, DataKind, Field};
+    use crate::field::{ColourField, DataKind, DirectionField, Field};
     schema
         .outputs
         .iter()
@@ -343,6 +343,11 @@ fn bypass(
                         Value::Mask(Arc::new(Field::new(target.w, target.h, target.extent)))
                     }
                     DataKind::Colour => Value::Colour(Arc::new(ColourField::new(
+                        target.w,
+                        target.h,
+                        target.extent,
+                    ))),
+                    DataKind::Direction => Value::Direction(Arc::new(DirectionField::new(
                         target.w,
                         target.h,
                         target.extent,

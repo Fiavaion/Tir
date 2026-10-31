@@ -20,8 +20,8 @@ macro_rules! thumbs {
 
 thumbs! {
     "alpine-massif", "glacial-trough", "dolomite-towers", "icecap-nunataks", "mountain-lakes",
-    "scottish-glen", "appalachian-folds", "caldera", "shield-volcano-coast", "crater-field",
-    "meteor-crater", "erg-sand-sea", "seif-corridors", "star-dune-field", "monument-buttes",
+    "scottish-glen", "appalachian-folds", "guided-range", "caldera", "shield-volcano-coast",
+    "crater-field", "meteor-crater", "erg-sand-sea", "seif-corridors", "star-dune-field", "monument-buttes",
     "wadi-canyon", "hoodoo-badlands", "salt-flat-ranges", "chalk-sea-cliffs", "river-delta",
     "estuary-marsh", "atoll-lagoon", "coastal-dunes", "river-gorge", "rolling-farmland",
     "karst-towers", "table-mountain", "terraced-hills", "rainforest-hills", "tundra-lakes",

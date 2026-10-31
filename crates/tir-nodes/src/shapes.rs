@@ -92,7 +92,8 @@ node!(
         "A single peak you can place and size."
     )
     .beginner()
-    .synonyms(&["cone", "peak", "hill", "bump"])
+    .synonyms(&["cone", "peak", "hill", "bump", "massif"])
+    .input(PinSchema::optional("direction", DataKind::Direction))
     .output(PinSchema::new("height", DataKind::Height))
     .param(ParamSchema::float(
         "height",
@@ -138,6 +139,15 @@ node!(
         0.0,
         1.0,
         0.5
+    ))
+    .param(ParamSchema::float(
+        "stretch",
+        "Stretch",
+        "How many times longer than wide the peak grows along a wired Direction (from a Path), so it becomes a ridge that follows it. With nothing wired it does nothing.",
+        Unit::None,
+        1.0,
+        16.0,
+        3.0
     )),
     |ctx, inputs, p| {
         let (hgt, r, sharp) = (
@@ -148,12 +158,36 @@ node!(
         let e = ctx.extent;
         let cx = e.origin_m[0] + e.size_m[0] * p_f32(p, "x") / 100.0;
         let cy = e.origin_m[1] + e.size_m[1] * p_f32(p, "y") / 100.0;
-        Ok(vec![height(from_world(ctx, |x, y| {
-            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / r;
+        let shape = |d: f32| {
             let cone = (1.0 - d).max(0.0);
             let dome = (1.0 - d * d).max(0.0);
             hgt * (cone * sharp + dome * (1.0 - sharp))
-        }))])
+        };
+        let Some(dir) = crate::direction::opt_direction(inputs, 0) else {
+            return Ok(vec![height(from_world(ctx, |x, y| {
+                shape(((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / r)
+            }))]);
+        };
+        // Along a Direction the distance to the summit counts `stretch` times less, so the
+        // peak draws out into a ridge along the local axis (blended with the round peak by the
+        // Direction's strength; the sign of the axis does not matter).
+        let inv = 1.0 / p_f32(p, "stretch").max(1.0);
+        Ok(vec![height(crate::direction::from_world_dir(
+            ctx,
+            dir,
+            |x, y, d| {
+                let (dx, dy) = (x - cx, y - cy);
+                let round = (dx * dx + dy * dy).sqrt() / r;
+                let s = d[2].clamp(0.0, 1.0);
+                if s <= 0.0 {
+                    return shape(round);
+                }
+                let along = (dx * d[0] + dy * d[1]) * inv;
+                let across = -dx * d[1] + dy * d[0];
+                let long = (along * along + across * across).sqrt() / r;
+                shape(round + (long - round) * s)
+            },
+        ))])
     }
 );
 
@@ -501,6 +535,89 @@ mod tests {
         assert_eq!(lo, 0.0);
         assert!((hi - 1500.0).abs() < 1.0, "peak {hi}");
         assert_eq!(f.get(16, 16), hi);
+    }
+
+    fn mountain_ctx(cancel: &CancelToken) -> CookCtx<'_> {
+        CookCtx {
+            w: 161,
+            h: 161,
+            extent: Extent::square(8000.0),
+            cancel,
+            backend: None,
+            project_dir: None,
+        }
+    }
+
+    #[test]
+    fn an_unwired_mountain_is_byte_identical_to_before() {
+        let cancel = CancelToken::new();
+        let ctx = mountain_ctx(&cancel);
+        let mut p = Mountain.schema().default_params();
+        p.insert("x".into(), tir_core::ParamValue::Float(41.0));
+        p.insert("stretch".into(), tir_core::ParamValue::Float(7.0));
+        let (hgt, r, sharp) = (1500.0f32, 1500.0f32, 0.5f32);
+        let (cx, cy) = (8000.0 * 41.0 / 100.0, 8000.0 * 50.0 / 100.0);
+        let before = from_world(&ctx, |x, y| {
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / r;
+            let cone = (1.0 - d).max(0.0);
+            let dome = (1.0 - d * d).max(0.0);
+            hgt * (cone * sharp + dome * (1.0 - sharp))
+        });
+        for inputs in [vec![], vec![None]] {
+            let out = Mountain.cook(&ctx, &inputs, &p).unwrap();
+            let f = out[0].field().unwrap();
+            assert!(
+                f.data
+                    .iter()
+                    .zip(&before.data)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+        }
+    }
+
+    #[test]
+    fn a_wired_mountain_draws_out_into_a_ridge_along_the_direction() {
+        use crate::direction::testing::uniform;
+        let cancel = CancelToken::new();
+        let ctx = mountain_ctx(&cancel);
+        let p = Mountain.schema().default_params();
+        // How far from the summit the slope reaches half height, along the axis at `deg`.
+        let reach = |f: &Field, deg: f32| {
+            let a = deg.to_radians();
+            (0..4000)
+                .map(|k| k as f32)
+                .find(|k| f.sample_world(4000.0 + k * a.cos(), 4000.0 + k * a.sin()) < 750.0)
+                .unwrap()
+        };
+        let round = Mountain.cook(&ctx, &[None], &p).unwrap();
+        let round = round[0].field().unwrap();
+        for deg in [0.0, 30.0, 115.0] {
+            let d = Value::Direction(std::sync::Arc::new(uniform(161, ctx.extent, deg, 1.0)));
+            let out = Mountain.cook(&ctx, &[Some(d)], &p).unwrap();
+            let f = out[0].field().unwrap();
+            let (along, across) = (reach(f, deg), reach(f, deg + 90.0));
+            let (back, other) = (reach(f, deg + 180.0), reach(f, deg - 90.0));
+            // Stretch 3: three times as long as wide, the same both ways along the axis.
+            let ratio = along / across;
+            assert!(
+                ratio > 2.7 && ratio < 3.3,
+                "{deg}°: {along} m along, {across} m across"
+            );
+            assert!((along - back).abs() < 60.0 && (across - other).abs() < 60.0);
+            assert!(
+                (across - reach(round, deg + 90.0)).abs() < 60.0,
+                "as wide as before"
+            );
+            assert_eq!(f.min_max().1, round.min_max().1, "as high as before");
+        }
+        // At half strength it is between the two.
+        let d = Value::Direction(std::sync::Arc::new(uniform(161, ctx.extent, 0.0, 0.5)));
+        let out = Mountain.cook(&ctx, &[Some(d)], &p).unwrap();
+        let half = reach(out[0].field().unwrap(), 0.0);
+        assert!(
+            half > reach(round, 0.0) * 1.2 && half < reach(round, 0.0) * 2.5,
+            "{half}"
+        );
     }
 
     #[test]

@@ -7,7 +7,16 @@ pub fn with_common(src: &str) -> String {
     format!("{COMMON}\n{src}")
 }
 
-pub const NOISE_GEN: &str = include_str!("wgsl/noise_gen.wgsl");
+/// The noise generators: round, and stretched along a Direction input. Both start with the
+/// shared parameters and pattern in `noise_value.wgsl`.
+pub const NOISE_GEN: &str = concat!(
+    include_str!("wgsl/noise_value.wgsl"),
+    include_str!("wgsl/noise_gen.wgsl")
+);
+pub const NOISE_GEN_DIR: &str = concat!(
+    include_str!("wgsl/noise_value.wgsl"),
+    include_str!("wgsl/noise_gen_dir.wgsl")
+);
 pub const THERMAL: &str = include_str!("wgsl/thermal.wgsl");
 pub const HYDRAULIC: [&str; 4] = [
     include_str!("wgsl/hydraulic_0.wgsl"),

@@ -52,7 +52,11 @@ fn output_bytes_per_cell(engine: &Engine, graph: &Graph, id: NodeId) -> u64 {
         .map(|s| {
             s.outputs
                 .iter()
-                .map(|o| if o.kind == DataKind::Colour { 16 } else { 4 })
+                .map(|o| match o.kind {
+                    DataKind::Colour => 16,
+                    DataKind::Direction => 12,
+                    DataKind::Height | DataKind::Mask => 4,
+                })
                 .sum()
         })
         .unwrap_or(4)

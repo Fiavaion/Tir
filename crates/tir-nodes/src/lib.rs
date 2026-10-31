@@ -5,6 +5,7 @@
 pub mod colour;
 pub mod combine;
 pub mod dem;
+pub mod direction;
 pub mod geology;
 pub mod gpu;
 pub mod masks;
@@ -68,6 +69,18 @@ mod tests {
                 extent,
                 |x, _| [x as f32 / w as f32, 0.5, 0.2, 1.0],
             ))),
+            // A direction that turns across the map and fades towards one side.
+            DataKind::Direction => {
+                let mut d = tir_core::DirectionField::new(w, h, extent);
+                for y in 0..h {
+                    for x in 0..w {
+                        let a = 3.0 * x as f32 / w as f32;
+                        let [ax, ay] = tir_core::axis(a.cos(), a.sin());
+                        d.data[(y * w + x) as usize] = [ax, ay, y as f32 / h as f32];
+                    }
+                }
+                Value::Direction(Arc::new(d))
+            }
         }
     }
 
@@ -143,6 +156,22 @@ mod tests {
                             schema.type_id
                         );
                     }
+                    Value::Direction(d) => {
+                        for &[x, y, s] in &d.data {
+                            assert!(
+                                ((x * x + y * y).sqrt() - 1.0).abs() < 1e-4 && x >= 0.0,
+                                "{}: not a unit axis",
+                                schema.type_id
+                            );
+                            assert!((0.0..=1.0).contains(&s), "{}: strength", schema.type_id);
+                        }
+                        assert_eq!(
+                            d.data,
+                            b[i].direction().unwrap().data,
+                            "{}: not deterministic",
+                            schema.type_id
+                        );
+                    }
                 }
             }
             // Every parameter has help text and a label; every node has help and a family.
@@ -188,6 +217,7 @@ mod tests {
                         f.data.iter().map(|x| x.to_bits()).collect()
                     }
                     Value::Colour(c) => c.data.iter().flatten().map(|x| x.to_bits()).collect(),
+                    Value::Direction(d) => d.data.iter().flatten().map(|x| x.to_bits()).collect(),
                 })
                 .collect()
         };
@@ -243,6 +273,54 @@ mod tests {
         }
     }
 
+    /// The engine refuses a Direction into a Height or Mask input, and a Height into a
+    /// Direction input, as it does every other mismatch; Direction into Direction cooks.
+    #[test]
+    fn the_engine_cooks_a_direction_only_into_a_direction_input() {
+        use tir_core::{CookError, CookTarget, Engine, Graph, PinRef};
+        let reg = shared_registry();
+        let engine = Engine::new(reg.clone());
+        let pin = |node, pin| PinRef { node, pin };
+        let t = CookTarget::square(32, Extent::square(4000.0));
+        let cook = |g: &Graph, n| engine.cook(g, n, &t, &CancelToken::new(), None);
+        let add = |g: &mut Graph, ty: &str| {
+            g.add_node(ty, reg.schema(ty).unwrap().default_params(), [0.0; 2])
+        };
+        let mut g = Graph::new();
+        let path = add(&mut g, "path");
+        let noise = add(&mut g, "ridged_noise");
+        g.connect(pin(path, 2), pin(noise, 0)).unwrap();
+        assert!(cook(&g, noise).is_ok());
+        for (ty, input) in [("terrace", 0), ("layer_with_mask", 2)] {
+            let other = add(&mut g, ty);
+            let hills = add(&mut g, "fractal_noise");
+            for i in 0..reg.schema(ty).unwrap().inputs.len() as u16 {
+                let from = if i == input {
+                    pin(path, 2)
+                } else {
+                    pin(hills, 0)
+                };
+                g.connect(from, pin(other, i)).unwrap();
+            }
+            assert!(
+                matches!(cook(&g, other), Err(CookError::WrongType(_))),
+                "{ty} took a Direction"
+            );
+        }
+        let mut g = Graph::new();
+        let hills = add(&mut g, "fractal_noise");
+        let warp = add(&mut g, "warp");
+        g.connect(pin(hills, 0), pin(warp, 0)).unwrap();
+        g.connect(pin(hills, 0), pin(warp, 1)).unwrap();
+        assert!(matches!(cook(&g, warp), Err(CookError::WrongType(_))));
+        // A bypassed Path passes on no direction at all.
+        let mut g = Graph::new();
+        let path = add(&mut g, "path");
+        g.node_mut(path).unwrap().bypass = true;
+        let (v, _) = cook(&g, path).unwrap();
+        assert!(v[2].direction().unwrap().data.iter().all(|d| d[2] == 0.0));
+    }
+
     /// Generator nodes are functions of world space: cooking at 32² and at 64² then
     /// downsampling must agree closely.
     #[test]
@@ -251,7 +329,7 @@ mod tests {
         let extent = Extent::square(3000.0);
         let cancel = CancelToken::new();
         for schema in reg.schemas().filter(|s| {
-            s.inputs.is_empty()
+            s.inputs.iter().all(|p| p.optional)
                 && s.outputs
                     .first()
                     .map(|o| o.kind == DataKind::Height)
@@ -262,6 +340,7 @@ mod tests {
             }
             let imp = reg.get(&schema.type_id).unwrap();
             let params = schema.default_params();
+            let none: Vec<Option<Value>> = vec![None; schema.inputs.len()];
             let lo = imp
                 .cook(
                     &CookCtx {
@@ -272,7 +351,7 @@ mod tests {
                         backend: None,
                         project_dir: None,
                     },
-                    &[],
+                    &none,
                     &params,
                 )
                 .unwrap();
@@ -286,7 +365,7 @@ mod tests {
                         backend: None,
                         project_dir: None,
                     },
-                    &[],
+                    &none,
                     &params,
                 )
                 .unwrap();
