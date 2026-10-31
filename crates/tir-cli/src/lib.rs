@@ -253,7 +253,9 @@ pub fn build(
         &engine.registry,
         out_node,
         height,
-        imp.layout.vertices,
+        // `tir_import` stretches the height image edge to edge, so its width is the grid the
+        // splines must match, not the landscape's vertex count.
+        height.w,
     );
     imp.spline_meshes = project.meta.ue.road_meshes && !paths.is_empty();
     imp.paths = paths;

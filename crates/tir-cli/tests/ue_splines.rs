@@ -101,10 +101,11 @@ fn count(g: &Graph) -> usize {
     tir_cli::ue_splines::wired_path_count(g, &tir_nodes::shared_registry())
 }
 
-/// Metres from the landscape's first vertex for a Tír coordinate (505 texels: a 129² build
-/// goes to Unreal at the nearest common size).
+/// Metres from the landscape's first vertex for a Tír coordinate. Unreal stretches the height
+/// image (129 texels here) edge to edge over the extent, whatever the landscape's vertex count
+/// (505), so the half-cell correction uses the image's width.
 fn land(x: f32, o: f32) -> f32 {
-    tir_ue::landscape_m(x - o, 4000.0, 505)
+    tir_ue::landscape_m(x - o, 4000.0, 129)
 }
 
 fn near(a: [f32; 2], b: [f32; 2]) -> bool {
@@ -146,7 +147,7 @@ fn wired_paths_go_as_splines_on_the_ground_in_the_landscape_frame() {
         .cook(&g, g.output.unwrap(), &target, &CancelToken::new(), None)
         .unwrap();
     let h = v[0].field().unwrap();
-    let tir = |u: f32, o: f32| (u / 4000.0 * 504.0 + 0.5) / 505.0 * 4000.0 + o;
+    let tir = |u: f32, o: f32| (u / 4000.0 * 128.0 + 0.5) / 129.0 * 4000.0 + o;
     for q in &s.points {
         let want = h.sample_world(tir(q.pos_m[0], ox), tir(q.pos_m[1], oy));
         assert!((q.z_m - want).abs() < 1e-2, "{} vs {want}", q.z_m);
