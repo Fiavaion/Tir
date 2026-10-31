@@ -236,8 +236,19 @@ pub fn pick<'a>(
 }
 
 /// Where the cache lives: `~/Documents/Tir/cache`.
+#[cfg(not(test))]
 pub fn default_cache_dir() -> Option<PathBuf> {
     std::env::var("HOME")
         .ok()
         .map(|h| PathBuf::from(h).join("Documents").join("Tir").join("cache"))
+}
+
+/// This crate's tests never write the owner's cache.
+#[cfg(test)]
+pub fn default_cache_dir() -> Option<PathBuf> {
+    Some(
+        std::env::temp_dir()
+            .join(format!("tir-ai-tests-{}", std::process::id()))
+            .join("cache"),
+    )
 }

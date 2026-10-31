@@ -102,6 +102,124 @@ fn every_step_changes_the_terrain_when_done_in_order_and_predict_comes_last() {
     }
 }
 
+/// Pin `pin` of node `n`, cooked small on the CPU.
+fn cooked(p: &Project, g: &Graph, n: u64, pin: usize) -> tir_core::Field {
+    let engine = tir_cli::make_engine(true);
+    let target = CookTarget::square(129, p.meta.extent);
+    let (v, _) = engine
+        .cook(g, NodeId(n), &target, &CancelToken::new(), None)
+        .unwrap();
+    (**v[pin].field().unwrap()).clone()
+}
+
+/// The graph after the lesson's modify steps, as the student leaves it before the prediction.
+fn after_modify_steps(p: &Project) -> Graph {
+    let lessons = tir_learn::load_lessons(p).unwrap();
+    let mut g = tir_learn::normalised_graph(&p.graph, &tir_nodes::registry());
+    for s in lessons[0]
+        .1
+        .steps
+        .iter()
+        .filter(|s| s.kind == StepKind::Modify)
+    {
+        let sol = s.solution.as_ref().unwrap();
+        g.node_mut(sol.node)
+            .unwrap()
+            .params
+            .insert(sol.param.clone(), sol.value.clone());
+    }
+    g
+}
+
+/// Mean height and mean roughness (how far each cell stands from its four neighbours' mean)
+/// of `h` where `mask` is above one half.
+fn band_stats(h: &tir_core::Field, mask: &tir_core::Field) -> (f32, f32, usize) {
+    let (w, ht) = (h.w as usize, h.h as usize);
+    let (mut sum, mut rough, mut n) = (0.0, 0.0, 0);
+    for y in 1..ht - 1 {
+        for x in 1..w - 1 {
+            if mask.data[y * w + x] <= 0.5 {
+                continue;
+            }
+            let c = h.data[y * w + x];
+            let around = (h.data[y * w + x - 1]
+                + h.data[y * w + x + 1]
+                + h.data[(y - 1) * w + x]
+                + h.data[(y + 1) * w + x])
+                / 4.0;
+            sum += c;
+            rough += (c - around).abs();
+            n += 1;
+        }
+    }
+    (sum / n as f32, rough / n as f32, n)
+}
+
+/// What the Draw a Range prediction says Plateau does, checked on the cook: across the band
+/// the land is raised higher and more of it carries the steered peaks, so it is more rugged
+/// than under Ridge, not a flat top.
+#[test]
+fn the_draw_a_range_prediction_matches_the_cook() {
+    let p = Project::load(&dir("draw-a-range.tir")).unwrap();
+    let ridge = after_modify_steps(&p);
+    let lessons = tir_learn::load_lessons(&p).unwrap();
+    let predict = lessons[0].1.steps.last().unwrap();
+    let claim = &predict.options[predict.answer.unwrap()];
+    assert!(
+        claim.contains("broader and more rugged"),
+        "the answer is the claim checked here: {claim}"
+    );
+    let mut plateau = ridge.clone();
+    predict
+        .action
+        .as_ref()
+        .unwrap()
+        .apply(&mut plateau)
+        .unwrap();
+    let out = p.graph.output.unwrap().0;
+    let mask = cooked(&p, &ridge, 1, 1);
+    let (r_mean, r_rough, n) = band_stats(&cooked(&p, &ridge, out, 0), &mask);
+    let (p_mean, p_rough, _) = band_stats(&cooked(&p, &plateau, out, 0), &mask);
+    assert!(n > 500, "the band covers part of the map");
+    assert!(
+        p_mean > r_mean * 1.1,
+        "the band is raised: {p_mean} against {r_mean}"
+    );
+    assert!(
+        p_rough > r_rough * 1.1,
+        "more rugged: {p_rough} against {r_rough}"
+    );
+}
+
+/// Mask a Group's first step says From selects the high ground, about a quarter of the map:
+/// anywhere in the range its check allows selects the high ground only, never nearly all of it.
+#[test]
+fn the_mask_lesson_selects_the_high_ground() {
+    let p = Project::load(&dir("mask-a-group.tir")).unwrap();
+    let lessons = tir_learn::load_lessons(&p).unwrap();
+    let step = &lessons[0].1.steps[0];
+    let check = step.check.as_ref().unwrap();
+    let land = cooked(&p, &p.graph, 1, 0);
+    let (lo, hi) = land.min_max();
+    let share = |from: f32| {
+        land.data.iter().filter(|&&h| h >= from).count() as f32 / land.data.len() as f32
+    };
+    let from = step.solution.as_ref().unwrap().value.as_f32();
+    assert!(from > lo && from < hi, "{from} in {lo}..{hi}");
+    assert!(
+        (0.2..=0.35).contains(&share(from)),
+        "the solution selects {}",
+        share(from)
+    );
+    for edge in [check.min.unwrap(), check.max.unwrap()] {
+        assert!(
+            (0.05..=0.55).contains(&share(edge)),
+            "From {edge} m selects {} of the map",
+            share(edge)
+        );
+    }
+}
+
 #[test]
 fn the_mask_lesson_starts_from_a_masked_group_as_mask_this_group_makes_it() {
     let p = Project::load(&dir("mask-a-group.tir")).unwrap();

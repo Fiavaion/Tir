@@ -330,16 +330,20 @@ pub(crate) fn step_radius(core: &mut Core, bigger: bool) {
         return;
     }
     let mut b = paint_ui::brush_settings(core, n);
+    let max = paint_ui::SLIDER_MAX_RADIUS_M;
+    // A brush already past the keys' range (set before the range was narrowed) stays as it
+    // is: `]` must never make it smaller.
+    if bigger && b.radius_m >= max {
+        core.status = format!("The brush is at its largest, {:.0} m.", b.radius_m);
+        return;
+    }
     // Whole metres, rounded away from where it was so a small brush still changes.
     let r = if bigger {
         (b.radius_m * RADIUS_STEP).ceil()
     } else {
         (b.radius_m / RADIUS_STEP).floor()
     };
-    let r = r.clamp(
-        tir_core::strokes::MIN_RADIUS_M,
-        paint_ui::SLIDER_MAX_RADIUS_M,
-    );
+    let r = r.clamp(tir_core::strokes::MIN_RADIUS_M, max);
     if r == b.radius_m {
         core.status = if bigger {
             format!("The brush is at its largest, {r:.0} m.")
@@ -353,8 +357,21 @@ pub(crate) fn step_radius(core: &mut Core, bigger: bool) {
     core.status = format!("Brush radius {r:.0} m.");
 }
 
-/// The palette's keys, once a frame, before anything else reads the keyboard: a tool's letter,
-/// or `[` and `]`, with no modifier held, while no text box has the keyboard. Advanced mode
+/// What the app does with the palette at the start of every frame, before anything else
+/// reads the keyboard or asks which tool is active: its keys, then [`follow`].
+pub(crate) fn begin_frame(
+    ctx: &egui::Context,
+    core: &mut Core,
+    paint: &mut PaintState,
+    state: &mut PaletteState,
+) {
+    shortcuts(ctx, core, paint, state);
+    follow(core, state);
+}
+
+/// The palette's keys: a tool's letter with no modifier held, or `[` and `]` with ⌥ or Shift
+/// allowed (some keyboards need one to type a bracket), never with ⌘ or Ctrl. Not while a text
+/// box has the keyboard (a focused button or slider leaves the keys working). Advanced mode
 /// only, outside Replay; the keys are left for others otherwise.
 pub(crate) fn shortcuts(
     ctx: &egui::Context,
@@ -362,27 +379,50 @@ pub(crate) fn shortcuts(
     paint: &mut PaintState,
     state: &mut PaletteState,
 ) {
-    if !shown(core) || ctx.egui_wants_keyboard_input() {
+    if !shown(core) || ctx.text_edit_focused() {
         return;
     }
-    let (tool, bigger, smaller) = ctx.input_mut(|i| {
-        if !i.modifiers.is_none() {
-            return (None, false, false);
+    let (tool, steps) = ctx.input_mut(|i| {
+        let m = i.modifiers;
+        if m.command || m.ctrl || m.mac_cmd {
+            return (None, 0);
         }
-        let tool = Tool::ALL
-            .into_iter()
-            .find(|t| i.consume_key(Modifiers::NONE, t.key()));
-        (
-            tool,
-            i.consume_key(Modifiers::NONE, BIGGER),
-            i.consume_key(Modifiers::NONE, SMALLER),
-        )
+        let tool = if m.alt || m.shift {
+            None
+        } else {
+            Tool::ALL
+                .into_iter()
+                .find(|t| i.consume_key(Modifiers::NONE, t.key()))
+        };
+        // A bracket arrives as its key, or on some keyboards only as the text it types.
+        let mut steps = 0i32;
+        let mut keyed = false;
+        i.events.retain(|e| match e {
+            egui::Event::Key {
+                key, pressed: true, ..
+            } if *key == BIGGER || *key == SMALLER => {
+                steps += if *key == BIGGER { 1 } else { -1 };
+                keyed = true;
+                false
+            }
+            _ => true,
+        });
+        if !keyed {
+            i.events.retain(|e| match e {
+                egui::Event::Text(t) if t == "]" || t == "[" => {
+                    steps += if t == "]" { 1 } else { -1 };
+                    false
+                }
+                _ => true,
+            });
+        }
+        (tool, steps)
     });
     if let Some(t) = tool {
         choose(core, paint, state, t);
     }
-    if bigger != smaller {
-        step_radius(core, bigger);
+    for _ in 0..steps.unsigned_abs() {
+        step_radius(core, steps > 0);
     }
 }
 
@@ -506,8 +546,7 @@ mod tests {
         };
         let mut left = vec![];
         let mut out = ctx.run_ui(input, |ui| {
-            shortcuts(ui.ctx(), core, paint, state);
-            follow(core, state);
+            begin_frame(ui.ctx(), core, paint, state);
             left = ui.input(|i| {
                 i.events
                     .iter()
@@ -1044,6 +1083,222 @@ mod tests {
         assert_eq!(s.state.offer, None);
         assert_eq!(core.project.history.undo_depth(), depth);
         assert!(core.project.graph.nodes.values().all(|n| n.type_id != PATH));
+    }
+
+    /// One frame through the app's per-frame palette call, with a button or a text box drawn
+    /// after it and given the keyboard.
+    fn focused_frame(
+        ctx: &egui::Context,
+        core: &mut Core,
+        paint: &mut PaintState,
+        state: &mut PaletteState,
+        text_box: bool,
+        events: Vec<Event>,
+    ) {
+        let mut text = String::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                begin_frame(ui.ctx(), core, paint, state);
+                let r = if text_box {
+                    ui.add(egui::TextEdit::singleline(&mut text))
+                } else {
+                    ui.button("A button")
+                };
+                r.request_focus();
+            },
+        );
+        out.textures_delta.clear();
+    }
+
+    fn frame(
+        ctx: &egui::Context,
+        core: &mut Core,
+        paint: &mut PaintState,
+        state: &mut PaletteState,
+        events: Vec<Event>,
+    ) {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| begin_frame(ui.ctx(), core, paint, state),
+        );
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_focused_button_leaves_the_keys_working_and_a_text_box_takes_them() {
+        for (text_box, chosen) in [(false, true), (true, false)] {
+            let (mut core, mask, _) = setup(Mode::Advanced);
+            let (mut paint, mut state) = (PaintState::default(), PaletteState::default());
+            let ctx = egui::Context::default();
+            for _ in 0..2 {
+                focused_frame(&ctx, &mut core, &mut paint, &mut state, text_box, vec![]);
+            }
+            assert!(
+                ctx.memory(|m| m.focused().is_some()),
+                "something has the keyboard"
+            );
+            assert_eq!(ctx.text_edit_focused(), text_box);
+            let b = vec![key(Key::B, Modifiers::NONE)];
+            focused_frame(&ctx, &mut core, &mut paint, &mut state, text_box, b);
+            assert_eq!(
+                core.selected == Some(mask),
+                chosen,
+                "text box {text_box}: B chose Paint"
+            );
+        }
+    }
+
+    #[test]
+    fn brackets_work_with_option_or_as_typed_text_but_never_with_command() {
+        let (mut core, mask, _) = setup(Mode::Advanced);
+        let (mut paint, mut state) = (PaintState::default(), PaletteState::default());
+        let ctx = egui::Context::default();
+        core.selected = Some(mask);
+        let r = |core: &Core| paint_ui::brush_settings(core, mask).radius_m;
+        let start = r(&core);
+        // ⌥] (a keyboard that needs ⌥ for a bracket) grows it.
+        let alt = [(Key::CloseBracket, Modifiers::ALT)];
+        press(&ctx, &mut core, &mut paint, &mut state, &alt);
+        let one = (start * RADIUS_STEP).ceil();
+        assert_eq!(r(&core), one);
+        // Only the typed text, as some layouts send it: one step.
+        let text = vec![
+            Event::ModifiersChanged(Modifiers::ALT),
+            Event::Text("]".into()),
+        ];
+        frame(&ctx, &mut core, &mut paint, &mut state, text);
+        let two = (one * RADIUS_STEP).ceil();
+        assert_eq!(r(&core), two);
+        // The key and its text together are still one press.
+        let both = vec![
+            Event::ModifiersChanged(Modifiers::NONE),
+            key(Key::OpenBracket, Modifiers::NONE),
+            Event::Text("[".into()),
+        ];
+        frame(&ctx, &mut core, &mut paint, &mut state, both);
+        assert_eq!(r(&core), (two / RADIUS_STEP).floor());
+        // ⌘ or Ctrl: not ours. A tool letter with ⌥: not ours either.
+        let now = r(&core);
+        for m in [Modifiers::COMMAND, Modifiers::CTRL] {
+            let left = press(
+                &ctx,
+                &mut core,
+                &mut paint,
+                &mut state,
+                &[(Key::CloseBracket, m)],
+            );
+            assert_eq!(left, vec![Key::CloseBracket], "{m:?}");
+        }
+        assert_eq!(r(&core), now);
+        core.selected = None;
+        let left = press(
+            &ctx,
+            &mut core,
+            &mut paint,
+            &mut state,
+            &[(Key::B, Modifiers::ALT)],
+        );
+        assert_eq!(left, vec![Key::B]);
+        assert_eq!(core.selected, None);
+    }
+
+    /// Through the app's frame call alone: the frame notes which Paint Mask was painted on, so
+    /// B goes back to it rather than to the first one, and V's putting away ends when another
+    /// node is selected.
+    #[test]
+    fn the_frame_call_remembers_the_layer_in_use_and_ends_select() {
+        let (mut core, first, path) = setup(Mode::Advanced);
+        let second = core.add_node(PAINT_MASK, [0.0, 600.0]).unwrap();
+        let (mut paint, mut state) = (PaintState::default(), PaletteState::default());
+        let ctx = egui::Context::default();
+        core.selected = Some(second);
+        press(&ctx, &mut core, &mut paint, &mut state, &[]);
+        core.selected = Some(path);
+        press(&ctx, &mut core, &mut paint, &mut state, &one(Key::B));
+        assert_eq!(core.selected, Some(second), "not the first, {first:?}");
+        press(&ctx, &mut core, &mut paint, &mut state, &one(Key::V));
+        assert_eq!(active_tool(&core, &paint), Tool::Select);
+        core.selected = Some(first);
+        press(&ctx, &mut core, &mut paint, &mut state, &[]);
+        core.selected = Some(second);
+        press(&ctx, &mut core, &mut paint, &mut state, &[]);
+        assert_eq!(
+            active_tool(&core, &paint),
+            Tool::Paint,
+            "Select ended with the selection"
+        );
+    }
+
+    #[test]
+    fn a_brush_past_the_key_range_is_never_shrunk_by_the_larger_key() {
+        let (mut core, mask, _) = setup(Mode::Advanced);
+        let (mut paint, mut state) = (PaintState::default(), PaletteState::default());
+        let ctx = egui::Context::default();
+        core.selected = Some(mask);
+        let mut b = paint_ui::brush_settings(&core, mask);
+        b.radius_m = 3000.0;
+        paint_ui::set_brush_settings(&mut core, mask, b);
+        core.mark_saved();
+        press(
+            &ctx,
+            &mut core,
+            &mut paint,
+            &mut state,
+            &one(Key::CloseBracket),
+        );
+        assert_eq!(paint_ui::brush_settings(&core, mask).radius_m, 3000.0);
+        assert_eq!(core.status, "The brush is at its largest, 3000 m.");
+        assert!(!core.is_dirty());
+        // [ brings it back into the range.
+        press(
+            &ctx,
+            &mut core,
+            &mut paint,
+            &mut state,
+            &one(Key::OpenBracket),
+        );
+        assert_eq!(paint_ui::brush_settings(&core, mask).radius_m, 2000.0);
+    }
+
+    /// The app reaches the palette through the functions these tests drive: `begin_frame`
+    /// once at the start of every frame (after the app's own keys, before anything asks which
+    /// tool is active) and `show` over the viewport; the right panel asks `learn::show_panel`
+    /// whether to show the lessons.
+    #[test]
+    fn the_app_calls_the_palette_and_the_lessons_gate_each_frame() {
+        let src = |f: &str| {
+            std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("src")
+                    .join(f),
+            )
+            .unwrap()
+        };
+        let lib = src("lib.rs");
+        let frame = &lib[lib
+            .find("impl eframe::App for TirApp")
+            .expect("the app's frame")..];
+        let at = |s: &str| {
+            frame
+                .find(s)
+                .unwrap_or_else(|| panic!("the frame calls {s}"))
+        };
+        assert!(at("self.handle_shortcuts(&ctx);") < at("palette::begin_frame(&ctx"));
+        assert!(at("palette::begin_frame(&ctx") < at("paint_ui::brush_node(&self.core)"));
+        assert!(at("palette::begin_frame(&ctx") < at("palette::show("));
+        assert_eq!(
+            lib.matches("palette::shortcuts(").count() + lib.matches("palette::follow(").count(),
+            0,
+            "only through begin_frame"
+        );
+        assert!(src("panels.rs").contains("crate::learn::show_panel(app.core.mode, &app.learn)"));
     }
 
     #[test]

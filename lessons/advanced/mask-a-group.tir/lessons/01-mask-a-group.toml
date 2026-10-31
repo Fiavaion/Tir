@@ -3,22 +3,23 @@ advanced = true
 
 [[steps]]
 kind = "modify"
-prompt = "The Erosion group is masked: its result is a Layer With Mask, and its mask comes from Height Select. Open View > Outliner and click Mask beside the Erosion group to see the mask on the terrain. It is empty, because Height Select starts at 5000 m, above the highest peak, so the rain carves nothing. Set From on Height Select to 600 m or lower, so the erosion works on the high ground."
+prompt = "The Erosion group is masked: its result is a Layer With Mask, and its mask comes from Height Select. Open View > Outliner and click Mask beside the Erosion group to see the mask on the terrain. It is empty, because Height Select starts at 5000 m, above the highest peak, so the rain carves nothing. Set From on Height Select to about 750 m (between 700 and 800 m), so the erosion works only on the high ground, about a quarter of the map."
 hints = [
     "Click the Height Select node on the canvas.",
     "Its From slider is the lowest height the mask selects.",
-    "Drag From to 600 m and watch the white part of the mask grow.",
+    "Drag From to 750 m and watch the white part of the mask grow.",
 ]
 
 [steps.check]
 node = 3
 param = "min"
-max = 600.0
+min = 700.0
+max = 800.0
 
 [steps.solution]
 node = 3
 param = "min"
-value = 600.0
+value = 750.0
 
 [[steps]]
 kind = "modify"

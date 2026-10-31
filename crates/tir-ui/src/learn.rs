@@ -52,6 +52,12 @@ pub(crate) fn lessons_shown(mode: crate::Mode, lessons: &[(String, Lesson)]) -> 
     }
 }
 
+/// Whether the right panel shows the lessons panel: in a mode that shows these lessons, when
+/// there are lessons or the panel was asked for.
+pub(crate) fn show_panel(mode: crate::Mode, learn: &LearnState) -> bool {
+    lessons_shown(mode, &learn.lessons) && (learn.visible || !learn.lessons.is_empty())
+}
+
 pub fn panel(app: &mut TirApp, ui: &mut Ui) {
     if app.learn.dismissed {
         if ui.small_button("Show lessons").clicked() {
@@ -299,5 +305,17 @@ mod tests {
         let t = lesson(true).to_toml().unwrap();
         assert!(t.contains("advanced = true"), "{t}");
         assert!(Lesson::from_toml(&t).unwrap().advanced);
+        // What the right panel asks: an Advanced lesson project shows its lessons in Advanced.
+        let mut state = LearnState {
+            lessons: mixed,
+            ..Default::default()
+        };
+        assert!(show_panel(Mode::Advanced, &state));
+        assert!(!show_panel(Mode::Standard, &state));
+        state.lessons = plain;
+        assert!(!show_panel(Mode::Advanced, &state));
+        assert!(show_panel(Mode::Learning, &state));
+        state.lessons.clear();
+        assert!(!show_panel(Mode::Learning, &state), "nothing to show");
     }
 }
