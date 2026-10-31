@@ -196,6 +196,9 @@ impl Action {
             Action::RemoveNode { node, .. } => format!("Remove {}", node.type_id),
             Action::Connect { .. } => "Connect".into(),
             Action::Disconnect { .. } => "Disconnect".into(),
+            Action::SetParam { name, .. } if name == crate::paths::PATHS_PARAM => {
+                "Edit path".into()
+            }
             Action::SetParam { name, .. } => format!("Set {name}"),
             Action::MoveNode { .. } => "Move".into(),
             Action::SetBypass { new, .. } => {

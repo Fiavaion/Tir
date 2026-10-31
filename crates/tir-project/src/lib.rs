@@ -628,6 +628,119 @@ mod tests {
     }
 
     #[test]
+    fn drawn_paths_round_trip_through_graph_toml_and_history() {
+        use tir_core::{PATHS_PARAM, Path, PathList, PathPoint};
+        let mut p = sample();
+        let id = p.graph.alloc_id();
+        let node = Node {
+            id,
+            type_id: "path".into(),
+            params: Params::from([(
+                PATHS_PARAM.to_string(),
+                ParamValue::Paths(PathList::default()),
+            )]),
+            pos: [0.0, 300.0],
+            bypass: false,
+            note: String::new(),
+            locked: false,
+        };
+        p.history
+            .apply(&mut p.graph, Action::AddNode { node })
+            .unwrap();
+        let paths = PathList::new(vec![
+            Path {
+                name: "Main ridge".into(),
+                points: vec![
+                    PathPoint::new([1200.25, 800.5], 600.0, 450.0),
+                    PathPoint::new([2300.0, 1812.75], 900.5, 300.0),
+                ],
+            },
+            Path::named("Spur"),
+        ]);
+        p.history
+            .apply(
+                &mut p.graph,
+                Action::SetParam {
+                    node: id,
+                    name: PATHS_PARAM.into(),
+                    old: Some(ParamValue::Paths(PathList::default())),
+                    new: ParamValue::Paths(paths.clone()),
+                },
+            )
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        p.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        assert!(
+            text.contains(r#"points = "1200.25,800.5,600,450 2300,1812.75,900.5,300""#),
+            "one line per path: {text}"
+        );
+        assert!(text.contains(r#"name = "Spur""#), "{text}");
+        let q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.graph, p.graph);
+        assert_eq!(
+            q.graph.nodes[&id].params[PATHS_PARAM],
+            ParamValue::Paths(paths)
+        );
+        assert_eq!(History::replay(&q.history.log, None).unwrap(), q.graph);
+        let mut q = q;
+        q.save(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("graph.toml")).unwrap(),
+            text,
+            "saving again is byte-identical"
+        );
+        // A graph from before paths loads unchanged and has none.
+        let old = sample().graph_toml().unwrap();
+        assert!(!old.contains("paths"));
+        assert_eq!(graph_from_toml(&old).unwrap(), sample().graph);
+    }
+
+    #[test]
+    fn a_hand_edited_path_with_bad_numbers_does_not_stop_the_graph_loading() {
+        let text = r#"
+next_id = 2
+
+[[nodes]]
+id = 1
+type = "path"
+
+[nodes.params]
+profile = "Canyon"
+
+[[nodes.params.paths.path]]
+name = "Ridge"
+points = "10,20,300,400 30,40"
+
+[[nodes.params.paths.path]]
+name = "Broken"
+points = "1;2"
+
+[[nodes.params.paths.path]]
+points = [[5, 5], [50, 60, 200]]
+"#;
+        let g = graph_from_toml(text).unwrap();
+        let list = g.nodes[&NodeId(1)].params[tir_core::PATHS_PARAM]
+            .paths()
+            .unwrap()
+            .clone();
+        assert_eq!(list.len(), 2, "the unreadable path is left out");
+        assert_eq!(list.0[0].name, "Ridge");
+        assert_eq!(list.0[0].points.len(), 2);
+        assert_eq!(
+            list.0[0].points[1].width_m,
+            tir_core::paths::DEFAULT_WIDTH_M
+        );
+        assert_eq!(list.0[1].name, "Path");
+        assert_eq!(list.0[1].points[1].width_m, 200.0);
+        // The unknown profile is kept as written; the node's schema reads it as the default.
+        assert_eq!(
+            g.nodes[&NodeId(1)].params["profile"],
+            ParamValue::Enum("Canyon".into())
+        );
+    }
+
+    #[test]
     fn a_hand_edited_stroke_with_missing_or_bad_numbers_does_not_stop_the_graph_loading() {
         let text = r#"
 next_id = 2

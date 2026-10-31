@@ -9,10 +9,12 @@ mod masks_ui;
 mod materials_ui;
 mod paint_ui;
 mod panels;
+mod path_ui;
 mod picker;
 mod presets;
 mod recent;
 mod sliders;
+mod tool_ui;
 pub mod unreal;
 mod viewport;
 
@@ -21,7 +23,7 @@ use egui_snarl::Snarl;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tir_core::{Action, CookTarget, Engine, Graph, NodeId, Registry, Value};
+use tir_core::{Action, CookTarget, Engine, Graph, NodeId, ParamValue, Registry, Value};
 use tir_project::Project;
 
 pub fn run() -> anyhow::Result<()> {
@@ -297,10 +299,17 @@ pub(crate) fn replay_step(
 }
 
 /// Nothing to recook: a cosmetic edit, or a setting that never changes what its node makes
-/// (a Paint Mask's layer name or colour). The cook, undo and Replay all ask this.
+/// (a Paint Mask's layer name or colour, a path's name). The cook, undo and Replay all ask this.
 pub(crate) fn cosmetic(a: &Action, graph: &Graph, registry: &Registry) -> bool {
     a.is_cosmetic()
         || match a {
+            // Renaming a path changes nothing the Path makes.
+            Action::SetParam {
+                name,
+                old: Some(ParamValue::Paths(o)),
+                new: ParamValue::Paths(n),
+                ..
+            } if name == tir_core::PATHS_PARAM => o.same_geometry(n),
             Action::SetParam { node, name, .. } => graph
                 .nodes
                 .get(node)
@@ -611,6 +620,13 @@ impl Core {
         });
     }
 
+    /// [`Self::set_param`] as its own undo step: it never merges into an edit of the same
+    /// parameter just before it (Clear after a path point's width was dragged).
+    pub fn set_param_alone(&mut self, node: NodeId, name: &str, value: tir_core::ParamValue) {
+        self.project.history.seal();
+        self.set_param(node, name, value);
+    }
+
     pub fn add_node(&mut self, type_id: &str, pos: [f32; 2]) -> Option<NodeId> {
         let schema = self.registry.schema(type_id)?;
         let id = self.project.graph.alloc_id();
@@ -753,8 +769,10 @@ pub struct TirApp {
     confirm_replace: Option<Replace>,
     /// The Paint Mask brush.
     paint: paint_ui::PaintState,
-    /// Cook again at full size although nothing changed: a stroke's quick low-resolution look
-    /// is showing and the stroke was cancelled.
+    /// The Path editor.
+    paths: path_ui::PathState,
+    /// Cook again at full size although nothing changed: a stroke's or a dragged point's quick
+    /// low-resolution look is showing and the edit was cancelled.
     force_cook: bool,
 }
 
@@ -829,6 +847,7 @@ impl TirApp {
             recent,
             confirm_replace: None,
             paint: paint_ui::PaintState::default(),
+            paths: path_ui::PathState::default(),
             force_cook: false,
         };
         app.learn.reload(&app.core.project);
@@ -859,10 +878,15 @@ impl TirApp {
         self.send_cook(self.core.graph().clone(), false);
     }
 
-    /// Cook the terrain at low resolution with the brush stroke painted so far: the view keeps
-    /// up while the stroke is drawn, and the full cook follows when it is added.
+    /// Cook the terrain at low resolution with the brush stroke painted so far, or the path
+    /// point where it is dragged to: the view keeps up while the edit is made, and the full
+    /// cook follows when it is added.
     fn request_live_cook(&mut self) {
-        if let Some(g) = self.paint.live_graph(&self.core) {
+        let live = self
+            .paint
+            .live_graph(&self.core)
+            .or_else(|| self.paths.live_graph(&self.core));
+        if let Some(g) = live {
             self.send_cook(g, true);
         }
     }
@@ -1018,6 +1042,41 @@ impl TirApp {
         paint_ui::toolbar_overlay(ui, &mut self.paint, &mut self.core, node, resp.rect);
     }
 
+    /// One frame of the Path editor on the viewport's response: edit, draw the paths and the
+    /// editor's toolbar, and ask for the quick cook while a point is dragged.
+    fn path_frame(&mut self, ui: &mut egui::Ui, node: NodeId, resp: &egui::Response) {
+        let out = {
+            let view = path_ui::PathView {
+                surface: self.viewport.surface(),
+                camera: &self.viewport.camera,
+                rect: resp.rect,
+                extent: self.core.project.meta.extent,
+                now: ui.input(|i| i.time),
+            };
+            let out = self.paths.input(&mut self.core, node, resp, &view);
+            let shown = self.paths.shown(&self.core, node);
+            let colour = path_ui::overlay_colour(&self.core.project.graph, node);
+            path_ui::draw(
+                &ui.painter_at(resp.rect),
+                &view,
+                &shown,
+                &self.paths,
+                colour,
+            );
+            out
+        };
+        if out.full_cook {
+            self.force_cook = true;
+        }
+        if out.live_cook {
+            self.request_live_cook();
+        }
+        if self.paths.dragging() || out.ended {
+            ui.ctx().request_repaint();
+        }
+        path_ui::toolbar_overlay(ui, &mut self.paths, &mut self.core, node, resp.rect);
+    }
+
     /// In the Mask view, show the selected group's mask: when that changes (another group,
     /// or its mask settings), ask the cook worker for it with the next cook. This is not a
     /// terrain change, so `cook_rev` stays as it is.
@@ -1027,10 +1086,13 @@ impl TirApp {
     /// changing its mask). Choosing a group's mask unticks the material layer; ticking a
     /// material layer hides the group's mask until another group or mask is chosen.
     fn follow_mask_overlay(&mut self) {
-        // The selected Paint Mask, while its brush is active.
-        if let Some(n) = paint_ui::brush_node(&self.core) {
+        // The selected Paint Mask while its brush is active, or Path while it is edited.
+        let tool = paint_ui::brush_node(&self.core)
+            .map(|n| (n, 0))
+            .or_else(|| path_ui::path_node(&self.core).map(|n| (n, path_ui::MASK_PIN)));
+        if let Some((n, pin)) = tool {
             let want = masks_ui::MaskOverlay {
-                source: tir_core::PinRef { node: n, pin: 0 },
+                source: tir_core::PinRef { node: n, pin },
                 invert: false,
                 strength: 1.0,
                 soften_m: 0.0,
@@ -1058,7 +1120,13 @@ impl TirApp {
 
     fn poll_cook(&mut self, ctx: &egui::Context) {
         if let Some(resp) = self.worker.poll() {
-            if !paint_ui::take_cook_result(&mut self.paint, resp.rev, self.cooked_rev, resp.live) {
+            if !tool_ui::take_cook_result(
+                &mut self.paint,
+                &mut self.paths,
+                resp.rev,
+                self.cooked_rev,
+                resp.live,
+            ) {
                 return;
             }
             self.cooked_rev = resp.rev;
@@ -1424,13 +1492,21 @@ impl eframe::App for TirApp {
                     .as_ref()
                     .and_then(|v| v.first())
                     .and_then(|v| v.field().cloned());
-                // The selected Paint Mask's brush: its layer shows in its colour.
+                // The selected Paint Mask's brush: its layer shows in its colour. The selected
+                // Path's editor: its mask shows in the path colour.
                 let brush = paint_ui::brush_node(&self.core);
-                if brush.is_none() && self.paint.cancel() {
+                let path = path_ui::path_node(&self.core);
+                if tool_ui::stop_unselected(
+                    &mut self.paint,
+                    &mut self.paths,
+                    brush.is_some(),
+                    path.is_some(),
+                ) {
                     self.force_cook = true;
                 }
-                let paint_colour =
-                    brush.map(|n| paint_ui::overlay_colour(&self.core.project.graph, n));
+                let paint_colour = brush
+                    .map(|n| paint_ui::overlay_colour(&self.core.project.graph, n))
+                    .or(path.map(|n| path_ui::overlay_colour(&self.core.project.graph, n)));
                 if self.viewport.painting != paint_colour {
                     self.viewport.painting = paint_colour;
                     self.viewport.dirty = true;
@@ -1444,7 +1520,7 @@ impl eframe::App for TirApp {
                 // A material layer shown on the terrain, else the selected group's mask when it
                 // has one, else the result's own.
                 let mask = match &self.mask_view.overlay {
-                    _ if brush.is_some() => self.mask_view.mask.clone(),
+                    _ if brush.is_some() || path.is_some() => self.mask_view.mask.clone(),
                     _ if self.materials.shown_layer().is_some() => self.materials.mask.clone(),
                     Some(_) => self.mask_view.mask.clone(),
                     None => self
@@ -1467,9 +1543,13 @@ impl eframe::App for TirApp {
                     water.as_deref(),
                     look.as_ref(),
                 );
-                match brush {
-                    Some(n) => self.brush_frame(ui, n, &resp, cooked),
-                    None => paint_ui::standard_hint(ui, &self.core, resp.rect),
+                match (brush, path) {
+                    (Some(n), _) => self.brush_frame(ui, n, &resp, cooked),
+                    (None, Some(n)) => self.path_frame(ui, n, &resp),
+                    (None, None) => {
+                        paint_ui::standard_hint(ui, &self.core, resp.rect);
+                        path_ui::standard_hint(ui, &self.core, resp.rect);
+                    }
                 }
             });
         panels::build_window(self, &ctx);

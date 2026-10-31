@@ -1,0 +1,987 @@
+//! Path: lines drawn on the terrain, rasterised to a height profile and a mask (ADVANCED-PLAN
+//! phase 5).
+//!
+//! Each path's curve ([`tir_core::Path::curve`]) is cut into short straight pieces. A pixel
+//! takes, over every piece within reach, the largest mask and the largest profile that piece
+//! gives it at its distance, with the width and height interpolated along the piece. Taking
+//! the largest (not the nearest piece's value) keeps both outputs continuous where two pieces
+//! or two paths meet, so a bend or a crossing never leaves a step.
+//!
+//! Noise keeps the result from looking ruled, as the river banks taught: the sample point is
+//! warped before its distance is measured (so edges wander), the width swells and narrows, and
+//! the profile's height varies along and across the path. All three are smooth noise of world
+//! position and the node's seed, so they blend without bands or steps.
+//!
+//! Every pixel is sampled at its centre's world position with fixed arithmetic, so a 505²
+//! preview and an 8129² build agree where they overlap and every run gives the same bytes.
+
+use crate::noise::Fractal;
+use crate::paint::PAINT_COLOURS;
+use crate::shapes::node;
+use crate::util::*;
+use rayon::prelude::*;
+use tir_core::{
+    CancelToken, CookCtx, CookError, CurveSample, DataKind, Extent, Field, NodeImpl, NodeSchema,
+    PATHS_PARAM, ParamSchema, ParamValue, Params, Path, PinSchema, Registry, Unit, Value,
+};
+
+pub const PATH: &str = "path";
+
+/// The colours a Path can show its mask and lines in while its paths are edited (sRGB):
+/// cyan first, then the Paint Mask layer colours.
+pub const PATH_COLOURS: [(&str, [u8; 3]); 7] = [
+    ("Cyan", [64, 217, 255]),
+    PAINT_COLOURS[0],
+    PAINT_COLOURS[1],
+    PAINT_COLOURS[2],
+    PAINT_COLOURS[3],
+    PAINT_COLOURS[4],
+    PAINT_COLOURS[5],
+];
+
+/// The colour a Path shows in the viewport, from its `colour` parameter (0..1).
+pub fn path_colour(params: &Params) -> [f32; 3] {
+    let name = params.get("colour").map(ParamValue::as_str).unwrap_or("");
+    PATH_COLOURS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(PATH_COLOURS[0].1, |(_, c)| *c)
+        .map(|v| v as f32 / 255.0)
+}
+
+pub fn register(r: &mut Registry) {
+    r.register(PathNode);
+}
+
+/// The shape across a path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Profile {
+    /// Highest along the line, falling away to either side.
+    #[default]
+    Ridge,
+    /// Lowest along the line, with a rounded floor.
+    Valley,
+    /// Flat on top across the path's width, with sloping shoulders.
+    Plateau,
+    /// Flat-bottomed and cut in across the path's width.
+    Channel,
+}
+
+impl Profile {
+    pub const ALL: [Profile; 4] = [
+        Profile::Ridge,
+        Profile::Valley,
+        Profile::Plateau,
+        Profile::Channel,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Profile::Ridge => "Ridge",
+            Profile::Valley => "Valley",
+            Profile::Plateau => "Plateau",
+            Profile::Channel => "Channel",
+        }
+    }
+
+    /// The profile named `s` (any case); an unknown name (from a newer Tír) is the default.
+    pub fn from_label(s: &str) -> Profile {
+        Profile::ALL
+            .into_iter()
+            .find(|p| p.label().eq_ignore_ascii_case(s))
+            .unwrap_or_default()
+    }
+
+    /// Raised (+1) or cut in (−1).
+    fn sign(self) -> f32 {
+        match self {
+            Profile::Ridge | Profile::Plateau => 1.0,
+            Profile::Valley | Profile::Channel => -1.0,
+        }
+    }
+
+    /// 0..1 at distance `d` from the line, for half-width `hw` and edge `e` (both > 0).
+    #[inline]
+    fn shape(self, d: f32, hw: f32, e: f32) -> f32 {
+        let reach = hw + e;
+        if d >= reach {
+            return 0.0;
+        }
+        match self {
+            Profile::Ridge => {
+                // A crest that comes to a point and feet that meet the ground level.
+                let u = d / reach;
+                (1.0 - u) * (1.0 - u) * (1.0 + u)
+            }
+            Profile::Valley => {
+                let u = d / reach;
+                let v = 1.0 - u * u;
+                v * v
+            }
+            Profile::Plateau | Profile::Channel => edge_fade(d, hw, e),
+        }
+    }
+}
+
+/// The mask across a path: solid across its width, fading smoothly over the edge.
+#[inline]
+fn edge_fade(d: f32, hw: f32, e: f32) -> f32 {
+    1.0 - smoothstep(hw, hw + e, d)
+}
+
+/// The edge never fades over less than this share of the half-width (or a metre), so a path
+/// never ends in a hard band.
+const MIN_EDGE_SHARE: f32 = 0.15;
+/// How far the sample point is warped, as a share of the roughness size, at full roughness.
+const WARP_SHARE: f32 = 1.0;
+/// How much the width swells and narrows at full roughness.
+const WIDTH_VARIATION: f32 = 0.8;
+/// How much the profile's height varies at full roughness.
+const RELIEF_VARIATION: f32 = 0.6;
+
+/// Everything about a Path node except its paths.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub profile: Profile,
+    /// Metres beyond the width over which the mask and the profile fade out.
+    pub edge_m: f32,
+    /// 0..1: how much noise breaks up the edges and the profile.
+    pub roughness: f32,
+    /// Size of the wiggles and bumps, metres.
+    pub roughness_size_m: f32,
+    pub seed: u32,
+}
+
+impl Style {
+    pub fn from_params(p: &Params) -> Style {
+        Style {
+            profile: Profile::from_label(p_str(p, "profile")),
+            edge_m: p_f32(p, "edge_m").max(0.0),
+            roughness: p_f32(p, "roughness").clamp(0.0, 1.0),
+            roughness_size_m: p_f32(p, "roughness_size_m").max(1.0),
+            seed: p_seed_or(p, "seed", 1),
+        }
+    }
+
+    /// The edge actually used for half-width `hw`.
+    #[inline]
+    fn edge(&self, hw: f32) -> f32 {
+        self.edge_m.max(MIN_EDGE_SHARE * hw).max(1.0)
+    }
+
+    /// The farthest the warp can move a point, metres.
+    fn warp_reach(&self) -> f32 {
+        WARP_SHARE * self.roughness * self.roughness_size_m * std::f32::consts::SQRT_2
+    }
+
+    fn fractal(&self, octaves: u32, stream: u32) -> Fractal {
+        Fractal {
+            octaves,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: tir_core::hash::hash_u32(
+                self.seed
+                    .wrapping_mul(0x9e37_79b9)
+                    .wrapping_add(stream.wrapping_mul(0x85eb_ca77))
+                    ^ 0x5041_5448,
+            ),
+        }
+    }
+}
+
+/// The noise at one world position: where the point is measured from, and how much the width
+/// and the height are scaled there. Smooth functions of world position and the seed.
+#[derive(Clone, Copy, Debug)]
+pub struct Rough {
+    pub at: [f32; 2],
+    pub width: f32,
+    pub relief: f32,
+}
+
+struct Noise {
+    on: bool,
+    freq: f32,
+    warp: f32,
+    width: f32,
+    relief: f32,
+    wx: Fractal,
+    wy: Fractal,
+    ww: Fractal,
+    wr: Fractal,
+}
+
+impl Noise {
+    fn new(s: &Style) -> Noise {
+        Noise {
+            on: s.roughness > 0.0,
+            freq: 1.0 / s.roughness_size_m,
+            warp: WARP_SHARE * s.roughness * s.roughness_size_m,
+            width: WIDTH_VARIATION * s.roughness,
+            relief: RELIEF_VARIATION * s.roughness,
+            wx: s.fractal(3, 1),
+            wy: s.fractal(3, 2),
+            ww: s.fractal(2, 3),
+            wr: s.fractal(4, 4),
+        }
+    }
+
+    #[inline]
+    fn at(&self, p: [f32; 2]) -> Rough {
+        if !self.on {
+            return Rough {
+                at: p,
+                width: 1.0,
+                relief: 1.0,
+            };
+        }
+        let (x, y) = (p[0] * self.freq, p[1] * self.freq);
+        let at = [
+            p[0] + self.warp * self.wx.fbm(x, y).clamp(-1.0, 1.0),
+            p[1] + self.warp * self.wy.fbm(x + 17.31, y - 9.12).clamp(-1.0, 1.0),
+        ];
+        let (u, v) = (at[0] * self.freq, at[1] * self.freq);
+        Rough {
+            at,
+            width: (1.0 + self.width * self.ww.fbm(u * 0.7, v * 0.7).clamp(-1.0, 1.0)).max(0.05),
+            relief: (1.0 + self.relief * self.wr.fbm(u * 2.0, v * 2.0)).max(0.0),
+        }
+    }
+}
+
+/// One straight piece of a path's curve, from sample `a` to sample `b`.
+#[derive(Clone, Copy, Debug)]
+pub struct Piece {
+    pub a: CurveSample,
+    pub b: CurveSample,
+}
+
+impl Piece {
+    /// The closest point of the piece to `p`: its distance, and how far along (0..1).
+    #[inline]
+    pub fn closest(&self, p: [f32; 2]) -> (f32, f32) {
+        let (a, b) = (self.a.pos, self.b.pos);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let (cx, cy) = (a[0] + t * dx, a[1] + t * dy);
+        (
+            ((p[0] - cx) * (p[0] - cx) + (p[1] - cy) * (p[1] - cy)).sqrt(),
+            t,
+        )
+    }
+
+    /// The curve sample at `t` along the piece (position, tangent, distance along the path,
+    /// width and height all interpolated).
+    pub fn at(&self, t: f32) -> CurveSample {
+        let l = |x: f32, y: f32| x + (y - x) * t;
+        let (a, b) = (&self.a, &self.b);
+        let tx = l(a.tangent[0], b.tangent[0]);
+        let ty = l(a.tangent[1], b.tangent[1]);
+        let tl = (tx * tx + ty * ty).sqrt();
+        CurveSample {
+            pos: [l(a.pos[0], b.pos[0]), l(a.pos[1], b.pos[1])],
+            tangent: if tl > 0.0 {
+                [tx / tl, ty / tl]
+            } else {
+                a.tangent
+            },
+            s_m: l(a.s_m, b.s_m),
+            width_m: l(a.width_m, b.width_m),
+            height_m: l(a.height_m, b.height_m),
+            knot: l(a.knot, b.knot),
+        }
+    }
+}
+
+/// Every path cut into pieces, each with the world box (min x, min y, max x, max y) outside
+/// which it cannot reach any pixel.
+pub struct Pieces {
+    pub pieces: Vec<Piece>,
+    pub bounds: Vec<[f32; 4]>,
+}
+
+impl Pieces {
+    /// Every piece with no bounds at all: each pixel looks at every piece. Slow; the
+    /// rasteriser's culling is tested against it.
+    #[cfg(test)]
+    fn unbounded(paths: &[Path], style: &Style) -> Pieces {
+        let mut p = Pieces::new(paths, style);
+        p.bounds.fill([
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::INFINITY,
+        ]);
+        p
+    }
+
+    pub fn new(paths: &[Path], style: &Style) -> Pieces {
+        let mut pieces = Vec::new();
+        for p in paths {
+            let c = p.curve();
+            match c.len() {
+                0 => {}
+                1 => pieces.push(Piece { a: c[0], b: c[0] }),
+                _ => pieces.extend(c.windows(2).map(|w| Piece { a: w[0], b: w[1] })),
+            }
+        }
+        let grow = 1.0 + WIDTH_VARIATION * style.roughness;
+        let warp = style.warp_reach();
+        let bounds = pieces
+            .iter()
+            .map(|s| {
+                let hw = 0.5 * s.a.width_m.max(s.b.width_m) * grow;
+                let r = hw + style.edge(hw) + warp + 1.0;
+                [
+                    s.a.pos[0].min(s.b.pos[0]) - r,
+                    s.a.pos[1].min(s.b.pos[1]) - r,
+                    s.a.pos[0].max(s.b.pos[0]) + r,
+                    s.a.pos[1].max(s.b.pos[1]) + r,
+                ]
+            })
+            .collect();
+        Pieces { pieces, bounds }
+    }
+}
+
+node!(
+    PathNode,
+    NodeSchema::new(
+        PATH,
+        "Path",
+        "Shapes",
+        "Lines you draw on the terrain that become a ridge, valley, plateau or channel, with a mask along them: select this node, then click points in the viewport."
+    )
+    .synonyms(&[
+        "line",
+        "spline",
+        "curve",
+        "road",
+        "ridge line",
+        "river line",
+        "range",
+        "track",
+        "trail",
+        "route",
+        "draw",
+        "polyline"
+    ])
+    .output(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("mask", DataKind::Mask))
+    .param(ParamSchema::paths(
+        PATHS_PARAM,
+        "Paths",
+        "The lines you have drawn, kept as points in metres so they stay sharp at any size."
+    ))
+    .param(ParamSchema::enumeration(
+        "profile",
+        "Profile",
+        "The shape across the path: a ridge, a valley, a flat-topped plateau or a flat-bottomed channel.",
+        &Profile::ALL.map(Profile::label),
+        0
+    ))
+    .param(ParamSchema::float(
+        "edge_m",
+        "Edge softness",
+        "How far beyond the path's width its shape and its mask fade out.",
+        Unit::Metres,
+        0.0,
+        3000.0,
+        250.0
+    ))
+    .param(ParamSchema::float(
+        "roughness",
+        "Roughness",
+        "How much noise breaks up the edges and the shape, so the path never looks ruled.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.5
+    ))
+    .param(
+        ParamSchema::float(
+            "roughness_size_m",
+            "Roughness size",
+            "How big the wiggles along the edges and the bumps along the shape are.",
+            Unit::Metres,
+            20.0,
+            5000.0,
+            400.0
+        )
+        .log()
+    )
+    .param(ParamSchema::seed("seed"))
+    .param(
+        ParamSchema::enumeration(
+            "colour",
+            "Colour",
+            "The colour these paths and their mask show in the viewport while you draw them.",
+            &PATH_COLOURS.map(|(n, _)| n),
+            0
+        )
+        .display_only()
+    ),
+    |ctx, inputs, p| {
+        let paths = p
+            .get(PATHS_PARAM)
+            .and_then(ParamValue::paths)
+            .map_or(&[][..], |l| l.0.as_slice());
+        let (h, m) = rasterise_cancellable(
+            paths,
+            &Style::from_params(p),
+            ctx.w,
+            ctx.h,
+            ctx.extent,
+            ctx.cancel,
+        )?;
+        Ok(vec![height(h), mask(m)])
+    }
+);
+
+/// Rasterise `paths` over `extent` at `w` × `h`, as the node does: (height, mask).
+pub fn rasterise(paths: &[Path], style: &Style, w: u32, h: u32, extent: Extent) -> (Field, Field) {
+    rasterise_cancellable(paths, style, w, h, extent, &CancelToken::new())
+        .expect("a fresh token is never cancelled")
+}
+
+/// [`rasterise`], giving up between rows once `cancel` is set.
+pub fn rasterise_cancellable(
+    paths: &[Path],
+    style: &Style,
+    w: u32,
+    h: u32,
+    extent: Extent,
+    cancel: &CancelToken,
+) -> Result<(Field, Field), CookError> {
+    let pieces = Pieces::new(paths, style);
+    rasterise_pieces(&pieces, style, w, h, extent, cancel)
+}
+
+/// Rasterise `pieces`; each pixel looks only at the pieces whose bounds hold it.
+fn rasterise_pieces(
+    pieces: &Pieces,
+    style: &Style,
+    w: u32,
+    h: u32,
+    extent: Extent,
+    cancel: &CancelToken,
+) -> Result<(Field, Field), CookError> {
+    let mut relief = Field::new(w, h, extent);
+    let mut mask = Field::new(w, h, extent);
+    if pieces.pieces.is_empty() || w == 0 || h == 0 {
+        return Ok((relief, mask));
+    }
+    let noise = Noise::new(style);
+    let sign = style.profile.sign();
+    let row_y = |y: u32| extent.world_at(0, y, w, h)[1];
+    relief
+        .data
+        .par_chunks_mut(w as usize)
+        .zip(mask.data.par_chunks_mut(w as usize))
+        .enumerate()
+        .for_each(|(row, (hl, ml))| {
+            if cancel.is_cancelled() {
+                return;
+            }
+            let y = row as u32;
+            let wy = row_y(y);
+            let near: Vec<usize> = (0..pieces.pieces.len())
+                .filter(|&i| {
+                    let b = &pieces.bounds[i];
+                    wy >= b[1] && wy <= b[3]
+                })
+                .collect();
+            if near.is_empty() {
+                return;
+            }
+            let (lo, hi) = near
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), &i| {
+                    (l.min(pieces.bounds[i][0]), h.max(pieces.bounds[i][2]))
+                });
+            for x in 0..w {
+                let p = extent.world_at(x, y, w, h);
+                if p[0] < lo || p[0] > hi {
+                    continue;
+                }
+                let mut rough: Option<Rough> = None;
+                let (mut m, mut r) = (0.0f32, 0.0f32);
+                for &i in &near {
+                    let b = &pieces.bounds[i];
+                    if p[0] < b[0] || p[0] > b[2] {
+                        continue;
+                    }
+                    let n = *rough.get_or_insert_with(|| noise.at(p));
+                    let s = &pieces.pieces[i];
+                    let (d, t) = s.closest(n.at);
+                    let hw = 0.5 * (s.a.width_m + (s.b.width_m - s.a.width_m) * t) * n.width;
+                    let e = style.edge(hw);
+                    if d >= hw + e {
+                        continue;
+                    }
+                    m = m.max(edge_fade(d, hw, e));
+                    let ht = s.a.height_m + (s.b.height_m - s.a.height_m) * t;
+                    r = r.max(ht * style.profile.shape(d, hw, e));
+                }
+                if let Some(n) = rough {
+                    ml[x as usize] = m;
+                    hl[x as usize] = sign * r * n.relief;
+                }
+            }
+        });
+    cancel.check()?;
+    // -0.0 from a cut with nothing to cut reads as 0.
+    for v in &mut relief.data {
+        if *v == 0.0 {
+            *v = 0.0;
+        }
+    }
+    Ok((relief, mask))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::{PathList, PathPoint};
+
+    fn style(profile: Profile, roughness: f32) -> Style {
+        Style {
+            profile,
+            edge_m: 200.0,
+            roughness,
+            roughness_size_m: 400.0,
+            seed: 1,
+        }
+    }
+
+    fn path(pts: &[[f32; 2]], width: f32, height: f32) -> Path {
+        Path {
+            name: "P".into(),
+            points: pts
+                .iter()
+                .map(|p| PathPoint::new(*p, width, height))
+                .collect(),
+        }
+    }
+
+    /// An S across a 4096 m map, and a straight dab elsewhere.
+    fn s_paths() -> Vec<Path> {
+        let pts: Vec<[f32; 2]> = (0..7)
+            .map(|i| {
+                let t = i as f32 / 6.0;
+                [
+                    500.0 + 3000.0 * t,
+                    2048.0 + 900.0 * (t * std::f32::consts::TAU).sin(),
+                ]
+            })
+            .collect();
+        let mut s = path(&pts, 500.0, 600.0);
+        s.points[3].width_m = 900.0;
+        s.points[5].height_m = 300.0;
+        vec![s, path(&[[3600.0, 600.0]], 400.0, 300.0)]
+    }
+
+    fn bits(f: &Field) -> Vec<u32> {
+        f.data.iter().map(|v| v.to_bits()).collect()
+    }
+
+    /// `n` long wavy paths across a map `size` metres wide, each `width` wide.
+    fn long_paths(n: usize, size: f32, width: f32) -> Vec<Path> {
+        (0..n)
+            .map(|k| {
+                let pts: Vec<[f32; 2]> = (0..15)
+                    .map(|i| {
+                        let t = i as f32 / 14.0;
+                        [
+                            size * (0.05 + 0.9 * t),
+                            size * (0.1 + 0.8 * k as f32 / n.max(1) as f32)
+                                + size * 0.08 * (t * 9.0 + k as f32).sin(),
+                        ]
+                    })
+                    .collect();
+                path(&pts, width, 600.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn culling_never_clips_what_every_piece_would_give() {
+        // Full roughness with the largest wiggles: the warp moves points up to 7 km, so a box
+        // that left the warp out would clip the edges.
+        let e = Extent::square(20000.0);
+        for (rough, size, width, edge) in [
+            (1.0, 5000.0, 50.0, 0.0),
+            (1.0, 5000.0, 3000.0, 0.0),
+            (1.0, 20.0, 50.0, 0.0),
+            (0.7, 1500.0, 800.0, 3000.0),
+        ] {
+            let st = Style {
+                profile: Profile::Ridge,
+                edge_m: edge,
+                roughness: rough,
+                roughness_size_m: size,
+                seed: 7,
+            };
+            let paths = long_paths(3, 20000.0, width);
+            let cancel = CancelToken::new();
+            let (h1, m1) = rasterise(&paths, &st, 129, 129, e);
+            let (h2, m2) =
+                rasterise_pieces(&Pieces::unbounded(&paths, &st), &st, 129, 129, e, &cancel)
+                    .unwrap();
+            assert_eq!(bits(&h1), bits(&h2), "height, {st:?}");
+            assert_eq!(bits(&m1), bits(&m2), "mask, {st:?}");
+            assert!(m1.data.iter().any(|v| *v > 0.0));
+        }
+    }
+
+    /// Wide, rough paths at the 1009² preview. Run with
+    /// `cargo test --release -p tir-nodes wide_paths_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn wide_paths_cost_at_1009() {
+        let size = 16384.0;
+        let e = Extent::square(size);
+        for (n, width, rough, rsize) in [
+            (1usize, 800.0, 0.5, 400.0),
+            (5, 800.0, 0.5, 400.0),
+            (5, 3000.0, 1.0, 2000.0),
+            (5, 20000.0, 1.0, 5000.0),
+        ] {
+            let paths = long_paths(n, size, width);
+            let samples: usize = paths.iter().map(|p| p.curve().len()).sum();
+            let st = Style {
+                profile: Profile::Ridge,
+                edge_m: 250.0,
+                roughness: rough,
+                roughness_size_m: rsize,
+                seed: 1,
+            };
+            let _ = rasterise(&paths, &st, 1009, 1009, e);
+            let t = std::time::Instant::now();
+            let _ = rasterise(&paths, &st, 1009, 1009, e);
+            eprintln!(
+                "{n} paths, {samples} samples, {width} m wide, roughness {rough} at {rsize} m: {:.0} ms at 1009²",
+                t.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_paths_give_the_same_bytes_every_time() {
+        let e = Extent::square(4096.0);
+        let st = style(Profile::Ridge, 0.6);
+        let (h, m) = rasterise(&s_paths(), &st, 300, 300, e);
+        for _ in 0..3 {
+            let (h2, m2) = rasterise(&s_paths(), &st, 300, 300, e);
+            assert_eq!(bits(&h2), bits(&h));
+            assert_eq!(bits(&m2), bits(&m));
+        }
+        assert!(m.data.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert!(m.data.contains(&1.0) && m.data.contains(&0.0));
+        assert!(h.data.iter().all(|v| v.is_finite() && *v >= 0.0));
+        // Another seed gives another pattern; no roughness, no seed matters.
+        let other = Style { seed: 2, ..st };
+        assert_ne!(
+            bits(&rasterise(&s_paths(), &other, 300, 300, e).0),
+            bits(&h)
+        );
+        let smooth = style(Profile::Ridge, 0.0);
+        assert_eq!(
+            bits(&rasterise(&s_paths(), &smooth, 300, 300, e).0),
+            bits(&rasterise(&s_paths(), &Style { seed: 9, ..smooth }, 300, 300, e).0)
+        );
+    }
+
+    /// Mean and worst difference of `lo` from `hi` sampled at `lo`'s pixel centres, over a
+    /// range of `scale`.
+    fn compare(lo: &Field, hi: &Field, scale: f32) -> (f32, f32) {
+        let (mut sum, mut worst) = (0.0f32, 0.0f32);
+        for y in 0..lo.h {
+            for x in 0..lo.w {
+                let p = lo.extent.world_at(x, y, lo.w, lo.h);
+                let d = (lo.get(x, y) - hi.sample_world(p[0], p[1])).abs() / scale;
+                sum += d;
+                worst = worst.max(d);
+            }
+        }
+        (sum / (lo.w * lo.h) as f32, worst)
+    }
+
+    #[test]
+    fn a_505_preview_matches_a_2017_build_where_they_overlap() {
+        let e = Extent::square(4096.0);
+        for profile in Profile::ALL {
+            let st = style(profile, 0.5);
+            let (lh, lm) = rasterise(&s_paths(), &st, 505, 505, e);
+            let (hh, hm) = rasterise(&s_paths(), &st, 2017, 2017, e);
+            let (mean, worst) = compare(&lm, &hm, 1.0);
+            assert!(
+                mean < 0.002 && worst < 0.08,
+                "{profile:?} mask {mean} {worst}"
+            );
+            let (mean, worst) = compare(&lh, &hh, 600.0);
+            assert!(
+                mean < 0.002 && worst < 0.08,
+                "{profile:?} height {mean} {worst}"
+            );
+        }
+        // Where two grids share a pixel centre (coarse x, fine 3x + 1) the numbers agree to
+        // the rounding of the centre's position.
+        let st = style(Profile::Ridge, 0.5);
+        let (c, cm) = rasterise(&s_paths(), &st, 100, 100, e);
+        let (f, fm) = rasterise(&s_paths(), &st, 300, 300, e);
+        for y in 0..100 {
+            for x in 0..100 {
+                let dh = (c.get(x, y) - f.get(3 * x + 1, 3 * y + 1)).abs();
+                let dm = (cm.get(x, y) - fm.get(3 * x + 1, 3 * y + 1)).abs();
+                assert!(dh < 0.05 && dm < 1e-4, "({x}, {y}) differs by {dh} m, {dm}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tile_of_the_world_matches_the_whole_where_they_overlap() {
+        let st = style(Profile::Plateau, 0.7);
+        let (whole, _) = rasterise(&s_paths(), &st, 512, 512, Extent::square(4096.0));
+        let tile = Extent {
+            origin_m: [1024.0, 1024.0],
+            size_m: [2048.0, 2048.0],
+        };
+        let (part, _) = rasterise(&s_paths(), &st, 256, 256, tile);
+        for y in 0..256 {
+            for x in 0..256 {
+                assert_eq!(part.get(x, y), whole.get(x + 128, y + 128), "({x}, {y})");
+            }
+        }
+    }
+
+    /// The profile across a straight east–west path at x = 2048, from y = 2048 north, without
+    /// roughness: (distance from the line, height, mask).
+    fn section(profile: Profile) -> Vec<(f32, f32, f32)> {
+        let e = Extent::square(4096.0);
+        let p = path(&[[500.0, 2048.0], [3600.0, 2048.0]], 1000.0, 400.0);
+        let (h, m) = rasterise(&[p], &style(profile, 0.0), 512, 512, e);
+        (256..512)
+            .map(|y| {
+                let w = e.world_at(256, y, 512, 512);
+                (w[1] - 2048.0, h.get(256, y), m.get(256, y))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_profile_has_its_shape_across_the_path() {
+        // Half-width 500 m, edge 200 m: nothing beyond 700 m.
+        for profile in Profile::ALL {
+            let s = section(profile);
+            for (d, h, m) in &s {
+                if *d >= 700.0 {
+                    assert_eq!((*h, *m), (0.0, 0.0), "{profile:?} at {d}");
+                }
+                if *d <= 500.0 {
+                    assert_eq!(*m, 1.0, "{profile:?} mask solid across the width at {d}");
+                }
+                assert!(h.abs() <= 400.0 + 1e-3);
+            }
+            // Smooth: no neighbouring pixels (8 m apart) differ by a step.
+            for w in s.windows(2) {
+                assert!((w[0].1 - w[1].1).abs() < 40.0, "{profile:?} step {w:?}");
+                assert!((w[0].2 - w[1].2).abs() < 0.2, "{profile:?} mask step {w:?}");
+            }
+            let at = |d: f32| s.iter().find(|x| x.0 >= d).unwrap().1;
+            match profile {
+                Profile::Ridge => {
+                    assert!(at(0.0) > 390.0, "crest {}", at(0.0));
+                    assert!(at(0.0) > at(150.0) && at(150.0) > at(350.0) && at(350.0) > at(600.0));
+                    // A crest, not a dome: it falls fastest near the line.
+                    assert!(at(0.0) - at(100.0) > at(500.0) - at(600.0));
+                }
+                Profile::Valley => {
+                    assert!(at(0.0) < -390.0);
+                    assert!(at(0.0) < at(300.0) && at(300.0) < at(600.0) && at(600.0) < 0.0);
+                    // A rounded floor: nearly level at the bottom.
+                    assert!(at(50.0) - at(0.0) < 10.0);
+                }
+                Profile::Plateau => {
+                    assert!(s.iter().filter(|x| x.0 <= 500.0).all(|x| x.1 == 400.0));
+                    assert!(at(600.0) > 0.0 && at(600.0) < 400.0);
+                }
+                Profile::Channel => {
+                    assert!(s.iter().filter(|x| x.0 <= 500.0).all(|x| x.1 == -400.0));
+                    assert!(at(600.0) < 0.0 && at(600.0) > -400.0);
+                }
+            }
+        }
+    }
+
+    /// Where the mask crosses one half on the north side of a straight east–west path, for
+    /// each column the path covers, metres from the line.
+    fn iso_line(roughness: f32) -> Vec<f32> {
+        let e = Extent::square(4096.0);
+        let p = path(&[[300.0, 2048.0], [3800.0, 2048.0]], 600.0, 400.0);
+        let (_, m) = rasterise(&[p], &style(Profile::Ridge, roughness), 512, 512, e);
+        (100..412)
+            .map(|x| {
+                let y = (256..512).find(|y| m.get(x, *y) < 0.5).unwrap();
+                e.world_at(x, y, 512, 512)[1] - 2048.0
+            })
+            .collect()
+    }
+
+    #[test]
+    fn roughness_breaks_up_a_straight_edge_without_hard_steps() {
+        let ruled = iso_line(0.0);
+        assert!(
+            ruled.iter().all(|y| *y == ruled[0]),
+            "no roughness: a straight edge"
+        );
+        let rough = iso_line(0.5);
+        let mean = rough.iter().sum::<f32>() / rough.len() as f32;
+        let spread = rough
+            .iter()
+            .map(|y| (y - mean).abs())
+            .fold(0.0f32, f32::max);
+        assert!(spread > 60.0, "the edge wanders: {spread} m");
+        // No long straight run: no stretch of 800 m (100 columns) stays within one pixel.
+        for w in rough.windows(100) {
+            let (lo, hi) = w
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), y| {
+                    (l.min(*y), h.max(*y))
+                });
+            assert!(hi - lo > 8.0, "a straight run: {lo}..{hi}");
+        }
+        // It wanders smoothly: next to each other, columns differ by a few pixels at most.
+        for w in rough.windows(2) {
+            assert!((w[0] - w[1]).abs() <= 40.0, "{w:?}");
+        }
+        // The profile varies along the crest too.
+        let e = Extent::square(4096.0);
+        let p = path(&[[300.0, 2048.0], [3800.0, 2048.0]], 600.0, 400.0);
+        let (h, _) = rasterise(&[p], &style(Profile::Plateau, 0.5), 512, 512, e);
+        let crest: Vec<f32> = (100..412).map(|x| h.get(x, 256)).collect();
+        let (lo, hi) = crest
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), y| {
+                (l.min(*y), h.max(*y))
+            });
+        assert!(
+            hi - lo > 60.0,
+            "a flat top that is not ruled flat: {lo}..{hi}"
+        );
+    }
+
+    #[test]
+    fn two_paths_and_a_bend_meet_without_a_step() {
+        // A sharp V and a second path crossing it: the max of continuous shapes is continuous.
+        let e = Extent::square(4096.0);
+        let v = path(
+            &[[600.0, 600.0], [2048.0, 3200.0], [3500.0, 600.0]],
+            700.0,
+            500.0,
+        );
+        let cross = path(&[[400.0, 2000.0], [3700.0, 2100.0]], 300.0, 800.0);
+        let (h, m) = rasterise(&[v, cross], &style(Profile::Ridge, 0.0), 400, 400, e);
+        let mpp = 4096.0 / 400.0;
+        for y in 0..399 {
+            for x in 0..399 {
+                let dx = (h.get(x + 1, y) - h.get(x, y)).abs();
+                let dy = (h.get(x, y + 1) - h.get(x, y)).abs();
+                // The ridge's steepest side falls 800 m over 150 + 200 m.
+                assert!(
+                    dx.max(dy) < 800.0 / 350.0 * mpp * 2.5,
+                    "({x}, {y}): {dx} {dy}"
+                );
+                let mx = (m.get(x + 1, y) - m.get(x, y)).abs();
+                assert!(mx < 0.2, "mask ({x}, {y}): {mx}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_name_or_colour_is_not_in_the_cache_key_but_its_points_are() {
+        let engine = tir_core::Engine::new(std::sync::Arc::new(crate::registry()));
+        let reg = crate::registry();
+        let mut g = tir_core::Graph::new();
+        let mut p = reg.schema(PATH).unwrap().default_params();
+        p.insert(
+            PATHS_PARAM.into(),
+            ParamValue::Paths(PathList::new(s_paths())),
+        );
+        let id = g.add_node(PATH, p, [0.0, 0.0]);
+        let target = tir_core::CookTarget::square(64, Extent::square(4096.0));
+        let key = |g: &tir_core::Graph| engine.keys(g, id, &target)[&id];
+        let k0 = key(&g);
+        let set = |g: &mut tir_core::Graph, name: &str, v: ParamValue| {
+            g.node_mut(id).unwrap().params.insert(name.into(), v);
+        };
+        let mut renamed = s_paths();
+        renamed[0].name = "Main ridge".into();
+        set(
+            &mut g,
+            PATHS_PARAM,
+            ParamValue::Paths(PathList::new(renamed)),
+        );
+        assert_eq!(key(&g), k0, "a rename");
+        set(&mut g, "colour", ParamValue::Enum("Red".into()));
+        assert_eq!(key(&g), k0, "a colour");
+        let mut moved = s_paths();
+        moved[0].points[0].pos[0] += 1.0;
+        set(&mut g, PATHS_PARAM, ParamValue::Paths(PathList::new(moved)));
+        assert_ne!(key(&g), k0, "a point moved");
+        assert_eq!(
+            path_colour(&g.nodes[&id].params),
+            PAINT_COLOURS[1].1.map(|v| v as f32 / 255.0)
+        );
+    }
+
+    #[test]
+    fn the_node_cooks_its_paths_and_reads_an_unknown_profile_as_ridge() {
+        let reg = crate::registry();
+        let imp = reg.get(PATH).unwrap();
+        let schema = imp.schema();
+        assert_eq!(
+            schema.outputs.iter().map(|o| o.kind).collect::<Vec<_>>(),
+            [DataKind::Height, DataKind::Mask]
+        );
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 128,
+            h: 128,
+            extent: Extent::square(4096.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut p = schema.default_params();
+        let empty = imp.cook(&ctx, &[], &p).unwrap();
+        assert!(
+            empty
+                .iter()
+                .all(|v| v.field().unwrap().data.iter().all(|x| *x == 0.0))
+        );
+        p.insert(
+            PATHS_PARAM.into(),
+            ParamValue::Paths(PathList::new(s_paths())),
+        );
+        let a = imp.cook(&ctx, &[], &p).unwrap();
+        let (h, m) = rasterise(&s_paths(), &Style::from_params(&p), 128, 128, ctx.extent);
+        assert_eq!(bits(a[0].field().unwrap()), bits(&h));
+        assert_eq!(bits(a[1].field().unwrap()), bits(&m));
+        // A profile from a newer Tír is clamped to the default by the schema, and reads as
+        // Ridge here too.
+        let mut newer = p.clone();
+        newer.insert("profile".into(), ParamValue::Enum("Canyon".into()));
+        let newer = schema.normalise_params(&newer);
+        assert_eq!(newer["profile"], ParamValue::Enum("Ridge".into()));
+        assert_eq!(Profile::from_label("canyon"), Profile::Ridge);
+        assert_eq!(Profile::from_label("channel"), Profile::Channel);
+        // A cancelled cook stops.
+        cancel.cancel();
+        assert!(imp.cook(&ctx, &[], &p).is_err());
+    }
+}

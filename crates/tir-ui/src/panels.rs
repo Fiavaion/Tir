@@ -621,6 +621,16 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
             .weak(),
         );
     }
+    if node.type_id == tir_nodes::path::PATH {
+        ui.label(
+            egui::RichText::new(if crate::paint_ui::brush_allowed(app.core.mode) {
+                "Click points on the terrain in the viewport to draw its paths."
+            } else {
+                crate::path_ui::PATHS_IN_ADVANCED
+            })
+            .weak(),
+        );
+    }
     for ps in &schema.params {
         param_row(app, ui, &node, &schema, ps, read_only || locked, true);
     }
@@ -737,9 +747,23 @@ pub(crate) fn param_row(
                     changed = true;
                 }
             }
+            (ParamKind::Paths, ParamValue::Paths(l)) => {
+                ui.label(format!("{}: {}", ps.label, l.summary()))
+                    .on_hover_text(&ps.help);
+                // Clearing every path is one undo step.
+                if !l.is_empty()
+                    && ui
+                        .add_enabled(!read_only, egui::Button::new("Clear").small())
+                        .on_hover_text("Delete every path")
+                        .clicked()
+                {
+                    v = ps.default_value();
+                    changed = true;
+                }
+            }
             _ => {}
         }
-        if matches!(ps.kind, ParamKind::Strokes) {
+        if matches!(ps.kind, ParamKind::Strokes | ParamKind::Paths) {
             return;
         }
         if small_button(
@@ -798,7 +822,12 @@ pub(crate) fn param_row(
         ui.label(egui::RichText::new(&ps.help).weak().small());
     }
     if changed && !read_only {
-        app.core.set_param(id, &ps.name, v);
+        if matches!(ps.kind, ParamKind::Strokes | ParamKind::Paths) {
+            // Clear is its own step, never merged into a toolbar edit before it.
+            app.core.set_param_alone(id, &ps.name, v);
+        } else {
+            app.core.set_param(id, &ps.name, v);
+        }
     }
 }
 
