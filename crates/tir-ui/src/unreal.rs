@@ -112,12 +112,26 @@ fn units_line(scale: f32) -> String {
     }
 }
 
+/// What happens to the graph's drawn paths in Unreal: honest about what splines can do there.
+fn splines_note(paths: usize) -> String {
+    format!(
+        "Your {paths} drawn path(s) go too, as Landscape Splines on the ground: guides for placing \
+         meshes or for PCG. They do not shape or paint the ground in Unreal; its shape comes from Tír."
+    )
+}
+
 /// "Push 3 (1009²) written in 2.1 s", then anything left out of it.
 fn push_summary(rep: &tir_cli::PushReport) -> String {
     let mut s = format!(
         "Push {} ({}²) written in {:.1} s",
         rep.seq, rep.res, rep.seconds
     );
+    if !rep.splines.is_empty() {
+        s.push_str(&format!(
+            "\n{} drawn path(s) sent as Landscape Splines",
+            rep.splines.len()
+        ));
+    }
     for w in &rep.warnings {
         s.push_str("\n⚠ ");
         s.push_str(w);
@@ -273,6 +287,10 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                     app.materials.open = true;
                 }
             });
+            let paths = tir_cli::ue_splines::wired_path_count(&app.core.project.graph);
+            if paths > 0 {
+                ui.label(splines_note(paths));
+            }
             ui.checkbox(&mut app.unreal.auto, "Send after every change");
             ui.horizontal(|ui| {
                 let busy = app.unreal.busy();
@@ -414,6 +432,7 @@ mod tests {
             seconds: 1.0,
             res: 505,
             layers: vec![],
+            splines: vec!["Ridge Road".into()],
             warnings: vec!["Layer Rock: the colour texture was left out.".into()],
         };
         let s = push_summary(&rep);
@@ -421,5 +440,10 @@ mod tests {
             s.starts_with("Push 3 (505²)") && s.contains("Layer Rock"),
             "{s}"
         );
+        assert!(
+            s.contains("1 drawn path(s) sent as Landscape Splines"),
+            "{s}"
+        );
+        assert!(splines_note(2).contains("do not shape or paint the ground"));
     }
 }

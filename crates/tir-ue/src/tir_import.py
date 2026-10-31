@@ -4,6 +4,7 @@
 # Primary: LandscapeTexturePatch (own edit layer). Fallback: render-target import. Every step is guarded and logged.
 # Material layers: the sidecar's ue.layers (8-bit weightmaps) become weight patches on the same patch, painting
 # landscape target layers of the same names (see apply_layers).
+# Drawn paths: the sidecar's ue.paths become Landscape Splines on the landscape, as guides only (see apply_splines).
 import json
 import os
 import sys
@@ -1307,8 +1308,9 @@ def verify(land, world):
 
 
 def do_import(sidecar, log_path, fit=False):
-    """Import one sidecar+png (and its weightmaps). Returns {ok, message, warnings, layers, paint_layers}."""
-    info = {"ok": False, "message": "", "warnings": [], "layers": [], "paint_layers": []}
+    """Import one sidecar+png (and its weightmaps and drawn paths). Returns {ok, message, warnings, layers,
+    paint_layers, splines}."""
+    info = {"ok": False, "message": "", "warnings": [], "layers": [], "paint_layers": [], "splines": []}
     with open(sidecar) as fh:
         meta = json.load(fh)
     try:
@@ -1368,9 +1370,274 @@ def do_import(sidecar, log_path, fit=False):
         except Exception as exc2:
             info["message"] = "texture patch failed (%s); render target fallback failed (%s)" % (exc, exc2)
             log("STEP FAILED: render target fallback: %s" % exc2)
+    if info["ok"]:
+        made, spline_warnings = step("drawn paths as splines", lambda: apply_splines(
+            land, meta, os.path.dirname(os.path.abspath(sidecar))), ([], ["drawn paths were not sent as splines"]))
+        info["splines"] = made
+        info["warnings"] += spline_warnings
+        if made:
+            info["message"] += "; %d drawn path(s) as Landscape Splines (guides only)" % len(made)
     verify(land, world)
     info["layers"] = step("layer names", lambda: layer_names(land), [])
     return info
+
+
+# ------------------------------------------------------------------------------------------- drawn paths
+# Tir's drawn paths become Landscape Splines on the landscape (docs/spikes/ue-splines/FINDINGS.md). They are guides:
+# raise/lower are off and no paint layer is set, because Tir's heightfield already carries each path's shape, and
+# Python cannot put a splines edit layer above Tir's patch. Python cannot fill a spline's hidden control-point and
+# segment arrays either, so the spline goes in as T3D text through a level import, as the landscape spline tool's
+# own copy and paste does.
+SPLINE_TAG = "TirPath"
+# A mesh laid along each spline, e.g. "/Engine/BasicShapes/Plane"; empty (the default) lays none. Set it in the
+# editor's Python console (tir_import.SPLINE_MESH = "...") or with the TIR_SPLINE_MESH environment variable.
+SPLINE_MESH = ""
+# How far above the spline a mesh sits, centimetres, so a flat mesh does not flicker against the ground.
+SPLINE_MESH_LIFT_CM = 30.0
+MAX_PATHS = 256
+MAX_PATH_POINTS = 20000
+MAX_COORD_M = 1.0e7
+# Import tasks stay alive until the editor quits: a freed task's element handle crashed the editor at frame end.
+_KEEP = []
+_SPLINE_IMPORTS = [0]
+
+
+def _safe_text(v, what, limit):
+    if not isinstance(v, str):
+        raise ValueError("%s must be text, got %r" % (what, v))
+    # The text goes into T3D: keep ASCII letters, digits, spaces and hyphens, nothing that can end a quoted value.
+    out = "".join(c if (c.isalnum() and ord(c) < 128) or c in " -" else " " for c in v[:limit]).strip()
+    return out or "Path"
+
+
+def parse_paths(raw, scale=1.0):
+    """Validate the sidecar's ue.paths (untrusted input) and apply Size in Unreal: positions, heights, widths and
+    falloffs times `scale`, directions unchanged. Returns a list of {id, name, falloff_m, points: [{pos_m, z_m,
+    width_m, dir}]}, or raises ValueError. Absent means no paths."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_PATHS:
+        raise ValueError("paths must be a list of at most %d paths" % MAX_PATHS)
+    s = _number(scale, "scale", MIN_SCALE, MAX_SCALE)
+    out = []
+    for i, p in enumerate(raw):
+        what = "path %d" % i
+        if not isinstance(p, dict):
+            raise ValueError("%s must be an object" % what)
+        pts = p.get("points")
+        if not isinstance(pts, list) or not 2 <= len(pts) <= MAX_PATH_POINTS:
+            raise ValueError("%s needs 2 to %d points" % (what, MAX_PATH_POINTS))
+        parsed = []
+        for k, q in enumerate(pts):
+            w = "%s point %d" % (what, k)
+            if not isinstance(q, dict):
+                raise ValueError("%s must be an object" % w)
+            pos, d = q.get("pos_m"), q.get("dir")
+            if not isinstance(pos, list) or len(pos) != 2 or not isinstance(d, list) or len(d) != 3:
+                raise ValueError("%s needs pos_m [x, y] and dir [x, y, z]" % w)
+            parsed.append({
+                "pos_m": [_number(v, w + " pos_m", -MAX_COORD_M, MAX_COORD_M) * s for v in pos],
+                "z_m": _number(q.get("z_m"), w + " z_m", -MAX_COORD_M, MAX_COORD_M) * s,
+                "width_m": _number(q.get("width_m"), w + " width_m", 0.0, 1.0e5) * s,
+                "dir": [_number(v, w + " dir", -1.0001, 1.0001) for v in d],
+            })
+        out.append({"id": _safe_text(p.get("id"), what + " id", 32).replace(" ", ""),
+                    "name": _safe_text(p.get("name"), what + " name", 64),
+                    "falloff_m": _number(p.get("falloff_m"), what + " falloff_m", 0.0, 1.0e5) * s,
+                    "points": parsed})
+    return out
+
+
+def spline_actor_name():
+    """The T3D actor's object name: new on every import (a taken name fails the import), never the label plus
+    "_..." (such names import nothing, silently; see docs/spikes/ue-splines/t3d_name_rule.py), and short: in UE 5.8
+    names of 17 characters imported and names of 20 or more imported nothing, silently. So: TirS, the time in
+    milliseconds as 7 letters (repeats after 93 days) and this session's import count as 3 letters: 14 characters."""
+    import time
+
+    def letters(n, width):
+        return "".join(chr(ord("a") + (n // 26 ** k) % 26) for k in reversed(range(width)))
+    _SPLINE_IMPORTS[0] += 1
+    return "TirS%s%s" % (letters(int(time.time() * 1000), 7), letters(_SPLINE_IMPORTS[0], 3))
+
+
+def spline_t3d(path, corner_cm, land_path, name):
+    """T3D text of a LandscapeSplineActor holding `path` (already at Unreal's size) on the landscape whose first
+    vertex is at `corner_cm`. Location is the actor's local space; the actor imports at the origin, so it is world
+    centimetres. Width is the half-width; the end connection's tangent length is negative."""
+    import math
+    pts = path["points"]
+    loc = [(corner_cm[0] + q["pos_m"][0] * 100.0, corner_cm[1] + q["pos_m"][1] * 100.0, q["z_m"] * 100.0)
+           for q in pts]
+    fall = path["falloff_m"] * 100.0
+    decl, body = [], []
+    for i, q in enumerate(pts):
+        d = q["dir"]
+        yaw = math.degrees(math.atan2(d[1], d[0]))
+        pitch = math.degrees(math.atan2(d[2], math.hypot(d[0], d[1])))
+        segs = []
+        if i > 0:
+            segs.append("(Segment=LandscapeSplineSegment'TirSeg_%d',End=True)" % (i - 1))
+        if i < len(pts) - 1:
+            segs.append("(Segment=LandscapeSplineSegment'TirSeg_%d',End=False)" % i)
+        decl.append('            Begin Object Class=/Script/Landscape.LandscapeSplineControlPoint Name="TirCP_%d"\n'
+                    '            End Object\n' % i)
+        body.append(
+            '            Begin Object Name="TirCP_%d"\n'
+            '               Location=(X=%.2f,Y=%.2f,Z=%.2f)\n'
+            '               Rotation=(Pitch=%.4f,Yaw=%.4f,Roll=0.0)\n'
+            '               Width=%.2f\n'
+            '               SideFalloff=%.2f\n'
+            '               EndFalloff=%.2f\n'
+            '               bRaiseTerrain=False\n'
+            '               bLowerTerrain=False\n'
+            '%s'
+            '            End Object\n' % (
+                i, loc[i][0], loc[i][1], loc[i][2], pitch, yaw, q["width_m"] * 50.0, fall, fall,
+                "".join("               ConnectedSegments(%d)=%s\n" % (k, sg) for k, sg in enumerate(segs))))
+    for i in range(len(pts) - 1):
+        a, b = loc[i], loc[i + 1]
+        ln = max(math.sqrt(sum((b[k] - a[k]) ** 2 for k in range(3))), 1.0)
+        decl.append('            Begin Object Class=/Script/Landscape.LandscapeSplineSegment Name="TirSeg_%d"\n'
+                    '            End Object\n' % i)
+        body.append(
+            '            Begin Object Name="TirSeg_%d"\n'
+            "               Connections(0)=(ControlPoint=LandscapeSplineControlPoint'TirCP_%d',TangentLen=%.2f)\n"
+            "               Connections(1)=(ControlPoint=LandscapeSplineControlPoint'TirCP_%d',TangentLen=%.2f)\n"
+            '               bRaiseTerrain=False\n'
+            '               bLowerTerrain=False\n'
+            '            End Object\n' % (i, i, ln, i + 1, -ln))
+    arrays = "".join("            ControlPoints(%d)=LandscapeSplineControlPoint'TirCP_%d'\n" % (i, i)
+                     for i in range(len(pts)))
+    arrays += "".join("            Segments(%d)=LandscapeSplineSegment'TirSeg_%d'\n" % (i, i)
+                      for i in range(len(pts) - 1))
+    comp = "RootComponent0"
+    return ("Begin Map\n   Begin Level\n"
+            "      Begin Actor Class=/Script/Landscape.LandscapeSplineActor Name=%s\n"
+            '         Begin Object Class=/Script/Landscape.LandscapeSplinesComponent Name="%s"\n%s'
+            "         End Object\n"
+            '         Begin Object Name="%s"\n%s%s'
+            "         End Object\n"
+            "         LandscapeActor=Landscape'%s'\n"
+            '         Tags(0)="%s"\n'
+            '         Tags(1)="TirPathId:%s"\n'
+            '         ActorLabel="TirPath %s"\n'
+            "      End Actor\n   End Level\nEnd Map\n") % (
+        name, comp, "".join(decl), comp, "".join(body), arrays, land_path, SPLINE_TAG, path["id"], path["name"])
+
+
+def tir_spline_actors():
+    return [a for a in all_actors() if isinstance(a, unreal.LandscapeSplineActor) and a.actor_has_tag(SPLINE_TAG)]
+
+
+def spline_objects(actor):
+    """The control points and segments under the actor's splines component, found by name (Python cannot read
+    the component's ControlPoints / Segments arrays)."""
+    comp = actor.get_components_by_class(unreal.LandscapeSplinesComponent)[0]
+    found = {"TirCP_%d": [], "TirSeg_%d": []}
+    for pattern, out in found.items():
+        while True:
+            o = unreal.find_object(None, "%s.%s" % (comp.get_path_name(), pattern % len(out)))
+            if o is None:
+                break
+            out.append(o)
+    return comp, found["TirCP_%d"], found["TirSeg_%d"]
+
+
+def remove_tir_splines():
+    """Delete every Landscape Spline actor Tir made (tagged TirPath); the student's own splines stay."""
+    sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    sub.select_nothing()  # a selected actor destroyed here crashes the editor later
+    gone = 0
+    for a in tir_spline_actors():
+        sub.destroy_actor(a)
+        gone += 1
+    return gone
+
+
+def spline_mesh_entry(mesh):
+    entry = unreal.LandscapeSplineMeshEntry()
+    entry.set_editor_property("mesh", mesh)
+    entry.set_editor_property("scale_to_width", True)
+    entry.set_editor_property("forward_axis", unreal.SplineMeshAxis.X)
+    entry.set_editor_property("up_axis", unreal.SplineMeshAxis.Z)
+    return entry
+
+
+def import_spline(path, corner_cm, land, folder, mesh):
+    """Import one path as a LandscapeSplineActor on `land`. Returns the actor."""
+    sub = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    text = spline_t3d(path, corner_cm, land.get_path_name(), spline_actor_name())
+    t3d = os.path.join(folder, "tir_spline.t3d")
+    with open(t3d, "w") as fh:
+        fh.write(text)
+    before = set(a.get_path_name() for a in all_actors())
+    task = unreal.AssetImportTask()
+    for key, value in (("filename", t3d), ("destination_path", "/Game/Tir"), ("automated", True),
+                       ("save", False), ("factory", unreal.LevelFactory())):
+        task.set_editor_property(key, value)
+    _KEEP.append(task)
+    try:
+        unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+    finally:
+        sub.select_nothing()  # the import selects what it made
+        try:
+            os.remove(t3d)
+        except OSError:
+            pass
+    made = [a for a in all_actors()
+            if a.get_path_name() not in before and isinstance(a, unreal.LandscapeSplineActor)]
+    if len(made) != 1:
+        raise RuntimeError("the spline did not import (%d actors)" % len(made))
+    actor = made[0]
+    actor.set_editor_property("landscape_actor", land)
+    _, cps, segs = spline_objects(actor)
+    if len(cps) != len(path["points"]):
+        raise RuntimeError("%d of %d control points imported" % (len(cps), len(path["points"])))
+    # Setting a control point property runs its post-edit change, which rebuilds the spline from the imported data.
+    for cp in cps:
+        cp.set_editor_property("location", cp.get_editor_property("location"))
+        if mesh is not None:
+            cp.set_editor_property("segment_mesh_offset", SPLINE_MESH_LIFT_CM)
+    if mesh is not None:
+        for sg in segs:
+            sg.set_editor_property("place_spline_meshes_in_streaming_levels", False)
+            sg.set_editor_property("spline_meshes", [spline_mesh_entry(mesh)])
+    return actor
+
+
+def apply_splines(land, meta, folder):
+    """Replace Tir's Landscape Splines with the push's paths (a push without paths removes them).
+    Returns (names made, warnings)."""
+    ue = meta["ue"]
+    try:
+        paths = parse_paths(ue.get("paths"), ue.get("size_in_unreal", 1.0))
+    except ValueError as exc:
+        log("WARNING: drawn paths left out: %s" % exc)
+        return [], ["drawn paths were not sent as splines: %s" % exc]
+    gone = remove_tir_splines()
+    if gone:
+        log("removed %d Tir spline(s) from the last push" % gone)
+    if not paths:
+        return [], []
+    mesh, warnings = None, []
+    wanted = os.environ.get("TIR_SPLINE_MESH", SPLINE_MESH)
+    if wanted:
+        mesh = step("load spline mesh", lambda: unreal.EditorAssetLibrary.load_asset(wanted))
+        if not isinstance(mesh, unreal.StaticMesh):
+            warnings.append("the spline mesh %s is not a static mesh; the splines have no mesh" % wanted)
+            mesh = None
+    corner = terrain_corner(land)
+    made = []
+    for p in paths:
+        try:
+            import_spline(p, corner, land, folder, mesh)
+            made.append(p["name"])
+        except Exception as exc:
+            log("STEP FAILED: spline %s: %s" % (p["name"], exc))
+            warnings.append("path %s was not made as a spline: %s" % (p["name"], exc))
+    log("made %d Landscape Spline(s) as guides (they do not shape the ground): %s" % (len(made), ", ".join(made)))
+    return made, warnings
 
 
 def main():

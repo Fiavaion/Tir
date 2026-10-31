@@ -70,6 +70,7 @@ def process_once(folder=None, force=False):
         ack["warnings"] = info.get("warnings", [])
         ack["layers"] = info.get("layers", [])
         ack["paint_layers"] = info.get("paint_layers", [])
+        ack["splines"] = info.get("splines", [])
     except Exception:
         ack["message"] = "exception: " + traceback.format_exc().splitlines()[-1]
         log(traceback.format_exc())

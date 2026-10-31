@@ -414,6 +414,12 @@ fn main() -> Result<()> {
             if !rep.layers.is_empty() {
                 println!("material layers: {}", rep.layers.join(", "));
             }
+            if !rep.splines.is_empty() {
+                println!(
+                    "paths as Landscape Splines (guides; the ground's shape comes from Tír): {}",
+                    rep.splines.join(", ")
+                );
+            }
             for w in &rep.warnings {
                 eprintln!("warning: {w}");
             }
