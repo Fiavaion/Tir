@@ -1,13 +1,13 @@
 # Tír — status (31 Oct 2026, morning hand-off)
 
-Last updated 31 Oct 2026, morning: the overnight run of Advanced phases 4–6 (except the river guide, still in review), materials M3, the Unreal scale and look pass, and the Unreal crash fix.
+Last updated 31 Oct 2026, late morning: river guide (5C) merged after its fifth review. Earlier: the overnight run of Advanced phases 4–6, materials M3, the Unreal scale and look pass, and the Unreal crash fix.
 
 ## Where things stand
 
-- **Branch:** `main`, clean, local git only. The one open worktree is the river guide (slice 5C), not merged.
-- **Gate:** `scripts/ci.sh` exit 0 after the last merge (9736619): **480 tests passed**, 0 failed. Every slice merged tonight had a fresh-context `verify` review; failed reviews were fixed and re-reviewed or re-tested before merge.
+- **Branch:** `main`, local git only. The river guide worktree is merged (c551c9f).
+- **Gate:** `scripts/ci.sh` exit 0 after the river guide merge (c551c9f): **499 tests passed**, 0 failed, 9 ignored. Every slice merged tonight had a fresh-context `verify` review; failed reviews were fixed and re-reviewed or re-tested before merge.
 - **Unreal (logged):** after the crash fix, `scripts/ue-bridge-test.sh` 12 runs in a row and `scripts/ue-material-e2e.sh` 5 in a row, 0 crashes (before: 5 of 8 crashed).
-- **App:** `dist/Tír.app` rebuilt and notarised from main this morning.
+- **App:** `dist/Tír.app` rebuilt and notarised from main after the river guide merge.
 - **Owner questions:** [questions/2026-10-31-decisions.html](questions/2026-10-31-decisions.html) (export goes to Downloads).
 
 ## Merged since the 30 Oct evening decisions
@@ -23,25 +23,27 @@ Last updated 31 Oct 2026, morning: the overnight run of Advanced phases 4–6 (e
 | Paths 5B | Direction wire; steered Fractal/Ridged/Billow/Cells, Warp combing, Mountain; Scene "Guided Range"; `lesson-check` catches a step that an earlier prediction left showing nothing (fixed in Alpine Massif, Caldera, Rainforest Hills) |
 | Phase 6A | tool palette (V B E S P, [ ]); Outliner path and layer rows; Advanced mode guide and teacher notes; lessons "Mask a group" and "Draw a range" (lessons/advanced/) |
 | Unreal Landscape Splines probe | [spikes/ue-splines/FINDINGS.md](../spikes/ue-splines/FINDINGS.md): Python can make splines and meshes, not deform or paint under Tír's patch |
+| Paths 5C: Rivers Guide | a Mask on Rivers' Guide pin steers water along a drawn line, only between downhill ways; never carves. Water never climbs, perches on benches, or runs along contours (gates: tests/water.rs, tests/river_guide.rs, 487-case whole-map probe in review). Scene "Drawn River" with lesson. Lake clamp fix changes drawn water (improvements only) in 8 Scenes |
 | Unreal crash fix | `duplicate_asset` left seed layer infos in the editor's object selection; cleared before the seed is destroyed. Test scripts now fail on crashes and stop crash dialogs |
 
 ## Still open
 
 **Real defects**
-- **River guide (5C)** is not merged. Four reviews failed it on the water rules; the carving design was replaced by steering only. The last review found steering stops above about 8% slope, a test-gate bug on canyon Scenes, river cells on terrace benches, and a lake-clamp regression. A fifth round is running in its worktree.
 - **Tests used to write the real `~/Documents/Tir/settings.toml`** (startup mode). Fixed in 6A (`tir_home()` under `cfg(test)`); the owner's startup mode may have been changed before the fix (backup from 29 Oct says Learning; it is now Advanced).
 - **Engine sample level:** `SimpleForest.umap` in UE 5.8 is still the copy overwritten on 30 Oct. Verify the engine in the Epic Games Launcher.
 - Outflow channel cells by lakes stand up to 4.5 m above the lake in the hidden first Rivers of Canyonlands and Wadi Canyon (pre-existing; not in drawn water).
 
 **Deliberate deferrals**
 - Unreal-side deformation along paths needs the C++ plugin.
+- River guide: on plains steeper than about 19% one perched cell switches steering off above it, so the guided river vanishes rather than leaving the line locally. The lesson and Plain tilt slider stay within 15%. The bench guard adds about 4 s to an 8129² build and undoes 5–21% of steering in Wadi Canyon.
+- `river_guide` tests take ~18 min of `ci.sh` in debug; candidates to run in release.
+- `materials::tests::viewport_textures_are_decoded_once_and_keyed_by_content` fails under `--release` only (pre-existing on main; passes in `ci.sh`).
 - A faint texture repeat on large rock walls from ~6 km (owner's call, in the form).
 
 ## Next tasks, in order
 
-1. Finish, review and merge the river guide (5C), or park it with a written reason.
-2. Answer the 31 Oct form, then apply the answers.
-3. Advanced phase 6 leftovers from the answers (splines via Python if chosen; lessons in the app picker).
+1. Answer the 31 Oct form, then apply the answers (includes the guide gravity rule and Drawn River look).
+2. Advanced phase 6 leftovers from the answers (splines via Python if chosen; lessons in the app picker).
 
 # Earlier: 30 Oct 2026, end of day
 
