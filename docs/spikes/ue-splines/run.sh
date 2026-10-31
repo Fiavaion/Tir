@@ -34,7 +34,10 @@ cp "$ROOT/docs/spikes/ue-headless/TirProbe.uproject" "$PROJ"
 rm -rf "$PROJ_DIR/Config"
 cp -R "$ROOT/docs/spikes/ue-headless/Config" "$PROJ_DIR/Config"
 STEP="${1:-all}"
-FLAGS=(-unattended -nopause -nosplash -stdout -FullStdOutLogOutput)
+# A crashed editor must not leave a crash-reporter window on the desktop: with unattended bug reports off the
+# editor does not start CrashReportClient (-nocrashreports alone does not stop it on Mac). Crashes are still
+# logged ("Critical error"). run() closes any reporter that names this test project anyway, never others.
+FLAGS=('-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False' -unattended -nopause -nosplash -stdout -FullStdOutLogOutput)
 
 run() {  # name, mode (script|exec), script (in this folder, or an absolute path), timeout in seconds
   local log="$OUT/ue-$1.log" t0=$SECONDS py="$3"
@@ -44,6 +47,7 @@ run() {  # name, mode (script|exec), script (in this folder, or an absolute path
   else
     perl -e 'alarm shift; exec @ARGV' "$4" "$UE" "$PROJ" -ExecutePythonScript="$py" "${FLAGS[@]}" > "$log" 2>&1 || true
   fi
+  pkill -f "CrashReportClient.*SplineProbe" || true
   echo "--- $1: $((SECONDS - t0)) s (log: $log)"
   grep -E "TIRSP" "$log" | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-400 | tail -80
   # Importing a Tir push can crash the editor at the end of a later frame (SIGSEGV in

@@ -135,5 +135,6 @@ Re-push procedure:
    - It's a SIGSEGV in `FTypedElementInternalData::LogExternalReferencesOnDestruction` at the end of a frame, after "still externally referenced when being destroyed" warnings on the TirLI seed layer infos, AssetImportTask or InterchangeSourceData.
    - It happened after the import had finished and saved in most setup runs, and twice inside a ticking editor.
    - It may make `scripts/ue-bridge-test.sh` flaky.
+   - **Fixed 31 Oct:** `duplicate_asset` (which `create_layer_infos` uses to copy the seed's layer infos) leaves its source in the editor's object selection. When the seed is garbage collected, that selection still references it. `tir_import.py` now clears the object selection before it removes the seed. Bridge test: 5 of 8 runs crashed before the fix, and the other 3 logged the warnings. After it, 12 bridge runs and 5 material e2e runs had no crash and no warning. The test scripts now fail on a crash and no longer start CrashReportClient.
 2. **The engine's PCG `SimpleForest.umap` is still the copy overwritten on 30 Oct 15:55.** Loading logs `LoadErrors … dependent package /Game/Tir/Layers/LI_Deposit … not available`. This probe did not touch it. Verifying the engine install in the Epic launcher would restore it.
 3. **An `AssetImportTask` pumps Slate.** Ticking scripts need a busy guard.
