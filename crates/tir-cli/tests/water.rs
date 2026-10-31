@@ -31,13 +31,14 @@ fn projects() -> Vec<(String, Project, tempfile::TempDir)> {
     // with a line drawn across it, wavering over its valleys and ridges.
     let dir = tempfile::tempdir().unwrap();
     let mut p = tir_learn::build_recipe("river-valley", &dir.path().join("p.tir")).unwrap();
-    let rivers = *p
+    // The Rivers whose water is drawn: the last one that is not bypassed.
+    let rivers = p
         .graph
-        .nodes
-        .iter()
-        .find(|(_, n)| n.type_id == "rivers")
-        .unwrap()
-        .0;
+        .topo_order()
+        .into_iter()
+        .rev()
+        .find(|id| p.graph.nodes[id].type_id == "rivers" && !p.graph.is_bypassed(*id))
+        .unwrap();
     let (s, o) = (p.meta.extent.size_m[0], p.meta.extent.origin_m);
     let line = Path {
         name: "Guide".into(),

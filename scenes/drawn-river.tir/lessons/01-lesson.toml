@@ -2,7 +2,7 @@ title = "Drawn River: water still runs downhill"
 
 [[steps]]
 kind = "modify"
-prompt = "Water only follows your line where going along it is still downhill enough. Tilt the plain more, so the bends of your line lead downhill too: set Rise on the Slope Ramp to 1000 m or more."
+prompt = "Tip the plain more steeply: set Rise on the Slope Ramp to 1000 m or more. The land now falls 10 m in every 100 m, and the river still follows your line: however steep the plain, going along the line is still downhill."
 hints = [
     "Rise is on the Slope Ramp node (named tilt).",
     "Drag it to 1000 m.",
@@ -40,12 +40,12 @@ value = 0.8
 kind = "predict"
 prompt = "Rivers gets its Guide from the Path's Mask, so the river follows the line you drew. What happens if you disconnect that Guide wire?"
 options = [
-    "The river disappears: the water runs down the plain in thin parallel streaks and never gathers into one river",
+    "The river along your line disappears: the water runs down the plain in thin parallel streaks, and only a few small streams form near the bottom",
     "The river still follows your line exactly",
     "The river cuts a deep valley straight down the plain",
 ]
 answer = 0
-explain = "The guide only chooses between ways that are already downhill: water near your line is sent along it whenever going that way still runs downhill, so the water from a wide strip of the plain gathers into one river. Water never climbs, so where the line goes up a rise the river leaves it. Without the guide each drop takes the steepest way down from where it falls, and on a smooth plain that is the same straight line for every drop: the water runs off in thin parallel streaks, none of them big enough to be a river. Real rivers on smooth plains need some low ground to gather in first."
+explain = "The guide only chooses between ways that are already downhill: water near your line is sent along it whenever going that way still runs downhill, so the water from a wide strip of the plain gathers into one river. Water never climbs, so where the line goes up a rise the river leaves it. Without the guide each drop takes the steepest way down from where it falls, and on a smooth plain that is nearly the same straight line for every drop: the water runs off in thin parallel streaks, and only near the bottom, where the small hills gather some of it, do a few small streams form. Real rivers on smooth plains need some low ground to gather in first."
 
 [steps.action]
 op = "disconnect"

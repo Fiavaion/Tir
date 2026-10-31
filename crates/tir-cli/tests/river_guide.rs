@@ -27,6 +27,16 @@ fn node_of(g: &Graph, ty: &str) -> NodeId {
     *g.nodes.iter().find(|(_, n)| n.type_id == ty).unwrap().0
 }
 
+/// The Rivers node whose water the viewport draws and `water_check` judges: the last one in
+/// the graph's order that is not bypassed (Canyonlands has a first Rivers that only cuts its
+/// gorges). `None` when there is none.
+fn drawn_rivers(g: &Graph) -> Option<NodeId> {
+    g.topo_order()
+        .into_iter()
+        .rev()
+        .find(|id| g.nodes[id].type_id == "rivers" && !g.is_bypassed(*id))
+}
+
 fn cook(engine: &Engine, g: &Graph, n: NodeId, res: u32, e: Extent, out: usize) -> Arc<Field> {
     let t = CookTarget::square(res, e);
     let (v, _) = engine.cook(g, n, &t, &CancelToken::new(), None).unwrap();
@@ -227,6 +237,108 @@ fn every_seed_of_the_drawn_river_follows_its_line() {
     let mut bad = sweep("pattern", &seeds, &[505, 1009]);
     bad.extend(sweep("path", &seeds, &[505, 1009]));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// River course cells within `near` metres of `path`, with the Guide wired and without it.
+fn course_near_line(g: &Graph, path: &Path, res: u32, e: Extent, near: f32) -> (usize, usize) {
+    let engine = tir_cli::make_engine(true);
+    let rivers = drawn_rivers(g).unwrap();
+    let curve = path.curve();
+    let count = |c: &Field| {
+        (0..c.data.len())
+            .filter(|&i| {
+                c.data[i] > 0.5 && {
+                    let w = c.w as usize;
+                    let p = c.extent.world_at((i % w) as u32, (i / w) as u32, c.w, c.h);
+                    curve
+                        .iter()
+                        .any(|q| (q.pos[0] - p[0]).hypot(q.pos[1] - p[1]) <= near)
+                }
+            })
+            .count()
+    };
+    let guided = count(&courses(&engine, g, rivers, res, e));
+    let mut free = g.clone();
+    free.disconnect(pin(rivers, 1)).unwrap();
+    (guided, count(&courses(&engine, &free, rivers, res, e)))
+}
+
+/// Steering holds on plains tilted from 2% to 15% (the Plain tilt slider's range): the Drawn
+/// River with its plain tilted that much still runs along its line, many times more of its
+/// course near the line than without the guide, and none of it uphill, climbing or perched.
+/// (An earlier low-ground rule took the ground falling with the tilt across a diagonal step
+/// for a lower floor beside it, and steering died above about 8%.)
+#[test]
+fn steering_holds_on_plains_tilted_2_to_15_percent() {
+    let (p, paths, _dir) = drawn_river();
+    let tilt = node_of(&p.graph, "slope_ramp");
+    let rivers = drawn_rivers(&p.graph).unwrap();
+    let mut bad = Vec::new();
+    for rise in [200.0f32, 400.0, 600.0, 800.0, 1000.0, 1200.0, 1500.0] {
+        let mut g = p.graph.clone();
+        g.nodes
+            .get_mut(&tilt)
+            .unwrap()
+            .params
+            .insert("rise".into(), ParamValue::Float(rise));
+        let [covered, mean, _, _] = guided_stats(&g, rivers, &paths[0], 505, p.meta.extent);
+        let (guided, free) = course_near_line(&g, &paths[0], 505, p.meta.extent, RUN_NEAR_M);
+        let mut q = p.clone();
+        q.graph = g.clone();
+        let water = tir_cli::water::water_check(&tir_cli::make_engine(true), &q, 505)
+            .unwrap()
+            .unwrap();
+        let line = format!(
+            "tilt {:.0}%: along {:.0}%, mean {mean:.0} m; course cells near the line {guided} guided, {free} unguided; perched {}, climbs {}",
+            rise / 100.0,
+            100.0 * covered,
+            water.perched,
+            water.climbs
+        );
+        eprintln!("{line}");
+        if covered < MIN_COVERED
+            || mean > MAX_MEAN_M
+            || guided < 3 * free.max(10)
+            || water.uphill + water.climbs + water.perched > 0
+        {
+            bad.push(line);
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Doing each step of the Drawn River's lesson, in turn, keeps the guided river: its solution
+/// changes the land or the river, never takes the river off its line.
+#[test]
+fn each_lesson_step_keeps_the_guided_river() {
+    let (mut p, paths, _dir) = drawn_river();
+    let (_, lesson) = tir_learn::load_lessons(&p).unwrap().remove(0);
+    let rivers = drawn_rivers(&p.graph).unwrap();
+    for (k, step) in lesson.steps.iter().enumerate() {
+        let Some(sol) = &step.solution else {
+            continue;
+        };
+        p.graph
+            .nodes
+            .get_mut(&sol.node)
+            .unwrap()
+            .params
+            .insert(sol.param.clone(), sol.value.clone());
+        let [covered, mean, _, _] = guided_stats(&p.graph, rivers, &paths[0], 505, p.meta.extent);
+        let (guided, free) = course_near_line(&p.graph, &paths[0], 505, p.meta.extent, RUN_NEAR_M);
+        eprintln!(
+            "after step {} ({} = {:?}): along {:.0}%, mean {mean:.0} m; course near the line {guided} guided, {free} unguided",
+            k + 1,
+            sol.param,
+            sol.value,
+            100.0 * covered
+        );
+        assert!(
+            covered >= MIN_COVERED && mean <= MAX_MEAN_M && guided >= 3 * free.max(10),
+            "step {} loses the guided river",
+            k + 1
+        );
+    }
 }
 
 /// The Drawn River Scene: from where enough land drains for a river, the river lies within a
@@ -528,7 +640,7 @@ fn gate(name: &str, p: &tir_project::Project, res: u32) -> Option<String> {
         return None;
     }
     let engine = tir_cli::make_engine(true);
-    let rivers = node_of(&p.graph, "rivers");
+    let rivers = drawn_rivers(&p.graph).unwrap();
     let guided = tir_cli::water::water_check(&engine, p, res)
         .unwrap()
         .unwrap();
@@ -603,14 +715,18 @@ fn gate(name: &str, p: &tir_project::Project, res: u32) -> Option<String> {
         );
         let rg = tir_nodes::simulate::rivers::rivers_with(&land, Some(&mask), &params);
         let ru = tir_nodes::simulate::rivers::rivers_with(&land, None, &params);
+        // From every cell whose way down changed, all the way down its receivers; the river
+        // cells on the way are the course the guide steered.
         let mut own = vec![false; rg.course.len()];
+        let mut walked = vec![false; rg.course.len()];
         for s in 0..own.len() {
             if rg.receiver[s] == ru.receiver[s] {
                 continue;
             }
             let mut i = s;
-            while rg.course[i] && !own[i] {
-                own[i] = true;
+            while !walked[i] {
+                walked[i] = true;
+                own[i] = rg.course[i];
                 let r = rg.receiver[i] as usize;
                 if r == i {
                     break;
@@ -676,6 +792,8 @@ struct Stress {
     width: f32,
     strength: f32,
     lake_depth: Option<f32>,
+    /// Cut the land into terraces this high (metres), sharp-edged.
+    terrace: Option<f32>,
 }
 
 impl Stress {
@@ -690,6 +808,7 @@ impl Stress {
             width: 600.0,
             strength: 1.0,
             lake_depth: None,
+            terrace: None,
         }
     }
 }
@@ -747,6 +866,19 @@ fn stress_project(s: &Stress) -> tir_project::Project {
         g.connect(land, pin(sum, 0)).unwrap();
         g.connect(pin(extra, 0), pin(sum, 1)).unwrap();
         land = pin(sum, 0);
+    }
+    if let Some(step) = s.terrace {
+        let t = add(
+            &mut g,
+            "terrace",
+            &[
+                ("step", ParamValue::Float(step)),
+                ("sharpness", ParamValue::Float(1.0)),
+                ("min_slope", ParamValue::Float(0.0)),
+            ],
+        );
+        g.connect(land, pin(t, 0)).unwrap();
+        land = pin(t, 0);
     }
     g.disconnect(pin(rivers, 0)).unwrap();
     g.connect(land, pin(rivers, 0)).unwrap();
@@ -880,6 +1012,36 @@ fn stress_cases() -> Vec<Stress> {
             )
         });
     }
+    // Terraced ramps: treads and risers on a plain rising towards +x, with a guide along a
+    // contour (x = 4000, across the treads' run) and one down the fall line (y = 4000).
+    for (step, rise) in [(5.0, 400.0), (25.0, 1200.0)] {
+        for (dir, line) in [
+            (
+                "along a contour",
+                [[4000.0, 600.0], [4000.0, 4000.0], [4000.0, 7400.0]],
+            ),
+            (
+                "down the slope",
+                [[600.0, 4000.0], [4000.0, 4000.0], [7400.0, 4000.0]],
+            ),
+        ] {
+            for width in [400.0, 1200.0, 3000.0] {
+                v.push(Stress {
+                    rise,
+                    hills: 20.0,
+                    terrace: Some(step),
+                    width,
+                    ..Stress::new(
+                        &format!(
+                            "{step:.0} m terraces on a {:.0}% ramp, {dir}, {width:.0} m guide",
+                            rise / 80.0
+                        ),
+                        &line,
+                    )
+                });
+            }
+        }
+    }
     v
 }
 
@@ -898,12 +1060,29 @@ fn stressed_guides_keep_the_water_on_the_ground() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// The project `p` with a guide `width` wide drawn across it into its Rivers.
-fn guided_copy(p: &tir_project::Project, width: f32) -> tir_project::Project {
+/// Guides drawn across a landscape, as fractions of its extent: a wavering line, straight
+/// east–west, north–south and diagonal lines, and a ring (on a dome or a basin, a contour).
+const GUIDE_SHAPES: [(&str, &[[f32; 2]]); 5] = [
+    (
+        "wavering",
+        &[[0.08, 0.5], [0.35, 0.42], [0.6, 0.6], [0.92, 0.5]],
+    ),
+    ("E-W", &[[0.05, 0.5], [0.95, 0.5]]),
+    ("N-S", &[[0.5, 0.05], [0.5, 0.95]]),
+    ("diagonal", &[[0.05, 0.05], [0.95, 0.95]]),
+    (
+        "ring",
+        &[[0.5, 0.2], [0.8, 0.5], [0.5, 0.8], [0.2, 0.5], [0.5, 0.2]],
+    ),
+];
+
+/// The project `p` with a guide of `shape` (fractions of its extent), `width` wide, wired into
+/// the Rivers whose water is drawn.
+fn guided_copy(p: &tir_project::Project, shape: &[[f32; 2]], width: f32) -> tir_project::Project {
     let mut p = p.clone();
-    let rivers = node_of(&p.graph, "rivers");
+    let rivers = drawn_rivers(&p.graph).unwrap();
     let (s, o) = (p.meta.extent.size_m[0], p.meta.extent.origin_m);
-    let pts: Vec<[f32; 2]> = [[0.08, 0.5], [0.35, 0.42], [0.6, 0.6], [0.92, 0.5]]
+    let pts: Vec<[f32; 2]> = shape
         .iter()
         .map(|q| [o[0] + q[0] * s, o[1] + q[1] * s])
         .collect();
@@ -925,8 +1104,10 @@ fn guided_copy(p: &tir_project::Project, width: f32) -> tir_project::Project {
     p
 }
 
-/// Every shipped Scene and Recipe with a Rivers node (the Drawn River is guided already), with
-/// a guide drawn across it, 400 m and 1200 m wide: the water passes [`gate`] at 505 and 1009.
+/// Every shipped Scene and Recipe with a Rivers node (the Drawn River is guided already): a
+/// wavering guide 400 m and 1200 m wide, and straight east–west, north–south and diagonal
+/// guides and a ring 1200 m wide, into the Rivers whose water is drawn. The water passes
+/// [`gate`] at 505 and 1009.
 #[test]
 fn guides_on_every_shipped_landscape_keep_the_water_on_the_ground() {
     let mut bad = Vec::new();
@@ -943,23 +1124,24 @@ fn guides_on_every_shipped_landscape_keep_the_water_on_the_ground() {
     }
     let mut checked = 0;
     for (name, p, _dir) in &projects {
-        let Some(rivers) = p
-            .graph
-            .nodes
-            .iter()
-            .find(|(_, n)| n.type_id == "rivers")
-            .map(|(id, _)| *id)
-        else {
+        let Some(rivers) = drawn_rivers(&p.graph) else {
             continue;
         };
         if p.graph.input_wire(pin(rivers, 1)).is_some() {
             continue;
         }
         checked += 1;
-        for width in [400.0, 1200.0] {
-            let g = guided_copy(p, width);
-            for res in [505, 1009] {
-                bad.extend(gate(&format!("{name} {width:.0} m wide"), &g, res));
+        for (shape, pts) in GUIDE_SHAPES {
+            let widths: &[f32] = if shape == "wavering" {
+                &[400.0, 1200.0]
+            } else {
+                &[1200.0]
+            };
+            for &width in widths {
+                let g = guided_copy(p, pts, width);
+                for res in [505, 1009] {
+                    bad.extend(gate(&format!("{name} {shape} {width:.0} m wide"), &g, res));
+                }
             }
         }
     }
