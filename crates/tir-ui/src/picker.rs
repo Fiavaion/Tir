@@ -232,6 +232,7 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
     let list_h = (screen.height() - 220.0).max(160.0);
     let current = app.core.project.meta.name.clone();
     let start_mode = app.picker.start_from;
+    let mode = app.core.mode;
     let mut choice = None;
     let mut close = false;
 
@@ -252,10 +253,13 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
         ui.label(if start_mode {
             "You get an untitled copy to change and save under your own name; the original \
              stays as it is."
-        } else {
+        } else if lessons_offered(mode, start_mode) {
             "Recipes are built step by step and come with lessons. Scenes are finished \
              landscapes to explore and change. Advanced lessons, at the end, teach the \
              Advanced mode tools. \"Start from this\" makes a copy of your own."
+        } else {
+            "Recipes are built step by step and come with lessons. Scenes are finished \
+             landscapes to explore and change. \"Start from this\" makes a copy of your own."
         });
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
@@ -310,17 +314,8 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
                         }
                     });
                 }
-                // Advanced lessons open as they are (their lesson is the point), so they are
-                // not offered when every card makes a new copy.
-                if !start_mode {
-                    section(ui, "Advanced lessons");
-                    card_row(ui, tir_learn::all_advanced_lessons(), |ui, l| {
-                        let tex = app.picker.textures.get(&lesson_key(l.slug));
-                        let access = format!("Open Advanced lesson {}", l.name);
-                        if card(ui, tex, l.name, l.description, &access).clicked() {
-                            choice = Some(Choice::Lesson(l.slug));
-                        }
-                    });
+                if let Some(c) = lesson_section(ui, &app.picker.textures, mode, start_mode).1 {
+                    choice = Some(c);
                 }
             });
         ui.separator();
@@ -362,20 +357,12 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
         close = true;
         // Everything but Delete replaces the open project, asking first about unsaved changes.
         let replace = match c {
-            Choice::Recipe(slug) => Some(Replace::Recipe(slug.into())),
-            Choice::Scene(slug) => Some(Replace::Scene(slug.into())),
-            Choice::Lesson(slug) => Some(Replace::Lesson(slug.into())),
-            Choice::StartRecipe(slug) => Some(Replace::Start(Source::Recipe(slug.into()))),
-            Choice::StartScene(slug) => Some(Replace::Start(Source::Scene(slug.into()))),
-            Choice::Preset(_) => preset.map(Replace::Path),
-            Choice::StartPreset(_) => preset.map(|d| Replace::Start(Source::Preset(d))),
             Choice::DeletePreset(_) => {
                 app.picker.confirm_delete = preset;
                 close = false;
                 None
             }
-            Choice::Recent(i) => app.recent.get(i).cloned().map(Replace::Path),
-            Choice::Empty => Some(Replace::Empty),
+            c => replace_for(c, preset, &app.recent),
         };
         if let Some(r) = replace {
             app.replace_project(r);
@@ -385,6 +372,58 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
         app.picker.open = false;
         app.picker.start_from = false;
     }
+}
+
+/// What a card replaces the open project with (`preset` is the My Presets folder a preset card
+/// stands for). Deleting a preset replaces nothing.
+fn replace_for(
+    c: Choice,
+    preset: Option<std::path::PathBuf>,
+    recent: &[std::path::PathBuf],
+) -> Option<Replace> {
+    use crate::presets::Source;
+    match c {
+        Choice::Recipe(slug) => Some(Replace::Recipe(slug.into())),
+        Choice::Scene(slug) => Some(Replace::Scene(slug.into())),
+        Choice::Lesson(slug) => Some(Replace::Lesson(slug.into())),
+        Choice::StartRecipe(slug) => Some(Replace::Start(Source::Recipe(slug.into()))),
+        Choice::StartScene(slug) => Some(Replace::Start(Source::Scene(slug.into()))),
+        Choice::Preset(_) => preset.map(Replace::Path),
+        Choice::StartPreset(_) => preset.map(|d| Replace::Start(Source::Preset(d))),
+        Choice::DeletePreset(_) => None,
+        Choice::Recent(i) => recent.get(i).cloned().map(Replace::Path),
+        Choice::Empty => Some(Replace::Empty),
+    }
+}
+
+/// Whether the picker offers the Advanced lessons: in Learning and Advanced mode, the modes
+/// whose lessons panel shows an Advanced lesson (`learn::lessons_shown`; Standard shows no
+/// lessons), and not when every card makes a new copy, since a lesson opens as it is.
+fn lessons_offered(mode: crate::Mode, start_mode: bool) -> bool {
+    !start_mode && mode != crate::Mode::Standard
+}
+
+/// The "Advanced lessons" section when it is offered: (cards drawn, the card clicked).
+fn lesson_section(
+    ui: &mut egui::Ui,
+    textures: &HashMap<String, egui::TextureHandle>,
+    mode: crate::Mode,
+    start_mode: bool,
+) -> (usize, Option<Choice>) {
+    if !lessons_offered(mode, start_mode) {
+        return (0, None);
+    }
+    section(ui, "Advanced lessons");
+    let (mut drawn, mut choice) = (0, None);
+    card_row(ui, tir_learn::all_advanced_lessons(), |ui, l| {
+        let tex = textures.get(&lesson_key(l.slug));
+        let access = format!("Open Advanced lesson {}", l.name);
+        drawn += 1;
+        if card(ui, tex, l.name, l.description, &access).clicked() {
+            choice = Some(Choice::Lesson(l.slug));
+        }
+    });
+    (drawn, choice)
 }
 
 /// Collect the result of a move to the Trash started by `confirm_delete`.
@@ -732,6 +771,86 @@ mod tests {
             + tir_learn::all_recipes().len()
             + tir_learn::all_advanced_lessons().len();
         assert_eq!(keys.len(), expected, "thumbnail for something not shipped");
+    }
+
+    /// Draw the lesson section in `mode` for a few frames, clicking the first card when
+    /// `click`; returns the cards drawn and the card clicked.
+    fn lessons_at(mode: crate::Mode, start_mode: bool, click: bool) -> (usize, Option<Choice>) {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+        let textures = HashMap::new();
+        // The first card sits under the section title at the top left.
+        let at = egui::pos2(60.0, 80.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let frames = [
+            vec![],
+            vec![egui::Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![press(false)],
+        ];
+        let (mut drawn, mut clicked) = (0, None);
+        for events in frames {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events: if click { events } else { vec![] },
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let (n, c) = lesson_section(ui, &textures, mode, start_mode);
+                drawn = n;
+                clicked = clicked.or(c);
+            });
+            out.textures_delta.clear();
+        }
+        (drawn, clicked)
+    }
+
+    #[test]
+    fn advanced_lessons_are_offered_in_learning_and_advanced_mode_only() {
+        use crate::Mode;
+        let n = tir_learn::all_advanced_lessons().len();
+        assert_eq!(n, 2);
+        for (mode, shown) in [
+            (Mode::Learning, true),
+            (Mode::Standard, false),
+            (Mode::Advanced, true),
+        ] {
+            assert_eq!(lessons_at(mode, false, false).0, if shown { n } else { 0 });
+            // Never when every card makes a new copy.
+            assert_eq!(lessons_at(mode, true, false).0, 0);
+            // Offered exactly where the opened lesson shows its panel.
+            for l in tir_learn::all_advanced_lessons() {
+                let lesson = tir_learn::Lesson::from_toml(l.lesson_toml).unwrap();
+                let lessons = [(l.lesson_file.to_string(), lesson)];
+                assert_eq!(
+                    crate::learn::lessons_shown(mode, &lessons),
+                    shown,
+                    "{mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_lesson_card_opens_that_lesson() {
+        let first = tir_learn::all_advanced_lessons()[0].slug;
+        for mode in [crate::Mode::Learning, crate::Mode::Advanced] {
+            let (_, clicked) = lessons_at(mode, false, true);
+            assert!(
+                matches!(clicked, Some(Choice::Lesson(s)) if s == first),
+                "{mode:?}: the first card is {first}"
+            );
+        }
+        assert!(lessons_at(crate::Mode::Standard, false, true).1.is_none());
+        assert!(matches!(
+            replace_for(Choice::Lesson(first), None, &[]),
+            Some(Replace::Lesson(s)) if s == first
+        ));
     }
 
     #[test]

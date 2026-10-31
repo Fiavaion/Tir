@@ -40,7 +40,13 @@ advanced_lessons! {
     "draw-a-range" => "Draw a Range",
 }
 
+/// Every shipped Advanced lesson. The list is built once (the picker asks every frame).
 pub fn all_advanced_lessons() -> Vec<AdvancedLesson> {
+    static ALL: std::sync::OnceLock<Vec<AdvancedLesson>> = std::sync::OnceLock::new();
+    ALL.get_or_init(build_all).clone()
+}
+
+fn build_all() -> Vec<AdvancedLesson> {
     raw()
         .into_iter()
         .map(
@@ -132,6 +138,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_list_is_built_once() {
+        // The description is leaked from project.toml when the list is built: the same text
+        // at the same address means it was not built (and leaked) again.
+        let (a, b) = (all_advanced_lessons(), all_advanced_lessons());
+        assert!(std::ptr::eq(a[0].description, b[0].description));
     }
 
     #[test]

@@ -187,7 +187,7 @@ The palette sits at the right of the viewport in Advanced mode: Select (V), Pain
 
 ### Advanced lessons
 
-Two lesson projects practise these tools. They are built into the app, under **Advanced lessons** at the end of the picker (**File ▸ Browse scenes…**); each opens as a copy in Documents/Tir/Lessons. Their source is `lessons/advanced/`. Their lessons show in Advanced mode (in Learning mode they show with a note to switch).
+Two lesson projects practise these tools. They are built into the app, under **Advanced lessons** at the end of the picker (**File ▸ Browse scenes…**) in Advanced and Learning mode (Standard mode shows no lessons, so it does not list them); each opens as a copy in Documents/Tir/Lessons. Their source is `lessons/advanced/`. Their lessons show in Advanced mode (in Learning mode they show with a note to switch).
 
 | Project | Lesson | Steps |
 |---|---|---|
