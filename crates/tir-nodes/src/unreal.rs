@@ -13,9 +13,12 @@ pub fn register(r: &mut Registry) {
 }
 
 /// Decode the editor's last pull (`<bridge>/pull/landscape.exr` + `landscape.json`) into a
-/// height field in metres, with the landscape's own extent.
+/// height field in metres, with the landscape's own extent, both at real size: a landscape
+/// pushed at a "Size in Unreal" below or above 1 is scaled back by the factor the bridge
+/// recorded on it.
 pub fn decode_pull(bridge_dir: &Path) -> anyhow::Result<Field> {
     let side = tir_ue::read_landscape_sidecar(bridge_dir)?;
+    let s = side.checked_size_in_unreal()?;
     let (w, h, channels) =
         tir_io::import_exr_channels(&bridge_dir.join("pull").join("landscape.exr"))?;
     let find = |name: &str| {
@@ -31,12 +34,16 @@ pub fn decode_pull(bridge_dir: &Path) -> anyhow::Result<Field> {
     let data: Vec<f32> = r
         .iter()
         .zip(g)
-        .map(|(&r, &g)| tir_ue::decode_ue_height_m(r, g, &side))
+        .map(|(&r, &g)| tir_ue::decode_ue_height_m(r, g, &side) / s)
         .collect();
+    let e = side.extent;
     Ok(Field {
         w,
         h,
-        extent: side.extent,
+        extent: tir_core::Extent {
+            origin_m: e.origin_m.map(|v| v / s),
+            size_m: e.size_m.map(|v| v / s),
+        },
         data,
     })
 }

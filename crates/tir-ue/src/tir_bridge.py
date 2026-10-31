@@ -37,6 +37,41 @@ def read_json(path):
         return None
 
 
+# "Size in Unreal" of the last push imported onto a landscape, kept on the actor as a tag ("TirSizeInUnreal=0.25")
+# so a pull, even after the level is saved and reopened, can tell Tir to scale it back to real size. A real-size
+# push removes it.
+SIZE_TAG = "TirSizeInUnreal="
+
+
+def push_size_in_unreal(sidecar):
+    """The push's "Size in Unreal" factor, checked as the import checks it (1 when the sidecar has none)."""
+    with open(sidecar) as fh:
+        meta = json.load(fh)
+    return float(tir_import.world_meta(meta)["ue"].get("size_in_unreal", 1.0))
+
+
+def record_size_in_unreal(land, s):
+    """Replace the landscape's size tag with `s` (none at real size)."""
+    tags = [t for t in land.get_editor_property("tags") if not str(t).startswith(SIZE_TAG)]
+    if s != 1.0:
+        tags.append(unreal.Name(SIZE_TAG + repr(s)))
+    land.set_editor_property("tags", tags)
+
+
+def recorded_size_in_unreal(land):
+    """The size tag's factor, or 1 when the landscape has none (or only one Tir would never write)."""
+    for t in land.get_editor_property("tags"):
+        t = str(t)
+        if t.startswith(SIZE_TAG):
+            try:
+                s = float(t[len(SIZE_TAG):])
+            except ValueError:
+                continue
+            if tir_import.MIN_SCALE <= s <= tir_import.MAX_SCALE:
+                return s
+    return 1.0
+
+
 def write_ack(folder, ack):
     ack["time"] = int(time.time())
     tmp = os.path.join(folder, "ack.json.tmp")
@@ -70,6 +105,15 @@ def process_once(folder=None, force=False):
         ack["warnings"] = info.get("warnings", [])
         ack["layers"] = info.get("layers", [])
         ack["paint_layers"] = info.get("paint_layers", [])
+        if ack["ok"]:
+            # The same landscape do_import used (the first in the level).
+            lands = [l for l in tir_import.find_landscapes() if isinstance(l, unreal.Landscape)]
+            s = push_size_in_unreal(sidecar)
+            try:
+                record_size_in_unreal(lands[0], s)
+            except Exception as exc:
+                ack["warnings"].append("the size in Unreal (%g) was not recorded on the landscape, so a pull "
+                                       "will come back at this size: %s" % (s, exc))
     except Exception:
         ack["message"] = "exception: " + traceback.format_exc().splitlines()[-1]
         log(traceback.format_exc())
@@ -88,7 +132,8 @@ def landscape_size_m(land):
 
 def export_landscape(folder, req):
     """Answer a pull request: the merged landscape heights as an EXR (Unreal's own R/G 16-bit
-    encoding) plus a sidecar in metres, into <folder>/pull/."""
+    encoding) plus a sidecar in metres, into <folder>/pull/. The sidecar carries the size in
+    Unreal recorded on the landscape, which Tir divides out to get real size back."""
     out = os.path.join(folder, "pull")
     os.makedirs(out, exist_ok=True)
     res = int(req.get("res", 1009))
@@ -129,6 +174,7 @@ def export_landscape(folder, req):
         "extent": {"origin_m": origin_m, "size_m": size_m},
         "z_cm": t.translation.z, "scale_z": t.scale3d.z, "xy_scale": t.scale3d.x,
         "landscape": land.get_name(), "seq": req.get("seq"), "layers": tir_import.layer_names(land),
+        "size_in_unreal": recorded_size_in_unreal(land),
     }
     with open(os.path.join(out, "landscape.json"), "w") as fh:
         json.dump(side, fh, indent=1)

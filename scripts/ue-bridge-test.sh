@@ -10,6 +10,7 @@
 #    material (make_material_push.py): base material, instance, textures imported once, a changed tiling
 #    updates the instance, a value the student changed in between is kept and warned.
 # 5. Delete the probe project's Content/ (the scratch map and Tir's assets).
+# TIR_UE_SCALE=0.25 pushes at that "Size in Unreal" and also checks the pull comes back at real size.
 # Exit 0 when both acks, the layer check, the reload check, heights before/after reload, and the material
 # check agree, and no editor run hit an assertion or crashed.
 set -e
@@ -27,7 +28,9 @@ cargo build --release -p tir-cli >/dev/null
 TIR="$ROOT/target/release/tir"
 PROJ="$WORK/proj.tir"
 "$TIR" new "$PROJ" --recipe rolling-hills >/dev/null
-"$TIR" push "$PROJ" --res 505 --layer Tir --fit
+SCALE_ARGS=()
+if [ -n "$TIR_UE_SCALE" ]; then SCALE_ARGS=(--scale "$TIR_UE_SCALE"); fi
+"$TIR" push "$PROJ" --res 505 --layer Tir --fit "${SCALE_ARGS[@]}"
 "$TIR" pull --layer Tir --res 505
 export TIR_BRIDGE="$WORK/Tir"
 # Each editor run is stopped after 15 minutes if it hangs.
@@ -51,6 +54,12 @@ BEFORE="$("$TIR" pull-show --layer Tir)"
 echo "$BEFORE"
 grep -q '"ok": true' "$TIR_BRIDGE/ack.json" && grep -q '"ok": true' "$TIR_BRIDGE/pull-ack.json" \
   && grep -q '"ok": true' "$TIR_BRIDGE/layer-check.json"
+if [ -n "$TIR_UE_SCALE" ]; then
+  # Pushed smaller, pulled back at the project's real width.
+  REAL_M="$(awk '/^size_m/ {getline; gsub(/[ ,]/, ""); print; exit}' "$PROJ/project.toml")"
+  echo "--- expecting real size: ${REAL_M%.*} m"
+  echo "$BEFORE" | grep -q "scaled back to real size" && echo "$BEFORE" | grep -q "over ${REAL_M%.*} m"
+fi
 rm -f "$TIR_BRIDGE/pull-ack.json"
 perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_reload.py" \
   "$NOCRC" -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue-reload.log" 2>&1 || true

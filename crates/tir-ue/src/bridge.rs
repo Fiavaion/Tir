@@ -71,7 +71,9 @@ pub struct PullAck {
 }
 
 /// Sidecar the editor writes next to `landscape.exr`: Unreal's own R/G 16-bit height encoding
-/// plus the actor transform, so Tír can decode metres.
+/// plus the actor transform, so Tír can decode metres. Extent and transform are Unreal's own,
+/// at the landscape's size in Unreal; [`LandscapeSidecar::size_in_unreal`] brings them back to
+/// real size.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LandscapeSidecar {
     pub width: u32,
@@ -86,6 +88,29 @@ pub struct LandscapeSidecar {
     pub seq: u64,
     #[serde(default)]
     pub layers: Vec<String>,
+    /// "Size in Unreal" of the landscape (1 m in Tír is this many metres in Unreal): the factor
+    /// of the last push the bridge imported, which it records on the landscape actor as a tag
+    /// (`tir_bridge.py`). 1 for a real-size push, a landscape Tír never pushed to, and sidecars
+    /// from bridges before it was recorded.
+    #[serde(default = "crate::real_size")]
+    pub size_in_unreal: f32,
+}
+
+/// "Size in Unreal" factors Tír sends (tir_project::MIN_UE_SCALE, MAX_UE_SCALE), widened by
+/// float32 rounding as in `tir_import.py`.
+const SIZE_IN_UNREAL: std::ops::RangeInclusive<f32> = 0.01 * (1.0 - 1e-6)..=10.0 * (1.0 + 1e-6);
+
+impl LandscapeSidecar {
+    /// The recorded "Size in Unreal", refused when it is not a factor Tír sends (the file is
+    /// written by the editor, so it is checked rather than trusted).
+    pub fn checked_size_in_unreal(&self) -> Result<f32> {
+        let s = self.size_in_unreal;
+        anyhow::ensure!(
+            s.is_finite() && SIZE_IN_UNREAL.contains(&s),
+            "landscape.json: size_in_unreal {s} is not between 0.01 and 10"
+        );
+        Ok(s)
+    }
 }
 
 /// Unreal stores landscape height as a 16-bit value split over R (high byte) and G (low
@@ -274,6 +299,7 @@ mod tests {
             landscape: "L".into(),
             seq: 3,
             layers: vec![],
+            size_in_unreal: 1.0,
         };
         // raw 32768 is the actor's Z; one Z-scale unit is 128 raw steps.
         let mid = decode_ue_height_m(128.0 / 255.0, 0.0, &side);
