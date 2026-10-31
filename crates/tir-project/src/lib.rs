@@ -33,6 +33,10 @@ pub struct UeTarget {
     /// (1 = 1 m in Tír is 1 m in Unreal). Absent in project.toml means real size.
     #[serde(default = "real_size", skip_serializing_if = "is_real_size")]
     pub scale: f32,
+    /// Lay Unreal's basic plane along each drawn path's Landscape Spline, as wide as the path
+    /// ("Road meshes" in Send to Unreal). Off, and absent in project.toml, by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub road_meshes: bool,
 }
 
 /// The smallest and largest "Size in Unreal" factor.
@@ -53,6 +57,7 @@ impl Default for UeTarget {
             edit_layer: "Tir".into(),
             landscape_size: 2017,
             scale: 1.0,
+            road_meshes: false,
         }
     }
 }
@@ -831,6 +836,18 @@ points = "5,5"
             migrate(&mut m).unwrap();
             assert_eq!(m.ue.scale, want, "{bad}");
         }
+    }
+
+    #[test]
+    fn road_meshes_are_off_by_default_and_saved_only_when_on() {
+        let mut p = sample();
+        let off = p.project_toml().unwrap();
+        assert!(!off.contains("road_meshes"), "{off}");
+        assert!(!toml::from_str::<ProjectMeta>(&off).unwrap().ue.road_meshes);
+        p.meta.ue.road_meshes = true;
+        let on = p.project_toml().unwrap();
+        assert!(on.contains("road_meshes = true"), "{on}");
+        assert!(toml::from_str::<ProjectMeta>(&on).unwrap().ue.road_meshes);
     }
 
     #[test]

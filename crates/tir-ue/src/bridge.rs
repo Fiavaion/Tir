@@ -44,6 +44,9 @@ pub struct Ack {
     /// Paint layers the editor applied to the landscape (material layers).
     #[serde(default)]
     pub paint_layers: Vec<String>,
+    /// Drawn paths the editor made as Landscape Splines (their names).
+    #[serde(default)]
+    pub splines: Vec<String>,
     #[serde(default)]
     pub time: u64,
 }
@@ -292,12 +295,13 @@ mod tests {
         assert!(d.join("push-3").exists() && d.join("push-4").exists());
         std::fs::write(
             d.join("ack.json"),
-            r#"{"seq": 1, "ok": true, "message": "m", "warnings": ["w"], "layers": ["a"], "paint_layers": ["Grass", "Rock"]}"#,
+            r#"{"seq": 1, "ok": true, "message": "m", "warnings": ["w"], "layers": ["a"], "paint_layers": ["Grass", "Rock"], "splines": ["Tír road"]}"#,
         )
         .unwrap();
         let a = read_ack(&d).unwrap();
         assert!(a.ok && a.seq == 1 && a.warnings == vec!["w"]);
         assert_eq!(a.paint_layers, vec!["Grass", "Rock"]);
+        assert_eq!(a.splines, vec!["Tír road"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 

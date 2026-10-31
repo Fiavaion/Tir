@@ -132,6 +132,7 @@ def process_once(folder=None, force=False):
         ack["warnings"] = info.get("warnings", [])
         ack["layers"] = info.get("layers", [])
         ack["paint_layers"] = info.get("paint_layers", [])
+        ack["splines"] = info.get("splines", [])
         if ack["ok"]:
             # The same landscape do_import used (the first in the level).
             lands = [l for l in tir_import.find_landscapes() if isinstance(l, unreal.Landscape)]

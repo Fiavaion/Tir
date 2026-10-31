@@ -12,6 +12,7 @@ pub mod materials;
 pub mod memory;
 pub mod snapshot;
 pub mod ue_scale;
+pub mod ue_splines;
 pub mod water;
 
 pub struct BuildOptions {
@@ -35,6 +36,8 @@ pub struct BuildReport {
     pub python_path: PathBuf,
     /// Paint layers written as `<name>.layer-<layer>.png` (empty when not asked for).
     pub layers: Vec<String>,
+    /// Drawn paths sent as Landscape Splines (their names).
+    pub splines: Vec<String>,
     pub seconds: f64,
     pub backend: String,
     pub nodes_cooked: usize,
@@ -245,7 +248,17 @@ pub fn build(
         &project.meta.ue.edit_layer,
     );
     imp.scale = project.meta.ue.scale;
-    let mut warnings = vec![];
+    let (paths, mut warnings) = ue_splines::wired_paths(
+        &graph,
+        &engine.registry,
+        out_node,
+        height,
+        // `tir_import` stretches the height image edge to edge, so its width is the grid the
+        // splines must match, not the landscape's vertex count.
+        height.w,
+    );
+    imp.spline_meshes = project.meta.ue.road_meshes && !paths.is_empty();
+    imp.paths = paths;
     if opts.layers {
         // A material's layers replace the surface model's; its extra masks still go.
         let images = match &project.materials {
@@ -254,7 +267,7 @@ pub fn build(
                 let w = materials::weights(m, &surface, &cooked, height.data.len());
                 let (spec, left_out) = materials::export(m, dir, &opts.out)?;
                 imp.material = Some(spec);
-                warnings = left_out;
+                warnings.extend(left_out);
                 materials::paint_layers(m, &w, surface)
             }
             None => layers::paint_layers(&graph, engine, &cooked, colour_node, height)?,
@@ -294,6 +307,7 @@ pub fn build(
         cheat_sheet_path,
         python_path,
         layers: imp.layers.iter().map(|l| l.name.clone()).collect(),
+        splines: imp.paths.iter().map(|p| p.name.clone()).collect(),
         seconds: t0.elapsed().as_secs_f64(),
         backend: engine
             .backend
@@ -313,6 +327,8 @@ pub struct PushReport {
     pub res: u32,
     /// Paint layers sent with the push.
     pub layers: Vec<String>,
+    /// Drawn paths sent as Landscape Splines (their names).
+    pub splines: Vec<String>,
     /// What was left out of the push (see [`BuildReport::warnings`]).
     pub warnings: Vec<String>,
 }
@@ -401,6 +417,7 @@ pub fn push(
         seconds: t0.elapsed().as_secs_f64(),
         res,
         layers: rep.layers,
+        splines: rep.splines,
         warnings: rep.warnings,
     })
 }

@@ -2,7 +2,11 @@
 //! Everything is in metres on the Tír side so students never do Z-scale maths.
 
 pub mod bridge;
+pub mod splines;
 pub use bridge::*;
+pub use splines::{
+    MAX_SPLINE_POINTS, SplinePath, SplinePoint, landscape_m, spline_path, spline_point_cm,
+};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -104,6 +108,13 @@ pub struct UeImport {
     /// The landscape material to build from the paint layers, when the project has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<MaterialSpec>,
+    /// Drawn paths that shape the result, as Landscape Splines (guides only; see [`splines`]).
+    /// A push without any leaves it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<SplinePath>,
+    /// Lay Unreal's basic plane along each spline ("Road meshes"). Only written with paths.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spline_meshes: bool,
 }
 
 fn real_size() -> f32 {
@@ -215,6 +226,8 @@ pub fn plan_import(
         edit_layer: edit_layer.to_string(),
         layers: Vec::new(),
         material: None,
+        paths: Vec::new(),
+        spline_meshes: false,
     }
 }
 
@@ -288,6 +301,7 @@ Check: the landscape should span {span:.0} m on each side and rise {range:.2} m 
         range = (imp.height_max_m - imp.height_min_m) * s,
         layers = layers_section(&imp.layers),
     ) + &material_section(imp.material.as_ref())
+        + &splines::splines_section(&imp.paths)
 }
 
 /// `0.25` as "0.25", `25.0` as "25": up to four decimals, no trailing zeros.
@@ -489,6 +503,10 @@ mod tests {
         assert!(
             !json.contains("\"scale\""),
             "real size writes no scale: {json}"
+        );
+        assert!(
+            !json.contains("\"paths\""),
+            "a push without paths writes none: {json}"
         );
         let mut small = imp();
         small.scale = 0.25;

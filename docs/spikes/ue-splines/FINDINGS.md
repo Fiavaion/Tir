@@ -1,6 +1,6 @@
 # Spike: Tír paths as Unreal Landscape Splines, from Python (UE 5.8, headless)
 
-31 Oct 2026. Probe only: nothing here is wired into the app or into `tir_import.py`.
+31 Oct 2026. This was a probe; the recommended route (spline data plus optional road meshes, by T3D import, no deformation) is now built into push and `tir_import.py` (`apply_splines`), checked headless by `scripts/ue-spline-test.sh`. The probe scripts here are unchanged.
 
 **Short answer.**
 - Python can put a path on the landscape as Landscape Splines: control points, widths, falloffs, tangents and a spline mesh. They survive save and reload, and a re-push can replace them without duplicates.
@@ -64,6 +64,7 @@ Evidence: `evidence/probe.json`, `reload.json`, `setup.json`, `saved.json`, `log
 **T3D rules.**
 - The actor's object `Name=` must be new each import. A taken name fails with "The Root map package name : '…', conflicts with the existing object : 'TirPath_RidgeRoad'".
 - It must not be the ActorLabel plus `_…`. `TirPath_RidgeRoad_T1` and `TirPath_RidgeRoad_7` (label `TirPath_RidgeRoad`) import nothing, with no warning; `TirPathRidgeRoad8`, `TirRoadT1` and `Tir_Path_Road` import.
+- It must be short. Found when building the import (31 Oct): names of up to 17 characters imported; `TirSpline93765e891n0` (20) and `TirSplineabcdefghijkl` (21) imported nothing, with no warning. `tir_import.py` uses 14.
 - Call `select_nothing()` after the import.
 
 ## Q2. Apply heights and paint, and on which edit layer: no.

@@ -112,12 +112,45 @@ fn units_line(scale: f32) -> String {
     }
 }
 
+/// What happens to the graph's drawn paths in Unreal: honest about what splines can do there.
+fn splines_note(paths: usize) -> String {
+    format!(
+        "Your {paths} drawn path(s) go too, as Landscape Splines on the ground: guides for placing \
+         meshes or for PCG. They do not shape or paint the ground in Unreal; its shape comes from Tír."
+    )
+}
+
+/// "Road meshes", the project's own setting (saved with it, off by default).
+pub(crate) fn road_mesh_control(ui: &mut egui::Ui, core: &mut crate::Core) {
+    let mut on = core.project.meta.ue.road_meshes;
+    ui.checkbox(&mut on, ROAD_MESHES)
+        .on_hover_text(ROAD_MESHES_HELP);
+    set_road_meshes(core, on);
+}
+
+const ROAD_MESHES: &str = "Road meshes along the drawn paths";
+const ROAD_MESHES_HELP: &str = "Lays Unreal's basic flat mesh along each path's spline, as wide \
+     as the path, so you can see it in the game. It does not change the ground. Saved with the project.";
+
+fn set_road_meshes(core: &mut crate::Core, on: bool) {
+    if on != core.project.meta.ue.road_meshes {
+        core.project.meta.ue.road_meshes = on;
+        core.mark_changed();
+    }
+}
+
 /// "Push 3 (1009²) written in 2.1 s", then anything left out of it.
 fn push_summary(rep: &tir_cli::PushReport) -> String {
     let mut s = format!(
         "Push {} ({}²) written in {:.1} s",
         rep.seq, rep.res, rep.seconds
     );
+    if !rep.splines.is_empty() {
+        s.push_str(&format!(
+            "\n{} drawn path(s) sent as Landscape Splines",
+            rep.splines.len()
+        ));
+    }
     for w in &rep.warnings {
         s.push_str("\n⚠ ");
         s.push_str(w);
@@ -273,6 +306,12 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                     app.materials.open = true;
                 }
             });
+            let paths =
+                tir_cli::ue_splines::wired_path_count(&app.core.project.graph, &app.engine.registry);
+            if paths > 0 {
+                ui.label(splines_note(paths));
+                road_mesh_control(ui, &mut app.core);
+            }
             ui.checkbox(&mut app.unreal.auto, "Send after every change");
             ui.horizontal(|ui| {
                 let busy = app.unreal.busy();
@@ -406,6 +445,24 @@ mod tests {
     }
 
     #[test]
+    fn road_meshes_are_off_by_default_and_saved_with_the_project() {
+        let reg = tir_nodes::shared_registry();
+        let mut core = crate::Core::new(Project::new("Untitled"), reg, crate::Mode::Advanced);
+        core.mark_saved();
+        assert!(!core.project.meta.ue.road_meshes);
+        // Drawing the control leaves it as it is.
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            road_mesh_control(ui, &mut core)
+        });
+        out.textures_delta.clear();
+        assert!(!core.project.meta.ue.road_meshes && !core.is_dirty());
+        set_road_meshes(&mut core, true);
+        assert!(core.project.meta.ue.road_meshes && core.is_dirty());
+        assert!(ROAD_MESHES_HELP.contains("does not change the ground"));
+    }
+
+    #[test]
     fn a_push_lists_what_it_left_out() {
         let rep = tir_cli::PushReport {
             seq: 3,
@@ -414,6 +471,7 @@ mod tests {
             seconds: 1.0,
             res: 505,
             layers: vec![],
+            splines: vec!["Ridge Road".into()],
             warnings: vec!["Layer Rock: the colour texture was left out.".into()],
         };
         let s = push_summary(&rep);
@@ -421,5 +479,10 @@ mod tests {
             s.starts_with("Push 3 (505²)") && s.contains("Layer Rock"),
             "{s}"
         );
+        assert!(
+            s.contains("1 drawn path(s) sent as Landscape Splines"),
+            "{s}"
+        );
+        assert!(splines_note(2).contains("do not shape or paint the ground"));
     }
 }
