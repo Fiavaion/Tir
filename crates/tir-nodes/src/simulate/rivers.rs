@@ -125,44 +125,47 @@ pub struct Guide<'a> {
 
 /// The mask counts as the guide itself where it is at least this.
 const GUIDE_ON: f32 = 0.5;
-/// Along a full-strength guide a river starts with this share of the catchment.
-const GUIDE_START: f32 = 0.1;
 /// How far a guided valley's line wanders either side of the guide, as a share of its width.
-const GUIDE_WANDER: f32 = 0.06;
+const GUIDE_WANDER: f32 = 0.45;
+/// How much deeper the middle line of the guide is cut than its edge, as a share of the depth.
+const GUIDE_AXIS: f32 = 0.1;
+/// How much of the land's detail finer than a tenth of the width stays on a guided floor.
+const GUIDE_DETAIL: f32 = 0.3;
 /// Seed of the noise that varies a guided valley's width, depth and edge, at the default
 /// Rivers `seed`.
 const GUIDE_SEED: u32 = 0x6775_6964;
 
-/// The ground with a valley carved along `g`, and each cell's share of the catchment a river
-/// needs to start there (1 off the guide).
+/// The ground with a valley carved along `g`.
 ///
-/// The valley is cut up to `depth` below the land with a rounded floor, out to half its width
-/// beyond the guide. Its width, depth and edge wander with noise in world coordinates (seeded by
-/// the Rivers seed), and a blur a tenth of its width across takes the cell steps off it, so it
-/// never reads as a ruled trench.
+/// The valley is cut up to `depth` below the land smoothed over half its width, out to half its
+/// width beyond the guide, falling gently to the guide's middle line. Its width, depth and edge
+/// and that line wander with noise in world coordinates (seeded by the Rivers seed), and a blur
+/// a few hundredths of its width across takes the cell steps off it, so it never reads as a
+/// ruled trench. A hollow of the land's own deeper than the cut (a crater, a lake basin) is
+/// left as it is.
 ///
 /// It is kept only as deep as it drains: every hollow the cut would open (at a guide's end,
 /// where it crosses a valley, where the land along it rises) is filled back to its spill
-/// height, and never above the land. So the carve adds no hollow, and water routed over the new
-/// ground follows the guide wherever it runs downhill and leaves it where it would climb.
-fn guide_valley(src: &Field, g: &Guide, seed: u32) -> (Field, Vec<f32>) {
+/// height, and never above the land. Draining into one of the land's own deep hollows counts:
+/// those stay for Rivers' lakes and gorges, as without a guide. So the carve adds no hollow
+/// of its own, and water routed over the new ground follows the guide wherever it runs
+/// downhill and leaves it where it would climb.
+fn guide_valley(src: &Field, g: &Guide, seed: u32) -> Field {
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
     let mpp = src.extent.metres_per_px(src.w).max(1e-6);
     let strength = g.strength.clamp(0.0, 1.0);
-    let start: Vec<f32> = g
-        .mask
-        .data
-        .iter()
-        .map(|&m| 1.0 - (1.0 - GUIDE_START) * strength * m.clamp(0.0, 1.0))
-        .collect();
     let on: Vec<bool> = g.mask.data.iter().map(|&m| m >= GUIDE_ON).collect();
     let depth = g.depth.max(0.0) * strength;
     let width = g.width.max(mpp);
     if depth <= 0.0 || !on.iter().any(|&b| b) {
-        return (src.clone(), start);
+        return src.clone();
     }
     let (dist, _) = nearest_to(&on, w, hh);
+    // How far inside the guide each cell lies (cells; 0 outside it).
+    let off: Vec<bool> = on.iter().map(|&b| !b).collect();
+    let (inner, _) = nearest_to(&off, w, hh);
+    let hollow = deep_hollows(src, depth);
     // The floor follows the land smoothed over half the valley's width, so the spurs and side
     // gullies the guide crosses do not leave it rising and falling. The land's own detail,
     // finer than a tenth of the width, stays on the floor: a perfectly smooth floor would let
@@ -175,7 +178,8 @@ fn guide_valley(src: &Field, g: &Guide, seed: u32) -> (Field, Vec<f32>) {
         .into_par_iter()
         .map(|c| {
             // Widest reach: half the width, swollen 40%, plus the edge's and the line's wander.
-            if dist[c] * mpp > 0.95 * width {
+            // A hollow deeper than the cut is left as it is.
+            if hollow[c] || dist[c] * mpp > 0.95 * width {
                 return 0.0;
             }
             let (x, y) = (c % w, c / w);
@@ -189,13 +193,18 @@ fn guide_valley(src: &Field, g: &Guide, seed: u32) -> (Field, Vec<f32>) {
                 }
                 .fbm(wx / size, wy / size)
             };
-            // The valley's line wanders a little either side of the guide, so a straight
-            // stretch of guide does not give a ruled valley.
+            // The valley's line wanders either side of the guide, over half a valley width,
+            // so a straight stretch of guide does not give a ruled valley.
             let shift = |k: u32, at: usize, n: usize| {
-                let s = GUIDE_WANDER * width * noise(k, 0.5 * wave) / mpp;
+                let s = GUIDE_WANDER * width * noise(k, 0.25 * wave) / mpp;
                 (at as f32 + s).round().clamp(0.0, n as f32 - 1.0) as usize
             };
-            let d = dist[shift(4, y, hh) * w + shift(3, x, w)] * mpp;
+            let at = shift(4, y, hh) * w + shift(3, x, w);
+            let d = dist[at] * mpp;
+            // Across the guide itself (a drawn path's mask is as wide as the path) the floor
+            // falls gently to its middle line, so the river follows that wandering line
+            // instead of running straight down a flat floor.
+            let axis = GUIDE_AXIS * depth * (inner[at] * mpp / (0.15 * width)).min(1.0);
             let half = 0.5 * width * (1.0 + 0.4 * noise(0, wave)).max(0.4);
             // The edge wanders; the guide itself stays at full depth.
             let t = d * (1.0 + 0.3 * noise(2, wave * 0.25)).max(0.4) / half;
@@ -207,21 +216,66 @@ fn guide_valley(src: &Field, g: &Guide, seed: u32) -> (Field, Vec<f32>) {
             // the land at the edge.
             let p = (1.0 - t).powi(2);
             let floor = smooth.data[c] - depth * (1.0 + 0.15 * noise(1, wave)).max(0.5);
-            (coarse.data[c] - floor).max(0.0) * p
+            let keep = GUIDE_DETAIL * (src.data[c] - coarse.data[c]);
+            (src.data[c] - keep - floor).max(0.0) * p + axis
         })
         .collect();
-    let carve = gaussian_blur(
+    let carve = smooth_over(
         &Field {
             w: src.w,
             h: src.h,
             extent: src.extent,
             data: carve,
         },
-        (0.1 * width / mpp).max(0.6),
+        0.03 * width / mpp,
     );
     let cut = zip(src, &carve, |s, c| s - c);
-    let drained = zip(&fill_sinks(&cut, 0.0), src, f32::min);
-    (drained, start)
+    // Only the hollows the cut opens are filled back. The land's own deep hollows (a crater,
+    // a lake basin) are left to Rivers' lakes and gorges, as without a guide: water reaching
+    // one is home, so a cut running down into it is not filled up to its spill into a shelf
+    // along its wall.
+    zip(&fill_sinks_to(&cut, 0.0, &hollow), src, f32::min)
+}
+
+/// The cells of the hollows in `f` deeper than `depth` at their deepest: those a guide's cut
+/// could not drain. Shallower ones (the small pits any noisy land has) count as land.
+fn deep_hollows(f: &Field, depth: f32) -> Vec<bool> {
+    let (w, h) = (f.w as usize, f.h as usize);
+    let filled = fill_sinks(f, 0.0);
+    let wet: Vec<bool> = (0..w * h).map(|i| filled.data[i] > f.data[i]).collect();
+    let mut out = vec![false; w * h];
+    let mut seen = vec![false; w * h];
+    for s in 0..w * h {
+        if seen[s] || !wet[s] {
+            continue;
+        }
+        seen[s] = true;
+        let (mut todo, mut cells, mut deepest) = (vec![s], vec![], 0.0f32);
+        while let Some(i) = todo.pop() {
+            cells.push(i);
+            deepest = deepest.max(filled.data[i] - f.data[i]);
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            for dy in -1..=1i64 {
+                for dx in -1..=1i64 {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                        continue;
+                    }
+                    let j = ny as usize * w + nx as usize;
+                    if wet[j] && !seen[j] {
+                        seen[j] = true;
+                        todo.push(j);
+                    }
+                }
+            }
+        }
+        if deepest > depth {
+            for i in cells {
+                out[i] = true;
+            }
+        }
+    }
+    out
 }
 
 /// `f` smoothed over about `radius_px` cells: three box filters each way (close to a Gaussian
@@ -256,11 +310,19 @@ fn smooth_over(f: &Field, radius_px: f32) -> Field {
     let mut out = f.data.clone();
     for _ in 0..3 {
         out.par_chunks_mut(w).for_each(pass);
-        let mut cols: Vec<f32> = (0..w * h).map(|i| out[(i % h) * w + i / h]).collect();
-        cols.par_chunks_mut(h).for_each(pass);
-        for (i, v) in cols.into_iter().enumerate() {
-            out[(i % h) * w + i / h] = v;
-        }
+        // Columns: each copied out, filtered and copied back by its own task.
+        let mut cols = vec![0.0f32; w * h];
+        cols.par_chunks_mut(h).enumerate().for_each(|(x, col)| {
+            for (y, v) in col.iter_mut().enumerate() {
+                *v = out[y * w + x];
+            }
+            pass(col);
+        });
+        out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, v) in row.iter_mut().enumerate() {
+                *v = cols[x * h + y];
+            }
+        });
     }
     Field {
         w: f.w,
@@ -268,18 +330,6 @@ fn smooth_over(f: &Field, radius_px: f32) -> Field {
         extent: f.extent,
         data: out,
     }
-}
-
-/// River cells: those whose catchment reaches `a0` times their `start` share, and every cell
-/// downstream of one, so a river started early along a guide runs on to the outlet.
-fn guided_inside(area: &[f32], start: &[f32], rcv: &[u32], order: &[u32], a0: f32) -> Vec<bool> {
-    let mut inside: Vec<bool> = (0..area.len()).map(|i| area[i] >= a0 * start[i]).collect();
-    for &i in order.iter().rev() {
-        if inside[i as usize] {
-            inside[rcv[i as usize] as usize] = true;
-        }
-    }
-    inside
 }
 
 /// No lake at this cell (see [`lakes`]).
@@ -535,8 +585,8 @@ pub fn rivers(
     seed: u32,
     guide: Option<&Guide>,
 ) -> RiverResult {
-    let guided = guide.map(|g| guide_valley(src, g, seed));
-    let src = guided.as_ref().map_or(src, |(carved, _)| carved);
+    let carved = guide.map(|g| guide_valley(src, g, seed));
+    let src = carved.as_ref().unwrap_or(src);
     let (drainage, bank_seed) = stream_seeds(seed);
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
@@ -548,10 +598,7 @@ pub fn rivers(
     let route = breached_surface(src, drainage);
     let (rcv, _) = receivers(&route.data, w, hh, mpp);
     let a0 = min_area_m2.max(mpp * mpp);
-    let (order, area, mut inside) = drain(&rcv, mpp, a0);
-    if let Some((_, start)) = &guided {
-        inside = guided_inside(&area, start, &rcv, &order, a0);
-    }
+    let (order, area, inside) = drain(&rcv, mpp, a0);
     let none = Field {
         w: src.w,
         h: src.h,
@@ -998,7 +1045,7 @@ node!(
     .param(ParamSchema::float(
         "guide_strength",
         "Guide strength",
-        "How strongly the Guide leads the river: 0 = not at all, 1 = the full valley, and rivers start along it with a tenth of the catchment.",
+        "How strongly the Guide leads the river: 0 = not at all, 1 = a valley cut to the full Guide depth.",
         Unit::Ratio,
         0.0,
         1.0,
@@ -1049,7 +1096,7 @@ mod tests {
             width: 300.0,
             strength: 1.0,
         };
-        let (carved, start) = guide_valley(&land, &g, ROUTING_DEFAULT_SEED);
+        let carved = guide_valley(&land, &g, ROUTING_DEFAULT_SEED);
         let at = |f: &Field, x: u32, y: u32| f.data[(y * 128 + x) as usize];
         // Never raised; cut on the guide, untouched far from it.
         assert!(carved.data.iter().zip(&land.data).all(|(c, l)| c <= l));
@@ -1067,20 +1114,16 @@ mod tests {
         );
         // Over the ridge the guide is cut down below the ridge's top.
         assert!(at(&carved, 64, 40) < at(&land, 64, 40) - 10.0);
-        // Rivers start with a tenth of the catchment on the guide, the whole of it off it.
-        assert!((start[(40 * 128 + 32) as usize] - GUIDE_START).abs() < 1e-6);
-        assert_eq!(start[(5 * 128 + 32) as usize], 1.0);
         // Same seed, same valley; another seed moves its wander.
         assert_eq!(
             carved.data,
-            guide_valley(&land, &g, ROUTING_DEFAULT_SEED).0.data
+            guide_valley(&land, &g, ROUTING_DEFAULT_SEED).data
         );
-        assert_ne!(carved.data, guide_valley(&land, &g, 9).0.data);
+        assert_ne!(carved.data, guide_valley(&land, &g, 9).data);
         // Strength 0 is no guide at all.
         let none = Guide { strength: 0.0, ..g };
-        let (flat, start) = guide_valley(&land, &none, ROUTING_DEFAULT_SEED);
+        let flat = guide_valley(&land, &none, ROUTING_DEFAULT_SEED);
         assert_eq!(flat.data, land.data);
-        assert!(start.iter().all(|&s| s == 1.0));
     }
 
     #[test]
@@ -1105,10 +1148,9 @@ mod tests {
             Some(&g),
         );
         // Unguided, the water runs off the crest to either side. Guided, one river runs down
-        // the crest along the guide, through a cut in the ridge, within 40 m of the line,
-        // except where the cut is filled back behind the ridge (a flat it wanders across) and
-        // past the guide's low end.
-        for x in (20u32..64).chain(86..112).step_by(3) {
+        // the crest along the guide, through the cut in the ridge, within 40 m of the line,
+        // from where enough land drains into the valley (near x = 90) to the guide's low end.
+        for x in (20u32..88).step_by(3) {
             let near = (36..=44).any(|y| r.course[(y * 128 + x) as usize]);
             assert!(near, "river along the guide at x = {x}");
         }

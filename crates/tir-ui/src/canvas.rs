@@ -211,10 +211,10 @@ pub fn thumbnail_image(v: &Value) -> egui::ColorImage {
 /// Why a wire from an output of kind `from` into an input of kind `to` is refused.
 /// `mask_only`: the input takes a Mask and nothing else (Rivers' Guide).
 pub(crate) fn refusal(from: DataKind, to: DataKind, mask_only: bool) -> &'static str {
-    if mask_only && from == DataKind::Height {
-        "This input takes a Mask, such as a Path's Mask or a painted mask. A height here would send the river along the highest land."
-    } else if from == DataKind::Direction || to == DataKind::Direction {
+    if from == DataKind::Direction || to == DataKind::Direction {
         "A Direction says which way the land runs: it goes only into a Direction input (on the noise nodes, Warp and Mountain)."
+    } else if mask_only {
+        "This input takes a Mask only, such as a Path's Mask or a painted mask. A height here would send the river along the highest land."
     } else {
         "Those pins carry different kinds of data. Only Height ➡ Mask converts automatically."
     }
@@ -528,8 +528,12 @@ impl SnarlViewer<Item> for Viewer<'_> {
         };
         let (_, out_kind) = groups_ui::pin_info(self.core, from, false);
         let (_, in_kind) = groups_ui::pin_info(self.core, to, true);
-        let mask_only = groups_ui::mask_only(self.core, to);
-        if !in_kind.accepts(out_kind) || (mask_only && out_kind != DataKind::Mask) {
+        let pin = groups_ui::input_schema(self.core, to);
+        if !pin
+            .as_ref()
+            .map_or(in_kind.accepts(out_kind), |p| p.accepts(out_kind))
+        {
+            let mask_only = pin.is_some_and(|p| p.mask_only);
             self.core.status = refusal(out_kind, in_kind, mask_only).into();
             return;
         }
@@ -1132,8 +1136,12 @@ mod tests {
         }
         assert!(refusal(Colour, Height, false).contains("Only Height"));
         // Rivers' Guide takes only a Mask: a Height gets its own reason, a Direction its usual one.
-        assert!(refusal(Height, Mask, true).contains("takes a Mask"));
+        assert!(refusal(Height, Mask, true).contains("takes a Mask only"));
+        assert!(refusal(Colour, Mask, true).contains("takes a Mask only"));
         assert!(refusal(Direction, Mask, true).contains("Direction input"));
+        // What the canvas checks: the pin's own rule, so the Guide refuses a Height.
+        let guide = tir_nodes::registry().schema("rivers").unwrap().inputs[1].clone();
+        assert!(guide.accepts(Mask) && !guide.accepts(Height) && !guide.accepts(Colour));
         // Its preview: hue for the way it runs, dark where it has no strength.
         let mut d = tir_core::DirectionField::new(2, 1, tir_core::Extent::square(10.0));
         d.data[1] = [0.0, 1.0, 1.0];
