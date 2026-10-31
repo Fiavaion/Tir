@@ -2057,7 +2057,12 @@ mod refresh_tests {
             // The student changes it and saves: the save goes to the copy.
             p.meta.description.push_str(" (changed)");
             p.save(&dir).unwrap();
-            assert_eq!(shipped_lessons(), before, "{}: shipped files changed", l.slug);
+            assert_eq!(
+                shipped_lessons(),
+                before,
+                "{}: shipped files changed",
+                l.slug
+            );
             // Opening it again gives a fresh copy and keeps the changed one beside it.
             let again = super::open_advanced_lesson(l.slug).unwrap();
             assert_eq!(again.meta.description, l.description);

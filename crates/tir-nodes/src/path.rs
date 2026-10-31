@@ -1189,8 +1189,15 @@ mod tests {
         let (_, _, d) = rasterise(&[line], &st, 1024, 1024, e);
         let at = |k: f32| d.at_world(4096.0, 4096.0 + k)[2];
         assert_eq!(at(0.0), 1.0);
-        assert!(at(300.0 + edge + 1400.0) > 0.0, "still steering inside the reach");
-        assert_eq!(at(300.0 + edge + 1500.0 + 20.0), 0.0, "nothing past the reach");
+        assert!(
+            at(300.0 + edge + 1400.0) > 0.0,
+            "still steering inside the reach"
+        );
+        assert_eq!(
+            at(300.0 + edge + 1500.0 + 20.0),
+            0.0,
+            "nothing past the reach"
+        );
     }
 
     #[test]
