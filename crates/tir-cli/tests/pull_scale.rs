@@ -26,11 +26,18 @@ fn tir(args: &[&str], bridge: &Path, home: &Path) -> String {
 }
 
 /// Write `<bridge>/pull/landscape.exr` + `landscape.json` for a landscape holding `real`
-/// (metres, at real size) after a fitted import of a push at size `s`.
-fn answer_pull(dir: &Path, real: &tir_core::Field, imp: &UeImport, s: Option<f32>) {
+/// (metres, at real size) after a fitted import of a push at size `s` (`None`: a bridge that
+/// records no size), then the actor scaled by `rescale` (X, Y, Z) in Unreal.
+fn answer_pull(
+    dir: &Path,
+    real: &tir_core::Field,
+    imp: &UeImport,
+    s: Option<f32>,
+    rescale: [f32; 3],
+) {
     use exr::prelude::*;
     let size = s.unwrap_or(1.0);
-    // What Unreal holds: everything `size` times real, across and up.
+    // What the push left in Unreal: everything `size` times real, across and up.
     let z_cm = imp.ue_location_z_cm();
     let scale_z = imp.ue_z_scale();
     let raw: Vec<u16> = real
@@ -51,16 +58,23 @@ fn answer_pull(dir: &Path, real: &tir_core::Field, imp: &UeImport, s: Option<f32
     let mut image = Image::from_channels((w, real.h as usize), channels);
     image.layer_data.encoding.compression = Compression::Uncompressed;
     image.write().to_file(out.join("landscape.exr")).unwrap();
+    // The rescale keeps the raw heights and the actor's location: Unreal stretches the heights
+    // about the actor's Z and the extent with the scale.
+    let [rx, ry, rz] = rescale;
     let e = real.extent;
     let mut side = serde_json::json!({
         "generator": "unreal-landscape", "format": "exr-rg16", "width": real.w, "height": real.h,
         // Where the landscape sits in the level is Unreal's business; it is scaled back too.
-        "extent": {"origin_m": [-300.0, 120.0], "size_m": [e.size_m[0] * size, e.size_m[1] * size]},
-        "z_cm": z_cm, "scale_z": scale_z, "xy_scale": imp.ue_xy_scale(),
+        "extent": {"origin_m": [-300.0, 120.0],
+                   "size_m": [e.size_m[0] * size * rx, e.size_m[1] * size * ry]},
+        "z_cm": z_cm, "scale_z": scale_z * rz, "xy_scale": imp.ue_xy_scale() * rx,
         "landscape": "Landscape", "seq": 1, "layers": ["Tir"],
     });
     if let Some(s) = s {
-        side["size_in_unreal"] = serde_json::json!(s);
+        // As tir_bridge.py reports it: the pushed factor times the rescale since.
+        side["size_in_unreal"] = serde_json::json!(s * rx);
+        side["size_in_unreal_axes"] = serde_json::json!([s * rx, s * ry, s * rz]);
+        side["pushed_size_in_unreal"] = serde_json::json!(s);
     }
     std::fs::write(out.join("landscape.json"), side.to_string()).unwrap();
 }
@@ -106,7 +120,7 @@ fn a_landscape_pushed_at_a_quarter_size_pulls_back_at_real_size() {
     assert!(hi - lo > 50.0, "a terrain with relief: {lo}..{hi}");
 
     // Unreal answers the pull with its quarter-size landscape and the recorded size.
-    answer_pull(&dir, &real, &imp, Some(0.25));
+    answer_pull(&dir, &real, &imp, Some(0.25), [1.0; 3]);
     let back = tir_nodes::unreal::decode_pull(&dir).unwrap();
     assert_eq!((back.w, back.h), (real.w, real.h));
     for k in 0..2 {
@@ -120,15 +134,17 @@ fn a_landscape_pushed_at_a_quarter_size_pulls_back_at_real_size() {
     assert_eq!(back.extent.origin_m, [-1200.0, 480.0]);
     // Within one 16-bit step of Unreal's landscape, at real size (a few millimetres).
     let step_m = imp.z_scale / 128.0 / 100.0;
-    let worst = back
-        .data
-        .iter()
-        .zip(&real.data)
-        .map(|(a, b)| (a - b).abs())
-        .fold(0.0f32, f32::max);
+    let worst = |f: &tir_core::Field| {
+        f.data
+            .iter()
+            .zip(&real.data)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max)
+    };
     assert!(
-        worst <= step_m + 1e-3,
-        "heights within {step_m} m: worst {worst}"
+        worst(&back) <= step_m + 1e-3,
+        "heights within {step_m} m: worst {}",
+        worst(&back)
     );
     let shown = tir(&["pull-show", "--layer", "Tir"], &bridge, &home);
     assert!(
@@ -137,8 +153,30 @@ fn a_landscape_pushed_at_a_quarter_size_pulls_back_at_real_size() {
     );
     assert!(shown.contains("scaled back to real size"), "{shown}");
 
+    // The student then scales the landscape 4 times across and 2 times up in Unreal: the pull
+    // still comes back at real size, and pull-show says the landscape was rescaled.
+    answer_pull(&dir, &real, &imp, Some(0.25), [4.0, 4.0, 2.0]);
+    let rescaled = tir_nodes::unreal::decode_pull(&dir).unwrap();
+    for k in 0..2 {
+        assert!(
+            (rescaled.extent.size_m[k] - real.extent.size_m[k]).abs() < 0.01,
+            "{:?}",
+            rescaled.extent
+        );
+    }
+    assert!(
+        worst(&rescaled) <= step_m + 1e-3,
+        "heights after a rescale: worst {}",
+        worst(&rescaled)
+    );
+    let shown = tir(&["pull-show", "--layer", "Tir"], &bridge, &home);
+    assert!(
+        shown.contains("rescaled in Unreal") && shown.contains("sent at 0.25"),
+        "{shown}"
+    );
+
     // A real-size landscape, or one from a bridge before the size was recorded, is read as is.
-    answer_pull(&dir, &real, &imp, None);
+    answer_pull(&dir, &real, &imp, None, [1.0; 3]);
     let same = tir_nodes::unreal::decode_pull(&dir).unwrap();
     assert!((same.extent.size_m[0] - real.extent.size_m[0]).abs() < 0.01);
     let shown = tir(&["pull-show", "--layer", "Tir"], &bridge, &home);

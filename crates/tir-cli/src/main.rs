@@ -437,9 +437,15 @@ fn main() -> Result<()> {
                 "landscape {}x{} over {:.0} m, heights {lo:.1}..{hi:.1} m (mean {mean:.1})",
                 f.w, f.h, f.extent.size_m[0]
             );
-            let s = tir_ue::read_landscape_sidecar(&dir)?.size_in_unreal;
-            if s != 1.0 {
-                println!("sent at {s} × real size; scaled back to real size");
+            let side = tir_ue::read_landscape_sidecar(&dir)?;
+            let ([x, y, z], _) = side.checked_size_in_unreal()?;
+            if let Some(pushed) = side.rescaled_since_push() {
+                println!(
+                    "sent at {pushed} × real size, then rescaled in Unreal (now {x} × across X, \
+                     {y} × across Y, {z} × up); scaled back to real size"
+                );
+            } else if side.size_in_unreal != 1.0 {
+                println!("sent at {x} × real size; scaled back to real size");
             }
         }
         Cmd::Bench { out, cpu, res } => {

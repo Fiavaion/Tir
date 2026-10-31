@@ -30,6 +30,7 @@ class Landscape:
 
     def __init__(self):
         self.props = {"tags": ["Keep"]}
+        self.scale = (101.6, 101.6, 53.7)
 
     def get_editor_property(self, k):
         return list(self.props[k])
@@ -47,7 +48,7 @@ class Landscape:
         return Vec(51200.0, 51200.0, 0.0), Vec(51200.0, 51200.0, 0.0)
 
     def get_actor_transform(self):
-        return Transform(16250.0, (101.6, 101.6, 53.7))
+        return Transform(16250.0, self.scale)
 
     def landscape_export_heightmap_to_render_target(self, rt, raw):
         return True
@@ -113,19 +114,36 @@ def pull(seq):
 # 1. A push at 0.25 is recorded on the landscape, beside the student's own tags.
 ack = push(1, 0.25)
 check("push at 0.25 acknowledged", ack["ok"] and not ack["warnings"])
-check("landscape tagged with the size", LAND.props["tags"] == ["Keep", "TirSizeInUnreal=0.25"])
+TAGS = ["Keep", "TirSizeInUnreal=0.25", "TirScaleAtPush=101.6,101.6,53.7"]
+check("landscape tagged with the size and its scale", LAND.props["tags"] == TAGS)
 
 # 2. The pull carries it, with Unreal's own (small) extent and transform.
 info, side = pull(1)
 check("pull ok", info["ok"])
-check("pull reports size in Unreal 0.25", side["size_in_unreal"] == 0.25)
+check("pull reports size in Unreal 0.25", side["size_in_unreal"] == 0.25 and
+      side["size_in_unreal_axes"] == [0.25] * 3 and side["pushed_size_in_unreal"] == 0.25)
 check("extent is Unreal's", side["extent"]["size_m"] == [1024.0, 1024.0])
 
 # 3. Pushing again at 0.25 keeps one tag; a real-size push clears it and the pull reports 1.
 push(2, 0.25)
-check("one tag only", LAND.props["tags"] == ["Keep", "TirSizeInUnreal=0.25"])
+check("one record only", LAND.props["tags"] == TAGS)
+
+# 3a. The student scales the landscape 4x across and 2x up in Unreal after the push: the pull reports the size
+# it has now (1x across, 0.5x up), so Tir still brings it back to real size.
+LAND.scale = (406.4, 406.4, 107.4)
+side = pull(2)[1]
+check("rescaled after the push", side["size_in_unreal_axes"] == [1.0, 1.0, 0.5] and
+      side["size_in_unreal"] == 1.0 and side["pushed_size_in_unreal"] == 0.25)
+# A new push records the new scale.
+push(20, 0.25)
+check("a new push records the scale now", LAND.props["tags"][-1] == "TirScaleAtPush=406.4,406.4,107.4" and
+      pull(20)[1]["size_in_unreal_axes"] == [0.25] * 3)
+# An unreadable scale record leaves the pushed factor as it is.
+LAND.props["tags"] = ["TirSizeInUnreal=0.25", "TirScaleAtPush=1,0,1"]
+check("bad scale record ignored", b.size_in_unreal_now(LAND) == (0.25, [0.25] * 3))
+LAND.props["tags"] = ["Keep", "TirSizeInUnreal=0.25"]
 push(3, None)
-check("real size clears the tag", LAND.props["tags"] == ["Keep"])
+check("real size clears the tags", LAND.props["tags"] == ["Keep"])
 check("pull at real size reports 1", pull(3)[1]["size_in_unreal"] == 1.0)
 
 # 4. A tag Tir would never write reads as real size.

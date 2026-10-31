@@ -88,28 +88,47 @@ pub struct LandscapeSidecar {
     pub seq: u64,
     #[serde(default)]
     pub layers: Vec<String>,
-    /// "Size in Unreal" of the landscape (1 m in Tír is this many metres in Unreal): the factor
-    /// of the last push the bridge imported, which it records on the landscape actor as a tag
-    /// (`tir_bridge.py`). 1 for a real-size push, a landscape Tír never pushed to, and sidecars
-    /// from bridges before it was recorded.
+    /// "Size in Unreal" of the landscape across X (1 m in Tír is this many metres in Unreal):
+    /// the factor of the last push the bridge imported, which it records on the landscape actor
+    /// (`tir_bridge.py`), times any rescale of the actor since. 1 for a real-size push, a
+    /// landscape Tír never pushed to, and sidecars from bridges before it was recorded.
     #[serde(default = "crate::real_size")]
     pub size_in_unreal: f32,
+    /// The same on each axis (X, Y, Z), for a landscape rescaled unevenly after the push.
+    /// Absent: `size_in_unreal` on every axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_in_unreal_axes: Option<[f32; 3]>,
+    /// The factor the last push was sent at. Absent: `size_in_unreal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed_size_in_unreal: Option<f32>,
 }
 
-/// "Size in Unreal" factors Tír sends (tir_project::MIN_UE_SCALE, MAX_UE_SCALE), widened by
-/// float32 rounding as in `tir_import.py`.
-const SIZE_IN_UNREAL: std::ops::RangeInclusive<f32> = 0.01 * (1.0 - 1e-6)..=10.0 * (1.0 + 1e-6);
+/// Size factors accepted from the editor: the factors Tír sends (0.01 to 10) times a rescale
+/// of the actor in Unreal of up to 1000 either way.
+const SIZE_IN_UNREAL: std::ops::RangeInclusive<f32> = 1e-5..=1e4;
 
 impl LandscapeSidecar {
-    /// The recorded "Size in Unreal", refused when it is not a factor Tír sends (the file is
-    /// written by the editor, so it is checked rather than trusted).
-    pub fn checked_size_in_unreal(&self) -> Result<f32> {
-        let s = self.size_in_unreal;
-        anyhow::ensure!(
-            s.is_finite() && SIZE_IN_UNREAL.contains(&s),
-            "landscape.json: size_in_unreal {s} is not between 0.01 and 10"
-        );
-        Ok(s)
+    /// The landscape's size in Unreal on each axis (X, Y, Z) and the factor it was pushed at,
+    /// refused when a factor is not one Tír could have caused (the file is written by the
+    /// editor, so it is checked, not trusted).
+    pub fn checked_size_in_unreal(&self) -> Result<([f32; 3], f32)> {
+        let axes = self.size_in_unreal_axes.unwrap_or([self.size_in_unreal; 3]);
+        let pushed = self.pushed_size_in_unreal.unwrap_or(self.size_in_unreal);
+        for s in axes.into_iter().chain([pushed]) {
+            anyhow::ensure!(
+                s.is_finite() && SIZE_IN_UNREAL.contains(&s),
+                "landscape.json: size_in_unreal {s} is not a size Tír sends"
+            );
+        }
+        Ok((axes, pushed))
+    }
+
+    /// The factor the last push was sent at, when the landscape has been rescaled in Unreal
+    /// since (its size now differs from it on some axis).
+    pub fn rescaled_since_push(&self) -> Option<f32> {
+        let pushed = self.pushed_size_in_unreal.unwrap_or(self.size_in_unreal);
+        let axes = self.size_in_unreal_axes.unwrap_or([self.size_in_unreal; 3]);
+        axes.iter().any(|a| *a != pushed).then_some(pushed)
     }
 }
 
@@ -300,6 +319,8 @@ mod tests {
             seq: 3,
             layers: vec![],
             size_in_unreal: 1.0,
+            size_in_unreal_axes: None,
+            pushed_size_in_unreal: None,
         };
         // raw 32768 is the actor's Z; one Z-scale unit is 128 raw steps.
         let mid = decode_ue_height_m(128.0 / 255.0, 0.0, &side);

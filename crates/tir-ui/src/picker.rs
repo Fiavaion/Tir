@@ -347,7 +347,6 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
     }
     confirm_delete(app, ctx);
     if let Some(c) = choice {
-        use crate::presets::Source;
         let preset = match c {
             Choice::Preset(i) | Choice::StartPreset(i) | Choice::DeletePreset(i) => {
                 app.picker.presets.get(i).cloned()

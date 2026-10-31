@@ -14,11 +14,17 @@ pub fn register(r: &mut Registry) {
 
 /// Decode the editor's last pull (`<bridge>/pull/landscape.exr` + `landscape.json`) into a
 /// height field in metres, with the landscape's own extent, both at real size: a landscape
-/// pushed at a "Size in Unreal" below or above 1 is scaled back by the factor the bridge
-/// recorded on it.
+/// pushed at a "Size in Unreal" below or above 1 is scaled back by its size in Unreal now, on
+/// each axis (the factor the bridge recorded on it, times any rescale since). A rescale in Z
+/// stretches heights about the actor's own Z, so it is undone there before the push factor.
 pub fn decode_pull(bridge_dir: &Path) -> anyhow::Result<Field> {
     let side = tir_ue::read_landscape_sidecar(bridge_dir)?;
-    let s = side.checked_size_in_unreal()?;
+    let ([sx, sy, sz], pushed) = side.checked_size_in_unreal()?;
+    // The landscape as the push left it: its Z scale before any rescale in Unreal.
+    let at_push = tir_ue::LandscapeSidecar {
+        scale_z: side.scale_z * pushed / sz,
+        ..side.clone()
+    };
     let (w, h, channels) =
         tir_io::import_exr_channels(&bridge_dir.join("pull").join("landscape.exr"))?;
     let find = |name: &str| {
@@ -34,15 +40,15 @@ pub fn decode_pull(bridge_dir: &Path) -> anyhow::Result<Field> {
     let data: Vec<f32> = r
         .iter()
         .zip(g)
-        .map(|(&r, &g)| tir_ue::decode_ue_height_m(r, g, &side) / s)
+        .map(|(&r, &g)| tir_ue::decode_ue_height_m(r, g, &at_push) / pushed)
         .collect();
     let e = side.extent;
     Ok(Field {
         w,
         h,
         extent: tir_core::Extent {
-            origin_m: e.origin_m.map(|v| v / s),
-            size_m: e.size_m.map(|v| v / s),
+            origin_m: [e.origin_m[0] / sx, e.origin_m[1] / sy],
+            size_m: [e.size_m[0] / sx, e.size_m[1] / sy],
         },
         data,
     })
