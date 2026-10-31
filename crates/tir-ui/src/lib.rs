@@ -104,8 +104,8 @@ impl Mode {
     }
 }
 
-/// The app's own folder, ~/Documents/Tir: the settings file, the Recipes and Scenes it writes
-/// out, and My Presets.
+/// The app's own folder, ~/Documents/Tir: the settings file, the Recipes, Scenes and Advanced
+/// lessons it writes out, and My Presets.
 #[cfg(not(test))]
 pub(crate) fn tir_home() -> PathBuf {
     let home = std::env::var("HOME")
@@ -742,6 +742,8 @@ pub(crate) enum Replace {
     Empty,
     Recipe(String),
     Scene(String),
+    /// A shipped Advanced lesson (`lessons/advanced/`).
+    Lesson(String),
     Start(presets::Source),
     Path(PathBuf),
     /// File ▸ Open…: the folder is chosen after the question.
@@ -1280,8 +1282,7 @@ impl TirApp {
     fn do_replace(&mut self, r: Replace) {
         match r {
             Replace::Empty => self.new_project(),
-            Replace::Recipe(slug) => self.open_recipe_ui(&slug),
-            Replace::Scene(slug) => self.open_scene_ui(&slug),
+            Replace::Recipe(_) | Replace::Scene(_) | Replace::Lesson(_) => self.open_shipped_ui(&r),
             Replace::Start(source) => self.start_from_ui(source),
             Replace::Path(d) => self.open_path(&d),
             Replace::Browse => self.open(),
@@ -1379,32 +1380,23 @@ impl TirApp {
         self.show_graph = true;
     }
 
-    fn open_recipe_ui(&mut self, slug: &str) {
-        match open_recipe(slug) {
+    /// Open a shipped Recipe, Scene or Advanced lesson (written to ~/Documents/Tir first, see
+    /// [`open_shipped`]). A Recipe in Learning mode starts on the guided view; everything else
+    /// shows its graph.
+    fn open_shipped_ui(&mut self, r: &Replace) {
+        let Some((kind, opened)) = open_shipped(r) else {
+            return;
+        };
+        match opened {
             Ok(p) => {
-                self.core.load_project(p);
-                self.learn.reload(&self.core.project);
-                self.show_graph = self.core.mode != Mode::Learning;
+                load_shipped(&mut self.core, &mut self.learn, p);
+                self.show_graph =
+                    !matches!(r, Replace::Recipe(_)) || self.core.mode != Mode::Learning;
                 self.reveal_started = None;
                 self.apply_project_view();
                 self.remember_open_project();
             }
-            Err(e) => self.core.status = format!("Recipe failed: {e}"),
-        }
-    }
-
-    /// Open one of the shipped Scenes (written to ~/Documents/Tir/Scenes/<slug>.tir first).
-    fn open_scene_ui(&mut self, slug: &str) {
-        match open_scene(slug) {
-            Ok(p) => {
-                self.core.load_project(p);
-                self.learn.reload(&self.core.project);
-                self.show_graph = true;
-                self.reveal_started = None;
-                self.apply_project_view();
-                self.remember_open_project();
-            }
-            Err(e) => self.core.status = format!("Scene failed: {e}"),
+            Err(e) => self.core.status = format!("{kind} failed: {e}"),
         }
     }
 
@@ -1672,6 +1664,35 @@ pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
     let dir = tir_home().join("Scenes").join(format!("{slug}.tir"));
     if let Some(kept) = refresh_shipped(&dir, |d| tir_learn::build_scene(slug, d).map(|_| ()))? {
         // The student's changed copy stays reachable from File > Open Recent and the picker.
+        recent::remember(&kept);
+    }
+    Project::load(&dir)
+}
+
+/// Write out and load what `r` opens when it is a shipped Recipe, Scene or Advanced lesson,
+/// with the word for it in a failure message; `None` for every other replacement.
+pub(crate) fn open_shipped(r: &Replace) -> Option<(&'static str, anyhow::Result<Project>)> {
+    match r {
+        Replace::Recipe(slug) => Some(("Recipe", open_recipe(slug))),
+        Replace::Scene(slug) => Some(("Scene", open_scene(slug))),
+        Replace::Lesson(slug) => Some(("Lesson", open_advanced_lesson(slug))),
+        _ => None,
+    }
+}
+
+/// Make `p` the open project and load its lessons for the lessons panel.
+fn load_shipped(core: &mut Core, learn: &mut learn::LearnState, p: Project) {
+    core.load_project(p);
+    learn.reload(&core.project);
+}
+
+/// Write an Advanced lesson into ~/Documents/Tir/Lessons/<slug>.tir and load it. The shipped
+/// files are compiled in and never written; the student's changed copy is kept as for Scenes.
+pub fn open_advanced_lesson(slug: &str) -> anyhow::Result<Project> {
+    let dir = tir_home().join("Lessons").join(format!("{slug}.tir"));
+    if let Some(kept) = refresh_shipped(&dir, |d| {
+        tir_learn::build_advanced_lesson(slug, d).map(|_| ())
+    })? {
         recent::remember(&kept);
     }
     Project::load(&dir)
@@ -1966,7 +1987,10 @@ mod dirty_tests {
 
 #[cfg(test)]
 mod refresh_tests {
-    use super::refresh_shipped;
+    use super::{Project, refresh_shipped};
+
+    /// The tests that open Advanced lessons share this run's Documents/Tir/Lessons folder.
+    static LESSONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn a_changed_shipped_copy_is_kept_and_an_untouched_one_is_replaced() {
@@ -1989,6 +2013,110 @@ mod refresh_tests {
         );
         assert_ne!(std::fs::read_to_string(&g).unwrap(), edited);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Every file under the shipped `lessons/advanced/` folder with its bytes.
+    fn shipped_lessons() -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lessons/advanced");
+        let mut out = vec![];
+        let mut stack = vec![root];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    out.push((p.clone(), std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn an_advanced_lesson_opens_as_a_copy_in_lessons_and_saves_never_reach_the_shipped_files() {
+        let _one_at_a_time = LESSONS.lock().unwrap_or_else(|e| e.into_inner());
+        let before = shipped_lessons();
+        assert!(before.len() >= 6, "both lessons are in the repository");
+        for l in tir_learn::all_advanced_lessons() {
+            let mut p = super::open_advanced_lesson(l.slug).unwrap();
+            let dir = super::tir_home()
+                .join("Lessons")
+                .join(format!("{}.tir", l.slug));
+            assert_eq!(p.dir.as_deref(), Some(dir.as_path()), "{}", l.slug);
+            assert_eq!(p.meta.name, l.name);
+            let lessons = tir_learn::load_lessons(&p).unwrap();
+            assert!(lessons.len() == 1 && lessons[0].1.advanced, "{}", l.slug);
+            // The student changes it and saves: the save goes to the copy.
+            p.meta.description.push_str(" (changed)");
+            p.save(&dir).unwrap();
+            assert_eq!(
+                shipped_lessons(),
+                before,
+                "{}: shipped files changed",
+                l.slug
+            );
+            // Opening it again gives a fresh copy and keeps the changed one beside it.
+            let again = super::open_advanced_lesson(l.slug).unwrap();
+            assert_eq!(again.meta.description, l.description);
+            let kept = dir
+                .parent()
+                .unwrap()
+                .join(format!("{} (your edits 1).tir", l.slug));
+            assert!(
+                Project::load(&kept)
+                    .unwrap()
+                    .meta
+                    .description
+                    .ends_with("(changed)"),
+                "{}",
+                l.slug
+            );
+        }
+        assert_eq!(shipped_lessons(), before);
+        std::fs::remove_dir_all(super::tir_home().join("Lessons")).unwrap();
+    }
+
+    /// Choosing an Advanced lesson opens that lesson (not a Scene or Recipe of the same name),
+    /// and its lessons panel shows in the modes whose picker offers it.
+    #[test]
+    fn replacing_with_a_lesson_opens_it_with_its_panel() {
+        use super::{Core, Mode, Replace, learn, load_shipped, open_shipped};
+        let _one_at_a_time = LESSONS.lock().unwrap_or_else(|e| e.into_inner());
+        let reg = tir_nodes::shared_registry();
+        for l in tir_learn::all_advanced_lessons() {
+            for (mode, panel) in [
+                (Mode::Learning, true),
+                (Mode::Standard, false),
+                (Mode::Advanced, true),
+            ] {
+                let (kind, opened) = open_shipped(&Replace::Lesson(l.slug.into())).unwrap();
+                assert_eq!(kind, "Lesson");
+                let p = opened.unwrap();
+                assert!(
+                    p.dir
+                        .as_ref()
+                        .unwrap()
+                        .ends_with(format!("Lessons/{}.tir", l.slug)),
+                    "{:?}",
+                    p.dir
+                );
+                let mut core = Core::new(Project::new("Untitled"), reg.clone(), mode);
+                let mut state = learn::LearnState::default();
+                load_shipped(&mut core, &mut state, p);
+                assert_eq!(core.project.meta.name, l.name);
+                assert!(state.lessons.len() == 1 && state.lessons[0].1.advanced);
+                assert_eq!(
+                    learn::show_panel(mode, &state),
+                    panel,
+                    "{}: {mode:?}",
+                    l.slug
+                );
+            }
+        }
+        assert!(open_shipped(&Replace::Empty).is_none());
+        std::fs::remove_dir_all(super::tir_home().join("Lessons")).unwrap();
     }
 }
 

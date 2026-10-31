@@ -10,6 +10,7 @@
 #    material (make_material_push.py): base material, instance, textures imported once, a changed tiling
 #    updates the instance, a value the student changed in between is kept and warned.
 # 5. Delete the probe project's Content/ (the scratch map and Tir's assets).
+# TIR_UE_SCALE=0.25 pushes at that "Size in Unreal" and also checks the pull comes back at real size.
 # Exit 0 when both acks, the layer check, the reload check, heights before/after reload, and the material
 # check agree, and no editor run hit an assertion or crashed.
 set -e
@@ -27,7 +28,9 @@ cargo build --release -p tir-cli >/dev/null
 TIR="$ROOT/target/release/tir"
 PROJ="$WORK/proj.tir"
 "$TIR" new "$PROJ" --recipe rolling-hills >/dev/null
-"$TIR" push "$PROJ" --res 505 --layer Tir --fit
+SCALE_ARGS=()
+if [ -n "$TIR_UE_SCALE" ]; then SCALE_ARGS=(--scale "$TIR_UE_SCALE"); fi
+"$TIR" push "$PROJ" --res 505 --layer Tir --fit "${SCALE_ARGS[@]}"
 "$TIR" pull --layer Tir --res 505
 export TIR_BRIDGE="$WORK/Tir"
 # Each editor run is stopped after 15 minutes if it hangs.
@@ -51,6 +54,13 @@ BEFORE="$("$TIR" pull-show --layer Tir)"
 echo "$BEFORE"
 grep -q '"ok": true' "$TIR_BRIDGE/ack.json" && grep -q '"ok": true' "$TIR_BRIDGE/pull-ack.json" \
   && grep -q '"ok": true' "$TIR_BRIDGE/layer-check.json"
+if [ -n "$TIR_UE_SCALE" ]; then
+  # Pushed smaller, pulled back at the project's real width.
+  REAL_M="$(awk '/^size_m/ {getline; gsub(/[ ,]/, ""); print; exit}' "$PROJ/project.toml")"
+  echo "--- expecting real size: ${REAL_M%.*} m"
+  { echo "$BEFORE" | grep -q "scaled back to real size" && echo "$BEFORE" | grep -q "over ${REAL_M%.*} m"; } \
+    || { echo "FAILED: the pull before saving is not back at real size"; exit 1; }
+fi
 rm -f "$TIR_BRIDGE/pull-ack.json"
 perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_reload.py" \
   "$NOCRC" -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue-reload.log" 2>&1 || true
@@ -58,8 +68,15 @@ no_crc
 grep -E "TIRRL (load|reload|pull)" "$WORK/ue-reload.log" | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-400
 echo "--- reload-check.json"
 cat "$TIR_BRIDGE/reload-check.json"
-echo "--- pulled after reopening the saved level, decoded by Tir (informational: headless, the GPU export can come back empty after a load)"
-"$TIR" pull-show --layer Tir || true
+echo "--- pulled after reopening the saved level, decoded by Tir (heights informational: headless, the GPU export can come back empty after a load)"
+AFTER="$("$TIR" pull-show --layer Tir || true)"
+echo "$AFTER"
+if [ -n "$TIR_UE_SCALE" ]; then
+  # The size record is saved with the level: the reopened landscape still pulls back at real size (the extent
+  # comes from the actor's bounds, not the GPU export).
+  { echo "$AFTER" | grep -q "scaled back to real size" && echo "$AFTER" | grep -q "over ${REAL_M%.*} m"; } \
+    || { echo "FAILED: the pull after reopening is not back at real size"; exit 1; }
+fi
 # Heights are checked by line traces against the landscape collision, before saving and after reopening.
 grep -q '"layers_ok": true' "$TIR_BRIDGE/reload-check.json" && grep -q '"heights_ok": true' "$TIR_BRIDGE/reload-check.json"
 # Textured landscape material, from hand-made pushes in the same bridge folder.

@@ -100,7 +100,7 @@ The Guided Range Scene uses all three: two drawn ranges that meet at a pass, wit
 
 ## 8. Advanced lessons
 
-Two lessons practise these tools. They are projects in the `lessons/advanced` folder of Tír's source: open one with **File ▸ Open…** and follow the lesson in the right panel (Advanced lessons are shown in Advanced mode).
+Two lessons practise these tools. They are built into the app: open the picker (**File ▸ Browse scenes…**), scroll to **Advanced lessons** at the end, and follow the lesson in the right panel. The picker lists them in Advanced and Learning mode, not in Standard mode, which shows no lessons. Tír opens a copy in Documents/Tir/Lessons, so your changes never touch the original.
 
 - **Mask a group** (`mask-a-group.tir`): an Erosion group masked by height. You open its mask from the Outliner, move where it applies, soften its edge, invert it, and predict what bypassing the erosion does.
 - **Draw a range** (`draw-a-range.tir`): a range raised along one drawn line. You bend the line with the Path tool, roughen the crest, comb the peaks along it with Stretch, and predict what a Plateau profile does.

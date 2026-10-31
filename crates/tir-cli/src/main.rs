@@ -94,7 +94,7 @@ enum Cmd {
         #[arg(long, default_value_t = 1009)]
         res: u32,
     },
-    /// Decode the last pulled landscape and print its size and height range.
+    /// Decode the last pulled landscape and print its size and height range, at real size.
     PullShow {
         #[arg(long, default_value = "Tir")]
         layer: String,
@@ -437,6 +437,16 @@ fn main() -> Result<()> {
                 "landscape {}x{} over {:.0} m, heights {lo:.1}..{hi:.1} m (mean {mean:.1})",
                 f.w, f.h, f.extent.size_m[0]
             );
+            let side = tir_ue::read_landscape_sidecar(&dir)?;
+            let ([x, y, z], _) = side.checked_size_in_unreal()?;
+            if let Some(pushed) = side.rescaled_since_push() {
+                println!(
+                    "sent at {pushed} × real size, then rescaled in Unreal (now {x} × across X, \
+                     {y} × across Y, {z} × up); scaled back to real size"
+                );
+            } else if side.size_in_unreal != 1.0 {
+                println!("sent at {x} × real size; scaled back to real size");
+            }
         }
         Cmd::Bench { out, cpu, res } => {
             let engine = make_engine(cpu);

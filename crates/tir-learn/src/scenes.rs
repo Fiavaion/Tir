@@ -104,7 +104,13 @@ scenes! {
     ],
 }
 
+/// Every shipped Scene. The list is built once (the picker asks every frame).
 pub fn all_scenes() -> Vec<Scene> {
+    static ALL: std::sync::OnceLock<Vec<Scene>> = std::sync::OnceLock::new();
+    ALL.get_or_init(build_all).clone()
+}
+
+fn build_all() -> Vec<Scene> {
     raw_scenes()
         .into_iter()
         .map(
@@ -308,6 +314,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_scene_list_is_built_once() {
+        // Descriptions are leaked when the list is built; one address means one build.
+        let (a, b) = (all_scenes(), all_scenes());
+        assert!(std::ptr::eq(a[0].description, b[0].description));
     }
 
     #[test]

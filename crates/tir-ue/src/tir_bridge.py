@@ -37,6 +37,68 @@ def read_json(path):
         return None
 
 
+# "Size in Unreal" of the last push imported onto a landscape, kept on the actor as tags so a pull can tell Tir
+# to scale it back to real size: the factor ("TirSizeInUnreal=0.25") and the actor's scale just after that import
+# ("TirScaleAtPush=101.6,101.6,53.7"), so a landscape rescaled in Unreal afterwards is still brought back to real
+# size. Actor tags are saved with the level (scripts/ue-bridge-test.sh checks a pull after reopening it). A
+# real-size push removes both.
+SIZE_TAG = "TirSizeInUnreal="
+SCALE_TAG = "TirScaleAtPush="
+
+
+def push_size_in_unreal(sidecar):
+    """The push's "Size in Unreal" factor, checked as the import checks it (1 when the sidecar has none)."""
+    with open(sidecar) as fh:
+        meta = json.load(fh)
+    return float(tir_import.world_meta(meta)["ue"].get("size_in_unreal", 1.0))
+
+
+def actor_scale(land):
+    s = land.get_actor_transform().scale3d
+    return [float(s.x), float(s.y), float(s.z)]
+
+
+def record_size_in_unreal(land, s):
+    """Replace the landscape's size tags with `s` and its scale now (none at real size)."""
+    tags = [t for t in land.get_editor_property("tags")
+            if not str(t).startswith(SIZE_TAG) and not str(t).startswith(SCALE_TAG)]
+    if s != 1.0:
+        tags.append(unreal.Name(SIZE_TAG + repr(s)))
+        tags.append(unreal.Name(SCALE_TAG + ",".join(repr(v) for v in actor_scale(land))))
+    land.set_editor_property("tags", tags)
+
+
+def _tag(land, prefix):
+    for t in land.get_editor_property("tags"):
+        t = str(t)
+        if t.startswith(prefix):
+            return t[len(prefix):]
+    return None
+
+
+def recorded_size_in_unreal(land):
+    """The size tag's factor, or 1 when the landscape has none (or only one Tir would never write)."""
+    try:
+        s = float(_tag(land, SIZE_TAG))
+    except (TypeError, ValueError):
+        return 1.0
+    return s if tir_import.MIN_SCALE <= s <= tir_import.MAX_SCALE else 1.0
+
+
+def size_in_unreal_now(land):
+    """(factor pushed, [X, Y, Z] factor now): the pushed factor times how much the actor was scaled on each axis
+    since that push. Without a readable scale record the landscape is taken as unchanged."""
+    pushed = recorded_size_in_unreal(land)
+    try:
+        then = [float(v) for v in _tag(land, SCALE_TAG).split(",")]
+        if len(then) != 3 or not all(v > 0.0 for v in then):
+            raise ValueError
+    except (AttributeError, ValueError):
+        return pushed, [pushed] * 3
+    now = actor_scale(land)
+    return pushed, [pushed * n / t for n, t in zip(now, then)]
+
+
 def write_ack(folder, ack):
     ack["time"] = int(time.time())
     tmp = os.path.join(folder, "ack.json.tmp")
@@ -70,6 +132,15 @@ def process_once(folder=None, force=False):
         ack["warnings"] = info.get("warnings", [])
         ack["layers"] = info.get("layers", [])
         ack["paint_layers"] = info.get("paint_layers", [])
+        if ack["ok"]:
+            # The same landscape do_import used (the first in the level).
+            lands = [l for l in tir_import.find_landscapes() if isinstance(l, unreal.Landscape)]
+            s = push_size_in_unreal(sidecar)
+            try:
+                record_size_in_unreal(lands[0], s)
+            except Exception as exc:
+                ack["warnings"].append("the size in Unreal (%g) was not recorded on the landscape, so a pull "
+                                       "will come back at this size: %s" % (s, exc))
     except Exception:
         ack["message"] = "exception: " + traceback.format_exc().splitlines()[-1]
         log(traceback.format_exc())
@@ -88,7 +159,9 @@ def landscape_size_m(land):
 
 def export_landscape(folder, req):
     """Answer a pull request: the merged landscape heights as an EXR (Unreal's own R/G 16-bit
-    encoding) plus a sidecar in metres, into <folder>/pull/."""
+    encoding) plus a sidecar in metres, into <folder>/pull/. The sidecar carries the landscape's size in
+    Unreal on each axis (the factor recorded at the push, times any rescale since), which Tir divides out to
+    get real size back."""
     out = os.path.join(folder, "pull")
     os.makedirs(out, exist_ok=True)
     res = int(req.get("res", 1009))
@@ -130,6 +203,10 @@ def export_landscape(folder, req):
         "z_cm": t.translation.z, "scale_z": t.scale3d.z, "xy_scale": t.scale3d.x,
         "landscape": land.get_name(), "seq": req.get("seq"), "layers": tir_import.layer_names(land),
     }
+    pushed, axes = size_in_unreal_now(land)
+    side["size_in_unreal"] = axes[0]
+    side["size_in_unreal_axes"] = axes
+    side["pushed_size_in_unreal"] = pushed
     with open(os.path.join(out, "landscape.json"), "w") as fh:
         json.dump(side, fh, indent=1)
     info["ok"] = bool(ok) and os.path.exists(os.path.join(out, "landscape.exr"))
