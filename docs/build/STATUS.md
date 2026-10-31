@@ -1,13 +1,13 @@
 # Tír — status (31 Oct 2026, morning hand-off)
 
-Last updated 31 Oct 2026, late morning: river guide (5C) merged after its fifth review. Earlier: the overnight run of Advanced phases 4–6, materials M3, the Unreal scale and look pass, and the Unreal crash fix.
+Last updated 31 Oct 2026, evening: all 31 Oct owner answers merged (reach, lessons in picker, pull at real size, Drawn River bends, Unreal splines with road meshes). Earlier: river guide (5C) merged after its fifth review. Earlier: the overnight run of Advanced phases 4–6, materials M3, the Unreal scale and look pass, and the Unreal crash fix.
 
 ## Where things stand
 
-- **Branch:** `main`, local git only. The river guide worktree is merged (c551c9f).
-- **Gate:** `scripts/ci.sh` exit 0 after the river guide merge (c551c9f): **499 tests passed**, 0 failed, 9 ignored. Every slice merged tonight had a fresh-context `verify` review; failed reviews were fixed and re-reviewed or re-tested before merge.
+- **Branch:** `main` at 689b364, local git only, no open worktrees.
+- **Gate:** `scripts/ci.sh` exit 0 at 689b364: **524 tests passed**, 0 failed, 9 ignored. Unreal (logged): `TIR_UE_SCALE=0.25 scripts/ue-bridge-test.sh` pass (pull scaled back before and after reopen); `scripts/ue-spline-test.sh 2` 2/2; 0 crashes. Every slice merged tonight had a fresh-context `verify` review; failed reviews were fixed and re-reviewed or re-tested before merge.
 - **Unreal (logged):** after the crash fix, `scripts/ue-bridge-test.sh` 12 runs in a row and `scripts/ue-material-e2e.sh` 5 in a row, 0 crashes (before: 5 of 8 crashed).
-- **App:** `dist/Tír.app` rebuilt and notarised from main after the river guide merge.
+- **App:** `dist/Tír.app` rebuilt and notarised from 689b364.
 - **Owner questions:** [questions/2026-10-31-decisions.html](questions/2026-10-31-decisions.html) (export goes to Downloads).
 
 ## Merged since the 30 Oct evening decisions
@@ -24,6 +24,7 @@ Last updated 31 Oct 2026, late morning: river guide (5C) merged after its fifth 
 | Phase 6A | tool palette (V B E S P, [ ]); Outliner path and layer rows; Advanced mode guide and teacher notes; lessons "Mask a group" and "Draw a range" (lessons/advanced/) |
 | Unreal Landscape Splines probe | [spikes/ue-splines/FINDINGS.md](../spikes/ue-splines/FINDINGS.md): Python can make splines and meshes, not deform or paint under Tír's patch |
 | Paths 5C: Rivers Guide | a Mask on Rivers' Guide pin steers water along a drawn line, only between downhill ways; never carves. Water never climbs, perches on benches, or runs along contours (gates: tests/water.rs, tests/river_guide.rs, 487-case whole-map probe in review). Scene "Drawn River" with lesson. Lake clamp fix changes drawn water (improvements only) in 8 Scenes |
+| 31 Oct answers | Direction reach 1500 m; Advanced lessons in the picker (Learning and Advanced); pull returns real size, also after a rescale in Unreal; Drawn River irregular meander; paths go to Unreal as Landscape Splines (guides only; exact names; student splines never deleted; road-mesh checkbox, off by default) |
 | Unreal crash fix | `duplicate_asset` left seed layer infos in the editor's object selection; cleared before the seed is destroyed. Test scripts now fail on crashes and stop crash dialogs |
 
 ## Still open
@@ -42,9 +43,9 @@ Last updated 31 Oct 2026, late morning: river guide (5C) merged after its fifth 
 
 ## Next tasks, in order
 
-1. Finish the 31 Oct answers (owner answered; all recommended options): Direction reach 1500 m, Advanced lessons in the picker, pull back to real size (in review); Drawn River varied bends; paths to Unreal as Landscape Splines via Python. Merge each after verify, then rebuild and notarise.
+1. Small follow-ups from review: always record the actor scale at push (also at 1×); app-wiring tests for the picker and `do_replace`; `ue-bridge-test.sh` older `grep && grep` gates cannot fail under `set -e`, and it should fail on "Caught signal"; investigate the flaky `viewport_textures_are_decoded_once_and_keyed_by_content`.
 2. M6 hardening: soak test, accessibility.
-3. Later: the AI plan ([AI-PLAN.md](AI-PLAN.md)): sketch → Paths and masks, retrieval with embeddings, reference photo → graph, tutor, `tir mcp`. Starts after the 31 Oct answers and the next build; the owner's choices are asked by form first.
+3. Later: the AI plan ([AI-PLAN.md](AI-PLAN.md)); ask the owner's four choices by form first.
 
 # Earlier: 30 Oct 2026, end of day
 
