@@ -1,4 +1,50 @@
-# Tír — status (30 Oct 2026, end of day)
+# Tír — status (31 Oct 2026, morning hand-off)
+
+Last updated 31 Oct 2026, morning: the overnight run of Advanced phases 4–6 (except the river guide, still in review), materials M3, the Unreal scale and look pass, and the Unreal crash fix.
+
+## Where things stand
+
+- **Branch:** `main`, clean, local git only. The one open worktree is the river guide (slice 5C), not merged.
+- **Gate:** `scripts/ci.sh` exit 0 after the last merge (9736619): **480 tests passed**, 0 failed. Every slice merged tonight had a fresh-context `verify` review; failed reviews were fixed and re-reviewed or re-tested before merge.
+- **Unreal (logged):** after the crash fix, `scripts/ue-bridge-test.sh` 12 runs in a row and `scripts/ue-material-e2e.sh` 5 in a row, 0 crashes (before: 5 of 8 crashed).
+- **App:** `dist/Tír.app` rebuilt and notarised from main this morning.
+- **Owner questions:** [questions/2026-10-31-decisions.html](questions/2026-10-31-decisions.html) (export goes to Downloads).
+
+## Merged since the 30 Oct evening decisions
+
+| What | Notes |
+|---|---|
+| Unreal: Size in Unreal, rock triplanar, distance tiling, macro variation, matte rock | real size stays the default; tiling stays in real metres |
+| Groups and Outliner decisions | Learning edits groups; double-click opens; Set result follows parents; Invert ignored without a mask; Show/Solo/Lock; presets in Open Recent |
+| Materials M3 | textured viewport preview matching the Unreal material; View > Textured preview |
+| Scene picker fix | cards wrap; never off-screen |
+| Paint Mask (phase 4) | world-metre strokes; Paint/Erase/Smooth brushes; live patch cooks; brush settings saved with the project, not undo steps |
+| Paths 5A | Path node (Height, Mask), drawn and edited in the viewport |
+| Paths 5B | Direction wire; steered Fractal/Ridged/Billow/Cells, Warp combing, Mountain; Scene "Guided Range"; `lesson-check` catches a step that an earlier prediction left showing nothing (fixed in Alpine Massif, Caldera, Rainforest Hills) |
+| Phase 6A | tool palette (V B E S P, [ ]); Outliner path and layer rows; Advanced mode guide and teacher notes; lessons "Mask a group" and "Draw a range" (lessons/advanced/) |
+| Unreal Landscape Splines probe | [spikes/ue-splines/FINDINGS.md](../spikes/ue-splines/FINDINGS.md): Python can make splines and meshes, not deform or paint under Tír's patch |
+| Unreal crash fix | `duplicate_asset` left seed layer infos in the editor's object selection; cleared before the seed is destroyed. Test scripts now fail on crashes and stop crash dialogs |
+
+## Still open
+
+**Real defects**
+- **River guide (5C)** is not merged. Four reviews failed it on the water rules; the carving design was replaced by steering only. The last review found steering stops above about 8% slope, a test-gate bug on canyon Scenes, river cells on terrace benches, and a lake-clamp regression. A fifth round is running in its worktree.
+- **Tests used to write the real `~/Documents/Tir/settings.toml`** (startup mode). Fixed in 6A (`tir_home()` under `cfg(test)`); the owner's startup mode may have been changed before the fix (backup from 29 Oct says Learning; it is now Advanced).
+- **Engine sample level:** `SimpleForest.umap` in UE 5.8 is still the copy overwritten on 30 Oct. Verify the engine in the Epic Games Launcher.
+- Outflow channel cells by lakes stand up to 4.5 m above the lake in the hidden first Rivers of Canyonlands and Wadi Canyon (pre-existing; not in drawn water).
+
+**Deliberate deferrals**
+- Unreal-side deformation along paths needs the C++ plugin.
+- A faint texture repeat on large rock walls from ~6 km (owner's call, in the form).
+
+## Next tasks, in order
+
+1. Finish, review and merge the river guide (5C), or park it with a written reason.
+2. Answer the 31 Oct form, then apply the answers.
+3. Advanced phase 6 leftovers from the answers (splines via Python if chosen; lessons in the app picker).
+
+# Earlier: 30 Oct 2026, end of day
+
 
 Last updated 30 Oct 2026, evening: session close after Advanced mode phases 1–3, the landscape material builder (M1 + M2 + review fixes) and the river-bank slope limiter.
 
