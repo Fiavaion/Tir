@@ -1,0 +1,19 @@
+format = 1
+name = "Draw a Range"
+units = "m"
+preview_res = 512
+build_res = 1009
+attribution = []
+description = "Advanced lesson: a mountain range raised along a line drawn with the Path tool, its peaks combed along the line by the Path's Direction."
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [12000.0, 12000.0]
+
+[view]
+yaw = 120.0
+pitch = 35.0
+distance = 1.0
+sun_altitude = 28.0
+sun_azimuth = 300.0
+haze = 1.0

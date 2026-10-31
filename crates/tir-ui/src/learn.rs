@@ -38,6 +38,20 @@ impl LearnState {
     }
 }
 
+/// Shown on an Advanced lesson outside Advanced mode.
+pub(crate) const ADVANCED_LESSON: &str =
+    "This lesson uses Advanced mode's tools: switch to Advanced (View > Mode) to follow it.";
+
+/// Whether the lessons panel is shown in `mode`: always in Learning, and in Advanced when the
+/// project has an Advanced lesson (one that needs the Outliner or the tool palette).
+pub(crate) fn lessons_shown(mode: crate::Mode, lessons: &[(String, Lesson)]) -> bool {
+    match mode {
+        crate::Mode::Learning => true,
+        crate::Mode::Standard => false,
+        crate::Mode::Advanced => lessons.iter().any(|(_, l)| l.advanced),
+    }
+}
+
 pub fn panel(app: &mut TirApp, ui: &mut Ui) {
     if app.learn.dismissed {
         if ui.small_button("Show lessons").clicked() {
@@ -84,6 +98,9 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
     }
     let step_idx = app.learn.step.min(lesson.steps.len() - 1);
     let step = lesson.steps[step_idx].clone();
+    if lesson.advanced && !app.core.mode.advanced() {
+        ui.label(egui::RichText::new(ADVANCED_LESSON).weak());
+    }
     ui.label(
         egui::RichText::new(format!("Step {} of {}", step_idx + 1, lesson.steps.len())).weak(),
     );
@@ -250,4 +267,37 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
             app.learn.reset_step();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Mode;
+
+    #[test]
+    fn advanced_lessons_show_in_advanced_mode_and_others_only_in_learning() {
+        let lesson = |advanced| Lesson {
+            title: "T".into(),
+            advanced,
+            steps: vec![],
+        };
+        let plain = vec![("a.toml".to_string(), lesson(false))];
+        let mixed = vec![
+            ("a.toml".to_string(), lesson(false)),
+            ("b.toml".to_string(), lesson(true)),
+        ];
+        for (mode, plain_shown, mixed_shown) in [
+            (Mode::Learning, true, true),
+            (Mode::Standard, false, false),
+            (Mode::Advanced, false, true),
+        ] {
+            assert_eq!(lessons_shown(mode, &plain), plain_shown, "{mode:?}");
+            assert_eq!(lessons_shown(mode, &mixed), mixed_shown, "{mode:?}");
+        }
+        // The flag is written only when set, so every shipped lesson keeps its text.
+        assert!(!lesson(false).to_toml().unwrap().contains("advanced"));
+        let t = lesson(true).to_toml().unwrap();
+        assert!(t.contains("advanced = true"), "{t}");
+        assert!(Lesson::from_toml(&t).unwrap().advanced);
+    }
 }

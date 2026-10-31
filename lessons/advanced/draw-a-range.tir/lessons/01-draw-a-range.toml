@@ -1,0 +1,57 @@
+title = "Draw a range"
+advanced = true
+
+[[steps]]
+kind = "modify"
+prompt = "This range is raised along one line drawn with the Path tool. Click the Path node, then press P (or click Path in the tool palette at the right of the viewport): drag the middle point sideways to bend the range, or click the terrain beside the end to make it longer. A real crest is never as smooth as a drawn line, so break it up: raise Roughness on the Path to 0.5 or more."
+hints = [
+    "Points are moved by dragging them; Alt + click deletes one; each change is one undo step.",
+    "Roughness is on the Path node, under Edge softness.",
+    "Drag Roughness to 0.5.",
+]
+
+[steps.check]
+node = 1
+param = "roughness"
+min = 0.5
+
+[steps.solution]
+node = 1
+param = "roughness"
+value = 0.5
+
+[[steps]]
+kind = "modify"
+prompt = "The Ridged Noise takes the Path's Direction, so its peaks can be combed along your line, as the ridges of a folded range run along it. They are only a little stretched now. Set Stretch on the Ridged Noise to 6 or more."
+hints = [
+    "Stretch is on the Ridged Noise node.",
+    "Drag it to 6, then bend the path again: the peaks turn with it.",
+]
+
+[steps.check]
+node = 2
+param = "stretch"
+min = 6.0
+
+[steps.solution]
+node = 2
+param = "stretch"
+value = 6.0
+
+[[steps]]
+kind = "predict"
+prompt = "The Path's Profile is Ridge: highest along the line, falling away to both sides. What happens if you change the Profile to Plateau?"
+options = [
+    "The range becomes a long flat-topped tableland along the same line, with steep edges",
+    "The range moves to the other side of the map",
+    "The range disappears and the land is flat",
+]
+answer = 0
+explain = "The profile is the shape across the path, so the land still follows your line but rises to a flat top across its width, the way a lava flow or a capped plateau does. Valley and Channel cut into the land along the line instead."
+
+[steps.action]
+op = "set_param"
+node = 1
+name = "profile"
+old = "Ridge"
+new = "Plateau"

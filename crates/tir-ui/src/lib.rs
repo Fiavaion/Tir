@@ -8,6 +8,7 @@ mod learn;
 mod masks_ui;
 mod materials_ui;
 mod paint_ui;
+mod palette;
 mod panels;
 mod path_ui;
 mod picker;
@@ -218,6 +219,9 @@ pub struct Core {
     pub project: Project,
     pub registry: Arc<Registry>,
     pub selected: Option<NodeId>,
+    /// The palette's Select tool was chosen while this Paint Mask or Path was selected: its
+    /// brush or path editor is put away until another tool is chosen or another node selected.
+    pub(crate) tool_put_away: Option<NodeId>,
     pub solo: Option<NodeId>,
     /// A node a lesson points at ("Show me the node"); stays until something replaces it.
     pub highlight: Option<NodeId>,
@@ -421,6 +425,7 @@ impl Core {
             project,
             registry,
             selected: None,
+            tool_put_away: None,
             solo: None,
             highlight: None,
             hovered: None,
@@ -695,6 +700,7 @@ impl Core {
     pub fn load_project(&mut self, p: Project) {
         self.project = p;
         self.selected = None;
+        self.tool_put_away = None;
         self.solo = None;
         self.highlight = None;
         self.hovered = None;
@@ -771,6 +777,8 @@ pub struct TirApp {
     paint: paint_ui::PaintState,
     /// The Path editor.
     paths: path_ui::PathState,
+    /// The viewport's tool palette.
+    palette: palette::PaletteState,
     /// Cook again at full size although nothing changed: a stroke's or a dragged point's quick
     /// low-resolution look is showing and the edit was cancelled.
     force_cook: bool,
@@ -848,6 +856,7 @@ impl TirApp {
             confirm_replace: None,
             paint: paint_ui::PaintState::default(),
             paths: path_ui::PathState::default(),
+            palette: palette::PaletteState::default(),
             force_cook: false,
         };
         app.learn.reload(&app.core.project);
@@ -1189,6 +1198,7 @@ impl TirApp {
                     || i.consume_key(Modifiers::NONE, Key::Backspace),
             )
         });
+        palette::shortcuts(ctx, &mut self.core, &mut self.paint, &mut self.palette);
         if self.core.replay.is_some() {
             return;
         }
@@ -1499,6 +1509,7 @@ impl eframe::App for TirApp {
                     .and_then(|v| v.field().cloned());
                 // The selected Paint Mask's brush: its layer shows in its colour. The selected
                 // Path's editor: its mask shows in the path colour.
+                palette::follow(&mut self.core, &mut self.palette);
                 let brush = paint_ui::brush_node(&self.core);
                 let path = path_ui::path_node(&self.core);
                 if tool_ui::stop_unselected(
@@ -1556,6 +1567,13 @@ impl eframe::App for TirApp {
                         path_ui::standard_hint(ui, &self.core, resp.rect);
                     }
                 }
+                palette::show(
+                    ui,
+                    resp.rect,
+                    &mut self.core,
+                    &mut self.paint,
+                    &mut self.palette,
+                );
             });
         panels::build_window(self, &ctx);
         unreal::window(self, &ctx);

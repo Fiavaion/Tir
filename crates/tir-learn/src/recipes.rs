@@ -486,6 +486,7 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
             "01-predict.toml".into(),
             Lesson {
                 title: "Rolling Hills: what does each node do?".into(),
+                advanced: false,
                 steps: vec![
                     predict(
                         "What will happen if you bypass Warp?",
@@ -516,6 +517,7 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
             "02-modify.toml".into(),
             Lesson {
                 title: "Rolling Hills: make it yours".into(),
+                advanced: false,
                 steps: vec![
                     modify(
                         "Make the hills about twice as tall (900 m or more).",
@@ -547,6 +549,7 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
             "03-wire.toml".into(),
             Lesson {
                 title: "Rolling Hills: wire it up".into(),
+                advanced: false,
                 steps: vec![wire_step()],
             },
         ),
@@ -698,6 +701,7 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
             "01-predict.toml".into(),
             Lesson {
                 title: "Desert Mesas: predict".into(),
+                advanced: false,
                 steps: vec![
                     predict(
                         "What will happen if you bypass Plateau?",
@@ -728,6 +732,7 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
             "02-modify.toml".into(),
             Lesson {
                 title: "Desert Mesas: modify".into(),
+                advanced: false,
                 steps: vec![modify(
                     "Make the rock layers thicker: 60 m or more.",
                     &["Rock layer thickness is the Layer thickness on Strata."],
@@ -744,6 +749,7 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
             "03-wire.toml".into(),
             Lesson {
                 title: "Desert Mesas: wire it up".into(),
+                advanced: false,
                 steps: vec![wire_step()],
             },
         ),
@@ -924,6 +930,7 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
             "01-predict.toml".into(),
             Lesson {
                 title: "Volcanic Island: predict".into(),
+                advanced: false,
                 steps: vec![
                     predict(
                         "What will happen if you bypass Crater?",
@@ -954,6 +961,7 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
             "02-modify.toml".into(),
             Lesson {
                 title: "Volcanic Island: modify".into(),
+                advanced: false,
                 steps: vec![
                     modify(
                         "Make the crater at least 800 m wide.",
@@ -982,6 +990,7 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
             "03-wire.toml".into(),
             Lesson {
                 title: "Volcanic Island: wire it up".into(),
+                advanced: false,
                 steps: vec![wire_step()],
             },
         ),
@@ -1090,6 +1099,7 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
             "01-predict.toml".into(),
             Lesson {
                 title: "Alpine Range: predict".into(),
+                advanced: false,
                 steps: vec![
                     predict(
                         "What will happen if you bypass Erosion?",
@@ -1120,6 +1130,7 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
             "02-modify.toml".into(),
             Lesson {
                 title: "Alpine Range: modify".into(),
+                advanced: false,
                 steps: vec![
                     modify(
                         "Lower the snow line so snow starts at 1000 m or below.",
@@ -1148,6 +1159,7 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
             "03-wire.toml".into(),
             Lesson {
                 title: "Alpine Range: wire it up".into(),
+                advanced: false,
                 steps: vec![wire_step()],
             },
         ),
@@ -1257,6 +1269,7 @@ fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
             "01-predict.toml".into(),
             Lesson {
                 title: "River Valley: predict".into(),
+                advanced: false,
                 steps: vec![
                     predict(
                         "What will happen if you bypass Slope Ramp?",
@@ -1287,6 +1300,7 @@ fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
             "02-modify.toml".into(),
             Lesson {
                 title: "River Valley: modify".into(),
+                advanced: false,
                 steps: vec![
                     modify(
                         "Let the rivers cut harder (River cutting 0.9 or more).",
@@ -1315,6 +1329,7 @@ fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
             "03-wire.toml".into(),
             Lesson {
                 title: "River Valley: wire it up".into(),
+                advanced: false,
                 steps: vec![wire_step()],
             },
         ),
@@ -1337,6 +1352,7 @@ fn short_lessons(
             "01-predict.toml".into(),
             Lesson {
                 title: format!("{name}: predict"),
+                advanced: false,
                 steps: vec![predict(question, options, 0, explain, bypass(node))],
             },
         ),
@@ -1344,6 +1360,7 @@ fn short_lessons(
             "02-modify.toml".into(),
             Lesson {
                 title: format!("{name}: modify"),
+                advanced: false,
                 steps: vec![modify(
                     prompt,
                     &[hint],
@@ -1360,6 +1377,7 @@ fn short_lessons(
             "03-wire.toml".into(),
             Lesson {
                 title: format!("{name}: wire it up"),
+                advanced: false,
                 steps: vec![wire_step()],
             },
         ),

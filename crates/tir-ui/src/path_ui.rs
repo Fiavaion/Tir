@@ -22,12 +22,16 @@ use tir_nodes::path::{PATH, path_colour};
 use tir_viewport::{Camera, Surface};
 
 /// The Path node whose editor is active: the selected node, when it is one, in Advanced mode
-/// and outside Replay (the same gating as the Paint Mask brush).
+/// and outside Replay, unless the palette's Select tool put it away (the same gating as the
+/// Paint Mask brush).
 pub(crate) fn path_node(core: &Core) -> Option<NodeId> {
     let id = core.selected?;
     let n = core.project.graph.nodes.get(&id)?;
-    (n.type_id == PATH && crate::paint_ui::brush_allowed(core.mode) && core.replay.is_none())
-        .then_some(id)
+    (n.type_id == PATH
+        && crate::paint_ui::brush_allowed(core.mode)
+        && core.replay.is_none()
+        && core.tool_put_away != Some(id))
+    .then_some(id)
 }
 
 /// Shown when a Path is selected in a mode without the editor.
@@ -297,6 +301,30 @@ impl PathState {
     /// A quick cook's result came back: the next may be sent.
     pub fn live_cook_returned(&mut self) {
         self.live.returned();
+    }
+
+    /// The path a click adds points to, when the editor is on node `node`.
+    pub fn active_for(&self, node: NodeId) -> Option<usize> {
+        (self.node == Some(node)).then_some(self.active)
+    }
+
+    /// Make path `path` of node `node` the one a click adds points to (from the Outliner),
+    /// with no point selected. Any drag under way is dropped first; true when a quick cook was
+    /// sent for it, so the full cook must follow.
+    pub fn choose(&mut self, core: &Core, node: NodeId, path: usize) -> bool {
+        let owed = self.cancel();
+        if self.load != core.load_count {
+            *self = PathState {
+                load: core.load_count,
+                ..Default::default()
+            };
+        }
+        self.node = Some(node);
+        self.active = path;
+        self.selected = None;
+        self.name_edit = None;
+        self.clamp_selection(&paths_of(&core.project.graph, node));
+        owed
     }
 
     /// Keep the active path and the selected point inside `list`.
@@ -940,6 +968,39 @@ mod tests {
                 ]
             })
             .collect()
+    }
+
+    #[test]
+    fn a_path_chosen_from_the_outliner_takes_the_next_click() {
+        let (mut core, node, height, cam) = setup(Mode::Advanced);
+        let (two, _) = with_path_added(&PathList::new(vec![
+            Path::named("Ridge"),
+            Path::named("Spur"),
+        ]));
+        assert!(commit(&mut core, node, "Add path", two));
+        let mut st = PathState::default();
+        // Chosen before the editor ever ran on this node (the Outliner is drawn first).
+        assert!(!st.choose(&core, node, 1));
+        assert_eq!(st.active_for(node), Some(1));
+        assert_eq!(st.active_for(NodeId(99)), None);
+        run(
+            &mut core,
+            &mut st,
+            node,
+            &height,
+            &cam,
+            &gesture(&click([700.0, 900.0])),
+        );
+        let l = paths_of(&core.project.graph, node);
+        assert_eq!(
+            l.iter().map(|p| p.points.len()).collect::<Vec<_>>(),
+            vec![0, 1, 0],
+            "the point went into the chosen path"
+        );
+        assert_eq!(st.active_for(node), Some(1));
+        // A path past the end is kept inside the list.
+        st.choose(&core, node, 9);
+        assert_eq!(st.active_for(node), Some(2));
     }
 
     #[test]

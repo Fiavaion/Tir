@@ -1,0 +1,119 @@
+next_id = 6
+output = 4
+
+[[nodes]]
+id = 1
+type = "fractal_noise"
+pos = [40.0, 100.0]
+
+[nodes.params]
+scale = 3000
+height = 1400
+octaves = 6
+seed = 4
+
+[[nodes]]
+id = 2
+type = "erosion"
+pos = [300.0, 100.0]
+
+[nodes.params]
+age = 400000
+strength = 0.85
+smoothing = 0.1
+talus = 40
+deposition = 0.3
+detail = 0.9
+
+[[nodes]]
+id = 3
+type = "height_select"
+pos = [300.0, 320.0]
+
+[nodes.params]
+min = 5000
+max = 9000
+softness = 100
+
+[[nodes]]
+id = 4
+type = "layer_with_mask"
+pos = [560.0, 100.0]
+
+[nodes.params]
+invert = false
+strength = 1.0
+soften_m = 0
+
+[[nodes]]
+id = 5
+type = "surface_colour"
+pos = [820.0, 100.0]
+
+[nodes.params]
+biome = "alpine"
+snow_line = 1300
+variation = 1.0
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 0
+[wires.to]
+node = 2
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 0
+[wires.to]
+node = 3
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 0
+[wires.to]
+node = 4
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 4
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 4
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 5
+pin = 0
+
+[[group]]
+id = 1
+name = "Erosion"
+colour = [96, 128, 160]
+members = [2, 4]
+pos = [280.0, 60.0]
+
+[group.entry]
+node = 2
+pin = 0
+
+[group.exit]
+node = 4
+pin = 0

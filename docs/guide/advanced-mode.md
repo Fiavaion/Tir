@@ -1,0 +1,106 @@
+# Advanced mode
+
+Advanced mode is Standard mode plus the tools for shaping a landscape by hand: groups, masks, the Outliner, painted masks and drawn paths. Switch to it with **View ▸ Mode ▸ Advanced**, or with the mode button at the right of the menu bar. Tír remembers the mode.
+
+Everything here is measured in the real world: brush sizes and path widths in metres, heights in metres, angles in degrees. Every change is one step you can undo with ⌘Z.
+
+## 1. Start from a preset
+
+Any Recipe, Scene or project of your own can be the start of something new.
+
+- In the start picker, press **Start from this** under a Recipe or Scene. Tír makes an untitled copy for you, so the original is never changed.
+- **File ▸ Save as My Preset…** keeps the project you are working on as a preset of your own, with a picture of it. It appears in the **My Presets** row of the start picker.
+
+## 2. Groups
+
+A group is a set of nodes that do one job together, such as "the mountains" or "the erosion". It keeps a big graph readable.
+
+- **Make a group:** select some nodes on the canvas and press **⌘G**. **Shift+⌘G** ungroups them again.
+- **Open a group:** double-click its name. The path at the top of the canvas leads back out.
+- **Collapse a group** to one box. Its sliders still show on the box.
+- **Rename or recolour** a group from its right-click menu.
+- **Add a whole Scene as a group:** right-click the canvas, choose **Scenes…** and pick a Scene, a Recipe or one of My Presets. It arrives as one collapsed group. To run it on your own land, open it and choose which input takes "the land underneath".
+
+Grouping never changes the terrain: a grouped graph cooks exactly the same as the same nodes without the group.
+
+## 3. Masks on groups
+
+A mask is a black-and-white map. A group with a mask changes the land only where the mask is white, and leaves it as it was where the mask is black.
+
+- Right-click a group and choose **Mask this group…**, then pick where the mask comes from, such as a Height Select (high ground only) or a Slope Select (steep ground only). Right-click a single node and choose **Mask this node…** for the same on one node.
+- Select the group to see its mask settings on the right:
+  - **Strength:** how much of the group shows where the mask is white. 1 is all of it.
+  - **Edge softness:** blurs the mask's edge over this many metres, so the change fades in instead of stopping at a line.
+  - **Invert:** swaps black and white, so the group works everywhere except where it did before.
+- **Cut out another group…** (in a group's right-click menu) makes this group leave alone the land another group changed, for dunes that stop where the mesas are.
+- The viewport's **Mask** button shows the selected group's mask over the terrain.
+
+A mask is a real **Layer With Mask** node inside the group. Open the group to see it: the land underneath goes in at A, the group's work at B, and the mask chooses between them.
+
+Masks belong before the water. Put Rivers after a masked group, never inside it, or water could end up running uphill.
+
+## 4. The Outliner
+
+**View ▸ Outliner** opens a list of every group and node down the left.
+
+- **Show** hides a group or node: it is left out of the terrain, as if bypassed, without changing its own settings. Click again to bring it back.
+- **Solo** shows only that group's result (or that node) in the viewport. It is only a view and is not saved.
+- **Lock** protects a group or node from changes by accident: its settings, wires and place cannot be changed until you unlock it. You can still look at it, show it, hide it and solo it.
+- Under each **Path** node the Outliner lists its named paths, with how many points each has. Under each **Paint Mask** it lists the painted layer, with its name, its colour and how many strokes it holds. Click one to select it, ready to draw or paint.
+
+## 5. The tool palette
+
+In Advanced mode the right of the viewport has a tool palette. Hover a tool to see what it does and its key.
+
+| Tool | Key | What it does |
+|---|---|---|
+| Select | V | The left button turns the view; nothing is painted or drawn |
+| Paint | B | Drag on the terrain to paint the selected Paint Mask white |
+| Erase | E | Drag to take paint away |
+| Smooth | S | Drag to soften a mask's edges |
+| Path | P | Click the terrain to add points to the selected Path; drag a point to move it |
+
+- **[ and ]** make the brush smaller and larger. The brush size is saved with the project, so changing it is not an undo step, but the project counts as unsaved until you save it.
+- The keys work when you are not typing in a box. With ⌘ or another key held they do their usual jobs (⌘S still saves).
+- If you choose Paint, Erase or Smooth and no Paint Mask is selected, Tír selects the one you painted last. If the project has none yet, the palette offers to add one. Path works the same way.
+- **Alt + drag** always turns the view, whichever tool you have. **Esc** cancels a stroke or a move.
+
+## 6. Paint Mask
+
+![A Paint Mask painted into an S, seen from above](../build/shots/paint-mask-top.png)
+
+A **Paint Mask** node is a mask you paint by hand on the terrain, for "a forest here" or "no erosion in this valley".
+
+1. Add a Paint Mask (from the node palette, or from the tool palette's offer).
+2. Choose Paint (B) and drag on the terrain. The painted area shows in the layer's colour.
+3. Set the brush in the panel at the top left: **Radius** in metres, **Strength**, **Hardness** and the **Edge** shape.
+4. Wire the Paint Mask's output into any Mask pin, such as a masked group's.
+
+Each stroke is one undo step. Strokes are kept as lines in metres, not pixels, so the mask stays sharp at any build size. Give each Paint Mask a **Layer name** and a **Colour** so several are easy to tell apart.
+
+## 7. Paths and Direction
+
+![A ridge raised along an S-shaped path](../build/shots/path-s-ridge.png)
+
+A **Path** node holds lines you draw on the terrain: "make a range run along here".
+
+- Choose Path (P), then click the terrain to add points. A click on the line puts a new point into it.
+- Drag a point to move it. **Alt + click** a point deletes it.
+- The panel at the top left picks, adds, renames and deletes paths, and sets the chosen point's **Width** and **Height** in metres.
+
+A Path has three outputs:
+
+- **Height:** a shape along the line, chosen by **Profile**: Ridge, Valley, Plateau or Channel. **Roughness** breaks up its edges so it never looks ruled.
+- **Mask:** white along the path, fading over **Edge softness**.
+- **Direction:** which way the line runs, as a reddish-purple wire. Wire it into Fractal Noise, Ridged Noise, Billow, Cells, Warp or Mountain, and set **Stretch**, and their features line up along your paths. **Direction reach** sets how far to the sides the paths still steer the land.
+
+![Peaks combed along two drawn ranges](../build/shots/guided-range-steered.png)
+
+The Guided Range Scene uses all three: two drawn ranges that meet at a pass, with ridged peaks combed along the lines.
+
+## 8. Advanced lessons
+
+Two lessons practise these tools. They are projects in the `lessons/advanced` folder of Tír's source: open one with **File ▸ Open…** and follow the lesson in the right panel (Advanced lessons are shown in Advanced mode).
+
+- **Mask a group** (`mask-a-group.tir`): an Erosion group masked by height. You open its mask from the Outliner, move where it applies, soften its edge, invert it, and predict what bypassing the erosion does.
+- **Draw a range** (`draw-a-range.tir`): a range raised along one drawn line. You bend the line with the Path tool, roughen the crest, comb the peaks along it with Stretch, and predict what a Plateau profile does.

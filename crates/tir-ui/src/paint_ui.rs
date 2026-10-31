@@ -28,11 +28,15 @@ use tir_nodes::paint::{PAINT_MASK, StrokeSession, layer_colour};
 use tir_viewport::{Camera, Surface, glam::Vec3};
 
 /// The Paint Mask node whose brush is active: the selected node, when it is one, in Advanced
-/// mode and outside Replay.
+/// mode and outside Replay, unless the palette's Select tool put the brush away.
 pub(crate) fn brush_node(core: &Core) -> Option<NodeId> {
     let id = core.selected?;
     let n = core.project.graph.nodes.get(&id)?;
-    (n.type_id == PAINT_MASK && brush_allowed(core.mode) && core.replay.is_none()).then_some(id)
+    (n.type_id == PAINT_MASK
+        && brush_allowed(core.mode)
+        && core.replay.is_none()
+        && core.tool_put_away != Some(id))
+    .then_some(id)
 }
 
 /// Painting in the viewport is an Advanced tool; in the other modes the node can still be
@@ -40,6 +44,9 @@ pub(crate) fn brush_node(core: &Core) -> Option<NodeId> {
 pub(crate) fn brush_allowed(mode: Mode) -> bool {
     mode.advanced()
 }
+
+/// The largest brush the toolbar's Radius slider and the `]` key give, metres.
+pub(crate) const SLIDER_MAX_RADIUS_M: f32 = 2000.0;
 
 /// A stroke started before the node's mask has cooked (just after an undo).
 pub(crate) const MASK_COOKING: &str = "The mask is still cooking: paint again in a moment.";
@@ -572,7 +579,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
             ui.add(
                 egui::Slider::new(
                     &mut brush.radius_m,
-                    tir_core::strokes::MIN_RADIUS_M..=2000.0,
+                    tir_core::strokes::MIN_RADIUS_M..=SLIDER_MAX_RADIUS_M,
                 )
                 .logarithmic(true)
                 .suffix(" m")

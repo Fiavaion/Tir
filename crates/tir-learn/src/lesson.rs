@@ -132,6 +132,10 @@ pub struct Step {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lesson {
     pub title: String,
+    /// Uses Advanced mode's tools (the Outliner, the tool palette, masks on groups), so it is
+    /// shown in Advanced mode as well as in Learning. Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub advanced: bool,
     #[serde(default)]
     pub steps: Vec<Step>,
 }
@@ -289,6 +293,7 @@ mod tests {
     fn lesson_toml_round_trips() {
         let l = Lesson {
             title: "T".into(),
+            advanced: false,
             steps: vec![Step {
                 kind: StepKind::Predict,
                 prompt: "Q?".into(),

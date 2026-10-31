@@ -182,6 +182,13 @@ Every phase:
 - Docs: an "Advanced mode" chapter in docs/guide, and teacher notes.
 - Two Advanced lessons, built with the existing lesson system: "Mask a group" and "Draw a range".
 
+**As built (slice 6A: palette, Outliner rows, docs and lessons; the Unreal splines probe is not in it):**
+- Palette (`tir-ui/src/palette.rs`): Select V, Paint B, Erase E, Smooth S, Path P, and `[` / `]` for the brush radius (×1.25 per press, whole metres, 1 to 2000 m). The keys need no modifier held and no text box with the keyboard, and only exist in Advanced mode outside Replay; the app's other keys are all ⌘ combinations, Delete, Backspace, Esc, Enter and Tab. The tools still belong to the selected node; Select puts its tool away (`Core::tool_put_away`) until another tool or node is chosen. A tool with nothing to work on selects the Paint Mask or Path used last, else the first, else offers to add one (one undo step). The radius keys change the brush kept with the view settings: unsaved, never an undo step, and nothing at either end of the range.
+- `tool_ui::on_panel` now covers two panels (the tool's panel at the left, the palette at the right), so a press on either never reaches the terrain.
+- Outliner (`masks_ui.rs`): `Row::Path` under each Path (name and point count) and `Row::Layer` under each Paint Mask (layer name, colour, stroke count). Clicking selects the node and, for a path, makes it the editor's active path (`PathState::choose`). The rows have no toggles of their own: they say when their node is hidden or locked, and still select.
+- Lessons: `Lesson::advanced` (written only when set) shows a lesson in Advanced mode as well as Learning. The two lesson projects are `lessons/advanced/mask-a-group.tir` and `draw-a-range.tir`, outside the compiled-in Scenes; `crates/tir-cli/tests/lessons.rs` runs `tir lesson-check --require` on both and checks every step changes the terrain when done in order, with the predict step last.
+- Docs: `docs/guide/advanced-mode.md` and the teacher's guide's Advanced mode section.
+
 ## How this fits the rest of the work
 
 | Order | Work |
