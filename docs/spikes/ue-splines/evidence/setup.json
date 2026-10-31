@@ -1,0 +1,25 @@
+{
+ "load_source": true,
+ "source_world": "/PCG/SampleContent/SimpleForest/SimpleForest.SimpleForest",
+ "save_as_game_copy": true,
+ "load_copy": true,
+ "working_world": "/Game/TirSplines/SplineMap.SplineMap",
+ "tir_push": {
+  "ok": true,
+  "paint_layers": [
+   "Grass",
+   "Soil",
+   "Scree",
+   "Rock",
+   "Riverbed",
+   "Flow",
+   "Deposit"
+  ],
+  "warnings": [
+   "the landscape is 255 x 382 vertices, not square; it was stretched to cover the terrain (cells 23.6 x 15.7 m)",
+   "the landscape has 255 x 382 vertices but the terrain was sent at 505 x 505; Unreal keeps only its own vertices, so detail is lost. Make a 505 x 505 landscape for full detail"
+  ]
+ },
+ "save_map": true,
+ "save_directory": true
+}

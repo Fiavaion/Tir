@@ -1,0 +1,101 @@
+Begin Map
+   Begin Level
+      Begin Actor Class=/Script/Landscape.LandscapeSplineActor Name=TirPathRidgeRoad1
+         Begin Object Class=/Script/Landscape.LandscapeSplinesComponent Name="RootComponent0"
+            Begin Object Class=/Script/Landscape.LandscapeSplineControlPoint Name="TirCP_0"
+            End Object
+            Begin Object Class=/Script/Landscape.LandscapeSplineControlPoint Name="TirCP_1"
+            End Object
+            Begin Object Class=/Script/Landscape.LandscapeSplineControlPoint Name="TirCP_2"
+            End Object
+            Begin Object Class=/Script/Landscape.LandscapeSplineControlPoint Name="TirCP_3"
+            End Object
+            Begin Object Class=/Script/Landscape.LandscapeSplineSegment Name="TirSeg_0"
+            End Object
+            Begin Object Class=/Script/Landscape.LandscapeSplineSegment Name="TirSeg_1"
+            End Object
+            Begin Object Class=/Script/Landscape.LandscapeSplineSegment Name="TirSeg_2"
+            End Object
+         End Object
+         Begin Object Name="RootComponent0"
+            Begin Object Name="TirCP_0"
+               Location=(X=1059200.0,Y=404200.0,Z=40435.0)
+               Rotation=(Pitch=0.0,Yaw=16.6992,Roll=0.0)
+               Width=800.0
+               SideFalloff=1200.0
+               EndFalloff=1200.0
+               LayerName="Rock"
+               bRaiseTerrain=True
+               bLowerTerrain=True
+               ConnectedSegments(0)=(Segment=LandscapeSplineSegment'TirSeg_0',End=False)
+            End Object
+            Begin Object Name="TirCP_1"
+               Location=(X=1119200.0,Y=422200.0,Z=39776.0)
+               Rotation=(Pitch=0.0,Yaw=-8.5308,Roll=0.0)
+               Width=1000.0
+               SideFalloff=1200.0
+               EndFalloff=1200.0
+               LayerName="Rock"
+               bRaiseTerrain=True
+               bLowerTerrain=True
+               ConnectedSegments(0)=(Segment=LandscapeSplineSegment'TirSeg_0',End=True)
+               ConnectedSegments(1)=(Segment=LandscapeSplineSegment'TirSeg_1',End=False)
+            End Object
+            Begin Object Name="TirCP_2"
+               Location=(X=1179200.0,Y=386200.0,Z=33703.0)
+               Rotation=(Pitch=0.0,Yaw=-8.5308,Roll=0.0)
+               Width=1200.0
+               SideFalloff=1200.0
+               EndFalloff=1200.0
+               LayerName="Rock"
+               bRaiseTerrain=True
+               bLowerTerrain=True
+               ConnectedSegments(0)=(Segment=LandscapeSplineSegment'TirSeg_1',End=True)
+               ConnectedSegments(1)=(Segment=LandscapeSplineSegment'TirSeg_2',End=False)
+            End Object
+            Begin Object Name="TirCP_3"
+               Location=(X=1239200.0,Y=404200.0,Z=31822.0)
+               Rotation=(Pitch=0.0,Yaw=16.6992,Roll=0.0)
+               Width=1400.0
+               SideFalloff=1200.0
+               EndFalloff=1200.0
+               LayerName="Rock"
+               bRaiseTerrain=True
+               bLowerTerrain=True
+               ConnectedSegments(0)=(Segment=LandscapeSplineSegment'TirSeg_2',End=True)
+            End Object
+            Begin Object Name="TirSeg_0"
+               Connections(0)=(ControlPoint=LandscapeSplineControlPoint'TirCP_0',TangentLen=62641.8)
+               Connections(1)=(ControlPoint=LandscapeSplineControlPoint'TirCP_1',TangentLen=-62641.8)
+               LayerName="Rock"
+               bRaiseTerrain=True
+               bLowerTerrain=True
+            End Object
+            Begin Object Name="TirSeg_1"
+               Connections(0)=(ControlPoint=LandscapeSplineControlPoint'TirCP_1',TangentLen=69971.4)
+               Connections(1)=(ControlPoint=LandscapeSplineControlPoint'TirCP_2',TangentLen=-69971.4)
+               LayerName="Rock"
+               bRaiseTerrain=True
+               bLowerTerrain=True
+            End Object
+            Begin Object Name="TirSeg_2"
+               Connections(0)=(ControlPoint=LandscapeSplineControlPoint'TirCP_2',TangentLen=62641.8)
+               Connections(1)=(ControlPoint=LandscapeSplineControlPoint'TirCP_3',TangentLen=-62641.8)
+               LayerName="Rock"
+               bRaiseTerrain=True
+               bLowerTerrain=True
+            End Object
+            ControlPoints(0)=LandscapeSplineControlPoint'TirCP_0'
+            ControlPoints(1)=LandscapeSplineControlPoint'TirCP_1'
+            ControlPoints(2)=LandscapeSplineControlPoint'TirCP_2'
+            ControlPoints(3)=LandscapeSplineControlPoint'TirCP_3'
+            Segments(0)=LandscapeSplineSegment'TirSeg_0'
+            Segments(1)=LandscapeSplineSegment'TirSeg_1'
+            Segments(2)=LandscapeSplineSegment'TirSeg_2'
+         End Object
+         LandscapeActor=Landscape'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.Landscape_0'
+         Tags(0)="TirPath"
+         ActorLabel="TirPath_RidgeRoad"
+      End Actor
+   End Level
+End Map

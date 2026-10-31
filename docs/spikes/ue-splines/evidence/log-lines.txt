@@ -1,0 +1,105 @@
+LogPython: TIRSPS load_source: true
+LogPython: TIRSPS source_world: "/PCG/SampleContent/SimpleForest/SimpleForest.SimpleForest"
+LogPython: TIRSPS save_as_game_copy: true
+LogPython: TIRSPS load_copy: true
+LogPython: TIRSPS working_world: "/Game/TirSplines/SplineMap.SplineMap"
+LogPython: TIRSPS tir_push: {"ok": true, "paint_layers": ["Grass", "Soil", "Scree", "Rock", "Riverbed", "Flow", "Deposit"], "warnings": ["the landscape is 255 x 382 vertices, not square; it was stretched to cover the terrain (cells 23.6 x 15.7 m)", "the landscape has 255 x 382 vertices but the terrain was sent at 505 x 505; Unreal keeps only its own vertices, so detail is lost. Make a 505 x 505 landscape for full detail"]}
+LogPython: TIRSPS save_map: true
+LogPython: TIRSPS save_directory: true
+LogPython: TIRSPS done
+LogPython: TIRSPR load /Game/TirSplines/SplineMap -> True (/Game/TirSplines/SplineMap.SplineMap)
+LogPython: TIRSPR tagged actors: ['TirPath_ValleyTrack (Actor)', 'TirPath_RidgeRoad (LandscapeSplineActor)']
+LogPython: TIRSPR spline actor: {"label": "TirPath_RidgeRoad", "landscape_actor": "Landscape_0", "control_points": [{"loc_m": [10592.0, 3442.0, 378.4], "half_width_cm": 800.0, "side_falloff_cm": 1200.0}, {"loc_m": [11192.0, 3622.0, 373.4], "half_width_cm": 1000.0, "side_falloff_cm": 1200.0}, {"loc_m": [11792.0, 3262.0, 342.8], "half_width_cm": 1200.0, "side_falloff_cm": 1200.0}, {"loc_m": [12392.0, 3442.0, 383.5], "half_width_cm": 1400.0, "side_falloff_cm": 1200.0}], "segments": 3, "spline_meshes": 60}
+LogPython: TIRSPR checks: control points True, segments True, meshes True, spline points 4, heights with patch True, under patch True
+LogPython: TIRSPR done
+LogPython: TIRSP setup load_copy: true
+LogPython: TIRSP setup working_world: "/Game/TirSplines/SplineMap.SplineMap"
+LogPython: TIRSP survey landscape: {"name": "Landscape_0", "label": "Landscape", "bounds_m": [6000.0, 6000.0], "centre_m": [11492.0, 4492.0], "scale": "<Struct 'Vector' (0x409e7f6a0) {x: 2362.204724, y: 1574.803150, z: 44.187130}>"}
+LogPython: TIRSP survey landscape_package_external (World Partition, one file per actor): false
+LogPython: TIRSP survey edit_layers: [{"name": "Layer", "class": "LandscapeEditLayer", "visible": true}, {"name": "Patches", "class": "LandscapePatchEditLayer", "visible": true}]
+LogPython: TIRSP survey landscape libraries and subsystems in the Python module: ["LandscapeBlueprintBrush", "LandscapeBlueprintBrushBase", "LandscapeBlueprintCustomBrush"]
+LogPython: TIRSP survey landscape.call_method(CreateLayer): {"ok": false, "error": "Exception: Landscape: Failed to find function 'CreateLayer' on 'Landscape'"}
+LogPython: TIRSP survey landscape.call_method(CreateEditLayer): {"ok": false, "error": "Exception: Landscape: Failed to find function 'CreateEditLayer' on 'Landscape'"}
+LogPython: TIRSP survey landscape.call_method(AddEditLayer): {"ok": false, "error": "Exception: Landscape: Failed to find function 'AddEditLayer' on 'Landscape'"}
+LogPython: TIRSP survey landscape.call_method(CreateDefaultLayer): {"ok": false, "error": "Exception: Landscape: Failed to find function 'CreateDefaultLayer' on 'Landscape'"}
+LogPython: TIRSP survey landscape.call_method(ClearEditLayer): {"ok": false, "error": "Exception: Landscape: Failed to find function 'ClearEditLayer' on 'Landscape'"}
+LogPython: TIRSP survey landscape.call_method(ReorderLayer): {"ok": false, "error": "Exception: Landscape: Failed to find function 'ReorderLayer' on 'Landscape'"}
+LogPython: TIRSP survey landscape.call_method(RequestSplineLayerUpdate): {"ok": false, "error": "Exception: Landscape: Failed to find function 'RequestSplineLayerUpdate' on 'Landscape'"}
+LogPython: TIRSP survey target_layers: ["Grass", "Rock", "Flow", "Deposit", "Soil", "Scree", "Riverbed"]
+LogPython: TIRSP survey existing_spline_actors: []
+LogPython: TIRSP survey landscape_create_add_clear: ["add_actor_local_offset", "add_actor_local_rotation", "add_actor_local_transform", "add_actor_world_offset", "add_actor_world_rotation", "add_actor_world_transform", "add_actor_world_transform_keep_scale", "add_tick_prerequisite_actor", "add_tick_prerequisite_component", "create_input_component", "create_pcg_data_from_actor", "delete_unused_layers", "editor_apply_spline", "get_edit_layer_by_name_bp", "get_edit_layers_bp"]
+LogPython: TIRSP survey editor_apply_spline_doc: "x.editor_apply_spline(spline_component, start_width=200.000000, end_width=200.000000, start_side_falloff=200.000000, end_side_falloff=200.000000, start_roll=0.000000, end_roll=0.000000, num_subdivisions=20, raise_heights=True, lower_heights=True, paint_layer=None, edit_layer_name=\"None\") -> None\nDeform landscape using a given spline\n\nArgs:\n    spline_component (SplineComponent): The component containing the spline data\n    start_width (float): Width of the spline at the start node, in Spline Component local space\n    end_width (float): Width of the spline at the end node, in Spline Component local space\n    start_side_falloff (float): Width of the falloff at either side of the spline at the start node, in Spline Component local space\n    end_side_falloff (float): Width of the falloff at either side of the spline at the end node, in Spline Component local space\n    start_roll 
+LogPython: TIRSP survey landscape.get_editor_property(spline_component): {"ok": false, "error": "Exception: Landscape: Failed to find property 'spline_component' for attribute 'spline_component' on 'Landscape'"}
+LogPython: TIRSP survey landscape.get_editor_property(landscape_guid): {"ok": false, "error": "Exception: Landscape: Failed to find property 'landscape_guid' for attribute 'landscape_guid' on 'Landscape'"}
+LogPython: TIRSP survey landscape.get_editor_property(edit_layers): {"ok": false, "error": "Exception: Landscape: Failed to find property 'edit_layers' for attribute 'edit_layers' on 'Landscape'"}
+LogPython: TIRSP survey landscape.get_editor_property(landscape_splines_target_layer_guid): {"ok": false, "error": "Exception: Landscape: Failed to find property 'landscape_splines_target_layer_guid' for attribute 'landscape_splines_target_layer_guid' on 'Landscape'"}
+LogPython: TIRSP q2 before (heights m, paint weights): {"A_on": [409.35, 402.76, 342.03, 323.22, 397.84, 409.91, 348.35], "A2_on": [383.43, 378.41, 347.83, 388.53, 397.36, 376.74, 315.76], "B_on": [473.02, 422.9, 446.75, 391.33, 445.68, 437.19, 378.68], "B2_on": [469.3, 416.63, 464.72, 412.56, 455.23, 460.84, 448.81], "A_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "A2_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "B_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "B2_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+LogPython: TIRSP q2 before, patch layer hidden: {"A_on": [420.55, 420.55, 419.99, 419.99, 420.55, 420.03, 419.99], "A2_on": [420.55, 420.48, 419.99, 419.99, 420.55, 419.99, 419.99], "B_on": [420.55, 420.55, 420.55, 420.51, 420.55, 420.55, 420.55], "B2_on": [420.55, 420.55, 420.55, 420.55, 420.55, 420.55, 420.55], "A_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "A2_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "B_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "B2_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+LogPython: TIRSP q1_t3d control point z (m): ground + z_offset: [404.35, 397.76, 337.03, 318.22]
+LogPython: TIRSP import {"file": "path-a.t3d", "made": ["/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.TirPathRidgeRoad1_0"], "imported_object_paths": ["/Game/TirSplines/SplineMap.SplineMap"], "editor_world": "/Game/TirSplines/SplineMap.SplineMap", "level_editor_world": "/Game/TirSplines/SplineMap.SplineMap"}
+LogPython: TIRSP q1_t3d level import: {"ok": true, "value": ["TirPath_RidgeRoad"]}
+LogPython: TIRSP q1_t3d actor found: true
+LogPython: TIRSP q1_t3d set landscape_actor: {"ok": true, "value": null}
+LogPython: TIRSP q1_t3d touch control points: {"ok": true, "value": "ok"}
+LogPython: TIRSP q1_t3d read back: {"label": "TirPath_RidgeRoad", "tags": ["TirPath"], "landscape_actor": "Landscape_0", "component": "RootComponent0", "control_points": [{"name": "TirCP_0", "loc_m": [10592.0, 4042.0, 404.4], "half_width_cm": 800.0, "side_falloff_cm": 1200.0, "yaw": 16.7, "layer_name": "Rock"}, {"name": "TirCP_1", "loc_m": [11192.0, 4222.0, 397.8], "half_width_cm": 1000.0, "side_falloff_cm": 1200.0, "yaw": -8.53, "layer_name": "Rock"}, {"name": "TirCP_2", "loc_m": [11792.0, 3862.0, 337.0], "half_width_cm": 1200.0, "side_falloff_cm": 1200.0, "yaw": -8.53, "layer_name": "Rock"}, {"name": "TirCP_3", "loc_m": [12392.0, 4042.0, 318.2], "half_width_cm": 1400.0, "side_falloff_cm": 1200.0, "yaw": 16.7, "layer_name": "Rock"}], "segments": [{"name": "TirSeg_0", "connections": ["(ControlPoint=\"/Script/Landscape.LandscapeSplineControlPoint'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.TirPathRidgeRoad1_0.Root
+LogPython: TIRSP q4 assign Plane to segments: {"ok": true, "value": 3}
+LogPython: TIRSP q4 spline mesh components: {"ok": true, "value": 60}
+LogPython: TIRSP q4 first meshes (local start/end, tangent directions): {"ok": true, "value": [{"mesh": "Plane", "start_m": [-14.7, -4.7, 0.0], "end_m": [14.7, 4.7, -0.0], "start_tangent_dir": [0.96, 0.29], "end_tangent_dir": [0.95, 0.32]}, {"mesh": "Plane", "start_m": [-14.6, -5.3, 0.1], "end_m": [14.6, 5.3, -0.1], "start_tangent_dir": [0.95, 0.32], "end_tangent_dir": [0.94, 0.35]}, {"mesh": "Plane", "start_m": [-14.6, -5.7, 0.1], "end_m": [14.6, 5.7, -0.1], "start_tangent_dir": [0.94, 0.35], "end_tangent_dir": [0.93, 0.38]}, {"mesh": "Plane", "start_m": [-14.5, -6.1, 0.1], "end_m": [14.5, 6.1, -0.1], "start_tangent_dir": [0.93, 0.38], "end_tangent_dir": [0.92, 0.39]}]}
+LogPython: TIRSP q4 spline mesh world bounds vs path: {"ok": true, "value": {"meshes": 60, "x_m": [10606.7, 12376.2], "y_m": [3858.3, 4225.7], "z_m": [318.3, 404.3]}}
+LogPython: TIRSP q2 after landscape splines (A): {"A_on": [410.01, 403.46, 342.77, 323.22, 397.84, 409.91, 348.35], "A_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+LogPython: TIRSP q2 after landscape splines (A), patch layer hidden: {"A_on": [420.55, 420.55, 419.99, 419.99, 420.55, 420.03, 419.99], "A_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+LogPython: TIRSP q2 edit layers after landscape splines: [{"name": "Layer", "class": "LandscapeEditLayer", "visible": true}, {"name": "Patches", "class": "LandscapePatchEditLayer", "visible": true}]
+LogPython: TIRSP q2_apply add SplineComponent: {"ok": true, "value": "<Object '/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.Actor_1.Spline' (0x6036bbedc00) Class 'SplineComponent'>"}
+LogPython: TIRSP q2_apply paint_layer_info: "/Game/Tir/Layers/LI_Rock.LI_Rock"
+LogPython: TIRSP q2_apply editor_apply_spline per span into 'Layer': {"ok": true, "value": {"spans": 3, "target_z_m": [468.02, 417.9, 441.75, 386.33], "edit_layer": "Layer"}}
+LogPython: TIRSP q2_apply after apply (B): {"B_on": [473.02, 422.9, 446.75, 391.33, 445.68, 437.19, 378.68], "B_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+LogPython: TIRSP q2_apply after apply (B), patch layer hidden: {"B_on": [463.05, 417.99, 441.61, 403.59, 423.71, 430.15, 419.26], "B_paint_Rock": [0.9, 1.0, 1.0, 0.54, 0.162, 1.0, 0.363]}
+LogPython: TIRSP q2_apply apply the same path again: {"ok": true, "value": {"spans": 3, "target_z_m": [468.02, 417.9, 441.75, 386.33], "edit_layer": "Layer"}}
+LogPython: TIRSP q2_apply after second apply (B), patch layer hidden: {"B_on": [463.12, 417.98, 441.66, 403.59, 423.73, 430.15, 419.26], "B_paint_Rock": [0.9, 1.0, 1.0, 0.54, 0.162, 1.0, 0.363]}
+LogPython: TIRSP q2_apply editor_apply_spline into Tir's patch layer 'Patches': {"ok": true, "value": {"spans": 3, "target_z_m": [468.02, 417.9, 441.75, 386.33], "edit_layer": "Patches"}}
+LogLandscape: Error: Invalid landscape edit layer name ("TirPaths") for Edit Layers-enabled landscape. Cannot apply spline. 
+LogPython: TIRSP q2_apply editor_apply_spline into a missing edit layer 'TirPaths': {"ok": true, "value": {"spans": 3, "target_z_m": [468.02, 417.9, 441.75, 386.33], "edit_layer": "TirPaths"}}
+LogPython: TIRSP q2_apply edit layers after: [{"name": "Layer", "class": "LandscapeEditLayer", "visible": true}, {"name": "Patches", "class": "LandscapePatchEditLayer", "visible": true}]
+LogPython: TIRSP import {"file": "path-a-again.t3d", "made": ["/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.TirPathRidgeRoad2_0"], "imported_object_paths": ["/Game/TirSplines/SplineMap.SplineMap"], "editor_world": "/Game/TirSplines/SplineMap.SplineMap", "level_editor_world": "/Game/TirSplines/SplineMap.SplineMap"}
+LogPython: TIRSP q5 import path A again without deleting: {"ok": true, "value": ["TirPath_RidgeRoad"]}
+LogPython: TIRSP q5 Landscape spline actors tagged TirPath, after the second import: ["TirPath_RidgeRoad (TirPathRidgeRoad1_0)", "TirPath_RidgeRoad (TirPathRidgeRoad2_0)"]
+LogPython: TIRSP import {"file": "path-a-moved.t3d", "made": ["/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.TirPathRidgeRoad3_0"], "imported_object_paths": ["/Game/TirSplines/SplineMap.SplineMap"], "editor_world": "/Game/TirSplines/SplineMap.SplineMap", "level_editor_world": "/Game/TirSplines/SplineMap.SplineMap"}
+LogPython: TIRSP q5 delete by label and tag, import the moved path: {"ok": true, "value": {"deleted": ["TirPathRidgeRoad1_0", "TirPathRidgeRoad2_0"], "imported": ["TirPathRidgeRoad3_0"]}}
+LogPython: TIRSP q5 Landscape spline actors tagged TirPath, after replace: ["TirPath_RidgeRoad (TirPathRidgeRoad3_0)"]
+LogPython: TIRSP q5 apply the moved path B: {"ok": true, "value": {"spans": 3, "target_z_m": [464.3, 411.63, 459.72, 407.56], "edit_layer": "Layer"}}
+LogPython: TIRSP q5 after replace and moved apply, patch layer hidden: {"A_on": [420.55, 420.55, 419.99, 419.99, 420.55, 420.03, 419.99], "A2_on": [420.55, 420.48, 419.99, 419.99, 420.55, 419.99, 419.99], "B_on": [463.12, 417.98, 441.66, 403.59, 423.72, 430.15, 419.26], "B2_on": [459.61, 411.74, 459.61, 410.48, 420.64, 435.63, 426.06], "A_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "A2_paint_Rock": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "B_paint_Rock": [0.9, 1.0, 1.0, 0.54, 0.162, 1.0, 0.363], "B2_paint_Rock": [0.9, 1.0, 1.0, 0.801, 0.349, 1.0, 0.653]}
+LogPython: TIRSP q5 read back: {"label": "TirPath_RidgeRoad", "tags": ["TirPath"], "landscape_actor": "Landscape_0", "component": "RootComponent0", "control_points": [{"name": "TirCP_0", "loc_m": [10592.0, 3442.0, 378.4], "half_width_cm": 800.0, "side_falloff_cm": 1200.0, "yaw": 16.7, "layer_name": "Rock"}, {"name": "TirCP_1", "loc_m": [11192.0, 3622.0, 373.4], "half_width_cm": 1000.0, "side_falloff_cm": 1200.0, "yaw": -8.53, "layer_name": "Rock"}, {"name": "TirCP_2", "loc_m": [11792.0, 3262.0, 342.8], "half_width_cm": 1200.0, "side_falloff_cm": 1200.0, "yaw": -8.53, "layer_name": "Rock"}, {"name": "TirCP_3", "loc_m": [12392.0, 3442.0, 383.5], "half_width_cm": 1400.0, "side_falloff_cm": 1200.0, "yaw": 16.7, "layer_name": "Rock"}], "segments": [{"name": "TirSeg_0", "connections": ["(ControlPoint=\"/Script/Landscape.LandscapeSplineControlPoint'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.TirPathRidgeRoad3_0.Root
+LogPython: TIRSP q3 save_map: true
+LogPython: TIRSP q3 save_directory /Game/: true
+LogPython: TIRSP q1_python spawn LandscapeSplineActor: {"ok": true, "value": "<Object '/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.LandscapeSplineActor_0' (0x60348388700) Class 'LandscapeSplineActor'>"}
+LogPython: TIRSP q1_python components: ["RootComponent0"]
+LogPython: TIRSP q1_python set landscape_actor: {"ok": true, "value": null}
+LogPython: TIRSP q1_python new_object ControlPoint: {"ok": true, "value": "<Object '/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.LandscapeSplineActor_0.RootComponent0.PyCP_0' (0x60371b6ec00) Class 'LandscapeSplineControlPoint'>"}
+LogPython: TIRSP q1_python cp.set location/width/side_falloff/rotation: {"ok": true, "value": "set"}
+LogPython: TIRSP q1_python comp.get_editor_property(control_points): {"ok": false, "error": "Exception: LandscapeSplinesComponent: Failed to find property 'control_points' for attribute 'control_points' on 'LandscapeSplinesComponent'"}
+LogPython: TIRSP q1_python comp.set_editor_property(control_points): {"ok": false, "error": "Exception: LandscapeSplinesComponent: Failed to find property 'control_points' for attribute 'control_points' on 'LandscapeSplinesComponent'"}
+LogPython: TIRSP q1_python comp.get_editor_property(segments): {"ok": false, "error": "Exception: LandscapeSplinesComponent: Property 'Segments' for attribute 'segments' on 'LandscapeSplinesComponent' is protected and cannot be read"}
+LogPython: TIRSP q1_python comp.set_editor_property(segments): {"ok": false, "error": "Exception: LandscapeSplinesComponent: Property 'Segments' for attribute 'segments' on 'LandscapeSplinesComponent' is protected and cannot be set"}
+LogPython: TIRSP q1_python cp.get_editor_property(connected_segments): {"ok": false, "error": "Exception: LandscapeSplineControlPoint: Failed to find property 'connected_segments' for attribute 'connected_segments' on 'LandscapeSplineControlPoint'"}
+LogPython: TIRSP q1_python new_object Segment: {"ok": true, "value": "<Object '/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.LandscapeSplineActor_0.RootComponent0.PySeg_0' (0x6034e1c1f80) Class 'LandscapeSplineSegment'>"}
+LogPython: TIRSP q1_python connection.set_editor_property(control_point): {"ok": false, "error": "Exception: LandscapeSplineSegmentConnection: Failed to find property 'control_point' for attribute 'control_point' on 'LandscapeSplineSegmentConnection'"}
+LogPython: TIRSP q1_python connection.import_text(ControlPoint=...): {"ok": true, "value": "(ControlPoint=\"/Script/Landscape.LandscapeSplineControlPoint'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.LandscapeSplineActor_0.RootComponent0.PyCP_0'\",TangentLen=1000.000000,SocketName=\"\")"}
+LogPython: TIRSP q1_python segment.get_editor_property(connections): {"ok": true, "value": "[{}, {}]"}
+LogPython: TIRSP q1_python segment.set_editor_property(connections, [c0, c1]): {"ok": true, "value": ["(ControlPoint=\"/Script/Landscape.LandscapeSplineControlPoint'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.LandscapeSplineActor_0.RootComponent0.PyCP_0'\",TangentLen=1000.000000,SocketName=\"\")", "(ControlPoint=\"/Script/Landscape.LandscapeSplineControlPoint'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.LandscapeSplineActor_0.RootComponent0.PyCP_1'\",TangentLen=-1000.000000,SocketName=\"\")"]}
+LogPython: TIRSP q1_python spline meshes after pure-Python build: {"ok": true, "value": 0}
+LogPython: TIRSP q1_python destroy test actor: {"ok": true, "value": true}
+LogPython: TIRSP render wrote /Users/mark/Desktop/AIProjects/tir/.claude/worktrees/agent-a3e6c3f42a4e72271/ue-test/splines/out/a-landscape-splines-oblique.png
+LogPython: TIRSP render wrote /Users/mark/Desktop/AIProjects/tir/.claude/worktrees/agent-a3e6c3f42a4e72271/ue-test/splines/out/a-landscape-splines-top.png
+LogPython: TIRSP render wrote /Users/mark/Desktop/AIProjects/tir/.claude/worktrees/agent-a3e6c3f42a4e72271/ue-test/splines/out/b-apply-spline-oblique.png
+LogPython: TIRSP render wrote /Users/mark/Desktop/AIProjects/tir/.claude/worktrees/agent-a3e6c3f42a4e72271/ue-test/splines/out/b-apply-spline-top.png
+LogPython: TIRSP done
+LogPython: TIRSPN load True
+LogPython: TIRSPN Name=TirPath_RidgeRoad_T1: made []
+LogPython: TIRSPN Name=TirPathRidgeRoad8: made ['TirPathRidgeRoad8_0']
+LogPython: TIRSPN Name=TirPath_RidgeRoad: made ['TirPath_RidgeRoad_0']
+LogPython: TIRSPN Name=TirPath_RidgeRoad_7: made []
+LogPython: TIRSPN Name=TirRoadT1: made ['TirRoadT1_0']
+LogPython: TIRSPN Name=Tir_Path_Road: made ['Tir_Path_Road_0']
+Warning: The Root map package name : 'Package /Game/TirImport/name-rule-6', conflicts with the existing object : 'TirPath_RidgeRoad'
+LogPython: TIRSPN Name=TirPath_RidgeRoad: made []
+LogPython: TIRSPN done
