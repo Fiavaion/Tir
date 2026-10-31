@@ -179,6 +179,7 @@ Every phase:
 - Keyboard shortcuts and a tool palette in the viewport (Select, Paint, Erase, Smooth, Path).
 - The Outliner grows to list paths and painted layers.
 - Unreal: paths can optionally go across as Landscape Splines. This is to be checked, because the Python bridge's spline support needs a probe first.
+  - **Probe result (31 Oct 2026, UE 5.8 headless, [docs/spikes/ue-splines/](../spikes/ue-splines/)):** Python cannot build Landscape Splines through its own API: the component's control-point and segment arrays are hidden. A T3D level import can, the same trick `tir_import.py` uses for layer infos. It gives a `LandscapeSplineActor` with per-point widths, side falloffs, tangents and a spline mesh, which survives save and reload. A re-push can replace it by tag without duplicates. Unreal cannot deform or paint along those splines on a Tír landscape: there is no splines edit layer, Python cannot create, reorder or clear edit layers, and `Landscape.editor_apply_spline` writes beneath Tír's full-coverage patch, where it is hidden and cannot be undone. Recommendation: send paths as spline data plus optional meshes via Python, with raise and lower off, since Tír's heightfield already carves them. Unreal-side deformation needs the deferred C++ plugin. Evidence: `evidence/` (probe, reload and API JSON, log lines, a render of the cut under the patch); scripts: `run.sh`.
 - Docs: an "Advanced mode" chapter in docs/guide, and teacher notes.
 - Two Advanced lessons, built with the existing lesson system: "Mask a group" and "Draw a range".
 

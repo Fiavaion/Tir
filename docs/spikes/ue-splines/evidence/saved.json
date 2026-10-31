@@ -1,0 +1,358 @@
+{
+ "with_patch": {
+  "A_on": [
+   409.35,
+   402.76,
+   342.03,
+   323.22,
+   397.84,
+   409.91,
+   348.35
+  ],
+  "A2_on": [
+   383.43,
+   379.11,
+   348.57,
+   389.31,
+   397.36,
+   376.74,
+   315.76
+  ],
+  "B_on": [
+   473.02,
+   422.9,
+   446.75,
+   391.33,
+   445.68,
+   437.19,
+   378.68
+  ],
+  "B2_on": [
+   469.3,
+   416.63,
+   464.72,
+   412.56,
+   455.23,
+   460.84,
+   448.81
+  ],
+  "A_paint_Rock": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "A2_paint_Rock": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "B_paint_Rock": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "B2_paint_Rock": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "on": {
+  "A": [
+   [
+    1059200.0,
+    404200.0
+   ],
+   [
+    1119200.0,
+    422200.0
+   ],
+   [
+    1179200.0,
+    386200.0
+   ],
+   [
+    1239200.0,
+    404200.0
+   ],
+   [
+    1089200.0,
+    413200.0
+   ],
+   [
+    1149200.0,
+    404200.0
+   ],
+   [
+    1209200.0,
+    395200.0
+   ]
+  ],
+  "A2": [
+   [
+    1059200.0,
+    344200.0
+   ],
+   [
+    1119200.0,
+    362200.0
+   ],
+   [
+    1179200.0,
+    326200.0
+   ],
+   [
+    1239200.0,
+    344200.0
+   ],
+   [
+    1089200.0,
+    353200.0
+   ],
+   [
+    1149200.0,
+    344200.0
+   ],
+   [
+    1209200.0,
+    335200.0
+   ]
+  ],
+  "B": [
+   [
+    1059200.0,
+    509200.0
+   ],
+   [
+    1119200.0,
+    494200.0
+   ],
+   [
+    1179200.0,
+    524200.0
+   ],
+   [
+    1239200.0,
+    509200.0
+   ],
+   [
+    1089200.0,
+    501700.0
+   ],
+   [
+    1149200.0,
+    509200.0
+   ],
+   [
+    1209200.0,
+    516700.0
+   ]
+  ],
+  "B2": [
+   [
+    1059200.0,
+    563200.0
+   ],
+   [
+    1119200.0,
+    548200.0
+   ],
+   [
+    1179200.0,
+    578200.0
+   ],
+   [
+    1239200.0,
+    563200.0
+   ],
+   [
+    1089200.0,
+    555700.0
+   ],
+   [
+    1149200.0,
+    563200.0
+   ],
+   [
+    1209200.0,
+    570700.0
+   ]
+  ]
+ },
+ "patch_hidden": {
+  "A_on": [
+   420.55,
+   420.55,
+   419.99,
+   419.99,
+   420.55,
+   420.03,
+   419.99
+  ],
+  "A2_on": [
+   420.55,
+   420.48,
+   419.99,
+   419.99,
+   420.55,
+   419.99,
+   419.99
+  ],
+  "B_on": [
+   463.12,
+   417.98,
+   441.66,
+   403.59,
+   423.72,
+   430.15,
+   419.26
+  ],
+  "B2_on": [
+   459.61,
+   411.74,
+   459.61,
+   410.48,
+   420.64,
+   435.63,
+   426.06
+  ],
+  "A_paint_Rock": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "A2_paint_Rock": [
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "B_paint_Rock": [
+   0.9,
+   1.0,
+   1.0,
+   0.54,
+   0.162,
+   1.0,
+   0.363
+  ],
+  "B2_paint_Rock": [
+   0.9,
+   1.0,
+   1.0,
+   0.801,
+   0.349,
+   1.0,
+   0.653
+  ]
+ },
+ "actor": {
+  "label": "TirPath_RidgeRoad",
+  "tags": [
+   "TirPath"
+  ],
+  "landscape_actor": "Landscape_0",
+  "component": "RootComponent0",
+  "control_points": [
+   {
+    "name": "TirCP_0",
+    "loc_m": [
+     10592.0,
+     3442.0,
+     378.4
+    ],
+    "half_width_cm": 800.0,
+    "side_falloff_cm": 1200.0,
+    "yaw": 16.7,
+    "layer_name": "Rock"
+   },
+   {
+    "name": "TirCP_1",
+    "loc_m": [
+     11192.0,
+     3622.0,
+     373.4
+    ],
+    "half_width_cm": 1000.0,
+    "side_falloff_cm": 1200.0,
+    "yaw": -8.53,
+    "layer_name": "Rock"
+   },
+   {
+    "name": "TirCP_2",
+    "loc_m": [
+     11792.0,
+     3262.0,
+     342.8
+    ],
+    "half_width_cm": 1200.0,
+    "side_falloff_cm": 1200.0,
+    "yaw": -8.53,
+    "layer_name": "Rock"
+   },
+   {
+    "name": "TirCP_3",
+    "loc_m": [
+     12392.0,
+     3442.0,
+     383.5
+    ],
+    "half_width_cm": 1400.0,
+    "side_falloff_cm": 1200.0,
+    "yaw": 16.7,
+    "layer_name": "Rock"
+   }
+  ],
+  "segments": [
+   {
+    "name": "TirSeg_0",
+    "connections": [
+     "(ControlPoint=\"/Script/Landscape.LandscapeSplineControlPoint'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.TirPathRidgeRoad3_0.RootComponent0.TirCP_0'\",TangentLen=62641.800781,SocketName=\"\")",
+     "(ControlPoint=\"/Script/Landscape.LandscapeSplineControlPoint'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.TirPathRidgeRoad3_0.RootComponent0.TirCP_1'\",TangentLen=-62641.800781,SocketName=\"\")"
+    ],
+    "meshes": 1
+   },
+   {
+    "name": "TirSeg_1",
+    "connections": [
+     "(ControlPoint=\"/Script/Landscape.LandscapeSplineControlPoint'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.TirPathRidgeRoad3_0.RootComponent0.TirCP_1'\",TangentLen=69971.398438,SocketName=\"\")",
+     "(ControlPoint=\"/Script/Landscape.LandscapeSplineControlPoint'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.TirPathRidgeRoad3_0.RootComponent0.TirCP_2'\",TangentLen=-69971.398438,SocketName=\"\")"
+    ],
+    "meshes": 1
+   },
+   {
+    "name": "TirSeg_2",
+    "connections": [
+     "(ControlPoint=\"/Script/Landscape.LandscapeSplineControlPoint'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.TirPathRidgeRoad3_0.RootComponent0.TirCP_2'\",TangentLen=62641.800781,SocketName=\"\")",
+     "(ControlPoint=\"/Script/Landscape.LandscapeSplineControlPoint'/Game/TirSplines/SplineMap.SplineMap:PersistentLevel.TirPathRidgeRoad3_0.RootComponent0.TirCP_3'\",TangentLen=-62641.800781,SocketName=\"\")"
+    ],
+    "meshes": 1
+   }
+  ],
+  "spline_meshes": 60
+ },
+ "spline_points_B": 4
+}

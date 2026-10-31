@@ -1,0 +1,134 @@
+{
+ "load_level": true,
+ "world": "/Game/TirSplines/SplineMap.SplineMap",
+ "tagged": [
+  "TirPath_ValleyTrack (Actor)",
+  "TirPath_RidgeRoad (LandscapeSplineActor)"
+ ],
+ "spline_actor": {
+  "label": "TirPath_RidgeRoad",
+  "landscape_actor": "Landscape_0",
+  "control_points": [
+   {
+    "loc_m": [
+     10592.0,
+     3442.0,
+     378.4
+    ],
+    "half_width_cm": 800.0,
+    "side_falloff_cm": 1200.0
+   },
+   {
+    "loc_m": [
+     11192.0,
+     3622.0,
+     373.4
+    ],
+    "half_width_cm": 1000.0,
+    "side_falloff_cm": 1200.0
+   },
+   {
+    "loc_m": [
+     11792.0,
+     3262.0,
+     342.8
+    ],
+    "half_width_cm": 1200.0,
+    "side_falloff_cm": 1200.0
+   },
+   {
+    "loc_m": [
+     12392.0,
+     3442.0,
+     383.5
+    ],
+    "half_width_cm": 1400.0,
+    "side_falloff_cm": 1200.0
+   }
+  ],
+  "segments": 3,
+  "spline_meshes": 60
+ },
+ "control_points_match": true,
+ "segments_match": true,
+ "meshes_match": true,
+ "spline_component_points": 4,
+ "with_patch": {
+  "A_on": [
+   409.35,
+   402.76,
+   342.03,
+   323.22,
+   397.84,
+   409.91,
+   348.35
+  ],
+  "A2_on": [
+   383.43,
+   379.11,
+   348.57,
+   389.31,
+   397.36,
+   376.74,
+   315.76
+  ],
+  "B_on": [
+   473.02,
+   422.9,
+   446.75,
+   391.33,
+   445.68,
+   437.19,
+   378.68
+  ],
+  "B2_on": [
+   469.3,
+   416.63,
+   464.72,
+   412.56,
+   455.23,
+   460.84,
+   448.81
+  ]
+ },
+ "with_patch_match": true,
+ "patch_hidden": {
+  "A_on": [
+   420.55,
+   420.55,
+   419.99,
+   419.99,
+   420.55,
+   420.03,
+   419.99
+  ],
+  "A2_on": [
+   420.55,
+   420.48,
+   419.99,
+   419.99,
+   420.55,
+   419.99,
+   419.99
+  ],
+  "B_on": [
+   463.12,
+   417.98,
+   441.66,
+   403.59,
+   423.72,
+   430.15,
+   419.26
+  ],
+  "B2_on": [
+   459.61,
+   411.74,
+   459.61,
+   410.48,
+   420.64,
+   435.63,
+   426.06
+  ]
+ },
+ "patch_hidden_match": true
+}
