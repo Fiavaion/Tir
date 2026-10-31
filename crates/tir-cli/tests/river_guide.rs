@@ -160,15 +160,19 @@ fn guided_stats(g: &Graph, rivers: NodeId, path: &Path, res: u32, e: Extent) -> 
     [covered, mean, worst, run as f32 * e.size_m[0] / res as f32]
 }
 
-/// Bounds for [`guided_stats`] on the Drawn River, whatever its seeds. Over Pattern and path
-/// seeds 1–16 at 505 and 1009 the river runs along at least 68% of the line (above that is its
-/// source), at most 26 m from it on average and 121 m at worst, and its longest straight run is
-/// 515 m at 505 and 387 m at 1009 (where a stretch of the drawn line runs nearly due north,
-/// straight down the slope, or crosses a filled flat).
-const MIN_COVERED: f32 = 0.65;
-const MAX_MEAN_M: f32 = 60.0;
+/// Bounds for [`guided_stats`] on the Drawn River, whatever its seeds, as measured over Pattern
+/// and path seeds 1–16 at 505 and 1009: the river runs along at least 88% of the line (above
+/// that is its source), at most 51 m from it on average and 285 m at worst.
+///
+/// Its longest straight run is about 1.1 km at both resolutions (1129 m at most). That is a
+/// known limit, not a target. Water steps to one of eight neighbours, so a river that follows
+/// a drawn line closely, where the line runs between the grid's directions, takes the same
+/// step until it drifts a cell off the line. A stretch of the drawn meander that runs at about
+/// 45° for a kilometre becomes a kilometre of diagonal.
+const MIN_COVERED: f32 = 0.85;
+const MAX_MEAN_M: f32 = 55.0;
 const MAX_WORST_M: f32 = 300.0;
-const MAX_RUN_M: f32 = 550.0;
+const MAX_RUN_M: f32 = 1150.0;
 
 /// The Drawn River with its hills' seed (the Pattern slider) or its path's seed set, measured
 /// at each resolution; returns the failures, printing every line.
@@ -304,7 +308,6 @@ fn guided_graph(paths: Vec<Path>) -> (Graph, NodeId, NodeId) {
         "rivers",
         &[
             ("min_area", ParamValue::Float(4.0)),
-            ("guide_depth", ParamValue::Float(40.0)),
             ("guide_width", ParamValue::Float(600.0)),
         ],
     );
@@ -372,8 +375,8 @@ fn a_guide_drawn_up_a_slope_gives_no_uphill_water() {
                 "{name}: river along {:.0}% of the line, mean {mean:.0} m, worst {worst:.0} m",
                 100.0 * covered
             );
-            // The river starts where 4 km² drains into the valley, a little under half way
-            // down; above that the guided valley is dry.
+            // The river starts where 4 km² has drained onto the line, about half way down; above
+            // that the water is still gathering and there is no river yet.
             assert!(covered > 0.4, "{name}: along {:.0}%", 100.0 * covered);
             assert!(
                 mean < 50.0 && worst < 200.0,
@@ -493,71 +496,219 @@ fn an_unwired_or_zero_strength_guide_changes_nothing() {
     assert_ne!(wired.data, cook(&engine, &free, rivers, 257, e, 0).data);
 }
 
-/// Guided water must pass the gates tests/water.rs puts on every shipped graph, plus no
-/// climbs, and no more perched river than the same graph shows unguided (some shipped Scenes
-/// perch 1–2% of their course cells on their own; River Gorge and Alpine Massif do at 505)
-/// plus this share of the course cells.
-const MORE_PERCHED: f32 = 0.0025;
+/// Distance within which a perched or sheet cell counts as one the unguided graph has too: a
+/// course moves a cell or two when the area draining into it changes, and that is not a new
+/// perched river.
+const SAME_M: f32 = 25.0;
 
-/// The graph `p` with its Rivers' Guide disconnected.
-fn unguided(p: &tir_project::Project) -> tir_project::Project {
-    let mut q = p.clone();
-    let rivers = node_of(&q.graph, "rivers");
-    q.graph.disconnect(pin(rivers, 1)).unwrap();
-    q
-}
+/// Share of its river cells above which a landscape perches its rivers on its own (the
+/// canyons: Wadi Canyon and Canyonlands perch about 13% with no guide). There a river that
+/// moves at all lands on other perched benches, so cell by cell is the wrong test; see [`gate`].
+const PERCHED_LANDSCAPE: f32 = 0.05;
 
-fn gate(name: &str, p: &tir_project::Project, res: u32, bad: &mut Vec<String>) {
+/// The water gates a guide must pass on any graph, judged against the same graph with the
+/// Guide disconnected:
+/// - no uphill water and no climbing river anywhere;
+/// - no sheet of water within two guide widths of the guide where there is none (within
+///   [`SAME_M`]) without the guide;
+/// - no perched river within two guide widths of the guide where there is none (within
+///   [`SAME_M`]) without the guide.
+///
+/// In a landscape that perches more than [`PERCHED_LANDSCAPE`] of its river cells without the
+/// guide, the perched test is narrowed to the course the guide steered (from every cell whose
+/// way down the guide changed, on down the guided river), and the whole map may perch at most
+/// one percentage point more than without the guide. Returns the failure, if any, after
+/// printing the case.
+fn gate(name: &str, p: &tir_project::Project, res: u32) -> Option<String> {
+    // `TIR_GATE=canyon,crater` runs only the cases whose names contain one of those words.
+    if let Ok(only) = std::env::var("TIR_GATE")
+        && !only.split(',').any(|w| name.contains(w))
+    {
+        return None;
+    }
     let engine = tir_cli::make_engine(true);
-    let r = tir_cli::water::water_check(&engine, p, res)
+    let rivers = node_of(&p.graph, "rivers");
+    let guided = tir_cli::water::water_check(&engine, p, res)
         .unwrap()
         .unwrap();
-    let base = tir_cli::water::water_check(&engine, &unguided(p), res)
+    let mut q = p.clone();
+    q.graph.disconnect(pin(rivers, 1)).unwrap();
+    let free = tir_cli::water::water_check(&engine, &q, res)
         .unwrap()
-        .map_or(0.0, |b| b.perched_share());
-    eprintln!(
-        "{name:<34} @{res:>4}: {r} (unguided perched {:.2}%)",
-        100.0 * base
+        .unwrap();
+    // The guide, and how far from it a cell lies.
+    let gw = p.graph.input_wire(pin(rivers, 1)).unwrap().from;
+    let mask = cook(
+        &engine,
+        &p.graph,
+        gw.node,
+        res,
+        p.meta.extent,
+        gw.pin as usize,
     );
-    if r.uphill > 0
-        || r.climbs > 0
-        || r.sea_above > 0
-        || r.sheet as f32 > 0.005 * r.wet as f32
-        || r.perched_share() > base + MORE_PERCHED
-    {
-        bad.push(format!("{name} @{res}: {r}"));
+    let params = tir_nodes::registry()
+        .schema("rivers")
+        .unwrap()
+        .normalise_params(&p.graph.nodes[&rivers].params);
+    let reach = 2.0
+        * match params.get("guide_width") {
+            Some(ParamValue::Float(v)) => *v,
+            _ => 400.0,
+        };
+    let w = res as usize;
+    let mpp = p.meta.extent.size_m[0] / res as f32;
+    let on: Vec<(f32, f32)> = (0..mask.data.len())
+        .filter(|&i| mask.data[i] >= 0.5)
+        .map(|i| ((i % w) as f32, (i / w) as f32))
+        .collect();
+    let within = |i: usize, m: f32| {
+        let (x, y) = ((i % w) as f32, (i / w) as f32);
+        on.iter().any(|&(gx, gy)| (gx - x).hypot(gy - y) * mpp <= m)
+    };
+    let canyon = free.perched_share() > PERCHED_LANDSCAPE;
+    let k = (SAME_M / mpp).ceil() as i64;
+    let new = |g: &[usize], f: &[usize], m: f32| -> Vec<usize> {
+        let f: std::collections::HashSet<usize> = f.iter().copied().collect();
+        let seen = |i: usize| {
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            (-k..=k).any(|dy| {
+                (-k..=k).any(|dx| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    nx >= 0
+                        && ny >= 0
+                        && nx < w as i64
+                        && ny < w as i64
+                        && f.contains(&(ny as usize * w + nx as usize))
+                })
+            })
+        };
+        g.iter()
+            .copied()
+            .filter(|&i| within(i, m) && !seen(i))
+            .collect()
+    };
+    let mut perched = new(&guided.perched_cells, &free.perched_cells, reach);
+    if canyon {
+        // Only the course the guide steered: from every cell whose way down the guide changed,
+        // on down the guided river.
+        let wi = p.graph.input_wire(pin(rivers, 0)).unwrap().from;
+        let land = cook(
+            &engine,
+            &p.graph,
+            wi.node,
+            res,
+            p.meta.extent,
+            wi.pin as usize,
+        );
+        let rg = tir_nodes::simulate::rivers::rivers_with(&land, Some(&mask), &params);
+        let ru = tir_nodes::simulate::rivers::rivers_with(&land, None, &params);
+        let mut own = vec![false; rg.course.len()];
+        for s in 0..own.len() {
+            if rg.receiver[s] == ru.receiver[s] {
+                continue;
+            }
+            let mut i = s;
+            while rg.course[i] && !own[i] {
+                own[i] = true;
+                let r = rg.receiver[i] as usize;
+                if r == i {
+                    break;
+                }
+                i = r;
+            }
+        }
+        perched.retain(|&i| own[i]);
     }
+    let sheet = new(&guided.sheet_cells, &free.sheet_cells, reach);
+    let more_perched = guided.perched_share() - free.perched_share();
+    let at = |v: &[usize]| {
+        v.iter()
+            .take(3)
+            .map(|&i| {
+                format!(
+                    " ({:.0}, {:.0})",
+                    (i % w) as f32 * mpp,
+                    (i / w) as f32 * mpp
+                )
+            })
+            .collect::<String>()
+    };
+    let line = format!(
+        "{name:<44} @{res:>4}: uphill {} climbs {} new perched {}{}{} new sheet {}{} | {guided}",
+        guided.uphill,
+        guided.climbs,
+        perched.len(),
+        at(&perched),
+        if canyon {
+            format!(
+                " [perches on its own: {:.1}% unguided, {:+.2} points guided]",
+                100.0 * free.perched_share(),
+                100.0 * more_perched
+            )
+        } else {
+            String::new()
+        },
+        sheet.len(),
+        at(&sheet),
+    );
+    eprintln!("{line}");
+    let ok = guided.uphill == 0
+        && guided.climbs == 0
+        && guided.sea_above == 0
+        && perched.is_empty()
+        && sheet.is_empty()
+        && (!canyon || more_perched <= 0.01);
+    (!ok).then_some(line)
 }
 
-/// A stress case: the test land (with a ridge or a crater laid on it) and a guide.
+/// A crater laid on the test land: depth, radius, centre (% of the map) and rim height.
+type Crater = (f32, f32, f32, f32, f32);
+
+/// A stress case on the test land (with a ridge or craters laid on it).
 struct Stress {
-    name: &'static str,
+    name: String,
     rise: f32,
     hills: f32,
     guide: Vec<[f32; 2]>,
     ridge: Option<f32>,
-    crater: Option<(f32, f32)>,
-    depth: f32,
+    craters: Vec<Crater>,
     width: f32,
+    strength: f32,
+    lake_depth: Option<f32>,
+}
+
+impl Stress {
+    fn new(name: &str, guide: &[[f32; 2]]) -> Self {
+        Stress {
+            name: name.into(),
+            rise: 400.0,
+            hills: 60.0,
+            guide: guide.to_vec(),
+            ridge: None,
+            craters: vec![],
+            width: 600.0,
+            strength: 1.0,
+            lake_depth: None,
+        }
+    }
 }
 
 fn stress_project(s: &Stress) -> tir_project::Project {
-    let (mut g, path, rivers) = guided_graph(vec![line_path(s.name, &s.guide)]);
-    let land = g.input_wire(pin(rivers, 0)).unwrap().from;
+    let (mut g, _, rivers) = guided_graph(vec![line_path(&s.name, &s.guide)]);
+    let set = |g: &mut Graph, n: NodeId, k: &str, v: f32| {
+        g.nodes
+            .get_mut(&n)
+            .unwrap()
+            .params
+            .insert(k.into(), ParamValue::Float(v));
+    };
     let ramp = node_of(&g, "slope_ramp");
-    g.nodes
-        .get_mut(&ramp)
-        .unwrap()
-        .params
-        .insert("rise".into(), ParamValue::Float(s.rise));
+    set(&mut g, ramp, "rise", s.rise);
     let hills = node_of(&g, "fractal_noise");
-    g.nodes
-        .get_mut(&hills)
-        .unwrap()
-        .params
-        .insert("height".into(), ParamValue::Float(s.hills));
-    let extra = match (s.ridge, s.crater) {
-        (Some(h), _) => Some(add(
+    set(&mut g, hills, "height", s.hills);
+    let mut extras = Vec::new();
+    if let Some(h) = s.ridge {
+        extras.push(add(
             &mut g,
             "path",
             &[
@@ -574,61 +725,51 @@ fn stress_project(s: &Stress) -> tir_project::Project {
                 ("profile", ParamValue::Enum("Ridge".into())),
                 ("edge_m", ParamValue::Float(600.0)),
             ],
-        )),
-        (_, Some((depth, radius))) => Some(add(
+        ));
+    }
+    for &(depth, radius, x, y, rim) in &s.craters {
+        extras.push(add(
             &mut g,
             "crater",
             &[
                 ("depth", ParamValue::Float(depth)),
-                ("rim", ParamValue::Float(20.0)),
+                ("rim", ParamValue::Float(rim)),
                 ("radius", ParamValue::Float(radius)),
+                ("x", ParamValue::Float(x)),
+                ("y", ParamValue::Float(y)),
             ],
-        )),
-        _ => None,
-    };
-    if let Some(extra) = extra {
+        ));
+    }
+    let mut land = g.input_wire(pin(rivers, 0)).unwrap().from;
+    for extra in extras {
         let sum = add(&mut g, "blend", &[("mode", ParamValue::Enum("add".into()))]);
-        g.disconnect(pin(rivers, 0)).unwrap();
         g.connect(land, pin(sum, 0)).unwrap();
         g.connect(pin(extra, 0), pin(sum, 1)).unwrap();
-        g.connect(pin(sum, 0), pin(rivers, 0)).unwrap();
+        land = pin(sum, 0);
     }
-    let _ = path;
-    let n = g.nodes.get_mut(&rivers).unwrap();
-    n.params
-        .insert("guide_depth".into(), ParamValue::Float(s.depth));
-    n.params
-        .insert("guide_width".into(), ParamValue::Float(s.width));
+    g.disconnect(pin(rivers, 0)).unwrap();
+    g.connect(land, pin(rivers, 0)).unwrap();
+    set(&mut g, rivers, "guide_width", s.width);
+    set(&mut g, rivers, "guide_strength", s.strength);
+    if let Some(l) = s.lake_depth {
+        set(&mut g, rivers, "lake_depth", l);
+    }
     project(g)
 }
 
+const ACROSS: [[f32; 2]; 3] = [[600.0, 4000.0], [4000.0, 4100.0], [7600.0, 3900.0]];
+
 fn stress_cases() -> Vec<Stress> {
-    let across = vec![[600.0, 4000.0], [4000.0, 4100.0], [7600.0, 3900.0]];
-    let contour = vec![[4000.0, 600.0], [4000.0, 4000.0], [4000.0, 7400.0]];
-    let case = |name, guide: &Vec<[f32; 2]>| Stress {
-        name,
-        rise: 400.0,
-        hills: 60.0,
-        guide: guide.clone(),
-        ridge: None,
-        crater: None,
-        depth: 40.0,
-        width: 600.0,
-    };
-    vec![
+    let contour = [[4000.0, 600.0], [4000.0, 4000.0], [4000.0, 7400.0]];
+    let crater = |d: f32| (d, 900.0, 50.0, 50.0, 20.0);
+    let mut v = vec![
         Stress {
             ridge: Some(200.0),
-            ..case("over a 200 m ridge", &across)
+            ..Stress::new("over a 200 m ridge", &ACROSS)
         },
-        Stress {
-            ridge: Some(200.0),
-            depth: 25.0,
-            width: 400.0,
-            ..case("over a 200 m ridge, defaults", &across)
-        },
-        case(
+        Stress::new(
             "a loop crossing itself",
-            &vec![
+            &[
                 [1000.0, 4000.0],
                 [4000.0, 4000.0],
                 [5000.0, 5500.0],
@@ -638,9 +779,9 @@ fn stress_cases() -> Vec<Stress> {
                 [6500.0, 2500.0],
             ],
         ),
-        case(
+        Stress::new(
             "a closed ring",
-            &vec![
+            &[
                 [4000.0, 2000.0],
                 [6000.0, 4000.0],
                 [4000.0, 6000.0],
@@ -648,112 +789,206 @@ fn stress_cases() -> Vec<Stress> {
                 [4000.0, 2000.0],
             ],
         ),
-        case("along the contour", &contour),
+        Stress::new("along the contour", &contour),
         Stress {
             rise: 2500.0,
-            depth: 200.0,
+            ..Stress::new("along a 2500 m steep contour", &contour)
+        },
+        Stress {
+            rise: 2500.0,
             width: 3000.0,
-            ..case("along a steep contour, deep, wide", &contour)
+            ..Stress::new("along a steep contour, 3 km wide", &contour)
         },
         Stress {
             hills: 0.0,
-            ..case("along the contour, no hills", &contour)
+            ..Stress::new("along the contour, no hills", &contour)
         },
-        case(
+        Stress::new(
             "off the map's edge",
-            &vec![[3000.0, 4000.0], [6000.0, 4200.0], [8600.0, 4000.0]],
+            &[[3000.0, 4000.0], [6000.0, 4200.0], [8600.0, 4000.0]],
         ),
-        case(
+        Stress::new(
             "along the map's edge",
-            &vec![[300.0, 20.0], [4000.0, 30.0], [7700.0, 20.0]],
+            &[[300.0, 20.0], [4000.0, 30.0], [7700.0, 20.0]],
         ),
-        case(
-            "corner to corner",
-            &vec![[-300.0, -300.0], [8300.0, 8300.0]],
-        ),
+        Stress::new("corner to corner", &[[-300.0, -300.0], [8300.0, 8300.0]]),
         Stress {
-            crater: Some((200.0, 900.0)),
-            ..case("across a 200 m crater", &across)
-        },
-        Stress {
-            crater: Some((200.0, 900.0)),
-            depth: 200.0,
-            width: 1500.0,
-            ..case("across a crater, deep cut", &across)
-        },
-        Stress {
-            depth: 200.0,
             width: 3000.0,
-            ..case("up the slope, 200 m deep, 3 km wide", &across)
+            ..Stress::new("up the slope, 3 km wide", &ACROSS)
         },
         Stress {
-            depth: 100.0,
             width: 20.0,
-            ..case("up the slope, 20 m wide", &across)
+            ..Stress::new("up the slope, 20 m wide", &ACROSS)
         },
-    ]
+        Stress {
+            strength: 0.5,
+            ..Stress::new("half strength", &ACROSS)
+        },
+        Stress {
+            craters: vec![crater(200.0)],
+            ..Stress::new("across a 200 m crater", &ACROSS)
+        },
+        Stress {
+            craters: vec![crater(200.0)],
+            width: 1500.0,
+            ..Stress::new("across a 200 m crater, 1.5 km wide", &ACROSS)
+        },
+        Stress {
+            craters: vec![crater(60.0)],
+            ..Stress::new("across a 60 m crater", &ACROSS)
+        },
+        Stress {
+            craters: vec![
+                (15.0, 1500.0, 50.0, 50.0, 10.0),
+                (150.0, 300.0, 56.0, 51.0, 10.0),
+            ],
+            ..Stress::new("nested: shallow wide, deep small", &ACROSS)
+        },
+        Stress {
+            craters: vec![
+                (200.0, 1200.0, 50.0, 50.0, 20.0),
+                (20.0, 250.0, 47.0, 51.0, 10.0),
+            ],
+            ..Stress::new("nested: deep wide, shallow small", &ACROSS)
+        },
+        Stress {
+            craters: vec![crater(200.0)],
+            ..Stress::new("ends inside a deep crater", &ACROSS[..2])
+        },
+        Stress {
+            craters: vec![crater(200.0)],
+            guide: vec![[600.0, 4800.0], [4000.0, 4800.0], [7600.0, 4800.0]],
+            ..Stress::new("along a deep crater's wall", &ACROSS)
+        },
+    ];
+    for d in [28.0, 30.0, 32.0] {
+        v.push(Stress {
+            craters: vec![crater(d)],
+            width: 400.0,
+            ..Stress::new(&format!("defaults, {d:.0} m crater"), &ACROSS)
+        });
+    }
+    for width in [400.0, 900.0] {
+        v.push(Stress {
+            craters: vec![crater(80.0)],
+            width,
+            lake_depth: Some(100.0),
+            ..Stress::new(
+                &format!("80 m crater, lakes to 100 m, {width:.0} m guide"),
+                &ACROSS,
+            )
+        });
+    }
+    v
 }
 
-/// Guides drawn over ridges, round loops and rings, along contours, off and along the map's
-/// edge, across a deep crater, and at the extremes of depth and width: the water passes the
-/// gates at 505 and 1009. Across the crater the river runs into it and out through a gorge,
-/// as it would without the guide; the cut never leaves a shelf on the crater's wall.
+/// Guides over ridges, round loops and rings, along contours, off and along the map's edge,
+/// across, into, along and around craters and nested craters, and at the extremes of width
+/// and strength: the water passes [`gate`] at 505 and 1009.
 #[test]
 fn stressed_guides_keep_the_water_on_the_ground() {
     let mut bad = Vec::new();
     for s in stress_cases() {
         let p = stress_project(&s);
         for res in [505, 1009] {
-            gate(s.name, &p, res, &mut bad);
+            bad.extend(gate(&s.name, &p, res));
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// Shipped graphs with lakes and real valleys, with a guide wired into their Rivers: Scottish
-/// Glen, Alpine Massif, River Gorge and the River Valley Recipe pass the gates at 505 and
-/// 1009, shallow and deep cuts.
+/// The project `p` with a guide `width` wide drawn across it into its Rivers.
+fn guided_copy(p: &tir_project::Project, width: f32) -> tir_project::Project {
+    let mut p = p.clone();
+    let rivers = node_of(&p.graph, "rivers");
+    let (s, o) = (p.meta.extent.size_m[0], p.meta.extent.origin_m);
+    let pts: Vec<[f32; 2]> = [[0.08, 0.5], [0.35, 0.42], [0.6, 0.6], [0.92, 0.5]]
+        .iter()
+        .map(|q| [o[0] + q[0] * s, o[1] + q[1] * s])
+        .collect();
+    let path = add(
+        &mut p.graph,
+        "path",
+        &[(
+            PATHS_PARAM,
+            ParamValue::Paths(PathList::new(vec![line_path("Guide", &pts)])),
+        )],
+    );
+    p.graph.connect(pin(path, 1), pin(rivers, 1)).unwrap();
+    p.graph
+        .nodes
+        .get_mut(&rivers)
+        .unwrap()
+        .params
+        .insert("guide_width".into(), ParamValue::Float(width));
+    p
+}
+
+/// Every shipped Scene and Recipe with a Rivers node (the Drawn River is guided already), with
+/// a guide drawn across it, 400 m and 1200 m wide: the water passes [`gate`] at 505 and 1009.
 #[test]
-fn guides_on_shipped_landscapes_keep_the_water_on_the_ground() {
+fn guides_on_every_shipped_landscape_keep_the_water_on_the_ground() {
     let mut bad = Vec::new();
-    for slug in [
-        "scottish-glen",
-        "alpine-massif",
-        "river-gorge",
-        "recipe:river-valley",
-    ] {
+    let mut projects = Vec::new();
+    for s in tir_learn::all_scenes() {
         let dir = tempfile::tempdir().unwrap();
-        let mut p = match slug.strip_prefix("recipe:") {
-            Some(r) => tir_learn::build_recipe(r, &dir.path().join("p.tir")).unwrap(),
-            None => tir_learn::build_scene(slug, &dir.path().join("p.tir")).unwrap(),
-        };
-        let rivers = node_of(&p.graph, "rivers");
-        let (s, o) = (p.meta.extent.size_m[0], p.meta.extent.origin_m);
-        let pts: Vec<[f32; 2]> = [[0.08, 0.5], [0.35, 0.42], [0.6, 0.6], [0.92, 0.5]]
+        let p = tir_learn::build_scene(s.slug, &dir.path().join("p.tir")).unwrap();
+        projects.push((format!("scene:{}", s.slug), p, dir));
+    }
+    for r in tir_learn::all_recipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = tir_learn::build_recipe(r.slug, &dir.path().join("p.tir")).unwrap();
+        projects.push((format!("recipe:{}", r.slug), p, dir));
+    }
+    let mut checked = 0;
+    for (name, p, _dir) in &projects {
+        let Some(rivers) = p
+            .graph
+            .nodes
             .iter()
-            .map(|q| [o[0] + q[0] * s, o[1] + q[1] * s])
-            .collect();
-        let path = add(
-            &mut p.graph,
-            "path",
-            &[(
-                PATHS_PARAM,
-                ParamValue::Paths(PathList::new(vec![line_path("Guide", &pts)])),
-            )],
-        );
-        p.graph.connect(pin(path, 1), pin(rivers, 1)).unwrap();
-        for (depth, width) in [(25.0f32, 400.0f32), (100.0, 1200.0)] {
-            let n = p.graph.nodes.get_mut(&rivers).unwrap();
-            n.params
-                .insert("guide_depth".into(), ParamValue::Float(depth));
-            n.params
-                .insert("guide_width".into(), ParamValue::Float(width));
+            .find(|(_, n)| n.type_id == "rivers")
+            .map(|(id, _)| *id)
+        else {
+            continue;
+        };
+        if p.graph.input_wire(pin(rivers, 1)).is_some() {
+            continue;
+        }
+        checked += 1;
+        for width in [400.0, 1200.0] {
+            let g = guided_copy(p, width);
             for res in [505, 1009] {
-                gate(&format!("{slug} {depth:.0} m"), &p, res, &mut bad);
+                bad.extend(gate(&format!("{name} {width:.0} m wide"), &g, res));
             }
         }
     }
+    assert!(checked >= 15, "{checked} landscapes with rivers");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A graph saved by an earlier build of the Guide, with a `guide_depth` on its Rivers, loads
+/// and cooks exactly as without it: the setting is ignored.
+#[test]
+fn an_old_graph_with_a_guide_depth_loads_and_cooks_the_same() {
+    let (g, _, rivers) = guided_graph(vec![up_the_slope()]);
+    let mut p = project(g);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.tir");
+    p.save(&path).unwrap();
+    let toml = std::fs::read_to_string(path.join("graph.toml")).unwrap();
+    let old = toml.replacen("guide_width = ", "guide_depth = 40.0\nguide_width = ", 1);
+    assert_ne!(old, toml);
+    std::fs::write(path.join("graph.toml"), old).unwrap();
+    let loaded = tir_project::Project::load(&path).unwrap();
+    let engine = tir_cli::make_engine(true);
+    let e = Extent::square(SIZE);
+    for out in 0..4 {
+        assert_eq!(
+            cook(&engine, &loaded.graph, rivers, 129, e, out).data,
+            cook(&engine, &p.graph, rivers, 129, e, out).data,
+            "output {out}"
+        );
+    }
 }
 
 /// Wiring the Guide is one undo step and undoes cleanly; grouping Rivers enters the group by

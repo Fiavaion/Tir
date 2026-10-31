@@ -1,46 +1,357 @@
 {
  "name": "Drawn River",
- "description": "A river drawn as a line across rolling hills: it winds down the valley it has cut along the line, with a floodplain and banks that vary along its length.",
+ "description": "A river drawn as a line down a gently tilted plain: the water is steered along the line wherever it can still run downhill, and winds down it in its own channel.",
  "extent": 10000,
  "output": "rivers",
- "camera": {"pitch": 30, "yaw": 90, "distance": 0.85},
- "sun": {"altitude": 30, "azimuth": 300, "haze": 1.0},
+ "camera": {
+  "pitch": 30,
+  "yaw": 90,
+  "distance": 0.85
+ },
+ "sun": {
+  "altitude": 30,
+  "azimuth": 300,
+  "haze": 1.0
+ },
  "nodes": {
-  "line": ["path", {
-   "profile": "Channel", "edge_m": 150, "roughness": 0.4, "roughness_size_m": 500, "seed": 5,
-   "paths": [
-    {"name": "River", "points": [[5000, 9700, 80, 0], [4300, 8700, 80, 0], [4500, 7600, 80, 0], [5600, 6800, 80, 0], [5700, 5700, 80, 0], [4600, 4800, 80, 0], [4300, 3700, 80, 0], [5300, 2800, 80, 0], [5600, 1700, 80, 0], [4900, 800, 80, 0], [4800, 100, 80, 0]]}
-   ]}],
-  "hills": ["fractal_noise", {"scale": 2000, "height": 70, "octaves": 5, "seed": 9}],
-  "tilt": ["slope_ramp", {"rise": 300, "angle": 90}],
-  "land": ["blend", {"mode": "add"}],
-  "erosion": ["erosion", {"age": 80000, "strength": 0.5, "smoothing": 0.4, "talus": 35, "deposition": 0.4, "detail": 0.7}],
-  "fine": ["fractal_noise", {"height": 4, "octaves": 4, "scale": 150, "seed": 21}],
-  "detail": ["blend", {"mode": "add"}],
-  "rivers": ["rivers", {"min_area": 6, "width": 45, "depth": 5, "valley": 0.6, "fill": 0.85, "guide_depth": 70, "guide_width": 900, "guide_strength": 1}],
-  "colour": ["surface_colour", {"biome": "temperate", "variation": 1.0}]
+  "line": [
+   "path",
+   {
+    "profile": "Channel",
+    "edge_m": 150,
+    "roughness": 0.4,
+    "roughness_size_m": 500,
+    "seed": 5,
+    "paths": [
+     {
+      "name": "River",
+      "points": [
+       [
+        5000,
+        9700,
+        80,
+        0
+       ],
+       [
+        5485,
+        9220,
+        80,
+        0
+       ],
+       [
+        5571,
+        8740,
+        80,
+        0
+       ],
+       [
+        5185,
+        8260,
+        80,
+        0
+       ],
+       [
+        4647,
+        7780,
+        80,
+        0
+       ],
+       [
+        4400,
+        7300,
+        80,
+        0
+       ],
+       [
+        4647,
+        6820,
+        80,
+        0
+       ],
+       [
+        5185,
+        6340,
+        80,
+        0
+       ],
+       [
+        5571,
+        5860,
+        80,
+        0
+       ],
+       [
+        5485,
+        5380,
+        80,
+        0
+       ],
+       [
+        5000,
+        4900,
+        80,
+        0
+       ],
+       [
+        4515,
+        4420,
+        80,
+        0
+       ],
+       [
+        4429,
+        3940,
+        80,
+        0
+       ],
+       [
+        4815,
+        3460,
+        80,
+        0
+       ],
+       [
+        5353,
+        2980,
+        80,
+        0
+       ],
+       [
+        5600,
+        2500,
+        80,
+        0
+       ],
+       [
+        5353,
+        2020,
+        80,
+        0
+       ],
+       [
+        4815,
+        1540,
+        80,
+        0
+       ],
+       [
+        4429,
+        1060,
+        80,
+        0
+       ],
+       [
+        4515,
+        580,
+        80,
+        0
+       ],
+       [
+        5000,
+        100,
+        80,
+        0
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "hills": [
+   "fractal_noise",
+   {
+    "scale": 2500,
+    "height": 15,
+    "octaves": 5,
+    "seed": 9
+   }
+  ],
+  "tilt": [
+   "slope_ramp",
+   {
+    "rise": 600,
+    "angle": 90
+   }
+  ],
+  "land": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 1.0,
+    "octaves": 4,
+    "scale": 150,
+    "seed": 21
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 1.5,
+    "width": 35,
+    "depth": 4,
+    "valley": 0.6,
+    "fill": 0.85,
+    "guide_width": 1200,
+    "guide_strength": 1
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "variation": 1.0
+   }
+  ]
  },
  "wires": [
-  ["hills", 0, "land", 0],
-  ["tilt", 0, "land", 1],
-  ["land", 0, "erosion", 0],
-  ["erosion", 0, "detail", 0],
-  ["fine", 0, "detail", 1],
-  ["detail", 0, "rivers", 0],
-  ["line", 1, "rivers", 1],
-  ["rivers", 0, "colour", 0],
-  ["erosion", 1, "colour", 1],
-  ["erosion", 3, "colour", 2]
+  [
+   "hills",
+   0,
+   "land",
+   0
+  ],
+  [
+   "tilt",
+   0,
+   "land",
+   1
+  ],
+  [
+   "land",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "rivers",
+   0
+  ],
+  [
+   "line",
+   1,
+   "rivers",
+   1
+  ],
+  [
+   "rivers",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "rivers",
+   2,
+   "colour",
+   1
+  ]
  ],
  "promoted": [
-  {"node": "hills", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."},
-  {"node": "hills", "param": "height", "label": "Hill height", "min": 50, "max": 500, "unit": "Metres", "help": "How high the hills rise around the river."},
-  {"node": "rivers", "param": "guide_depth", "label": "Valley depth", "min": 0, "max": 150, "unit": "Metres", "help": "How deep the river's valley is cut along the line you drew."},
-  {"node": "rivers", "param": "guide_width", "label": "Valley width", "min": 100, "max": 2500, "unit": "Metres", "help": "How wide the valley along the line is."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 20000, "max": 600000, "unit": "Years", "help": "How long rain and streams have worked on the hills."}
+  {
+   "node": "hills",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  },
+  {
+   "node": "hills",
+   "param": "height",
+   "label": "Hill height",
+   "min": 0,
+   "max": 100,
+   "unit": "Metres",
+   "help": "How high the low hills rise on the plain. Higher hills leave the river fewer ways down along your line."
+  },
+  {
+   "node": "rivers",
+   "param": "guide_width",
+   "label": "Guide width",
+   "min": 100,
+   "max": 2500,
+   "unit": "Metres",
+   "help": "How far either side of your line water is drawn onto it."
+  },
+  {
+   "node": "tilt",
+   "param": "rise",
+   "label": "Plain tilt",
+   "min": 100,
+   "max": 1500,
+   "unit": "Metres",
+   "help": "How much higher the top of the plain is than the bottom. A steeper plain lets water follow your line round tighter bends."
+  }
  ],
- "lesson": {"title": "Drawn River: water still runs downhill", "steps": [
-  {"kind": "modify", "prompt": "Real rivers sit in valleys they have cut over thousands of years. Deepen the valley along your line: set Guide depth on Rivers to 100 m or more.", "hints": ["Guide depth is on the Rivers node.", "Drag it to 100 m."], "check": ["rivers", "guide_depth", 100, null], "solution": 100},
-  {"kind": "modify", "prompt": "Give the river room to swing across a wide floor: set Guide width on Rivers to 1200 m or more.", "hints": ["Guide width is on the Rivers node.", "Drag it to 1200 m."], "check": ["rivers", "guide_width", 1200, null], "solution": 1200},
-  {"kind": "predict", "prompt": "Rivers gets its Guide from the Path's Mask, so the river follows the line you drew. What happens if you disconnect that Guide wire?", "options": ["The river finds its own way down the hills, along the lowest ground instead of your line", "The river dries up", "The river still follows your line exactly"], "answer": 0, "explain": "The guide works by cutting a valley along your line before the water is routed. Water still only ever runs downhill: it follows your line because that valley is now the lowest ground. Without the guide there is no valley, so the water gathers in the hollows the hills already have and the river takes its own course.", "disconnect": ["line", 1, "rivers", 1]}]}
+ "lesson": {
+  "title": "Drawn River: water still runs downhill",
+  "steps": [
+   {
+    "kind": "modify",
+    "prompt": "Water only follows your line where going along it is still downhill enough. Tilt the plain more, so the bends of your line lead downhill too: set Rise on the Slope Ramp to 1000 m or more.",
+    "hints": [
+     "Rise is on the Slope Ramp node (named tilt).",
+     "Drag it to 1000 m."
+    ],
+    "check": [
+     "tilt",
+     "rise",
+     1000,
+     null
+    ],
+    "solution": 1000
+   },
+   {
+    "kind": "modify",
+    "prompt": "A river starts where enough land drains into one place. Let it start higher up your line: set Catchment to start a river on Rivers to 0.8 km² or less.",
+    "hints": [
+     "Catchment to start a river is on the Rivers node.",
+     "Drag it down to 0.8."
+    ],
+    "check": [
+     "rivers",
+     "min_area",
+     null,
+     0.8
+    ],
+    "solution": 0.8
+   },
+   {
+    "kind": "predict",
+    "prompt": "Rivers gets its Guide from the Path's Mask, so the river follows the line you drew. What happens if you disconnect that Guide wire?",
+    "options": [
+     "The river disappears: the water runs down the plain in thin parallel streaks and never gathers into one river",
+     "The river still follows your line exactly",
+     "The river cuts a deep valley straight down the plain"
+    ],
+    "answer": 0,
+    "explain": "The guide only chooses between ways that are already downhill: water near your line is sent along it whenever going that way still runs downhill, so the water from a wide strip of the plain gathers into one river. Water never climbs, so where the line goes up a rise the river leaves it. Without the guide each drop takes the steepest way down from where it falls, and on a smooth plain that is the same straight line for every drop: the water runs off in thin parallel streaks, none of them big enough to be a river. Real rivers on smooth plains need some low ground to gather in first.",
+    "disconnect": [
+     "line",
+     1,
+     "rivers",
+     1
+    ]
+   }
+  ]
+ }
 }

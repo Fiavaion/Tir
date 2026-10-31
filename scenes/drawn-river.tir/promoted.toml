@@ -11,34 +11,25 @@ help = "Try another version of this landscape with the same settings."
 node = 2
 param = "height"
 label = "Hill height"
-min = 50.0
-max = 500.0
-unit = "Metres"
-help = "How high the hills rise around the river."
-
-[[sliders]]
-node = 8
-param = "guide_depth"
-label = "Valley depth"
 min = 0.0
-max = 150.0
+max = 100.0
 unit = "Metres"
-help = "How deep the river's valley is cut along the line you drew."
+help = "How high the low hills rise on the plain. Higher hills leave the river fewer ways down along your line."
 
 [[sliders]]
-node = 8
+node = 7
 param = "guide_width"
-label = "Valley width"
+label = "Guide width"
 min = 100.0
 max = 2500.0
 unit = "Metres"
-help = "How wide the valley along the line is."
+help = "How far either side of your line water is drawn onto it."
 
 [[sliders]]
-node = 5
-param = "age"
-label = "Erosion age"
-min = 20000.0
-max = 600000.0
-unit = "Years"
-help = "How long rain and streams have worked on the hills."
+node = 3
+param = "rise"
+label = "Plain tilt"
+min = 100.0
+max = 1500.0
+unit = "Metres"
+help = "How much higher the top of the plain is than the bottom. A steeper plain lets water follow your line round tighter bends."

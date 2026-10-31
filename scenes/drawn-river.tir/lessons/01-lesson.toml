@@ -2,50 +2,50 @@ title = "Drawn River: water still runs downhill"
 
 [[steps]]
 kind = "modify"
-prompt = "Real rivers sit in valleys they have cut over thousands of years. Deepen the valley along your line: set Guide depth on Rivers to 100 m or more."
+prompt = "Water only follows your line where going along it is still downhill enough. Tilt the plain more, so the bends of your line lead downhill too: set Rise on the Slope Ramp to 1000 m or more."
 hints = [
-    "Guide depth is on the Rivers node.",
-    "Drag it to 100 m.",
+    "Rise is on the Slope Ramp node (named tilt).",
+    "Drag it to 1000 m.",
 ]
 
 [steps.check]
-node = 8
-param = "guide_depth"
-min = 100.0
+node = 3
+param = "rise"
+min = 1000.0
 
 [steps.solution]
-node = 8
-param = "guide_depth"
-value = 100.0
+node = 3
+param = "rise"
+value = 1000.0
 
 [[steps]]
 kind = "modify"
-prompt = "Give the river room to swing across a wide floor: set Guide width on Rivers to 1200 m or more."
+prompt = "A river starts where enough land drains into one place. Let it start higher up your line: set Catchment to start a river on Rivers to 0.8 km² or less."
 hints = [
-    "Guide width is on the Rivers node.",
-    "Drag it to 1200 m.",
+    "Catchment to start a river is on the Rivers node.",
+    "Drag it down to 0.8.",
 ]
 
 [steps.check]
-node = 8
-param = "guide_width"
-min = 1200.0
+node = 7
+param = "min_area"
+max = 0.8
 
 [steps.solution]
-node = 8
-param = "guide_width"
-value = 1200.0
+node = 7
+param = "min_area"
+value = 0.8
 
 [[steps]]
 kind = "predict"
 prompt = "Rivers gets its Guide from the Path's Mask, so the river follows the line you drew. What happens if you disconnect that Guide wire?"
 options = [
-    "The river finds its own way down the hills, along the lowest ground instead of your line",
-    "The river dries up",
+    "The river disappears: the water runs down the plain in thin parallel streaks and never gathers into one river",
     "The river still follows your line exactly",
+    "The river cuts a deep valley straight down the plain",
 ]
 answer = 0
-explain = "The guide works by cutting a valley along your line before the water is routed. Water still only ever runs downhill: it follows your line because that valley is now the lowest ground. Without the guide there is no valley, so the water gathers in the hollows the hills already have and the river takes its own course."
+explain = "The guide only chooses between ways that are already downhill: water near your line is sent along it whenever going that way still runs downhill, so the water from a wide strip of the plain gathers into one river. Water never climbs, so where the line goes up a rise the river leaves it. Without the guide each drop takes the steepest way down from where it falls, and on a smooth plain that is the same straight line for every drop: the water runs off in thin parallel streaks, none of them big enough to be a river. Real rivers on smooth plains need some low ground to gather in first."
 
 [steps.action]
 op = "disconnect"
@@ -55,5 +55,5 @@ node = 1
 pin = 1
 
 [steps.action.wire.to]
-node = 8
+node = 7
 pin = 1

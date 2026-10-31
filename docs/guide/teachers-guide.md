@@ -141,7 +141,7 @@ Each Scene's lesson, and the sliders it opens with in the Simple view.
 | Coastal Dunes | Wind, sand and grass | Dune height, Dune spacing, Dune belt, Sand slope |
 | Crater Field | A surface with no weather | Big crater radius, Big crater depth, Small pit depth, Settling age |
 | Dolomite Towers | Hard rock walls | Wall top height, Rock layer thickness, Scree slope, Erosion age, Snow line |
-| Drawn River | Water still runs downhill | Hill height, Valley depth, Valley width, Erosion age |
+| Drawn River | Water still runs downhill | Hill height, Guide width, Plain tilt |
 | Erg Sand Sea | Reading the wind | Dune height, Wind direction, Dune spacing, Small dune height |
 | Estuary Marsh | A drowned valley | Hill height, Land slope, Erosion age, River width |
 | Glacial Trough | U-shaped valleys | Peak height, Trough width, Snow line, Erosion age |

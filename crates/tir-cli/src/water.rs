@@ -54,6 +54,11 @@ pub struct WaterReport {
     pub cut_max: f32,
     /// Sea cells drawn above the Sea's level (see the module notes).
     pub sea_above: usize,
+    /// The cells counted in `uphill`, `sheet` and `perched` (row-major indices), so a change can
+    /// be compared cell by cell with another cook.
+    pub uphill_cells: Vec<usize>,
+    pub sheet_cells: Vec<usize>,
+    pub perched_cells: Vec<usize>,
 }
 
 impl WaterReport {
@@ -204,6 +209,7 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
             let c = out_level.data[i] - top.data[i];
             if c > UPHILL_M {
                 rep.uphill += 1;
+                rep.uphill_cells.push(i);
                 rep.climb_total += c;
                 rep.climb_max = rep.climb_max.max(c);
             }
@@ -218,6 +224,7 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
             let in_chan = mask.as_ref().is_some_and(|m| m.data[i] >= 0.99);
             if !in_chan && (gx * gx + gy * gy).sqrt() > tan5 {
                 rep.sheet += 1;
+                rep.sheet_cells.push(i);
             }
         }
     }
@@ -277,6 +284,7 @@ fn courses(
         }
         if ground.data[i] - floor > PERCHED_M {
             rep.perched += 1;
+            rep.perched_cells.push(i);
         }
     }
 }
