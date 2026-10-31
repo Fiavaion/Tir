@@ -1,6 +1,6 @@
 # Spike: Tír paths as Unreal Landscape Splines, from Python (UE 5.8, headless)
 
-31 Oct 2026. Probe only: nothing here is wired into the app or into `tir_import.py`.
+31 Oct 2026. This was a probe; the recommended route (spline data plus optional road meshes, by T3D import, no deformation) is now built into push and `tir_import.py` (`apply_splines`), checked headless by `scripts/ue-spline-test.sh`. The probe scripts here are unchanged.
 
 **Short answer.**
 - Python can put a path on the landscape as Landscape Splines: control points, widths, falloffs, tangents and a spline mesh. They survive save and reload, and a re-push can replace them without duplicates.

@@ -7,8 +7,11 @@
 //! the path's shape.
 //!
 //! Frame and units, the contract with `tir_import.py`:
-//! - `pos_m` is metres from the terrain's corner (the extent's origin), Tír's x and y. Unreal's
-//!   X and Y run the same way from the landscape's first vertex.
+//! - `pos_m` is metres from the landscape's first vertex, in the landscape's frame. Tír's x and y
+//!   run the same way, but Unreal lays the height image's texel centres from edge to edge (texel
+//!   `i` of `n` at `i / (n - 1)` of the span) where Tír's are pixel centres (`(i + 0.5) / n`), so
+//!   a point is moved by up to half a cell to land where Unreal shows the ground Tír made there
+//!   ([`landscape_m`]; measured in UE 5.8: the median height miss under the points halved).
 //! - `z_m` is the final terrain's height under the point, metres, absolute like the patch.
 //! - Everything is at real size; Unreal multiplies lengths by the push's "Size in Unreal"
 //!   (`ue.scale`), as it does for the rest of the sidecar ([`spline_point_cm`]).
@@ -19,6 +22,17 @@ use tir_core::{Field, Path};
 /// Control points are the drawn points plus curve samples at least this far apart between them,
 /// metres, so the spline follows Tír's curve and the ground under it.
 pub const SPLINE_POINT_SPACING_M: f32 = 100.0;
+
+/// Most control points one push sends, all paths together (`tir_import.py` refuses more, as
+/// `MAX_TOTAL_POINTS`). At the 100 m spacing that is 2000 km of paths.
+pub const MAX_SPLINE_POINTS: usize = 20_000;
+
+/// Metres from the landscape's first vertex for `rel_m` metres from the terrain's corner, on a
+/// side `size_m` long whose height image is `n` texels wide (see the module notes).
+pub fn landscape_m(rel_m: f32, size_m: f32, n: u32) -> f32 {
+    let n = n.max(2) as f32;
+    (rel_m / size_m * n - 0.5) / (n - 1.0) * size_m
+}
 
 /// One path as Landscape Spline data.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -35,7 +49,7 @@ pub struct SplinePath {
 /// One Landscape Spline control point.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SplinePoint {
-    /// Metres from the terrain's corner (Tír x, y).
+    /// Metres from the landscape's first vertex (see the module notes).
     pub pos_m: [f32; 2],
     /// The final terrain's height here, metres.
     pub z_m: f32,
@@ -45,9 +59,16 @@ pub struct SplinePoint {
     pub dir: [f32; 3],
 }
 
-/// The spline data for one drawn path over the final terrain `height`, or `None` for a path
-/// with fewer than two distinct points (nothing for a spline to join).
-pub fn spline_path(id: String, path: &Path, falloff_m: f32, height: &Field) -> Option<SplinePath> {
+/// The spline data for one drawn path over the final terrain `height`, sent as a height image
+/// `vertices` texels wide, or `None` for a path with fewer than two distinct points (nothing for
+/// a spline to join).
+pub fn spline_path(
+    id: String,
+    path: &Path,
+    falloff_m: f32,
+    height: &Field,
+    vertices: u32,
+) -> Option<SplinePath> {
     let c = path.curve();
     if c.len() < 2 {
         return None;
@@ -61,7 +82,7 @@ pub fn spline_path(id: String, path: &Path, falloff_m: f32, height: &Field) -> O
             keep.push(i);
         }
     }
-    let o = height.extent.origin_m;
+    let (o, size) = (height.extent.origin_m, height.extent.size_m);
     let z: Vec<f32> = keep
         .iter()
         .map(|&i| height.sample_world(c[i].pos[0], c[i].pos[1]))
@@ -75,7 +96,10 @@ pub fn spline_path(id: String, path: &Path, falloff_m: f32, height: &Field) -> O
             let slope = if run > 0.0 { (z[b] - z[a]) / run } else { 0.0 };
             let len = (1.0 + slope * slope).sqrt();
             SplinePoint {
-                pos_m: [s.pos[0] - o[0], s.pos[1] - o[1]],
+                pos_m: [
+                    landscape_m(s.pos[0] - o[0], size[0], vertices),
+                    landscape_m(s.pos[1] - o[1], size[1], vertices),
+                ],
                 z_m: z[k],
                 width_m: s.width_m,
                 dir: [s.tangent[0] / len, s.tangent[1] / len, slope / len],
@@ -136,6 +160,18 @@ mod tests {
         })
     }
 
+    /// Texels across the height image in these tests.
+    const N: u32 = 401;
+
+    /// Back from the landscape's frame to metres from the terrain's corner.
+    fn tir_m(u: f32) -> f32 {
+        ((u / 4000.0) * (N - 1) as f32 + 0.5) / N as f32 * 4000.0
+    }
+
+    fn near(a: [f32; 2], b: [f32; 2]) -> bool {
+        (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3
+    }
+
     fn road() -> Path {
         Path {
             name: "Ridge Road".into(),
@@ -148,20 +184,36 @@ mod tests {
     }
 
     #[test]
-    fn points_are_in_the_terrain_frame_on_the_ground() {
+    fn texel_centres_land_on_the_landscape_vertices() {
+        let n = 505;
+        let size = 12_000.0;
+        for i in [0u32, 1, 252, 503, 504] {
+            let tir = (i as f32 + 0.5) / n as f32 * size;
+            let want = i as f32 / (n - 1) as f32 * size;
+            assert!((landscape_m(tir, size, n) - want).abs() < 1e-2, "{i}");
+        }
+        // The middle stays put; the edges move by half a cell at most.
+        assert!((landscape_m(6000.0, size, n) - 6000.0).abs() < 1e-3);
+        let half = 0.5 * size / (n - 1) as f32;
+        assert!((landscape_m(0.0, size, n) + half).abs() < 1e-2);
+    }
+
+    #[test]
+    fn points_are_in_the_landscape_frame_on_the_ground() {
         let h = terrain();
-        let s = spline_path("n1-p0".into(), &road(), 250.0, &h).unwrap();
+        let s = spline_path("n1-p0".into(), &road(), 250.0, &h, N).unwrap();
         assert_eq!((s.id.as_str(), s.name.as_str()), ("n1-p0", "Ridge Road"));
         let (first, end) = (s.points[0], *s.points.last().unwrap());
-        // Relative to the terrain's corner, not the world origin.
-        assert_eq!(first.pos_m, [500.0, 500.0]);
-        assert_eq!(end.pos_m, [2500.0, 800.0]);
+        // Relative to the terrain's corner, not the world origin, in the landscape's frame.
+        let l = |x: f32, y: f32| [landscape_m(x, 4000.0, N), landscape_m(y, 4000.0, N)];
+        assert!(near(first.pos_m, l(500.0, 500.0)), "{:?}", first.pos_m);
+        assert!(near(end.pos_m, l(2500.0, 800.0)));
         // Every drawn point is a control point, at its own width.
-        for (want, w) in [([500.0, 500.0], 20.0), ([1500.0, 900.0], 30.0)] {
+        for (want, w) in [(l(500.0, 500.0), 20.0), (l(1500.0, 900.0), 30.0)] {
             let p = s
                 .points
                 .iter()
-                .find(|p| p.pos_m == want)
+                .find(|p| near(p.pos_m, want))
                 .expect("drawn point");
             assert_eq!(p.width_m, w);
         }
@@ -177,7 +229,7 @@ mod tests {
         }
         for p in &s.points {
             // Heights sit on the final terrain.
-            let (wx, wy) = (p.pos_m[0] + 1000.0, p.pos_m[1] - 500.0);
+            let (wx, wy) = (tir_m(p.pos_m[0]) + 1000.0, tir_m(p.pos_m[1]) - 500.0);
             let ground = 100.0 + 0.05 * wx + 0.02 * wy;
             assert!((p.z_m - ground).abs() < 0.05, "{} vs {ground}", p.z_m);
             // The direction is a unit vector that rises with the ground.
@@ -191,7 +243,7 @@ mod tests {
         // The same path gives the same bytes every time.
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
-            serde_json::to_string(&spline_path("n1-p0".into(), &road(), 250.0, &h).unwrap())
+            serde_json::to_string(&spline_path("n1-p0".into(), &road(), 250.0, &h, N).unwrap())
                 .unwrap()
         );
     }
@@ -199,18 +251,16 @@ mod tests {
     #[test]
     fn size_in_unreal_scales_the_points_from_the_landscape_corner() {
         let h = terrain();
-        let s = spline_path("n1-p0".into(), &road(), 250.0, &h).unwrap();
+        let s = spline_path("n1-p0".into(), &road(), 250.0, &h, N).unwrap();
         let p = s.points[0];
         let corner = [-25_000.0, 40_000.0];
         let real = spline_point_cm(&p, 1.0, corner);
-        assert_eq!(
-            real,
-            [-25_000.0 + 50_000.0, 40_000.0 + 50_000.0, p.z_m * 100.0]
-        );
+        let u = p.pos_m[0] * 100.0;
+        assert_eq!(real, [-25_000.0 + u, 40_000.0 + u, p.z_m * 100.0]);
         let half = spline_point_cm(&p, 0.5, corner);
         assert_eq!(
             half,
-            [-25_000.0 + 25_000.0, 40_000.0 + 25_000.0, p.z_m * 50.0]
+            [-25_000.0 + u * 0.5, 40_000.0 + u * 0.5, p.z_m * 50.0]
         );
     }
 
@@ -219,12 +269,12 @@ mod tests {
         let h = terrain();
         let mut p = road();
         p.points.truncate(1);
-        assert!(spline_path("a".into(), &p, 0.0, &h).is_none());
+        assert!(spline_path("a".into(), &p, 0.0, &h, N).is_none());
         p.points.clear();
-        assert!(spline_path("a".into(), &p, 0.0, &h).is_none());
+        assert!(spline_path("a".into(), &p, 0.0, &h, N).is_none());
         // Two points on top of one another are one.
         p.points = vec![PathPoint::new([1500.0, 0.0], 20.0, 5.0); 2];
-        assert!(spline_path("a".into(), &p, 0.0, &h).is_none());
+        assert!(spline_path("a".into(), &p, 0.0, &h, N).is_none());
     }
 
     /// `tir_import.py` reads Tír's own spline data (scaled for Size in Unreal, placed from the
@@ -234,7 +284,7 @@ mod tests {
     fn python_reads_the_spline_data() {
         let d = std::env::temp_dir().join(format!("tir_ue_spl_{}", std::process::id()));
         crate::write_python_fallback(&d).unwrap();
-        let mut s = spline_path("n1-p0".into(), &road(), 250.0, &terrain()).unwrap();
+        let mut s = spline_path("n1-p0".into(), &road(), 250.0, &terrain(), N).unwrap();
         s.name = "Ridge \"Road\"\nEnd Map".into();
         let json = serde_json::to_string(&vec![s.clone()]).unwrap();
         let p = s.points[1];
@@ -248,11 +298,22 @@ want = [float(v) for v in sys.argv[3].split(",")]
 paths = t.parse_paths(raw, 0.5)
 assert len(paths) == 1 and len(paths[0]["points"]) == len(raw[0]["points"])
 assert t.parse_paths(None) == []
-text = t.spline_t3d(paths[0], (-1000.0, 2000.0), "/Game/M.M:PersistentLevel.Landscape_0", "TirSpline1n0")
+text = t.splines_t3d(paths, (-1000.0, 2000.0), "/Game/M.M:PersistentLevel.Landscape_0")
 assert "bRaiseTerrain=False" in text and "bRaiseTerrain=True" not in text and "LayerName" not in text
-# The name cannot break out of its quoted value.
-assert 'ActorLabel="TirPath Ridge  Road  End Map"' in text, text
-assert text.count("End Map") == 2
+# The name cannot break out of its quoted value; the label set after the import keeps it as typed.
+assert 'ActorLabel="TirPath Ridge  Road End Map"' in text, text
+assert text.count("\nEnd Map") == 1 and text.endswith("\nEnd Map\n")
+assert paths[0]["name"] == 'Ridge "Road"End Map', paths[0]["name"]
+# Accents come off for the T3D text only.
+assert t.t3d_text(u"T\u00edr") == "Tir" and t.t3d_text(u"Rivi\u00e8re") == "Riviere"
+irish = dict(raw[0], name=u"B\u00f3thar na T\u00edre")
+both = t.parse_paths([irish, dict(raw[0], id="n1-p1")])
+assert both[0]["name"] == u"B\u00f3thar na T\u00edre" and both[0]["t3d_name"] == "Bothar na Tire", both[0]["name"]
+two = t.splines_t3d(both, (0.0, 0.0), "/Game/M.M:PersistentLevel.Landscape_0")
+# One level, one actor per path, each under its own short name.
+names = [l.split("Name=")[1] for l in two.splitlines() if "Begin Actor" in l]
+assert len(names) == 2 and len(set(names)) == 2 and all(len(n) <= 17 for n in names), names
+assert two.count("Begin Level") == 1 and 'ActorLabel="TirPath Bothar na Tire"' in two
 assert text.count("Begin Object Class=/Script/Landscape.LandscapeSplineControlPoint") == len(raw[0]["points"])
 loc = [l for l in text.splitlines() if "Location=" in l][1]
 xyz = [float(v.split("=")[1]) for v in loc.strip()[len("Location=("):-1].split(",")]
@@ -266,7 +327,9 @@ def bad(**kw):
 for b in ["x", [1], bad(points=[]), bad(points=raw[0]["points"][:1]), bad(name=3), bad(falloff_m=-1),
           bad(points=[{"pos_m": [0, 0], "z_m": float("nan"), "width_m": 1, "dir": [1, 0, 0]}] * 2),
           bad(points=[{"pos_m": [0], "z_m": 0, "width_m": 1, "dir": [1, 0, 0]}] * 2),
-          bad(points=[{"pos_m": [0, 0], "z_m": 0, "width_m": True, "dir": [1, 0, 0]}] * 2)]:
+          bad(points=[{"pos_m": [0, 0], "z_m": 0, "width_m": True, "dir": [1, 0, 0]}] * 2),
+          bad(points=raw[0]["points"][:1] * (t.MAX_TOTAL_POINTS + 1)),
+          [bad(points=raw[0]["points"][:1] * (t.MAX_TOTAL_POINTS // 2 + 1))[0]] * 2]:
     try:
         t.parse_paths(b)
     except ValueError:
@@ -289,10 +352,61 @@ print("ok")
         }
     }
 
+    /// A push replaces only the spline actors Tír made: one whose owner tag names itself. A
+    /// student's own spline and a copy of Tír's (same tags, new name) stay, and the student's
+    /// selection is cleared only when something is deleted. Plain python3 with a stub editor.
+    #[test]
+    fn python_replaces_only_tirs_own_splines() {
+        let d = std::env::temp_dir().join(format!("tir_ue_own_{}", std::process::id()));
+        crate::write_python_fallback(&d).unwrap();
+        let script = r#"
+import sys, types
+sys.path.insert(0, sys.argv[1])
+import tir_import as t
+class Actor:
+    def __init__(self, name, tags):
+        self.name, self.tags = name, list(tags)
+    def get_name(self):
+        return self.name
+    def get_editor_property(self, k):
+        assert k == "tags"
+        return self.tags
+class Spline(Actor):
+    pass
+class Subsystem:
+    def __init__(self):
+        self.actors, self.cleared = [], 0
+    def get_all_level_actors(self):
+        return list(self.actors)
+    def select_nothing(self):
+        self.cleared += 1
+    def destroy_actor(self, a):
+        self.actors.remove(a)
+sub = Subsystem()
+t.unreal = types.SimpleNamespace(LandscapeSplineActor=Spline, EditorActorSubsystem=Subsystem,
+                                 get_editor_subsystem=lambda cls: sub)
+mine = Spline("TirSabcdefgaab_0", ["TirPath", "TirPathId:n1-p0", "TirPathActor:TirSabcdefgaab_0"])
+copy = Spline("TirSabcdefgaab_1", ["TirPath", "TirPathId:n1-p0", "TirPathActor:TirSabcdefgaab_0"])
+student = Spline("LandscapeSplineActor_3", [])
+other = Actor("TirSabcdefgaac_0", ["TirPath", "TirPathActor:TirSabcdefgaac_0"])
+sub.actors = [student, mine, copy, other]
+assert t.remove_tir_splines() == 1 and sub.cleared == 1
+assert sub.actors == [student, copy, other], [a.name for a in sub.actors]
+# Nothing of Tir's left: nothing deleted, and the selection is left alone.
+assert t.remove_tir_splines() == 0 and sub.cleared == 1
+print("ok")
+"#;
+        let ran = crate::testing::run_python(script, &[d.as_os_str()]);
+        let _ = std::fs::remove_dir_all(&d);
+        if let Some(out) = ran {
+            assert_eq!(out.trim(), "ok");
+        }
+    }
+
     #[test]
     fn the_cheat_sheet_says_splines_are_guides() {
         assert!(splines_section(&[]).is_empty());
-        let s = spline_path("n1-p0".into(), &road(), 250.0, &terrain()).unwrap();
+        let s = spline_path("n1-p0".into(), &road(), 250.0, &terrain(), N).unwrap();
         let text = splines_section(&[s]);
         assert!(text.contains("**Ridge Road**") && text.contains("guides"));
         assert!(text.contains("do not shape or paint the ground"));

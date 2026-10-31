@@ -85,6 +85,10 @@ enum Cmd {
         /// Shrinks the landscape evenly, heights included; default: the project's setting.
         #[arg(long)]
         scale: Option<String>,
+        /// Lay Unreal's basic flat mesh along each drawn path's spline (the project's Road
+        /// meshes setting, for this push).
+        #[arg(long)]
+        road_meshes: bool,
     },
     /// Ask the running Unreal editor for its landscape heights (answered through the bridge;
     /// read with an Unreal Landscape In node or `tir pull-show`).
@@ -372,9 +376,11 @@ fn main() -> Result<()> {
             no_layers,
             starter_material,
             scale,
+            road_meshes,
         } => {
             let mut p = Project::load(&project)?;
             set_scale(&mut p, scale.as_deref())?;
+            p.meta.ue.road_meshes |= road_meshes;
             if let Some(e) = &p.materials_error {
                 eprintln!(
                     "warning: the landscape material could not be read and is left out ({e})"

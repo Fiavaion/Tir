@@ -248,8 +248,15 @@ pub fn build(
         &project.meta.ue.edit_layer,
     );
     imp.scale = project.meta.ue.scale;
-    imp.paths = ue_splines::wired_paths(&graph, out_node, height);
-    let mut warnings = vec![];
+    let (paths, mut warnings) = ue_splines::wired_paths(
+        &graph,
+        &engine.registry,
+        out_node,
+        height,
+        imp.layout.vertices,
+    );
+    imp.spline_meshes = project.meta.ue.road_meshes && !paths.is_empty();
+    imp.paths = paths;
     if opts.layers {
         // A material's layers replace the surface model's; its extra masks still go.
         let images = match &project.materials {
@@ -258,7 +265,7 @@ pub fn build(
                 let w = materials::weights(m, &surface, &cooked, height.data.len());
                 let (spec, left_out) = materials::export(m, dir, &opts.out)?;
                 imp.material = Some(spec);
-                warnings = left_out;
+                warnings.extend(left_out);
                 materials::paint_layers(m, &w, surface)
             }
             None => layers::paint_layers(&graph, engine, &cooked, colour_node, height)?,

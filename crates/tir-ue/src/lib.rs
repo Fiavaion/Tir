@@ -4,7 +4,9 @@
 pub mod bridge;
 pub mod splines;
 pub use bridge::*;
-pub use splines::{SplinePath, SplinePoint, spline_path, spline_point_cm};
+pub use splines::{
+    MAX_SPLINE_POINTS, SplinePath, SplinePoint, landscape_m, spline_path, spline_point_cm,
+};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -110,6 +112,9 @@ pub struct UeImport {
     /// A push without any leaves it out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<SplinePath>,
+    /// Lay Unreal's basic plane along each spline ("Road meshes"). Only written with paths.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spline_meshes: bool,
 }
 
 fn real_size() -> f32 {
@@ -222,6 +227,7 @@ pub fn plan_import(
         layers: Vec::new(),
         material: None,
         paths: Vec::new(),
+        spline_meshes: false,
     }
 }
 
