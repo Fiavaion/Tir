@@ -1,0 +1,46 @@
+{
+ "name": "Drawn River",
+ "description": "A river drawn as a line across rolling hills: it winds down the valley it has cut along the line, with a floodplain and banks that vary along its length.",
+ "extent": 10000,
+ "output": "rivers",
+ "camera": {"pitch": 30, "yaw": 90, "distance": 0.85},
+ "sun": {"altitude": 30, "azimuth": 300, "haze": 1.0},
+ "nodes": {
+  "line": ["path", {
+   "profile": "Channel", "edge_m": 150, "roughness": 0.4, "roughness_size_m": 500, "seed": 5,
+   "paths": [
+    {"name": "River", "points": [[5000, 9700, 80, 0], [4300, 8700, 80, 0], [4500, 7600, 80, 0], [5600, 6800, 80, 0], [5700, 5700, 80, 0], [4600, 4800, 80, 0], [4300, 3700, 80, 0], [5300, 2800, 80, 0], [5600, 1700, 80, 0], [4900, 800, 80, 0], [4800, 100, 80, 0]]}
+   ]}],
+  "hills": ["fractal_noise", {"scale": 2000, "height": 70, "octaves": 5, "seed": 9}],
+  "tilt": ["slope_ramp", {"rise": 300, "angle": 90}],
+  "land": ["blend", {"mode": "add"}],
+  "erosion": ["erosion", {"age": 80000, "strength": 0.5, "smoothing": 0.4, "talus": 35, "deposition": 0.4, "detail": 0.7}],
+  "fine": ["fractal_noise", {"height": 4, "octaves": 4, "scale": 150, "seed": 21}],
+  "detail": ["blend", {"mode": "add"}],
+  "rivers": ["rivers", {"min_area": 6, "width": 45, "depth": 5, "valley": 0.6, "fill": 0.85, "guide_depth": 70, "guide_width": 900, "guide_strength": 1}],
+  "colour": ["surface_colour", {"biome": "temperate", "variation": 1.0}]
+ },
+ "wires": [
+  ["hills", 0, "land", 0],
+  ["tilt", 0, "land", 1],
+  ["land", 0, "erosion", 0],
+  ["erosion", 0, "detail", 0],
+  ["fine", 0, "detail", 1],
+  ["detail", 0, "rivers", 0],
+  ["line", 1, "rivers", 1],
+  ["rivers", 0, "colour", 0],
+  ["erosion", 1, "colour", 1],
+  ["erosion", 3, "colour", 2]
+ ],
+ "promoted": [
+  {"node": "hills", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."},
+  {"node": "hills", "param": "height", "label": "Hill height", "min": 50, "max": 500, "unit": "Metres", "help": "How high the hills rise around the river."},
+  {"node": "rivers", "param": "guide_depth", "label": "Valley depth", "min": 0, "max": 150, "unit": "Metres", "help": "How deep the river's valley is cut along the line you drew."},
+  {"node": "rivers", "param": "guide_width", "label": "Valley width", "min": 100, "max": 2500, "unit": "Metres", "help": "How wide the valley along the line is."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 20000, "max": 600000, "unit": "Years", "help": "How long rain and streams have worked on the hills."}
+ ],
+ "lesson": {"title": "Drawn River: water still runs downhill", "steps": [
+  {"kind": "modify", "prompt": "Real rivers sit in valleys they have cut over thousands of years. Deepen the valley along your line: set Guide depth on Rivers to 100 m or more.", "hints": ["Guide depth is on the Rivers node.", "Drag it to 100 m."], "check": ["rivers", "guide_depth", 100, null], "solution": 100},
+  {"kind": "modify", "prompt": "Give the river room to swing across a wide floor: set Guide width on Rivers to 1200 m or more.", "hints": ["Guide width is on the Rivers node.", "Drag it to 1200 m."], "check": ["rivers", "guide_width", 1200, null], "solution": 1200},
+  {"kind": "predict", "prompt": "Rivers gets its Guide from the Path's Mask, so the river follows the line you drew. What happens if you disconnect that Guide wire?", "options": ["The river finds its own way down the hills, along the lowest ground instead of your line", "The river dries up", "The river still follows your line exactly"], "answer": 0, "explain": "The guide works by cutting a valley along your line before the water is routed. Water still only ever runs downhill: it follows your line because that valley is now the lowest ground. Without the guide there is no valley, so the water gathers in the hollows the hills already have and the river takes its own course.", "disconnect": ["line", 1, "rivers", 1]}]}
+}

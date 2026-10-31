@@ -89,7 +89,10 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   `lake_depth` (m): hollows a river passes through fill as lakes up to this depth (default
   30); a deeper hollow keeps a lake that deep on its floor and the river cuts a gorge through
   the rim down to it. 2–6 for streams with small ponds, 200–300 for a loch or ribbon lake in a
-  deep glacial basin.
+  deep glacial basin. In 1 `guide` takes a Mask only (a path's out 1, a paint_mask; never a
+  height): a valley `guide_depth` m deep and `guide_width` m wide is cut along it, as deep as
+  it drains, and the river follows it downhill. "A river here": path mask → rivers guide,
+  `guide_depth` 40–100 so it holds against the hills it crosses.
 - **sea**: `level` in metres; `shore` is the beach width mask. Wire rivers' `water` (out 1)
   into its second input so river and sea water join.
 - **strata**: `thickness` 9–12 badlands, 22–45 mesas, 50–60 dolomite walls; `contrast` 0.8–0.9

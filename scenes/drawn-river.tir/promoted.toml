@@ -1,0 +1,44 @@
+[[sliders]]
+node = 2
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."
+
+[[sliders]]
+node = 2
+param = "height"
+label = "Hill height"
+min = 50.0
+max = 500.0
+unit = "Metres"
+help = "How high the hills rise around the river."
+
+[[sliders]]
+node = 8
+param = "guide_depth"
+label = "Valley depth"
+min = 0.0
+max = 150.0
+unit = "Metres"
+help = "How deep the river's valley is cut along the line you drew."
+
+[[sliders]]
+node = 8
+param = "guide_width"
+label = "Valley width"
+min = 100.0
+max = 2500.0
+unit = "Metres"
+help = "How wide the valley along the line is."
+
+[[sliders]]
+node = 5
+param = "age"
+label = "Erosion age"
+min = 20000.0
+max = 600000.0
+unit = "Years"
+help = "How long rain and streams have worked on the hills."

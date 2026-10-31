@@ -310,6 +310,14 @@ A big river in a deep gorge through forested uplands: a wide green river at the 
 
 **Notice / try this:** Solo the nodes one by one. The gorge is carved by a cutter shape, not by the river, so it is deep along its length.
 
+#### Drawn River (`drawn-river`)
+
+![Drawn River](../../scenes/thumbs/drawn-river.jpg)
+
+A river drawn as a line across rolling hills: it winds down the valley it has cut along the line, with a floodplain and banks that vary along its length.
+
+**Notice / try this:** Select the `path` and drag its points: the valley and the river follow. Then drag a point so the line climbs a hill. The river never runs uphill. It follows your line where the line runs downhill and finds its own way where it cannot.
+
 ### Temperate and tropical
 
 #### Rolling Farmland (`rolling-farmland`)

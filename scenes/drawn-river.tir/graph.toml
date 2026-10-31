@@ -1,0 +1,182 @@
+next_id = 10
+output = 8
+
+[[nodes]]
+id = 1
+type = "path"
+pos = [40.0, 100.0]
+
+[nodes.params]
+profile = "Channel"
+edge_m = 150
+roughness = 0.4
+roughness_size_m = 500
+seed = 5
+
+[[nodes.params.paths.path]]
+name = "River"
+points = "5000,9700,80,0 4300,8700,80,0 4500,7600,80,0 5600,6800,80,0 5700,5700,80,0 4600,4800,80,0 4300,3700,80,0 5300,2800,80,0 5600,1700,80,0 4900,800,80,0 4800,100,80,0"
+
+[[nodes]]
+id = 2
+type = "fractal_noise"
+pos = [40.0, 320.0]
+
+[nodes.params]
+scale = 2000
+height = 70
+octaves = 5
+seed = 9
+
+[[nodes]]
+id = 3
+type = "slope_ramp"
+pos = [40.0, 540.0]
+
+[nodes.params]
+rise = 300
+angle = 90
+
+[[nodes]]
+id = 4
+type = "blend"
+pos = [300.0, 100.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 5
+type = "erosion"
+pos = [300.0, 320.0]
+
+[nodes.params]
+age = 80000
+strength = 0.5
+smoothing = 0.4
+talus = 35
+deposition = 0.4
+detail = 0.7
+
+[[nodes]]
+id = 6
+type = "fractal_noise"
+pos = [300.0, 540.0]
+
+[nodes.params]
+height = 4
+octaves = 4
+scale = 150
+seed = 21
+
+[[nodes]]
+id = 7
+type = "blend"
+pos = [560.0, 100.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 8
+type = "rivers"
+pos = [560.0, 320.0]
+
+[nodes.params]
+min_area = 6
+width = 45
+depth = 5
+valley = 0.6
+fill = 0.85
+guide_depth = 70
+guide_width = 900
+guide_strength = 1
+
+[[nodes]]
+id = 9
+type = "surface_colour"
+pos = [560.0, 540.0]
+
+[nodes.params]
+biome = "temperate"
+variation = 1.0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 4
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 4
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 5
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 7
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 0
+[wires.to]
+node = 7
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 8
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 1
+[wires.to]
+node = 8
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 1
+[wires.to]
+node = 9
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 3
+[wires.to]
+node = 9
+pin = 2

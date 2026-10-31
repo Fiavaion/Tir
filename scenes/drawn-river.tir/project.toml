@@ -1,0 +1,24 @@
+format = 1
+name = "Drawn River"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "A river drawn as a line across rolling hills: it winds down the valley it has cut along the line, with a floodplain and banks that vary along its length."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [10000.0, 10000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 90.0
+pitch = 30.0
+distance = 0.85
+sun_altitude = 30.0
+sun_azimuth = 300.0
+haze = 1.0

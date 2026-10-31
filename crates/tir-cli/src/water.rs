@@ -152,12 +152,16 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
     let mut mask = None;
     if let Some(id) = rivers_node {
         mask = Some(cook(id, 2)?);
-        let wire = p.graph.inputs_of(id).find(|wi| wi.to.pin == 0).copied();
-        if let Some(wire) = wire {
+        let wire_in = |pin: u16| p.graph.inputs_of(id).find(|wi| wi.to.pin == pin).copied();
+        if let Some(wire) = wire_in(0) {
             let input = cook(wire.from.node, wire.from.pin as usize)?;
+            let guide = match wire_in(1) {
+                Some(g) => Some(cook(g.from.node, g.from.pin as usize)?),
+                None => None,
+            };
             let schema = engine.registry.schema("rivers").context("rivers schema")?;
             let params = schema.normalise_params(&p.graph.nodes[&id].params);
-            let r = tir_nodes::simulate::rivers::rivers_with(&input, &params);
+            let r = tir_nodes::simulate::rivers::rivers_with(&input, guide.as_ref(), &params);
             courses(&r, &input, &ground, mpp, &mut rep);
         }
     }

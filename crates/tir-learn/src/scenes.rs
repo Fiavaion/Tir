@@ -92,6 +92,7 @@ scenes! {
         "atoll-lagoon" => "Atoll Lagoon",
         "coastal-dunes" => "Coastal Dunes",
         "river-gorge" => "River Gorge",
+        "drawn-river" => "Drawn River",
     ],
     "Temperate and tropical": [
         "rolling-farmland" => "Rolling Farmland",

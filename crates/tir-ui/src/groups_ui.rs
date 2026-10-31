@@ -547,6 +547,16 @@ fn node_label(core: &Core, n: NodeId) -> String {
         .unwrap_or_else(|| "?".into())
 }
 
+/// Whether input `p` takes only a Mask (a Height wired in is refused, not scaled to 0–1).
+pub(crate) fn mask_only(core: &Core, p: PinRef) -> bool {
+    core.graph()
+        .nodes
+        .get(&p.node)
+        .and_then(|n| core.registry.schema(&n.type_id))
+        .and_then(|s| s.inputs.get(p.pin as usize))
+        .is_some_and(|x| x.mask_only)
+}
+
 /// Name and kind of a pin on a node.
 pub(crate) fn pin_info(core: &Core, p: PinRef, input: bool) -> (String, DataKind) {
     core.graph()

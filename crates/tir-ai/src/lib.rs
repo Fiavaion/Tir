@@ -358,7 +358,12 @@ pub fn library_prompt(registry: &Registry) -> String {
             .enumerate()
             .map(|(i, p)| {
                 let opt = if p.optional { "?" } else { "" };
-                format!("{i}:{}{}{opt}", p.name, kind_tag(p.kind))
+                let kind = if p.mask_only {
+                    "(Mask only)".into()
+                } else {
+                    kind_tag(p.kind)
+                };
+                format!("{i}:{}{kind}{opt}", p.name)
             })
             .collect();
         let outs: Vec<String> = s
@@ -657,7 +662,7 @@ Each edit is one of:\n\
   {{\"op\":\"output\",\"node\":\"<id or alias>\"}}\n\
   {{\"op\":\"group\",\"name\":\"<name>\",\"nodes\":[\"<id or alias>\", ...],\"entry\":\"<id>.<input pin>\",\"exit\":\"<id>.<output pin>\"}}\n\
   {{\"op\":\"ungroup\",\"group\":<group id>}}\n\
-Rules: groups only label nodes for the student (entry is where the land underneath goes in, exit is the group's result); they never change the terrain. Existing nodes are referred to by their numeric id as a string (\"5\"). New nodes get an alias you choose (\"e1\") and may be referred to by it in later edits of the same reply. An input pin holds one wire; wiring to a busy pin replaces the wire. Pins carry Height (untagged in the library), Mask, Colour or Direction; a wire must join pins of the same kind, except that a Height may go into a Mask input. A Direction (from a path's out 2) says which way the land runs and goes only into a Direction input. Parameters are world units (metres, degrees, years), never pixels. Only use node types and parameter names from the library. To answer a question without changing anything, return an empty edits list. If the request is impossible with these nodes, say so in \"say\" and return no edits.\n\
+Rules: groups only label nodes for the student (entry is where the land underneath goes in, exit is the group's result); they never change the terrain. Existing nodes are referred to by their numeric id as a string (\"5\"). New nodes get an alias you choose (\"e1\") and may be referred to by it in later edits of the same reply. An input pin holds one wire; wiring to a busy pin replaces the wire. Pins carry Height (untagged in the library), Mask, Colour or Direction; a wire must join pins of the same kind, except that a Height may go into a Mask input (not one tagged Mask only). A Direction (from a path's out 2) says which way the land runs and goes only into a Direction input. Parameters are world units (metres, degrees, years), never pixels. Only use node types and parameter names from the library. To answer a question without changing anything, return an empty edits list. If the request is impossible with these nodes, say so in \"say\" and return no edits.\n\
 Terrain practice: keep the base shape low in detail; erosion (type erosion) is what makes land look real, and fine noise goes after erosion; surface_colour takes the erosion's flow (out 1) and deposit (out 3) pins; rivers go after erosion; strata hardness goes into erosion's hardness input; sea needs a level and the viewport draws it.\n\
 {voice}\n\n\
 The project is {extent_m} m across.{}\n\n\
@@ -1169,8 +1174,7 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
                     .inputs
                     .get(*input as usize)
                     .ok_or_else(|| anyhow!("{} has no input {input}", sb.type_id))?;
-                if po.kind != pi.kind && !(po.kind == DataKind::Height && pi.kind == DataKind::Mask)
-                {
+                if !pi.accepts(po.kind) {
                     out.warnings.push(format!(
                         "{}.{} is {:?} but {}.{} wants {:?}",
                         sa.type_id, po.name, po.kind, sb.type_id, pi.name, pi.kind
@@ -1320,11 +1324,7 @@ fn check_structure(g: &Graph, registry: &Registry) -> Result<()> {
                         .and_then(|f| registry.schema(&f.type_id))
                         .and_then(|s| s.outputs.get(w.from.pin as usize))
                         .map(|o| o.kind);
-                    let ok = match from_kind {
-                        Some(k) if k == pin.kind => true,
-                        Some(DataKind::Height) if pin.kind == DataKind::Mask => true,
-                        _ => false,
-                    };
+                    let ok = from_kind.is_some_and(|k| pin.accepts(k));
                     if !ok {
                         bail!(
                             "wire {}.{} -> {}.{} carries {:?} but input `{}` of {} needs {:?}",
@@ -1793,6 +1793,32 @@ mod tests {
             "{:?}",
             p.warnings
         );
+    }
+
+    /// Rivers' Guide takes a Mask only: the library says so, a path's mask plans, and a height
+    /// or a direction into it is refused.
+    #[test]
+    fn a_plan_wires_only_a_mask_into_the_river_guide() {
+        let reg = tir_nodes::shared_registry();
+        assert!(library_prompt(&reg).contains("1:guide(Mask only)?"));
+        let mut g = Graph::new();
+        let path = g.add_node(
+            "path",
+            reg.schema("path").unwrap().default_params(),
+            [0.0; 2],
+        );
+        let reply = |out: u16| {
+            parse_reply(&format!(
+                r#"{{"say":"","edits":[{{"op":"add","id":"h","type":"fractal_noise","params":{{}}}},{{"op":"add","id":"r","type":"rivers","params":{{}}}},{{"op":"wire","from":"h","out":0,"to":"r","input":0}},{{"op":"wire","from":"{}","out":{out},"to":"r","input":1}}]}}"#,
+                path.0
+            ))
+            .unwrap()
+        };
+        let ok = plan(&reply(1).edits, &g, &reg).unwrap();
+        assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
+        for out in [0, 2] {
+            assert!(plan(&reply(out).edits, &g, &reg).is_err(), "path out {out}");
+        }
     }
 
     #[test]

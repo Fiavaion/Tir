@@ -252,11 +252,12 @@ impl Engine {
                     .and_then(|v| v.get(w.from.pin as usize))
                     .cloned();
                 if let Some(v) = up {
-                    let want = schema.inputs[pin].kind;
-                    inputs[pin] =
-                        Some(v.coerce(want).ok_or_else(|| {
-                            CookError::WrongType(schema.inputs[pin].name.clone())
-                        })?);
+                    let want = &schema.inputs[pin];
+                    let wrong = || CookError::WrongType(want.name.clone());
+                    if !want.accepts(v.kind()) {
+                        return Err(wrong());
+                    }
+                    inputs[pin] = Some(v.coerce(want.kind).ok_or_else(wrong)?);
                 }
             }
             for (i, pin) in schema.inputs.iter().enumerate() {
