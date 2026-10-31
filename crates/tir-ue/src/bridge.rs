@@ -127,16 +127,27 @@ pub fn read_landscape_sidecar(dir: &Path) -> Result<LandscapeSidecar> {
 
 pub const BRIDGE_SCRIPT: &str = include_str!("tir_bridge.py");
 
+#[cfg(not(test))]
+fn default_bridge_root() -> PathBuf {
+    let home = std::env::var("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    home.join("Documents").join("Tir").join("Bridge")
+}
+
+/// This crate's tests never reach the owner's bridge folder.
+#[cfg(test)]
+fn default_bridge_root() -> PathBuf {
+    std::env::temp_dir()
+        .join(format!("tir-ue-tests-{}", std::process::id()))
+        .join("Bridge")
+}
+
 /// `~/Documents/Tir/Bridge/<layer>` (or `$TIR_BRIDGE_DIR/<layer>` for tests).
 pub fn bridge_dir(layer: &str) -> PathBuf {
     let root = std::env::var("TIR_BRIDGE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| std::env::temp_dir());
-            home.join("Documents").join("Tir").join("Bridge")
-        });
+        .unwrap_or_else(|_| default_bridge_root());
     let slug: String = layer
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
@@ -279,6 +290,12 @@ mod tests {
         assert!(BRIDGE_SCRIPT.contains("process_pull"));
         assert!(bridge_dir("Tir").ends_with("Tir"));
         assert!(bridge_dir("my layer").ends_with("my-layer"));
+        if std::env::var_os("TIR_BRIDGE_DIR").is_none() {
+            assert!(
+                bridge_dir("Tir").starts_with(std::env::temp_dir()),
+                "tests never use the owner's bridge folder"
+            );
+        }
         let d = std::env::temp_dir().join(format!("tir-bridge-s-{}", std::process::id()));
         let p = write_bridge_scripts(&d).unwrap();
         assert!(p.exists() && d.join("tir_import.py").exists());

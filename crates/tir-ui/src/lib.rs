@@ -8,6 +8,7 @@ mod learn;
 mod masks_ui;
 mod materials_ui;
 mod paint_ui;
+mod palette;
 mod panels;
 mod path_ui;
 mod picker;
@@ -103,12 +104,28 @@ impl Mode {
     }
 }
 
-/// Per-user settings, kept outside any project (~/Documents/Tir/settings.toml).
-pub(crate) fn settings_path() -> PathBuf {
+/// The app's own folder, ~/Documents/Tir: the settings file, the Recipes and Scenes it writes
+/// out, and My Presets.
+#[cfg(not(test))]
+pub(crate) fn tir_home() -> PathBuf {
     let home = std::env::var("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
-    home.join("Documents").join("Tir").join("settings.toml")
+    home.join("Documents").join("Tir")
+}
+
+/// In tests, a folder of this test run's own in the system's temporary folder, so no test
+/// ever reads or rewrites the owner's settings, recent list, Recipes, Scenes or presets.
+#[cfg(test)]
+pub(crate) fn tir_home() -> PathBuf {
+    std::env::temp_dir()
+        .join(format!("tir-ui-tests-{}", std::process::id()))
+        .join("Tir")
+}
+
+/// Per-user settings, kept outside any project (~/Documents/Tir/settings.toml).
+pub(crate) fn settings_path() -> PathBuf {
+    tir_home().join("settings.toml")
 }
 
 /// Read the settings file as a TOML table; a missing or malformed file reads as empty.
@@ -218,6 +235,9 @@ pub struct Core {
     pub project: Project,
     pub registry: Arc<Registry>,
     pub selected: Option<NodeId>,
+    /// The palette's Select tool was chosen while this Paint Mask or Path was selected: its
+    /// brush or path editor is put away until another tool is chosen or another node selected.
+    pub(crate) tool_put_away: Option<NodeId>,
     pub solo: Option<NodeId>,
     /// A node a lesson points at ("Show me the node"); stays until something replaces it.
     pub highlight: Option<NodeId>,
@@ -421,6 +441,7 @@ impl Core {
             project,
             registry,
             selected: None,
+            tool_put_away: None,
             solo: None,
             highlight: None,
             hovered: None,
@@ -695,6 +716,7 @@ impl Core {
     pub fn load_project(&mut self, p: Project) {
         self.project = p;
         self.selected = None;
+        self.tool_put_away = None;
         self.solo = None;
         self.highlight = None;
         self.hovered = None;
@@ -771,6 +793,8 @@ pub struct TirApp {
     paint: paint_ui::PaintState,
     /// The Path editor.
     paths: path_ui::PathState,
+    /// The viewport's tool palette.
+    palette: palette::PaletteState,
     /// Cook again at full size although nothing changed: a stroke's or a dragged point's quick
     /// low-resolution look is showing and the edit was cancelled.
     force_cook: bool,
@@ -848,6 +872,7 @@ impl TirApp {
             confirm_replace: None,
             paint: paint_ui::PaintState::default(),
             paths: path_ui::PathState::default(),
+            palette: palette::PaletteState::default(),
             force_cook: false,
         };
         app.learn.reload(&app.core.project);
@@ -1464,6 +1489,7 @@ impl eframe::App for TirApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_shortcuts(&ctx);
+        palette::begin_frame(&ctx, &mut self.core, &mut self.paint, &mut self.palette);
         self.step_replay(&ctx);
         self.poll_cook(&ctx);
         unreal::tick(self, &ctx);
@@ -1556,6 +1582,13 @@ impl eframe::App for TirApp {
                         path_ui::standard_hint(ui, &self.core, resp.rect);
                     }
                 }
+                palette::show(
+                    ui,
+                    resp.rect,
+                    &mut self.core,
+                    &mut self.paint,
+                    &mut self.palette,
+                );
             });
         panels::build_window(self, &ctx);
         unreal::window(self, &ctx);
@@ -1636,14 +1669,7 @@ pub fn refresh_shipped(
 }
 
 pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
-    let home = std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
-    let dir = home
-        .join("Documents")
-        .join("Tir")
-        .join("Scenes")
-        .join(format!("{slug}.tir"));
+    let dir = tir_home().join("Scenes").join(format!("{slug}.tir"));
     if let Some(kept) = refresh_shipped(&dir, |d| tir_learn::build_scene(slug, d).map(|_| ()))? {
         // The student's changed copy stays reachable from File > Open Recent and the picker.
         recent::remember(&kept);
@@ -1653,14 +1679,7 @@ pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
 
 /// Write a Recipe into ~/Documents/Tir/Recipes/<slug>.tir and load it.
 pub fn open_recipe(slug: &str) -> anyhow::Result<Project> {
-    let home = std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
-    let dir = home
-        .join("Documents")
-        .join("Tir")
-        .join("Recipes")
-        .join(format!("{slug}.tir"));
+    let dir = tir_home().join("Recipes").join(format!("{slug}.tir"));
     if let Some(kept) = refresh_shipped(&dir, |d| tir_learn::build_recipe(slug, d).map(|_| ()))? {
         // The student's changed copy stays reachable from File > Open Recent and the picker.
         recent::remember(&kept);
@@ -2068,6 +2087,29 @@ mod settings_tests {
             mode_from(&read_settings(&p)),
             mode_from(&SAMPLE.parse().unwrap())
         );
+    }
+
+    #[test]
+    fn tests_never_touch_the_owners_documents_folder() {
+        let real = std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap()
+            .join("Documents")
+            .join("Tir");
+        for p in [tir_home(), settings_path(), crate::presets::presets_root()] {
+            assert!(!p.starts_with(&real), "{} is the owner's", p.display());
+            assert!(p.starts_with(std::env::temp_dir()), "{}", p.display());
+        }
+        // Changing the mode writes the test run's own settings, never the owner's.
+        let before = std::fs::read(real.join("settings.toml")).ok();
+        let mut core = Core::new(
+            Project::new("t"),
+            tir_nodes::shared_registry(),
+            Mode::Learning,
+        );
+        core.set_mode(Mode::Advanced);
+        assert_eq!(std::fs::read(real.join("settings.toml")).ok(), before);
+        assert!(settings_path().is_file());
     }
 
     #[test]

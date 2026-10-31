@@ -103,11 +103,13 @@ Every Recipe has three lessons. Every Scene has one short lesson on the landform
 - **Modify.** A task such as "Make the hills about twice as tall". The student changes the graph or a slider until the check passes. A hint ladder shows hints one at a time. **Show me the node** points to the right node.
 - **Wire it up.** Tír removes all the wires. The student reconnects them. Tír compares the result with the original and shows a match percentage. Any wiring that gives the same result counts. **Give up: restore the wires** is always there.
 
-Lessons never block the canvas. A student can hide them with **I know this ✕** and bring them back with **Show lessons**. Lessons appear only in Learning mode.
+Lessons never block the canvas. A student can hide them with **I know this ✕** and bring them back with **Show lessons**. Lessons appear only in Learning mode, except the [Advanced lessons](#advanced-mode), which appear in Advanced mode too.
 
 ### Writing or checking lessons
 
-A lesson is a TOML file in the project's `lessons` folder, for example `01-predict.toml`. Each file has a `title` and a list of `[[steps]]`. A step is `predict`, `modify` or `wire`.
+A lesson is a TOML file in the project's `lessons` folder, for example `01-predict.toml`. Each file has a `title` and a list of `[[steps]]`. A step is `predict`, `modify` or `wire`. Add `advanced = true` under the title for a lesson that needs Advanced mode's tools, so it shows in Advanced mode as well.
+
+Put predict steps after the modify steps. A prediction's change stays made, so a later task can end up changing nothing (a Stretch slider after its Direction wire was taken away, say); `tir lesson-check` fails a lesson where that happens.
 
 To check that lessons still match the graph:
 
@@ -163,6 +165,41 @@ Each Scene's lesson, and the sliders it opens with in the Simple view.
 | Terraced Hills | Steps made by people | Step height, Hill height, Flattest terraced slope, Erosion age |
 | Tundra Lakes | Water with nowhere to go | Relief, Hollow size, Erosion age |
 | Wadi Canyon | Flash floods in the desert | Wadi width, Rock layer thickness, Erosion age, Plateau tilt |
+
+## Advanced mode
+
+Advanced mode is for students who can already read a graph (after Session 5). It adds groups, masks, the Outliner, Paint Mask, Paths and the viewport's tool palette. The student chapter is [Advanced mode](advanced-mode.md).
+
+### What to teach, in order
+
+1. **Presets.** "Start from this" copies a Recipe or Scene, so students can experiment without fear. **Save as My Preset** lets a student keep a good start and reuse it, or add it to another project as a group (right-click the canvas, **Scenes…**).
+2. **Groups.** A group names a job ("the erosion"). Ask students to group a Scene's graph into three or four jobs and name them; the terrain does not change, which is a good check that grouping is only organising.
+3. **Masks.** "Where does this happen?" is the question a mask answers. Start with Height Select (snow, a tree line, a shoreline), then Slope Select (cliffs), then a painted mask. Point out that a mask is a real Layer With Mask node they can open and read.
+4. **The Outliner.** Show is "what does the land look like without this group?"; Solo is "what does this group make on its own?"; Lock protects a finished part. Students who compare Show on and off can explain what each group contributes.
+5. **Paint Mask and Paths.** Hand-drawn input is where students meet the difference between pixels and the world: a brush radius and a path width are metres on the ground, so a mask painted at the preview size is still sharp in a large build.
+6. **Direction.** A drawn line can tell noise which way to run. Compare a steered range (Stretch 4 or more) with Stretch 1 and ask why real ranges have ridges and valleys along their length (folding and faulting).
+
+### The tool palette
+
+The palette sits at the right of the viewport in Advanced mode: Select (V), Paint (B), Erase (E), Smooth (S) and Path (P), with [ and ] for the brush size. The keys work only when no text box has the keyboard. If a student picks a tool with nothing to work on, Tír selects the last Paint Mask or Path they used, or offers to add one, and says so in the status bar. Brush size is saved with the project but is not an undo step; strokes and path points are undo steps.
+
+### Advanced lessons
+
+Two lesson projects practise these tools. They are in Tír's source, in `lessons/advanced/`. Copy them to the lab machines and open them with **File ▸ Open…**. Their lessons show in Advanced mode (in Learning mode they show with a note to switch).
+
+| Project | Lesson | Steps |
+|---|---|---|
+| `mask-a-group.tir` | Mask a group | Find the group's mask in the Outliner; move where it applies (Height Select From); soften its edge; invert it; predict what bypassing the erosion inside the group does |
+| `draw-a-range.tir` | Draw a range | Bend the drawn line with the Path tool and roughen the crest; comb the peaks along the line (Stretch); predict what the Plateau profile does |
+
+Check them after any change with `tir lesson-check lessons/advanced/mask-a-group.tir --require`.
+
+### Things students get stuck on
+
+- **"Painting does nothing."** The brush paints the selected Paint Mask, and the mask does nothing until it is wired into a Mask pin. The palette's offer adds the node but does not wire it.
+- **"I can't change it."** The node or its group is locked in the Outliner. Locked things can still be selected, shown, hidden and soloed.
+- **"The view will not turn."** A tool is active, so the left button paints or draws. Press V (Select), or hold Alt and drag.
+- **"My mask shows a hard line."** Raise the group's Edge softness, in metres.
 
 ## Classroom setup
 

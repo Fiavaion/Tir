@@ -141,38 +141,73 @@ pub(crate) fn show_cook_result(rev: u64, cooked_rev: u64, live: bool, editing: b
     rev >= cooked_rev && (!live || editing)
 }
 
-/// Where a tool's panel was drawn, and in which pass, kept in egui's memory.
-fn panel_id() -> egui::Id {
-    egui::Id::new("tir-tool-panel")
+/// The panels drawn over the viewport, whose presses never reach the terrain: the selected
+/// tool's settings (at the left) and the tool palette (at the right).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Panel {
+    Tool,
+    Palette,
 }
 
-/// True when screen position `pos` is on the tool panel drawn this pass or the last: a press
-/// there (on a label, the swatch or the panel's background) is not a press on the terrain.
+impl Panel {
+    const ALL: [Panel; 2] = [Panel::Tool, Panel::Palette];
+
+    /// Where the panel was drawn, and in which pass, kept in egui's memory.
+    fn id(self) -> egui::Id {
+        egui::Id::new(("tir-tool-panel", self as u8))
+    }
+}
+
+/// True when screen position `pos` is on a panel over the viewport drawn this pass or the
+/// last: a press there (on a label, the swatch or the panel's background) is not a press on
+/// the terrain.
 pub(crate) fn on_panel(ctx: &egui::Context, pos: Pos2) -> bool {
     let now = ctx.cumulative_pass_nr();
-    ctx.data(|d| d.get_temp::<(u64, Rect)>(panel_id()))
-        .is_some_and(|(pass, r)| pass + 1 >= now && r.contains(pos))
+    Panel::ALL.iter().any(|p| {
+        ctx.data(|d| d.get_temp::<(u64, Rect)>(p.id()))
+            .is_some_and(|(pass, r)| pass + 1 >= now && r.contains(pos))
+    })
+}
+
+/// Where `panel` was last drawn (for tests that press on it).
+#[cfg(test)]
+pub(crate) fn drawn_rect(ctx: &egui::Context, panel: Panel) -> Option<Rect> {
+    ctx.data(|d| d.get_temp::<(u64, Rect)>(panel.id()))
+        .map(|(_, r)| r)
 }
 
 /// Where the tool panel was last drawn (for tests that press on it).
 #[cfg(test)]
 pub(crate) fn panel_rect(ctx: &egui::Context) -> Option<Rect> {
-    ctx.data(|d| d.get_temp::<(u64, Rect)>(panel_id()))
-        .map(|(_, r)| r)
+    drawn_rect(ctx, Panel::Tool)
 }
 
-/// A panel over the viewport, below its own toolbar, with dark widgets whatever the theme.
-/// Where it is drawn is remembered (see [`on_panel`]), so pressing on it never reaches the
-/// terrain under it.
+/// The selected tool's panel over the viewport (see [`overlay`]).
 pub(crate) fn overlay_panel(ui: &mut egui::Ui, rect: Rect, add: impl FnOnce(&mut egui::Ui)) {
+    overlay(ui, rect, Panel::Tool, add);
+}
+
+/// A panel over the viewport, below its own toolbar, with dark widgets whatever the theme: the
+/// tool panel at the left, the palette at the right. Where it is drawn is remembered (see
+/// [`on_panel`]), so pressing on it never reaches the terrain under it.
+pub(crate) fn overlay(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    panel: Panel,
+    add: impl FnOnce(&mut egui::Ui),
+) {
     let area = Rect::from_min_max(
         rect.left_top() + egui::vec2(8.0, 48.0),
         rect.right_bottom() - egui::vec2(8.0, 40.0),
     );
+    let align = match panel {
+        Panel::Tool => egui::Align::Min,
+        Panel::Palette => egui::Align::Max,
+    };
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(area)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
+            .layout(egui::Layout::top_down(align)),
     );
     child.style_mut().visuals = egui::Visuals::dark();
     let shown = egui::Frame::new()
@@ -184,7 +219,7 @@ pub(crate) fn overlay_panel(ui: &mut egui::Ui, rect: Rect, add: impl FnOnce(&mut
         .rect;
     let ctx = ui.ctx();
     let pass = ctx.cumulative_pass_nr();
-    ctx.data_mut(|d| d.insert_temp(panel_id(), (pass, shown)));
+    ctx.data_mut(|d| d.insert_temp(panel.id(), (pass, shown)));
 }
 
 /// A cook result has arrived (revision `rev`, a quick cook when `live`; the app has shown

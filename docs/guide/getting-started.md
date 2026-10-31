@@ -48,10 +48,11 @@ When you open a Recipe or Scene, Tír saves a copy in `Documents/Tir/Recipes` or
 
 ## 3. Learning mode and Standard mode
 
-Tír has two modes. The button at the right of the menu bar shows the mode you are in. Click it to switch. You can also use **View ▸ Mode**.
+Tír has three modes. The button at the right of the menu bar shows the mode you are in. Click it to switch. You can also use **View ▸ Mode**.
 
 - **Learning mode** (the default) gives you the Simple view, the Learn menu, lessons, Replay and a short list of starred nodes.
 - **Standard mode** goes straight to the node graph with every node. The teaching parts are hidden.
+- **Advanced mode** is Standard plus groups, masks, the Outliner, painting and drawn paths. See [Advanced mode](advanced-mode.md).
 
 Tír remembers your choice.
 

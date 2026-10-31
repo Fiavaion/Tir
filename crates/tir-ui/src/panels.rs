@@ -452,9 +452,7 @@ pub fn right_panel(app: &mut TirApp, ui: &mut Ui) {
                 ui.separator();
                 crate::masks_ui::mask_settings(app, ui);
                 params_panel(app, ui);
-                if app.core.mode == Mode::Learning
-                    && (app.learn.visible || !app.learn.lessons.is_empty())
-                {
+                if crate::learn::show_panel(app.core.mode, &app.learn) {
                     ui.separator();
                     crate::learn::panel(app, ui);
                 }

@@ -1,0 +1,76 @@
+title = "Mask a group"
+advanced = true
+
+[[steps]]
+kind = "modify"
+prompt = "The Erosion group is masked: its result is a Layer With Mask, and its mask comes from Height Select. Open View > Outliner and click Mask beside the Erosion group to see the mask on the terrain. It is empty, because Height Select starts at 5000 m, above the highest peak, so the rain carves nothing. Set From on Height Select to about 750 m (between 700 and 800 m), so the erosion works only on the high ground, about a quarter of the map."
+hints = [
+    "Click the Height Select node on the canvas.",
+    "Its From slider is the lowest height the mask selects.",
+    "Drag From to 750 m and watch the white part of the mask grow.",
+]
+
+[steps.check]
+node = 3
+param = "min"
+min = 700.0
+max = 800.0
+
+[steps.solution]
+node = 3
+param = "min"
+value = 750.0
+
+[[steps]]
+kind = "modify"
+prompt = "Where the mask ends, eroded and untouched land meet along a sharp line, which real land never has. Soften the group's mask: set Edge softness to 300 m or more."
+hints = [
+    "Select the Erosion group (click its name in the Outliner).",
+    "The right panel shows the group's mask settings: Strength, Edge softness and Invert.",
+    "Drag Edge softness to 300 m.",
+]
+
+[steps.check]
+node = 4
+param = "soften_m"
+min = 300.0
+
+[steps.solution]
+node = 4
+param = "soften_m"
+value = 300.0
+
+[[steps]]
+kind = "modify"
+prompt = "Now make the rain carve the low ground and leave the high ground alone: turn on Invert in the group's mask settings."
+hints = [
+    "Invert is under Edge softness in the group's mask settings.",
+    "Invert swaps where the group applies: black becomes white.",
+]
+
+[steps.check]
+node = 4
+param = "invert"
+equals = true
+
+[steps.solution]
+node = 4
+param = "invert"
+value = true
+
+[[steps]]
+kind = "predict"
+prompt = "The mask decides where the group's work shows. What happens if you bypass the Erosion node inside the group?"
+options = [
+    "Only the part under the mask goes back to the land before erosion; the rest does not change",
+    "The whole map goes back to the land before erosion",
+    "Nothing changes anywhere",
+]
+answer = 0
+explain = "Outside the mask the group already shows the land underneath, so taking away the erosion only changes the masked part. Hiding the group with Show in the Outliner does the same for every node in it, without changing their own settings."
+
+[steps.action]
+op = "set_bypass"
+node = 2
+old = false
+new = true

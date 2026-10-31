@@ -14,7 +14,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use tir_core::groups::MASK_INPUT;
 pub use tir_core::groups::masking_node;
-use tir_core::{Action, DataKind, Field, Graph, GroupId, NodeId, PinRef, Registry, Value};
+use tir_core::{
+    Action, DataKind, Field, Graph, GroupId, NodeId, ParamValue, PinRef, Registry, Value,
+};
+use tir_nodes::paint::PAINT_MASK;
+use tir_nodes::path::PATH;
 
 const LAYER_WITH_MASK: &str = "layer_with_mask";
 pub(crate) const NEEDS_ADVANCED: &str = "Switch to Advanced mode (View menu) to change masks.";
@@ -589,10 +593,98 @@ pub(crate) fn mask_settings(app: &mut TirApp, ui: &mut Ui) {
 pub enum Row {
     Group(GroupId),
     Node(NodeId),
+    /// Path `path` of a Path node, under the node.
+    Path {
+        node: NodeId,
+        path: usize,
+    },
+    /// A Paint Mask's painted layer, under the node.
+    Layer(NodeId),
+}
+
+/// The rows under node `n`, one level in: a Path's named paths, a Paint Mask's layer.
+fn node_children(g: &Graph, n: NodeId) -> Vec<Row> {
+    match g.nodes.get(&n).map(|x| x.type_id.as_str()) {
+        Some(PATH) => (0..crate::path_ui::paths_of(g, n).len())
+            .map(|path| Row::Path { node: n, path })
+            .collect(),
+        Some(PAINT_MASK) => vec![Row::Layer(n)],
+        _ => vec![],
+    }
+}
+
+/// A path's row: its name and how many points it has.
+pub(crate) fn path_row_label(g: &Graph, n: NodeId, path: usize) -> Option<String> {
+    let list = crate::path_ui::paths_of(g, n);
+    let p = list.0.get(path)?;
+    let k = p.points.len();
+    Some(format!(
+        "{} ({k} point{})",
+        p.name,
+        if k == 1 { "" } else { "s" }
+    ))
+}
+
+/// A painted layer's row: its name, its colour and how many strokes it has.
+pub(crate) fn layer_row_label(g: &Graph, n: NodeId) -> Option<String> {
+    let node = g.nodes.get(&n)?;
+    let name = node
+        .params
+        .get("name")
+        .map_or("", ParamValue::as_str)
+        .trim();
+    let colour = node
+        .params
+        .get("colour")
+        .map_or(tir_nodes::paint::PAINT_COLOURS[0].0, ParamValue::as_str);
+    let k = crate::paint_ui::strokes_of(g, n).len();
+    Some(format!(
+        "{}, {}, {k} stroke{}",
+        if name.is_empty() {
+            "Unnamed layer"
+        } else {
+            name
+        },
+        colour.to_lowercase(),
+        if k == 1 { "" } else { "s" }
+    ))
+}
+
+/// Click on a path's row: select its Path node (looking inside its group on the canvas when
+/// needed) and make that path the one the editor adds points to. Click on a layer's row:
+/// select its Paint Mask, ready to paint. Either brings back a tool the palette's Select put
+/// away. True when a quick cook was owed for a drag that this stopped.
+pub(crate) fn select_row(
+    core: &mut Core,
+    cv: &mut CanvasView,
+    paths: &mut crate::path_ui::PathState,
+    row: Row,
+) -> bool {
+    match row {
+        Row::Path { node, path } => {
+            select_node_and_frame(core, cv, node);
+            core.tool_put_away = None;
+            paths.choose(core, node, path)
+        }
+        Row::Layer(n) => {
+            select_node_and_frame(core, cv, n);
+            core.tool_put_away = None;
+            false
+        }
+        Row::Node(n) => {
+            select_node_and_frame(core, cv, n);
+            false
+        }
+        Row::Group(id) => {
+            select_and_frame(core, cv, id);
+            false
+        }
+    }
 }
 
 /// The Outliner's rows as (depth, row): each group followed by the groups inside it and then
-/// its own nodes; the nodes in no group come last.
+/// its own nodes; the nodes in no group come last. A Path's paths and a Paint Mask's layer
+/// follow their node, one level in.
 pub fn outliner_rows(g: &Graph) -> Vec<(usize, Row)> {
     fn visit(
         g: &Graph,
@@ -616,12 +708,10 @@ pub fn outliner_rows(g: &Graph) -> Vec<(usize, Row)> {
                 .filter(|n| g.group_of(*n).is_none())
                 .collect(),
         };
-        out.extend(
-            members
-                .into_iter()
-                .filter(|n| g.nodes.contains_key(n))
-                .map(|n| (depth, Row::Node(n))),
-        );
+        for n in members.into_iter().filter(|n| g.nodes.contains_key(n)) {
+            out.push((depth, Row::Node(n)));
+            out.extend(node_children(g, n).into_iter().map(|r| (depth + 1, r)));
+        }
     }
     let mut out = vec![];
     let mut seen = BTreeSet::new();
@@ -744,7 +834,8 @@ pub(crate) fn select_node_and_frame(core: &mut Core, cv: &mut CanvasView, n: Nod
 
 /// The Outliner (Advanced, View ▸ Outliner): every group and node as a tree. A group shows
 /// its colour, name, collapse toggle, mask and a switch that bypasses all its nodes; every
-/// row has show, solo and lock toggles.
+/// group and node row has show, solo and lock toggles. Under a Path are its named paths, and
+/// under a Paint Mask its painted layer; clicking one selects it, ready to edit.
 pub(crate) fn outliner(app: &mut TirApp, ui: &mut Ui) {
     if !app.show_outliner || !groups_ui::allowed(app.core.mode, GroupOp::Edit) {
         return;
@@ -776,6 +867,7 @@ pub(crate) fn outliner(app: &mut TirApp, ui: &mut Ui) {
                     match row {
                         Row::Group(id) => outliner_row(app, ui, depth, id),
                         Row::Node(n) => outliner_node_row(app, ui, depth, n),
+                        Row::Path { .. } | Row::Layer(_) => outliner_child_row(app, ui, depth, row),
                     }
                 }
             });
@@ -897,6 +989,67 @@ fn outliner_node_row(app: &mut TirApp, ui: &mut Ui, depth: usize, n: NodeId) {
                 }
             }
             None => {}
+        }
+    });
+}
+
+/// A path's or a painted layer's row, under its node: its colour, its name and what it holds.
+/// It has no toggles of its own: its node's Show, Solo and Lock apply to it, and are noted on
+/// the row when they leave it hidden or locked. Clicking it selects it, ready to edit (a locked
+/// node's tools then say it is locked).
+fn outliner_child_row(app: &mut TirApp, ui: &mut Ui, depth: usize, row: Row) {
+    let g = app.core.graph();
+    let (n, label, colour, chosen, help) = match row {
+        Row::Path { node, path } => (
+            node,
+            path_row_label(g, node, path),
+            crate::path_ui::overlay_colour(g, node),
+            app.core.selected == Some(node) && app.paths.active_for(node) == Some(path),
+            "Click to select this path, ready to add or move its points with the Path tool",
+        ),
+        Row::Layer(node) => (
+            node,
+            layer_row_label(g, node),
+            crate::paint_ui::overlay_colour(g, node),
+            app.core.selected == Some(node),
+            "Click to select this painted layer, ready to paint with the brush",
+        ),
+        Row::Group(_) | Row::Node(_) => return,
+    };
+    let Some(label) = label else {
+        return;
+    };
+    let hidden = g.is_bypassed(n);
+    let locked = g.is_locked(n);
+    ui.horizontal(|ui| {
+        ui.add_space(depth as f32 * 14.0 + 16.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(rect, 2.0, crate::tool_ui::colour32(colour));
+        let text = egui::RichText::new(&label);
+        let r = ui.selectable_label(chosen, if hidden { text.weak() } else { text });
+        let state = match (hidden, locked) {
+            (true, true) => ", hidden and locked",
+            (true, false) => ", hidden",
+            (false, true) => ", locked",
+            (false, false) => "",
+        };
+        let name = format!("{label}{state}");
+        r.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, &name)
+        });
+        let r = r.on_hover_text(if locked {
+            "Its node is locked: click to select it and look, and unlock the node to change it"
+        } else {
+            help
+        });
+        if r.clicked() && select_row(&mut app.core, &mut app.canvas, &mut app.paths, row) {
+            app.force_cook = true;
+        }
+        for (on, word) in [(hidden, "hidden"), (locked, "locked")] {
+            if on {
+                ui.label(egui::RichText::new(word).small().weak());
+            }
         }
     });
 }
@@ -1273,6 +1426,170 @@ mod tests {
                 (0, N(ids[3])),
             ]
         );
+    }
+
+    /// A Plane, a Path with two named paths and a Paint Mask with one stroke, the Path and the
+    /// Paint Mask in a group "Tools".
+    fn tools_core() -> (Core, NodeId, NodeId, GroupId) {
+        use tir_core::{BrushSettings, Path as P, PathList, PathPoint, StrokeMode};
+        let reg = tir_nodes::shared_registry();
+        let mut g = Graph::new();
+        let plane = g.add_node(
+            "plane",
+            reg.schema("plane").unwrap().default_params(),
+            [0.0; 2],
+        );
+        let mut params = reg.schema(PATH).unwrap().default_params();
+        let mut ridge = P::named("Ridge");
+        ridge.points = vec![
+            PathPoint::new([100.0, 100.0], 300.0, 200.0),
+            PathPoint::new([900.0, 500.0], 300.0, 200.0),
+        ];
+        let mut spur = P::named("Spur");
+        spur.points = vec![PathPoint::new([400.0, 800.0], 300.0, 200.0)];
+        params.insert(
+            tir_core::PATHS_PARAM.into(),
+            ParamValue::Paths(PathList::new(vec![ridge, spur])),
+        );
+        let path = g.add_node(PATH, params, [200.0, 0.0]);
+        let mut params = reg.schema(PAINT_MASK).unwrap().default_params();
+        params.insert("name".into(), ParamValue::Text("Lake shore".into()));
+        params.insert("colour".into(), ParamValue::Enum("Blue".into()));
+        let mut stroke = BrushSettings::default().stroke(StrokeMode::Paint);
+        stroke.points = vec![[500.0, 500.0], [600.0, 500.0]];
+        params.insert(
+            tir_core::action::STROKES_PARAM.into(),
+            ParamValue::Strokes(tir_core::StrokeList::default().with(stroke)),
+        );
+        let mask = g.add_node(PAINT_MASK, params, [200.0, 300.0]);
+        let gid = g.next_group_id();
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Tools", &[path, mask])
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
+        let _ = plane;
+        let mut p = Project::new("t");
+        p.graph = g;
+        (core_of(p), path, mask, gid)
+    }
+
+    #[test]
+    fn the_outliner_lists_paths_and_painted_layers_under_their_nodes() {
+        let (core, path, mask, gid) = tools_core();
+        let g = core.graph();
+        let plane = *g.nodes.keys().next().unwrap();
+        use Row::{Group as G, Layer, Node as N};
+        assert_eq!(
+            outliner_rows(g),
+            vec![
+                (0, G(gid)),
+                (1, N(path)),
+                (
+                    2,
+                    Row::Path {
+                        node: path,
+                        path: 0
+                    }
+                ),
+                (
+                    2,
+                    Row::Path {
+                        node: path,
+                        path: 1
+                    }
+                ),
+                (1, N(mask)),
+                (2, Layer(mask)),
+                (0, N(plane)),
+            ]
+        );
+        assert_eq!(path_row_label(g, path, 0).unwrap(), "Ridge (2 points)");
+        assert_eq!(path_row_label(g, path, 1).unwrap(), "Spur (1 point)");
+        assert_eq!(path_row_label(g, path, 2), None);
+        assert_eq!(
+            layer_row_label(g, mask).unwrap(),
+            "Lake shore, blue, 1 stroke"
+        );
+        // A Path with no paths yet has no rows under it; an unnamed layer says so.
+        let mut g = g.clone();
+        g.node_mut(path).unwrap().params.insert(
+            tir_core::PATHS_PARAM.into(),
+            ParamValue::Paths(Default::default()),
+        );
+        g.node_mut(mask)
+            .unwrap()
+            .params
+            .insert("name".into(), ParamValue::Text(" ".into()));
+        assert!(
+            !outliner_rows(&g)
+                .iter()
+                .any(|r| matches!(r.1, Row::Path { .. }))
+        );
+        assert!(
+            layer_row_label(&g, mask)
+                .unwrap()
+                .starts_with("Unnamed layer, blue")
+        );
+    }
+
+    #[test]
+    fn clicking_a_path_or_layer_row_selects_it_ready_to_edit() {
+        let (mut core, path, mask, gid) = tools_core();
+        core.mark_saved();
+        let mut cv = CanvasView::default();
+        let mut paths = crate::path_ui::PathState::default();
+        let depth = core.project.history.undo_depth();
+        select_row(
+            &mut core,
+            &mut cv,
+            &mut paths,
+            Row::Path {
+                node: path,
+                path: 1,
+            },
+        );
+        assert_eq!(core.selected, Some(path));
+        assert!(cv.look_at.is_some(), "brought into view on the canvas");
+        assert_eq!(
+            crate::path_ui::path_node(&core),
+            Some(path),
+            "the editor is on"
+        );
+        assert_eq!(paths.active_for(path), Some(1));
+        // A tool the palette's Select put away comes back for a layer row.
+        core.selected = Some(mask);
+        core.tool_put_away = Some(mask);
+        assert_eq!(crate::paint_ui::brush_node(&core), None);
+        select_row(&mut core, &mut cv, &mut paths, Row::Layer(mask));
+        assert_eq!(crate::paint_ui::brush_node(&core), Some(mask));
+        // Selecting is never an edit.
+        assert_eq!(core.project.history.undo_depth(), depth);
+        assert!(!core.is_dirty());
+        // A locked group's rows still select (to look), and its node still refuses edits.
+        let a = lock_group_action(core.graph(), gid, true).unwrap();
+        core.apply(a);
+        select_row(
+            &mut core,
+            &mut cv,
+            &mut paths,
+            Row::Path {
+                node: path,
+                path: 0,
+            },
+        );
+        assert_eq!(core.selected, Some(path));
+        assert_eq!(paths.active_for(path), Some(0));
+        let before = core.project.graph.clone();
+        crate::path_ui::commit(&mut core, path, "Delete path", Default::default());
+        assert_eq!(core.project.graph, before);
+        assert_eq!(core.status, crate::LOCKED);
+        // Hidden: the rows stay, and still select.
+        let a = show_group_action(core.graph(), gid, false).unwrap();
+        core.apply(a);
+        assert!(core.graph().is_bypassed(path));
+        assert!(outliner_rows(core.graph()).contains(&(2, Row::Layer(mask))));
+        select_row(&mut core, &mut cv, &mut paths, Row::Layer(mask));
+        assert_eq!(core.selected, Some(mask));
     }
 
     #[test]
