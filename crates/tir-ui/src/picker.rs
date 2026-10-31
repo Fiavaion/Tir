@@ -1,5 +1,5 @@
-//! The scene picker: a grid of every shipped Recipe and Scene with a thumbnail, shown at
-//! start-up (unless turned off) and from File ▸ Browse scenes….
+//! The scene picker: a grid of every shipped Recipe, Scene and Advanced lesson with a
+//! thumbnail, shown at start-up (unless turned off) and from File ▸ Browse scenes….
 //!
 //! Thumbnails are pre-rendered JPEGs in `scenes/thumbs/`, made by `scripts/scene-thumbs.sh`
 //! and compiled in, so the picker works the same from `cargo run` and the packaged app.
@@ -11,7 +11,8 @@ use std::sync::mpsc::{Receiver, channel};
 
 macro_rules! thumbs {
     ($($key:literal),* $(,)?) => {
-        /// (thumbnail key, JPEG bytes). Scenes use their slug; Recipes use `recipe-<slug>`.
+        /// (thumbnail key, JPEG bytes). Scenes use their slug; Recipes use `recipe-<slug>`;
+        /// Advanced lessons use `lesson-<slug>`.
         const THUMBS: &[(&str, &[u8])] = &[$(
             ($key, include_bytes!(concat!("../../../scenes/thumbs/", $key, ".jpg"))),
         )*];
@@ -28,10 +29,15 @@ thumbs! {
     "recipe-rolling-hills", "recipe-desert-mesas", "recipe-volcanic-island",
     "recipe-alpine-range", "recipe-river-valley", "recipe-archipelago", "recipe-sand-sea",
     "recipe-highland-moor", "recipe-canyonlands", "recipe-badlands", "recipe-fjord-coast",
+    "lesson-mask-a-group", "lesson-draw-a-range",
 }
 
 fn recipe_key(slug: &str) -> String {
     format!("recipe-{slug}")
+}
+
+fn lesson_key(slug: &str) -> String {
+    format!("lesson-{slug}")
 }
 
 const CARD_W: f32 = 208.0;
@@ -46,6 +52,7 @@ const CARD_H: f32 = IMAGE_H + 64.0;
 enum Choice {
     Recipe(&'static str),
     Scene(&'static str),
+    Lesson(&'static str),
     StartRecipe(&'static str),
     StartScene(&'static str),
     Preset(usize),
@@ -247,7 +254,8 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
              stays as it is."
         } else {
             "Recipes are built step by step and come with lessons. Scenes are finished \
-             landscapes to explore and change. \"Start from this\" makes a copy of your own."
+             landscapes to explore and change. Advanced lessons, at the end, teach the \
+             Advanced mode tools. \"Start from this\" makes a copy of your own."
         });
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
@@ -302,6 +310,18 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
                         }
                     });
                 }
+                // Advanced lessons open as they are (their lesson is the point), so they are
+                // not offered when every card makes a new copy.
+                if !start_mode {
+                    section(ui, "Advanced lessons");
+                    card_row(ui, tir_learn::all_advanced_lessons(), |ui, l| {
+                        let tex = app.picker.textures.get(&lesson_key(l.slug));
+                        let access = format!("Open Advanced lesson {}", l.name);
+                        if card(ui, tex, l.name, l.description, &access).clicked() {
+                            choice = Some(Choice::Lesson(l.slug));
+                        }
+                    });
+                }
             });
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -344,6 +364,7 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
         let replace = match c {
             Choice::Recipe(slug) => Some(Replace::Recipe(slug.into())),
             Choice::Scene(slug) => Some(Replace::Scene(slug.into())),
+            Choice::Lesson(slug) => Some(Replace::Lesson(slug.into())),
             Choice::StartRecipe(slug) => Some(Replace::Start(Source::Recipe(slug.into()))),
             Choice::StartScene(slug) => Some(Replace::Start(Source::Scene(slug.into()))),
             Choice::Preset(_) => preset.map(Replace::Path),
@@ -686,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn every_scene_and_recipe_has_a_thumbnail() {
+    fn every_scene_recipe_and_advanced_lesson_has_a_thumbnail() {
         let keys: Vec<&str> = THUMBS.iter().map(|(k, _)| *k).collect();
         for s in tir_learn::all_scenes() {
             assert!(keys.contains(&s.slug), "no thumbnail for scene {}", s.slug);
@@ -699,7 +720,17 @@ mod tests {
                 r.slug
             );
         }
-        let expected = tir_learn::all_scenes().len() + tir_learn::all_recipes().len();
+        for l in tir_learn::all_advanced_lessons() {
+            let k = lesson_key(l.slug);
+            assert!(
+                keys.contains(&k.as_str()),
+                "no thumbnail for lesson {}",
+                l.slug
+            );
+        }
+        let expected = tir_learn::all_scenes().len()
+            + tir_learn::all_recipes().len()
+            + tir_learn::all_advanced_lessons().len();
         assert_eq!(keys.len(), expected, "thumbnail for something not shipped");
     }
 
