@@ -2,16 +2,17 @@ title = "Drawn River: water still runs downhill"
 
 [[steps]]
 kind = "modify"
-prompt = "Tip the plain more steeply: set Rise on the Slope Ramp to 1000 m or more. The land now falls 10 m in every 100 m, and the river still follows your line: however steep the plain, going along the line is still downhill."
+prompt = "Tip the plain more steeply: set Rise on the Slope Ramp to between 1000 m and 1500 m. The land now falls 10 to 15 m in every 100 m, and the river still follows your line: anywhere on this tilt range, going along the line is still downhill."
 hints = [
     "Rise is on the Slope Ramp node (named tilt).",
-    "Drag it to 1000 m.",
+    "Drag it to 1000 m (no more than 1500 m).",
 ]
 
 [steps.check]
 node = 3
 param = "rise"
 min = 1000.0
+max = 1500.0
 
 [steps.solution]
 node = 3
