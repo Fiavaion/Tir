@@ -429,9 +429,67 @@ pub fn lesson_check(dir: &Path, require: bool) -> Result<Vec<String>> {
         bail!("no lessons in {}", dir.join("lessons").display());
     }
     let mut ok = vec![];
+    let engine = make_engine(true);
     for (name, l) in &lessons {
         tir_learn::check_lesson(&project, l, &reg).with_context(|| name.clone())?;
+        lesson_steps_show(&engine, &project, l).with_context(|| name.clone())?;
         ok.push(name.clone());
     }
     Ok(ok)
+}
+
+/// No predict step takes away what a later modify step shows: a predict's bypass or
+/// disconnection stays done, so a step whose change shows on the project as shipped must still
+/// show with the earlier predictions' changes in place (a Stretch after its Direction wire was
+/// taken away, say, changes nothing). Cooked small on the CPU: only whether anything changes
+/// matters, and a change too small to show at that size is not judged.
+pub fn lesson_steps_show(
+    engine: &tir_core::Engine,
+    project: &Project,
+    lesson: &tir_learn::Lesson,
+) -> Result<()> {
+    use tir_core::{CancelToken, CookTarget, Value};
+    let target = CookTarget::square(129, project.meta.extent);
+    let bits = |g: &tir_core::Graph, n: tir_core::NodeId| -> Result<Vec<u32>> {
+        let (v, _) = engine.cook(g, n, &target, &CancelToken::new(), project.dir.as_deref())?;
+        Ok(v.iter()
+            .flat_map(|v| -> Vec<u32> {
+                match v {
+                    Value::Height(f) | Value::Mask(f) => {
+                        f.data.iter().map(|x| x.to_bits()).collect()
+                    }
+                    Value::Colour(c) => c.data.iter().flatten().map(|x| x.to_bits()).collect(),
+                    Value::Direction(d) => d.data.iter().flatten().map(|x| x.to_bits()).collect(),
+                }
+            })
+            .collect())
+    };
+    let mut g = project.graph.clone();
+    let mut done: Option<usize> = None;
+    let shows = |g: &tir_core::Graph, sol: &tir_learn::lesson::Solution| -> Result<bool> {
+        let mut after = g.clone();
+        after
+            .node_mut(sol.node)?
+            .params
+            .insert(sol.param.clone(), sol.value.clone());
+        Ok(bits(g, sol.node)? != bits(&after, sol.node)?)
+    };
+    for (i, s) in lesson.steps.iter().enumerate() {
+        if let Some(a) = &s.action {
+            a.apply(&mut g)?;
+            done = Some(i + 1);
+        }
+        let (Some(sol), Some(m)) = (&s.solution, done) else {
+            continue;
+        };
+        if !shows(&g, sol)? && shows(&project.graph, sol)? {
+            bail!(
+                "step {}: after step {m}'s change, setting {} changes nothing; put that step \
+                 later or have the lesson undo its change first",
+                i + 1,
+                sol.param
+            );
+        }
+    }
+    Ok(())
 }

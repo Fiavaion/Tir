@@ -1,23 +1,6 @@
 title = "Alpine Massif: how a range drains"
 
 [[steps]]
-kind = "predict"
-prompt = "Mountain ranges are usually highest along their core. Here the Dome node lifts the middle by 1300 m. What will happen if you bypass it?"
-options = [
-    "The middle sinks and the valleys lose the steady outward fall that drains them",
-    "The peaks become sharper",
-    "The rivers get wider",
-]
-answer = 0
-explain = "Rivers run outwards from the high core of a range. Without that overall fall, water collects in the hollows between the ridges instead of draining away."
-
-[steps.action]
-op = "set_bypass"
-node = 4
-old = false
-new = true
-
-[[steps]]
 kind = "modify"
 prompt = "Older ranges have deeper, wider valleys and lower, rounder ridges. Let the rivers work for twice as long: Erosion age 1 000 000 years or more."
 hints = [
@@ -51,3 +34,20 @@ min = 2600.0
 node = 10
 param = "snow_line"
 value = 2700.0
+
+[[steps]]
+kind = "predict"
+prompt = "Mountain ranges are usually highest along their core. Here the Dome node lifts the middle by 1300 m. What will happen if you bypass it?"
+options = [
+    "The middle sinks and the valleys lose the steady outward fall that drains them",
+    "The peaks become sharper",
+    "The rivers get wider",
+]
+answer = 0
+explain = "Rivers run outwards from the high core of a range. Without that overall fall, water collects in the hollows between the ridges instead of draining away."
+
+[steps.action]
+op = "set_bypass"
+node = 4
+old = false
+new = true

@@ -999,7 +999,7 @@ pub(crate) fn group_selection(app: &mut TirApp) {
     let g = &app.core.project.graph;
     let name = next_group_name(g);
     let id = g.next_group_id();
-    match tir_core::groups::group_nodes(g, &name, &ids) {
+    match tir_core::groups::group_nodes(g, &app.core.registry, &name, &ids) {
         Ok(a) => {
             app.core.apply(a);
             app.canvas.selected_group = Some(id);
@@ -1318,7 +1318,8 @@ mod tests {
         for w in ids.windows(2) {
             g.connect(pin(w[0], 0), pin(w[1], 0)).unwrap();
         }
-        let a = tir_core::groups::group_nodes(&g, "Banks", &ids[1..3]).unwrap();
+        let a =
+            tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Banks", &ids[1..3]).unwrap();
         a.apply(&mut g).unwrap();
         let gid = *g.groups.keys().next().unwrap();
         (g, ids, gid)
@@ -1367,7 +1368,7 @@ mod tests {
     #[test]
     fn nested_groups_show_as_the_outermost_collapsed_one() {
         let (mut g, [_, b, c, _], outer) = chain_graph();
-        tir_core::groups::group_nodes(&g, "Inner", &[c])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Inner", &[c])
             .unwrap()
             .apply(&mut g)
             .unwrap();
@@ -1482,7 +1483,7 @@ mod tests {
     #[test]
     fn moving_between_sibling_groups_is_one_undo_step() {
         let (mut g, [a, b, _, _], g1) = chain_graph();
-        tir_core::groups::group_nodes(&g, "Other", &[a])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Other", &[a])
             .unwrap()
             .apply(&mut g)
             .unwrap();
@@ -1522,7 +1523,7 @@ mod tests {
     #[test]
     fn delete_group_and_nodes_is_one_undoable_step() {
         let (mut g, [_, b, c, _], gid) = chain_graph();
-        tir_core::groups::group_nodes(&g, "Inner", &[c])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Inner", &[c])
             .unwrap()
             .apply(&mut g)
             .unwrap();
@@ -1538,7 +1539,7 @@ mod tests {
     #[test]
     fn inserts_inside_a_group_land_in_it() {
         let (mut g, [_, _, c, _], outer) = chain_graph();
-        tir_core::groups::group_nodes(&g, "Inner", &[c])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Inner", &[c])
             .unwrap()
             .apply(&mut g)
             .unwrap();

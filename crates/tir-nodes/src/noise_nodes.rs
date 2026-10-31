@@ -32,7 +32,7 @@ fn stretch_param(default: f32) -> ParamSchema {
     ParamSchema::float(
         "stretch",
         "Stretch",
-        "How many times longer than wide the features grow along a wired Direction (from a Path). 1 keeps them round; with nothing wired it does nothing.",
+        "How many times longer than wide the features grow along a wired Direction (from a Path). 1 keeps them round; with nothing wired it does nothing. At high Stretch, a line that bends more tightly than the features are long makes them look folded at the bend.",
         Unit::None,
         1.0,
         16.0,

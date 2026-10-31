@@ -1152,12 +1152,12 @@ mod tests {
             g.connect(pin(w[0], 0), pin(w[1], 0)).unwrap();
         }
         let banks = g.next_group_id();
-        tir_core::groups::group_nodes(&g, "Banks", &ids[1..3])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Banks", &ids[1..3])
             .unwrap()
             .apply(&mut g)
             .unwrap();
         let hill = g.next_group_id();
-        tir_core::groups::group_nodes(&g, "Hill", &ids[4..])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Hill", &ids[4..])
             .unwrap()
             .apply(&mut g)
             .unwrap();

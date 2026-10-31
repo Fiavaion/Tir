@@ -58,7 +58,8 @@ fn every_scene_groups_and_ungroups_without_changing_anything() {
     for (name, mut p, _dir) in projects() {
         let plain = p.graph.clone();
         let all: Vec<NodeId> = plain.nodes.keys().copied().collect();
-        let group = groups::group_nodes(&plain, "Everything", &all).unwrap();
+        let group =
+            groups::group_nodes(&plain, &tir_nodes::registry(), "Everything", &all).unwrap();
         p.history.apply(&mut p.graph, group).unwrap();
         let grouped = p.graph.clone();
         let g = &grouped.groups[&GroupId(1)];
@@ -149,7 +150,7 @@ fn a_masked_group_is_the_hand_wired_layer_with_mask() {
     let reg = tir_nodes::shared_registry();
     let pin = |node, pin| PinRef { node, pin };
     let (mut g, ids) = masked_case();
-    let grp = groups::group_nodes(&g, "Steps", &ids[1..3]).unwrap();
+    let grp = groups::group_nodes(&g, &tir_nodes::registry(), "Steps", &ids[1..3]).unwrap();
     grp.apply(&mut g).unwrap();
     let mask = groups::mask_group(&g, &reg, GroupId(1), Some(pin(ids[4], 0))).unwrap();
     let mut masked = g.clone();
@@ -192,7 +193,7 @@ fn masking_refuses_after_water_in_a_scene() {
     let p = tir_learn::build_scene("river-gorge", &dir.path().join("p.tir")).unwrap();
     let all: Vec<NodeId> = p.graph.nodes.keys().copied().collect();
     let mut g = p.graph.clone();
-    groups::group_nodes(&g, "All", &all)
+    groups::group_nodes(&g, &tir_nodes::registry(), "All", &all)
         .unwrap()
         .apply(&mut g)
         .unwrap();

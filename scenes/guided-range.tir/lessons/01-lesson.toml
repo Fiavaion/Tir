@@ -1,28 +1,6 @@
 title = "Guided Range: telling the land which way to run"
 
 [[steps]]
-kind = "predict"
-prompt = "The Ridged Noise gets its Direction from the Path, so its crests are stretched along the lines you drew. What happens if you disconnect that Direction wire?"
-options = [
-    "The peaks become a jumble of short ridges pointing every way, though the ranges still follow the lines",
-    "The ranges disappear",
-    "The mountains become twice as high",
-]
-answer = 0
-explain = "The Path's Height still raises the ranges along the lines, but without its Direction the ridged noise has no preferred way to run, so the crests and valleys inside the ranges point in every direction. Real ranges are folded and faulted along their length, which is why their ridges and valleys run with the range."
-
-[steps.action]
-op = "disconnect"
-
-[steps.action.wire.from]
-node = 1
-pin = 2
-
-[steps.action.wire.to]
-node = 2
-pin = 0
-
-[[steps]]
 kind = "modify"
 prompt = "Long, narrow ridges are typical of folded mountains such as the Jura or the Zagros. Stretch the peaks further along the lines: set Stretch on the Ridged Noise to 8 or more."
 hints = [
@@ -57,3 +35,25 @@ min = 4000.0
 node = 1
 param = "falloff_m"
 value = 4000.0
+
+[[steps]]
+kind = "predict"
+prompt = "The Ridged Noise gets its Direction from the Path, so its crests are stretched along the lines you drew. What happens if you disconnect that Direction wire?"
+options = [
+    "The peaks become a jumble of short ridges pointing every way, though the ranges still follow the lines",
+    "The ranges disappear",
+    "The mountains become twice as high",
+]
+answer = 0
+explain = "The Path's Height still raises the ranges along the lines, but without its Direction the ridged noise has no preferred way to run, so the crests and valleys inside the ranges point in every direction. Real ranges are folded and faulted along their length, which is why their ridges and valleys run with the range."
+
+[steps.action]
+op = "disconnect"
+
+[steps.action.wire.from]
+node = 1
+pin = 2
+
+[steps.action.wire.to]
+node = 2
+pin = 0

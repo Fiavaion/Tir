@@ -1227,6 +1227,18 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
                     Ok(Some(PinRef { node, pin }))
                 };
                 let (entry, exit) = (pin(entry)?, pin(exit)?);
+                // Only land enters a group: a Direction or mask input is never its entry.
+                let entry = match entry {
+                    Some(p) if !tir_core::groups::takes_land(&g, registry, p) => {
+                        out.warnings.push(format!(
+                            "group {name:?}: input {}.{} is not a Height input, so it cannot be \
+                             where the land enters; the group has no entry",
+                            p.node.0, p.pin
+                        ));
+                        None
+                    }
+                    e => e,
+                };
                 let mut group = tir_core::Group::new(g.next_group_id(), name, members);
                 group.entry = entry;
                 group.exit = exit;
@@ -1759,6 +1771,28 @@ mod tests {
         assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
         let err = plan(&reply("terrace", 0).edits, &g, &reg).unwrap_err();
         assert!(format!("{err}").contains("Direction"), "{err}");
+        // A group whose entry the plan puts on that Direction input gets no entry.
+        let r = parse_reply(&format!(
+            r#"{{"say":"","edits":[{{"op":"add","id":"n","type":"ridged_noise","params":{{}}}},{{"op":"wire","from":"{}","out":2,"to":"n","input":0}},{{"op":"group","name":"R","nodes":["n"],"entry":"n.0","exit":"n.0"}}]}}"#,
+            path.0
+        ))
+        .unwrap();
+        let p = plan(&r.edits, &g, &reg).unwrap();
+        let group = p
+            .actions
+            .iter()
+            .find_map(|a| match a {
+                Action::CreateGroup { group } => Some(group),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(group.entry, None);
+        assert!(group.exit.is_some());
+        assert!(
+            p.warnings.iter().any(|w| w.contains("not a Height input")),
+            "{:?}",
+            p.warnings
+        );
     }
 
     #[test]

@@ -1,23 +1,6 @@
 title = "Rainforest Hills: heavy rain"
 
 [[steps]]
-kind = "predict"
-prompt = "What will happen if you bypass Erosion?"
-options = [
-    "The forest turns to desert",
-    "The sharp ridges and steep valleys vanish, leaving smooth lumps",
-    "The hills get taller",
-]
-answer = 1
-explain = "Tropical rain falls hard and often. It runs off in many small streams that cut a dense net of steep valleys between knife-edge ridges."
-
-[steps.action]
-op = "set_bypass"
-node = 3
-old = false
-new = true
-
-[[steps]]
 kind = "modify"
 prompt = "Give the rain longer: Erosion age 450 000 years or more."
 hints = [
@@ -33,3 +16,20 @@ min = 450000.0
 node = 3
 param = "age"
 value = 500000.0
+
+[[steps]]
+kind = "predict"
+prompt = "What will happen if you bypass Erosion?"
+options = [
+    "The forest turns to desert",
+    "The sharp ridges and steep valleys vanish, leaving smooth lumps",
+    "The hills get taller",
+]
+answer = 1
+explain = "Tropical rain falls hard and often. It runs off in many small streams that cut a dense net of steep valleys between knife-edge ridges."
+
+[steps.action]
+op = "set_bypass"
+node = 3
+old = false
+new = true

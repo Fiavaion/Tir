@@ -78,7 +78,7 @@ fn mountains_only_above_the_lake() {
         200.0,
     );
     g.connect(pin(mountain, 0), pin(select, 0)).unwrap();
-    groups::group_nodes(&g, "Erosion", &[erosion])
+    groups::group_nodes(&g, &tir_nodes::registry(), "Erosion", &[erosion])
         .unwrap()
         .apply(&mut g)
         .unwrap();
@@ -142,11 +142,16 @@ fn dunes_cut_out_of_mesas() {
         g.connect(pin(from, 0), to).unwrap();
     }
     g.output = Some(dunes_on_land);
-    groups::group_nodes(&g, "Mesas", &[rock, plateau, mesas_on_land])
-        .unwrap()
-        .apply(&mut g)
-        .unwrap();
-    groups::group_nodes(&g, "Dunes", &[dunes, dunes_on_land])
+    groups::group_nodes(
+        &g,
+        &tir_nodes::registry(),
+        "Mesas",
+        &[rock, plateau, mesas_on_land],
+    )
+    .unwrap()
+    .apply(&mut g)
+    .unwrap();
+    groups::group_nodes(&g, &tir_nodes::registry(), "Dunes", &[dunes, dunes_on_land])
         .unwrap()
         .apply(&mut g)
         .unwrap();
@@ -196,4 +201,68 @@ fn dunes_cut_out_of_mesas() {
         "footprint {on} of {n}, outside {off}"
     );
     backends_agree(&g, out, &t);
+}
+
+/// Only land enters a group. The review's sequence: a Path's Direction wired into Ridged
+/// Noise, the noise grouped (⌘G), then "Mask this group". The Direction is not taken as the
+/// entry, so masking asks for one instead of wiring a Direction into a Height input. A group
+/// with a Height and a Direction wired in from outside enters by the Height, masks and cooks;
+/// a group whose entry was set to a Direction input (an older file, a plan) is refused with a
+/// plain message by Mask this group and Cut out another group.
+#[test]
+fn a_direction_input_is_never_where_the_land_enters_a_group() {
+    let reg = tir_nodes::registry();
+    let t = CookTarget::square(48, Extent::square(4000.0));
+    let mut g = Graph::new();
+    let path = add(&mut g, "path", &[], 0.0);
+    let ridged = add(&mut g, "ridged_noise", &[], 100.0);
+    g.connect(pin(path, 2), pin(ridged, 0)).unwrap();
+    g.output = Some(ridged);
+    let a = groups::group_nodes(&g, &reg, "Ridges", &[ridged]).unwrap();
+    a.apply(&mut g).unwrap();
+    let grp = g.groups[&GroupId(1)].clone();
+    assert_eq!(grp.entry, None, "a Direction is not land");
+    assert_eq!(grp.exit, Some(pin(ridged, 0)));
+    assert_eq!(
+        groups::mask_group(&g, &reg, grp.id, None).unwrap_err(),
+        groups::MASK_NEEDS_ENTRY
+    );
+
+    // Height and Direction both wired in from outside: the Height is the entry.
+    let hills = add(&mut g, "fractal_noise", &[], 0.0);
+    let warp = add(&mut g, "warp", &[], 200.0);
+    g.connect(pin(hills, 0), pin(warp, 0)).unwrap();
+    g.connect(pin(path, 2), pin(warp, 1)).unwrap();
+    g.output = Some(warp);
+    groups::group_nodes(&g, &reg, "Comb", &[warp])
+        .unwrap()
+        .apply(&mut g)
+        .unwrap();
+    let comb = *g.groups.keys().max().unwrap();
+    assert_eq!(g.groups[&comb].entry, Some(pin(warp, 0)));
+    groups::mask_group(&g, &reg, comb, None)
+        .unwrap()
+        .apply(&mut g)
+        .unwrap();
+    let out = g.result_node().unwrap();
+    assert_eq!(g.nodes[&out].type_id, "layer_with_mask");
+    cook(&tir_cli::make_engine(true), &g, out, &t);
+
+    // An entry set to a Direction input is refused, plainly, by both menu commands.
+    let mut bad = g.groups[&grp.id].clone();
+    bad.entry = Some(pin(ridged, 0));
+    tir_core::Action::SetGroup {
+        old: g.groups[&grp.id].clone(),
+        new: bad,
+    }
+    .apply(&mut g)
+    .unwrap();
+    assert_eq!(
+        groups::mask_group(&g, &reg, grp.id, None).unwrap_err(),
+        groups::MASK_ENTRY_NOT_LAND
+    );
+    assert_eq!(
+        groups::cut_out_group(&g, &reg, comb, grp.id).unwrap_err(),
+        groups::CUT_OUT_ENTRY_NOT_LAND
+    );
 }

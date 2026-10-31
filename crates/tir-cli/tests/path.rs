@@ -393,7 +393,7 @@ fn steered_noise_matches_between_preview_and_build_and_between_cpu_and_gpu() {
         let (mean, worst) = compare(&preview, &build);
         eprintln!("{name}: 505 vs 2017 mean {mean:.5}, worst {worst:.4}");
         assert!(
-            mean < 0.01 && worst < 0.25,
+            mean < 0.002 && worst < 0.03,
             "{name}: mean {mean}, worst {worst}"
         );
     }
