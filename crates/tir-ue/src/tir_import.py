@@ -402,6 +402,26 @@ def save_asset(asset):
         step("save " + asset.get_path_name(), lambda: unreal.EditorAssetLibrary.save_loaded_asset(asset, False))
 
 
+def deselect_objects_in(prefix):
+    """Take objects whose path starts with `prefix` out of the editor's object selection (GEditor's
+    SelectedObjects). AssetTools.duplicate_asset selects its source object there (ObjectTools::DuplicateSingleObject
+    ends with Select(source)); the selection then holds a typed-element reference to the seed's layer infos. When
+    the seed is garbage collected (at the latest on the next level save-as or load) the element is destroyed while
+    still referenced, and the editor logs "still externally referenced when being destroyed" for it at the end of
+    the frame, reading the freed object: an intermittent SIGSEGV in LogExternalReferencesOnDestruction.
+    The whole object selection is cleared (actors stay selected): UE 5.8's Python cannot deselect single elements
+    (every handle it passes back reads as "not a valid handle"), and acquiring a handle would add a reference.
+    It only happens when the seed is in it, that is on the push that creates the layer infos."""
+    for sel in unreal.ObjectIterator(unreal.TypedElementSelectionSet):
+        outer = sel.get_outer()
+        if outer is None or outer.get_path_name() != "/Engine/Transient.SelectedObjects":
+            continue  # never the class default object, which has no element list
+        if any(o.get_path_name().startswith(prefix) for o in sel.get_selected_objects()):
+            sel.clear_selection(unreal.TypedElementSelectionOptions())
+            if any(o.get_path_name().startswith(prefix) for o in sel.get_selected_objects()):
+                log("WARNING: the layer-info seed is still selected; Unreal may crash when it is cleaned up")
+
+
 def create_layer_infos(names, folder):
     """Make LandscapeLayerInfoObject assets LI_<name> in LAYER_DIR whose layer name is <name>.
     Python cannot set a layer info's name (read-only, and no factory is exposed), but a level import of
@@ -437,6 +457,7 @@ def create_layer_infos(names, folder):
             made[n] = tools.duplicate_asset("LI_" + n, LAYER_DIR, src)
     finally:
         for s in seeds:
+            step("deselect the seed's layer infos", lambda s=s: deselect_objects_in(s.get_path_name() + "."))
             sub.destroy_actor(s)
         try:
             os.remove(path)

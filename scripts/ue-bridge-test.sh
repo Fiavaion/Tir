@@ -11,7 +11,7 @@
 #    updates the instance, a value the student changed in between is kept and warned.
 # 5. Delete the probe project's Content/ (the scratch map and Tir's assets).
 # Exit 0 when both acks, the layer check, the reload check, heights before/after reload, and the material
-# check agree, and no editor run hit an assertion.
+# check agree, and no editor run hit an assertion or crashed.
 set -e
 export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,8 +30,15 @@ PROJ="$WORK/proj.tir"
 "$TIR" push "$PROJ" --res 505 --layer Tir --fit
 "$TIR" pull --layer Tir --res 505
 export TIR_BRIDGE="$WORK/Tir"
-"$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_bridge.py" \
-  -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue.log" 2>&1 || true
+# Each editor run is stopped after 15 minutes if it hangs.
+# A crashed editor must not leave a crash-reporter window on the desktop: with unattended bug reports off the
+# editor does not start CrashReportClient (-nocrashreports alone does not stop it on Mac). Crashes are still
+# logged ("Critical error"). no_crc closes any reporter that names this test project anyway, never others.
+NOCRC='-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False'
+no_crc() { pkill -f "CrashReportClient.*TirProbe" || true; }
+perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_bridge.py" \
+  "$NOCRC" -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue.log" 2>&1 || true
+no_crc
 grep -E "TIRBR|\[tir\]" "$WORK/ue.log" | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | tail -30
 echo "--- ack.json"
 cat "$TIR_BRIDGE/ack.json"
@@ -45,8 +52,9 @@ echo "$BEFORE"
 grep -q '"ok": true' "$TIR_BRIDGE/ack.json" && grep -q '"ok": true' "$TIR_BRIDGE/pull-ack.json" \
   && grep -q '"ok": true' "$TIR_BRIDGE/layer-check.json"
 rm -f "$TIR_BRIDGE/pull-ack.json"
-"$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_reload.py" \
-  -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue-reload.log" 2>&1 || true
+perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_reload.py" \
+  "$NOCRC" -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue-reload.log" 2>&1 || true
+no_crc
 grep -E "TIRRL (load|reload|pull)" "$WORK/ue-reload.log" | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-400
 echo "--- reload-check.json"
 cat "$TIR_BRIDGE/reload-check.json"
@@ -56,11 +64,13 @@ echo "--- pulled after reopening the saved level, decoded by Tir (informational:
 grep -q '"layers_ok": true' "$TIR_BRIDGE/reload-check.json" && grep -q '"heights_ok": true' "$TIR_BRIDGE/reload-check.json"
 # Textured landscape material, from hand-made pushes in the same bridge folder.
 python3 "$SPIKE/make_material_push.py" "$TIR_BRIDGE"
-"$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_material.py" \
-  -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue-material.log" 2>&1 || true
+perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_material.py" \
+  "$NOCRC" -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue-material.log" 2>&1 || true
+no_crc
 grep -E "TIRMAT|\[tir\]" "$WORK/ue-material.log" | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-400 | tail -40
 echo "--- material-check.json (log: $WORK/ue-material.log)"
 cat "$TIR_BRIDGE/material-check.json"
 grep -q '"ok": true' "$TIR_BRIDGE/material-check.json"
-# The editor must shut down cleanly after every run (an unnamed layer info, for one, asserts at exit).
-! grep -lE "Assertion failed|Fatal error" "$WORK/ue.log" "$WORK/ue-reload.log" "$WORK/ue-material.log"
+# The editor must shut down cleanly after every run (an unnamed layer info, for one, asserts at exit), and must
+# not crash after the work is done (a crash after the save leaves every ack and check passing).
+! grep -lE "Assertion failed|Fatal error|Critical error|SIGSEGV" "$WORK/ue.log" "$WORK/ue-reload.log" "$WORK/ue-material.log"

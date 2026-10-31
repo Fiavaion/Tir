@@ -33,8 +33,12 @@ echo "push: $((SECONDS - t0)) s"
 t1=$SECONDS
 # -ExecCmds keeps the editor running so the script can tick it; the script quits the editor itself.
 # The alarm stops a hung editor after 15 minutes.
+# A crashed editor must not leave a crash-reporter window on the desktop: with unattended bug reports off the
+# editor does not start CrashReportClient (-nocrashreports alone does not stop it on Mac). Crashes are still
+# logged ("Critical error"). The pkill after it closes any reporter that names this test project anyway, never others.
 perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$SPIKE/TirProbe.uproject" -ExecCmds="py $SPIKE/run_material_e2e.py" \
-  -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$OUT/ue.log" 2>&1 || true
+  '-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False' -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$OUT/ue.log" 2>&1 || true
+pkill -f "CrashReportClient.*TirProbe" || true
 echo "editor: $((SECONDS - t1)) s (log: $OUT/ue.log)"
 grep -E "TIRE2E (load|wrote|switched|light|render failed|failed|done)|\[tir\] (WARNING|STEP FAILED)" "$OUT/ue.log" \
   | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-300
@@ -61,4 +65,4 @@ if len(d.get("images", [])) < 6:
     print("  FAIL six rendered views (the editor stopped before rendering; see the log)")
 sys.exit(0 if d["ok"] and len(d.get("images", [])) >= 6 else 1)
 ' "$OUT/e2e-check.json"
-! grep -qE "Assertion failed|Fatal error|Critical error" "$OUT/ue.log"
+! grep -qE "Assertion failed|Fatal error|Critical error|SIGSEGV" "$OUT/ue.log"
