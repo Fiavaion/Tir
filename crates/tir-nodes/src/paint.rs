@@ -779,9 +779,31 @@ mod tests {
         (start, t0.elapsed().as_secs_f64() * 1e3 / n as f64)
     }
 
-    /// The largest brush, Smooth, at the 1009² preview: under 10 ms a point in an optimised
-    /// build (a frame's budget at 60 fps with room for drawing), under 20 ms in CI's dev build.
+    /// The largest brush, Smooth, at the 1009² preview, costs a point not much more than a
+    /// quarter-size one: a blur that grows with the radius again (about 100 times the cost)
+    /// fails. Both are timed in the same run, each the best of three, so a busy machine slows
+    /// both and the ratio holds (measured about 1.7).
     #[test]
+    fn the_largest_smooth_brush_costs_about_what_a_small_one_does() {
+        let e = Extent::square(4096.0);
+        let base = Arc::new(rasterise(&s_curve(), 1009, 1009, e));
+        let best = |r: f32| {
+            (0..3)
+                .map(|_| point_cost(&base, StrokeMode::Smooth, r).1)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let (small, large) = (best(500.0), best(2000.0));
+        eprintln!("Smooth per point at 1009²: r 500 m {small:.3} ms, r 2000 m {large:.3} ms");
+        assert!(large < 3.0 * small, "{large} ms against {small} ms a point");
+    }
+
+    /// The largest brush, Smooth, at the 1009² preview: under 10 ms a point in an optimised
+    /// build (a frame's budget at 60 fps with room for drawing), under 20 ms in a dev build.
+    /// Absolute times depend on the machine and its load, so this runs only on request
+    /// (`cargo test --release -p tir-nodes keeps_up -- --ignored --nocapture`, as for
+    /// `tir bench`).
+    #[test]
+    #[ignore]
     fn the_largest_smooth_brush_keeps_up_at_1009() {
         let e = Extent::square(4096.0);
         let base = Arc::new(rasterise(&s_curve(), 1009, 1009, e));

@@ -160,6 +160,14 @@ Long parallel forested ridges and valleys, like the folded Appalachians: three e
 
 **Notice / try this:** Change the three `ridge_line` angles. Parallel ridges give the folded look; mixed angles break it.
 
+#### Guided Range (`guided-range`)
+
+![Guided Range](../../scenes/thumbs/guided-range.jpg)
+
+Two mountain ranges drawn as paths, meeting at a low pass: ridged peaks to 2300 m that run along the drawn lines, eroded valleys between the spurs, snow on the high crests.
+
+**Notice / try this:** Select the `path` and drag its points: both ranges follow. Then set the `ridged_noise` Stretch to 1. The ranges stay where they are, but their ridges no longer run along the lines.
+
 ### Volcanic and craters
 
 #### Caldera (`caldera`)

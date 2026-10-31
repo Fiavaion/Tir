@@ -120,6 +120,42 @@ fn overrides_change_the_output() {
     assert!(s.height_max_m > 900.0, "{}", s.height_max_m);
 }
 
+/// Every shipped lesson's modify steps still show something after the predict steps before
+/// them have made their change; a predict that takes away what a later step needs fails
+/// `lesson-check` (the Guided Range lesson once disconnected the Direction first, so its
+/// Stretch step changed nothing).
+#[test]
+fn lesson_check_catches_a_step_that_an_earlier_prediction_left_showing_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut bad = vec![];
+    for s in tir_learn::all_scenes() {
+        let dir = tmp.path().join(format!("{}.tir", s.slug));
+        tir_learn::build_scene(s.slug, &dir).unwrap();
+        if let Err(e) = tir_cli::lesson_check(&dir, true) {
+            bad.push(format!("{}: {e:#}", s.slug));
+        }
+    }
+    for r in tir_learn::all_recipes() {
+        let dir = tmp.path().join(format!("r-{}.tir", r.slug));
+        tir_learn::build_recipe(r.slug, &dir).unwrap();
+        if let Err(e) = tir_cli::lesson_check(&dir, true) {
+            bad.push(format!("{}: {e:#}", r.slug));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    let dir = tmp.path().join("guided-range.tir");
+    let p = tir_project::Project::load(&dir).unwrap();
+    let (_, mut lesson) = tir_learn::load_lessons(&p).unwrap().remove(0);
+    let predict = lesson.steps.pop().unwrap();
+    assert_eq!(predict.kind, tir_learn::StepKind::Predict);
+    lesson.steps.insert(0, predict);
+    let err = tir_cli::lesson_steps_show(&tir_cli::make_engine(true), &p, &lesson).unwrap_err();
+    assert!(
+        format!("{err}").contains("step 2: after step 1's change, setting stretch changes nothing"),
+        "{err}"
+    );
+}
+
 #[test]
 fn lesson_check_passes_a_scene_and_is_friendly_on_a_project_without_lessons() {
     let tmp = tempfile::tempdir().unwrap();

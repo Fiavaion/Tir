@@ -13,6 +13,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const MASK_AFTER_WATER: &str = "Mask the land before the water: put Rivers after this group.";
 pub const MASK_NEEDS_ENTRY: &str = "Set where the land enters this group first.";
+pub const MASK_ENTRY_NOT_LAND: &str = "Where the land enters this group is not a Height \
+     input (it takes a Direction or a mask), so there is no land to mask against. Set where the \
+     land enters this group first.";
+pub const CUT_OUT_ENTRY_NOT_LAND: &str = "Where the land enters that group is not a Height \
+     input (it takes a Direction or a mask), so it has no footprint. Set where the land enters \
+     it first.";
 pub const CUT_OUT_NEEDS_ENTRY: &str = "That group has no land input, so there is nothing to \
      compare its result with. Set where the land enters it first.";
 const CUT_OUT_NEEDS_LAND: &str =
@@ -44,11 +50,27 @@ pub const SCENE_SINKS: [&str; 4] = [
 /// Types that lay water. Masking at or after them would change the ground under the water.
 const WATER: [&str; 2] = ["rivers", "sea"];
 
+/// True unless input `pin` is known to take something other than Height: only land can enter
+/// a group. A node type the registry does not know counts as taking land.
+pub fn takes_land(g: &Graph, registry: &Registry, pin: PinRef) -> bool {
+    g.nodes
+        .get(&pin.node)
+        .and_then(|n| registry.schema(&n.type_id))
+        .and_then(|s| s.inputs.get(pin.pin as usize))
+        .is_none_or(|p| p.kind == DataKind::Height)
+}
+
 /// Group `nodes` as one undoable step. They must all sit at the same level (ungrouped, or
 /// direct members of one group, which becomes the parent). The entry and exit are filled in
-/// when the wires make them unambiguous: one input wired from outside, one output used
-/// outside (or the graph's result).
-pub fn group_nodes(g: &Graph, name: &str, nodes: &[NodeId]) -> Result<Action, String> {
+/// when the wires make them unambiguous: one Height input wired from outside (a Direction or
+/// a mask wired in is never where the land enters), one output used outside (or the graph's
+/// result).
+pub fn group_nodes(
+    g: &Graph,
+    registry: &Registry,
+    name: &str,
+    nodes: &[NodeId],
+) -> Result<Action, String> {
     let members: BTreeSet<NodeId> = nodes.iter().copied().collect();
     if members.is_empty() {
         return Err("Choose some nodes to group.".into());
@@ -64,6 +86,7 @@ pub fn group_nodes(g: &Graph, name: &str, nodes: &[NodeId]) -> Result<Action, St
         .iter()
         .filter(|w| members.contains(&w.to.node) && !members.contains(&w.from.node))
         .map(|w| w.to)
+        .filter(|to| takes_land(g, registry, *to))
         .collect();
     if entries.len() == 1 {
         group.entry = entries.into_iter().next();
@@ -115,6 +138,9 @@ pub fn mask_group(
         return Err(MASK_AFTER_WATER.into());
     }
     let entry = group.entry.ok_or(MASK_NEEDS_ENTRY)?;
+    if !takes_land(g, registry, entry) {
+        return Err(MASK_ENTRY_NOT_LAND.into());
+    }
     insert_mask(g, registry, entry, exit, Some(id), mask, "Mask this group")
 }
 
@@ -170,6 +196,9 @@ pub fn cut_out_group(
         .exit
         .ok_or("That group has no result yet, so it has no footprint to cut out.")?;
     let entry = b.entry.ok_or(CUT_OUT_NEEDS_ENTRY)?;
+    if !takes_land(g, registry, entry) {
+        return Err(CUT_OUT_ENTRY_NOT_LAND.into());
+    }
     let before = g.input_wire(entry).ok_or(CUT_OUT_NEEDS_LAND)?.from;
     let cid = NodeId(g.next_id);
     let at = a
@@ -629,7 +658,7 @@ mod tests {
     #[test]
     fn grouping_finds_the_entry_and_exit() {
         let (g, ids) = chain(&["plane", "warp", "terrace", "remap"]);
-        let a = group_nodes(&g, "Middle", &ids[1..3]).unwrap();
+        let a = group_nodes(&g, &Registry::new(), "Middle", &ids[1..3]).unwrap();
         let mut g2 = g.clone();
         a.apply(&mut g2).unwrap();
         let grp = &g2.groups[&GroupId(1)];
@@ -647,7 +676,7 @@ mod tests {
         let sel = g.add_node("height_select", Params::new(), [0.0, 200.0]);
         g.connect(pin(ids[0], 0), pin(sel, 0)).unwrap();
         g.output = Some(ids[3]);
-        group_nodes(&g, "G", &ids[1..3])
+        group_nodes(&g, &Registry::new(), "G", &ids[1..3])
             .unwrap()
             .apply(&mut g)
             .unwrap();
@@ -683,7 +712,7 @@ mod tests {
     fn masking_refuses_after_water_and_without_an_entry() {
         let reg = Registry::new();
         let (mut g, ids) = chain(&["plane", "rivers", "remap"]);
-        group_nodes(&g, "Water", &ids[1..])
+        group_nodes(&g, &Registry::new(), "Water", &ids[1..])
             .unwrap()
             .apply(&mut g)
             .unwrap();
@@ -697,7 +726,10 @@ mod tests {
         );
         // A generator group has no land underneath.
         let (mut g, ids) = chain(&["plane", "warp"]);
-        group_nodes(&g, "Gen", &ids).unwrap().apply(&mut g).unwrap();
+        group_nodes(&g, &Registry::new(), "Gen", &ids)
+            .unwrap()
+            .apply(&mut g)
+            .unwrap();
         assert_eq!(
             mask_group(&g, &reg, GroupId(1), None),
             Err(MASK_NEEDS_ENTRY.into())
@@ -709,11 +741,11 @@ mod tests {
         let reg = Registry::new();
         // plane → [warp] → [terrace] → remap: Mesas = {warp}, Dunes = {terrace}.
         let (mut g, ids) = chain(&["plane", "warp", "terrace", "remap"]);
-        group_nodes(&g, "Mesas", &ids[1..2])
+        group_nodes(&g, &Registry::new(), "Mesas", &ids[1..2])
             .unwrap()
             .apply(&mut g)
             .unwrap();
-        group_nodes(&g, "Dunes", &ids[2..3])
+        group_nodes(&g, &Registry::new(), "Dunes", &ids[2..3])
             .unwrap()
             .apply(&mut g)
             .unwrap();
@@ -798,7 +830,10 @@ mod tests {
             ("Inner", &ids[2..3]),
             ("Tidy", &ids[3..4]),
         ] {
-            group_nodes(&g, name, n).unwrap().apply(&mut g).unwrap();
+            group_nodes(&g, &Registry::new(), name, n)
+                .unwrap()
+                .apply(&mut g)
+                .unwrap();
         }
         assert_eq!(g.groups[&GroupId(2)].parent, Some(GroupId(1)));
         assert_eq!(g.groups[&GroupId(3)].parent, Some(GroupId(1)));

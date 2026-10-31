@@ -11,11 +11,12 @@ use std::collections::{BTreeSet, HashMap};
 use tir_core::{Action, DataKind, Graph, GroupId, NodeId, PinRef, Value, Wire};
 
 pub fn kind_colour(k: DataKind) -> Color32 {
-    // Colour-blind-safe (Okabe–Ito): blue, grey, orange.
+    // Colour-blind-safe (Okabe–Ito): blue, grey, orange, reddish purple.
     match k {
         DataKind::Height => Color32::from_rgb(0, 114, 178),
         DataKind::Mask => Color32::from_rgb(150, 150, 150),
         DataKind::Colour => Color32::from_rgb(230, 159, 0),
+        DataKind::Direction => Color32::from_rgb(204, 121, 167),
     }
 }
 
@@ -152,7 +153,8 @@ pub(crate) fn sync_canvas(core: &mut Core, snarl: &mut Snarl<Item>, cv: &mut Can
     }
 }
 
-/// Hillshade for Height, grey for Mask, RGB for Colour (FR-G2).
+/// Hillshade for Height, grey for Mask, RGB for Colour (FR-G2); for Direction, the hue says
+/// which way the land runs and the brightness how strongly.
 pub fn thumbnail_image(v: &Value) -> egui::ColorImage {
     match v {
         Value::Height(f) => {
@@ -195,6 +197,23 @@ pub fn thumbnail_image(v: &Value) -> egui::ColorImage {
                 .collect();
             egui::ColorImage::from_rgb([c.w as usize, c.h as usize], &rgb)
         }
+        Value::Direction(d) => {
+            let rgb: Vec<u8> = d
+                .data
+                .iter()
+                .flat_map(|v| tir_nodes::direction::preview_rgb(*v))
+                .collect();
+            egui::ColorImage::from_rgb([d.w as usize, d.h as usize], &rgb)
+        }
+    }
+}
+
+/// Why a wire from an output of kind `from` into an input of kind `to` is refused.
+pub(crate) fn refusal(from: DataKind, to: DataKind) -> &'static str {
+    if from == DataKind::Direction || to == DataKind::Direction {
+        "A Direction says which way the land runs: it goes only into a Direction input (on the noise nodes, Warp and Mountain)."
+    } else {
+        "Those pins carry different kinds of data. Only Height ➡ Mask converts automatically."
     }
 }
 
@@ -507,7 +526,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
         let (_, out_kind) = groups_ui::pin_info(self.core, from, false);
         let (_, in_kind) = groups_ui::pin_info(self.core, to, true);
         if !in_kind.accepts(out_kind) {
-            self.core.status = "Those pins carry different kinds of data. Only Height ➡ Mask converts automatically.".into();
+            self.core.status = refusal(out_kind, in_kind).into();
             return;
         }
         let mask_pin = self.is_group_mask_pin(to_item, to);
@@ -1095,6 +1114,28 @@ mod tests {
         PinRef { node, pin }
     }
 
+    #[test]
+    fn a_direction_pin_has_its_own_colour_and_its_own_refusal() {
+        use DataKind::*;
+        let colours = [Height, Mask, Colour, Direction].map(kind_colour);
+        for (i, a) in colours.iter().enumerate() {
+            assert!(colours[i + 1..].iter().all(|b| b != a), "{colours:?}");
+        }
+        for k in [Height, Mask, Colour] {
+            assert!(!k.accepts(Direction) && !Direction.accepts(k));
+            assert!(refusal(Direction, k).contains("Direction input"));
+            assert!(refusal(k, Direction).contains("Direction input"));
+        }
+        assert!(refusal(Colour, Height).contains("Only Height"));
+        // Its preview: hue for the way it runs, dark where it has no strength.
+        let mut d = tir_core::DirectionField::new(2, 1, tir_core::Extent::square(10.0));
+        d.data[1] = [0.0, 1.0, 1.0];
+        let img = thumbnail_image(&Value::Direction(std::sync::Arc::new(d)));
+        assert_eq!(img.size, [2, 1]);
+        assert_eq!(img.pixels[0], Color32::from_rgb(0, 0, 0));
+        assert_ne!(img.pixels[1], Color32::from_rgb(0, 0, 0));
+    }
+
     /// a → b → c → d and a lone e: Banks = {b, c} (entry b:0, exit c:0) expanded, and
     /// Hill = {e} collapsed.
     fn setup() -> (Core, [NodeId; 5], GroupId, GroupId) {
@@ -1111,12 +1152,12 @@ mod tests {
             g.connect(pin(w[0], 0), pin(w[1], 0)).unwrap();
         }
         let banks = g.next_group_id();
-        tir_core::groups::group_nodes(&g, "Banks", &ids[1..3])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Banks", &ids[1..3])
             .unwrap()
             .apply(&mut g)
             .unwrap();
         let hill = g.next_group_id();
-        tir_core::groups::group_nodes(&g, "Hill", &ids[4..])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Hill", &ids[4..])
             .unwrap()
             .apply(&mut g)
             .unwrap();

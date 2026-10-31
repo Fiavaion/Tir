@@ -143,6 +143,7 @@ Each Scene's lesson, and the sliders it opens with in the Simple view.
 | Erg Sand Sea | Reading the wind | Dune height, Wind direction, Dune spacing, Small dune height |
 | Estuary Marsh | A drowned valley | Hill height, Land slope, Erosion age, River width |
 | Glacial Trough | U-shaped valleys | Peak height, Trough width, Snow line, Erosion age |
+| Guided Range | Telling the land which way to run | Peak height, Direction reach, Erosion age, Snow line |
 | Hoodoo Badlands | Soft rock and storms | Relief, Layer thickness, Erosion age, Steepest slope |
 | Icecap Nunataks | Peaks above the ice | Peak height, Lowest ground, Snow line, Erosion age |
 | Karst Towers | Rock that dissolves | Tower height, Tower spacing, Foot slope, Erosion age |

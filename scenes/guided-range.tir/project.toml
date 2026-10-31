@@ -1,0 +1,24 @@
+format = 1
+name = "Guided Range"
+units = "m"
+preview_res = 1024
+build_res = 2017
+attribution = []
+description = "Two mountain ranges drawn as paths, meeting at a low pass: ridged peaks to 2300 m that run along the drawn lines, eroded valleys between the spurs, snow on the high crests."
+grade = "scene"
+
+[extent]
+origin_m = [0.0, 0.0]
+size_m = [12000.0, 12000.0]
+
+[ue]
+edit_layer = "Tir"
+landscape_size = 2017
+
+[view]
+yaw = 120.0
+pitch = 35.0
+distance = 1.0
+sun_altitude = 28.0
+sun_azimuth = 300.0
+haze = 1.0

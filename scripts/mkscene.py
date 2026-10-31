@@ -7,6 +7,8 @@ spec = {
   "extent": 6000,                    # metres, square
   "output": "node-name",
   "nodes": {"name": ["type", {param: value, ...}], ...},   # in creation order
+                                     # a Path's drawn paths: "paths": [{"name": "Ridge",
+                                     #   "points": [[x, y, width, height], ...]}, ...] (metres)
   "wires": [["from", out_pin, "to", in_pin], ...],
   "camera": {"pitch": 24, "yaw": 40, "distance": 0.9},     # optional: saved as [view] (the app and snapshots use it)
   "sun": {"altitude": 30, "azimuth": 300, "haze": 1.0},      # optional: likewise
@@ -46,12 +48,19 @@ for i, (name, (ty, params)) in enumerate(spec["nodes"].items(), 1):
     g.append(f'[[nodes]]\nid = {i}\ntype = "{ty}"\npos = [{x}.0, {y}.0]\n')
     if params:
         g.append("[nodes.params]")
+        drawn = []
         for k, v in params.items():
-            if isinstance(v, str): g.append(f'{k} = "{v}"')
+            if isinstance(v, list): drawn.append((k, v))
+            elif isinstance(v, str): g.append(f'{k} = "{v}"')
             elif isinstance(v, bool): g.append(f'{k} = {str(v).lower()}')
             elif isinstance(v, int): g.append(f'{k} = {v}')
             else: g.append(f'{k} = {float(v)!r}')
         g.append("")
+        # Drawn paths, as Tír saves them: a table of paths, each point "x,y,width,height".
+        for k, paths in drawn:
+            for path in paths:
+                pts = " ".join(",".join(f"{c:g}" for c in pt) for pt in path["points"])
+                g.append(f'[[nodes.params.{k}.path]]\nname = {json.dumps(path["name"])}\npoints = "{pts}"\n')
 for a, ap, b, bp in spec["wires"]:
     g.append(f'[[wires]]\n[wires.from]\nnode = {ids[a]}\npin = {ap}\n[wires.to]\nnode = {ids[b]}\npin = {bp}\n')
 head = f'next_id = {len(ids) + 1}\noutput = {ids[spec["output"]]}\n\n'

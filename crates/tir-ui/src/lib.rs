@@ -907,7 +907,12 @@ impl TirApp {
         let fallback = wired.iter().rev().copied().find(|id| {
             reg.schema(&graph.nodes[id].type_id)
                 .and_then(|s| s.outputs.first())
-                .is_some_and(|o| o.kind != tir_core::DataKind::Colour)
+                .is_some_and(|o| {
+                    matches!(
+                        o.kind,
+                        tir_core::DataKind::Height | tir_core::DataKind::Mask
+                    )
+                })
         });
         let Some(node) = preferred.filter(|n| wired.contains(n)).or(fallback) else {
             if !live {

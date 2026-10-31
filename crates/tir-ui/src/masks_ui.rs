@@ -1015,7 +1015,7 @@ mod tests {
         }
         g.output = Some(ids[3]);
         let gid = g.next_group_id();
-        tir_core::groups::group_nodes(&g, "Steps", &ids[1..3])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Steps", &ids[1..3])
             .unwrap()
             .apply(&mut g)
             .unwrap();
@@ -1106,11 +1106,11 @@ mod tests {
         let after = add(&mut g, "remap");
         g.connect(pin(m, 0), pin(r, 0)).unwrap();
         g.connect(pin(r, 0), pin(after, 0)).unwrap();
-        tir_core::groups::group_nodes(&g, "Wet", &[r, after])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Wet", &[r, after])
             .unwrap()
             .apply(&mut g)
             .unwrap();
-        tir_core::groups::group_nodes(&g, "Peak", &[m])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Peak", &[m])
             .unwrap()
             .apply(&mut g)
             .unwrap();
@@ -1185,7 +1185,7 @@ mod tests {
         let (mut core, ids, steps) = setup();
         let mut g = core.project.graph.clone();
         // A second group after Steps: Tidy = {remap}.
-        tir_core::groups::group_nodes(&g, "Tidy", &[ids[3]])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Tidy", &[ids[3]])
             .unwrap()
             .apply(&mut g)
             .unwrap();
@@ -1251,7 +1251,7 @@ mod tests {
             .map(|i| g.add_node("t", Params::new(), [i as f32 * 100.0, 0.0]))
             .collect();
         let group = |g: &mut Graph, name: &str, n: &[NodeId]| {
-            tir_core::groups::group_nodes(g, name, n)
+            tir_core::groups::group_nodes(g, &tir_nodes::registry(), name, n)
                 .unwrap()
                 .apply(g)
                 .unwrap();
@@ -1549,7 +1549,7 @@ mod tests {
             .unwrap();
         let group = |g: &mut Graph, name: &str, n: &[NodeId]| {
             let id = g.next_group_id();
-            tir_core::groups::group_nodes(g, name, n)
+            tir_core::groups::group_nodes(g, &tir_nodes::registry(), name, n)
                 .unwrap()
                 .apply(g)
                 .unwrap();
@@ -1596,7 +1596,7 @@ mod tests {
             ("Outer", &ids[2..4]),
             ("Dunes", &ids[2..3]),
         ] {
-            tir_core::groups::group_nodes(&g, name, n)
+            tir_core::groups::group_nodes(&g, &tir_nodes::registry(), name, n)
                 .unwrap()
                 .apply(&mut g)
                 .unwrap();
@@ -1683,7 +1683,7 @@ mod tests {
     fn cut_out_core() -> (Core, GroupId, NodeId, NodeId, Graph) {
         let (mut core, ids, steps) = setup();
         let mut g = core.project.graph.clone();
-        tir_core::groups::group_nodes(&g, "Tidy", &[ids[3]])
+        tir_core::groups::group_nodes(&g, &tir_nodes::registry(), "Tidy", &[ids[3]])
             .unwrap()
             .apply(&mut g)
             .unwrap();

@@ -544,6 +544,18 @@ mod tests {
         let wide = wide.curve();
         assert_eq!(narrow.len(), 101, "30 m apart");
         assert_eq!(wide.len(), 13, "250 m apart at most");
+        // A span from narrow to wide is sampled for its narrow end: 20 m apart, the closest,
+        // for a 100 m end, though the other end is 5000 m wide.
+        let mut taper = path("t", &[[0.0, 0.0], [3000.0, 0.0]]);
+        taper.points[0].width_m = 100.0;
+        taper.points[1].width_m = 5000.0;
+        let taper = taper.curve();
+        assert_eq!(taper.len(), 151, "20 m apart");
+        assert!(
+            taper
+                .windows(2)
+                .all(|w| dist(w[0].pos, w[1].pos) <= CURVE_STEP_M + 1e-3)
+        );
         let a = PathList::new(vec![path("A", &[[1.0, 2.0]])]);
         let b = PathList::new(vec![path("B", &[[1.0, 2.0]])]);
         let c = PathList::new(vec![path("A", &[[1.0, 3.0]])]);

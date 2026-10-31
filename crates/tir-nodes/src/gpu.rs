@@ -6,6 +6,7 @@ use crate::simulate::hydraulic::{PipeParams, SLIP_EVERY, SLIP_RATE, SLIP_TALUS};
 use tir_core::{CookCtx, Field};
 use tir_hal::{ParamBytes::F, ParamBytes::U, Session, pack_params};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoiseMode {
     Fbm = 0,
     Ridged = 1,
@@ -15,48 +16,55 @@ pub enum NoiseMode {
     CellsInverted = 5,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn noise_gen(
-    ctx: &CookCtx,
-    mode: NoiseMode,
-    scale: f32,
-    height: f32,
-    octaves: u32,
-    lacunarity: f32,
-    gain: f32,
-    seed: u32,
-    jitter: f32,
-) -> Option<Field> {
+/// One noise generator's settings, as the noise kernels take them.
+#[derive(Clone, Copy)]
+pub struct NoiseSpec {
+    pub mode: NoiseMode,
+    pub scale: f32,
+    pub height: f32,
+    pub octaves: u32,
+    pub lacunarity: f32,
+    pub gain: f32,
+    pub seed: u32,
+    pub jitter: f32,
+}
+
+impl NoiseSpec {
+    fn params(&self, ctx: &CookCtx, stretch: f32) -> Vec<u8> {
+        let e = ctx.extent;
+        pack_params(&[
+            U(ctx.w),
+            U(ctx.h),
+            U(self.octaves),
+            U(self.seed),
+            F(e.origin_m[0]),
+            F(e.origin_m[1]),
+            F(e.size_m[0]),
+            F(e.size_m[1]),
+            F(self.scale),
+            F(self.height),
+            F(self.lacunarity),
+            F(self.gain),
+            U(self.mode as u32),
+            F(self.jitter),
+            F(stretch),
+            U(0),
+        ])
+    }
+}
+
+pub fn noise_gen(ctx: &CookCtx, n: &NoiseSpec) -> Option<Field> {
     let gpu = tir_hal::gpu(ctx)?;
     if (ctx.w as u64) * (ctx.h as u64) * 4 > max_buffer_bytes(gpu) {
         return None;
     }
-    let e = ctx.extent;
-    let params = pack_params(&[
-        U(ctx.w),
-        U(ctx.h),
-        U(octaves),
-        U(seed),
-        F(e.origin_m[0]),
-        F(e.origin_m[1]),
-        F(e.size_m[0]),
-        F(e.size_m[1]),
-        F(scale),
-        F(height),
-        F(lacunarity),
-        F(gain),
-        U(mode as u32),
-        F(jitter),
-        U(0),
-        U(0),
-    ]);
     let data = gpu
         .run_2d(
             "noise_gen",
             tir_kernels::NOISE_GEN,
             ctx.w,
             ctx.h,
-            &params,
+            &n.params(ctx, 0.0),
             &[],
             1,
         )
@@ -64,7 +72,41 @@ pub fn noise_gen(
     Some(Field {
         w: ctx.w,
         h: ctx.h,
-        extent: e,
+        extent: ctx.extent,
+        data,
+    })
+}
+
+/// [`noise_gen`] stretched `stretch` times along `dir`; the CPU reference is
+/// `direction::stretched`. `None` when `dir` was not cooked at the cook's size.
+pub fn noise_gen_dir(
+    ctx: &CookCtx,
+    n: &NoiseSpec,
+    stretch: f32,
+    dir: &tir_core::DirectionField,
+) -> Option<Field> {
+    let gpu = tir_hal::gpu(ctx)?;
+    if (dir.w, dir.h, dir.extent) != (ctx.w, ctx.h, ctx.extent)
+        || (ctx.w as u64) * (ctx.h as u64) * 12 > max_buffer_bytes(gpu)
+    {
+        return None;
+    }
+    let flat: Vec<f32> = dir.data.iter().flatten().copied().collect();
+    let data = gpu
+        .run_2d(
+            "noise_gen_dir",
+            tir_kernels::NOISE_GEN_DIR,
+            ctx.w,
+            ctx.h,
+            &n.params(ctx, stretch),
+            &[&flat],
+            1,
+        )
+        .ok()?;
+    Some(Field {
+        w: ctx.w,
+        h: ctx.h,
+        extent: ctx.extent,
         data,
     })
 }
@@ -539,6 +581,41 @@ mod tests {
             .fold(0.0, f32::max)
     }
 
+    fn spec(mode: NoiseMode) -> NoiseSpec {
+        NoiseSpec {
+            mode,
+            scale: 700.0,
+            height: 500.0,
+            octaves: 6,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 11,
+            jitter: 1.0,
+        }
+    }
+
+    /// The pattern each mode draws at noise coordinates, as the noise nodes compute it.
+    fn cpu_value(mode: NoiseMode, f: &crate::noise::Fractal, x: f32, y: f32) -> f32 {
+        let (f1, f2) = crate::noise::cells(x, y, f.seed, 1.0);
+        match mode {
+            NoiseMode::Fbm => f.fbm(x, y) * 0.5 + 0.5,
+            NoiseMode::Ridged => f.ridged(x, y),
+            NoiseMode::Billow => f.billow(x, y),
+            NoiseMode::CellsCentres => f1.clamp(0.0, 1.0),
+            NoiseMode::CellsEdges => (f2 - f1).clamp(0.0, 1.0),
+            NoiseMode::CellsInverted => 1.0 - f1.clamp(0.0, 1.0),
+        }
+    }
+
+    const MODES: [NoiseMode; 6] = [
+        NoiseMode::Fbm,
+        NoiseMode::Ridged,
+        NoiseMode::Billow,
+        NoiseMode::CellsCentres,
+        NoiseMode::CellsEdges,
+        NoiseMode::CellsInverted,
+    ];
+
     #[test]
     fn noise_matches_cpu() {
         let Some(be) = backend() else { return };
@@ -558,45 +635,115 @@ mod tests {
             gain: 0.5,
             seed: 11,
         };
-        let cpu = crate::util::from_world(&ctx, |x, y| {
-            (f.fbm(x / 700.0, y / 700.0) * 0.5 + 0.5) * 500.0
-        });
-        let gpu = noise_gen(&ctx, NoiseMode::Fbm, 700.0, 500.0, 6, 2.0, 0.5, 11, 1.0).unwrap();
-        assert!(
-            max_abs_diff(&cpu.data, &gpu.data) < 0.05,
-            "fbm diff {}",
-            max_abs_diff(&cpu.data, &gpu.data)
-        );
-        let cpu = crate::util::from_world(&ctx, |x, y| f.ridged(x / 700.0, y / 700.0) * 500.0);
-        let gpu = noise_gen(&ctx, NoiseMode::Ridged, 700.0, 500.0, 6, 2.0, 0.5, 11, 1.0).unwrap();
-        assert!(
-            max_abs_diff(&cpu.data, &gpu.data) < 0.05,
-            "ridged diff {}",
-            max_abs_diff(&cpu.data, &gpu.data)
-        );
-        let cpu = crate::util::from_world(&ctx, |x, y| {
-            crate::noise::cells(x / 700.0, y / 700.0, 11, 1.0)
-                .0
-                .clamp(0.0, 1.0)
-                * 500.0
-        });
-        let gpu = noise_gen(
-            &ctx,
-            NoiseMode::CellsCentres,
-            700.0,
-            500.0,
-            6,
-            2.0,
-            0.5,
-            11,
-            1.0,
-        )
-        .unwrap();
-        assert!(
-            max_abs_diff(&cpu.data, &gpu.data) < 0.05,
-            "cells diff {}",
-            max_abs_diff(&cpu.data, &gpu.data)
-        );
+        for mode in MODES {
+            let cpu = crate::util::from_world(&ctx, |x, y| {
+                cpu_value(mode, &f, x / 700.0, y / 700.0) * 500.0
+            });
+            let gpu = noise_gen(&ctx, &spec(mode)).unwrap();
+            let d = max_abs_diff(&cpu.data, &gpu.data);
+            assert!(d < 0.05, "{mode:?} diff {d}");
+        }
+    }
+
+    /// A direction that turns through every angle across the map, with a strength that runs
+    /// from none at the bottom to full at the top, and a band of each fixed axis exactly.
+    fn turning(ctx: &CookCtx) -> tir_core::DirectionField {
+        let mut d = tir_core::DirectionField::new(ctx.w, ctx.h, ctx.extent);
+        for y in 0..ctx.h {
+            for x in 0..ctx.w {
+                let a = if x < 12 {
+                    (x as f32) * std::f32::consts::PI / 12.0
+                } else {
+                    x as f32 * 0.11 + y as f32 * 0.05
+                };
+                let [ax, ay] = tir_core::axis(a.cos(), a.sin());
+                let s = (y as f32 / (ctx.h - 1) as f32).clamp(0.0, 1.0);
+                d.data[(y * ctx.w + x) as usize] = [ax, ay, s];
+            }
+        }
+        d
+    }
+
+    #[test]
+    fn stretched_noise_matches_cpu() {
+        let Some(be) = backend() else { return };
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 96,
+            h: 64,
+            extent: Extent {
+                origin_m: [-2500.0, 1200.0],
+                size_m: [6000.0, 4000.0],
+            },
+            cancel: &cancel,
+            backend: Some(&be),
+            project_dir: None,
+        };
+        let f = crate::noise::Fractal {
+            octaves: 6,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 11,
+        };
+        let dir = turning(&ctx);
+        for mode in MODES {
+            for stretch in [1.0, 2.5, 6.0] {
+                let mean = crate::noise_nodes::pattern_mean(mode);
+                let cpu = crate::direction::from_world_dir(&ctx, &dir, |x, y, d| {
+                    crate::direction::stretched(
+                        x / 700.0,
+                        y / 700.0,
+                        d,
+                        stretch,
+                        mean,
+                        (0.0, 1.0),
+                        |a, b| cpu_value(mode, &f, a, b),
+                    ) * 500.0
+                });
+                let gpu = noise_gen_dir(&ctx, &spec(mode), stretch, &dir).unwrap();
+                let d = max_abs_diff(&cpu.data, &gpu.data);
+                assert!(d < 0.05, "{mode:?} stretch {stretch}: diff {d}");
+                // The bottom row has no strength: exactly the round pattern's arithmetic.
+                let round = noise_gen(&ctx, &spec(mode)).unwrap();
+                let row = ctx.w as usize;
+                assert_eq!(gpu.data[..row], round.data[..row], "{mode:?}");
+            }
+        }
+        // A direction cooked at another size is left to the CPU.
+        let other = tir_core::DirectionField::new(10, 10, ctx.extent);
+        assert!(noise_gen_dir(&ctx, &spec(NoiseMode::Fbm), 3.0, &other).is_none());
+    }
+
+    #[test]
+    fn noise_nodes_agree_between_cpu_and_gpu_wired_or_not() {
+        let Some(be) = backend() else { return };
+        let cancel = CancelToken::new();
+        let ctx = |backend| CookCtx {
+            w: 80,
+            h: 80,
+            extent: Extent::square(5000.0),
+            cancel: &cancel,
+            backend,
+            project_dir: None,
+        };
+        let (cpu, gpu) = (ctx(None), ctx(Some(&be)));
+        let dir = tir_core::Value::Direction(Arc::new(turning(&cpu)));
+        let reg = crate::registry();
+        for t in ["fractal_noise", "ridged_noise", "billow", "cells"] {
+            let imp = reg.get(t).unwrap();
+            let p = imp.schema().default_params();
+            for inputs in [vec![None], vec![Some(dir.clone())]] {
+                let a = imp.cook(&cpu, &inputs, &p).unwrap();
+                let b = imp.cook(&gpu, &inputs, &p).unwrap();
+                let d = max_abs_diff(&a[0].field().unwrap().data, &b[0].field().unwrap().data);
+                let hgt = p["height"].as_f32();
+                assert!(
+                    d < 1e-4 * hgt,
+                    "{t} wired {}: diff {d}",
+                    inputs[0].is_some()
+                );
+            }
+        }
     }
 
     #[test]

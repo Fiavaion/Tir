@@ -117,6 +117,13 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 - **groups** label nodes for the student and never change the terrain. `entry` is the input
   the land underneath feeds, `exit` the group's result. To mask a group, put a
   layer_with_mask after its exit: entry's land into A, the exit into B.
+- **path** is drawn by the student (a plan cannot draw one). Out 0 height (its `profile`
+  Ridge, Valley, Plateau or Channel), out 1 mask, out 2 direction: which way the paths run,
+  fading out `falloff_m` beyond their edge. A direction goes only into a `direction` input:
+  fractal_noise, ridged_noise, billow and cells (in 0) stretch their features along it by
+  `stretch` (4: four times longer than wide); warp (in 1) combs the land into streaks along
+  it; mountain (in 0) draws out into a ridge along it. "Make the range run along my line":
+  path Ridge height + ridged_noise steered by the path's direction, then erosion as usual.
 - **thermal_erode**: settles slopes to `angle`; use after dunes and craters, not instead of
   erosion.
 - **surface_colour** biomes: temperate (green, fields), alpine (grey rock, meadows, snow),

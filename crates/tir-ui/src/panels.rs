@@ -822,12 +822,23 @@ pub(crate) fn param_row(
         ui.label(egui::RichText::new(&ps.help).weak().small());
     }
     if changed && !read_only {
-        if matches!(ps.kind, ParamKind::Strokes | ParamKind::Paths) {
-            // Clear is its own step, never merged into a toolbar edit before it.
-            app.core.set_param_alone(id, &ps.name, v);
-        } else {
-            app.core.set_param(id, &ps.name, v);
-        }
+        commit_param(&mut app.core, id, ps, v);
+    }
+}
+
+/// A value the node panel changed becomes an undo step. Clearing painted strokes or drawn
+/// paths is its own step, never merged into a toolbar edit before it; every other change
+/// merges with the drag it is part of.
+pub(crate) fn commit_param(
+    core: &mut crate::Core,
+    id: tir_core::NodeId,
+    ps: &ParamSchema,
+    v: ParamValue,
+) {
+    if matches!(ps.kind, ParamKind::Strokes | ParamKind::Paths) {
+        core.set_param_alone(id, &ps.name, v);
+    } else {
+        core.set_param(id, &ps.name, v);
     }
 }
 

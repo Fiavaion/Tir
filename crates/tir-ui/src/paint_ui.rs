@@ -1161,6 +1161,105 @@ mod tests {
         assert_eq!(strokes_of(&core.project.graph, node).len(), 1);
     }
 
+    fn esc() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn esc_right_after_the_press_and_dragging_on_paints_nothing() {
+        let (mut core, node, height, cam) = setup(Mode::Advanced);
+        let mut state = PaintState::default();
+        let ctx = egui::Context::default();
+        run_screen(
+            &ctx,
+            &mut core,
+            &mut state,
+            node,
+            &height,
+            &cam,
+            vec![vec![]],
+        );
+        // Press, Esc before the pointer moves, then drag on with the button still down and let
+        // go: the cancelled press paints nothing, and does not start a new stroke either.
+        let a = Pos2::new(60.0, 250.0);
+        let mut frames = vec![
+            vec![egui::Event::PointerMoved(a)],
+            vec![button(a, true)],
+            vec![esc()],
+            vec![],
+        ];
+        for k in 1..8 {
+            frames.push(vec![egui::Event::PointerMoved(
+                a + egui::vec2(12.0 * k as f32, 0.0),
+            )]);
+        }
+        frames.push(vec![button(a + egui::vec2(84.0, 0.0), false)]);
+        frames.push(vec![]);
+        run_screen(&ctx, &mut core, &mut state, node, &height, &cam, frames);
+        assert!(strokes_of(&core.project.graph, node).is_empty());
+        assert!(!state.painting());
+        assert!(!core.is_dirty());
+        // The next stroke paints as usual.
+        let frames = vec![
+            vec![egui::Event::PointerMoved(a)],
+            vec![button(a, true)],
+            vec![egui::Event::PointerMoved(a + egui::vec2(40.0, 0.0))],
+            vec![button(a + egui::vec2(40.0, 0.0), false)],
+            vec![],
+        ];
+        run_screen(&ctx, &mut core, &mut state, node, &height, &cam, frames);
+        assert_eq!(strokes_of(&core.project.graph, node).len(), 1);
+    }
+
+    #[test]
+    fn choosing_another_node_mid_stroke_stops_the_brush() {
+        use crate::tool_ui::stop_unselected;
+        let (mut core, node, height, cam) = setup(Mode::Advanced);
+        let mut state = PaintState::default();
+        let mut paths = crate::path_ui::PathState::default();
+        let ctx = egui::Context::default();
+        run_screen(
+            &ctx,
+            &mut core,
+            &mut state,
+            node,
+            &height,
+            &cam,
+            vec![vec![]],
+        );
+        let a = Pos2::new(60.0, 250.0);
+        let press = vec![
+            vec![egui::Event::PointerMoved(a)],
+            vec![button(a, true)],
+            vec![egui::Event::PointerMoved(a + egui::vec2(30.0, 0.0))],
+        ];
+        run_screen(&ctx, &mut core, &mut state, node, &height, &cam, press);
+        assert!(state.painting());
+        // The Paint Mask is still selected: the stroke carries on.
+        stop_unselected(&mut state, &mut paths, true, false);
+        assert!(state.painting());
+        // Another node is chosen: the stroke stops without being added.
+        stop_unselected(&mut state, &mut paths, false, false);
+        assert!(!state.painting());
+        run_screen(
+            &ctx,
+            &mut core,
+            &mut state,
+            node,
+            &height,
+            &cam,
+            vec![vec![button(a + egui::vec2(30.0, 0.0), false)], vec![]],
+        );
+        assert!(strokes_of(&core.project.graph, node).is_empty());
+        assert!(!core.is_dirty());
+    }
+
     #[test]
     fn opening_another_project_drops_the_stroke_under_way() {
         let (mut core, node, height, cam) = setup(Mode::Advanced);

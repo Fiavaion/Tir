@@ -1,0 +1,44 @@
+[[sliders]]
+node = 2
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."
+
+[[sliders]]
+node = 2
+param = "height"
+label = "Peak height"
+min = 300.0
+max = 2000.0
+unit = "Metres"
+help = "How high the ridged peaks rise above the drawn crest lines."
+
+[[sliders]]
+node = 1
+param = "falloff_m"
+label = "Direction reach"
+min = 0.0
+max = 6000.0
+unit = "Metres"
+help = "How far beside the drawn lines the peaks still line up with them."
+
+[[sliders]]
+node = 9
+param = "age"
+label = "Erosion age"
+min = 100000.0
+max = 1500000.0
+unit = "Years"
+help = "How long rivers and frost have worked on the ranges."
+
+[[sliders]]
+node = 13
+param = "snow_line"
+label = "Snow line"
+min = 1000.0
+max = 3500.0
+unit = "Metres"
+help = "Snow lies above this height."

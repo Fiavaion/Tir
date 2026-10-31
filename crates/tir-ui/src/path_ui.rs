@@ -1576,7 +1576,14 @@ mod tests {
         let wider = with_point_set(&list, (0, 0), 500.0, 200.0);
         assert!(edit(&mut core, node, wider.clone(), false));
         // The node panel's Clear, with the pointer let go.
-        core.set_param_alone(node, PATHS_PARAM, ParamValue::Paths(PathList::default()));
+        let ps = core
+            .registry
+            .schema(tir_nodes::path::PATH)
+            .unwrap()
+            .param_schema(PATHS_PARAM)
+            .unwrap()
+            .clone();
+        crate::panels::commit_param(&mut core, node, &ps, ParamValue::Paths(PathList::default()));
         assert!(paths_of(&core.project.graph, node).is_empty());
         core.undo();
         assert_eq!(

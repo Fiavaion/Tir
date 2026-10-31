@@ -2,7 +2,8 @@
 //! added to rolling hills, makes a range whose crest follows the S. The crest is found by
 //! looking for the highest ground across the S and measured against the drawn curve; the
 //! cook matches between a 505² preview and a 2017² build and between runs, and a saved project
-//! renders it.
+//! renders it. The Guided Range Scene steers ridged noise by the Path's Direction: its crests
+//! follow the drawn lines and its ridges run along them.
 
 use std::sync::Arc;
 use tir_core::{
@@ -257,4 +258,152 @@ fn a_saved_project_with_a_path_loads_and_renders() {
     std::fs::write(shots.join("path-s-ridge.png"), png).unwrap();
     // And the project, for `tir snapshot target/screenshots/path-s-ridge.tir`.
     p.save(&shots.join("path-s-ridge.tir")).unwrap();
+}
+
+/// The Guided Range Scene and its drawn paths.
+fn guided_range() -> (tir_project::Project, Vec<Path>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let p = tir_learn::build_scene("guided-range", &dir.path().join("g.tir")).unwrap();
+    let lines = p
+        .graph
+        .nodes
+        .values()
+        .find(|n| n.type_id == "path")
+        .unwrap();
+    let paths = lines.params[PATHS_PARAM].paths().unwrap().0.to_vec();
+    (p, paths, dir)
+}
+
+fn cook_at(engine: &Engine, g: &Graph, n: NodeId, res: u32, extent: Extent) -> Arc<Field> {
+    let t = CookTarget::square(res, extent);
+    let (v, _) = engine.cook(g, n, &t, &CancelToken::new(), None).unwrap();
+    v[0].field().unwrap().clone()
+}
+
+fn node_of(g: &Graph, ty: &str) -> NodeId {
+    *g.nodes.iter().find(|(_, n)| n.type_id == ty).unwrap().0
+}
+
+/// The finished Guided Range: along each drawn range the highest ground across it lies on the
+/// drawn line, and inside the ranges the land varies less along the lines than across them,
+/// much more so than with the ridged noise left round (Stretch 1).
+#[test]
+fn the_guided_range_crest_follows_its_paths_and_its_ridges_run_along_them() {
+    let (p, paths, _dir) = guided_range();
+    let engine = tir_cli::make_engine(true);
+    let e = p.meta.extent;
+    let res = 505;
+    let h = cook_at(&engine, &p.graph, p.graph.result_node().unwrap(), res, e);
+    let mpp = e.size_m[0] / res as f32;
+    for path in &paths {
+        let curve = path.curve();
+        let len = curve.last().unwrap().s_m;
+        let mut offsets = vec![];
+        let mut s = 600.0;
+        while s < len - 600.0 {
+            let c = curve.iter().find(|c| c.s_m >= s).unwrap();
+            let n = [-c.tangent[1], c.tangent[0]];
+            let (mut best, mut at) = (f32::NEG_INFINITY, c.pos);
+            let mut k = -1500.0;
+            while k <= 1500.0 {
+                let q = [c.pos[0] + n[0] * k, c.pos[1] + n[1] * k];
+                let v = h.sample_world(q[0], q[1]);
+                if v > best {
+                    best = v;
+                    at = q;
+                }
+                k += mpp * 0.5;
+            }
+            offsets.push(to_curve(&curve, at));
+            s += 100.0;
+        }
+        let mean = offsets.iter().sum::<f32>() / offsets.len() as f32;
+        let within = offsets.iter().filter(|d| **d < 600.0).count() as f32 / offsets.len() as f32;
+        eprintln!(
+            "{}: crest {mean:.0} m from the line on average, {:.0}% within 600 m",
+            path.name,
+            within * 100.0
+        );
+        assert!(mean < 250.0, "{}: the crest strays {mean} m", path.name);
+        assert!(within > 0.95, "{}: {within}", path.name);
+    }
+    // Inside the ranges (within 900 m of a line) the steered ridges change less along the
+    // line than across it.
+    let ridges = node_of(&p.graph, "ridged_noise");
+    let steered = cook_at(&engine, &p.graph, ridges, res, e);
+    let mut round_graph = p.graph.clone();
+    round_graph
+        .node_mut(ridges)
+        .unwrap()
+        .params
+        .insert("stretch".into(), ParamValue::Float(1.0));
+    let round = cook_at(&engine, &round_graph, ridges, res, e);
+    let ratio = |f: &Field| {
+        let (mut along, mut across) = (0.0f64, 0.0f64);
+        for path in &paths {
+            for c in path.curve().iter().step_by(2) {
+                let t = c.tangent;
+                let n = [-t[1], t[0]];
+                for k in [-900.0, -450.0, 0.0, 450.0, 900.0] {
+                    let q = [c.pos[0] + n[0] * k, c.pos[1] + n[1] * k];
+                    let v = f.sample_world(q[0], q[1]);
+                    let step = |d: [f32; 2]| {
+                        let a = f.sample_world(q[0] + d[0] * 300.0, q[1] + d[1] * 300.0);
+                        let b = f.sample_world(q[0] - d[0] * 300.0, q[1] - d[1] * 300.0);
+                        ((a - v).abs() + (b - v).abs()) as f64
+                    };
+                    along += step(t);
+                    across += step(n);
+                }
+            }
+        }
+        along / across
+    };
+    let (s, r) = (ratio(&steered), ratio(&round));
+    eprintln!("change along / across the lines: steered {s:.2}, round {r:.2}");
+    assert!(r > 0.8 && r < 1.25, "round {r}");
+    assert!(s < 0.6 * r, "steered {s} vs round {r}");
+}
+
+/// Noise steered by a Path's Direction is a function of world space like everything else: a
+/// 505² preview and a 2017² build agree where they overlap, on the GPU and on the CPU, and
+/// the two agree with each other.
+#[test]
+fn steered_noise_matches_between_preview_and_build_and_between_cpu_and_gpu() {
+    let (p, _, _dir) = guided_range();
+    let e = p.meta.extent;
+    let ridges = node_of(&p.graph, "ridged_noise");
+    let cpu = tir_cli::make_engine(true);
+    let gpu = tir_cli::make_engine(false);
+    let compare = |lo: &Field, hi: &Field| {
+        let (mut sum, mut worst) = (0.0f64, 0.0f32);
+        for y in 0..lo.h {
+            for x in 0..lo.w {
+                let q = lo.extent.world_at(x, y, lo.w, lo.h);
+                let d = (lo.get(x, y) - hi.sample_world(q[0], q[1])).abs() / 1400.0;
+                sum += d as f64;
+                worst = worst.max(d);
+            }
+        }
+        (sum / (lo.w * lo.h) as f64, worst)
+    };
+    for (name, engine) in [("cpu", &cpu), ("gpu", &gpu)] {
+        let preview = cook_at(engine, &p.graph, ridges, 505, e);
+        let build = cook_at(engine, &p.graph, ridges, 2017, e);
+        let (mean, worst) = compare(&preview, &build);
+        eprintln!("{name}: 505 vs 2017 mean {mean:.5}, worst {worst:.4}");
+        assert!(
+            mean < 0.002 && worst < 0.03,
+            "{name}: mean {mean}, worst {worst}"
+        );
+    }
+    let a = cook_at(&cpu, &p.graph, ridges, 505, e);
+    let b = cook_at(&gpu, &p.graph, ridges, 505, e);
+    let worst = a
+        .data
+        .iter()
+        .zip(&b.data)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 0.5, "CPU and GPU differ by {worst} m");
 }
