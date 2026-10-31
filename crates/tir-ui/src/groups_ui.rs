@@ -547,6 +547,16 @@ fn node_label(core: &Core, n: NodeId) -> String {
         .unwrap_or_else(|| "?".into())
 }
 
+/// The schema of input `p` (what it accepts, whether it takes a Mask only).
+pub(crate) fn input_schema(core: &Core, p: PinRef) -> Option<tir_core::PinSchema> {
+    core.graph()
+        .nodes
+        .get(&p.node)
+        .and_then(|n| core.registry.schema(&n.type_id))
+        .and_then(|s| s.inputs.get(p.pin as usize))
+        .cloned()
+}
+
 /// Name and kind of a pin on a node.
 pub(crate) fn pin_info(core: &Core, p: PinRef, input: bool) -> (String, DataKind) {
     core.graph()

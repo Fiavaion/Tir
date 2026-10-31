@@ -1,0 +1,152 @@
+next_id = 9
+output = 7
+
+[[nodes]]
+id = 1
+type = "path"
+pos = [40.0, 100.0]
+
+[nodes.params]
+profile = "Channel"
+edge_m = 150
+roughness = 0.4
+roughness_size_m = 500
+seed = 5
+
+[[nodes.params.paths.path]]
+name = "River"
+points = "5000,9700,80,0 5324,9220,80,0 5380,8740,80,0 5124,8260,80,0 4765,7780,80,0 4600,7300,80,0 4765,6820,80,0 5124,6340,80,0 5380,5860,80,0 5324,5380,80,0 5000,4900,80,0 4676,4420,80,0 4620,3940,80,0 4876,3460,80,0 5235,2980,80,0 5400,2500,80,0 5235,2020,80,0 4876,1540,80,0 4620,1060,80,0 4676,580,80,0 5000,100,80,0"
+
+[[nodes]]
+id = 2
+type = "fractal_noise"
+pos = [40.0, 320.0]
+
+[nodes.params]
+scale = 2500
+height = 15
+octaves = 5
+seed = 9
+
+[[nodes]]
+id = 3
+type = "slope_ramp"
+pos = [40.0, 540.0]
+
+[nodes.params]
+rise = 600
+angle = 90
+
+[[nodes]]
+id = 4
+type = "blend"
+pos = [300.0, 100.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 5
+type = "fractal_noise"
+pos = [300.0, 320.0]
+
+[nodes.params]
+height = 1.0
+octaves = 4
+scale = 150
+seed = 21
+
+[[nodes]]
+id = 6
+type = "blend"
+pos = [300.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 7
+type = "rivers"
+pos = [560.0, 100.0]
+
+[nodes.params]
+min_area = 1.5
+width = 35
+depth = 4
+valley = 0.6
+fill = 0.85
+guide_width = 1200
+guide_strength = 1
+
+[[nodes]]
+id = 8
+type = "surface_colour"
+pos = [560.0, 320.0]
+
+[nodes.params]
+biome = "temperate"
+variation = 1.0
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 4
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 4
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 6
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 6
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 0
+[wires.to]
+node = 7
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 1
+[wires.to]
+node = 7
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 8
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 2
+[wires.to]
+node = 8
+pin = 1

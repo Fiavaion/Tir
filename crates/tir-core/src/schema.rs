@@ -384,6 +384,10 @@ pub struct PinSchema {
     pub kind: DataKind,
     /// Optional inputs may be unconnected.
     pub optional: bool,
+    /// A Mask input that takes only a Mask: a Height wired in is refused instead of being
+    /// scaled to 0–1 (a river guide made from a height would follow the highest land).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mask_only: bool,
 }
 
 impl PinSchema {
@@ -392,6 +396,7 @@ impl PinSchema {
             name: name.into(),
             kind,
             optional: false,
+            mask_only: false,
         }
     }
     pub fn optional(name: &str, kind: DataKind) -> Self {
@@ -399,7 +404,19 @@ impl PinSchema {
             name: name.into(),
             kind,
             optional: true,
+            mask_only: false,
         }
+    }
+    /// An optional input that takes a Mask and nothing else (see [`PinSchema::mask_only`]).
+    pub fn optional_mask_only(name: &str) -> Self {
+        PinSchema {
+            mask_only: true,
+            ..Self::optional(name, DataKind::Mask)
+        }
+    }
+    /// Whether a wire carrying `from` may go into this input.
+    pub fn accepts(&self, from: DataKind) -> bool {
+        self.kind.accepts(from) && !(self.mask_only && from != DataKind::Mask)
     }
 }
 

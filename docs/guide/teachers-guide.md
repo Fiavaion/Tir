@@ -19,6 +19,7 @@ All parameters are in world units: metres, degrees and years. A student sets ero
 |---|---|---|
 | Noise gives a shape, erosion makes it real | `fractal_noise`, `ridged_noise`, `erosion` | Rolling Hills, Alpine Range, Highland Moor |
 | Rivers obey gravity: they follow the ground downhill and grow as more land drains into them | `erosion`, `rivers` | River Valley, Alpine Massif, Rolling Farmland |
+| A river where you draw it, and only where water can run | `path` mask into the `rivers` Guide | Drawn River |
 | Time matters: young land is rough, old land is worn down | `erosion` age | Meteor Crater (20 000 years) against Appalachian Folds (300 000 years) |
 | Hard and soft rock erode differently | `strata`, `plateau` | Desert Mesas, Monument Buttes, Table Mountain, Dolomite Towers |
 | Canyons: a river cutting down through layered rock | `rivers`, `strata` | Canyonlands, Wadi Canyon, River Gorge |
@@ -142,6 +143,7 @@ Each Scene's lesson, and the sliders it opens with in the Simple view.
 | Coastal Dunes | Wind, sand and grass | Dune height, Dune spacing, Dune belt, Sand slope |
 | Crater Field | A surface with no weather | Big crater radius, Big crater depth, Small pit depth, Settling age |
 | Dolomite Towers | Hard rock walls | Wall top height, Rock layer thickness, Scree slope, Erosion age, Snow line |
+| Drawn River | Water still runs downhill | Hill height, Guide width, Plain tilt |
 | Erg Sand Sea | Reading the wind | Dune height, Wind direction, Dune spacing, Small dune height |
 | Estuary Marsh | A drowned valley | Hill height, Land slope, Erosion age, River width |
 | Glacial Trough | U-shaped valleys | Peak height, Trough width, Snow line, Erosion age |

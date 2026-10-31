@@ -1,0 +1,60 @@
+title = "Drawn River: water still runs downhill"
+
+[[steps]]
+kind = "modify"
+prompt = "Tip the plain more steeply: set Rise on the Slope Ramp to between 1000 m and 1500 m. The land now falls 10 to 15 m in every 100 m, and the river still follows your line: anywhere on this tilt range, going along the line is still downhill."
+hints = [
+    "Rise is on the Slope Ramp node (named tilt).",
+    "Drag it to 1000 m (no more than 1500 m).",
+]
+
+[steps.check]
+node = 3
+param = "rise"
+min = 1000.0
+max = 1500.0
+
+[steps.solution]
+node = 3
+param = "rise"
+value = 1000.0
+
+[[steps]]
+kind = "modify"
+prompt = "A river starts where enough land drains into one place. Let it start higher up your line: set Catchment to start a river on Rivers to 0.8 km² or less."
+hints = [
+    "Catchment to start a river is on the Rivers node.",
+    "Drag it down to 0.8.",
+]
+
+[steps.check]
+node = 7
+param = "min_area"
+max = 0.8
+
+[steps.solution]
+node = 7
+param = "min_area"
+value = 0.8
+
+[[steps]]
+kind = "predict"
+prompt = "Rivers gets its Guide from the Path's Mask, so the river follows the line you drew. What happens if you disconnect that Guide wire?"
+options = [
+    "The river along your line disappears: the water runs down the plain in thin parallel streaks, and only a few small streams form near the bottom",
+    "The river still follows your line exactly",
+    "The river cuts a deep valley straight down the plain",
+]
+answer = 0
+explain = "The guide only chooses between ways that are already downhill: water near your line is sent along it whenever going that way still runs downhill, so the water from a wide strip of the plain gathers into one river. Water never climbs, so where the line goes up a rise the river leaves it. Without the guide each drop takes the steepest way down from where it falls, and on a smooth plain that is nearly the same straight line for every drop: the water runs off in thin parallel streaks, and only near the bottom, where the small hills gather some of it, do a few small streams form. Real rivers on smooth plains need some low ground to gather in first."
+
+[steps.action]
+op = "disconnect"
+
+[steps.action.wire.from]
+node = 1
+pin = 1
+
+[steps.action.wire.to]
+node = 7
+pin = 1

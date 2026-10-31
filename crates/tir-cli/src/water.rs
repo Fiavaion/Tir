@@ -54,6 +54,11 @@ pub struct WaterReport {
     pub cut_max: f32,
     /// Sea cells drawn above the Sea's level (see the module notes).
     pub sea_above: usize,
+    /// The cells counted in `uphill`, `sheet` and `perched` (row-major indices), so a change can
+    /// be compared cell by cell with another cook.
+    pub uphill_cells: Vec<usize>,
+    pub sheet_cells: Vec<usize>,
+    pub perched_cells: Vec<usize>,
 }
 
 impl WaterReport {
@@ -152,12 +157,16 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
     let mut mask = None;
     if let Some(id) = rivers_node {
         mask = Some(cook(id, 2)?);
-        let wire = p.graph.inputs_of(id).find(|wi| wi.to.pin == 0).copied();
-        if let Some(wire) = wire {
+        let wire_in = |pin: u16| p.graph.inputs_of(id).find(|wi| wi.to.pin == pin).copied();
+        if let Some(wire) = wire_in(0) {
             let input = cook(wire.from.node, wire.from.pin as usize)?;
+            let guide = match wire_in(1) {
+                Some(g) => Some(cook(g.from.node, g.from.pin as usize)?),
+                None => None,
+            };
             let schema = engine.registry.schema("rivers").context("rivers schema")?;
             let params = schema.normalise_params(&p.graph.nodes[&id].params);
-            let r = tir_nodes::simulate::rivers::rivers_with(&input, &params);
+            let r = tir_nodes::simulate::rivers::rivers_with(&input, guide.as_ref(), &params);
             courses(&r, &input, &ground, mpp, &mut rep);
         }
     }
@@ -200,6 +209,7 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
             let c = out_level.data[i] - top.data[i];
             if c > UPHILL_M {
                 rep.uphill += 1;
+                rep.uphill_cells.push(i);
                 rep.climb_total += c;
                 rep.climb_max = rep.climb_max.max(c);
             }
@@ -214,6 +224,7 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
             let in_chan = mask.as_ref().is_some_and(|m| m.data[i] >= 0.99);
             if !in_chan && (gx * gx + gy * gy).sqrt() > tan5 {
                 rep.sheet += 1;
+                rep.sheet_cells.push(i);
             }
         }
     }
@@ -273,6 +284,7 @@ fn courses(
         }
         if ground.data[i] - floor > PERCHED_M {
             rep.perched += 1;
+            rep.perched_cells.push(i);
         }
     }
 }

@@ -1,8 +1,10 @@
-//! Regression guard: in every shipped Scene and Recipe the drawn water agrees with the drawn
+//! Regression guard: in every shipped Scene and Recipe, and a River Valley led by a Guide, the drawn water agrees with the drawn
 //! ground (see `tir_cli::water`), and no graph puts a height change after Rivers.
 
 use tir_cli::water::{WaterReport, water_check};
-use tir_core::{Action, Node, NodeId, PinRef, Wire};
+use tir_core::{
+    Action, Node, NodeId, PATHS_PARAM, ParamValue, Path, PathList, PathPoint, PinRef, Wire,
+};
 use tir_project::Project;
 
 /// Fine enough that a river is a few cells wide, coarse enough to keep the suite quick.
@@ -25,6 +27,43 @@ fn projects() -> Vec<(String, Project, tempfile::TempDir)> {
         let p = tir_learn::build_recipe(r.slug, &dir.path().join("p.tir")).unwrap();
         out.push((format!("recipe:{}", r.slug), p, dir));
     }
+    // Rivers led by a Guide (the Drawn River Scene is one already): the River Valley Recipe
+    // with a line drawn across it, wavering over its valleys and ridges.
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = tir_learn::build_recipe("river-valley", &dir.path().join("p.tir")).unwrap();
+    // The Rivers whose water is drawn: the last one that is not bypassed.
+    let rivers = p
+        .graph
+        .topo_order()
+        .into_iter()
+        .rev()
+        .find(|id| p.graph.nodes[id].type_id == "rivers" && !p.graph.is_bypassed(*id))
+        .unwrap();
+    let (s, o) = (p.meta.extent.size_m[0], p.meta.extent.origin_m);
+    let line = Path {
+        name: "Guide".into(),
+        points: [[0.08, 0.5], [0.35, 0.42], [0.6, 0.6], [0.92, 0.5]]
+            .iter()
+            .map(|q| PathPoint::new([o[0] + q[0] * s, o[1] + q[1] * s], 60.0, 0.0))
+            .collect(),
+    };
+    let reg = tir_nodes::registry();
+    let mut params = reg.schema("path").unwrap().default_params();
+    params.insert(
+        PATHS_PARAM.into(),
+        ParamValue::Paths(PathList::new(vec![line])),
+    );
+    let path = p.graph.add_node("path", params, [0.0, 0.0]);
+    p.graph
+        .connect(
+            PinRef { node: path, pin: 1 },
+            PinRef {
+                node: rivers,
+                pin: 1,
+            },
+        )
+        .unwrap();
+    out.push(("guided:river-valley".into(), p, dir));
     out
 }
 

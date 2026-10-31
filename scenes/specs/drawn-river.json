@@ -1,0 +1,357 @@
+{
+ "name": "Drawn River",
+ "description": "A river drawn as a line down a gently tilted plain: the water is steered along the line wherever it can still run downhill, and winds down it in its own channel.",
+ "extent": 10000,
+ "output": "rivers",
+ "camera": {
+  "pitch": 30,
+  "yaw": 90,
+  "distance": 0.85
+ },
+ "sun": {
+  "altitude": 30,
+  "azimuth": 300,
+  "haze": 1.0
+ },
+ "nodes": {
+  "line": [
+   "path",
+   {
+    "profile": "Channel",
+    "edge_m": 150,
+    "roughness": 0.4,
+    "roughness_size_m": 500,
+    "seed": 5,
+    "paths": [
+     {
+      "name": "River",
+      "points": [
+       [
+        5000,
+        9700,
+        80,
+        0
+       ],
+       [
+        5324,
+        9220,
+        80,
+        0
+       ],
+       [
+        5380,
+        8740,
+        80,
+        0
+       ],
+       [
+        5124,
+        8260,
+        80,
+        0
+       ],
+       [
+        4765,
+        7780,
+        80,
+        0
+       ],
+       [
+        4600,
+        7300,
+        80,
+        0
+       ],
+       [
+        4765,
+        6820,
+        80,
+        0
+       ],
+       [
+        5124,
+        6340,
+        80,
+        0
+       ],
+       [
+        5380,
+        5860,
+        80,
+        0
+       ],
+       [
+        5324,
+        5380,
+        80,
+        0
+       ],
+       [
+        5000,
+        4900,
+        80,
+        0
+       ],
+       [
+        4676,
+        4420,
+        80,
+        0
+       ],
+       [
+        4620,
+        3940,
+        80,
+        0
+       ],
+       [
+        4876,
+        3460,
+        80,
+        0
+       ],
+       [
+        5235,
+        2980,
+        80,
+        0
+       ],
+       [
+        5400,
+        2500,
+        80,
+        0
+       ],
+       [
+        5235,
+        2020,
+        80,
+        0
+       ],
+       [
+        4876,
+        1540,
+        80,
+        0
+       ],
+       [
+        4620,
+        1060,
+        80,
+        0
+       ],
+       [
+        4676,
+        580,
+        80,
+        0
+       ],
+       [
+        5000,
+        100,
+        80,
+        0
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "hills": [
+   "fractal_noise",
+   {
+    "scale": 2500,
+    "height": 15,
+    "octaves": 5,
+    "seed": 9
+   }
+  ],
+  "tilt": [
+   "slope_ramp",
+   {
+    "rise": 600,
+    "angle": 90
+   }
+  ],
+  "land": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 1.0,
+    "octaves": 4,
+    "scale": 150,
+    "seed": 21
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 1.5,
+    "width": 35,
+    "depth": 4,
+    "valley": 0.6,
+    "fill": 0.85,
+    "guide_width": 1200,
+    "guide_strength": 1
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "temperate",
+    "variation": 1.0
+   }
+  ]
+ },
+ "wires": [
+  [
+   "hills",
+   0,
+   "land",
+   0
+  ],
+  [
+   "tilt",
+   0,
+   "land",
+   1
+  ],
+  [
+   "land",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "rivers",
+   0
+  ],
+  [
+   "line",
+   1,
+   "rivers",
+   1
+  ],
+  [
+   "rivers",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "rivers",
+   2,
+   "colour",
+   1
+  ]
+ ],
+ "promoted": [
+  {
+   "node": "hills",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  },
+  {
+   "node": "hills",
+   "param": "height",
+   "label": "Hill height",
+   "min": 0,
+   "max": 100,
+   "unit": "Metres",
+   "help": "How high the low hills rise on the plain. Higher hills leave the river fewer ways down along your line."
+  },
+  {
+   "node": "rivers",
+   "param": "guide_width",
+   "label": "Guide width",
+   "min": 100,
+   "max": 2500,
+   "unit": "Metres",
+   "help": "How far either side of your line water is drawn onto it."
+  },
+  {
+   "node": "tilt",
+   "param": "rise",
+   "label": "Plain tilt",
+   "min": 200,
+   "max": 1500,
+   "unit": "Metres",
+   "help": "How much higher the top of the plain is than the bottom, over its 10 km: 2% to 15%. The river follows your line at any tilt in this range; the hills decide where it cannot."
+  }
+ ],
+ "lesson": {
+  "title": "Drawn River: water still runs downhill",
+  "steps": [
+   {
+    "kind": "modify",
+    "prompt": "Tip the plain more steeply: set Rise on the Slope Ramp to 1000 m or more. The land now falls 10 m in every 100 m, and the river still follows your line: however steep the plain, going along the line is still downhill.",
+    "hints": [
+     "Rise is on the Slope Ramp node (named tilt).",
+     "Drag it to 1000 m."
+    ],
+    "check": [
+     "tilt",
+     "rise",
+     1000,
+     null
+    ],
+    "solution": 1000
+   },
+   {
+    "kind": "modify",
+    "prompt": "A river starts where enough land drains into one place. Let it start higher up your line: set Catchment to start a river on Rivers to 0.8 km² or less.",
+    "hints": [
+     "Catchment to start a river is on the Rivers node.",
+     "Drag it down to 0.8."
+    ],
+    "check": [
+     "rivers",
+     "min_area",
+     null,
+     0.8
+    ],
+    "solution": 0.8
+   },
+   {
+    "kind": "predict",
+    "prompt": "Rivers gets its Guide from the Path's Mask, so the river follows the line you drew. What happens if you disconnect that Guide wire?",
+    "options": [
+     "The river along your line disappears: the water runs down the plain in thin parallel streaks, and only a few small streams form near the bottom",
+     "The river still follows your line exactly",
+     "The river cuts a deep valley straight down the plain"
+    ],
+    "answer": 0,
+    "explain": "The guide only chooses between ways that are already downhill: water near your line is sent along it whenever going that way still runs downhill, so the water from a wide strip of the plain gathers into one river. Water never climbs, so where the line goes up a rise the river leaves it. Without the guide each drop takes the steepest way down from where it falls, and on a smooth plain that is nearly the same straight line for every drop: the water runs off in thin parallel streaks, and only near the bottom, where the small hills gather some of it, do a few small streams form. Real rivers on smooth plains need some low ground to gather in first.",
+    "disconnect": [
+     "line",
+     1,
+     "rivers",
+     1
+    ]
+   }
+  ]
+ }
+}

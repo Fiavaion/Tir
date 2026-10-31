@@ -1,0 +1,35 @@
+[[sliders]]
+node = 2
+param = "seed"
+label = "Pattern"
+min = 1.0
+max = 9999.0
+unit = "None"
+help = "Try another version of this landscape with the same settings."
+
+[[sliders]]
+node = 2
+param = "height"
+label = "Hill height"
+min = 0.0
+max = 100.0
+unit = "Metres"
+help = "How high the low hills rise on the plain. Higher hills leave the river fewer ways down along your line."
+
+[[sliders]]
+node = 7
+param = "guide_width"
+label = "Guide width"
+min = 100.0
+max = 2500.0
+unit = "Metres"
+help = "How far either side of your line water is drawn onto it."
+
+[[sliders]]
+node = 3
+param = "rise"
+label = "Plain tilt"
+min = 200.0
+max = 1500.0
+unit = "Metres"
+help = "How much higher the top of the plain is than the bottom, over its 10 km: 2% to 15%. The river follows your line at any tilt in this range; the hills decide where it cannot."
