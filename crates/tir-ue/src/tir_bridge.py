@@ -41,7 +41,8 @@ def read_json(path):
 # to scale it back to real size: the factor ("TirSizeInUnreal=0.25") and the actor's scale just after that import
 # ("TirScaleAtPush=101.6,101.6,53.7"), so a landscape rescaled in Unreal afterwards is still brought back to real
 # size. Actor tags are saved with the level (scripts/ue-bridge-test.sh checks a pull after reopening it). A
-# real-size push removes both.
+# real-size push records them too ("TirSizeInUnreal=1.0"), so a 1x landscape rescaled in Unreal also comes back
+# at real size; a landscape without them (never pushed, or pushed by an older bridge) reads as unchanged.
 SIZE_TAG = "TirSizeInUnreal="
 SCALE_TAG = "TirScaleAtPush="
 
@@ -59,12 +60,11 @@ def actor_scale(land):
 
 
 def record_size_in_unreal(land, s):
-    """Replace the landscape's size tags with `s` and its scale now (none at real size)."""
+    """Replace the landscape's size tags with `s` and its scale now (real size included)."""
     tags = [t for t in land.get_editor_property("tags")
             if not str(t).startswith(SIZE_TAG) and not str(t).startswith(SCALE_TAG)]
-    if s != 1.0:
-        tags.append(unreal.Name(SIZE_TAG + repr(s)))
-        tags.append(unreal.Name(SCALE_TAG + ",".join(repr(v) for v in actor_scale(land))))
+    tags.append(unreal.Name(SIZE_TAG + repr(s)))
+    tags.append(unreal.Name(SCALE_TAG + ",".join(repr(v) for v in actor_scale(land))))
     land.set_editor_property("tags", tags)
 
 

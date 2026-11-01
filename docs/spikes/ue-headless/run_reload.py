@@ -1,6 +1,7 @@
 # Second editor run of the persistence check: reopen the level run_bridge.py saved (TIR_SAVE_MAP),
 # with no push, and check that the Tir patch still carries the heights and the material layers.
-# Writes reload-check.json and answers a fresh pull into the bridge folder.
+# Writes reload-check.json and answers a fresh pull into the bridge folder (and, with TIR_RESCALE, a second
+# pull after rescaling the landscape).
 import os, sys, json
 import unreal
 folder = os.environ["TIR_BRIDGE"]
@@ -47,4 +48,20 @@ req = {"seq": 1000, "res": 505}
 with open(os.path.join(folder, "pull.json"), "w") as fh:
     json.dump(req, fh)
 unreal.log("TIRRL pull: %s" % json.dumps(tir_bridge.process_pull(folder, force=True)))
+# The student then rescales the landscape in Unreal (TIR_RESCALE="x,y,z", times its scale now) and pulls again:
+# the reopened pull is kept in pull-reopened/, the rescaled one is left in pull/. The level is not saved again.
+rescale = os.environ.get("TIR_RESCALE")
+if rescale:
+    import shutil
+    shutil.rmtree(os.path.join(folder, "pull-reopened"), ignore_errors=True)
+    shutil.copytree(os.path.join(folder, "pull"), os.path.join(folder, "pull-reopened"))
+    f = [float(v) for v in rescale.split(",")]
+    s = land.get_actor_scale3d()
+    land.set_actor_scale3d(unreal.Vector(s.x * f[0], s.y * f[1], s.z * f[2]))
+    unreal.log("TIRRL rescaled %s -> %s, tags %s" % (
+        [s.x, s.y, s.z], land.get_actor_scale3d(), [str(t) for t in land.get_editor_property("tags")]))
+    req = {"seq": 1001, "res": 505}
+    with open(os.path.join(folder, "pull.json"), "w") as fh:
+        json.dump(req, fh)
+    unreal.log("TIRRL pull rescaled: %s" % json.dumps(tir_bridge.process_pull(folder, force=True)))
 unreal.log("TIRRL done")

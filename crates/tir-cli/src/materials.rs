@@ -792,8 +792,17 @@ mod tests {
         }
     }
 
+    /// Held by tests that use the process-wide viewport texture cache ([`DECODED`]): the
+    /// bounded-cache test fills it past [`MAX_DECODED`], which clears it, and a test running
+    /// beside it would see its own textures decoded again (a new `Arc`).
+    fn decode_cache_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn viewport_textures_are_decoded_once_and_keyed_by_content() {
+        let _cache = decode_cache_lock();
         let proj = tempfile::tempdir().unwrap();
         let dir = proj.path().join("materials");
         std::fs::create_dir_all(&dir).unwrap();
@@ -854,6 +863,7 @@ mod tests {
 
     #[test]
     fn the_viewport_texture_cache_stays_bounded() {
+        let _cache = decode_cache_lock();
         let proj = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(proj.path().join("materials")).unwrap();
         for i in 0..=MAX_DECODED {
@@ -866,6 +876,7 @@ mod tests {
 
     #[test]
     fn parallel_decodes_share_one_texture() {
+        let _cache = decode_cache_lock();
         let proj = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(proj.path().join("materials")).unwrap();
         std::fs::write(proj.path().join("materials/p.png"), png([1, 2, 3])).unwrap();

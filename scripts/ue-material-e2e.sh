@@ -38,7 +38,7 @@ t1=$SECONDS
 # logged ("Critical error"). The pkill after it closes any reporter that names this test project anyway, never others.
 perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$SPIKE/TirProbe.uproject" -ExecCmds="py $SPIKE/run_material_e2e.py" \
   '-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False' -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$OUT/ue.log" 2>&1 || true
-pkill -f "CrashReportClient.*TirProbe" || true
+pkill -f "CrashReportClient.*(TirProbe|SplineProbe)" || true
 echo "editor: $((SECONDS - t1)) s (log: $OUT/ue.log)"
 grep -E "TIRE2E (load|wrote|switched|light|render failed|failed|done)|\[tir\] (WARNING|STEP FAILED)" "$OUT/ue.log" \
   | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-300
@@ -65,4 +65,9 @@ if len(d.get("images", [])) < 6:
     print("  FAIL six rendered views (the editor stopped before rendering; see the log)")
 sys.exit(0 if d["ok"] and len(d.get("images", [])) >= 6 else 1)
 ' "$OUT/e2e-check.json"
-! grep -qE "Assertion failed|Fatal error|Critical error|SIGSEGV" "$OUT/ue.log"
+# Explicit, not `! grep`: a negated command never trips `set -e`, so it only gates while it stays the last line.
+CRASH='Assertion failed|Fatal error|Caught signal|Critical error|SIGSEGV'
+if grep -qE "$CRASH" "$OUT/ue.log"; then
+  grep -E "$CRASH" "$OUT/ue.log" | head -5
+  echo "FAILED: the editor asserted or crashed (log: $OUT/ue.log)"; exit 1
+fi

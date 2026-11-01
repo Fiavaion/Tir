@@ -852,6 +852,160 @@ mod tests {
         ));
     }
 
+    /// The app for the wiring tests below, in `mode`, with a clean untitled project open, and
+    /// a guard that runs them one at a time: they write the same Recipes and Scenes into this
+    /// test run's Tír folder, and the app reopens whatever the last one remembered.
+    fn app_in(mode: crate::Mode) -> Option<(std::sync::MutexGuard<'static, ()>, TirApp)> {
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut app) = crate::test_app() else {
+            eprintln!("no wgpu adapter: skipping the app wiring test");
+            return None;
+        };
+        app.core.load_project(tir_project::Project::new("Untitled"));
+        app.core.set_mode(mode);
+        assert!(!app.core.is_dirty(), "a clean project to replace");
+        Some((guard, app))
+    }
+
+    /// Run the open picker for a frame with `events`; returns every named widget and its
+    /// rectangle, as a screen reader gets them.
+    fn picker_frame(
+        app: &mut TirApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 2400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| show(app, &ui.ctx().clone()));
+        out.textures_delta.clear();
+        out.platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .iter()
+                    .filter_map(|(_, n)| {
+                        let b = n.bounds()?;
+                        let r = egui::Rect::from_min_max(
+                            egui::pos2(b.x0 as f32, b.y0 as f32),
+                            egui::pos2(b.x1 as f32, b.y1 as f32),
+                        );
+                        Some((n.label()?.to_string(), r))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn choosing_a_card_in_the_picker_opens_it() {
+        let Some((_one, mut app)) = app_in(crate::Mode::Learning) else {
+            return;
+        };
+        app.picker.open = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        // Let the modal settle (it grows over its first frames), then take the first Scene
+        // card that shows above the buttons under the list (the rest are scrolled out of view).
+        let footer = |w: &[(String, egui::Rect)]| {
+            w.iter()
+                .find(|(n, _)| n.starts_with("Continue with"))
+                .map(|(_, r)| *r)
+        };
+        let mut widgets = picker_frame(&mut app, &ctx, vec![]);
+        for _ in 0..60 {
+            let next = picker_frame(&mut app, &ctx, vec![]);
+            let settled = footer(&next).is_some() && footer(&next) == footer(&widgets);
+            widgets = next;
+            if settled {
+                break;
+            }
+        }
+        let list_bottom = footer(&widgets).expect("the picker's buttons").top() - 8.0;
+        let (scene, card) = tir_learn::all_scenes()
+            .into_iter()
+            .find_map(|s| {
+                let access = format!("Open {}", s.name);
+                widgets
+                    .iter()
+                    .find(|(n, r)| *n == access && r.bottom() < list_bottom)
+                    .map(|(_, r)| (s, *r))
+            })
+            .expect("a Scene card in view");
+        assert_ne!(app.core.project.meta.name, scene.name);
+        let at = card.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![press(false)],
+        ] {
+            picker_frame(&mut app, &ctx, events);
+        }
+        assert!(!app.picker.open, "the picker closes");
+        assert_eq!(
+            app.core.project.meta.name, scene.name,
+            "the card's Scene ({})",
+            app.core.status
+        );
+    }
+
+    #[test]
+    fn replacing_the_project_opens_shipped_recipes_and_scenes() {
+        // (Lessons share this path; refresh_tests open them under their own lock, since they
+        // clear the Lessons folder.)
+        let Some((_one, mut app)) = app_in(crate::Mode::Learning) else {
+            return;
+        };
+        let scene = &tir_learn::all_scenes()[1];
+        app.replace_project(Replace::Scene(scene.slug.into()));
+        assert_eq!(
+            app.core.project.meta.name, scene.name,
+            "{}",
+            app.core.status
+        );
+        let recipe = &tir_learn::all_recipes()[1];
+        app.replace_project(Replace::Recipe(recipe.slug.into()));
+        assert_eq!(
+            app.core.project.meta.name, recipe.name,
+            "{}",
+            app.core.status
+        );
+    }
+
+    #[test]
+    fn a_recipe_opens_on_the_guided_view_in_learning_mode_only() {
+        use crate::Mode;
+        let Some((_one, mut app)) = app_in(Mode::Learning) else {
+            return;
+        };
+        let recipe = tir_learn::all_recipes()[1].slug;
+        let scene = tir_learn::all_scenes()[0].slug;
+        // Each case starts from the other view, so a change that is not made shows.
+        for (mode, r, graph) in [
+            (Mode::Learning, Replace::Recipe(recipe.into()), false),
+            (Mode::Standard, Replace::Recipe(recipe.into()), true),
+            (Mode::Advanced, Replace::Recipe(recipe.into()), true),
+            (Mode::Learning, Replace::Scene(scene.into()), true),
+        ] {
+            app.core.set_mode(mode);
+            app.show_graph = !graph;
+            app.replace_project(r);
+            assert_eq!(app.show_graph, graph, "{mode:?}");
+        }
+    }
+
     #[test]
     fn thumbnails_decode_at_picker_size() {
         for (key, bytes) in THUMBS {
