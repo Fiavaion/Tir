@@ -22,6 +22,12 @@ pub const THUMB_H: u32 = 300;
 const THUMB_RES: u32 = 505;
 pub const THUMB_FILE: &str = "thumb.jpg";
 const MAX_NAME: usize = 60;
+/// What the system calls the place deleted files go, for messages ("Move to the Trash").
+pub const BIN_NAME: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
 
 pub const START_HELP: &str =
     "Make a new copy to change and save under your own name. The original stays as it is.";
@@ -42,8 +48,9 @@ pub fn presets_root() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("Presets"))
 }
 
-/// A preset name made safe as a folder name: no path separators, no characters Finder or
-/// Windows refuse, no leading dot, at most 60 characters. Empty names become "My preset".
+/// A preset name made safe as a folder name: no path separators, no characters macOS or
+/// Windows refuse, no Windows device name (`CON`, `nul`, `COM1`…), no leading dot, at most 60
+/// characters. Empty names become "My preset".
 pub fn sanitise_name(name: &str) -> String {
     let mapped: String = name
         .chars()
@@ -59,7 +66,7 @@ pub fn sanitise_name(name: &str) -> String {
         .chars()
         .take(MAX_NAME)
         .collect();
-    let trimmed = trimmed.trim_end_matches([' ', '.']).to_string();
+    let trimmed = tir_core::folders::windows_safe_name(&trimmed);
     if trimmed.is_empty() {
         "My preset".into()
     } else {
@@ -109,14 +116,14 @@ pub fn is_preset_dir(root: &Path, dir: &Path) -> bool {
         && dir.join("project.toml").is_file()
 }
 
-/// Move the preset folder `dir` to the Trash, refusing anything that is not a preset directly
+/// Move the preset folder `dir` to the Trash (Recycle Bin on Windows), refusing anything that is not a preset directly
 /// inside `root`. A failed move leaves the folder where it is; it is never deleted outright.
 pub fn delete_preset(root: &Path, dir: &Path) -> Result<()> {
     if !is_preset_dir(root, dir) {
         anyhow::bail!("{} is not a preset in {}", dir.display(), root.display());
     }
     trash::delete(dir)
-        .map_err(|e| anyhow::anyhow!("Could not move the preset to the Trash: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("Could not move the preset to the {BIN_NAME}: {e}"))?;
     Ok(())
 }
 
@@ -549,6 +556,11 @@ mod tests {
         assert_eq!(sanitise_name(""), "My preset");
         assert_eq!(sanitise_name(" ... "), "My preset");
         assert_eq!(sanitise_name("Fjörd 🗻"), "Fjörd 🗻");
+        // Windows device names, so a preset made here opens there.
+        assert_eq!(sanitise_name("con"), "con_");
+        assert_eq!(sanitise_name("NUL.old "), "NUL_.old");
+        assert_eq!(sanitise_name("Com1"), "Com1_");
+        assert_eq!(sanitise_name("Console"), "Console");
         let long = "x".repeat(200);
         assert_eq!(sanitise_name(&long).chars().count(), MAX_NAME);
         for n in ["a/b", "..", "x:y", ".", "/"] {
