@@ -6,4 +6,10 @@ cd "$(dirname "$0")/.."
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 if command -v cargo-deny >/dev/null 2>&1; then cargo deny check licenses; else echo "cargo-deny not installed; skipping"; fi
-cargo test --workspace "$@"
+# Test results go to stdout and build progress to stderr; summing stdout alone gives a total that a
+# merged `2>&1` log cannot.
+results=$(mktemp)
+trap 'rm -f "$results"' EXIT
+cargo test --workspace "$@" | tee "$results"
+awk '/^test result:/ { p += $4; f += $6; i += $8; n++ }
+  END { printf "ci: %d passed, %d failed, %d ignored (%d test runs)\n", p, f, i, n }' "$results"

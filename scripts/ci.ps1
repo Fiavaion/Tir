@@ -35,18 +35,30 @@ if (-not $TestsOnly) {
     }
 }
 
+# Test results go to stdout and build progress to stderr; summing stdout alone gives a reliable
+# total at the end.
+$results = New-TemporaryFile
+
 if ($SkipSlow) {
     # cargo cannot exclude one test target, so run tir-cli's targets by name without river_guide.
-    cargo test --workspace --exclude tir-cli @rest
+    cargo test --workspace --exclude tir-cli @rest | Tee-Object -FilePath $results -Append
     Assert-Ok 'cargo test (workspace without tir-cli)'
     $tests = Get-ChildItem crates/tir-cli/tests -Filter *.rs |
         Where-Object { $_.BaseName -ne 'river_guide' } |
         ForEach-Object { '--test'; $_.BaseName }
-    cargo test -p tir-cli --lib --bins --examples @tests @rest
+    cargo test -p tir-cli --lib --bins --examples @tests @rest | Tee-Object -FilePath $results -Append
     Assert-Ok 'cargo test (tir-cli)'
-    cargo test -p tir-cli --doc @rest
+    cargo test -p tir-cli --doc @rest | Tee-Object -FilePath $results -Append
     Assert-Ok 'cargo test (tir-cli doc tests)'
 } else {
-    cargo test --workspace @rest
+    cargo test --workspace @rest | Tee-Object -FilePath $results -Append
     Assert-Ok 'cargo test'
 }
+
+$p = 0; $f = 0; $i = 0; $n = 0
+foreach ($m in Select-String -Path $results -Pattern '^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored') {
+    $g = $m.Matches[0].Groups
+    $p += [int]$g[1].Value; $f += [int]$g[2].Value; $i += [int]$g[3].Value; $n++
+}
+Remove-Item $results
+Write-Host "ci: $p passed, $f failed, $i ignored ($n test runs)"
