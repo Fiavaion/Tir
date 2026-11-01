@@ -1,5 +1,5 @@
 # Checks of tir_bridge.py's "Size in Unreal" record against a stub `unreal` module, under plain python3 (no
-# editor): a push at a size below 1 tags the landscape, a pull reports the tag, a real-size push clears it.
+# editor): a push at a size below 1 tags the landscape, a pull reports the tag, a real-size push records 1.
 # Usage: python3 -B tir_bridge_stub.py <folder holding tir_bridge.py and tir_import.py>
 # Run by tests/python.rs. The headless editor run (scripts/ue-bridge-test.sh) checks the real thing.
 import json
@@ -143,8 +143,18 @@ LAND.props["tags"] = ["TirSizeInUnreal=0.25", "TirScaleAtPush=1,0,1"]
 check("bad scale record ignored", b.size_in_unreal_now(LAND) == (0.25, [0.25] * 3))
 LAND.props["tags"] = ["Keep", "TirSizeInUnreal=0.25"]
 push(3, None)
-check("real size clears the tags", LAND.props["tags"] == ["Keep"])
-check("pull at real size reports 1", pull(3)[1]["size_in_unreal"] == 1.0)
+check("real size records 1 and the scale", LAND.props["tags"] == [
+    "Keep", "TirSizeInUnreal=1.0", "TirScaleAtPush=406.4,406.4,107.4"])
+check("pull at real size reports 1", pull(3)[1]["size_in_unreal_axes"] == [1.0] * 3)
+# 3b. The student rescales a real-size push in Unreal (2x across, 4x up): the pull reports it, so Tir undoes it.
+LAND.scale = (812.8, 812.8, 429.6)
+side = pull(3)[1]
+check("1x push rescaled", side["size_in_unreal_axes"] == [2.0, 2.0, 4.0] and
+      side["size_in_unreal"] == 2.0 and side["pushed_size_in_unreal"] == 1.0)
+# A landscape from an older bridge (or never pushed) has no tags and reads as real size whatever its scale.
+LAND.props["tags"] = ["Keep"]
+check("no tags reads as unchanged", b.size_in_unreal_now(LAND) == (1.0, [1.0] * 3))
+LAND.scale = (406.4, 406.4, 107.4)
 
 # 4. A tag Tir would never write reads as real size.
 for bad in ("TirSizeInUnreal=lots", "TirSizeInUnreal=1000", "TirSizeInUnreal=0"):
