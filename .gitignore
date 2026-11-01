@@ -17,3 +17,6 @@ desktop.ini
 $RECYCLE.BIN/
 *.stackdump
 .vs/
+
+# Claude Code agent worktrees
+/.claude/worktrees/
