@@ -31,3 +31,7 @@ pollster.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# The soak test reads the process's working set (GetProcessMemoryInfo).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
