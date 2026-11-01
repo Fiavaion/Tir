@@ -1,6 +1,6 @@
 # Tír
 
-Tír is an open-source, node-based terrain generator written in Rust. It is built for students and Apple Silicon Macs first. You shape a landscape with a few sliders, or open the node graph behind it to see and change how it is made. The terrain can be sent to an Unreal Engine 5.8 Landscape. Everything runs on your Mac: no accounts, no telemetry, no internet needed.
+Tír is an open-source, node-based terrain generator written in Rust. It is built for students, on Apple Silicon Macs and Windows PCs. You shape a landscape with a few sliders, or open the node graph behind it to see and change how it is made. The terrain can be sent to an Unreal Engine 5.8 Landscape. Everything runs on your Mac: no accounts, no telemetry, no internet needed.
 
 ![Alpine massif, one of the shipped Scenes](scenes/thumbs/alpine-massif.jpg)
 
@@ -34,7 +34,9 @@ Design documents: [PRD.md](PRD.md) and [RESEARCH.md](RESEARCH.md).
 
 ## Building from source
 
-Install Rust with rustup (the repository pins nothing beyond Rust 1.90 or newer), then:
+Install Rust with rustup; `rust-toolchain.toml` selects stable with rustfmt and clippy.
+
+macOS (Apple Silicon):
 
 ```
 cargo build --release          # target/release/tir-app and target/release/tir
@@ -42,7 +44,14 @@ scripts/ci.sh                  # fmt, clippy -D warnings, cargo deny and tests
 scripts/package-mac.sh         # sign and build the DMG (set TIR_NOTARY_PROFILE to notarise)
 ```
 
-GPU tests skip when no wgpu adapter is found.
+Windows (x86_64, PowerShell 7, Visual Studio Build Tools): see [docs/build/WINDOWS.md](docs/build/WINDOWS.md).
+
+```
+cargo build --release
+pwsh scripts/ci.ps1            # the same checks; -SkipSlow leaves out the slow river tests
+```
+
+GPU tests skip when no hardware GPU adapter is found.
 
 ## Licence
 
