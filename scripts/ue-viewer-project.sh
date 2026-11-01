@@ -29,16 +29,14 @@ EOF
 export TIR_BRIDGE_DIR="$VIEW/Push" TIR_BRIDGE="$VIEW/Push/Tir"
 cargo build --release -p tir-cli >/dev/null
 "$ROOT/target/release/tir" push "$SCENE" --starter-material --fit
-# Crash lines fail the run. Explicit, not `! grep`: a negated command never trips `set -e`. no_crc closes any crash
-# reporter that names this project, never others.
+# Crash lines fail the run. Explicit, not `! grep`: a negated command never trips `set -e`. No crash reporter is
+# ever closed here: TirViewer is the owner's own project, and the -ini flag below already stops new dialogs.
 CRASH='Assertion failed|Fatal error|Caught signal|Critical error|SIGSEGV'
-no_crc() { pkill -f "CrashReportClient.*TirViewer" || true; }
 for step in save check; do
   perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$VIEW/TirViewer.uproject" \
     -ExecutePythonScript="$SPIKE/run_viewer_$step.py" \
     '-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False' -unattended -nopause -nosplash -stdout -FullStdOutLogOutput \
     > "$VIEW/Push/ue-$step.log" 2>&1 || true
-  no_crc
   grep -E "TIRV[WC] (load|import|save|check|done)|\[tir\] (WARNING|STEP FAILED)" "$VIEW/Push/ue-$step.log" \
     | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-400
   grep -E "Weight_.* contains no miplevels" "$VIEW/Push/ue-$step.log" | sed 's/^.*LogTexture: //' \

@@ -158,6 +158,9 @@ def landscape_size_m(land):
         (origin.x - extent.x) / 100.0, (origin.y - extent.y) / 100.0]
 
 
+# Tir's height patch is its own actor in world metres, so it does not follow a rescale of the landscape.
+RESCALED_WARNING = ("The landscape was rescaled in Unreal after sending, so Tír's height patch no longer lines up "
+                    "with it; send again from Tír to fix it.")
 EXPORT_ATTEMPTS = 4
 EXPORT_GRID = 17
 
@@ -182,7 +185,7 @@ def export_landscape(folder, req):
     os.makedirs(out, exist_ok=True)
     res = int(req.get("res", 1009))
     lands = [l for l in tir_import.find_landscapes() if isinstance(l, unreal.Landscape)]
-    info = {"seq": req.get("seq"), "ok": False, "message": "", "res": res}
+    info = {"seq": req.get("seq"), "ok": False, "message": "", "res": res, "warnings": []}
     if not lands:
         info["message"] = "no Landscape actor in the level"
         return info
@@ -210,21 +213,21 @@ def export_landscape(folder, req):
         if attempt:
             land.force_layers_full_update()
         # After a level is reopened, the layer update leaves the landscape's heightmap textures compiling, and
-        # until they finish the export reads Unreal's black placeholder: an all-zero EXR (a flat pull).
+        # until they finish the export reads Unreal's black placeholder: an all-zero EXR (a flat pull). A
+        # uniform non-zero export is a landscape that really is flat, and is pulled as it is.
         tir_import.finish_compiling()
         ok = land.landscape_export_heightmap_to_render_target(rt, True)
         raw = export_samples(world, rt)
-        if ok and len(set(raw)) > 1:
+        if ok and any(raw):
             break
     if not ok:
         info["message"] = "Unreal could not export the landscape's heights; try the pull again"
         return info
-    if len(set(raw)) <= 1:
+    if not any(raw):
         info["message"] = (
-            "the landscape came back flat (every height the same) after %d tries, so nothing was pulled. Unreal "
-            "had probably not finished preparing the landscape: wait a moment and pull again. If the landscape "
-            "really is flat, there is nothing to bring back." % EXPORT_ATTEMPTS)
-        log("pull: flat export, raw %s" % sorted(set(raw)))
+            "Unreal was not ready to export the landscape: its heights came back empty after %d tries, so "
+            "nothing was pulled. Wait a moment and pull again." % EXPORT_ATTEMPTS)
+        log("pull: empty (all-zero) export after %d tries" % EXPORT_ATTEMPTS)
         return info
     unreal.RenderingLibrary.export_render_target(world, rt, out, "landscape.exr")
     t = land.get_actor_transform()
@@ -238,6 +241,8 @@ def export_landscape(folder, req):
     side["size_in_unreal"] = axes[0]
     side["size_in_unreal_axes"] = axes
     side["pushed_size_in_unreal"] = pushed
+    if any(abs(a - pushed) > 1e-6 * pushed for a in axes):
+        info["warnings"].append(RESCALED_WARNING)
     with open(os.path.join(out, "landscape.json"), "w") as fh:
         json.dump(side, fh, indent=1)
     info["ok"] = bool(ok) and os.path.exists(os.path.join(out, "landscape.exr"))
