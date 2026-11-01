@@ -10,6 +10,7 @@ mod materials_ui;
 mod paint_ui;
 mod palette;
 mod panels;
+mod param_row;
 mod path_ui;
 mod picker;
 mod platform;
@@ -779,6 +780,8 @@ pub struct TirApp {
     reveal_started: Option<f64>,
     learn: learn::LearnState,
     build: panels::BuildDialog,
+    /// The right panel: its Node and Project tabs, and "More settings" per node type.
+    inspector: panels::Inspector,
     gpu_name: String,
     preview_res: u32,
     /// The view currently shows the quick low-resolution pass; the full one is still cooking.
@@ -869,6 +872,7 @@ impl TirApp {
             reveal_started: None,
             learn: learn::LearnState::default(),
             build: panels::BuildDialog::default(),
+            inspector: panels::Inspector::load(),
             gpu_name,
             preview_res: load_preview_res(),
             cook_partial: false,

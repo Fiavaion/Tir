@@ -367,7 +367,7 @@ node!(
         "File",
         "Elevation file (.hgt, .tif or .asc), relative to the project folder.",
         ""
-    )),
+    ).key()),
     |ctx, _inputs, p| {
         let path = p_str(p, "path");
         if path.is_empty() {

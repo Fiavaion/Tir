@@ -63,15 +63,18 @@ node!(
     .beginner()
     .synonyms(&["flat", "ground", "base", "constant"])
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::float(
-        "height",
-        "Height",
-        "Elevation of the plane.",
-        Unit::Metres,
-        -1000.0,
-        9000.0,
-        0.0
-    )),
+    .param(
+        ParamSchema::float(
+            "height",
+            "Height",
+            "Elevation of the plane.",
+            Unit::Metres,
+            -1000.0,
+            9000.0,
+            0.0
+        )
+        .key()
+    ),
     |ctx, inputs, p| {
         let h = p_f32(p, "height");
         Ok(vec![height(Field::from_fn(
@@ -103,7 +106,7 @@ node!(
         0.0,
         9000.0,
         1500.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "radius",
         "Radius",
@@ -112,7 +115,7 @@ node!(
         10.0,
         50000.0,
         1500.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "x",
         "Centre X",
@@ -139,7 +142,7 @@ node!(
         0.0,
         1.0,
         0.5
-    ))
+    ).key())
     .param(ParamSchema::float(
         "stretch",
         "Stretch",
@@ -201,33 +204,42 @@ node!(
     )
     .synonyms(&["range", "spine", "line", "wall"])
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::float(
-        "height",
-        "Height",
-        "Crest height.",
-        Unit::Metres,
-        0.0,
-        9000.0,
-        1200.0
-    ))
-    .param(ParamSchema::float(
-        "width",
-        "Width",
-        "Distance from the crest to the foot of the ridge.",
-        Unit::Metres,
-        10.0,
-        50000.0,
-        1200.0
-    ))
-    .param(ParamSchema::float(
-        "angle",
-        "Angle",
-        "Direction of the ridge.",
-        Unit::Degrees,
-        0.0,
-        180.0,
-        30.0
-    ))
+    .param(
+        ParamSchema::float(
+            "height",
+            "Height",
+            "Crest height.",
+            Unit::Metres,
+            0.0,
+            9000.0,
+            1200.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "width",
+            "Width",
+            "Distance from the crest to the foot of the ridge.",
+            Unit::Metres,
+            10.0,
+            50000.0,
+            1200.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "angle",
+            "Angle",
+            "Direction of the ridge.",
+            Unit::Degrees,
+            0.0,
+            180.0,
+            30.0
+        )
+        .key()
+    )
     .param(ParamSchema::float(
         "offset",
         "Offset",
@@ -264,33 +276,42 @@ node!(
     )
     .synonyms(&["bowl", "impact", "caldera", "hole"])
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::float(
-        "depth",
-        "Depth",
-        "How far the floor sits below the surroundings.",
-        Unit::Metres,
-        0.0,
-        5000.0,
-        300.0
-    ))
-    .param(ParamSchema::float(
-        "rim",
-        "Rim height",
-        "Height of the raised rim.",
-        Unit::Metres,
-        0.0,
-        5000.0,
-        120.0
-    ))
-    .param(ParamSchema::float(
-        "radius",
-        "Radius",
-        "Distance from the centre to the rim crest.",
-        Unit::Metres,
-        10.0,
-        50000.0,
-        1000.0
-    ))
+    .param(
+        ParamSchema::float(
+            "depth",
+            "Depth",
+            "How far the floor sits below the surroundings.",
+            Unit::Metres,
+            0.0,
+            5000.0,
+            300.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "rim",
+            "Rim height",
+            "Height of the raised rim.",
+            Unit::Metres,
+            0.0,
+            5000.0,
+            120.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "radius",
+            "Radius",
+            "Distance from the centre to the rim crest.",
+            Unit::Metres,
+            10.0,
+            50000.0,
+            1000.0
+        )
+        .key()
+    )
     .param(ParamSchema::float(
         "x",
         "Centre X",
@@ -332,24 +353,30 @@ node!(
     NodeSchema::new("dome", "Dome", "Shapes", "A smooth rounded hill.")
         .synonyms(&["hill", "mound", "bulge", "round"])
         .output(PinSchema::new("height", DataKind::Height))
-        .param(ParamSchema::float(
-            "height",
-            "Height",
-            "Height of the dome.",
-            Unit::Metres,
-            0.0,
-            9000.0,
-            500.0
-        ))
-        .param(ParamSchema::float(
-            "radius",
-            "Radius",
-            "Footprint radius.",
-            Unit::Metres,
-            10.0,
-            50000.0,
-            1500.0
-        )),
+        .param(
+            ParamSchema::float(
+                "height",
+                "Height",
+                "Height of the dome.",
+                Unit::Metres,
+                0.0,
+                9000.0,
+                500.0
+            )
+            .key()
+        )
+        .param(
+            ParamSchema::float(
+                "radius",
+                "Radius",
+                "Footprint radius.",
+                Unit::Metres,
+                10.0,
+                50000.0,
+                1500.0
+            )
+            .key()
+        ),
     |ctx, inputs, p| {
         let (hgt, r) = (p_f32(p, "height"), p_f32(p, "radius"));
         let (cx, cy) = world_centre(ctx);
@@ -370,24 +397,30 @@ node!(
     )
     .synonyms(&["gradient", "tilt", "incline", "ramp"])
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::float(
-        "rise",
-        "Rise",
-        "Height gained from the low edge to the high edge.",
-        Unit::Metres,
-        -9000.0,
-        9000.0,
-        500.0
-    ))
-    .param(ParamSchema::float(
-        "angle",
-        "Direction",
-        "Which way the ramp rises.",
-        Unit::Degrees,
-        0.0,
-        360.0,
-        0.0
-    )),
+    .param(
+        ParamSchema::float(
+            "rise",
+            "Rise",
+            "Height gained from the low edge to the high edge.",
+            Unit::Metres,
+            -9000.0,
+            9000.0,
+            500.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "angle",
+            "Direction",
+            "Which way the ramp rises.",
+            Unit::Degrees,
+            0.0,
+            360.0,
+            0.0
+        )
+        .key()
+    ),
     |ctx, inputs, p| {
         let rise = p_f32(p, "rise");
         let a = p_f32(p, "angle").to_radians();
@@ -412,24 +445,30 @@ node!(
     .beginner()
     .synonyms(&["island", "edge", "fade", "vignette", "coast", "border"])
     .output(PinSchema::new("mask", DataKind::Mask))
-    .param(ParamSchema::float(
-        "radius",
-        "Island radius",
-        "Distance from the centre where the fade begins.",
-        Unit::Metres,
-        10.0,
-        100000.0,
-        1400.0
-    ))
-    .param(ParamSchema::float(
-        "falloff",
-        "Falloff width",
-        "Width of the fade from land to sea.",
-        Unit::Metres,
-        1.0,
-        50000.0,
-        800.0
-    ))
+    .param(
+        ParamSchema::float(
+            "radius",
+            "Island radius",
+            "Distance from the centre where the fade begins.",
+            Unit::Metres,
+            10.0,
+            100000.0,
+            1400.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "falloff",
+            "Falloff width",
+            "Width of the fade from land to sea.",
+            Unit::Metres,
+            1.0,
+            50000.0,
+            800.0
+        )
+        .key()
+    )
     .param(ParamSchema::enumeration(
         "shape",
         "Shape",
@@ -462,9 +501,9 @@ impl NodeImpl for ImageIn {
                 .beginner()
                 .synonyms(&["load", "import", "picture", "png", "heightmap", "file"])
                 .output(PinSchema::new("height", DataKind::Height))
-                .param(ParamSchema::text("path", "File", "PNG file, relative to the project folder.", ""))
+                .param(ParamSchema::text("path", "File", "PNG file, relative to the project folder.", "").key())
                 .param(ParamSchema::float("low", "Black height", "Height of the darkest part of the picture.", Unit::Metres, -5000.0, 9000.0, 0.0))
-                .param(ParamSchema::float("high", "White height", "Height of the brightest part of the picture.", Unit::Metres, -5000.0, 9000.0, 1000.0))
+                .param(ParamSchema::float("high", "White height", "Height of the brightest part of the picture.", Unit::Metres, -5000.0, 9000.0, 1000.0).key())
         })
     }
     fn cook(
@@ -672,7 +711,7 @@ node!(
             10.0,
             5000.0,
             300.0
-        )
+        ).key()
         .log()
     )
     .param(ParamSchema::float(
@@ -683,7 +722,7 @@ node!(
         0.5,
         500.0,
         30.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "direction",
         "Wind direction",
@@ -708,7 +747,7 @@ node!(
         "Transverse: linked sinuous ridges across the wind. Barchan: isolated crescents with horns pointing downwind. Linear: long seif ridges along the wind. Star: peaks with arms, where winds come from several directions.",
         &["transverse", "barchan", "linear", "star"],
         0
-    ))
+    ).key())
     .param(ParamSchema::seed_with("seed", "Which pattern of dunes.", 1)),
     |ctx, _inputs, p| {
         let wl = p_f32(p, "wavelength").max(1.0);

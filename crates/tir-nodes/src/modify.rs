@@ -26,9 +26,9 @@ node!(
         .synonyms(&["curve", "levels", "gamma", "contrast", "stretch", "adjust"])
         .input(PinSchema::new("height", DataKind::Height))
         .output(PinSchema::new("height", DataKind::Height))
-        .param(ParamSchema::float("low", "New lowest", "Height the lowest point is moved to.", Unit::Metres, -5000.0, 9000.0, 0.0))
-        .param(ParamSchema::float("high", "New highest", "Height the highest point is moved to.", Unit::Metres, -5000.0, 9000.0, 1000.0))
-        .param(ParamSchema::float("curve", "Curve", "Below 1 lifts the mid-heights; above 1 flattens valleys and sharpens peaks.", Unit::None, 0.1, 6.0, 1.0).log())
+        .param(ParamSchema::float("low", "New lowest", "Height the lowest point is moved to.", Unit::Metres, -5000.0, 9000.0, 0.0).key())
+        .param(ParamSchema::float("high", "New highest", "Height the highest point is moved to.", Unit::Metres, -5000.0, 9000.0, 1000.0).key())
+        .param(ParamSchema::float("curve", "Curve", "Below 1 lifts the mid-heights; above 1 flattens valleys and sharpens peaks.", Unit::None, 0.1, 6.0, 1.0).key().log())
         .param(ParamSchema::boolean("keep_range", "Keep original range", "Apply only the curve, keeping the existing lowest and highest heights.", false)),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
@@ -64,7 +64,7 @@ node!(
             1.0,
             5000.0,
             100.0
-        )
+        ).key()
         .log()
     )
     .param(ParamSchema::float(
@@ -75,7 +75,7 @@ node!(
         0.0,
         1.0,
         0.8
-    ))
+    ).key())
     .param(ParamSchema::float(
         "min_slope",
         "Only on slopes over",
@@ -134,24 +134,30 @@ node!(
     ])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::float(
-        "min",
-        "Minimum",
-        "Nothing goes below this.",
-        Unit::Metres,
-        -5000.0,
-        9000.0,
-        0.0
-    ))
-    .param(ParamSchema::float(
-        "max",
-        "Maximum",
-        "Nothing goes above this.",
-        Unit::Metres,
-        -5000.0,
-        9000.0,
-        9000.0
-    )),
+    .param(
+        ParamSchema::float(
+            "min",
+            "Minimum",
+            "Nothing goes below this.",
+            Unit::Metres,
+            -5000.0,
+            9000.0,
+            0.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "max",
+            "Maximum",
+            "Nothing goes above this.",
+            Unit::Metres,
+            -5000.0,
+            9000.0,
+            9000.0
+        )
+        .key()
+    ),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let (lo, hi) = (p_f32(p, "min"), p_f32(p, "max"));
@@ -180,6 +186,7 @@ node!(
             10000.0,
             50.0
         )
+        .key()
         .log()
     )
     .reach(10000.0),
@@ -211,17 +218,21 @@ node!(
             10000.0,
             50.0
         )
+        .key()
         .log()
     )
-    .param(ParamSchema::float(
-        "amount",
-        "Amount",
-        "Strength of the effect.",
-        Unit::Ratio,
-        0.0,
-        4.0,
-        1.0
-    ))
+    .param(
+        ParamSchema::float(
+            "amount",
+            "Amount",
+            "Strength of the effect.",
+            Unit::Ratio,
+            0.0,
+            4.0,
+            1.0
+        )
+        .key()
+    )
     .reach(10000.0),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
@@ -243,22 +254,28 @@ node!(
     .synonyms(&["morphology", "shrink", "grow", "dilate", "widen"])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::float(
-        "radius",
-        "Radius",
-        "How far to look for the lowest point.",
-        Unit::Metres,
-        0.0,
-        5000.0,
-        30.0
-    ))
-    .param(ParamSchema::enumeration(
-        "mode",
-        "Mode",
-        "Min shrinks, max grows.",
-        &["min", "max"],
-        0
-    ))
+    .param(
+        ParamSchema::float(
+            "radius",
+            "Radius",
+            "How far to look for the lowest point.",
+            Unit::Metres,
+            0.0,
+            5000.0,
+            30.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::enumeration(
+            "mode",
+            "Mode",
+            "Min shrinks, max grows.",
+            &["min", "max"],
+            0
+        )
+        .key()
+    )
     .reach(5000.0),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
@@ -280,33 +297,42 @@ node!(
     ])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::float(
-        "offset_x",
-        "Move X",
-        "Shift across.",
-        Unit::Metres,
-        -100000.0,
-        100000.0,
-        0.0
-    ))
-    .param(ParamSchema::float(
-        "offset_y",
-        "Move Y",
-        "Shift up.",
-        Unit::Metres,
-        -100000.0,
-        100000.0,
-        0.0
-    ))
-    .param(ParamSchema::float(
-        "rotate",
-        "Rotate",
-        "Turn around the centre.",
-        Unit::Degrees,
-        -180.0,
-        180.0,
-        0.0
-    ))
+    .param(
+        ParamSchema::float(
+            "offset_x",
+            "Move X",
+            "Shift across.",
+            Unit::Metres,
+            -100000.0,
+            100000.0,
+            0.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "offset_y",
+            "Move Y",
+            "Shift up.",
+            Unit::Metres,
+            -100000.0,
+            100000.0,
+            0.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "rotate",
+            "Rotate",
+            "Turn around the centre.",
+            Unit::Degrees,
+            -180.0,
+            180.0,
+            0.0
+        )
+        .key()
+    )
     .param(ParamSchema::float(
         "scale",
         "Scale",
@@ -365,24 +391,30 @@ node!(
     .synonyms(&["fit", "range", "height range", "scale height", "stretch"])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::float(
-        "low",
-        "Lowest",
-        "Height for the lowest point.",
-        Unit::Metres,
-        -5000.0,
-        9000.0,
-        0.0
-    ))
-    .param(ParamSchema::float(
-        "high",
-        "Highest",
-        "Height for the highest point.",
-        Unit::Metres,
-        -5000.0,
-        9000.0,
-        1000.0
-    )),
+    .param(
+        ParamSchema::float(
+            "low",
+            "Lowest",
+            "Height for the lowest point.",
+            Unit::Metres,
+            -5000.0,
+            9000.0,
+            0.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "high",
+            "Highest",
+            "Height for the highest point.",
+            Unit::Metres,
+            -5000.0,
+            9000.0,
+            1000.0
+        )
+        .key()
+    ),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let (lo, hi) = src.min_max();

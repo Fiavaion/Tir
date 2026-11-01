@@ -273,26 +273,33 @@ node!(
             20000.0,
             800.0
         )
+        .key()
         .log()
     )
-    .param(ParamSchema::float(
-        "rain",
-        "Rain",
-        "How much rain falls.",
-        Unit::Ratio,
-        0.0,
-        1.0,
-        0.3
-    ))
-    .param(ParamSchema::float(
-        "strength",
-        "Carving",
-        "How easily water cuts into the ground.",
-        Unit::Ratio,
-        0.0,
-        1.0,
-        0.5
-    ))
+    .param(
+        ParamSchema::float(
+            "rain",
+            "Rain",
+            "How much rain falls.",
+            Unit::Ratio,
+            0.0,
+            1.0,
+            0.3
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "strength",
+            "Carving",
+            "How easily water cuts into the ground.",
+            Unit::Ratio,
+            0.0,
+            1.0,
+            0.5
+        )
+        .key()
+    )
     .param(ParamSchema::float(
         "deposition",
         "Deposition",

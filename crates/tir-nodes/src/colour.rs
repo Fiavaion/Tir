@@ -86,31 +86,40 @@ node!(
     .input(PinSchema::new("height", DataKind::Height))
     .input(PinSchema::optional("mask", DataKind::Mask))
     .output(PinSchema::new("colour", DataKind::Colour))
-    .param(ParamSchema::enumeration(
-        "palette",
-        "Palette",
-        "Colour set to use.",
-        &["temperate", "desert", "arctic", "volcanic", "greyscale"],
-        0
-    ))
-    .param(ParamSchema::float(
-        "low",
-        "Lowest colour at",
-        "Height mapped to the first colour.",
-        Unit::Metres,
-        -5000.0,
-        9000.0,
-        0.0
-    ))
-    .param(ParamSchema::float(
-        "high",
-        "Highest colour at",
-        "Height mapped to the last colour.",
-        Unit::Metres,
-        -5000.0,
-        9000.0,
-        2500.0
-    )),
+    .param(
+        ParamSchema::enumeration(
+            "palette",
+            "Palette",
+            "Colour set to use.",
+            &["temperate", "desert", "arctic", "volcanic", "greyscale"],
+            0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "low",
+            "Lowest colour at",
+            "Height mapped to the first colour.",
+            Unit::Metres,
+            -5000.0,
+            9000.0,
+            0.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "high",
+            "Highest colour at",
+            "Height mapped to the last colour.",
+            Unit::Metres,
+            -5000.0,
+            9000.0,
+            2500.0
+        )
+        .key()
+    ),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let stops = palette(p_str(p, "palette"));
@@ -162,24 +171,30 @@ node!(
     .synonyms(&["shade", "light", "sun", "shadow", "relief"])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("mask", DataKind::Mask))
-    .param(ParamSchema::float(
-        "azimuth",
-        "Sun direction",
-        "Compass direction of the sun (0 = east, 90 = north).",
-        Unit::Degrees,
-        0.0,
-        360.0,
-        315.0
-    ))
-    .param(ParamSchema::float(
-        "altitude",
-        "Sun height",
-        "Angle of the sun above the horizon.",
-        Unit::Degrees,
-        1.0,
-        90.0,
-        45.0
-    )),
+    .param(
+        ParamSchema::float(
+            "azimuth",
+            "Sun direction",
+            "Compass direction of the sun (0 = east, 90 = north).",
+            Unit::Degrees,
+            0.0,
+            360.0,
+            315.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "altitude",
+            "Sun height",
+            "Angle of the sun above the horizon.",
+            Unit::Degrees,
+            1.0,
+            90.0,
+            45.0
+        )
+        .key()
+    ),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         Ok(vec![mask(hillshade_field(
@@ -843,7 +858,7 @@ node!(
         "Which climate the colours come from.",
         &["temperate", "alpine", "desert", "volcanic", "arctic", "barren"],
         0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "snow_line",
         "Snow line",
@@ -852,7 +867,7 @@ node!(
         -1000.0,
         9000.0,
         9000.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "variation",
         "Variation",
@@ -861,7 +876,7 @@ node!(
         0.0,
         2.0,
         1.0
-    ))
+    ).key())
     .param(ParamSchema::seed_with("seed", "Pattern of the colour patches.", 7))
     .param(ParamSchema::float(
         "sea_level",

@@ -93,17 +93,21 @@ fn fractal_params(s: NodeSchema) -> NodeSchema {
             100000.0,
             1500.0,
         )
+        .key()
         .log(),
     )
-    .param(ParamSchema::float(
-        "height",
-        "Height",
-        "Vertical range of the noise.",
-        Unit::Metres,
-        0.0,
-        9000.0,
-        800.0,
-    ))
+    .param(
+        ParamSchema::float(
+            "height",
+            "Height",
+            "Vertical range of the noise.",
+            Unit::Metres,
+            0.0,
+            9000.0,
+            800.0,
+        )
+        .key(),
+    )
     .param(ParamSchema::int(
         "octaves",
         "Detail",
@@ -112,15 +116,18 @@ fn fractal_params(s: NodeSchema) -> NodeSchema {
         12,
         7,
     ))
-    .param(ParamSchema::float(
-        "roughness",
-        "Roughness",
-        "How strong the fine detail is compared with the large shapes.",
-        Unit::Ratio,
-        0.0,
-        1.0,
-        0.5,
-    ))
+    .param(
+        ParamSchema::float(
+            "roughness",
+            "Roughness",
+            "How strong the fine detail is compared with the large shapes.",
+            Unit::Ratio,
+            0.0,
+            1.0,
+            0.5,
+        )
+        .key(),
+    )
     .param(ParamSchema::float(
         "lacunarity",
         "Lacunarity",
@@ -238,24 +245,31 @@ node!(
             100000.0,
             1200.0
         )
+        .key()
         .log()
     )
-    .param(ParamSchema::float(
-        "height",
-        "Height",
-        "Vertical range of the pattern.",
-        Unit::Metres,
-        0.0,
-        9000.0,
-        600.0
-    ))
-    .param(ParamSchema::enumeration(
-        "mode",
-        "Pattern",
-        "Which distance to use: to the nearest centre, the edges between cells, or inverted.",
-        &["centres", "edges", "inverted"],
-        0
-    ))
+    .param(
+        ParamSchema::float(
+            "height",
+            "Height",
+            "Vertical range of the pattern.",
+            Unit::Metres,
+            0.0,
+            9000.0,
+            600.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::enumeration(
+            "mode",
+            "Pattern",
+            "Which distance to use: to the nearest centre, the edges between cells, or inverted.",
+            &["centres", "edges", "inverted"],
+            0
+        )
+        .key()
+    )
     .param(ParamSchema::float(
         "jitter",
         "Irregularity",
@@ -334,7 +348,7 @@ node!(
         0.0,
         20000.0,
         300.0
-    ))
+    ).key())
     .param(
         ParamSchema::float(
             "scale",
@@ -344,7 +358,7 @@ node!(
             1.0,
             100000.0,
             2000.0
-        )
+        ).key()
         .log()
     )
     .param(ParamSchema::int(

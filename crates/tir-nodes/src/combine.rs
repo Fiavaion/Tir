@@ -31,24 +31,30 @@ node!(
     .input(PinSchema::new("b", DataKind::Height))
     .input(PinSchema::optional("mask", DataKind::Mask))
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::enumeration(
-        "mode",
-        "Mode",
-        "How B is combined with A. Max keeps the higher of the two, like a Lighten layer.",
-        &[
-            "add", "subtract", "max", "min", "multiply", "screen", "average"
-        ],
-        0
-    ))
-    .param(ParamSchema::float(
-        "amount",
-        "Amount",
-        "How much of B to apply.",
-        Unit::Ratio,
-        0.0,
-        1.0,
-        1.0
-    )),
+    .param(
+        ParamSchema::enumeration(
+            "mode",
+            "Mode",
+            "How B is combined with A. Max keeps the higher of the two, like a Lighten layer.",
+            &[
+                "add", "subtract", "max", "min", "multiply", "screen", "average"
+            ],
+            0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "amount",
+            "Amount",
+            "How much of B to apply.",
+            Unit::Ratio,
+            0.0,
+            1.0,
+            1.0
+        )
+        .key()
+    ),
     |ctx, inputs, p| {
         let a = input_field(inputs, 0, "a")?;
         let b = input_field(inputs, 1, "b")?;
@@ -96,7 +102,7 @@ node!(
         "Invert mask",
         "Swap where A and B show. Ignored while nothing is wired into the mask.",
         false
-    ))
+    ).key())
     .param(ParamSchema::float(
         "strength",
         "Strength",
@@ -105,7 +111,7 @@ node!(
         0.0,
         1.0,
         1.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "soften_m",
         "Soften edge",
@@ -114,7 +120,7 @@ node!(
         0.0,
         2000.0,
         0.0
-    ))
+    ).key())
     .reach(2000.0),
     |ctx, inputs, p| {
         let a = input_field(inputs, 0, "a")?;
@@ -155,15 +161,18 @@ node!(
     .input(PinSchema::new("b", DataKind::Height))
     .input(PinSchema::new("mask", DataKind::Mask))
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::float(
-        "threshold",
-        "Threshold",
-        "Mask value above which B is chosen.",
-        Unit::Ratio,
-        0.0,
-        1.0,
-        0.5
-    )),
+    .param(
+        ParamSchema::float(
+            "threshold",
+            "Threshold",
+            "Mask value above which B is chosen.",
+            Unit::Ratio,
+            0.0,
+            1.0,
+            0.5
+        )
+        .key()
+    ),
     |ctx, inputs, p| {
         let a = input_field(inputs, 0, "a")?;
         let b = input_field(inputs, 1, "b")?;
@@ -190,12 +199,7 @@ node!(
     .input(PinSchema::new("a", DataKind::Height))
     .input(PinSchema::optional("b", DataKind::Height))
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::boolean(
-        "use_b",
-        "Use B",
-        "Off shows A, on shows B.",
-        false
-    )),
+    .param(ParamSchema::boolean("use_b", "Use B", "Off shows A, on shows B.", false).key()),
     |ctx, inputs, p| {
         let a = input_field(inputs, 0, "a")?;
         let out = if p_bool(p, "use_b") {

@@ -408,7 +408,7 @@ node!(
         "The shape across the path: a ridge, a valley, a flat-topped plateau or a flat-bottomed channel.",
         &Profile::ALL.map(Profile::label),
         0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "edge_m",
         "Edge softness",
@@ -417,7 +417,7 @@ node!(
         0.0,
         3000.0,
         250.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "roughness",
         "Roughness",

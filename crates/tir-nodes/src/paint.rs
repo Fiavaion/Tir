@@ -69,7 +69,7 @@ node!(
         tir_core::action::STROKES_PARAM,
         "Strokes",
         "What you have painted, kept as brush paths in metres so it stays sharp at any size."
-    ))
+    ).key())
     .param(
         ParamSchema::text(
             "name",
@@ -88,6 +88,7 @@ node!(
             0
         )
         .display_only()
+        .key()
     ),
     |ctx, inputs, p| {
         let strokes = p

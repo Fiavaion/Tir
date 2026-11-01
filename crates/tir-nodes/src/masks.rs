@@ -45,7 +45,7 @@ node!(
         0.0,
         1000.0,
         1.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "edge_m",
         "Soft edge",
@@ -54,7 +54,7 @@ node!(
         0.0,
         1000.0,
         2.0
-    )),
+    ).key()),
     |ctx, inputs, p| {
         let before = input_field(inputs, 0, "before")?;
         let after = input_field(inputs, 1, "after")?;
@@ -77,9 +77,9 @@ node!(
         .synonyms(&["altitude", "elevation", "snow line", "sea level", "band", "range", "above", "below"])
         .input(PinSchema::new("height", DataKind::Height))
         .output(PinSchema::new("mask", DataKind::Mask))
-        .param(ParamSchema::float("min", "From", "Lowest height selected.", Unit::Metres, -5000.0, 9000.0, 500.0))
-        .param(ParamSchema::float("max", "To", "Highest height selected.", Unit::Metres, -5000.0, 9000.0, 9000.0))
-        .param(ParamSchema::float("softness", "Softness", "Width of the soft edge.", Unit::Metres, 0.0, 5000.0, 100.0)),
+        .param(ParamSchema::float("min", "From", "Lowest height selected.", Unit::Metres, -5000.0, 9000.0, 500.0).key())
+        .param(ParamSchema::float("max", "To", "Highest height selected.", Unit::Metres, -5000.0, 9000.0, 9000.0).key())
+        .param(ParamSchema::float("softness", "Softness", "Width of the soft edge.", Unit::Metres, 0.0, 5000.0, 100.0).key()),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let (lo, hi, soft) = (p_f32(p, "min"), p_f32(p, "max"), p_f32(p, "softness").max(1e-3));
@@ -101,33 +101,42 @@ node!(
     ])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("mask", DataKind::Mask))
-    .param(ParamSchema::float(
-        "min",
-        "From",
-        "Gentlest slope selected.",
-        Unit::Degrees,
-        0.0,
-        90.0,
-        30.0
-    ))
-    .param(ParamSchema::float(
-        "max",
-        "To",
-        "Steepest slope selected.",
-        Unit::Degrees,
-        0.0,
-        90.0,
-        90.0
-    ))
-    .param(ParamSchema::float(
-        "softness",
-        "Softness",
-        "Width of the soft edge.",
-        Unit::Degrees,
-        0.0,
-        45.0,
-        5.0
-    )),
+    .param(
+        ParamSchema::float(
+            "min",
+            "From",
+            "Gentlest slope selected.",
+            Unit::Degrees,
+            0.0,
+            90.0,
+            30.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "max",
+            "To",
+            "Steepest slope selected.",
+            Unit::Degrees,
+            0.0,
+            90.0,
+            90.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "softness",
+            "Softness",
+            "Width of the soft edge.",
+            Unit::Degrees,
+            0.0,
+            45.0,
+            5.0
+        )
+        .key()
+    ),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let (lo, hi, soft) = (
@@ -160,13 +169,16 @@ node!(
     ])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("mask", DataKind::Mask))
-    .param(ParamSchema::enumeration(
-        "mode",
-        "Find",
-        "Ridges (convex) or valleys (concave).",
-        &["ridges", "valleys"],
-        0
-    ))
+    .param(
+        ParamSchema::enumeration(
+            "mode",
+            "Find",
+            "Ridges (convex) or valleys (concave).",
+            &["ridges", "valleys"],
+            0
+        )
+        .key()
+    )
     .param(
         ParamSchema::float(
             "radius",
@@ -177,6 +189,7 @@ node!(
             5000.0,
             60.0
         )
+        .key()
         .log()
     )
     .param(
@@ -189,6 +202,7 @@ node!(
             50.0,
             4.0
         )
+        .key()
         .log()
     )
     .reach(5000.0),
@@ -217,24 +231,30 @@ node!(
     .synonyms(&["facing", "direction", "sunny", "north", "south", "shade"])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("mask", DataKind::Mask))
-    .param(ParamSchema::float(
-        "direction",
-        "Direction",
-        "Compass direction the slope should face (0 = east, 90 = north).",
-        Unit::Degrees,
-        0.0,
-        360.0,
-        90.0
-    ))
-    .param(ParamSchema::float(
-        "softness",
-        "Softness",
-        "How wide the accepted range of directions is.",
-        Unit::Degrees,
-        1.0,
-        180.0,
-        60.0
-    )),
+    .param(
+        ParamSchema::float(
+            "direction",
+            "Direction",
+            "Compass direction the slope should face (0 = east, 90 = north).",
+            Unit::Degrees,
+            0.0,
+            360.0,
+            90.0
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::float(
+            "softness",
+            "Softness",
+            "How wide the accepted range of directions is.",
+            Unit::Degrees,
+            1.0,
+            180.0,
+            60.0
+        )
+        .key()
+    ),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let a = p_f32(p, "direction").to_radians();
@@ -289,7 +309,7 @@ node!(
             0.1,
             20.0,
             2.0
-        )
+        ).key()
         .log()
     )
     .param(ParamSchema::boolean(
@@ -343,6 +363,7 @@ node!(
             10000.0,
             300.0
         )
+        .key()
         .log()
     )
     .param(
@@ -355,6 +376,7 @@ node!(
             20.0,
             1.0
         )
+        .key()
         .log()
     )
     .reach(10000.0),

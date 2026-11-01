@@ -57,7 +57,7 @@ node!(
             2.0,
             1000.0,
             40.0
-        )
+        ).key()
         .log()
     )
     .param(ParamSchema::float(
@@ -77,7 +77,7 @@ node!(
         0.0,
         1.0,
         0.7
-    ))
+    ).key())
     .param(ParamSchema::float(
         "tilt",
         "Tilt",
@@ -86,7 +86,7 @@ node!(
         0.0,
         45.0,
         0.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "tilt_direction",
         "Tilt direction",
@@ -254,7 +254,7 @@ node!(
         -1000.0,
         9000.0,
         400.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "floor",
         "Floor height",
@@ -263,7 +263,7 @@ node!(
         -1000.0,
         9000.0,
         100.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "cliff",
         "Cliff share",
@@ -272,7 +272,7 @@ node!(
         0.0,
         1.0,
         0.35
-    ))
+    ).key())
     .param(ParamSchema::float(
         "apron",
         "Apron angle",

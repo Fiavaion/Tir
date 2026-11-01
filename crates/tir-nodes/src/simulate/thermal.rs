@@ -101,15 +101,18 @@ node!(
     .input(PinSchema::optional("hardness", DataKind::Mask))
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("scree", DataKind::Mask))
-    .param(ParamSchema::float(
-        "angle",
-        "Repose angle",
-        "Slopes steeper than this crumble. Sand rests near 30°, rock nearer 45°.",
-        Unit::Degrees,
-        5.0,
-        85.0,
-        35.0
-    ))
+    .param(
+        ParamSchema::float(
+            "angle",
+            "Repose angle",
+            "Slopes steeper than this crumble. Sand rests near 30°, rock nearer 45°.",
+            Unit::Degrees,
+            5.0,
+            85.0,
+            35.0
+        )
+        .key()
+    )
     .param(
         ParamSchema::float(
             "age",
@@ -120,6 +123,7 @@ node!(
             20000.0,
             500.0
         )
+        .key()
         .log()
     )
     .param(ParamSchema::float(

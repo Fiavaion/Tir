@@ -608,7 +608,7 @@ node!(
         0.0,
         2_000_000.0,
         100_000.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "strength",
         "River cutting",
@@ -617,7 +617,7 @@ node!(
         0.0,
         1.0,
         0.5
-    ))
+    ).key())
     .param(ParamSchema::float(
         "smoothing",
         "Slope softening",
@@ -626,7 +626,7 @@ node!(
         0.0,
         1.0,
         0.3
-    ))
+    ).key())
     .param(ParamSchema::float(
         "talus",
         "Scree angle",
