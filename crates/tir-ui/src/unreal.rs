@@ -158,6 +158,42 @@ fn push_summary(rep: &tir_cli::PushReport) -> String {
     s
 }
 
+/// The layer's bridge folder (`~/Documents/Tir/Bridge/<layer>`, or under `$TIR_BRIDGE_DIR`).
+#[cfg(not(test))]
+fn bridge_dir(layer: &str) -> PathBuf {
+    tir_ue::bridge_dir(layer)
+}
+
+/// In tests, a bridge folder in this test run's own Tír folder, never the owner's.
+#[cfg(test)]
+fn bridge_dir(layer: &str) -> PathBuf {
+    tir_ue::bridge_dir_in(&crate::tir_home().join("Bridge"), layer)
+}
+
+/// The status line for a pull that just arrived, with its warnings so they are seen outside the window too.
+fn pulled_status(pa: &tir_ue::PullAck) -> String {
+    let mut s = format!(
+        "Unreal landscape pulled ({}²); Unreal Landscape In nodes updated",
+        pa.res
+    );
+    for w in &pa.warnings {
+        s.push_str(" ⚠ ");
+        s.push_str(w);
+    }
+    s
+}
+
+/// The pull answer's lines for the window: the result, then each warning ("⚠ …").
+fn pull_lines(pa: &tir_ue::PullAck) -> (String, Vec<String>) {
+    let head = format!(
+        "Unreal: pull {} {} — {}",
+        pa.seq,
+        if pa.ok { "done" } else { "FAILED" },
+        pa.message
+    );
+    (head, pa.warnings.iter().map(|w| format!("⚠ {w}")).collect())
+}
+
 fn start_push(app: &mut TirApp) {
     if app.unreal.running.is_some() {
         return;
@@ -221,7 +257,7 @@ pub fn tick(app: &mut TirApp, ctx: &Context) {
     }
     if (app.unreal.open || app.unreal.auto) && now - app.unreal.ack_checked > 1.0 {
         app.unreal.ack_checked = now;
-        let dir = tir_ue::bridge_dir(&app.unreal.layer);
+        let dir = bridge_dir(&app.unreal.layer);
         app.unreal.ack = tir_ue::read_ack(&dir);
         app.unreal.pull_ack = tir_ue::read_pull_ack(&dir);
         // A new pull answer: the Unreal Landscape In node must read the new file.
@@ -233,10 +269,7 @@ pub fn tick(app: &mut TirApp, ctx: &Context) {
             app.unreal.pull_seen = pa.seq;
             app.engine.clear_cache();
             app.core.cook_rev += 1;
-            app.core.status = format!(
-                "Unreal landscape pulled ({}²); Unreal Landscape In nodes updated",
-                pa.res
-            );
+            app.core.status = pulled_status(pa);
         }
         if app.unreal.open {
             ctx.request_repaint_after(std::time::Duration::from_millis(1000));
@@ -257,7 +290,7 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
         app.unreal.res = res;
     }
     let mut open = app.unreal.open;
-    let dir = tir_ue::bridge_dir(&app.unreal.layer);
+    let dir = bridge_dir(&app.unreal.layer);
     egui::Window::new("Send to Unreal")
         .open(&mut open)
         .collapsible(false)
@@ -347,7 +380,7 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                     .on_hover_text("Asks the editor for its current heights; an Unreal Landscape In node reads them")
                     .clicked()
                 {
-                    let dir = tir_ue::bridge_dir(&app.unreal.layer);
+                    let dir = bridge_dir(&app.unreal.layer);
                     app.unreal.pull_seq = tir_ue::read_pull_request(&dir)
                         .map(|r| r.seq + 1)
                         .unwrap_or(1);
@@ -357,14 +390,14 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                     }
                 }
                 if let Some(pa) = &app.unreal.pull_ack {
-                    ui.label(format!(
-                        "Unreal: pull {} {} — {}",
-                        pa.seq,
-                        if pa.ok { "done" } else { "FAILED" },
-                        pa.message
-                    ));
+                    ui.label(pull_lines(pa).0);
                 }
             });
+            if let Some(pa) = &app.unreal.pull_ack {
+                for w in pull_lines(pa).1 {
+                    ui.colored_label(egui::Color32::from_rgb(220, 160, 60), w);
+                }
+            }
             ui.separator();
             match &app.unreal.ack {
                 Some(a) => {
@@ -484,5 +517,94 @@ mod tests {
             "{s}"
         );
         assert!(splines_note(2).contains("do not shape or paint the ground"));
+    }
+
+    #[test]
+    fn a_pull_shows_its_warnings() {
+        let warning = "The landscape was rescaled in Unreal after sending, so Tír's height patch no longer \
+                       lines up with it; send again from Tír to fix it.";
+        let pa = tir_ue::PullAck {
+            seq: 4,
+            ok: true,
+            message: "exported Landscape_0 at 505 x 505".into(),
+            res: 505,
+            time: 0,
+            warnings: vec![warning.into()],
+        };
+        let (head, lines) = pull_lines(&pa);
+        assert_eq!(
+            head,
+            "Unreal: pull 4 done — exported Landscape_0 at 505 x 505"
+        );
+        assert_eq!(lines, vec![format!("⚠ {warning}")]);
+        let s = pulled_status(&pa);
+        assert!(
+            s.starts_with("Unreal landscape pulled (505²)") && s.contains(warning),
+            "{s}"
+        );
+        // Without warnings: no warning lines, and the status is as before.
+        let quiet = tir_ue::PullAck {
+            warnings: vec![],
+            ..pa
+        };
+        assert!(pull_lines(&quiet).1.is_empty());
+        assert!(!pulled_status(&quiet).contains('⚠'));
+    }
+
+    /// The editor answers a pull with a warning: the app's own tick puts it on the status line,
+    /// and the Send to Unreal window shows it as a line a screen reader reads.
+    #[test]
+    fn a_pull_answer_with_a_warning_reaches_the_status_line_and_the_window() {
+        let Some(mut app) = crate::test_app() else {
+            eprintln!("no wgpu adapter: skipping the pull wiring test");
+            return;
+        };
+        let warning = "The landscape was rescaled in Unreal after sending; send again.";
+        // A layer of this test's own, in this test run's bridge folder (never the owner's).
+        app.unreal.layer = "PullWiring".into();
+        let dir = bridge_dir(&app.unreal.layer);
+        assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("pull-ack.json"),
+            serde_json::json!({"seq": 1, "ok": true, "message": "exported Landscape_0 at 505 x 505",
+                "res": 505, "warnings": [warning]})
+            .to_string(),
+        )
+        .unwrap();
+        app.unreal.open = true;
+        app.unreal.pull_seq = 1;
+        app.unreal.ack_checked = -10.0;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut labels = Vec::new();
+        // The window sizes itself over its first frames; tick reads the answer on the first.
+        for _ in 0..5 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let ctx = ui.ctx().clone();
+                tick(&mut app, &ctx);
+                window(&mut app, &ctx);
+            });
+            out.textures_delta.clear();
+            labels = out
+                .platform_output
+                .accesskit_update
+                .map(|u| {
+                    u.nodes
+                        .iter()
+                        // Plain text lines carry their words as the node's value.
+                        .filter_map(|(_, n)| Some(n.label().or(n.value())?.to_string()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            app.core.status.contains(warning),
+            "status: {}",
+            app.core.status
+        );
+        let line = format!("⚠ {warning}");
+        assert!(labels.contains(&line), "window: {labels:?}");
     }
 }

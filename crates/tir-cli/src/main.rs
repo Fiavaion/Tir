@@ -444,7 +444,9 @@ fn main() -> Result<()> {
             let dir = tir_ue::bridge_dir(&layer);
             let f = tir_nodes::unreal::decode_pull(&dir)?;
             let (lo, hi) = f.min_max();
-            let mean = f.data.iter().sum::<f32>() / f.data.len().max(1) as f32;
+            // Summed in f64: an f32 sum over ~250k heights drifts enough to print below the minimum.
+            let mean =
+                f.data.iter().map(|&v| f64::from(v)).sum::<f64>() / f.data.len().max(1) as f64;
             println!(
                 "landscape {}x{} over {:.0} m, heights {lo:.1}..{hi:.1} m (mean {mean:.1})",
                 f.w, f.h, f.extent.size_m[0]
@@ -458,6 +460,12 @@ fn main() -> Result<()> {
                 );
             } else if side.size_in_unreal != 1.0 {
                 println!("sent at {x} × real size; scaled back to real size");
+            }
+            // The editor's warnings about this pull (its ack names the same pull as the sidecar).
+            if let Some(ack) = tir_ue::read_pull_ack(&dir).filter(|a| a.seq == side.seq) {
+                for w in &ack.warnings {
+                    eprintln!("warning: {w}");
+                }
             }
         }
         Cmd::Bench { out, cpu, res } => {

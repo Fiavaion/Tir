@@ -205,6 +205,32 @@ fn a_landscape_pushed_at_a_quarter_size_pulls_back_at_real_size() {
         shown.contains("rescaled in Unreal") && shown.contains("sent at 0.25"),
         "{shown}"
     );
+    // The editor's ack for this pull warns that Tír's height patch no longer lines up: pull-show
+    // passes it on. An ack for another pull is not this pull's business.
+    let warned = |ack_seq: u64| {
+        std::fs::write(
+            dir.join("pull-ack.json"),
+            serde_json::json!({"seq": ack_seq, "ok": true, "message": "exported", "res": 505,
+                "warnings": ["The landscape was rescaled in Unreal after sending; send again."]})
+            .to_string(),
+        )
+        .unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_tir"))
+            .args(["pull-show", "--layer", "Tir"])
+            .env("TIR_BRIDGE_DIR", &bridge)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert!(o.status.success());
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    let err = warned(1);
+    assert!(
+        err.contains("warning: The landscape was rescaled in Unreal after sending; send again."),
+        "{err}"
+    );
+    assert!(!warned(2).contains("warning:"));
+    std::fs::remove_file(dir.join("pull-ack.json")).unwrap();
 
     // A real-size landscape, or one from a bridge before the size was recorded, is read as is.
     answer_pull(&dir, &real, &imp, None, [1.0; 3]);

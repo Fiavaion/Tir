@@ -1,5 +1,7 @@
 # Checks of tir_bridge.py's "Size in Unreal" record against a stub `unreal` module, under plain python3 (no
-# editor): a push at a size below 1 tags the landscape, a pull reports the tag, a real-size push records 1.
+# editor): a push at a size below 1 tags the landscape, a pull reports the tag, a real-size push records 1; a pull
+# whose export comes back all zero (textures still compiling after a reopen) waits, retries, and never acks ok;
+# a really flat landscape pulls; a landscape rescaled since the push gets a warning.
 # Usage: python3 -B tir_bridge_stub.py <folder holding tir_bridge.py and tir_import.py>
 # Run by tests/python.rs. The headless editor run (scripts/ue-bridge-test.sh) checks the real thing.
 import json
@@ -51,7 +53,21 @@ class Landscape:
         return Transform(16250.0, self.scale)
 
     def landscape_export_heightmap_to_render_target(self, rt, raw):
+        EXPORT["exports"] += 1
         return True
+
+
+# What the export reads: "terrain" (heights vary with position), "flat" (one value everywhere), "hole" (terrain
+# with a zero at the centre sample, ground at the bottom of the range) or "compiling" (all zero, Unreal's black
+# placeholder, until the stub's finish_all_asset_compilation runs).
+EXPORT = {"mode": "terrain", "compiled": True, "waits": 0, "exports": 0}
+
+
+class Compiling:
+    @staticmethod
+    def finish_all_asset_compilation():
+        EXPORT["waits"] += 1
+        EXPORT["compiled"] = True
 
 
 class Rendering:
@@ -61,7 +77,14 @@ class Rendering:
 
     @staticmethod
     def read_render_target_raw_uv(world, rt, u, v):
-        return types.SimpleNamespace(r=0.5, g=0.25)
+        mode = EXPORT["mode"]
+        if mode == "flat":
+            return types.SimpleNamespace(r=0.5, g=0.25)
+        if mode == "compiling" and not EXPORT["compiled"]:
+            return types.SimpleNamespace(r=0.0, g=0.0)
+        if mode == "hole" and abs(u - 0.5) < 0.01 and abs(v - 0.5) < 0.01:
+            return types.SimpleNamespace(r=0.0, g=0.0)
+        return types.SimpleNamespace(r=0.25 + 0.5 * u, g=v)
 
     @staticmethod
     def export_render_target(world, rt, folder, name):
@@ -69,7 +92,7 @@ class Rendering:
 
 
 unreal = types.SimpleNamespace(
-    Landscape=Landscape, Name=str, RenderingLibrary=Rendering,
+    Landscape=Landscape, Name=str, RenderingLibrary=Rendering, AutomationUtilsBlueprintLibrary=Compiling,
     TextureRenderTargetFormat=types.SimpleNamespace(RTF_RGBA16F=1))
 b.unreal = unreal
 t.unreal = unreal
@@ -119,7 +142,7 @@ check("landscape tagged with the size and its scale", LAND.props["tags"] == TAGS
 
 # 2. The pull carries it, with Unreal's own (small) extent and transform.
 info, side = pull(1)
-check("pull ok", info["ok"])
+check("pull ok", info["ok"] and info["warnings"] == [])
 check("pull reports size in Unreal 0.25", side["size_in_unreal"] == 0.25 and
       side["size_in_unreal_axes"] == [0.25] * 3 and side["pushed_size_in_unreal"] == 0.25)
 check("extent is Unreal's", side["extent"]["size_m"] == [1024.0, 1024.0])
@@ -131,13 +154,20 @@ check("one record only", LAND.props["tags"] == TAGS)
 # 3a. The student scales the landscape 4x across and 2x up in Unreal after the push: the pull reports the size
 # it has now (1x across, 0.5x up), so Tir still brings it back to real size.
 LAND.scale = (406.4, 406.4, 107.4)
-side = pull(2)[1]
+info, side = pull(2)
 check("rescaled after the push", side["size_in_unreal_axes"] == [1.0, 1.0, 0.5] and
       side["size_in_unreal"] == 1.0 and side["pushed_size_in_unreal"] == 0.25)
-# A new push records the new scale.
+# Tir's height patch does not follow the rescale: the pull says so, and that sending again fixes it.
+check("rescaled pull warns the patch no longer lines up", info["ok"] and info["warnings"] == [b.RESCALED_WARNING])
+# A new push records the new scale, and the warning goes.
 push(20, 0.25)
+info, side = pull(20)
 check("a new push records the scale now", LAND.props["tags"][-1] == "TirScaleAtPush=406.4,406.4,107.4" and
-      pull(20)[1]["size_in_unreal_axes"] == [0.25] * 3)
+      side["size_in_unreal_axes"] == [0.25] * 3 and info["warnings"] == [])
+# Even a slight rescale on one axis (1.0001x up) moves the landscape under the patch: warned.
+LAND.scale = (406.4, 406.4, 107.4 * 1.0001)
+check("a slight rescale on one axis warns", pull(20)[0]["warnings"] == [b.RESCALED_WARNING])
+LAND.scale = (406.4, 406.4, 107.4)
 # An unreadable scale record leaves the pushed factor as it is.
 LAND.props["tags"] = ["TirSizeInUnreal=0.25", "TirScaleAtPush=1,0,1"]
 check("bad scale record ignored", b.size_in_unreal_now(LAND) == (0.25, [0.25] * 3))
@@ -165,6 +195,36 @@ for bad in ("TirSizeInUnreal=lots", "TirSizeInUnreal=1000", "TirSizeInUnreal=0")
 LAND.props["tags"] = []
 push(4, 0.10000000149011612)
 check("float32 factor round-trips", pull(4)[1]["size_in_unreal"] == 0.10000000149011612)
+
+# 6. Reopened level: the textures the layer update touched are still compiling, so the export reads all zero.
+# The bridge waits for them and the pull comes back with real heights.
+EXPORT.update(mode="compiling", compiled=False, waits=0)
+info = b.export_landscape(folder, {"seq": 5, "res": 505})
+check("pull waits for compiling textures", info["ok"] and EXPORT["waits"] >= 1 and
+      os.path.exists(os.path.join(folder, "pull", "landscape.exr")))
+
+# 7. A landscape that really is flat (one non-zero value everywhere) is pulled as it is, first time.
+EXPORT.update(mode="flat", exports=0)
+info = b.export_landscape(folder, {"seq": 6, "res": 505})
+check("uniform non-zero export ok", info["ok"] and EXPORT["exports"] == 1 and
+      os.path.exists(os.path.join(folder, "pull", "landscape.exr")))
+
+# 7a. Zero at the centre and heights elsewhere is a real landscape (ground at the bottom of the range), not the
+# placeholder: pulled first time.
+EXPORT.update(mode="hole", exports=0)
+info = b.export_landscape(folder, {"seq": 8, "res": 505})
+check("zero at the centre only is ok", info["ok"] and EXPORT["exports"] == 1)
+
+# 8. An all-zero export (Unreal's placeholder, textures that never finish compiling) is never acknowledged ok:
+# retried, then failed in plain words, with no landscape left in pull/ for Tir to decode.
+EXPORT.update(mode="compiling", compiled=False, exports=0)
+Compiling.finish_all_asset_compilation = staticmethod(lambda: None)  # never finishes
+info = b.export_landscape(folder, {"seq": 7, "res": 505})
+check("all-zero export not ok", not info["ok"] and "not ready" in info["message"])
+check("all-zero export retried", EXPORT["exports"] == b.EXPORT_ATTEMPTS)
+check("all-zero export leaves nothing to decode", not os.path.exists(os.path.join(folder, "pull", "landscape.exr"))
+      and not os.path.exists(os.path.join(folder, "pull", "landscape.json")))
+EXPORT.update(mode="terrain")
 
 shutil.rmtree(folder)
 print(json.dumps(checks, indent=1))

@@ -71,6 +71,10 @@ pub struct PullAck {
     pub res: u32,
     #[serde(default)]
     pub time: u64,
+    /// Things the student should know about the pulled landscape (e.g. it was rescaled in Unreal after the
+    /// push). Absent in acks from older bridges.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 /// Sidecar the editor writes next to `landscape.exr`: Unreal's own R/G 16-bit height encoding
@@ -194,6 +198,11 @@ pub fn bridge_dir(layer: &str) -> PathBuf {
     let root = std::env::var("TIR_BRIDGE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| default_bridge_root());
+    bridge_dir_in(&root, layer)
+}
+
+/// The layer's folder under the bridge folder `root`.
+pub fn bridge_dir_in(root: &Path, layer: &str) -> PathBuf {
     let slug: String = layer
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
@@ -301,6 +310,29 @@ mod tests {
         assert!(a.ok && a.seq == 1 && a.warnings == vec!["w"]);
         assert_eq!(a.paint_layers, vec!["Grass", "Rock"]);
         assert_eq!(a.splines, vec!["Tír road"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn pull_ack_warnings_parse_with_and_without_the_field() {
+        let d = std::env::temp_dir().join(format!("tir-pull-ack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // An older bridge writes no warnings.
+        std::fs::write(
+            d.join("pull-ack.json"),
+            r#"{"seq": 2, "ok": true, "message": "exported", "res": 505, "time": 1}"#,
+        )
+        .unwrap();
+        let a = read_pull_ack(&d).unwrap();
+        assert!(a.ok && a.seq == 2 && a.warnings.is_empty(), "{a:?}");
+        std::fs::write(
+            d.join("pull-ack.json"),
+            r#"{"seq": 3, "ok": true, "message": "exported", "res": 505, "warnings": ["rescaled; send again"], "time": 1}"#,
+        )
+        .unwrap();
+        let a = read_pull_ack(&d).unwrap();
+        assert_eq!(a.warnings, vec!["rescaled; send again"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 
