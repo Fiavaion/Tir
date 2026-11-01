@@ -1,5 +1,6 @@
 # Checks of tir_bridge.py's "Size in Unreal" record against a stub `unreal` module, under plain python3 (no
-# editor): a push at a size below 1 tags the landscape, a pull reports the tag, a real-size push records 1.
+# editor): a push at a size below 1 tags the landscape, a pull reports the tag, a real-size push records 1; a pull
+# whose export comes back flat (textures still compiling after a reopen) waits, retries, and never acks ok flat.
 # Usage: python3 -B tir_bridge_stub.py <folder holding tir_bridge.py and tir_import.py>
 # Run by tests/python.rs. The headless editor run (scripts/ue-bridge-test.sh) checks the real thing.
 import json
@@ -51,7 +52,20 @@ class Landscape:
         return Transform(16250.0, self.scale)
 
     def landscape_export_heightmap_to_render_target(self, rt, raw):
+        EXPORT["exports"] += 1
         return True
+
+
+# What the export reads: "terrain" (heights vary with position), "flat" (one value everywhere) or "compiling"
+# (all zero, Unreal's black placeholder, until the stub's finish_all_asset_compilation runs).
+EXPORT = {"mode": "terrain", "compiled": True, "waits": 0, "exports": 0}
+
+
+class Compiling:
+    @staticmethod
+    def finish_all_asset_compilation():
+        EXPORT["waits"] += 1
+        EXPORT["compiled"] = True
 
 
 class Rendering:
@@ -61,7 +75,12 @@ class Rendering:
 
     @staticmethod
     def read_render_target_raw_uv(world, rt, u, v):
-        return types.SimpleNamespace(r=0.5, g=0.25)
+        mode = EXPORT["mode"]
+        if mode == "flat":
+            return types.SimpleNamespace(r=0.5, g=0.25)
+        if mode == "compiling" and not EXPORT["compiled"]:
+            return types.SimpleNamespace(r=0.0, g=0.0)
+        return types.SimpleNamespace(r=0.25 + 0.5 * u, g=v)
 
     @staticmethod
     def export_render_target(world, rt, folder, name):
@@ -69,7 +88,7 @@ class Rendering:
 
 
 unreal = types.SimpleNamespace(
-    Landscape=Landscape, Name=str, RenderingLibrary=Rendering,
+    Landscape=Landscape, Name=str, RenderingLibrary=Rendering, AutomationUtilsBlueprintLibrary=Compiling,
     TextureRenderTargetFormat=types.SimpleNamespace(RTF_RGBA16F=1))
 b.unreal = unreal
 t.unreal = unreal
@@ -165,6 +184,26 @@ for bad in ("TirSizeInUnreal=lots", "TirSizeInUnreal=1000", "TirSizeInUnreal=0")
 LAND.props["tags"] = []
 push(4, 0.10000000149011612)
 check("float32 factor round-trips", pull(4)[1]["size_in_unreal"] == 0.10000000149011612)
+
+# 6. Reopened level: the textures the layer update touched are still compiling, so the export reads all zero.
+# The bridge waits for them and the pull comes back with real heights.
+EXPORT.update(mode="compiling", compiled=False, waits=0)
+info = b.export_landscape(folder, {"seq": 5, "res": 505})
+check("pull waits for compiling textures", info["ok"] and EXPORT["waits"] >= 1 and
+      os.path.exists(os.path.join(folder, "pull", "landscape.exr")))
+
+# 7. An export with no spread in its raw values (all zero, or one value everywhere) is never acknowledged ok:
+# retried, then failed in plain words, with no landscape left in pull/ for Tir to decode.
+for mode in ("flat", "compiling"):
+    EXPORT.update(mode=mode, compiled=False, exports=0)
+    if mode == "compiling":
+        Compiling.finish_all_asset_compilation = staticmethod(lambda: None)  # never finishes
+    info = b.export_landscape(folder, {"seq": 6, "res": 505})
+    check("%s export not ok" % mode, not info["ok"] and "flat" in info["message"])
+    check("%s export retried" % mode, EXPORT["exports"] > 1)
+    check("%s export leaves nothing to decode" % mode, not os.path.exists(os.path.join(folder, "pull", "landscape.exr"))
+          and not os.path.exists(os.path.join(folder, "pull", "landscape.json")))
+EXPORT.update(mode="terrain")
 
 shutil.rmtree(folder)
 print(json.dumps(checks, indent=1))

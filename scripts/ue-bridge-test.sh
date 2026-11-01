@@ -13,7 +13,8 @@
 # 5. Delete the probe project's Content/ (the scratch map and Tir's assets).
 # TIR_UE_SCALE=0.25 pushes at that "Size in Unreal" and also checks the pull comes back at real size. At any
 # size the rescaled pull must come back at real size (the push's scale is recorded at 1x too).
-# Exit 0 when both acks, the layer check, the reload check, heights before/after reload, the rescaled pull and
+# Exit 0 when both acks, the layer check, the reload check, heights before/after reload (traced, and the reopened
+# pull's min/max/mean against the pull before saving), the rescaled pull and
 # the material check agree, and no editor run hit an assertion or crashed.
 set -e
 export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
@@ -48,6 +49,17 @@ at_real_size() {
   case "$1" in *"over $REAL_M m"*) ;; *) echo "FAILED: $3 is not $REAL_M m across"; exit 1;; esac
   case "$1" in *"$2"*) ;; *) echo "FAILED: $3 does not say \"$2\""; exit 1;; esac
 }
+# "lo hi mean" from a `pull-show` output's "heights LO..HI m (mean M)".
+heights_of() { print -r -- "$1" | sed -nE 's/.*heights (-?[0-9.]+)\.\.(-?[0-9.]+) m \(mean (-?[0-9.]+)\).*/\1 \2 \3/p'; }
+# The pull $2 (named $3) must have the heights of the pull $1: min, max and mean within HEIGHT_TOL metres. A flat
+# export (every height the same) decodes to one value everywhere, so the pull $1 must also have some relief.
+HEIGHT_TOL=1.0
+same_heights() {
+  awk -v a="$(heights_of "$1")" -v b="$(heights_of "$2")" -v tol="$HEIGHT_TOL" 'BEGIN {
+    if (split(a, x, " ") != 3 || split(b, y, " ") != 3 || x[2] - x[1] < 1.0) exit 1
+    for (i = 1; i <= 3; i++) { d = x[i] - y[i]; if (d < 0) d = -d; if (d > tol) exit 1 }
+  }' || { echo "FAILED: $3 has heights $(heights_of "$2") (min max mean), not $(heights_of "$1") within $HEIGHT_TOL m"; exit 1; }
+}
 # Each editor run is stopped after 15 minutes if it hangs.
 # A crashed editor must not leave a crash-reporter window on the desktop: with unattended bug reports off the
 # editor does not start CrashReportClient (-nocrashreports alone does not stop it on Mac). Crashes are still
@@ -81,8 +93,9 @@ no_crc
 grep -E "TIRRL (load|reload|pull|rescaled)" "$WORK/ue-reload.log" | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-400
 echo "--- reload-check.json"
 cat "$TIR_BRIDGE/reload-check.json"
-# Heights in the two pulls below are informational: headless, the GPU export can come back empty after a load.
-# The extent comes from the actor's bounds, so the real-size checks hold.
+# The extent comes from the actor's bounds, so the real-size checks hold. The rescaled pull's heights are not
+# compared: rescaling re-merges the edit layers, and Tir's texture patch (its own actor, in world metres) does not
+# follow the landscape's scale, so Unreal's terrain itself changes.
 echo "--- pulled after reopening and rescaling the landscape ($TIR_RESCALE), decoded by Tir"
 need '"ok": true' "$TIR_BRIDGE/pull-ack.json"
 [ -d "$TIR_BRIDGE/pull-reopened" ] || { echo "FAILED: run_reload.py did not answer the rescaled pull"; exit 1; }
@@ -92,10 +105,13 @@ at_real_size "$RESCALED" "rescaled in Unreal" "the pull after rescaling"
 echo "--- pulled after reopening the saved level (before the rescale), decoded by Tir"
 rm -rf "$TIR_BRIDGE/pull"
 mv "$TIR_BRIDGE/pull-reopened" "$TIR_BRIDGE/pull"
-AFTER="$("$TIR" pull-show --layer Tir || true)"
+AFTER="$("$TIR" pull-show --layer Tir)" || { echo "FAILED: the pull after reopening could not be decoded"; exit 1; }
 echo "$AFTER"
-# The size record is saved with the level: the reopened landscape still pulls back at real size.
+# The size record is saved with the level: the reopened landscape still pulls back at real size, at any size.
+case "$AFTER" in *"over $REAL_M m"*) ;; *) echo "FAILED: the pull after reopening is not $REAL_M m across"; exit 1;; esac
 if [ -n "$TIR_UE_SCALE" ]; then at_real_size "$AFTER" "sent at" "the pull after reopening"; fi
+# The reopened level pulls the same heights as before saving (an empty export after a reopen comes back flat).
+same_heights "$BEFORE" "$AFTER" "the pull after reopening"
 # Heights are checked by line traces against the landscape collision, before saving and after reopening.
 need '"layers_ok": true' "$TIR_BRIDGE/reload-check.json"
 need '"heights_ok": true' "$TIR_BRIDGE/reload-check.json"

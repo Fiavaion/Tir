@@ -158,6 +158,21 @@ def landscape_size_m(land):
         (origin.x - extent.x) / 100.0, (origin.y - extent.y) / 100.0]
 
 
+EXPORT_ATTEMPTS = 4
+EXPORT_GRID = 17
+
+
+def export_samples(world, rt):
+    """Raw 16-bit heights (R high byte, G low byte) on an EXPORT_GRID x EXPORT_GRID grid over the export."""
+    out = []
+    for j in range(EXPORT_GRID):
+        for i in range(EXPORT_GRID):
+            c = unreal.RenderingLibrary.read_render_target_raw_uv(
+                world, rt, (i + 0.5) / EXPORT_GRID, (j + 0.5) / EXPORT_GRID)
+            out.append(int(round(c.r * 255.0)) * 256 + int(round(c.g * 255.0)))
+    return out
+
+
 def export_landscape(folder, req):
     """Answer a pull request: the merged landscape heights as an EXR (Unreal's own R/G 16-bit
     encoding) plus a sidecar in metres, into <folder>/pull/. The sidecar carries the landscape's size in
@@ -184,18 +199,33 @@ def export_landscape(folder, req):
         h = max(2, int(round(res * size_m[1] / size_m[0])))
     elif size_m[1] > size_m[0]:
         w = max(2, int(round(res * size_m[0] / size_m[1])))
-    rt = unreal.RenderingLibrary.create_render_target2d(world, w, h, unreal.TextureRenderTargetFormat.RTF_RGBA16F)
-    ok = False
-    for attempt in range(4):
-        ok = land.landscape_export_heightmap_to_render_target(rt, True)
-        c = unreal.RenderingLibrary.read_render_target_raw_uv(world, rt, 0.5, 0.5)
-        if ok and (c.r != 0.0 or c.g != 0.0):
-            break
-    for old in ("landscape.exr",):
+    for old in ("landscape.exr", "landscape.json"):
         try:
             os.remove(os.path.join(out, old))
         except OSError:
             pass
+    rt = unreal.RenderingLibrary.create_render_target2d(world, w, h, unreal.TextureRenderTargetFormat.RTF_RGBA16F)
+    ok, raw = False, []
+    for attempt in range(EXPORT_ATTEMPTS):
+        if attempt:
+            land.force_layers_full_update()
+        # After a level is reopened, the layer update leaves the landscape's heightmap textures compiling, and
+        # until they finish the export reads Unreal's black placeholder: an all-zero EXR (a flat pull).
+        tir_import.finish_compiling()
+        ok = land.landscape_export_heightmap_to_render_target(rt, True)
+        raw = export_samples(world, rt)
+        if ok and len(set(raw)) > 1:
+            break
+    if not ok:
+        info["message"] = "Unreal could not export the landscape's heights; try the pull again"
+        return info
+    if len(set(raw)) <= 1:
+        info["message"] = (
+            "the landscape came back flat (every height the same) after %d tries, so nothing was pulled. Unreal "
+            "had probably not finished preparing the landscape: wait a moment and pull again. If the landscape "
+            "really is flat, there is nothing to bring back." % EXPORT_ATTEMPTS)
+        log("pull: flat export, raw %s" % sorted(set(raw)))
+        return info
     unreal.RenderingLibrary.export_render_target(world, rt, out, "landscape.exr")
     t = land.get_actor_transform()
     side = {
