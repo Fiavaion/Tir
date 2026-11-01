@@ -1,0 +1,53 @@
+{
+  "exported": "2026-11-01T22:31:11.381Z",
+  "answers": {
+    "layout": {
+      "question": "1. Where should a node's settings be edited?",
+      "choice": "combo",
+      "choice_text": "Both: the 2–3 key settings on the node itself, and the selected node's full settings at the top of the right-hand panel, with no accordions to open",
+      "notes": null
+    },
+    "key_first": {
+      "question": "2. Show each node's key settings first, with the rest behind \"More settings\"?",
+      "choice": "yes",
+      "choice_text": "Yes, key first, the rest one click away (it remembers if you opened it)",
+      "notes": null
+    },
+    "tabs": {
+      "question": "3. Where should the Project sliders / Simple view sliders go?",
+      "choice": "tabs",
+      "choice_text": "Two tabs at the top of the panel, Node and Project. Clicking a node switches to Node.",
+      "notes": null
+    },
+    "row_style": {
+      "question": "4. Make each setting one compact row?",
+      "choice": "compact",
+      "choice_text": "One line: name, slider, value with unit. Reset and promote appear when you point at the row; help shows on hover and via a small ⓘ.",
+      "notes": null
+    },
+    "type_value": {
+      "question": "5. Click a value to type an exact number (e.g. 1500 m)?",
+      "choice": "yes",
+      "choice_text": "Yes; dragging still works, and holding Shift drags finely",
+      "notes": null
+    },
+    "toggles": {
+      "question": "6. On/off settings and choices (e.g. Path profile Ridge/Valley/Plateau/Channel)?",
+      "choice": "buttons",
+      "choice_text": "On/off as a switch; choices of up to 4 as side-by-side buttons; longer lists as a drop-down",
+      "notes": null
+    },
+    "learning": {
+      "question": "7. Should Learning mode use the same layout?",
+      "choice": "same",
+      "choice_text": "Same layout in every mode; Learning just hides Advanced tools (promote, edit slider)",
+      "notes": null
+    },
+    "anything_else": {
+      "question": "8. Anything else that annoys you when changing settings?",
+      "choice": null,
+      "choice_text": null,
+      "notes": "the Node device seems to be a better off I think we should have flags on the Node things like Bypass and things like that I also feel having the ability to be able to mask most nodes should be a thing that we could do as well I find the masking tools to be a little bit clunky the mask property has a specific color which is then overlayed on top of the UI I think if we select a mask in the UI we should be able to see the output in the viewport"
+    }
+  }
+}
