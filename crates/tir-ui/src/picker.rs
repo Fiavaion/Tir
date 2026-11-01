@@ -5,6 +5,7 @@
 //! and compiled in, so the picker works the same from `cargo run` and the packaged app.
 //! They are decoded on a background thread the first time the picker opens.
 
+use crate::platform::{BIN_NAME, FILE_MANAGER};
 use crate::{Replace, TirApp};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, channel};
@@ -439,7 +440,7 @@ fn finish_trashing(app: &mut TirApp, ctx: &egui::Context) {
                 app.core.project.dir = None;
                 app.core.mark_changed();
             }
-            app.core.status = format!("Moved {name} to the Trash");
+            app.core.status = format!("Moved {name} to the {BIN_NAME}");
             app.picker.rescan_presets(ctx);
         }
         Ok(Err(e)) => {
@@ -451,7 +452,8 @@ fn finish_trashing(app: &mut TirApp, ctx: &egui::Context) {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            app.core.status = "Could not move the preset to the Trash: the task stopped".into();
+            app.core.status =
+                format!("Could not move the preset to the {BIN_NAME}: the task stopped");
         }
     }
 }
@@ -469,14 +471,16 @@ fn confirm_delete(app: &mut TirApp, ctx: &egui::Context) {
     let mut keep = false;
     let modal = egui::Modal::new(egui::Id::new("delete-preset")).show(ctx, |ui| {
         ui.set_width(340.0);
-        ui.heading(format!("Move \u{201c}{name}\u{201d} to the Trash?"));
-        ui.label("You can put it back from the Trash in Finder.");
+        ui.heading(format!("Move \u{201c}{name}\u{201d} to the {BIN_NAME}?"));
+        ui.label(format!(
+            "You can put it back from the {BIN_NAME} in {FILE_MANAGER}."
+        ));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui.button("Keep it").clicked() {
                 keep = true;
             }
-            if ui.button("Move to Trash").clicked() {
+            if ui.button(format!("Move to {BIN_NAME}")).clicked() {
                 delete = true;
             }
         });
@@ -493,7 +497,7 @@ fn confirm_delete(app: &mut TirApp, ctx: &egui::Context) {
             let _ = tx.send(result);
         });
         app.picker.trashing = Some((dir, rx));
-        app.core.status = format!("Moving {name} to the Trash…");
+        app.core.status = format!("Moving {name} to the {BIN_NAME}…");
         ctx.request_repaint();
     }
     if delete || keep {

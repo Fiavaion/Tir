@@ -1,6 +1,7 @@
 # Windows build and tests. The Mac is gated locally by scripts/ci.sh.
-# GPU tests skip when no wgpu adapter is found; on a hosted runner that may also mean they run on
-# Microsoft's software (WARP) adapter.
+# GPU tests skip here: a hosted runner has only Microsoft's software adapter (WARP), which
+# tir_hal::GpuBackend::new treats as no GPU. GPU parity on Windows is checked on the owner's
+# NVIDIA PC with scripts/ci.ps1.
 name: windows
 
 on:

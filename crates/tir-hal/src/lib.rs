@@ -28,6 +28,11 @@ impl tir_core::node::Backend for GpuBackend {
 impl GpuBackend {
     /// Create a backend on the best available adapter. Returns `Err` when there is no GPU
     /// (e.g. CI containers), so callers can fall back to CPU reference kernels.
+    ///
+    /// A software adapter (a CPU pretending to be a GPU, such as Microsoft's WARP on a Windows
+    /// machine or CI runner without a graphics card) counts as no GPU: the CPU reference kernels
+    /// are faster, and GPU parity is only proven on real hardware (Metal on the Mac; Direct3D 12
+    /// or Vulkan on an NVIDIA PC).
     pub fn new() -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -35,6 +40,9 @@ impl GpuBackend {
             ..Default::default()
         }))
         .context("no wgpu adapter")?;
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            anyhow::bail!("only a software adapter ({})", adapter.get_info().name);
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("tir"),
             required_limits: adapter.limits(),

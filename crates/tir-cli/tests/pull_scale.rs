@@ -15,6 +15,8 @@ fn tir(args: &[&str], bridge: &Path, home: &Path) -> String {
         .args(args)
         .env("TIR_BRIDGE_DIR", bridge)
         .env("HOME", home)
+        // Windows ignores HOME; TIR_HOME keeps the sandbox there too.
+        .env("TIR_HOME", home.join("Documents").join("Tir"))
         .output()
         .unwrap();
     assert!(

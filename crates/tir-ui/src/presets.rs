@@ -22,12 +22,6 @@ pub const THUMB_H: u32 = 300;
 const THUMB_RES: u32 = 505;
 pub const THUMB_FILE: &str = "thumb.jpg";
 const MAX_NAME: usize = 60;
-/// What the system calls the place deleted files go, for messages ("Move to the Trash").
-pub const BIN_NAME: &str = if cfg!(windows) {
-    "Recycle Bin"
-} else {
-    "Trash"
-};
 
 pub const START_HELP: &str =
     "Make a new copy to change and save under your own name. The original stays as it is.";
@@ -61,12 +55,11 @@ pub fn sanitise_name(name: &str) -> String {
         })
         .collect();
     let collapsed = mapped.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed: String = collapsed
-        .trim_matches(|c: char| c == '.' || c == ' ')
-        .chars()
-        .take(MAX_NAME)
-        .collect();
-    let trimmed = tir_core::folders::windows_safe_name(&trimmed);
+    // Device names first, then the cut, so the `_` never pushes a name past MAX_NAME. The cut
+    // only shortens the end, so it cannot make a device name again.
+    let safe = tir_core::folders::windows_safe_name(collapsed.trim_start_matches(['.', ' ']));
+    let cut: String = safe.chars().take(MAX_NAME).collect();
+    let trimmed = cut.trim_end_matches(['.', ' ']).to_string();
     if trimmed.is_empty() {
         "My preset".into()
     } else {
@@ -122,8 +115,12 @@ pub fn delete_preset(root: &Path, dir: &Path) -> Result<()> {
     if !is_preset_dir(root, dir) {
         anyhow::bail!("{} is not a preset in {}", dir.display(), root.display());
     }
-    trash::delete(dir)
-        .map_err(|e| anyhow::anyhow!("Could not move the preset to the {BIN_NAME}: {e}"))?;
+    trash::delete(dir).map_err(|e| {
+        anyhow::anyhow!(
+            "Could not move the preset to the {}: {e}",
+            crate::platform::BIN_NAME
+        )
+    })?;
     Ok(())
 }
 
@@ -360,9 +357,11 @@ impl TirApp {
                 self.show_graph = !recipe || self.core.mode != crate::Mode::Learning;
                 self.reveal_started = None;
                 self.apply_project_view();
-                self.core.status = "A new copy to make your own. Save it (⌘S) to give it a \
-                                    name, or use File ▸ Save as My Preset."
-                    .into();
+                self.core.status = format!(
+                    "A new copy to make your own. Save it ({}S) to give it a name, or use \
+                     File ▸ Save as My Preset.",
+                    crate::platform::CMD
+                );
             }
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&staging);
@@ -561,6 +560,13 @@ mod tests {
         assert_eq!(sanitise_name("NUL.old "), "NUL_.old");
         assert_eq!(sanitise_name("Com1"), "Com1_");
         assert_eq!(sanitise_name("Console"), "Console");
+        // The `_` never pushes a long name past the limit.
+        let long_device = format!("CON.{}", "x".repeat(80));
+        let s = sanitise_name(&long_device);
+        assert!(s.starts_with("CON_.x"), "{s}");
+        assert_eq!(s.chars().count(), MAX_NAME);
+        let s = sanitise_name(&format!("{}. .x", "y".repeat(MAX_NAME - 1)));
+        assert_eq!(s, "y".repeat(MAX_NAME - 1), "no trailing dot after the cut");
         let long = "x".repeat(200);
         assert_eq!(sanitise_name(&long).chars().count(), MAX_NAME);
         for n in ["a/b", "..", "x:y", ".", "/"] {

@@ -10,4 +10,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 rayon.workspace = true
+
+# Windows: the Documents known folder (follows OneDrive redirection).
+[target.'cfg(windows)'.dependencies]
 dirs = "6"

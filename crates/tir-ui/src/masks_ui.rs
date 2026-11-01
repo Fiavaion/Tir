@@ -856,9 +856,10 @@ pub(crate) fn outliner(app: &mut TirApp, ui: &mut Ui) {
             let rows = outliner_rows(app.core.graph());
             if app.core.graph().groups.is_empty() {
                 ui.label(
-                    egui::RichText::new(
-                        "No groups yet. Select nodes on the canvas and press ⌘G to group them.",
-                    )
+                    egui::RichText::new(format!(
+                        "No groups yet. Select nodes on the canvas and press {}G to group them.",
+                        crate::platform::CMD
+                    ))
                     .weak(),
                 );
             }

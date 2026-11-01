@@ -12,6 +12,7 @@ mod palette;
 mod panels;
 mod path_ui;
 mod picker;
+mod platform;
 mod presets;
 mod recent;
 mod sliders;
