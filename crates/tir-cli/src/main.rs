@@ -515,9 +515,8 @@ fn main() -> Result<()> {
         } => {
             let mut p = Project::load(&project)?;
             let reg = tir_nodes::shared_registry();
-            let home = std::env::var("HOME").map(PathBuf::from).unwrap_or_default();
-            let mut settings =
-                tir_ai::AiSettings::load(&home.join("Documents").join("Tir").join("settings.toml"));
+            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            let mut settings = tir_ai::AiSettings::load(&tir.join("settings.toml"));
             if let Some(pr) = provider {
                 settings.provider = match pr.as_str() {
                     "claude" => tir_ai::ProviderKind::Claude,

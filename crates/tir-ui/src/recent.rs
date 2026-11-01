@@ -81,9 +81,9 @@ pub fn display_name(dir: &Path) -> String {
 /// The folder holding a project, with the home folder shown as `~`.
 pub fn display_folder(dir: &Path) -> String {
     let parent = dir.parent().unwrap_or(dir);
-    let home = std::env::var("HOME").map(PathBuf::from).ok();
+    let home = tir_core::folders::home_dir();
     match home.and_then(|h| parent.strip_prefix(h).ok().map(|p| p.to_path_buf())) {
-        Some(rel) => format!("~/{}", rel.display()),
+        Some(rel) => Path::new("~").join(rel).display().to_string(),
         None => parent.display().to_string(),
     }
 }

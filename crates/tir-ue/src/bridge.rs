@@ -176,10 +176,9 @@ pub const BRIDGE_SCRIPT: &str = include_str!("tir_bridge.py");
 
 #[cfg(not(test))]
 fn default_bridge_root() -> PathBuf {
-    let home = std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
-    home.join("Documents").join("Tir").join("Bridge")
+    tir_core::folders::tir_dir()
+        .unwrap_or_else(|| std::env::temp_dir().join("Documents").join("Tir"))
+        .join("Bridge")
 }
 
 /// This crate's tests never reach the owner's bridge folder.
@@ -352,20 +351,18 @@ mod tests {
         assert!(p.exists() && d.join("tir_import.py").exists());
         assert!(console_command(&d).contains("tir_bridge.start()"));
         // Both scripts must at least parse as Python when an interpreter is around.
-        for py in ["python3", "/opt/homebrew/bin/python3"] {
-            if let Ok(out) = std::process::Command::new(py)
+        if let Some(py) = crate::testing::python3() {
+            let out = std::process::Command::new(py)
                 .args(["-m", "py_compile"])
                 .arg(&p)
                 .arg(d.join("tir_import.py"))
                 .output()
-            {
-                assert!(
-                    out.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                break;
-            }
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         }
         let _ = std::fs::remove_dir_all(&d);
     }
