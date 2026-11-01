@@ -192,6 +192,24 @@ mod tests {
         }
     }
 
+    /// Every node with settings marks one to three of them as key (the ones a student changes
+    /// first, shown above "More settings"); a node with no settings has none to mark.
+    #[test]
+    fn every_node_has_one_to_three_key_settings() {
+        for s in registry().schemas() {
+            let keys = s.key_params().count();
+            if s.params.is_empty() {
+                assert_eq!(keys, 0, "{}", s.type_id);
+            } else {
+                assert!(
+                    (1..=3).contains(&keys),
+                    "{}: {keys} key settings",
+                    s.type_id
+                );
+            }
+        }
+    }
+
     /// Every node that draws random numbers has a seed of the Seed kind (the New seed button,
     /// Edit > New seeds for everything): another seed changes the result, and the same seed
     /// gives the same result again.

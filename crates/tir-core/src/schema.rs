@@ -76,6 +76,10 @@ pub struct ParamSchema {
     /// colour): it is left out of the cache key, so changing it recooks nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub display_only: bool,
+    /// One of the two or three settings a student changes first: shown at the top of the node
+    /// panel, with the rest behind "More settings".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key: bool,
 }
 
 impl ParamSchema {
@@ -100,6 +104,7 @@ impl ParamSchema {
                 log: false,
             },
             display_only: false,
+            key: false,
         }
     }
     pub fn log(mut self) -> Self {
@@ -116,6 +121,7 @@ impl ParamSchema {
             unit: Unit::None,
             kind: ParamKind::Int { min, max, default },
             display_only: false,
+            key: false,
         }
     }
     pub fn boolean(name: &str, label: &str, help: &str, default: bool) -> Self {
@@ -126,6 +132,7 @@ impl ParamSchema {
             unit: Unit::None,
             kind: ParamKind::Bool { default },
             display_only: false,
+            key: false,
         }
     }
     pub fn enumeration(
@@ -145,6 +152,7 @@ impl ParamSchema {
                 default,
             },
             display_only: false,
+            key: false,
         }
     }
     pub fn seed(name: &str) -> Self {
@@ -155,6 +163,7 @@ impl ParamSchema {
             unit: Unit::None,
             kind: ParamKind::Seed { default: 1 },
             display_only: false,
+            key: false,
         }
     }
     /// A seed with its own help and default (a node whose pattern was fixed before it had a
@@ -176,6 +185,7 @@ impl ParamSchema {
                 default: default.into(),
             },
             display_only: false,
+            key: false,
         }
     }
     pub fn strokes(name: &str, label: &str, help: &str) -> Self {
@@ -186,6 +196,7 @@ impl ParamSchema {
             unit: Unit::None,
             kind: ParamKind::Strokes,
             display_only: false,
+            key: false,
         }
     }
     pub fn paths(name: &str, label: &str, help: &str) -> Self {
@@ -196,7 +207,13 @@ impl ParamSchema {
             unit: Unit::None,
             kind: ParamKind::Paths,
             display_only: false,
+            key: false,
         }
+    }
+    /// Mark as one of the node's key settings (see `key`).
+    pub fn key(mut self) -> Self {
+        self.key = true;
+        self
     }
     /// Mark as a setting that never changes what the node makes (see `display_only`).
     pub fn display_only(mut self) -> Self {
@@ -498,6 +515,11 @@ impl NodeSchema {
         self.params.iter().find(|p| p.name == name)
     }
 
+    /// The key settings, in schema order.
+    pub fn key_params(&self) -> impl Iterator<Item = &ParamSchema> {
+        self.params.iter().filter(|p| p.key)
+    }
+
     pub fn default_params(&self) -> Params {
         self.params
             .iter()
@@ -628,6 +650,19 @@ mod tests {
             ParamValue::Paths(PathList::default())
         );
         assert_eq!(s.clamp(ParamValue::Float(1.0)), s.default_value());
+    }
+
+    #[test]
+    fn a_schema_saved_before_key_settings_still_loads() {
+        let p = ParamSchema::float("h", "Height", "", Unit::Metres, 0.0, 100.0, 10.0);
+        let mut json = serde_json::to_value(&p).unwrap();
+        assert!(json.get("key").is_none(), "not written when false");
+        json.as_object_mut().unwrap().remove("key");
+        let back: ParamSchema = serde_json::from_value(json).unwrap();
+        assert!(!back.key);
+        let k: ParamSchema =
+            serde_json::from_value(serde_json::to_value(p.key()).unwrap()).unwrap();
+        assert!(k.key);
     }
 
     #[test]

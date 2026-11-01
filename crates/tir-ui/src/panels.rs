@@ -3,7 +3,7 @@
 use crate::platform::CMD;
 use crate::{Mode, Replace, ReplayState, TirApp};
 use egui::Ui;
-use tir_core::{Node, NodeSchema, ParamKind, ParamSchema, ParamValue, Unit};
+use tir_core::{Node, NodeSchema, ParamKind, ParamSchema, ParamValue};
 
 pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
     egui::Panel::top("menu").show(ui, |ui| {
@@ -424,41 +424,169 @@ fn start_replay(app: &mut TirApp) {
     app.show_graph = true;
 }
 
+/// The right panel's two tabs: the selected node's settings, and the project's own sliders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Node,
+    Project,
+}
+
+/// Which tab the right panel shows, and which node types show "More settings" open.
+pub(crate) struct Inspector {
+    pub tab: Tab,
+    /// The node and group selected last frame: choosing another one turns to the Node tab.
+    seen: (Option<tir_core::NodeId>, Option<tir_core::GroupId>),
+    /// Node types whose "More settings" is open, kept in the settings file (`more_settings`)
+    /// so it stays open for that kind of node in every project and after a restart.
+    pub more_open: std::collections::BTreeSet<String>,
+}
+
+/// The settings-file key holding [`Inspector::more_open`].
+const MORE_KEY: &str = "more_settings";
+
+impl Inspector {
+    /// The Project tab until a node is chosen, with "More settings" as it was last left.
+    pub(crate) fn load() -> Self {
+        let table = crate::read_settings(&crate::settings_path());
+        let more_open = table
+            .get(MORE_KEY)
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Inspector {
+            tab: Tab::Project,
+            seen: (None, None),
+            more_open,
+        }
+    }
+
+    /// Turn to the Node tab when a node or group is newly selected (on the canvas, from the
+    /// palette or from the Project tab's node list).
+    pub(crate) fn follow_selection(
+        &mut self,
+        node: Option<tir_core::NodeId>,
+        group: Option<tir_core::GroupId>,
+    ) {
+        let now = (node, group);
+        if now != self.seen && (node.is_some() || group.is_some()) {
+            self.tab = Tab::Node;
+        }
+        self.seen = now;
+    }
+
+    pub(crate) fn more_is_open(&self, type_id: &str) -> bool {
+        self.more_open.contains(type_id)
+    }
+
+    /// Open or close "More settings" for every node of `type_id`, and remember it.
+    pub(crate) fn set_more(&mut self, type_id: &str, open: bool) {
+        if open {
+            self.more_open.insert(type_id.to_string());
+        } else {
+            self.more_open.remove(type_id);
+        }
+        let list: Vec<String> = self.more_open.iter().map(|t| format!("{t:?}")).collect();
+        crate::save_setting(MORE_KEY, &format!("[{}]", list.join(", ")));
+    }
+}
+
 pub fn right_panel(app: &mut TirApp, ui: &mut Ui) {
+    app.inspector
+        .follow_selection(app.core.selected, app.canvas.selected_group);
     egui::Panel::right("inspector")
         .resizable(true)
-        .default_size(340.0)
+        .default_size(380.0)
         .show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if app.core.replay.is_some() {
-                    replay_bar(app, ui);
-                    ui.separator();
-                }
-                let sliders = match app.core.mode {
-                    Mode::Learning => "Simple view sliders",
-                    Mode::Standard | Mode::Advanced => "Project sliders",
-                };
-                let mut hovered = None;
-                if !app.core.project.promoted.is_empty() || app.core.mode == Mode::Learning {
-                    hovered = ui
-                        .collapsing(sliders, |ui| crate::sliders::promoted_sliders(app, ui))
-                        .body_returned
-                        .flatten();
-                }
-                if app.core.mode != Mode::Learning {
-                    hovered = hovered.or(crate::sliders::every_setting(app, ui));
-                }
-                // A lesson's "Show me the node" (`highlight`) stays when nothing is hovered.
-                app.core.hovered = hovered;
+            // Replay drives the whole graph while it runs, so it stays above both tabs.
+            if app.core.replay.is_some() {
+                replay_bar(app, ui);
                 ui.separator();
-                crate::masks_ui::mask_settings(app, ui);
-                params_panel(app, ui);
+            }
+            let project = match app.core.mode {
+                Mode::Learning => "Simple view sliders",
+                Mode::Standard | Mode::Advanced => "Project sliders",
+            };
+            ui.horizontal(|ui| {
+                for (tab, label, help) in [
+                    (Tab::Node, "Node", "The selected node's settings"),
+                    (Tab::Project, "Project", project),
+                ] {
+                    let on = app.inspector.tab == tab;
+                    let r = ui
+                        .add(egui::Button::selectable(on, label).min_size(egui::vec2(72.0, 24.0)))
+                        .on_hover_text(help);
+                    r.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, label)
+                    });
+                    if r.clicked() {
+                        app.inspector.tab = tab;
+                    }
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                // A lesson's "Show me the node" (`highlight`) stays when nothing is hovered.
+                app.core.hovered = match app.inspector.tab {
+                    Tab::Node => {
+                        params_panel(app, ui);
+                        crate::masks_ui::mask_settings(app, ui);
+                        None
+                    }
+                    Tab::Project => project_tab(app, ui, project),
+                };
                 if crate::learn::show_panel(app.core.mode, &app.learn) {
                     ui.separator();
                     crate::learn::panel(app, ui);
                 }
             });
         });
+}
+
+/// The project's sliders, then (outside Learning) every node with settings, to choose one.
+/// Returns the node under the pointer, for the canvas highlight.
+fn project_tab(app: &mut TirApp, ui: &mut Ui, title: &str) -> Option<tir_core::NodeId> {
+    ui.heading(title);
+    let mut hovered = crate::sliders::promoted_sliders(app, ui);
+    if app.core.mode == Mode::Learning {
+        return hovered;
+    }
+    ui.separator();
+    ui.label(egui::RichText::new("Nodes").strong());
+    ui.label(
+        egui::RichText::new("Choose a node to see its settings in the Node tab.")
+            .weak()
+            .small(),
+    );
+    let nodes: Vec<(tir_core::NodeId, String, String)> = app
+        .core
+        .graph()
+        .nodes
+        .values()
+        .filter_map(|n| {
+            let s = app.core.registry.schema(&n.type_id)?;
+            (!s.params.is_empty()).then(|| (n.id, s.label.clone(), s.help.clone()))
+        })
+        .collect();
+    for (id, label, help) in nodes {
+        let r = ui
+            .add(egui::Button::selectable(
+                app.core.selected == Some(id),
+                format!("{label}  ·  node {}", id.0),
+            ))
+            .on_hover_text(help);
+        if r.hovered() {
+            hovered = Some(id);
+        }
+        if r.clicked() {
+            app.core.selected = Some(id);
+            app.inspector.tab = Tab::Node;
+        }
+    }
+    hovered
 }
 
 pub fn simple_panel(app: &mut TirApp, ui: &mut Ui) {
@@ -564,14 +692,18 @@ pub(crate) fn enum_combo(
     changed
 }
 
-/// Schema-driven parameter panel for the selected node (FR-G3).
+/// Schema-driven parameter panel for the selected node (FR-G3): its name and help, its key
+/// settings, then the rest behind "More settings" (open or closed per node type).
 fn params_panel(app: &mut TirApp, ui: &mut Ui) {
+    let hint = "Select a node on the canvas to change its settings here.";
     let Some(id) = app.core.selected else {
-        ui.label("Select a node to edit its parameters.");
+        if app.canvas.selected_group.is_none() {
+            ui.label(hint);
+        }
         return;
     };
     let Some(node) = app.core.graph().nodes.get(&id).cloned() else {
-        ui.label("Select a node to edit its parameters.");
+        ui.label(hint);
         return;
     };
     let Some(schema) = app.core.registry.schema(&node.type_id).cloned() else {
@@ -596,16 +728,17 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
     );
     let read_only = app.core.replay.is_some();
     let mut bypass = node.bypass;
-    if ui
-        .add_enabled(!read_only, egui::Checkbox::new(&mut bypass, "Bypass"))
-        .changed()
-    {
-        app.core.apply(tir_core::Action::SetBypass {
-            node: id,
-            old: node.bypass,
-            new: bypass,
-        });
-    }
+    ui.horizontal(|ui| {
+        ui.add_sized([LABEL_WIDTH, 20.0], egui::Label::new("Bypass").truncate())
+            .on_hover_text("Pass the input straight through, as if this node were not there");
+        if crate::param_row::switch(ui, !read_only, &mut bypass, "Bypass").changed() {
+            app.core.apply(tir_core::Action::SetBypass {
+                node: id,
+                old: node.bypass,
+                new: bypass,
+            });
+        }
+    });
     let locked = app.core.graph().is_locked(id);
     if locked {
         ui.label(egui::RichText::new(crate::locked_message(app.core.mode)).weak());
@@ -630,15 +763,54 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
             .weak(),
         );
     }
-    for ps in &schema.params {
-        param_row(app, ui, &node, &schema, ps, read_only || locked, true);
+    let read_only = read_only || locked;
+    let (key, rest): (Vec<&ParamSchema>, Vec<&ParamSchema>) =
+        schema.params.iter().partition(|p| p.key);
+    // A node with no key settings marked shows them all.
+    let (key, rest) = if key.is_empty() {
+        (rest, key)
+    } else {
+        (key, rest)
+    };
+    for ps in key {
+        param_row(app, ui, &node, &schema, ps, read_only);
     }
-    let _ = Unit::None;
+    if rest.is_empty() {
+        return;
+    }
+    let open = app.inspector.more_is_open(&schema.type_id);
+    let text = format!(
+        "{} More settings ({})",
+        if open { '⏷' } else { '⏵' },
+        rest.len()
+    );
+    let r = ui
+        .add(egui::Button::selectable(open, text).min_size(egui::vec2(0.0, 24.0)))
+        .on_hover_text(if open {
+            "Hide the other settings (stays closed for this kind of node)"
+        } else {
+            "Show the rest of this node's settings (stays open for this kind of node)"
+        });
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "More settings")
+    });
+    if r.clicked() {
+        app.inspector.set_more(&schema.type_id, !open);
+    }
+    if open {
+        for ps in rest {
+            param_row(app, ui, &node, &schema, ps, read_only);
+        }
+    }
 }
 
-/// One parameter of `node`: its widget (with the unit and the help on hover), reset, and the
-/// promote button. Shared by the node panel and "Show every setting". `show_help` also writes
-/// the help under the widget.
+/// Width of a setting's name at the start of its row.
+const LABEL_WIDTH: f32 = 100.0;
+
+/// One setting of `node` on one line: its name, its control with value and unit
+/// ([`crate::param_row::param_control`]) and a small ℹ for its help. Pointing at the row, or
+/// moving keyboard focus into it, shows reset to default and, outside Learning, the slider
+/// button. Shared by the node panel and the group mask settings.
 pub(crate) fn param_row(
     app: &mut TirApp,
     ui: &mut Ui,
@@ -646,9 +818,9 @@ pub(crate) fn param_row(
     schema: &NodeSchema,
     ps: &ParamSchema,
     read_only: bool,
-    show_help: bool,
 ) {
     let id = node.id;
+    let row_id = egui::Id::new(("param-row", id, &ps.name));
     // Through the schema: a whole number saved for a float parameter still gets a slider.
     let mut v = ps.clamp(
         node.params
@@ -662,167 +834,126 @@ pub(crate) fn param_row(
         .promoted
         .iter()
         .position(|p| p.node == id && p.param == ps.name);
+    let editor_id = egui::Id::new(("slider-editor", "param", id, ps.name.clone()));
+    let row_h = ui.spacing().interact_size.y.max(24.0);
+    let predicted =
+        egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), row_h));
+    let focused_before = ui.data(|d| d.get_temp::<bool>(row_id)).unwrap_or(false);
+    let tools = ui.rect_contains_pointer(predicted)
+        || focused_before
+        || egui::Popup::is_id_open(ui.ctx(), editor_id);
+    let help_id = row_id.with("help");
+    let mut help_open = ui.data(|d| d.get_temp::<bool>(help_id)).unwrap_or(false);
+    let resettable = !matches!(ps.kind, ParamKind::Strokes | ParamKind::Paths);
+    // Learning keeps a lesson's sliders as they are: no promoting or removing.
+    let promotable = app.core.mode != Mode::Learning && resettable;
     let mut changed = false;
-    ui.horizontal(|ui| {
-        match (&ps.kind, &mut v) {
-            (ParamKind::Float { min, max, log, .. }, ParamValue::Float(f)) => {
-                changed = ui
-                    .add_enabled(
-                        !read_only,
-                        egui::Slider::new(f, *min..=*max)
-                            .clamping(egui::SliderClamping::Edits)
-                            .logarithmic(*log && *min > 0.0)
-                            .suffix(ps.unit.suffix())
-                            .text(&ps.label),
-                    )
-                    .on_hover_text(&ps.help)
-                    .changed();
-            }
-            (ParamKind::Int { min, max, .. }, ParamValue::Int(i)) => {
-                changed = ui
-                    .add_enabled(
-                        !read_only,
-                        egui::Slider::new(i, *min..=*max)
-                            .clamping(egui::SliderClamping::Edits)
-                            .text(&ps.label),
-                    )
-                    .on_hover_text(&ps.help)
-                    .changed();
-            }
-            (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
-                ui.label(&ps.label).on_hover_text(&ps.help);
-                changed = ui
-                    .add_enabled(!read_only, egui::DragValue::new(i))
-                    .changed();
-                if ui
-                    .add_enabled(!read_only, egui::Button::new("New"))
-                    .clicked()
-                {
-                    *i = (*i).wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
-                    changed = true;
-                }
-            }
-            (ParamKind::Bool { .. }, ParamValue::Bool(b)) => {
-                changed = ui
-                    .add_enabled(!read_only, egui::Checkbox::new(b, &ps.label))
-                    .on_hover_text(&ps.help)
-                    .changed();
-            }
-            (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => {
-                changed = enum_combo(
-                    ui,
-                    egui::Id::new(("param", id, &ps.name)),
-                    &ps.label,
-                    options,
-                    s,
-                );
-            }
-            (ParamKind::Text { .. }, ParamValue::Text(t)) => {
-                ui.label(&ps.label).on_hover_text(&ps.help);
-                changed = ui
-                    .add_enabled(!read_only, egui::TextEdit::singleline(t))
-                    .changed();
-                if ps.name == "path"
-                    && ui.button("…").clicked()
-                    && let Some(f) = rfd::FileDialog::new()
-                        .add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff"])
-                        .pick_file()
-                {
-                    *t = f.display().to_string();
-                    changed = true;
-                }
-            }
-            (ParamKind::Strokes, ParamValue::Strokes(l)) => {
-                ui.label(format!("{}: {}", ps.label, l.summary()))
-                    .on_hover_text(&ps.help);
-                // Clearing every stroke is one undo step.
-                if !l.is_empty()
-                    && ui
-                        .add_enabled(!read_only, egui::Button::new("Clear").small())
-                        .on_hover_text("Take away every stroke")
-                        .clicked()
-                {
-                    v = ps.default_value();
-                    changed = true;
-                }
-            }
-            (ParamKind::Paths, ParamValue::Paths(l)) => {
-                ui.label(format!("{}: {}", ps.label, l.summary()))
-                    .on_hover_text(&ps.help);
-                // Clearing every path is one undo step.
-                if !l.is_empty()
-                    && ui
-                        .add_enabled(!read_only, egui::Button::new("Clear").small())
-                        .on_hover_text("Delete every path")
-                        .clicked()
-                {
-                    v = ps.default_value();
-                    changed = true;
-                }
-            }
-            _ => {}
-        }
-        if matches!(ps.kind, ParamKind::Strokes | ParamKind::Paths) {
-            return;
-        }
-        if small_button(
-            ui,
-            !read_only,
-            "↺",
-            &format!("Reset {} to default", ps.label),
+    let row = ui.horizontal(|ui| {
+        ui.set_min_height(row_h);
+        ui.add_sized(
+            [LABEL_WIDTH, row_h],
+            egui::Label::new(&ps.label)
+                .truncate()
+                .sense(egui::Sense::hover()),
         )
-        .on_hover_text("Reset to default")
-        .clicked()
-        {
-            v = ps.default_value();
-            changed = true;
+        .on_hover_text(&ps.help);
+        let tool_w = 24.0 + ui.spacing().item_spacing.x;
+        let width = ui.available_width() - tool_w * 3.0;
+        changed = crate::param_row::param_control(
+            ui,
+            egui::Id::new(("param", id, &ps.name)),
+            ps,
+            &mut v,
+            !read_only,
+            width,
+        );
+        // The tools sit at the right edge, whatever width the control took.
+        ui.add_space((ui.max_rect().right() - ui.cursor().min.x - tool_w * 3.0).max(0.0));
+        let info =
+            small_button(ui, true, "ℹ", &format!("Help for {}", ps.label)).on_hover_text(&ps.help);
+        if info.clicked() {
+            help_open = !help_open;
         }
-        // Learning mode keeps a lesson's sliders as they are: no promoting or removing.
-        if app.core.mode == Mode::Learning {
-            return;
-        }
-        let advanced = app.core.mode.advanced();
-        let (symbol, help, name) = match (promoted_at.is_some(), advanced) {
-            (true, true) => ("★", "Edit or remove this setting's slider", "Edit slider"),
-            (true, false) => ("★", "Remove from the sliders", "Remove slider"),
-            (false, true) => ("⬆", "Make a slider for this setting", "Make a slider for"),
-            (false, false) => ("⬆", "Promote to the sliders", "Promote to the sliders:"),
-        };
-        let promote = small_button(ui, !read_only, symbol, &format!("{name} {}", ps.label))
-            .on_hover_text(help);
-        let list = app.core.project.promoted.clone();
-        if advanced {
-            let sections =
-                crate::sliders::sections_of(&list, &app.core.project.graph, &app.core.registry);
-            let (init, existing) = match promoted_at {
-                Some(i) => (list[i].clone(), Some((&list[..], &sections[..], i))),
-                None => (crate::sliders::new_slider(id, schema, ps), None),
-            };
-            crate::sliders::slider_editor(
-                app,
-                &promote,
-                if show_help { "param" } else { "every" },
-                ps.kind.clone(),
-                init,
-                existing,
-            );
-        } else if promote.clicked() {
-            let mut list = list;
-            match promoted_at {
-                Some(i) => {
-                    list.remove(i);
-                }
-                None => list.push(crate::sliders::new_slider(id, schema, ps)),
+        if resettable {
+            let reset = ui.add_visible(tools, |ui: &mut Ui| {
+                small_button(
+                    ui,
+                    !read_only,
+                    "↺",
+                    &format!("Reset {} to default", ps.label),
+                )
+                .on_hover_text("Reset to default")
+            });
+            if reset.clicked() {
+                v = ps.default_value();
+                changed = true;
             }
-            app.core.set_promoted(list);
+        }
+        if promotable {
+            ui.add_visible(tools, |ui: &mut Ui| {
+                promote_button(app, ui, id, schema, ps, promoted_at, read_only)
+            });
         }
     });
-    if show_help {
+    // Keyboard focus on any widget in the row keeps its tools showing, so Tab reaches them.
+    let row_rect = row.response.rect;
+    let focused = ui
+        .ctx()
+        .memory(|m| m.focused())
+        .and_then(|f| ui.ctx().read_response(f))
+        .is_some_and(|r| row_rect.contains(r.rect.center()));
+    ui.data_mut(|d| {
+        d.insert_temp(row_id, focused);
+        d.insert_temp(help_id, help_open);
+    });
+    if help_open {
         ui.label(egui::RichText::new(&ps.help).weak().small());
     }
     if changed && !read_only {
         commit_param(&mut app.core, id, ps, v);
     }
+}
+
+/// The slider button of a row: ⬆ makes a slider for the setting, ★ edits or removes it (with
+/// the slider editor in Advanced).
+fn promote_button(
+    app: &mut TirApp,
+    ui: &mut Ui,
+    id: tir_core::NodeId,
+    schema: &NodeSchema,
+    ps: &ParamSchema,
+    promoted_at: Option<usize>,
+    read_only: bool,
+) -> egui::Response {
+    let advanced = app.core.mode.advanced();
+    let (symbol, help, name) = match (promoted_at.is_some(), advanced) {
+        (true, true) => ("★", "Edit or remove this setting's slider", "Edit slider"),
+        (true, false) => ("★", "Remove from the sliders", "Remove slider"),
+        (false, true) => ("⬆", "Make a slider for this setting", "Make a slider for"),
+        (false, false) => ("⬆", "Promote to the sliders", "Promote to the sliders:"),
+    };
+    let promote =
+        small_button(ui, !read_only, symbol, &format!("{name} {}", ps.label)).on_hover_text(help);
+    let list = app.core.project.promoted.clone();
+    if advanced {
+        let sections =
+            crate::sliders::sections_of(&list, &app.core.project.graph, &app.core.registry);
+        let (init, existing) = match promoted_at {
+            Some(i) => (list[i].clone(), Some((&list[..], &sections[..], i))),
+            None => (crate::sliders::new_slider(id, schema, ps), None),
+        };
+        crate::sliders::slider_editor(app, &promote, "param", ps.kind.clone(), init, existing);
+    } else if promote.clicked() {
+        let mut list = list;
+        match promoted_at {
+            Some(i) => {
+                list.remove(i);
+            }
+            None => list.push(crate::sliders::new_slider(id, schema, ps)),
+        }
+        app.core.set_promoted(list);
+    }
+    promote
 }
 
 /// A value the node panel changed becomes an undo step. Clearing painted strokes or drawn
@@ -1001,4 +1132,249 @@ pub fn build_window(app: &mut TirApp, ctx: &egui::Context) {
         }
     });
     app.build.open = open;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a screen reader gets for one widget.
+    struct Seen {
+        name: String,
+        role: String,
+        rect: egui::Rect,
+    }
+
+    /// The app in Standard mode with an empty project, one wiring test at a time (they share
+    /// this test run's settings file).
+    fn app() -> Option<(std::sync::MutexGuard<'static, ()>, TirApp)> {
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut app) = crate::test_app() else {
+            eprintln!("no wgpu adapter: skipping the panel wiring test");
+            return None;
+        };
+        app.core.load_project(tir_project::Project::new("Untitled"));
+        app.core.set_mode(Mode::Standard);
+        app.core.selected = None;
+        Some((guard, app))
+    }
+
+    /// Run the right panel for a frame with `events`; returns every named widget.
+    fn frame(app: &mut TirApp, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<Seen> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1400.0, 2400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| right_panel(app, ui));
+        out.textures_delta.clear();
+        out.platform_output
+            .accesskit_update
+            .map(|u| {
+                u.nodes
+                    .iter()
+                    .filter_map(|(_, n)| {
+                        let b = n.bounds()?;
+                        Some(Seen {
+                            name: n.label().or(n.value())?.to_string(),
+                            role: format!("{:?}", n.role()),
+                            rect: egui::Rect::from_min_max(
+                                egui::pos2(b.x0 as f32, b.y0 as f32),
+                                egui::pos2(b.x1 as f32, b.y1 as f32),
+                            ),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn has(seen: &[Seen], name: &str) -> bool {
+        seen.iter().any(|s| s.name == name)
+    }
+
+    /// Click the centre of `rect` over three frames, as a pointer does.
+    fn click(app: &mut TirApp, ctx: &egui::Context, rect: egui::Rect) {
+        let at = rect.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![press(false)],
+        ] {
+            frame(app, ctx, events);
+        }
+    }
+
+    fn find(seen: &[Seen], name: &str, role: &str) -> egui::Rect {
+        seen.iter()
+            .find(|s| s.name == name && s.role == role)
+            .map(|s| s.rect)
+            .unwrap_or_else(|| {
+                let all: Vec<String> = seen
+                    .iter()
+                    .map(|s| format!("{} ({})", s.name, s.role))
+                    .collect();
+                panic!("no {role} named {name} in {all:?}")
+            })
+    }
+
+    /// The labels of the first key setting and the first other setting of `type_id`.
+    fn labels(app: &TirApp, type_id: &str) -> (String, String) {
+        let s = app.core.registry.schema(type_id).unwrap();
+        let key = s.params.iter().find(|p| p.key).unwrap().label.clone();
+        let rest = s.params.iter().find(|p| !p.key).unwrap().label.clone();
+        (key, rest)
+    }
+
+    #[test]
+    fn selecting_a_node_turns_to_the_node_tab_with_its_key_settings() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.inspector.set_more("erosion", false);
+        let id = app.core.add_node("erosion", [0.0, 0.0]).unwrap();
+        app.core.selected = None;
+        let seen = frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.inspector.tab, Tab::Project, "nothing chosen yet");
+        assert!(has(&seen, "Project sliders"));
+        // As the canvas does when a node is clicked.
+        app.core.selected = Some(id);
+        frame(&mut app, &ctx, vec![]);
+        let seen = frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.inspector.tab, Tab::Node);
+        let (key, rest) = labels(&app, "erosion");
+        assert!(has(&seen, &key), "{key} shows first");
+        assert!(has(&seen, "More settings"));
+        assert!(!has(&seen, &rest), "{rest} waits behind More settings");
+        // Back to the Project tab: it stays there while the same node is selected.
+        click(&mut app, &ctx, find(&seen, "Project", "Button"));
+        let seen = frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.inspector.tab, Tab::Project);
+        // The Project tab's node list chooses a node too.
+        app.core.selected = None;
+        frame(&mut app, &ctx, vec![]);
+        let item = find(&seen, &format!("Erosion  ·  node {}", id.0), "Button");
+        click(&mut app, &ctx, item);
+        assert_eq!(app.core.selected, Some(id));
+        assert_eq!(app.inspector.tab, Tab::Node);
+    }
+
+    #[test]
+    fn more_settings_is_remembered_for_the_node_type() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.inspector.set_more("erosion", false);
+        let a = app.core.add_node("erosion", [0.0, 0.0]).unwrap();
+        let b = app.core.add_node("erosion", [300.0, 0.0]).unwrap();
+        let (_, rest) = labels(&app, "erosion");
+        app.core.selected = Some(a);
+        frame(&mut app, &ctx, vec![]);
+        let seen = frame(&mut app, &ctx, vec![]);
+        assert!(!has(&seen, &rest));
+        click(&mut app, &ctx, find(&seen, "More settings", "Button"));
+        assert!(app.inspector.more_is_open("erosion"));
+        let seen = frame(&mut app, &ctx, vec![]);
+        assert!(has(&seen, &rest), "open on the node it was opened on");
+        app.core.selected = Some(b);
+        frame(&mut app, &ctx, vec![]);
+        let seen = frame(&mut app, &ctx, vec![]);
+        assert!(has(&seen, &rest), "and on another node of its type");
+        assert!(
+            Inspector::load().more_is_open("erosion"),
+            "kept in the settings file"
+        );
+        click(&mut app, &ctx, find(&seen, "More settings", "Button"));
+        assert!(!Inspector::load().more_is_open("erosion"));
+    }
+
+    /// Click the value of `name`, select its text and type `text`, then Enter.
+    fn type_value(app: &mut TirApp, ctx: &egui::Context, name: &str, text: &str) {
+        let seen = frame(app, ctx, vec![]);
+        click(app, ctx, find(&seen, name, "SpinButton"));
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        frame(
+            app,
+            ctx,
+            vec![
+                key(egui::Key::A, egui::Modifiers::COMMAND),
+                egui::Event::Text(text.into()),
+                key(egui::Key::Enter, egui::Modifiers::NONE),
+            ],
+        );
+        frame(app, ctx, vec![]);
+    }
+
+    #[test]
+    fn a_typed_value_with_a_unit_commits_and_undoes() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let id = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let height = |app: &TirApp| app.core.graph().nodes[&id].params["height"].as_f32();
+        let before = height(&app);
+        frame(&mut app, &ctx, vec![]);
+        type_value(&mut app, &ctx, "Height", "1.2 km");
+        assert_eq!(height(&app), 1200.0, "1.2 km typed is 1200 m");
+        app.core.project.history.seal();
+        // Past the top of its range, it stops at the top.
+        type_value(&mut app, &ctx, "Height", "99 km");
+        assert_eq!(height(&app), 9000.0);
+        app.core.undo();
+        assert_eq!(height(&app), 1200.0);
+        app.core.undo();
+        assert_eq!(height(&app), before, "a typed value is undone like a drag");
+    }
+
+    #[test]
+    fn up_to_four_choices_are_side_by_side_buttons_and_more_a_drop_down() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.core.add_node("path", [0.0, 0.0]).unwrap();
+        frame(&mut app, &ctx, vec![]);
+        let seen = frame(&mut app, &ctx, vec![]);
+        for o in ["Ridge", "Valley", "Plateau", "Channel"] {
+            find(&seen, o, "Button");
+        }
+        let id = app.core.add_node("gradient_map", [0.0, 300.0]).unwrap();
+        app.core.selected = Some(id);
+        frame(&mut app, &ctx, vec![]);
+        let seen = frame(&mut app, &ctx, vec![]);
+        let schema = app.core.registry.schema("gradient_map").unwrap();
+        let palette = schema.param_schema("palette").unwrap();
+        let ParamKind::Enum { options, .. } = &palette.kind else {
+            panic!("palette is a choice");
+        };
+        assert!(options.len() > crate::param_row::SEGMENTED_MAX);
+        find(&seen, &palette.label, "ComboBox");
+        assert!(
+            !has(&seen, &options[1]),
+            "the other choices wait in the list"
+        );
+    }
 }

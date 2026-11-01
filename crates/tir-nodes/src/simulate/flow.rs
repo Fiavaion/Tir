@@ -392,15 +392,18 @@ node!(
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("lakes", DataKind::Mask))
-    .param(ParamSchema::float(
-        "max_depth",
-        "Maximum fill",
-        "Hollows deeper than this are left as lakes rather than filled.",
-        Unit::Metres,
-        0.0,
-        9000.0,
-        9000.0
-    ))
+    .param(
+        ParamSchema::float(
+            "max_depth",
+            "Maximum fill",
+            "Hollows deeper than this are left as lakes rather than filled.",
+            Unit::Metres,
+            0.0,
+            9000.0,
+            9000.0
+        )
+        .key()
+    )
     .reach(100000.0),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;

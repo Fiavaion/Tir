@@ -1,12 +1,11 @@
-//! Promoted sliders sorted into sections (FR-G7 / FR-L2), "Show every setting", and the
+//! Promoted sliders sorted into sections (FR-G7 / FR-L2) and the
 //! Advanced-mode slider editor. Hovering a slider or a node's settings highlights the node on
 //! the canvas; every change is an undoable action.
 
 use crate::TirApp;
 use egui::Ui;
 use tir_core::{
-    Graph, Node, NodeId, NodeSchema, ParamKind, ParamSchema, ParamValue, Promoted, Registry,
-    Section,
+    Graph, NodeId, NodeSchema, ParamKind, ParamSchema, ParamValue, Promoted, Registry, Section,
 };
 
 /// The section each slider is listed under, in list order.
@@ -422,53 +421,6 @@ pub(crate) fn slider_editor(
 fn tidy(mut p: Promoted) -> Promoted {
     p.label = p.label.trim().to_string();
     p
-}
-
-/// "Show every setting": every parameter of every node, grouped by node, with the node panel's
-/// widgets (unit, help, reset). Collapsed by default. Returns the node under the pointer.
-pub(crate) fn every_setting(app: &mut TirApp, ui: &mut Ui) -> Option<NodeId> {
-    let mut highlight = None;
-    egui::CollapsingHeader::new("Show every setting")
-        .id_salt("every-setting")
-        .default_open(false)
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(
-                    "Every setting of every node, node by node. Hover a name for help.",
-                )
-                .weak()
-                .small(),
-            );
-            let read_only = app.core.replay.is_some();
-            let nodes: Vec<Node> = app.core.graph().nodes.values().cloned().collect();
-            for node in nodes {
-                let Some(schema) = app.core.registry.schema(&node.type_id).cloned() else {
-                    continue;
-                };
-                if schema.params.is_empty() {
-                    continue;
-                }
-                let r =
-                    egui::CollapsingHeader::new(format!("{}  ·  node {}", schema.label, node.id.0))
-                        .id_salt(("every-setting", node.id))
-                        .show(ui, |ui| {
-                            for ps in &schema.params {
-                                crate::panels::param_row(
-                                    app, ui, &node, &schema, ps, read_only, false,
-                                );
-                            }
-                        });
-                let mut rect = r.header_response.rect;
-                if let Some(b) = &r.body_response {
-                    rect = rect.union(b.rect);
-                }
-                r.header_response.on_hover_text(&schema.help);
-                if ui.rect_contains_pointer(rect) {
-                    highlight = Some(node.id);
-                }
-            }
-        });
-    highlight
 }
 
 #[cfg(test)]

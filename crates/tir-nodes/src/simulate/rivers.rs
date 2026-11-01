@@ -1011,7 +1011,7 @@ node!(
             0.01,
             200.0,
             1.0
-        )
+        ).key()
         .log()
     )
     .param(ParamSchema::float(
@@ -1022,7 +1022,7 @@ node!(
         2.0,
         500.0,
         25.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "depth",
         "Depth",
@@ -1031,7 +1031,7 @@ node!(
         0.5,
         100.0,
         5.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "valley",
         "Valley floor",
@@ -1621,7 +1621,7 @@ node!(
         -1000.0,
         9000.0,
         0.0
-    ))
+    ).key())
     .param(ParamSchema::float(
         "shore",
         "Shore width",
@@ -1630,7 +1630,7 @@ node!(
         0.0,
         500.0,
         20.0
-    )),
+    ).key()),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let level = p_f32(p, "level");

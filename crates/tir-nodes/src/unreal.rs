@@ -69,7 +69,7 @@ node!(
         "Bridge",
         "Which bridge folder to read (the edit layer name used when sending).",
         "Tir"
-    )),
+    ).key()),
     |ctx, _inputs, p| {
         let layer = p_str(p, "layer");
         let dir = tir_ue::bridge_dir(if layer.is_empty() { "Tir" } else { layer });

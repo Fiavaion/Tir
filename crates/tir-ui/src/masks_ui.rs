@@ -569,7 +569,7 @@ pub(crate) fn mask_settings(app: &mut TirApp, ui: &mut Ui) {
         if let Some(ps) = schema.param_schema(param) {
             let mut ps = ps.clone();
             ps.label = label.into();
-            crate::panels::param_row(app, ui, &node, &schema, &ps, read_only, true);
+            crate::panels::param_row(app, ui, &node, &schema, &ps, read_only);
         }
     }
     if !advanced {

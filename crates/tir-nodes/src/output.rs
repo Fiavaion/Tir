@@ -25,19 +25,25 @@ node!(
     .synonyms(&["save", "write", "png", "exr", "r16", "file", "output"])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("height", DataKind::Height))
-    .param(ParamSchema::text(
-        "name",
-        "File name",
-        "Name of the exported file, without extension.",
-        "terrain"
-    ))
-    .param(ParamSchema::enumeration(
-        "format",
-        "Format",
-        "PNG16 and R16 are what game engines import; EXR keeps exact metres.",
-        &["png16", "r16", "exr"],
-        0
-    )),
+    .param(
+        ParamSchema::text(
+            "name",
+            "File name",
+            "Name of the exported file, without extension.",
+            "terrain"
+        )
+        .key()
+    )
+    .param(
+        ParamSchema::enumeration(
+            "format",
+            "Format",
+            "PNG16 and R16 are what game engines import; EXR keeps exact metres.",
+            &["png16", "r16", "exr"],
+            0
+        )
+        .key()
+    ),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         Ok(vec![Value::Height(src.clone())])
@@ -69,7 +75,7 @@ node!(
         "Edit layer",
         "Name of the landscape edit layer to write into. Your own sculpting stays untouched.",
         "Tir"
-    ))
+    ).key())
     .param(ParamSchema::int(
         "resolution",
         "Landscape size",
@@ -77,7 +83,7 @@ node!(
         505,
         8129,
         2017
-    )),
+    ).key()),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         Ok(vec![Value::Height(src.clone())])
@@ -93,6 +99,6 @@ node!(
         "A sticky note for comments on the canvas."
     )
     .synonyms(&["comment", "text", "sticky", "label"])
-    .param(ParamSchema::text("text", "Text", "Your note.", "")),
+    .param(ParamSchema::text("text", "Text", "Your note.", "").key()),
     |ctx, inputs, p| Ok(vec![])
 );
