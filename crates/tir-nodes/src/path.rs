@@ -192,11 +192,16 @@ impl Style {
     /// The line `path` makes with this style: its curve, wandered by Wander. Everything a Path
     /// makes (height, mask, direction, the splines sent to Unreal) is built from this.
     pub fn curve(&self, path: &Path) -> Vec<CurveSample> {
-        path.wandered(Wander {
+        path.wandered(self.wander())
+    }
+
+    /// How this style's paths wander.
+    pub fn wander(&self) -> Wander {
+        Wander {
             amount_m: self.wander_m,
             // Its own stream of the node's Seed, apart from the roughness.
             seed: tir_core::hash::hash_u32(self.seed ^ 0x5741_4e44),
-        })
+        }
     }
 
     /// The edge actually used for half-width `hw`.
@@ -308,28 +313,6 @@ impl Piece {
             ((p[0] - cx) * (p[0] - cx) + (p[1] - cy) * (p[1] - cy)).sqrt(),
             t,
         )
-    }
-
-    /// The curve sample at `t` along the piece (position, tangent, distance along the path,
-    /// width and height all interpolated).
-    pub fn at(&self, t: f32) -> CurveSample {
-        let l = |x: f32, y: f32| x + (y - x) * t;
-        let (a, b) = (&self.a, &self.b);
-        let tx = l(a.tangent[0], b.tangent[0]);
-        let ty = l(a.tangent[1], b.tangent[1]);
-        let tl = (tx * tx + ty * ty).sqrt();
-        CurveSample {
-            pos: [l(a.pos[0], b.pos[0]), l(a.pos[1], b.pos[1])],
-            tangent: if tl > 0.0 {
-                [tx / tl, ty / tl]
-            } else {
-                a.tangent
-            },
-            s_m: l(a.s_m, b.s_m),
-            width_m: l(a.width_m, b.width_m),
-            height_m: l(a.height_m, b.height_m),
-            knot: l(a.knot, b.knot),
-        }
     }
 }
 
@@ -1559,5 +1542,53 @@ mod tests {
             assert!(along(a, c.tangent) > 0.95, "{a:?} vs {:?}", c.tangent);
         }
         assert!(on > 100 && off_drawn > 10, "{on} {off_drawn}");
+    }
+
+    /// A hairpin: 1.5 km out along y = 0, round a half circle of radius `r`, and 1.5 km back.
+    fn hairpin(r: f32) -> Path {
+        let mut pts = vec![[0.0, 0.0], [750.0, 0.0], [1500.0, 0.0]];
+        for k in 1..8 {
+            let a = std::f32::consts::PI * (k as f32 / 8.0 - 0.5);
+            pts.push([1500.0 + r * a.cos(), r + r * a.sin()]);
+        }
+        pts.extend([[1500.0, 2.0 * r], [750.0, 2.0 * r], [0.0, 2.0 * r]]);
+        path(&pts, 80.0, 5.0)
+    }
+
+    /// Whether segments `a`–`b` and `c`–`d` cross.
+    fn crosses(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
+        let side = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| {
+            (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+        };
+        let (d1, d2) = (side(c, d, a), side(c, d, b));
+        let (d3, d4) = (side(a, b, c), side(a, b, d));
+        (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0)
+    }
+
+    #[test]
+    fn a_wandered_line_never_crosses_itself_round_a_tight_bend() {
+        for (r, w) in [(150.0, 250.0), (300.0, 500.0)] {
+            let drawn = hairpin(r);
+            for seed in 1..=16 {
+                let line = wandered(w, seed).curve(&drawn);
+                for i in 0..line.len() - 1 {
+                    for j in i + 2..line.len() - 1 {
+                        let (a, b) = (line[i].pos, line[i + 1].pos);
+                        let (c, d) = (line[j].pos, line[j + 1].pos);
+                        assert!(
+                            !crosses(a, b, c, d),
+                            "radius {r} m, Wander {w} m, seed {seed}: crosses itself at {a:?}"
+                        );
+                    }
+                }
+                // It still wanders on the open legs, and the legs stay apart.
+                let leg = line.iter().filter(|c| c.pos[0] < 1000.0 && c.pos[1] < r);
+                let most = leg.fold(0.0f32, |m, c| m.max(c.pos[1].abs()));
+                assert!(
+                    most > 0.2 * r,
+                    "radius {r}, seed {seed}: strays only {most} m"
+                );
+            }
+        }
     }
 }

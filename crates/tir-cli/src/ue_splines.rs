@@ -77,7 +77,15 @@ pub fn wired_paths(
     let (mut out, mut warnings, mut total) = (Vec::new(), Vec::new(), 0);
     for (id, p, style) in wired(graph, reg, result) {
         let curve = style.curve(p);
-        let Some(s) = tir_ue::spline_path(id, &p.name, &curve, style.edge_m, height, vertices)
+        // A wandering path gets control points a sixteenth of a meander apart or closer (a point
+        // is kept at the first curve sample past the spacing, so at least eight a meander).
+        let spacing = p
+            .wander_wavelength(style.wander())
+            .map_or(tir_ue::SPLINE_POINT_SPACING_M, |w| {
+                (w / 16.0).min(tir_ue::SPLINE_POINT_SPACING_M)
+            });
+        let Some(s) =
+            tir_ue::spline_path(id, &p.name, &curve, spacing, style.edge_m, height, vertices)
         else {
             continue;
         };

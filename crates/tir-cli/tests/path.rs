@@ -407,3 +407,26 @@ fn steered_noise_matches_between_preview_and_build_and_between_cpu_and_gpu() {
         .fold(0.0f32, f32::max);
     assert!(worst < 0.5, "CPU and GPU differ by {worst} m");
 }
+
+/// What Wander costs: the Guided Range's Path (two ranges 2–3 km wide) at 8129² with Wander 0,
+/// 20, 150 and 500 m. A wandered line is sampled no finer than the drawn one, so it should
+/// cost about the same. Run with
+/// `cargo test --release -p tir-cli --test path wander_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn wander_cost_on_the_guided_range_at_8129() {
+    let (p, paths, _dir) = guided_range();
+    let n = node_of(&p.graph, "path");
+    for w in [0.0f32, 20.0, 150.0, 500.0] {
+        let mut params = p.graph.nodes[&n].params.clone();
+        params.insert("wander_m".into(), ParamValue::Float(w));
+        let st = tir_nodes::path::Style::from_params(&params);
+        let samples: usize = paths.iter().map(|q| st.curve(q).len()).sum();
+        let t = std::time::Instant::now();
+        let _ = tir_nodes::path::rasterise(&paths, &st, 8129, 8129, p.meta.extent);
+        eprintln!(
+            "Wander {w:>3} m: {samples} samples, {:.1} s at 8129²",
+            t.elapsed().as_secs_f64()
+        );
+    }
+}

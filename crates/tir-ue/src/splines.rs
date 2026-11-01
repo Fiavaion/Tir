@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 use tir_core::{CurveSample, Field};
 
 /// Control points are the drawn points plus curve samples at least this far apart between them,
-/// metres, so the spline follows Tír's curve and the ground under it.
+/// metres, so the spline follows Tír's curve and the ground under it (closer for a wandering
+/// path with short bends: see `tir_cli::ue_splines`).
 pub const SPLINE_POINT_SPACING_M: f32 = 100.0;
 
 /// Most control points one push sends, all paths together (`tir_import.py` refuses more, as
@@ -60,13 +61,14 @@ pub struct SplinePoint {
 }
 
 /// The spline data for one drawn path called `name`, along `c` (the line its Path node
-/// makes, wander and all), over the final terrain `height`, sent as a height image `vertices`
-/// texels wide, or `None` for a path with fewer than two distinct points (nothing for a spline
-/// to join).
+/// makes, wander and all), with control points at least `spacing_m` apart besides the drawn
+/// ones, over the final terrain `height`, sent as a height image `vertices` texels wide, or
+/// `None` for a path with fewer than two distinct points (nothing for a spline to join).
 pub fn spline_path(
     id: String,
     name: &str,
     c: &[CurveSample],
+    spacing_m: f32,
     falloff_m: f32,
     height: &Field,
     vertices: u32,
@@ -78,7 +80,7 @@ pub fn spline_path(
     let mut keep: Vec<usize> = vec![0];
     for i in 1..=last {
         let drawn = c[i].knot.fract() == 0.0;
-        let far = c[i].s_m - c[*keep.last().unwrap()].s_m >= SPLINE_POINT_SPACING_M;
+        let far = c[i].s_m - c[*keep.last().unwrap()].s_m >= spacing_m;
         if drawn || far || i == last {
             keep.push(i);
         }
@@ -202,7 +204,16 @@ mod tests {
     #[test]
     fn points_are_in_the_landscape_frame_on_the_ground() {
         let h = terrain();
-        let s = spline_path("n1-p0".into(), "Ridge Road", &road().curve(), 250.0, &h, N).unwrap();
+        let s = spline_path(
+            "n1-p0".into(),
+            "Ridge Road",
+            &road().curve(),
+            SPLINE_POINT_SPACING_M,
+            250.0,
+            &h,
+            N,
+        )
+        .unwrap();
         assert_eq!((s.id.as_str(), s.name.as_str()), ("n1-p0", "Ridge Road"));
         let (first, end) = (s.points[0], *s.points.last().unwrap());
         // Relative to the terrain's corner, not the world origin, in the landscape's frame.
@@ -245,7 +256,16 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
             serde_json::to_string(
-                &spline_path("n1-p0".into(), "Ridge Road", &road().curve(), 250.0, &h, N).unwrap()
+                &spline_path(
+                    "n1-p0".into(),
+                    "Ridge Road",
+                    &road().curve(),
+                    SPLINE_POINT_SPACING_M,
+                    250.0,
+                    &h,
+                    N
+                )
+                .unwrap()
             )
             .unwrap()
         );
@@ -254,7 +274,16 @@ mod tests {
     #[test]
     fn size_in_unreal_scales_the_points_from_the_landscape_corner() {
         let h = terrain();
-        let s = spline_path("n1-p0".into(), "Ridge Road", &road().curve(), 250.0, &h, N).unwrap();
+        let s = spline_path(
+            "n1-p0".into(),
+            "Ridge Road",
+            &road().curve(),
+            SPLINE_POINT_SPACING_M,
+            250.0,
+            &h,
+            N,
+        )
+        .unwrap();
         let p = s.points[0];
         let corner = [-25_000.0, 40_000.0];
         let real = spline_point_cm(&p, 1.0, corner);
@@ -272,12 +301,45 @@ mod tests {
         let h = terrain();
         let mut p = road();
         p.points.truncate(1);
-        assert!(spline_path("a".into(), &p.name, &p.curve(), 0.0, &h, N).is_none());
+        assert!(
+            spline_path(
+                "a".into(),
+                &p.name,
+                &p.curve(),
+                SPLINE_POINT_SPACING_M,
+                0.0,
+                &h,
+                N
+            )
+            .is_none()
+        );
         p.points.clear();
-        assert!(spline_path("a".into(), &p.name, &p.curve(), 0.0, &h, N).is_none());
+        assert!(
+            spline_path(
+                "a".into(),
+                &p.name,
+                &p.curve(),
+                SPLINE_POINT_SPACING_M,
+                0.0,
+                &h,
+                N
+            )
+            .is_none()
+        );
         // Two points on top of one another are one.
         p.points = vec![PathPoint::new([1500.0, 0.0], 20.0, 5.0); 2];
-        assert!(spline_path("a".into(), &p.name, &p.curve(), 0.0, &h, N).is_none());
+        assert!(
+            spline_path(
+                "a".into(),
+                &p.name,
+                &p.curve(),
+                SPLINE_POINT_SPACING_M,
+                0.0,
+                &h,
+                N
+            )
+            .is_none()
+        );
     }
 
     /// `tir_import.py` reads Tír's own spline data (scaled for Size in Unreal, placed from the
@@ -291,6 +353,7 @@ mod tests {
             "n1-p0".into(),
             "Ridge Road",
             &road().curve(),
+            SPLINE_POINT_SPACING_M,
             250.0,
             &terrain(),
             N,
@@ -421,6 +484,7 @@ print("ok")
             "n1-p0".into(),
             "Ridge Road",
             &road().curve(),
+            SPLINE_POINT_SPACING_M,
             250.0,
             &terrain(),
             N,

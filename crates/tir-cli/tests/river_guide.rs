@@ -199,6 +199,18 @@ const RUN_NEAR_M: f32 = 60.0;
 /// failures, printing every line. The path's seed picks both its roughness and its wander.
 /// Every case is also held to the water rules: no water uphill, climbing or perched.
 fn sweep(which: &str, seeds: &[i32], wander: Option<f32>, res: &[u32]) -> Vec<String> {
+    sweep_gated(which, seeds, wander, res, true)
+}
+
+/// [`sweep`], held to the bounds on how the river follows the line only when `looks` is set:
+/// the water rules always hold.
+fn sweep_gated(
+    which: &str,
+    seeds: &[i32],
+    wander: Option<f32>,
+    res: &[u32],
+    looks: bool,
+) -> Vec<String> {
     let (p, _dir) = drawn_river();
     let rivers = node_of(&p.graph, "rivers");
     let line = node_of(&p.graph, "path");
@@ -238,12 +250,11 @@ fn sweep(which: &str, seeds: &[i32], wander: Option<f32>, res: &[u32]) -> Vec<St
                 water.perched
             );
             eprintln!("{line}");
-            if covered < MIN_COVERED
+            let looks_wrong = covered < MIN_COVERED
                 || mean > MAX_MEAN_M
                 || worst > MAX_WORST_M
-                || run > MAX_RUN_M
-                || wrong > 0
-            {
+                || run > MAX_RUN_M;
+            if (looks && looks_wrong) || wrong > 0 {
                 bad.push(line);
             }
         }
@@ -276,11 +287,13 @@ fn the_drawn_river_follows_its_line_at_other_wanders() {
 }
 
 /// Pattern seeds 1–16 and path seeds 1–16 at 505 and 1009 at the Scene's Wander, and path seeds
-/// 1–16 at Wander 100 m at 505 (a minute or two in release):
+/// 1–16 at Wander 100 m at 505, all held to every bound; and path seeds 1–16 at Wander 250 and
+/// 500 m at 505, held to the water rules only (several minutes in release):
 /// `cargo test --release -p tir-cli --test river_guide -- --ignored`.
-/// Not every seed keeps under the straight-run bound at every Wander: at 60 m path seed 12 runs
-/// 614 m and at 250 m path seed 14 runs 515 m (both with no water uphill), so those Wanders
-/// are gated on a few seeds only, in `the_drawn_river_follows_its_line_at_other_wanders`.
+/// Not every seed keeps under the straight-run bound at every Wander (at 60 m path seed 12 runs
+/// 614 m; at 250 and 500 m a few seeds run past 500 m): that is how the river looks, not where
+/// the water goes, so those Wanders are held to every bound on chosen seeds only, in
+/// `the_drawn_river_follows_its_line_at_other_wanders`.
 #[test]
 #[ignore]
 fn every_seed_of_the_drawn_river_follows_its_line() {
@@ -288,6 +301,9 @@ fn every_seed_of_the_drawn_river_follows_its_line() {
     let mut bad = sweep("pattern", &seeds, None, &[505, 1009]);
     bad.extend(sweep("path", &seeds, None, &[505, 1009]));
     bad.extend(sweep("path", &seeds, Some(100.0), &[505]));
+    for w in [250.0, 500.0] {
+        bad.extend(sweep_gated("path", &seeds, Some(w), &[505], false));
+    }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
