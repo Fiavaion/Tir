@@ -1,3 +1,4 @@
+#Requires -Version 7
 # Local CI for Windows, the PowerShell twin of ci.sh: fmt, clippy, deny (if installed), tests.
 #
 #   pwsh scripts/ci.ps1                 everything, as ci.sh does
