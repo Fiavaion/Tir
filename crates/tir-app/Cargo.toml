@@ -3,7 +3,7 @@ name = "tir-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Tír: node-based terrain for the MacBook Pro"
+description = "Tír: node-based terrain generator for macOS and Windows"
 
 [[bin]]
 name = "tir-app"

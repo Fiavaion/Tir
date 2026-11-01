@@ -1,0 +1,41 @@
+# Line endings are pinned so a Windows checkout has the same bytes as the Mac one: scene and
+# lesson files, golden data, shaders and the Python sent to Unreal are hashed or compared byte
+# for byte, and include_str! bakes them into the binary.
+* text=auto eol=lf
+
+# Byte-hashed or byte-compared text: always LF, never guessed.
+*.rs        text eol=lf
+*.toml      text eol=lf
+*.json      text eol=lf
+*.wgsl      text eol=lf
+*.py        text eol=lf
+*.md        text eol=lf
+*.txt       text eol=lf
+*.t3d       text eol=lf
+*.ini       text eol=lf
+*.uproject  text eol=lf
+*.sh        text eol=lf
+Cargo.lock  text eol=lf
+
+# PowerShell scripts are checked out with Windows line endings.
+*.ps1       text eol=crlf
+
+# Binary: never converted or diffed as text.
+*.png       binary
+*.jpg       binary
+*.jpeg      binary
+*.tif       binary
+*.tiff      binary
+*.exr       binary
+*.raw       binary
+*.r16       binary
+*.r32       binary
+*.icns      binary
+*.ico       binary
+*.dmg       binary
+*.uasset    binary
+*.umap      binary
+*.ubulk     binary
+*.uexp      binary
+*.zst       binary
+docs/spikes/ue-headless/DerivedDataCache/** binary

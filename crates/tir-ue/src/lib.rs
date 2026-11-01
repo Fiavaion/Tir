@@ -407,6 +407,9 @@ pub mod testing {
             "python3",
             "/opt/homebrew/bin/python3",
             "/usr/local/bin/python3",
+            // Windows: the py launcher and python.org's `python`.
+            "py",
+            "python",
         ] {
             if Command::new(p)
                 .arg("--version")

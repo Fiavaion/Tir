@@ -1,5 +1,6 @@
 //! Menus, status bar, parameter panel, Simple view, Replay bar and the Build dialog.
 
+use crate::platform::CMD;
 use crate::{Mode, Replace, ReplayState, TirApp};
 use egui::Ui;
 use tir_core::{Node, NodeSchema, ParamKind, ParamSchema, ParamValue, Unit};
@@ -75,7 +76,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     });
                 });
                 ui.separator();
-                if ui.button("Save   ⌘S").clicked() {
+                if ui.button(format!("Save   {CMD}S")).clicked() {
                     app.save(false);
                     ui.close();
                 }
@@ -105,8 +106,8 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     .project
                     .history
                     .undo_label()
-                    .map(|l| format!("Undo {l}   ⌘Z"))
-                    .unwrap_or("Undo   ⌘Z".into());
+                    .map(|l| format!("Undo {l}   {CMD}Z"))
+                    .unwrap_or(format!("Undo   {CMD}Z"));
                 if ui
                     .add_enabled(
                         app.core.project.history.can_undo(),
@@ -120,7 +121,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                 if ui
                     .add_enabled(
                         app.core.project.history.can_redo(),
-                        egui::Button::new("Redo   Shift+⌘Z"),
+                        egui::Button::new(format!("Redo   Shift+{CMD}Z")),
                     )
                     .clicked()
                 {
@@ -148,7 +149,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                     ui.separator();
                     let editable = app.core.replay.is_none();
                     if ui
-                        .add_enabled(editable, egui::Button::new("Group selected nodes   ⌘G"))
+                        .add_enabled(editable, egui::Button::new(format!("Group selected nodes   {CMD}G")))
                         .on_hover_text(
                             "Put the selected nodes in a group (shift-click or shift-drag to \
                              select several).",
@@ -159,7 +160,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                         ui.close();
                     }
                     if ui
-                        .add_enabled(editable, egui::Button::new("Ungroup   Shift+⌘G"))
+                        .add_enabled(editable, egui::Button::new(format!("Ungroup   Shift+{CMD}G")))
                         .on_hover_text("Remove the selected group; its nodes stay where they are.")
                         .clicked()
                     {

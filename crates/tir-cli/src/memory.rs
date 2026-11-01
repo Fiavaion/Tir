@@ -150,7 +150,18 @@ pub fn machine_memory_bytes() -> Option<u64> {
         };
         (pages > 0 && size > 0).then(|| pages as u64 * size as u64)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: MEMORYSTATUSEX is plain data, so all-zero is a valid value; dwLength is set
+        // to its size as GlobalMemoryStatusEx requires.
+        let mut s: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        s.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: `s` is a valid, writable MEMORYSTATUSEX with dwLength set.
+        let ok = unsafe { GlobalMemoryStatusEx(&mut s) } != 0;
+        (ok && s.ullTotalPhys > 0).then_some(s.ullTotalPhys)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         None
     }

@@ -7,6 +7,7 @@
 pub mod action;
 pub mod cook;
 pub mod field;
+pub mod folders;
 pub mod graph;
 pub mod groups;
 pub mod hash;

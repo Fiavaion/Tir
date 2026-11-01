@@ -904,7 +904,7 @@ pub(crate) fn group_menu(
     crate::masks_ui::group_menu_items(core, cv, id, ui);
     ui.separator();
     if ui
-        .button("Ungroup   Shift+⌘G")
+        .button(format!("Ungroup   Shift+{}G", crate::platform::CMD))
         .on_hover_text("Remove the group; its nodes stay where they are")
         .clicked()
     {
@@ -1001,9 +1001,10 @@ pub(crate) fn group_selection(app: &mut TirApp) {
         ids.push(n);
     }
     if ids.is_empty() {
-        app.core.status =
-            "Select nodes first (shift-click them, or shift-drag around them), then press ⌘G."
-                .into();
+        app.core.status = format!(
+            "Select nodes first (shift-click them, or shift-drag around them), then press {}G.",
+            crate::platform::CMD
+        );
         return;
     }
     let g = &app.core.project.graph;
@@ -1086,7 +1087,8 @@ pub(crate) fn delete_dialog(app: &mut TirApp, ctx: &egui::Context) {
     let modal = egui::Modal::new(egui::Id::new("delete-group")).show(ctx, |ui| {
         ui.heading(format!("Delete the group and its {n} nodes?"));
         ui.label(format!(
-            "“{name}” and every node inside it are removed. Undo (⌘Z) brings them back."
+            "“{name}” and every node inside it are removed. Undo ({}Z) brings them back.",
+            crate::platform::CMD
         ));
         ui.horizontal(|ui| {
             if ui.button("Delete group and nodes").clicked() {

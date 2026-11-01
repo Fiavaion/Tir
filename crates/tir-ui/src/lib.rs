@@ -12,6 +12,7 @@ mod palette;
 mod panels;
 mod path_ui;
 mod picker;
+mod platform;
 mod presets;
 mod recent;
 mod sliders;
@@ -108,10 +109,8 @@ impl Mode {
 /// lessons it writes out, and My Presets.
 #[cfg(not(test))]
 pub(crate) fn tir_home() -> PathBuf {
-    let home = std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
-    home.join("Documents").join("Tir")
+    tir_core::folders::tir_dir()
+        .unwrap_or_else(|| std::env::temp_dir().join("Documents").join("Tir"))
 }
 
 /// In tests, a folder of this test run's own in the system's temporary folder, so no test
@@ -2224,11 +2223,7 @@ mod settings_tests {
 
     #[test]
     fn tests_never_touch_the_owners_documents_folder() {
-        let real = std::env::var("HOME")
-            .map(PathBuf::from)
-            .unwrap()
-            .join("Documents")
-            .join("Tir");
+        let real = tir_core::folders::tir_dir().unwrap();
         for p in [tir_home(), settings_path(), crate::presets::presets_root()] {
             assert!(!p.starts_with(&real), "{} is the owner's", p.display());
             assert!(p.starts_with(std::env::temp_dir()), "{}", p.display());

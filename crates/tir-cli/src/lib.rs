@@ -422,6 +422,8 @@ pub fn push(
     })
 }
 
+/// A file-name stem from a project name: lower-case letters, digits and `-`, never a Windows
+/// device name (`con` becomes `con_`), "terrain" when nothing is left.
 pub fn slug(name: &str) -> String {
     let s: String = name
         .chars()
@@ -433,7 +435,7 @@ pub fn slug(name: &str) -> String {
             }
         })
         .collect();
-    let s = s.trim_matches('-').to_string();
+    let s = tir_core::folders::windows_safe_name(s.trim_matches('-'));
     if s.is_empty() { "terrain".into() } else { s }
 }
 
@@ -509,4 +511,20 @@ pub fn lesson_steps_show(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slug;
+
+    #[test]
+    fn slugs_are_plain_and_never_windows_device_names() {
+        assert_eq!(slug("River Gorge"), "river-gorge");
+        assert_eq!(slug("  !! "), "terrain");
+        assert_eq!(slug("CON"), "con_");
+        assert_eq!(slug("Nul"), "nul_");
+        assert_eq!(slug("com9"), "com9_");
+        assert_eq!(slug("LPT1!"), "lpt1_");
+        assert_eq!(slug("Console"), "console");
+    }
 }

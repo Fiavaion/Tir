@@ -468,7 +468,10 @@ pub(crate) fn apply_plan(core: &mut crate::Core, actions: Vec<Action>) {
     for a in actions {
         core.apply(a);
     }
-    core.status = "Assistant changes applied (⌘Z undoes them one by one).".into();
+    core.status = format!(
+        "Assistant changes applied ({}Z undoes them one by one).",
+        crate::platform::CMD
+    );
 }
 
 #[cfg(test)]

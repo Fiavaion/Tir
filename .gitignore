@@ -10,3 +10,10 @@
 /docs/spikes/ue-headless/DerivedDataCache/
 /docs/spikes/ue-headless/Content/
 __pycache__/
+# Windows
+Thumbs.db
+ehthumbs.db
+desktop.ini
+$RECYCLE.BIN/
+*.stackdump
+.vs/

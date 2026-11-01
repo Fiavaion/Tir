@@ -12,3 +12,7 @@ pollster.workspace = true
 bytemuck.workspace = true
 anyhow.workspace = true
 tir-kernels.workspace = true
+
+# Windows: Direct3D 12 first, Vulkan as a fallback (the workspace default only names Metal).
+[target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12", "vulkan"] }
