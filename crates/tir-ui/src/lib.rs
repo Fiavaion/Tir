@@ -767,10 +767,11 @@ pub struct TirApp {
     water_result: Option<Arc<tir_core::Field>>,
     /// The material's textured look from the last cook, when the project has a material.
     material_look: Option<cook::MaterialLook>,
-    /// The selected group's mask for the Mask view, and what it was cooked for.
+    /// The mask the Mask view shows (a selected mask node's, a group's, or a brush's), and what
+    /// it was cooked for.
     mask_view: masks_ui::MaskView,
-    /// The selected group's mask overlay last frame, to notice when a group's mask is chosen.
-    last_group_overlay: Option<masks_ui::MaskOverlay>,
+    /// The selected mask node's or group's overlay last frame, to notice when one is chosen.
+    last_chosen_overlay: Option<masks_ui::MaskOverlay>,
     /// The Material panel, with the material layer it shows in the Mask view.
     materials: materials_ui::MaterialsState,
     /// View ▸ Outliner (Advanced).
@@ -864,7 +865,7 @@ impl TirApp {
             water_result: None,
             material_look: None,
             mask_view: masks_ui::MaskView::default(),
-            last_group_overlay: None,
+            last_chosen_overlay: None,
             materials: materials_ui::MaterialsState::default(),
             show_outliner: false,
             viewport,
@@ -1119,14 +1120,15 @@ impl TirApp {
         path_ui::toolbar_overlay(ui, &mut self.paths, &mut self.core, node, resp.rect);
     }
 
-    /// In the Mask view, show the selected group's mask: when that changes (another group,
-    /// or its mask settings), ask the cook worker for it with the next cook. This is not a
-    /// terrain change, so `cook_rev` stays as it is.
+    /// Show the selected mask node's mask, whatever overlay is chosen, or in the Mask view the
+    /// selected group's mask: when that changes (another node or group, or its mask settings),
+    /// ask the cook worker for it with the next cook. This is not a terrain change, so
+    /// `cook_rev` stays as it is, and the UI never waits for the mask.
     ///
     /// The Mask view shows one thing: whichever was chosen last of a material layer ("Show on
-    /// terrain" in the Material panel) and a group's mask (selecting a masked group, or
-    /// changing its mask). Choosing a group's mask unticks the material layer; ticking a
-    /// material layer hides the group's mask until another group or mask is chosen.
+    /// terrain" in the Material panel) and a mask node's or group's mask (selecting it, or
+    /// changing its mask). Choosing a mask unticks the material layer; ticking a material layer
+    /// hides the mask until another node, group or mask is chosen.
     fn follow_mask_overlay(&mut self) {
         // The selected Paint Mask while its brush is active, or Path while it is edited.
         let tool = paint_ui::brush_node(&self.core)
@@ -1139,22 +1141,37 @@ impl TirApp {
                 strength: 1.0,
                 soften_m: 0.0,
             };
+            self.viewport.show_mask = false;
             if self.mask_view.follow(Some(want)) {
                 self.viewport.dirty = true;
             }
             return;
         }
+        let (g, reg) = (self.core.graph(), &self.core.registry);
+        let node = masks_ui::node_mask_overlay(g, reg, self.core.selected);
         let group = self
             .canvas
             .selected_group
-            .and_then(|id| masks_ui::overlay_for(self.core.graph(), &self.core.registry, id));
-        let group_chosen = group.is_some() && group != self.last_group_overlay;
-        self.last_group_overlay = group.clone();
-        if group_chosen && self.materials.shown_layer().is_some() {
+            .filter(|_| node.is_none())
+            .and_then(|id| masks_ui::overlay_for(g, reg, id));
+        let chosen = node.clone().or(group.clone());
+        let newly_chosen = chosen.is_some() && chosen != self.last_chosen_overlay;
+        self.last_chosen_overlay = chosen;
+        if newly_chosen && self.materials.shown_layer().is_some() {
             self.materials.show(None);
         }
+        let material = self.materials.shown_layer().is_some();
         let mask_view = self.viewport.settings.overlay == tir_viewport::Overlay::Mask;
-        let want = group.filter(|_| mask_view && self.materials.shown_layer().is_none());
+        let show_node = node.is_some() && !material;
+        let want = if show_node {
+            node
+        } else {
+            group.filter(|_| mask_view && !material)
+        };
+        if self.viewport.show_mask != show_node {
+            self.viewport.show_mask = show_node;
+            self.viewport.dirty = true;
+        }
         if self.mask_view.follow(want) {
             self.viewport.dirty = true;
         }
@@ -1537,11 +1554,9 @@ impl eframe::App for TirApp {
                 ) {
                     self.force_cook = true;
                 }
-                let paint_colour = brush
-                    .map(|n| paint_ui::overlay_colour(&self.core.project.graph, n))
-                    .or(path.map(|n| path_ui::overlay_colour(&self.core.project.graph, n)));
-                if self.viewport.painting != paint_colour {
-                    self.viewport.painting = paint_colour;
+                let painting = brush.is_some() || path.is_some();
+                if self.viewport.painting != painting {
+                    self.viewport.painting = painting;
                     self.viewport.dirty = true;
                 }
                 let extent = self.core.project.meta.extent;

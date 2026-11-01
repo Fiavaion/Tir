@@ -25,6 +25,7 @@ node!(
         .beginner()
         .synonyms(&["curve", "levels", "gamma", "contrast", "stretch", "adjust"])
         .input(PinSchema::new("height", DataKind::Height))
+        .effect_mask()
         .output(PinSchema::new("height", DataKind::Height))
         .param(ParamSchema::float("low", "New lowest", "Height the lowest point is moved to.", Unit::Metres, -5000.0, 9000.0, 0.0).key())
         .param(ParamSchema::float("high", "New highest", "Height the highest point is moved to.", Unit::Metres, -5000.0, 9000.0, 1000.0).key())
@@ -54,6 +55,7 @@ node!(
     .beginner()
     .synonyms(&["steps", "stairs", "layers", "strata", "plateau", "mesa"])
     .input(PinSchema::new("height", DataKind::Height))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .param(
         ParamSchema::float(
@@ -133,6 +135,7 @@ node!(
         "water"
     ])
     .input(PinSchema::new("height", DataKind::Height))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .param(
         ParamSchema::float(
@@ -175,6 +178,7 @@ node!(
     )
     .synonyms(&["smooth", "soften", "gaussian", "round"])
     .input(PinSchema::new("height", DataKind::Height))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .param(
         ParamSchema::float(
@@ -207,6 +211,7 @@ node!(
     )
     .synonyms(&["detail", "enhance", "crisp", "unsharp"])
     .input(PinSchema::new("height", DataKind::Height))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .param(
         ParamSchema::float(
@@ -253,6 +258,7 @@ node!(
     )
     .synonyms(&["morphology", "shrink", "grow", "dilate", "widen"])
     .input(PinSchema::new("height", DataKind::Height))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .param(
         ParamSchema::float(
@@ -296,6 +302,7 @@ node!(
         "move", "rotate", "scale", "offset", "shift", "stretch", "tile"
     ])
     .input(PinSchema::new("height", DataKind::Height))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .param(
         ParamSchema::float(
@@ -390,6 +397,7 @@ node!(
     )
     .synonyms(&["fit", "range", "height range", "scale height", "stretch"])
     .input(PinSchema::new("height", DataKind::Height))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .param(
         ParamSchema::float(

@@ -390,6 +390,7 @@ node!(
         "flat water"
     ])
     .input(PinSchema::new("height", DataKind::Height))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("lakes", DataKind::Mask))
     .param(

@@ -205,6 +205,9 @@ enum Cmd {
         /// Paint the project's material with each layer's mean colour, not its textures.
         #[arg(long)]
         no_textures: bool,
+        /// Show this node's mask on the terrain in grey (node id), as the Mask view does.
+        #[arg(long)]
+        mask: Option<u64>,
         #[arg(long = "set")]
         set: Vec<String>,
     },
@@ -236,6 +239,7 @@ fn main() -> Result<()> {
             water,
             no_colour,
             no_textures,
+            mask,
             set,
         } => {
             let p = Project::load(&project)?;
@@ -264,6 +268,7 @@ fn main() -> Result<()> {
                 no_colour,
                 materials: p.materials.clone(),
                 no_textures,
+                mask: mask.map(tir_core::NodeId),
             };
             let bytes =
                 tir_cli::snapshot::render_png(&engine, &graph, &p.meta, p.dir.as_deref(), &opts)?;

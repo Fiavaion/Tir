@@ -266,9 +266,13 @@ impl Engine {
                 }
             }
 
+            // The node sees only its own inputs; the engine applies its Effect mask after.
+            let effect = schema.effect_mask_pin().and_then(|i| inputs[i].clone());
+            let inputs = &inputs[..schema.own_inputs()];
+            let bypassed = graph.is_bypassed(id);
             let t0 = Instant::now();
-            let values = if graph.is_bypassed(id) {
-                bypass(schema, &inputs, target)
+            let values = if bypassed {
+                bypass(schema, inputs, target)
             } else {
                 let params = schema.normalise_params(&n.params);
                 let ctx = CookCtx {
@@ -279,7 +283,11 @@ impl Engine {
                     backend: self.backend.as_ref(),
                     project_dir,
                 };
-                imp.cook(&ctx, &inputs, &params)?
+                let made = imp.cook(&ctx, inputs, &params)?;
+                match &effect {
+                    Some(m) => effect_blend(schema, inputs, made, m)?,
+                    None => made,
+                }
             };
             stats.timings.push((id, t0.elapsed()));
             stats.cooked += 1;
@@ -312,6 +320,48 @@ fn release_inputs(
             }
         }
     }
+}
+
+/// Blend each Height output of a node with an Effect mask back towards the node's first
+/// Height input, by the mask `m` clamped to 0..1: `a + (b - a) * m`, in the order Layer With
+/// Mask uses, so 0 gives the land it was given and 1 what the node made. Other outputs (masks
+/// such as flow or deposits) are left as the node made them.
+fn effect_blend(
+    schema: &crate::schema::NodeSchema,
+    inputs: &[Option<Value>],
+    values: Vec<Value>,
+    m: &Value,
+) -> Result<Vec<Value>, CookError> {
+    use crate::field::DataKind;
+    let land = schema
+        .inputs
+        .iter()
+        .zip(inputs)
+        .find(|(p, _)| p.kind == DataKind::Height)
+        .and_then(|(_, v)| v.as_ref())
+        .and_then(Value::field);
+    let (Some(a), Some(m)) = (land, m.field()) else {
+        return Ok(values);
+    };
+    let size = |f: &crate::field::Field| (f.w, f.h);
+    values
+        .into_iter()
+        .map(|v| match v {
+            Value::Height(b) => {
+                if size(&b) != size(a) || size(m) != size(a) {
+                    return Err(CookError::Node(
+                        "The effect mask is not the same size as the land.".into(),
+                    ));
+                }
+                let mut out = Arc::unwrap_or_clone(b);
+                for ((o, &a), &m) in out.data.iter_mut().zip(&a.data).zip(&m.data) {
+                    *o = a + (*o - a) * m.clamp(0.0, 1.0);
+                }
+                Ok(Value::Height(Arc::new(out)))
+            }
+            other => Ok(other),
+        })
+        .collect()
 }
 
 /// Bypass passes the first input of each output's kind straight through; outputs with no
@@ -592,5 +642,223 @@ mod tests {
             .insert("v".into(), ParamValue::Float(7.0));
         engine.cook(&g, s, &t, &CancelToken::new(), None).unwrap();
         assert!(engine.cache_bytes() <= engine.budget_bytes);
+    }
+
+    /// Doubles its input; the Effect mask is the engine's, so the node sees one input.
+    struct Double;
+    static DOUBLE: std::sync::LazyLock<NodeSchema> = std::sync::LazyLock::new(|| {
+        NodeSchema::new("double", "Double", "Test", "Doubles the land.")
+            .input(PinSchema::new("height", DataKind::Height))
+            .output(PinSchema::new("height", DataKind::Height))
+            .output(PinSchema::new("mask", DataKind::Mask))
+            .effect_mask()
+    });
+    impl NodeImpl for Double {
+        fn schema(&self) -> &NodeSchema {
+            &DOUBLE
+        }
+        fn cook(
+            &self,
+            ctx: &CookCtx,
+            i: &[Option<Value>],
+            _: &Params,
+        ) -> Result<Vec<Value>, CookError> {
+            assert_eq!(i.len(), 1, "the node never sees its Effect mask");
+            let a = i[0].as_ref().unwrap().field().unwrap();
+            Ok(vec![
+                Value::Height(Arc::new(a.map(|v| v * 2.0))),
+                Value::Mask(Arc::new(Field::from_fn(
+                    ctx.w,
+                    ctx.h,
+                    ctx.extent,
+                    |_, _| 0.25,
+                ))),
+            ])
+        }
+    }
+    /// Double without an Effect mask, under the same type id: what the node was before.
+    struct PlainDouble(NodeSchema);
+    impl NodeImpl for PlainDouble {
+        fn schema(&self) -> &NodeSchema {
+            &self.0
+        }
+        fn cook(
+            &self,
+            ctx: &CookCtx,
+            i: &[Option<Value>],
+            p: &Params,
+        ) -> Result<Vec<Value>, CookError> {
+            Double.cook(ctx, i, p)
+        }
+    }
+    /// A Mask that is `v` on the left half and `w` on the right.
+    struct Halves;
+    static HALVES: std::sync::LazyLock<NodeSchema> = std::sync::LazyLock::new(|| {
+        NodeSchema::new("halves", "Halves", "Test", "")
+            .output(PinSchema::new("mask", DataKind::Mask))
+            .param(ParamSchema::float(
+                "v",
+                "v",
+                "",
+                Unit::Ratio,
+                -9.0,
+                9.0,
+                0.0,
+            ))
+            .param(ParamSchema::float(
+                "w",
+                "w",
+                "",
+                Unit::Ratio,
+                -9.0,
+                9.0,
+                1.0,
+            ))
+    });
+    impl NodeImpl for Halves {
+        fn schema(&self) -> &NodeSchema {
+            &HALVES
+        }
+        fn cook(
+            &self,
+            ctx: &CookCtx,
+            _: &[Option<Value>],
+            p: &Params,
+        ) -> Result<Vec<Value>, CookError> {
+            let (v, w) = (p["v"].as_f32(), p["w"].as_f32());
+            Ok(vec![Value::Mask(Arc::new(Field::from_fn(
+                ctx.w,
+                ctx.h,
+                ctx.extent,
+                |x, _| if x < ctx.w / 2 { v } else { w },
+            )))])
+        }
+    }
+
+    /// Const 3 → Double, with Halves (0 | 1) ready to wire into Double's Effect mask (pin 1).
+    fn effect_setup(plain: bool) -> (Engine, Graph, NodeId, NodeId) {
+        let mut reg = Registry::new();
+        reg.register(Const {
+            schema: NodeSchema::new("const", "Const", "Test", "")
+                .output(PinSchema::new("out", DataKind::Height))
+                .param(ParamSchema::float(
+                    "v",
+                    "v",
+                    "",
+                    Unit::Metres,
+                    -1e9,
+                    1e9,
+                    3.0,
+                )),
+            cooks: Arc::new(AtomicUsize::new(0)),
+        });
+        if plain {
+            let mut s = DOUBLE.clone();
+            s.inputs.truncate(1);
+            reg.register(PlainDouble(s));
+        } else {
+            reg.register(Double);
+        }
+        reg.register(Halves);
+        let mut g = Graph::new();
+        let c = g.add_node("const", Params::new(), [0.0; 2]);
+        let d = g.add_node("double", Params::new(), [0.0; 2]);
+        let m = g.add_node("halves", Params::new(), [0.0; 2]);
+        g.connect(PinRef { node: c, pin: 0 }, PinRef { node: d, pin: 0 })
+            .unwrap();
+        (Engine::new(Arc::new(reg)), g, d, m)
+    }
+
+    fn wire_effect(g: &mut Graph, d: NodeId, m: NodeId) {
+        g.connect(PinRef { node: m, pin: 0 }, PinRef { node: d, pin: 1 })
+            .unwrap();
+    }
+
+    fn bits(v: &[Value]) -> Vec<Vec<u32>> {
+        v.iter()
+            .map(|v| {
+                v.field()
+                    .unwrap()
+                    .data
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_effect_mask_blends_the_node_back_towards_its_land() {
+        let (engine, mut g, d, m) = effect_setup(false);
+        assert_eq!(DOUBLE.effect_mask_pin(), Some(1));
+        assert_eq!(DOUBLE.own_inputs(), 1);
+        assert!(DOUBLE.help.ends_with(crate::EFFECT_MASK_HELP));
+        wire_effect(&mut g, d, m);
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let cook = |g: &Graph| engine.cook(g, d, &t, &CancelToken::new(), None).unwrap().0;
+        // Black keeps the land (3), white what the node made (6).
+        let v = cook(&g);
+        let h = v[0].field().unwrap();
+        assert_eq!((h.get(0, 0), h.get(7, 0)), (3.0, 6.0));
+        // Masks the node makes are its own.
+        assert_eq!(v[1].field().unwrap().get(0, 0), 0.25);
+        // 0.5 is half way; a mask outside 0..1 is clamped.
+        let set = |g: &mut Graph, v: f32, w: f32| {
+            let p = &mut g.node_mut(m).unwrap().params;
+            p.insert("v".into(), ParamValue::Float(v));
+            p.insert("w".into(), ParamValue::Float(w));
+        };
+        set(&mut g, 0.5, 4.0);
+        let v = cook(&g);
+        let h = v[0].field().unwrap();
+        assert_eq!((h.get(0, 0), h.get(7, 0)), (4.5, 6.0));
+        set(&mut g, -2.0, 0.25);
+        let v = cook(&g);
+        let h = v[0].field().unwrap();
+        assert_eq!((h.get(0, 0), h.get(7, 0)), (3.0, 3.0 + 3.0 * 0.25));
+    }
+
+    #[test]
+    fn an_unwired_effect_mask_changes_neither_bytes_nor_keys() {
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let (with, g, d, _) = effect_setup(false);
+        let (plain, _, _, _) = effect_setup(true);
+        let tok = CancelToken::new();
+        assert_eq!(with.keys(&g, d, &t), plain.keys(&g, d, &t));
+        let a = with.cook(&g, d, &t, &tok, None).unwrap().0;
+        let b = plain.cook(&g, d, &t, &tok, None).unwrap().0;
+        assert_eq!(bits(&a), bits(&b));
+        assert_eq!(a[0].field().unwrap().get(3, 3), 6.0);
+    }
+
+    #[test]
+    fn a_bypassed_node_ignores_its_effect_mask() {
+        let (engine, mut g, d, m) = effect_setup(false);
+        wire_effect(&mut g, d, m);
+        g.node_mut(d).unwrap().bypass = true;
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let v = engine.cook(&g, d, &t, &CancelToken::new(), None).unwrap().0;
+        assert!(v[0].field().unwrap().data.iter().all(|&x| x == 3.0));
+        // The bypassed mask output is flat, never the Effect mask passed through.
+        assert!(v[1].field().unwrap().data.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn the_effect_mask_wire_is_in_the_cache_key_and_cooks_the_same_twice() {
+        let (engine, mut g, d, m) = effect_setup(false);
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let unwired = engine.keys(&g, d, &t)[&d];
+        wire_effect(&mut g, d, m);
+        let wired = engine.keys(&g, d, &t)[&d];
+        assert_ne!(unwired, wired);
+        g.node_mut(m)
+            .unwrap()
+            .params
+            .insert("w".into(), ParamValue::Float(0.5));
+        assert_ne!(engine.keys(&g, d, &t)[&d], wired, "the mask's own edits");
+        let once = engine.cook(&g, d, &t, &CancelToken::new(), None).unwrap().0;
+        let (fresh, _, _, _) = effect_setup(false);
+        let again = fresh.cook(&g, d, &t, &CancelToken::new(), None).unwrap().0;
+        assert_eq!(bits(&once), bits(&again));
     }
 }
