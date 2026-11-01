@@ -16,6 +16,8 @@ mod platform;
 mod presets;
 mod recent;
 mod sliders;
+#[cfg(test)]
+mod soak;
 mod tool_ui;
 pub mod unreal;
 mod viewport;
@@ -2366,6 +2368,13 @@ pub(crate) mod glyph_tests {
 /// be `Some`. It uses this test run's own Tír folder ([`tir_home`]).
 #[cfg(test)]
 pub(crate) fn test_app() -> Option<TirApp> {
+    test_render_state().map(|rs| TirApp::with_render_state(&rs))
+}
+
+/// A headless wgpu device with the adapter's full limits and an egui renderer on it, as eframe
+/// makes for the window. `None` when there is no adapter.
+#[cfg(test)]
+pub(crate) fn test_render_state() -> Option<egui_wgpu::RenderState> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -2380,7 +2389,7 @@ pub(crate) fn test_app() -> Option<TirApp> {
     .ok()?;
     let target_format = wgpu::TextureFormat::Bgra8Unorm;
     let renderer = egui_wgpu::Renderer::new(&device, target_format, Default::default());
-    let rs = egui_wgpu::RenderState {
+    Some(egui_wgpu::RenderState {
         available_adapters: vec![adapter.clone()],
         adapter,
         instance,
@@ -2392,6 +2401,5 @@ pub(crate) fn test_app() -> Option<TirApp> {
             present_mode: wgpu::PresentMode::AutoVsync,
             desired_maximum_frame_latency: None,
         },
-    };
-    Some(TirApp::with_render_state(&rs))
+    })
 }
