@@ -461,6 +461,12 @@ fn main() -> Result<()> {
             } else if side.size_in_unreal != 1.0 {
                 println!("sent at {x} × real size; scaled back to real size");
             }
+            // The editor's warnings about this pull (its ack names the same pull as the sidecar).
+            if let Some(ack) = tir_ue::read_pull_ack(&dir).filter(|a| a.seq == side.seq) {
+                for w in &ack.warnings {
+                    eprintln!("warning: {w}");
+                }
+            }
         }
         Cmd::Bench { out, cpu, res } => {
             let engine = make_engine(cpu);

@@ -158,6 +158,30 @@ fn push_summary(rep: &tir_cli::PushReport) -> String {
     s
 }
 
+/// The status line for a pull that just arrived, with its warnings so they are seen outside the window too.
+fn pulled_status(pa: &tir_ue::PullAck) -> String {
+    let mut s = format!(
+        "Unreal landscape pulled ({}²); Unreal Landscape In nodes updated",
+        pa.res
+    );
+    for w in &pa.warnings {
+        s.push_str(" ⚠ ");
+        s.push_str(w);
+    }
+    s
+}
+
+/// The pull answer's lines for the window: the result, then each warning ("⚠ …").
+fn pull_lines(pa: &tir_ue::PullAck) -> (String, Vec<String>) {
+    let head = format!(
+        "Unreal: pull {} {} — {}",
+        pa.seq,
+        if pa.ok { "done" } else { "FAILED" },
+        pa.message
+    );
+    (head, pa.warnings.iter().map(|w| format!("⚠ {w}")).collect())
+}
+
 fn start_push(app: &mut TirApp) {
     if app.unreal.running.is_some() {
         return;
@@ -233,10 +257,7 @@ pub fn tick(app: &mut TirApp, ctx: &Context) {
             app.unreal.pull_seen = pa.seq;
             app.engine.clear_cache();
             app.core.cook_rev += 1;
-            app.core.status = format!(
-                "Unreal landscape pulled ({}²); Unreal Landscape In nodes updated",
-                pa.res
-            );
+            app.core.status = pulled_status(pa);
         }
         if app.unreal.open {
             ctx.request_repaint_after(std::time::Duration::from_millis(1000));
@@ -357,14 +378,14 @@ pub fn window(app: &mut TirApp, ctx: &Context) {
                     }
                 }
                 if let Some(pa) = &app.unreal.pull_ack {
-                    ui.label(format!(
-                        "Unreal: pull {} {} — {}",
-                        pa.seq,
-                        if pa.ok { "done" } else { "FAILED" },
-                        pa.message
-                    ));
+                    ui.label(pull_lines(pa).0);
                 }
             });
+            if let Some(pa) = &app.unreal.pull_ack {
+                for w in pull_lines(pa).1 {
+                    ui.colored_label(egui::Color32::from_rgb(220, 160, 60), w);
+                }
+            }
             ui.separator();
             match &app.unreal.ack {
                 Some(a) => {
@@ -484,5 +505,37 @@ mod tests {
             "{s}"
         );
         assert!(splines_note(2).contains("do not shape or paint the ground"));
+    }
+
+    #[test]
+    fn a_pull_shows_its_warnings() {
+        let warning = "The landscape was rescaled in Unreal after sending, so Tír's height patch no longer \
+                       lines up with it; send again from Tír to fix it.";
+        let pa = tir_ue::PullAck {
+            seq: 4,
+            ok: true,
+            message: "exported Landscape_0 at 505 x 505".into(),
+            res: 505,
+            time: 0,
+            warnings: vec![warning.into()],
+        };
+        let (head, lines) = pull_lines(&pa);
+        assert_eq!(
+            head,
+            "Unreal: pull 4 done — exported Landscape_0 at 505 x 505"
+        );
+        assert_eq!(lines, vec![format!("⚠ {warning}")]);
+        let s = pulled_status(&pa);
+        assert!(
+            s.starts_with("Unreal landscape pulled (505²)") && s.contains(warning),
+            "{s}"
+        );
+        // Without warnings: no warning lines, and the status is as before.
+        let quiet = tir_ue::PullAck {
+            warnings: vec![],
+            ..pa
+        };
+        assert!(pull_lines(&quiet).1.is_empty());
+        assert!(!pulled_status(&quiet).contains('⚠'));
     }
 }
