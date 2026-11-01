@@ -5,7 +5,7 @@ Read this first. Then read [WINDOWS.md](WINDOWS.md) for setting up the PC.
 ## Where things stand
 
 - **Branch:** `main`, shared on GitHub (`Fiavaion/Tir`, private). Pull before starting; push when done.
-- **Test status:** CI on merged main: `ci: 551 passed, 0 failed, 11 ignored (39 test runs)` on 3c31e38, exit 0; fmt, clippy and `cargo deny check licenses` clean
+- **Test status:** CI on merged main: `ci: 551 passed, 0 failed, 11 ignored (39 test runs)` on c0eef7c, exit 0; fmt, clippy and `cargo deny check licenses` clean
 - **Unreal (logged, not gating):** bridge test at 1x and 0.25x passes, and the reopened pull is identical. Spline test 2/2. No crash lines.
 - **Blockers:** none.
 - **Optional owner action:** in the Epic Launcher, "Verify" UE 5.8 on the Mac. Only `SimpleForest.umap` in the PCG plugin was ever modified.

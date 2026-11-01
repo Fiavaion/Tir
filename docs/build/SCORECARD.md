@@ -56,11 +56,11 @@
 | task | handled_by | why | effort | outcome | notes |
 |---|---|---|---|---|---|
 | Unreal crash diagnosis | self | needed judgement across logs | high | all dialogs predated the 07:19 fix; 0 crashes since | viewer script now passes the no-crash-report flag |
-| Drawn River bends | delegated-implement, Opus 5.5, med | bounded slice | — | passed verify, merged 6d2baf6 | |
+| Drawn River bends | delegated-implement, Opus 5.5, med | bounded slice | — | passed verify, merged 5b658a6 | |
 | Reach 1500 m, lessons in picker, pull at real size | delegated-implement, Opus 5.5, med | three small owner answers, one slice | — | verify FAIL (5 findings), fixed in one round | `TirScaleAtPush` tag added for rescale in Unreal |
 | Unreal splines + road meshes | delegated-implement, Opus 5.5, med | multi-file plus UE runs | — | 2 verify rounds; lead fixed the half-cell grid (`height.w`) | actor names ≥20 chars fail silently in UE; agent's CI total (437) came from a truncated log, real 506 |
 | AI plan | self | architecture decision | high | written to docs/build/AI-PLAN.md | tir-ai home, MCP last, local by default |
-| Final gate + notarise | self | | low | CI 524 passed; UE bridge and spline tests pass; notarised from 689b364 | one flaky materials test, passed on rerun |
+| Final gate + notarise | self | | low | CI 524 passed; UE bridge and spline tests pass; notarised from 0fc9f6a | one flaky materials test, passed on rerun |
 | Soak test harness (M6) | delegated-implement, Opus 5.5, med | bounded slice, long runs | — | passed; 2-hour soak 198 MB against 200 MB limit | 2 corrections: harness-only Metal autorelease leak (pool per frame), sampling metric |
 | Hand-over docs (STATUS, WINDOWS, README, SOAK) | delegated-implement, Sonnet 5.5, low | prose only, facts specified | — | done | |
 | Final merge + CI (1 Nov) | self | | low | merged to main; totals in STATUS.md | |

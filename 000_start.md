@@ -5,7 +5,7 @@
 ## 1. Where things stand
 
 - One branch: `main`, pushed to https://github.com/Fiavaion/Tir (private). There are no other branches, worktrees or stashes.
-- Hand-over commit: see `git log -1` after cloning. The last Mac merges were the soak test (`3c31e38`) and the Unreal bridge pull fix (`45ff8f1`).
+- Hand-over commit: see `git log -1` after cloning. The last Mac merges were the soak test (`c0eef7c`) and the Unreal bridge pull fix (`451078e`).
 - Milestone: M6 hardening. The soak test is done. The accessibility pass waits for the node-controls redesign.
 - Paused: the node-controls redesign. It waits for the owner's answers to `docs/build/questions/2026-11-01-node-controls.html`.
 - Full status, deferrals and references: `docs/build/STATUS.md`. Windows specifics and backlog: `docs/build/WINDOWS.md`.
