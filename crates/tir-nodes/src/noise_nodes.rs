@@ -325,6 +325,7 @@ node!(
     ])
     .input(PinSchema::new("height", DataKind::Height))
     .input(PinSchema::optional("direction", DataKind::Direction))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .param(ParamSchema::float(
         "strength",

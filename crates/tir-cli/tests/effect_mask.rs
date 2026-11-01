@@ -1,0 +1,276 @@
+//! The Effect mask that land-changing nodes carry: the engine blends a node's Height outputs
+//! back towards the land it was given, `a + (b - a) * m`. Unwired, every shipped Scene and
+//! Recipe cooks byte for byte as it did before the pin existed; wired, it is the same blend
+//! as a Layer With Mask, survives a save and load, and CPU and GPU agree within the erosion
+//! parity tolerance.
+
+use std::sync::Arc;
+use tir_core::{
+    CancelToken, CookCtx, CookError, CookTarget, DataKind, EFFECT_MASK_PIN, Engine, Extent, Field,
+    Graph, NodeId, NodeImpl, NodeSchema, ParamValue, Params, PinRef, Registry, Value,
+};
+
+/// The nodes that carry an Effect mask. Rivers and Sea lay water (masking them leaves water
+/// standing at the mask's edge, as masking a group after the water would); Plateau and Invert
+/// have no land coming in; combiners and selectors already take a mask or choose by one.
+const EFFECT_NODES: [&str; 13] = [
+    "blur",
+    "clamp",
+    "erode_min",
+    "erosion",
+    "fill_sinks",
+    "hydraulic_erode",
+    "normalize",
+    "remap",
+    "sharpen",
+    "terrace",
+    "thermal_erode",
+    "transform",
+    "warp",
+];
+
+fn pin(node: NodeId, pin: u16) -> PinRef {
+    PinRef { node, pin }
+}
+
+fn add(g: &mut Graph, t: &str, params: &[(&str, ParamValue)]) -> NodeId {
+    let mut p = tir_nodes::registry().schema(t).unwrap().default_params();
+    for (k, v) in params {
+        p.insert((*k).into(), v.clone());
+    }
+    g.add_node(t, p, [0.0; 2])
+}
+
+fn bits(v: &[Value]) -> Vec<Vec<u32>> {
+    v.iter()
+        .map(|v| match v {
+            Value::Height(f) | Value::Mask(f) => f.data.iter().map(|x| x.to_bits()).collect(),
+            Value::Colour(c) => c.data.iter().flatten().map(|x| x.to_bits()).collect(),
+            Value::Direction(d) => d.data.iter().flatten().map(|x| x.to_bits()).collect(),
+        })
+        .collect()
+}
+
+/// A node as it was before it had an Effect mask: the same type and cook, without the pin.
+struct WithoutEffectMask {
+    inner: Arc<dyn NodeImpl>,
+    schema: NodeSchema,
+}
+
+impl NodeImpl for WithoutEffectMask {
+    fn schema(&self) -> &NodeSchema {
+        &self.schema
+    }
+    fn cook(
+        &self,
+        ctx: &CookCtx,
+        inputs: &[Option<Value>],
+        params: &Params,
+    ) -> Result<Vec<Value>, CookError> {
+        self.inner.cook(ctx, inputs, params)
+    }
+}
+
+fn registry_without_effect_masks() -> Registry {
+    let full = tir_nodes::registry();
+    let mut reg = Registry::new();
+    for s in full.schemas() {
+        let mut schema = s.clone();
+        schema.inputs.retain(|p| !p.effect_mask);
+        reg.register(WithoutEffectMask {
+            inner: full.get(&s.type_id).unwrap().clone(),
+            schema,
+        });
+    }
+    reg
+}
+
+#[test]
+fn the_effect_mask_is_on_the_land_changing_nodes_and_comes_last() {
+    let reg = tir_nodes::registry();
+    let mut with: Vec<&str> = Vec::new();
+    for s in reg.schemas() {
+        let pins: Vec<usize> = (0..s.inputs.len())
+            .filter(|&i| s.inputs[i].effect_mask)
+            .collect();
+        if pins.is_empty() {
+            continue;
+        }
+        with.push(&s.type_id);
+        assert_eq!(pins, vec![s.inputs.len() - 1], "{}: one, last", s.type_id);
+        let p = &s.inputs[pins[0]];
+        assert!(p.optional && p.kind == DataKind::Mask && !p.mask_only);
+        assert_eq!(p.name, EFFECT_MASK_PIN);
+        assert!(s.inputs.iter().any(|p| p.kind == DataKind::Height));
+        assert_eq!(s.outputs[0].kind, DataKind::Height, "{}", s.type_id);
+        assert!(s.help.ends_with(tir_core::EFFECT_MASK_HELP));
+    }
+    with.sort();
+    assert_eq!(with, EFFECT_NODES);
+    // The group mask input of Layer With Mask is not an Effect mask.
+    let lwm = reg.schema("layer_with_mask").unwrap();
+    assert_eq!(lwm.effect_mask_pin(), None);
+    assert_eq!(
+        lwm.inputs[tir_core::groups::MASK_INPUT as usize].name,
+        "mask"
+    );
+}
+
+/// Every shipped Scene and Recipe cooks to the same bytes, under the same cache keys, as
+/// with nodes that have no Effect mask at all.
+#[test]
+fn unwired_effect_masks_leave_every_shipped_graph_byte_identical() {
+    let with = Engine::new(tir_nodes::shared_registry());
+    let without = Engine::new(Arc::new(registry_without_effect_masks()));
+    let mut checked = 0;
+    let mut builds: Vec<(String, tir_project::Project, tempfile::TempDir)> = Vec::new();
+    for s in tir_learn::all_scenes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = tir_learn::build_scene(s.slug, &dir.path().join("p.tir")).unwrap();
+        builds.push((format!("scene:{}", s.slug), p, dir));
+    }
+    for r in tir_learn::all_recipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = tir_learn::build_recipe(r.slug, &dir.path().join("p.tir")).unwrap();
+        builds.push((format!("recipe:{}", r.slug), p, dir));
+    }
+    for (name, p, _dir) in &builds {
+        let out = p.graph.result_node().unwrap();
+        let t = CookTarget::square(64, p.meta.extent);
+        assert_eq!(
+            with.keys(&p.graph, out, &t),
+            without.keys(&p.graph, out, &t),
+            "{name}: cache keys"
+        );
+        let cook = |e: &Engine| {
+            e.cook(&p.graph, out, &t, &CancelToken::new(), p.dir.as_deref())
+                .unwrap_or_else(|e| panic!("{name}: {e}"))
+                .0
+        };
+        assert_eq!(bits(&cook(&with)), bits(&cook(&without)), "{name}: bytes");
+        checked += 1;
+    }
+    assert!(checked >= 20, "only {checked} graphs");
+}
+
+/// Hills → Blur with an Island Falloff as its Effect mask (white in the middle, black at the
+/// edges), beside the same blend made with a Layer With Mask.
+fn masked_blur() -> (Graph, NodeId, NodeId, NodeId) {
+    let mut g = Graph::new();
+    let hills = add(&mut g, "fractal_noise", &[]);
+    let blur = add(&mut g, "blur", &[("radius", ParamValue::Float(150.0))]);
+    let select = add(&mut g, "island_falloff", &[]);
+    g.connect(pin(hills, 0), pin(blur, 0)).unwrap();
+    g.connect(pin(select, 0), pin(blur, 1)).unwrap();
+    // The same blend as a Layer With Mask, from an unmasked Blur.
+    let plain = add(&mut g, "blur", &[("radius", ParamValue::Float(150.0))]);
+    let lwm = add(&mut g, "layer_with_mask", &[]);
+    g.connect(pin(hills, 0), pin(plain, 0)).unwrap();
+    g.connect(pin(hills, 0), pin(lwm, 0)).unwrap();
+    g.connect(pin(plain, 0), pin(lwm, 1)).unwrap();
+    g.connect(pin(select, 0), pin(lwm, 2)).unwrap();
+    g.output = Some(blur);
+    (g, hills, blur, lwm)
+}
+
+#[test]
+fn an_effect_mask_is_the_layer_with_mask_blend() {
+    let (g, hills, blur, lwm) = masked_blur();
+    let engine = tir_cli::make_engine(true);
+    let t = CookTarget::square(96, Extent::square(4000.0));
+    let cook = |n| engine.cook(&g, n, &t, &CancelToken::new(), None).unwrap().0;
+    let masked = cook(blur);
+    assert_eq!(bits(&masked[..1]), bits(&cook(lwm)[..1]));
+    // It does something, and not everywhere.
+    let mut unmasked = g.clone();
+    unmasked.disconnect(pin(blur, 1)).unwrap();
+    let full = engine
+        .cook(&unmasked, blur, &t, &CancelToken::new(), None)
+        .unwrap()
+        .0;
+    let land = engine
+        .cook(&g, hills, &t, &CancelToken::new(), None)
+        .unwrap()
+        .0;
+    let (m, f, l) = (
+        masked[0].field().unwrap(),
+        full[0].field().unwrap(),
+        land[0].field().unwrap(),
+    );
+    let differs = |a: &Field, b: &Field| a.data.iter().zip(&b.data).any(|(x, y)| x != y);
+    assert!(differs(m, f) && differs(m, l));
+    assert!(
+        m.data.iter().zip(&l.data).any(|(x, y)| x == y),
+        "black keeps the land"
+    );
+}
+
+#[test]
+fn a_wired_effect_mask_survives_save_and_load() {
+    let (g, _, blur, _) = masked_blur();
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = tir_project::Project::new("Masked blur");
+    p.graph = g;
+    let path = dir.path().join("masked.tir");
+    p.save(&path).unwrap();
+    let back = tir_project::Project::load(&path).unwrap();
+    assert_eq!(
+        back.graph.input_wire(pin(blur, 1)),
+        p.graph.input_wire(pin(blur, 1))
+    );
+    let engine = tir_cli::make_engine(true);
+    let t = CookTarget::square(64, Extent::square(4000.0));
+    let cook = |g: &Graph| {
+        engine
+            .cook(g, blur, &t, &CancelToken::new(), None)
+            .unwrap()
+            .0
+    };
+    assert_eq!(bits(&cook(&p.graph)), bits(&cook(&back.graph)));
+}
+
+/// Hydraulic Erode (GPU-backed) with an Effect mask: CPU and GPU agree within the erosion
+/// parity tolerance. Without a hardware adapter there is nothing to compare.
+#[test]
+fn a_masked_gpu_node_agrees_with_the_cpu() {
+    if tir_hal::GpuBackend::new().is_err() {
+        eprintln!("no wgpu adapter: skipping the CPU/GPU parity check");
+        return;
+    }
+    let mut g = Graph::new();
+    let hills = add(&mut g, "fractal_noise", &[]);
+    let erode = add(&mut g, "hydraulic_erode", &[]);
+    let slope = add(&mut g, "slope_select", &[]);
+    g.connect(pin(hills, 0), pin(erode, 0)).unwrap();
+    g.connect(pin(hills, 0), pin(slope, 0)).unwrap();
+    let em = tir_nodes::registry()
+        .schema("hydraulic_erode")
+        .unwrap()
+        .effect_mask_pin()
+        .unwrap() as u16;
+    g.connect(pin(slope, 0), pin(erode, em)).unwrap();
+    let t = CookTarget::square(129, Extent::square(4000.0));
+    let cook = |cpu: bool| {
+        let (v, _) = tir_cli::make_engine(cpu)
+            .cook(&g, erode, &t, &CancelToken::new(), None)
+            .unwrap();
+        (**v[0].field().unwrap()).clone()
+    };
+    let (cpu, gpu) = (cook(true), cook(false));
+    let (lo, hi) = cpu.min_max();
+    let mean = cpu
+        .data
+        .iter()
+        .zip(&gpu.data)
+        .map(|(a, b)| (a - b).abs() as f64)
+        .sum::<f64>()
+        / cpu.data.len() as f64;
+    let rel = mean / (hi - lo).max(1.0) as f64;
+    assert!(
+        rel < 0.01,
+        "CPU and GPU differ by {:.3}% of relief",
+        rel * 100.0
+    );
+    // Each backend is still deterministic with the mask wired.
+    assert_eq!(gpu.data, cook(false).data);
+}

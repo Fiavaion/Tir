@@ -34,8 +34,10 @@ pub struct ViewportWidget {
     /// After a reset, aim the camera at the terrain's mid height on the next upload.
     recentre: bool,
     /// A brush is active: the left button paints instead of orbiting (Alt + drag orbits), and
-    /// the Mask view shows in this colour whatever overlay is chosen.
-    pub painting: Option<[f32; 3]>,
+    /// the Mask view shows whatever overlay is chosen.
+    pub painting: bool,
+    /// A mask node is selected: the Mask view shows its mask whatever overlay is chosen.
+    pub show_mask: bool,
     /// The mask last given to the renderer.
     uploaded_mask: usize,
     /// Pixels of the shown mask that changed in place since the last frame (x, y, w, h).
@@ -65,7 +67,8 @@ impl ViewportWidget {
             textured_requested: 0,
             probe: None,
             recentre: true,
-            painting: None,
+            painting: false,
+            show_mask: false,
             uploaded_mask: 0,
             mask_patch: None,
         }
@@ -99,7 +102,7 @@ impl ViewportWidget {
         // Input: left-drag orbits, right/middle-drag or shift-drag pans, scroll zooms. While a
         // brush is active the left button paints, and Alt + left-drag orbits.
         let alt = ui.input(|i| i.modifiers.alt);
-        let orbit = self.painting.is_none() || alt;
+        let orbit = !self.painting || alt;
         if orbit
             && resp.dragged_by(egui::PointerButton::Primary)
             && !ui.input(|i| i.modifiers.shift)
@@ -226,9 +229,8 @@ impl ViewportWidget {
             let view = tex.create_view(&Default::default());
             let mut enc = self.device.create_command_encoder(&Default::default());
             let mut settings = self.settings.clone();
-            if let Some(c) = self.painting {
+            if self.painting || self.show_mask {
                 settings.overlay = Overlay::Mask;
-                settings.mask_colour = c;
             }
             self.terrain.render(
                 &self.device,
@@ -286,7 +288,7 @@ impl ViewportWidget {
                 ));
             }
         }
-        if let Some(t) = probe_text.filter(|_| self.painting.is_none()) {
+        if let Some(t) = probe_text.filter(|_| !self.painting) {
             resp.clone().on_hover_ui_at_pointer(|ui| {
                 ui.monospace(t);
             });

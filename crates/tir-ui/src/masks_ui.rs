@@ -1,7 +1,7 @@
 //! Masks on groups and nodes (Advanced): "Mask this group…", "Mask this node…", "Set
 //! result…" and "Cut out another group…" in the context menus, the group's Mask pin, its mask
-//! settings in the right panel, the selected group's mask in the viewport, and the Outliner
-//! with its show, solo and lock toggles.
+//! settings in the right panel, the selected group's or mask node's mask in the viewport (in
+//! grey, white = 1 and black = 0), and the Outliner with its show, solo and lock toggles.
 //!
 //! A mask is a real Layer With Mask node that is the group's result (`tir_core::groups`), so
 //! every edit here is one undoable action and nothing about cooking changes. Standard and
@@ -54,6 +54,19 @@ pub fn overlay_for(g: &Graph, reg: &Registry, id: GroupId) -> Option<MaskOverlay
         invert: get("invert").is_some_and(|v| v.as_bool()),
         strength: get("strength").map_or(1.0, |v| v.as_f32()),
         soften_m: get("soften_m").map_or(0.0, |v| v.as_f32()),
+    })
+}
+
+/// The overlay for a selected node whose first output is a mask (Height Select, Slope Select,
+/// a Paint Mask with its brush put away…): that mask as it is, white = 1 and black = 0.
+pub fn node_mask_overlay(g: &Graph, reg: &Registry, n: Option<NodeId>) -> Option<MaskOverlay> {
+    let n = n?;
+    let schema = reg.schema(&g.nodes.get(&n)?.type_id)?;
+    (schema.outputs.first()?.kind == DataKind::Mask).then_some(MaskOverlay {
+        source: PinRef { node: n, pin: 0 },
+        invert: false,
+        strength: 1.0,
+        soften_m: 0.0,
     })
 }
 
@@ -2133,6 +2146,72 @@ mod tests {
         // Turning the view off needs no cook.
         assert!(mv.follow(None));
         assert!(mv.mask.is_none() && !mv.needs_cook());
+    }
+
+    /// Selecting a node whose first output is a mask shows that mask on the terrain (the
+    /// viewport's Mask view, whatever overlay was chosen), cooked by the worker while the UI
+    /// goes on, and never as a terrain change. Selecting another node puts it away.
+    #[test]
+    fn selecting_a_mask_node_shows_its_mask_without_a_terrain_change() {
+        let Some(mut app) = crate::test_app() else {
+            eprintln!("no wgpu adapter: skipping the app wiring test");
+            return;
+        };
+        let reg = tir_nodes::shared_registry();
+        let mut p = Project::new("Mask view");
+        let mut add = |t: &str| {
+            p.graph
+                .add_node(t, reg.schema(t).unwrap().default_params(), [0.0; 2])
+        };
+        let hills = add("fractal_noise");
+        let slope = add("slope_select");
+        p.graph.connect(pin(hills, 0), pin(slope, 0)).unwrap();
+        p.graph.output = Some(hills);
+        app.core.load_project(p);
+        app.viewport.settings.overlay = tir_viewport::Overlay::None;
+        let cook_rev = app.core.cook_rev;
+        app.core.selected = Some(slope);
+        app.follow_mask_overlay();
+        let source = |app: &TirApp| app.mask_view.overlay.as_ref().map(|o| o.source);
+        assert_eq!(source(&app), Some(pin(slope, 0)));
+        assert!(app.viewport.show_mask, "shown whatever overlay is chosen");
+        assert!(app.mask_view.needs_cook());
+        assert_eq!(
+            app.core.cook_rev, cook_rev,
+            "no terrain change, no Unreal push"
+        );
+        // The worker cooks the mask; the UI only polls for it.
+        app.request_cook();
+        let ctx = egui::Context::default();
+        let t0 = std::time::Instant::now();
+        while app.mask_view.needs_cook() || app.mask_view.mask.is_none() {
+            assert!(t0.elapsed().as_secs() < 120, "the mask never arrived");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            app.poll_cook(&ctx);
+        }
+        let t = tir_core::CookTarget::square(app.preview_res, app.core.project.meta.extent);
+        // The same engine and backend as the worker's: the same bytes.
+        let (v, _) = app
+            .engine
+            .cook(
+                app.core.graph(),
+                slope,
+                &t,
+                &tir_core::CancelToken::new(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            app.mask_view.mask.as_ref().unwrap().data,
+            v[0].field().unwrap().data,
+            "the mask as it is"
+        );
+        assert_eq!(app.core.cook_rev, cook_rev);
+        // Selecting the hills (a Height node) puts the mask away.
+        app.core.selected = Some(hills);
+        app.follow_mask_overlay();
+        assert_eq!(source(&app), None);
+        assert!(!app.viewport.show_mask);
     }
 
     #[test]

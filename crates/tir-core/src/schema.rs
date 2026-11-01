@@ -388,6 +388,10 @@ pub struct PinSchema {
     /// scaled to 0–1 (a river guide made from a height would follow the highest land).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mask_only: bool,
+    /// The node's Effect mask (see [`NodeSchema::effect_mask`]): the engine, not the node,
+    /// reads it, blending the node's Height outputs back towards the land it was given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effect_mask: bool,
 }
 
 impl PinSchema {
@@ -397,6 +401,7 @@ impl PinSchema {
             kind,
             optional: false,
             mask_only: false,
+            effect_mask: false,
         }
     }
     pub fn optional(name: &str, kind: DataKind) -> Self {
@@ -405,6 +410,7 @@ impl PinSchema {
             kind,
             optional: true,
             mask_only: false,
+            effect_mask: false,
         }
     }
     /// An optional input that takes a Mask and nothing else (see [`PinSchema::mask_only`]).
@@ -419,6 +425,12 @@ impl PinSchema {
         self.kind.accepts(from) && !(self.mask_only && from != DataKind::Mask)
     }
 }
+
+/// The name (and label) of a node's Effect mask input.
+pub const EFFECT_MASK_PIN: &str = "Effect mask";
+/// The line every node with an Effect mask adds to its help.
+pub const EFFECT_MASK_HELP: &str =
+    "Effect mask: white = the node acts, black = the land stays as it was.";
 
 /// How well the preview resolution predicts the build (PRD FR-S1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -492,6 +504,26 @@ impl NodeSchema {
     pub fn reach(mut self, m: f32) -> Self {
         self.reach_m = m;
         self
+    }
+    /// Give the node an optional Effect mask input, after all its own inputs (call it after
+    /// the last `input`). The engine blends each Height output back towards the node's first
+    /// Height input by the mask: white keeps what the node made, black the land it was given.
+    /// The node itself never sees the mask, and with nothing wired in it cooks as before.
+    pub fn effect_mask(mut self) -> Self {
+        self.inputs.push(PinSchema {
+            effect_mask: true,
+            ..PinSchema::optional(EFFECT_MASK_PIN, DataKind::Mask)
+        });
+        self.help = format!("{} {EFFECT_MASK_HELP}", self.help);
+        self
+    }
+    /// The index of the Effect mask input, if the node has one.
+    pub fn effect_mask_pin(&self) -> Option<usize> {
+        self.inputs.iter().position(|p| p.effect_mask)
+    }
+    /// The node's own inputs: all of them but the Effect mask, which comes last.
+    pub fn own_inputs(&self) -> usize {
+        self.effect_mask_pin().unwrap_or(self.inputs.len())
     }
 
     pub fn param_schema(&self, name: &str) -> Option<&ParamSchema> {

@@ -31,7 +31,6 @@ struct Uniforms {
     flags: [f32; 4],
     eye: [f32; 4],
     look: [f32; 4],
-    mask_col: [f32; 4],
 }
 
 /// One material layer in the shader's uniform block (`MatLayer` in terrain.wgsl).
@@ -259,8 +258,6 @@ pub struct ViewSettings {
     pub fog: f32,
     /// Show the material's real tiled textures; off shows each layer's mean colour.
     pub textured: bool,
-    /// The Mask view's colour (0..1), such as a painted layer's own colour.
-    pub mask_colour: [f32; 3],
 }
 
 impl Default for ViewSettings {
@@ -279,13 +276,9 @@ impl Default for ViewSettings {
             ambient_occlusion: true,
             fog: 0.000012,
             textured: true,
-            mask_colour: MASK_COLOUR,
         }
     }
 }
-
-/// The Mask view's usual colour.
-pub const MASK_COLOUR: [f32; 3] = [1.0, 0.85, 0.1];
 
 pub struct TerrainRenderer {
     pipeline: wgpu::RenderPipeline,
@@ -993,12 +986,6 @@ impl TerrainRenderer {
                 snow,
                 settings.shadows as u32 as f32,
                 settings.ambient_occlusion as u32 as f32,
-            ],
-            mask_col: [
-                settings.mask_colour[0],
-                settings.mask_colour[1],
-                settings.mask_colour[2],
-                0.0,
             ],
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));

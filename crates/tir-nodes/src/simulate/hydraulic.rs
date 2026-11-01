@@ -260,6 +260,7 @@ node!(
     ])
     .input(PinSchema::new("height", DataKind::Height))
     .input(PinSchema::optional("hardness", DataKind::Mask))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("deposits", DataKind::Mask))
     .output(PinSchema::new("flow", DataKind::Mask))
