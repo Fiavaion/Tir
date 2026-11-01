@@ -22,6 +22,11 @@
 //! disagree. None of the consumers (noise, Warp, Mountain) needs the direction of travel, so
 //! Direction is sign-free.
 //!
+//! **Wander** strays each line sideways from where it was drawn, as smooth irregular bends
+//! ([`tir_core::Path::wandered`]); the height, the mask, the direction and the splines sent to
+//! Unreal all come from that one wandered line ([`Style::curve`]). At 0 the line is exactly as
+//! drawn.
+//!
 //! Every pixel is sampled at its centre's world position with fixed arithmetic, so a 505²
 //! preview and an 8129² build agree where they overlap and every run gives the same bytes.
 
@@ -34,7 +39,7 @@ use std::sync::Arc;
 use tir_core::{
     CancelToken, CookCtx, CookError, CurveSample, DataKind, DirectionField, Extent, Field,
     NodeImpl, NodeSchema, PATHS_PARAM, ParamSchema, ParamValue, Params, Path, PinSchema, Registry,
-    Unit, Value,
+    Unit, Value, Wander,
 };
 
 pub const PATH: &str = "path";
@@ -167,6 +172,8 @@ pub struct Style {
     pub seed: u32,
     /// How far beyond the edge the Direction still holds, metres.
     pub falloff_m: f32,
+    /// How far the line may stray sideways from where it was drawn, metres.
+    pub wander_m: f32,
 }
 
 impl Style {
@@ -178,7 +185,18 @@ impl Style {
             roughness_size_m: p_f32(p, "roughness_size_m").max(1.0),
             seed: p_seed_or(p, "seed", 1),
             falloff_m: p_f32(p, "falloff_m").max(0.0),
+            wander_m: p_f32(p, "wander_m").max(0.0),
         }
+    }
+
+    /// The line `path` makes with this style: its curve, wandered by Wander. Everything a Path
+    /// makes (height, mask, direction, the splines sent to Unreal) is built from this.
+    pub fn curve(&self, path: &Path) -> Vec<CurveSample> {
+        path.wandered(Wander {
+            amount_m: self.wander_m,
+            // Its own stream of the node's Seed, apart from the roughness.
+            seed: tir_core::hash::hash_u32(self.seed ^ 0x5741_4e44),
+        })
     }
 
     /// The edge actually used for half-width `hw`.
@@ -340,7 +358,7 @@ impl Pieces {
     pub fn new(paths: &[Path], style: &Style) -> Pieces {
         let mut pieces = Vec::new();
         for p in paths {
-            let c = p.curve();
+            let c = style.curve(p);
             match c.len() {
                 0 => {}
                 1 => pieces.push(Piece { a: c[0], b: c[0] }),
@@ -386,7 +404,12 @@ node!(
         "trail",
         "route",
         "draw",
-        "polyline"
+        "polyline",
+        "meander",
+        "wiggle",
+        "deviation",
+        "wobble",
+        "bends"
     ])
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("mask", DataKind::Mask))
@@ -433,6 +456,15 @@ node!(
         )
         .log()
     )
+    .param(ParamSchema::float(
+        "wander_m",
+        "Wander",
+        "How far the line may stray to either side of where you drew it, in natural bends; 0 keeps it exactly as drawn.",
+        Unit::Metres,
+        0.0,
+        500.0,
+        0.0
+    ))
     .param(ParamSchema::seed("seed"))
     .param(ParamSchema::float(
         "falloff_m",
@@ -647,6 +679,7 @@ mod tests {
             roughness_size_m: 400.0,
             seed: 1,
             falloff_m: 800.0,
+            wander_m: 0.0,
         }
     }
 
@@ -726,6 +759,7 @@ mod tests {
                 roughness_size_m: size,
                 seed: 7,
                 falloff_m: falloff,
+                wander_m: 0.0,
             };
             let paths = long_paths(3, 20000.0, width);
             let cancel = CancelToken::new();
@@ -762,6 +796,7 @@ mod tests {
                 roughness_size_m: rsize,
                 seed: 1,
                 falloff_m: 800.0,
+                wander_m: 0.0,
             };
             let _ = rasterise(&paths, &st, 1009, 1009, e);
             let t = std::time::Instant::now();
@@ -1290,5 +1325,239 @@ mod tests {
         // A cancelled cook stops.
         cancel.cancel();
         assert!(imp.cook(&ctx, &[], &p).is_err());
+    }
+
+    fn wandered(wander_m: f32, seed: u32) -> Style {
+        Style {
+            wander_m,
+            seed,
+            ..style(Profile::Channel, 0.0)
+        }
+    }
+
+    /// A straight line 10 km long, drawn west to east along y = 5000.
+    fn straight() -> Path {
+        path(&[[0.0, 5000.0], [10_000.0, 5000.0]], 80.0, 5.0)
+    }
+
+    /// How far each sample of `line` lies north of y = 5000.
+    fn offsets(line: &[CurveSample]) -> Vec<f32> {
+        line.iter().map(|c| c.pos[1] - 5000.0).collect()
+    }
+
+    #[test]
+    fn wander_0_is_the_line_as_drawn() {
+        let reg = crate::registry();
+        let mut p = reg.schema(PATH).unwrap().default_params();
+        assert_eq!(p["wander_m"].as_f32(), 0.0);
+        assert_eq!(Style::from_params(&p).wander_m, 0.0);
+        for seed in [1, 2, 77] {
+            for path in s_paths().iter().chain([&straight()]) {
+                assert_eq!(wandered(0.0, seed).curve(path), path.curve());
+            }
+        }
+        // A negative wander from a hand-edited file is none.
+        p.insert("wander_m".into(), ParamValue::Float(-50.0));
+        assert_eq!(Style::from_params(&p).wander_m, 0.0);
+    }
+
+    #[test]
+    fn a_wandered_line_keeps_its_ends_where_they_were_drawn() {
+        for (w, seed) in [(10.0, 1), (150.0, 2), (500.0, 3), (500.0, 99)] {
+            for path in s_paths().iter().take(1).chain([&straight()]) {
+                let (drawn, line) = (path.curve(), wandered(w, seed).curve(path));
+                assert_eq!(line[0].pos, drawn[0].pos, "{w} {seed}");
+                assert_eq!(line.last().unwrap().pos, drawn.last().unwrap().pos);
+                // It does stray in between.
+                let strays = line.iter().any(|a| {
+                    drawn
+                        .iter()
+                        .all(|b| (a.pos[0] - b.pos[0]).hypot(a.pos[1] - b.pos[1]) > 0.1 * w)
+                });
+                assert!(strays, "{w} {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_line_strays_about_as_far_as_wander_says() {
+        let mut share = Vec::new();
+        for w in [25.0, 50.0, 100.0, 200.0, 400.0] {
+            // Over many seeds the farthest the line strays is close to Wander, never far over.
+            let far: Vec<f32> = (1..=12)
+                .map(|seed| {
+                    offsets(&wandered(w, seed).curve(&straight()))
+                        .iter()
+                        .fold(0.0f32, |m, v| m.max(v.abs()))
+                })
+                .collect();
+            let most = far.iter().cloned().fold(0.0f32, f32::max);
+            let mean = far.iter().sum::<f32>() / far.len() as f32;
+            eprintln!("{w} m: farthest {most:.0} m, mean farthest {mean:.0} m");
+            assert!(most <= 1.25 * w, "{w} m: strays {most} m");
+            assert!(mean >= 0.6 * w, "{w} m: strays only {mean} m on average");
+            share.push(mean / w);
+        }
+        // In proportion: about the same share of Wander at every setting.
+        let (lo, hi) = share
+            .iter()
+            .fold((f32::INFINITY, 0.0f32), |(l, h), v| (l.min(*v), h.max(*v)));
+        assert!(hi - lo < 0.25, "{share:?}");
+    }
+
+    #[test]
+    fn wander_bends_are_smooth_and_irregular() {
+        for (w, seed) in [(50.0, 1), (150.0, 5), (400.0, 9)] {
+            // 40 km long, so even the largest wander has a dozen bends to compare.
+            let long = path(&[[0.0, 5000.0], [40_000.0, 5000.0]], 80.0, 5.0);
+            let line = wandered(w, seed).curve(&long);
+            let off = offsets(&line);
+            // Never more than 50° off the drawn line, and no kinks: nowhere does it turn on a
+            // radius tighter than a third of its Wander.
+            let steepest = line.iter().map(|c| c.tangent[0]).fold(1.0f32, f32::min);
+            let tightest = line
+                .windows(2)
+                .map(|p| {
+                    let dot = p[0].tangent[0] * p[1].tangent[0] + p[0].tangent[1] * p[1].tangent[1];
+                    (p[1].s_m - p[0].s_m) / dot.clamp(-1.0, 1.0).acos().max(1e-9)
+                })
+                .fold(f32::INFINITY, f32::min);
+            eprintln!(
+                "{w} m: steepest {:.0}°, tightest radius {tightest:.0} m",
+                steepest.acos().to_degrees()
+            );
+            assert!(steepest > 50f32.to_radians().cos(), "{w}: {steepest}");
+            assert!(tightest > 0.3 * w, "{w}: turns on a {tightest} m radius");
+            // Bends of different lengths: the distances between crossings of the drawn line
+            // vary, unlike a sine wave's.
+            let cross: Vec<f32> = off
+                .windows(2)
+                .enumerate()
+                .filter(|(_, p)| (p[0] < 0.0) != (p[1] < 0.0))
+                .map(|(i, _)| line[i].pos[0])
+                .filter(|x| (500.0..39_500.0).contains(x))
+                .collect();
+            let gaps: Vec<f32> = cross.windows(2).map(|c| c[1] - c[0]).collect();
+            assert!(gaps.len() >= 3, "{w}: only {} bends", gaps.len() + 1);
+            let (lo, hi) = gaps
+                .iter()
+                .fold((f32::INFINITY, 0.0f32), |(l, h), v| (l.min(*v), h.max(*v)));
+            assert!(hi > 1.5 * lo, "{w}: bends {gaps:?}");
+            // And of different sizes: the farthest each bend strays varies too.
+            let apex: Vec<f32> = cross
+                .windows(2)
+                .map(|c| {
+                    line.iter()
+                        .zip(&off)
+                        .filter(|(p, _)| p.pos[0] > c[0] && p.pos[0] < c[1])
+                        .fold(0.0f32, |m, (_, o)| m.max(o.abs()))
+                })
+                .collect();
+            let (small, big) = apex
+                .iter()
+                .fold((f32::INFINITY, 0.0f32), |(l, h), v| (l.min(*v), h.max(*v)));
+            assert!(big > 1.25 * small, "{w}: swings {apex:?}");
+            // Longer bends for a larger wander: several times as long as they are wide.
+            let mean = gaps.iter().sum::<f32>() / gaps.len() as f32;
+            eprintln!(
+                "{w} m: {} bends, mean {mean:.0} m, {lo:.0}..{hi:.0} m",
+                gaps.len()
+            );
+            assert!(mean > 2.0 * w && mean < 12.0 * w, "{w}: mean bend {mean} m");
+        }
+    }
+
+    #[test]
+    fn the_same_seed_wanders_the_same_way_and_another_seed_another() {
+        let a = wandered(200.0, 4).curve(&straight());
+        assert_eq!(wandered(200.0, 4).curve(&straight()), a);
+        let b = wandered(200.0, 5).curve(&straight());
+        let apart = a
+            .iter()
+            .zip(&b)
+            .map(|(p, q)| (p.pos[1] - q.pos[1]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(apart > 100.0, "{apart}");
+    }
+
+    #[test]
+    fn a_wandered_path_is_the_same_at_any_tile_size_or_thread_count() {
+        let st = Style {
+            wander_m: 300.0,
+            ..style(Profile::Plateau, 0.5)
+        };
+        let e = Extent::square(4096.0);
+        let (whole, wm, wd) = rasterise(&s_paths(), &st, 512, 512, e);
+        assert_ne!(
+            bits(&whole),
+            bits(
+                &rasterise(
+                    &s_paths(),
+                    &Style {
+                        wander_m: 0.0,
+                        ..st
+                    },
+                    512,
+                    512,
+                    e
+                )
+                .0
+            )
+        );
+        let tile = Extent {
+            origin_m: [1024.0, 1024.0],
+            size_m: [2048.0, 2048.0],
+        };
+        let (part, pm, _) = rasterise(&s_paths(), &st, 256, 256, tile);
+        for y in 0..256 {
+            for x in 0..256 {
+                assert_eq!(part.get(x, y), whole.get(x + 128, y + 128), "({x}, {y})");
+                assert_eq!(pm.get(x, y), wm.get(x + 128, y + 128), "({x}, {y})");
+            }
+        }
+        let one = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+            .install(|| rasterise(&s_paths(), &st, 512, 512, e));
+        assert_eq!(bits(&one.0), bits(&whole));
+        assert_eq!(bits(&one.1), bits(&wm));
+        assert_eq!(dbits(&one.2), dbits(&wd));
+    }
+
+    #[test]
+    fn the_mask_and_the_shape_follow_the_wandered_line() {
+        let e = Extent::square(10_000.0);
+        // The seed whose line strays farthest, so the drawn line is outside the mask somewhere.
+        let far = |st: &Style| {
+            offsets(&st.curve(&straight()))
+                .iter()
+                .fold(0.0f32, |m, v| m.max(v.abs()))
+        };
+        let st = (1..=8)
+            .map(|seed| wandered(400.0, seed))
+            .max_by(|a, b| far(a).total_cmp(&far(b)))
+            .unwrap();
+        let line = st.curve(&straight());
+        let (h, m, d) = rasterise(&[straight()], &st, 1000, 1000, e);
+        let (mut on, mut off_drawn) = (0, 0);
+        for c in line
+            .iter()
+            .filter(|c| c.pos[0] > 500.0 && c.pos[0] < 9500.0)
+        {
+            // On the wandered line: the mask is solid and the channel is cut its full depth.
+            assert!(m.sample_world(c.pos[0], c.pos[1]) > 0.99, "{:?}", c.pos);
+            assert!(h.sample_world(c.pos[0], c.pos[1]) < -4.9, "{:?}", c.pos);
+            on += 1;
+            // Where the line has strayed far, the drawn line itself is outside the mask.
+            if (c.pos[1] - 5000.0).abs() > 300.0 {
+                assert_eq!(m.sample_world(c.pos[0], 5000.0), 0.0, "{:?}", c.pos);
+                off_drawn += 1;
+            }
+            // Direction runs along the wandered line.
+            let a = d.at_world(c.pos[0], c.pos[1]);
+            assert!(along(a, c.tangent) > 0.95, "{a:?} vs {:?}", c.tangent);
+        }
+        assert!(on > 100 && off_drawn > 10, "{on} {off_drawn}");
     }
 }

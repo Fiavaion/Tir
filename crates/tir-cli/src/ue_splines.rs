@@ -43,8 +43,8 @@ fn shaping(graph: &Graph, reg: &Registry, result: NodeId) -> BTreeSet<NodeId> {
 }
 
 /// Each drawn path of every Path node that shapes `result`, in graph order, with its id
-/// (`n<node>-p<index>`) and its node's edge softness.
-fn wired<'g>(graph: &'g Graph, reg: &Registry, result: NodeId) -> Vec<(String, &'g Path, f32)> {
+/// (`n<node>-p<index>`) and its node's style (whose Wander and edge softness the spline takes).
+fn wired<'g>(graph: &'g Graph, reg: &Registry, result: NodeId) -> Vec<(String, &'g Path, Style)> {
     let keep = shaping(graph, reg, result);
     let mut out = Vec::new();
     for id in graph.ancestors_topo(result) {
@@ -55,9 +55,9 @@ fn wired<'g>(graph: &'g Graph, reg: &Registry, result: NodeId) -> Vec<(String, &
         let Some(list) = n.params.get(PATHS_PARAM).and_then(ParamValue::paths) else {
             continue;
         };
-        let falloff = Style::from_params(&n.params).edge_m;
+        let style = Style::from_params(&n.params);
         for (i, p) in list.iter().enumerate() {
-            out.push((format!("n{}-p{i}", id.0), p, falloff));
+            out.push((format!("n{}-p{i}", id.0), p, style));
         }
     }
     out
@@ -75,8 +75,10 @@ pub fn wired_paths(
     vertices: u32,
 ) -> (Vec<tir_ue::SplinePath>, Vec<String>) {
     let (mut out, mut warnings, mut total) = (Vec::new(), Vec::new(), 0);
-    for (id, p, falloff) in wired(graph, reg, result) {
-        let Some(s) = tir_ue::spline_path(id, p, falloff, height, vertices) else {
+    for (id, p, style) in wired(graph, reg, result) {
+        let curve = style.curve(p);
+        let Some(s) = tir_ue::spline_path(id, &p.name, &curve, style.edge_m, height, vertices)
+        else {
             continue;
         };
         if total + s.points.len() > tir_ue::MAX_SPLINE_POINTS {

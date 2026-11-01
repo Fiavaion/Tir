@@ -87,6 +87,7 @@ A **Path** node holds lines you draw on the terrain: "make a range run along her
 - Choose Path (P), then click the terrain to add points. A click on the line puts a new point into it.
 - Drag a point to move it. **Alt + click** a point deletes it.
 - The panel at the top left picks, adds, renames and deletes paths, and sets the chosen point's **Width** and **Height** in metres.
+- **Wander** lets the line stray from where you drew it, in natural bends, up to about that many metres to either side; each **Seed** bends it a different way. At 0 the line is exactly as drawn. The ends stay where you put them, and everything the Path makes follows the wandered line, including the splines sent to Unreal.
 
 A Path has three outputs:
 

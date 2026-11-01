@@ -17,7 +17,7 @@
 //!   (`ue.scale`), as it does for the rest of the sidecar ([`spline_point_cm`]).
 
 use serde::{Deserialize, Serialize};
-use tir_core::{Field, Path};
+use tir_core::{CurveSample, Field};
 
 /// Control points are the drawn points plus curve samples at least this far apart between them,
 /// metres, so the spline follows Tír's curve and the ground under it.
@@ -59,17 +59,18 @@ pub struct SplinePoint {
     pub dir: [f32; 3],
 }
 
-/// The spline data for one drawn path over the final terrain `height`, sent as a height image
-/// `vertices` texels wide, or `None` for a path with fewer than two distinct points (nothing for
-/// a spline to join).
+/// The spline data for one drawn path called `name`, along `c` (the line its Path node
+/// makes, wander and all), over the final terrain `height`, sent as a height image `vertices`
+/// texels wide, or `None` for a path with fewer than two distinct points (nothing for a spline
+/// to join).
 pub fn spline_path(
     id: String,
-    path: &Path,
+    name: &str,
+    c: &[CurveSample],
     falloff_m: f32,
     height: &Field,
     vertices: u32,
 ) -> Option<SplinePath> {
-    let c = path.curve();
     if c.len() < 2 {
         return None;
     }
@@ -108,7 +109,7 @@ pub fn spline_path(
         .collect();
     Some(SplinePath {
         id,
-        name: path.name.clone(),
+        name: name.into(),
         falloff_m,
         points,
     })
@@ -146,7 +147,7 @@ the path into the heights. Sending again replaces them.\n"
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tir_core::{Extent, PathPoint};
+    use tir_core::{Extent, Path, PathPoint};
 
     /// A tilted plane over a terrain whose corner is not at the world origin.
     fn terrain() -> Field {
@@ -201,7 +202,7 @@ mod tests {
     #[test]
     fn points_are_in_the_landscape_frame_on_the_ground() {
         let h = terrain();
-        let s = spline_path("n1-p0".into(), &road(), 250.0, &h, N).unwrap();
+        let s = spline_path("n1-p0".into(), "Ridge Road", &road().curve(), 250.0, &h, N).unwrap();
         assert_eq!((s.id.as_str(), s.name.as_str()), ("n1-p0", "Ridge Road"));
         let (first, end) = (s.points[0], *s.points.last().unwrap());
         // Relative to the terrain's corner, not the world origin, in the landscape's frame.
@@ -243,15 +244,17 @@ mod tests {
         // The same path gives the same bytes every time.
         assert_eq!(
             serde_json::to_string(&s).unwrap(),
-            serde_json::to_string(&spline_path("n1-p0".into(), &road(), 250.0, &h, N).unwrap())
-                .unwrap()
+            serde_json::to_string(
+                &spline_path("n1-p0".into(), "Ridge Road", &road().curve(), 250.0, &h, N).unwrap()
+            )
+            .unwrap()
         );
     }
 
     #[test]
     fn size_in_unreal_scales_the_points_from_the_landscape_corner() {
         let h = terrain();
-        let s = spline_path("n1-p0".into(), &road(), 250.0, &h, N).unwrap();
+        let s = spline_path("n1-p0".into(), "Ridge Road", &road().curve(), 250.0, &h, N).unwrap();
         let p = s.points[0];
         let corner = [-25_000.0, 40_000.0];
         let real = spline_point_cm(&p, 1.0, corner);
@@ -269,12 +272,12 @@ mod tests {
         let h = terrain();
         let mut p = road();
         p.points.truncate(1);
-        assert!(spline_path("a".into(), &p, 0.0, &h, N).is_none());
+        assert!(spline_path("a".into(), &p.name, &p.curve(), 0.0, &h, N).is_none());
         p.points.clear();
-        assert!(spline_path("a".into(), &p, 0.0, &h, N).is_none());
+        assert!(spline_path("a".into(), &p.name, &p.curve(), 0.0, &h, N).is_none());
         // Two points on top of one another are one.
         p.points = vec![PathPoint::new([1500.0, 0.0], 20.0, 5.0); 2];
-        assert!(spline_path("a".into(), &p, 0.0, &h, N).is_none());
+        assert!(spline_path("a".into(), &p.name, &p.curve(), 0.0, &h, N).is_none());
     }
 
     /// `tir_import.py` reads Tír's own spline data (scaled for Size in Unreal, placed from the
@@ -284,7 +287,15 @@ mod tests {
     fn python_reads_the_spline_data() {
         let d = std::env::temp_dir().join(format!("tir_ue_spl_{}", std::process::id()));
         crate::write_python_fallback(&d).unwrap();
-        let mut s = spline_path("n1-p0".into(), &road(), 250.0, &terrain(), N).unwrap();
+        let mut s = spline_path(
+            "n1-p0".into(),
+            "Ridge Road",
+            &road().curve(),
+            250.0,
+            &terrain(),
+            N,
+        )
+        .unwrap();
         s.name = "Ridge \"Road\"\nEnd Map".into();
         let json = serde_json::to_string(&vec![s.clone()]).unwrap();
         let p = s.points[1];
@@ -406,7 +417,15 @@ print("ok")
     #[test]
     fn the_cheat_sheet_says_splines_are_guides() {
         assert!(splines_section(&[]).is_empty());
-        let s = spline_path("n1-p0".into(), &road(), 250.0, &terrain(), N).unwrap();
+        let s = spline_path(
+            "n1-p0".into(),
+            "Ridge Road",
+            &road().curve(),
+            250.0,
+            &terrain(),
+            N,
+        )
+        .unwrap();
         let text = splines_section(&[s]);
         assert!(text.contains("**Ridge Road**") && text.contains("guides"));
         assert!(text.contains("do not shape or paint the ground"));

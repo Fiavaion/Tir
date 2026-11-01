@@ -170,6 +170,62 @@ fn wired_paths_go_as_splines_on_the_ground_in_the_landscape_frame() {
     assert_eq!(ue["spline_meshes"], serde_json::Value::Bool(true));
 }
 
+/// With Wander, the spline follows the wandered line the terrain was carved along, not the
+/// line as drawn: every control point lies on the Path's wandered curve, the ends stay on the
+/// drawn ends, and in between the spline strays from the drawn line as the carving does.
+#[test]
+fn a_wandered_path_goes_as_a_spline_along_the_wandered_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut g, path) = graph(true);
+    let params = &mut g.nodes.get_mut(&path).unwrap().params;
+    params.insert("wander_m".into(), ParamValue::Float(200.0));
+    params.insert("seed".into(), ParamValue::Int(3));
+    let style = tir_nodes::path::Style::from_params(&g.nodes[&path].params);
+    let (drawn, line) = (road().curve(), style.curve(&road()));
+    let (_, ue) = build(&project(g.clone(), 1.0), &tmp.path().join("w"));
+    let imp: tir_ue::UeImport = serde_json::from_value(ue).unwrap();
+    let s = &imp.paths[0];
+    let (ox, oy) = (EXTENT.origin_m[0], EXTENT.origin_m[1]);
+    let l = |p: [f32; 2]| [land(p[0], ox), land(p[1], oy)];
+    // Metres from the nearest sample of `curve`, in the landscape frame.
+    let gap = |q: [f32; 2], curve: &[tir_core::CurveSample]| {
+        curve
+            .iter()
+            .map(|c| {
+                let p = l(c.pos);
+                (p[0] - q[0]).hypot(p[1] - q[1])
+            })
+            .fold(f32::INFINITY, f32::min)
+    };
+    assert!(near(s.points[0].pos_m, l(drawn[0].pos)));
+    assert!(near(
+        s.points.last().unwrap().pos_m,
+        l(drawn.last().unwrap().pos)
+    ));
+    for q in &s.points {
+        assert!(
+            gap(q.pos_m, &line) < 1e-2,
+            "{:?} is off the wandered line",
+            q.pos_m
+        );
+    }
+    let strays = s
+        .points
+        .iter()
+        .map(|q| gap(q.pos_m, &drawn))
+        .fold(0.0f32, f32::max);
+    assert!(
+        strays > 60.0,
+        "the spline keeps to the drawn line: {strays} m"
+    );
+    // And Wander 0 sends the drawn line, as before.
+    let unwandered = tir_nodes::path::Style {
+        wander_m: 0.0,
+        ..style
+    };
+    assert_eq!(unwandered.curve(&road()), drawn);
+}
+
 #[test]
 fn bypassed_or_unwired_paths_send_nothing_and_write_no_key() {
     let tmp = tempfile::tempdir().unwrap();
