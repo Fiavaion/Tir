@@ -108,6 +108,46 @@ pub(crate) fn rss_bytes() -> Option<u64> {
     None
 }
 
+/// An Objective-C autorelease pool, drained when this is dropped. In the app, AppKit drains one
+/// on the main thread every event-loop turn; this test's thread stands in for the main thread
+/// and has none, so each frame gets its own. Without it the objects Metal autoreleases for each
+/// submit (a command buffer's resource list, 48 KB, and its shared memory) are never freed, and
+/// the soak "leaks" about 4 MB a minute that the app does not. (The cook thread needs none:
+/// with a pool there too, the counts were the same.)
+struct AutoreleasePool {
+    #[cfg(target_os = "macos")]
+    token: *mut std::ffi::c_void,
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_autoreleasePoolPush() -> *mut std::ffi::c_void;
+    fn objc_autoreleasePoolPop(token: *mut std::ffi::c_void);
+}
+
+impl AutoreleasePool {
+    fn new() -> Self {
+        AutoreleasePool {
+            // SAFETY: pushing a pool has no preconditions; the token is popped once, on drop,
+            // on this thread (a raw pointer field keeps the type off other threads).
+            #[cfg(target_os = "macos")]
+            token: unsafe { objc_autoreleasePoolPush() },
+        }
+    }
+}
+
+impl Drop for AutoreleasePool {
+    fn drop(&mut self) {
+        // SAFETY: the token came from objc_autoreleasePoolPush on this thread, and pools are
+        // popped in reverse order of pushing because each lives in one scope.
+        #[cfg(target_os = "macos")]
+        unsafe {
+            objc_autoreleasePoolPop(self.token)
+        };
+    }
+}
+
 /// Panics on the cook worker's thread: the thread dies quietly, so they are counted here.
 static COOK_PANICS: AtomicUsize = AtomicUsize::new(0);
 
@@ -262,7 +302,7 @@ impl Report {
              longest wait for a cook {:.1} s; cook-thread panics {}\n\
              soak: RSS start {first:.0} MB, min {min:.0} MB, last sample {last:.0} MB; after the \
              warm-up: first quarter {base:.0} MB, peak {peak:.0} MB, last quarter {end:.0} MB \
-             (medians); growth {growth:.0} MB (limit {:.0} MB)\n\
+             (medians); growth {growth:.0} MB (limit {:.0} MB)\n\\n\
              soak: max undo depth {}, max log length {}, max egui textures {}, \
              max cook cache {:.0} MB of {:.0} MB ({cache_note})",
             ran / 60.0,
@@ -305,6 +345,7 @@ impl Driver {
     /// to (and freed from) the egui renderer on the device.
     fn frame(&mut self) {
         let began = Instant::now();
+        let _pool = AutoreleasePool::new();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

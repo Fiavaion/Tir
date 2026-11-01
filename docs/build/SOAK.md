@@ -6,6 +6,8 @@ PRD M6 asks for "a 2-hour session of continuous slider edits with no leak above 
 
 Samples are taken only after the cook has finished, because a single reading taken mid-cook swings by a few hundred MB. Growth is the median of the last quarter of the samples after the warm-up, minus the median of the first quarter. A leak shifts the whole level, so it shows up in the medians. The peak is reported as well.
 
+On macOS, each soak frame runs inside its own Objective-C autorelease pool, as AppKit gives the main thread every event-loop turn. Without that pool, the objects Metal autoreleases for each submit were never freed on the test thread. That showed up as roughly 4 MB a minute of growth that the app does not have: `heap` counted `MTLResourceList` going from 136 to 2734 over 21 minutes, with IOAccelerator regions growing alongside. The cook thread needs no pool of its own; the counts were flat with or without one.
+
 The test uses the test build's own Tír folder in the system temp folder, and the Scenes are built into a temp folder of their own. It never touches `~/Documents/Tir`.
 
 | Run | Length | Warm-up | Limit | When |
