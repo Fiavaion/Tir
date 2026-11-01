@@ -57,8 +57,9 @@ class Landscape:
         return True
 
 
-# What the export reads: "terrain" (heights vary with position), "flat" (one value everywhere) or "compiling"
-# (all zero, Unreal's black placeholder, until the stub's finish_all_asset_compilation runs).
+# What the export reads: "terrain" (heights vary with position), "flat" (one value everywhere), "hole" (terrain
+# with a zero at the centre sample, ground at the bottom of the range) or "compiling" (all zero, Unreal's black
+# placeholder, until the stub's finish_all_asset_compilation runs).
 EXPORT = {"mode": "terrain", "compiled": True, "waits": 0, "exports": 0}
 
 
@@ -80,6 +81,8 @@ class Rendering:
         if mode == "flat":
             return types.SimpleNamespace(r=0.5, g=0.25)
         if mode == "compiling" and not EXPORT["compiled"]:
+            return types.SimpleNamespace(r=0.0, g=0.0)
+        if mode == "hole" and abs(u - 0.5) < 0.01 and abs(v - 0.5) < 0.01:
             return types.SimpleNamespace(r=0.0, g=0.0)
         return types.SimpleNamespace(r=0.25 + 0.5 * u, g=v)
 
@@ -161,6 +164,10 @@ push(20, 0.25)
 info, side = pull(20)
 check("a new push records the scale now", LAND.props["tags"][-1] == "TirScaleAtPush=406.4,406.4,107.4" and
       side["size_in_unreal_axes"] == [0.25] * 3 and info["warnings"] == [])
+# Even a slight rescale on one axis (1.0001x up) moves the landscape under the patch: warned.
+LAND.scale = (406.4, 406.4, 107.4 * 1.0001)
+check("a slight rescale on one axis warns", pull(20)[0]["warnings"] == [b.RESCALED_WARNING])
+LAND.scale = (406.4, 406.4, 107.4)
 # An unreadable scale record leaves the pushed factor as it is.
 LAND.props["tags"] = ["TirSizeInUnreal=0.25", "TirScaleAtPush=1,0,1"]
 check("bad scale record ignored", b.size_in_unreal_now(LAND) == (0.25, [0.25] * 3))
@@ -201,6 +208,12 @@ EXPORT.update(mode="flat", exports=0)
 info = b.export_landscape(folder, {"seq": 6, "res": 505})
 check("uniform non-zero export ok", info["ok"] and EXPORT["exports"] == 1 and
       os.path.exists(os.path.join(folder, "pull", "landscape.exr")))
+
+# 7a. Zero at the centre and heights elsewhere is a real landscape (ground at the bottom of the range), not the
+# placeholder: pulled first time.
+EXPORT.update(mode="hole", exports=0)
+info = b.export_landscape(folder, {"seq": 8, "res": 505})
+check("zero at the centre only is ok", info["ok"] and EXPORT["exports"] == 1)
 
 # 8. An all-zero export (Unreal's placeholder, textures that never finish compiling) is never acknowledged ok:
 # retried, then failed in plain words, with no landscape left in pull/ for Tir to decode.

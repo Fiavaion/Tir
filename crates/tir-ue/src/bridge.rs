@@ -199,6 +199,11 @@ pub fn bridge_dir(layer: &str) -> PathBuf {
     let root = std::env::var("TIR_BRIDGE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| default_bridge_root());
+    bridge_dir_in(&root, layer)
+}
+
+/// The layer's folder under the bridge folder `root`.
+pub fn bridge_dir_in(root: &Path, layer: &str) -> PathBuf {
     let slug: String = layer
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '-' })

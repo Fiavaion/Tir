@@ -82,7 +82,8 @@ echo "$BEFORE"
 need '"ok": true' "$TIR_BRIDGE/ack.json"
 need '"ok": true' "$TIR_BRIDGE/pull-ack.json"
 need '"ok": true' "$TIR_BRIDGE/layer-check.json"
-# Pushed smaller, pulled back at the project's real width.
+# Pulled back at the project's real width at any size (pushed smaller, also scaled back and said so).
+case "$BEFORE" in *"over $REAL_M m"*) ;; *) echo "FAILED: the pull before saving is not $REAL_M m across"; exit 1;; esac
 if [ -n "$TIR_UE_SCALE" ]; then at_real_size "$BEFORE" "sent at" "the pull before saving"; fi
 rm -f "$TIR_BRIDGE/pull-ack.json"
 rm -rf "$TIR_BRIDGE/pull-reopened"
