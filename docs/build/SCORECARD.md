@@ -61,5 +61,8 @@
 | Unreal splines + road meshes | delegated-implement, Opus 5.5, med | multi-file plus UE runs | — | 2 verify rounds; lead fixed the half-cell grid (`height.w`) | actor names ≥20 chars fail silently in UE; agent's CI total (437) came from a truncated log, real 506 |
 | AI plan | self | architecture decision | high | written to docs/build/AI-PLAN.md | tir-ai home, MCP last, local by default |
 | Final gate + notarise | self | | low | CI 524 passed; UE bridge and spline tests pass; notarised from 689b364 | one flaky materials test, passed on rerun |
+| Soak test harness (M6) | delegated-implement, Opus 5.5, med | bounded slice, long runs | — | passed; 2-hour soak 198 MB against 200 MB limit | 2 corrections: harness-only Metal autorelease leak (pool per frame), sampling metric |
+| Hand-over docs (STATUS, WINDOWS, README, SOAK) | delegated-implement, Sonnet 5.5, low | prose only, facts specified | — | done | |
+| Final merge + CI (1 Nov) | self | | low | merged to main; totals in STATUS.md | |
 
 **Debrief.** Lead kept the crash diagnosis, the AI plan and the grid fix; implement agents built each slice and verify reviewed each. Verify kept finding real defects, including one the agent's own fix introduced (wrong grid size), so keep a mutant check on coordinate fixes. Never trust an agent's summed test count; re-read the log. No Fable calls.

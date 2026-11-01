@@ -31,4 +31,4 @@ $env:TIR_SOAK_MINUTES = "120"
 cargo test -p tir-ui --lib soak::full_soak -- --ignored --nocapture 2>&1 | Tee-Object soak.log
 ```
 
-For a quick check, run the short version alone with `cargo test -p tir-ui --lib soak::short_soak -- --nocapture`. The test profile is optimised, so you don't need `--release`. Without a wgpu adapter, both tests print a line and skip.
+`pwsh scripts/ci.ps1` already runs the short soak as part of the normal tests. For a quick check, run the short version alone with `cargo test -p tir-ui --lib soak::short_soak -- --nocapture`. The test profile is optimised, so you don't need `--release`. Without a wgpu adapter, both tests print a line and skip.

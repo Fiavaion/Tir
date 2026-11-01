@@ -101,7 +101,8 @@ Pull before working on either machine and push when done; `main` is the shared b
    - Windows needs an `.ico` and a version resource, an installer (MSI via WiX, or a zip), and code signing if the school requires it;
    - FR-H2 in PRD.md.
 7. **Unix-only tests:** the symlink-escape and permissions tests are `cfg(unix)` (`crates/tir-nodes/src/util.rs`, `crates/tir-cli/src/materials.rs`, `crates/tir-ui/src/presets.rs`). Add Windows equivalents, using junctions or `std::os::windows::fs::symlink_file` with Developer Mode on.
-8. **Later, from the PRD:**
+8. **Soak test:** the 2-hour memory soak is in [SOAK.md](SOAK.md) (PowerShell command under "Windows"). `pwsh scripts/ci.ps1` already runs the short 90 s version. The 200 MB gate was only proven on Metal (198 MB); expect different numbers on Windows and check them.
+9. **Later, from the PRD:**
    - the CUDA backend (M5): optional, since wgpu already runs on NVIDIA;
    - the Mac → Windows LAN push for Unreal (FR-U10).
 

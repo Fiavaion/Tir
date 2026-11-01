@@ -1,12 +1,14 @@
 # Tír
 
-Tír is an open-source, node-based terrain generator written in Rust. It is built for students, on Apple Silicon Macs and Windows PCs. You shape a landscape with a few sliders, or open the node graph behind it to see and change how it is made. The terrain can be sent to an Unreal Engine 5.8 Landscape. Everything runs on your Mac: no accounts, no telemetry, no internet needed.
+Tír is an open-source, node-based terrain generator written in Rust. It is built for students, on Apple Silicon Macs and Windows PCs. You shape a landscape with a few sliders, or open the node graph behind it to see and change how it is made. The terrain can be sent to an Unreal Engine 5.8 Landscape. Everything runs on your computer: no accounts, no telemetry, no internet needed.
 
 ![Alpine massif, one of the shipped Scenes](scenes/thumbs/alpine-massif.jpg)
 
 ## Install
 
-Open the `Tir-<version>-arm64.dmg` you were given and drag **Tír** onto **Applications**. The app is signed and notarised. It needs an Apple Silicon Mac. Tír keeps its files in `Documents/Tir`.
+On a Mac: open the `Tir-<version>-arm64.dmg` you were given and drag **Tír** onto **Applications**. The app is signed and notarised. It needs an Apple Silicon Mac.
+
+On Windows there is no installer yet. Build from source (see below). Tír keeps its files in `Documents/Tir` on both systems.
 
 ## Command line
 
