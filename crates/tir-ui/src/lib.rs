@@ -810,6 +810,11 @@ impl TirApp {
             "Tír needs a graphics card that supports Metal/wgpu, but none was found. \
              Update macOS or try another Mac.",
         )?;
+        Ok(Self::with_render_state(rs))
+    }
+
+    /// The app on `rs`'s device (eframe's, or a test's own).
+    fn with_render_state(rs: &egui_wgpu::RenderState) -> Self {
         let registry = tir_nodes::shared_registry();
         let gpu = tir_hal::GpuBackend::from_device(
             rs.device.clone(),
@@ -898,7 +903,7 @@ impl TirApp {
             }
             _ => {}
         }
-        Ok(app)
+        app
     }
 
     fn request_cook(&mut self) {
@@ -2359,4 +2364,39 @@ pub(crate) mod glyph_tests {
         let found: Vec<char> = literal_chars(src).into_iter().map(|(c, _)| c).collect();
         assert_eq!(found, vec!['\u{25B8}', '\u{25C9}']);
     }
+}
+
+/// The whole app on a headless wgpu device of its own, for tests of its wiring (the picker,
+/// replacing the project). `None` when there is no adapter (CI containers); on the Mac it must
+/// be `Some`. It uses this test run's own Tír folder ([`tir_home`]).
+#[cfg(test)]
+pub(crate) fn test_app() -> Option<TirApp> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .ok()?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("tir-ui test"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .ok()?;
+    let target_format = wgpu::TextureFormat::Bgra8Unorm;
+    let renderer = egui_wgpu::Renderer::new(&device, target_format, Default::default());
+    let rs = egui_wgpu::RenderState {
+        available_adapters: vec![adapter.clone()],
+        adapter,
+        instance,
+        device,
+        queue,
+        target_format,
+        renderer: Arc::new(egui::mutex::RwLock::new(renderer)),
+        surface_config: egui_wgpu::SurfaceConfig {
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: None,
+        },
+    };
+    Some(TirApp::with_render_state(&rs))
 }
