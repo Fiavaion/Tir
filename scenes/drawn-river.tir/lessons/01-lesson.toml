@@ -38,6 +38,24 @@ param = "min_area"
 value = 0.8
 
 [[steps]]
+kind = "modify"
+prompt = "The line is drawn as a gentle curve, and Wander bends it. Set Wander on the Path to 250 m or more: the line swings out in wider bends, and the river follows them, still running downhill all the way."
+hints = [
+    "Wander is on the Path node (named line).",
+    "Drag it to 250 m (it goes up to 500 m).",
+]
+
+[steps.check]
+node = 1
+param = "wander_m"
+min = 250.0
+
+[steps.solution]
+node = 1
+param = "wander_m"
+value = 250.0
+
+[[steps]]
 kind = "predict"
 prompt = "Rivers gets its Guide from the Path's Mask, so the river follows the line you drew. What happens if you disconnect that Guide wire?"
 options = [

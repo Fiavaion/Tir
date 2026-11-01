@@ -25,7 +25,7 @@ pub use field::{ColourField, DataKind, DirectionField, Extent, Field, Value, axi
 pub use graph::{Graph, Group, GroupId, Node, NodeId, PinRef, Wire};
 pub use material::{Blend, LayerMask, MaterialLayer, Materials};
 pub use node::{CancelToken, CookCtx, CookError, NodeImpl, Registry};
-pub use paths::{CurveSample, PATHS_PARAM, Path, PathList, PathPoint};
+pub use paths::{CurveSample, PATHS_PARAM, Path, PathList, PathPoint, Wander};
 pub use promoted::{Promoted, Section};
 pub use schema::{NodeSchema, ParamKind, ParamSchema, ParamValue, Params, PinSchema, Unit};
 pub use strokes::{BrushSettings, Falloff, Stroke, StrokeList, StrokeMode};

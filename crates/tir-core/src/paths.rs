@@ -207,22 +207,62 @@ impl Path {
                 });
             }
         }
-        // Distance along the path, and the direction of travel from the neighbours.
-        let m = out.len();
-        for i in 1..m {
-            out[i].s_m = out[i - 1].s_m + dist(out[i - 1].pos, out[i].pos);
-        }
-        for i in 0..m {
-            let (a, b) = (out[i.saturating_sub(1)].pos, out[(i + 1).min(m - 1)].pos);
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            let len = (dx * dx + dy * dy).sqrt();
-            out[i].tangent = if len > 0.0 {
-                [dx / len, dy / len]
-            } else {
-                [1.0, 0.0]
-            };
-        }
+        measure(&mut out);
         out
+    }
+
+    /// The curve with its line strayed sideways by up to about `wander.amount_m` (see
+    /// [`Wander`]); exactly [`Path::curve`] when the amount is 0.
+    pub fn wandered(&self, wander: Wander) -> Vec<CurveSample> {
+        let c = self.curve();
+        let Some(wave) = wander_wavelength(&c, wander.amount_m) else {
+            return c;
+        };
+        let a = wander.amount_m;
+        let total = c[c.len() - 1].s_m;
+        // Fine enough to draw the bends smoothly, never finer than the drawn curve (whose
+        // spacing is a tenth of the path's width, and the wavelength at least eight of those),
+        // and never so fine that one path has more than WANDER_MAX_SAMPLES samples.
+        let step = (wave / 32.0)
+            .max(WANDER_MIN_STEP_M)
+            .max(drawn_spacing(&c))
+            .max(total / WANDER_MAX_SAMPLES as f32);
+        let ends = (0.125 * wave).min(0.5 * total);
+        let room = room(&c, a);
+        let mut out = Vec::with_capacity(c.len() + (total / step) as usize + 1);
+        for (i, w) in c.windows(2).enumerate() {
+            let (p, q) = (&w[0], &w[1]);
+            let n = (((q.s_m - p.s_m) / step).ceil() as usize).max(1);
+            let last = i == c.len() - 2;
+            for j in 0..n + usize::from(last) {
+                let (b, r) = match j {
+                    0 => (*p, room[i]),
+                    j if j == n => (*q, room[i + 1]),
+                    _ => {
+                        let t = j as f32 / n as f32;
+                        let l = |x: f32, y: f32| x + (y - x) * t;
+                        let (u, v) = (room[i], room[i + 1]);
+                        (p.lerp(q, t), [l(u[0], v[0]), l(u[1], v[1])])
+                    }
+                };
+                let s = b.s_m;
+                let pin =
+                    smooth((s / ends).min(1.0)) * smooth(((total - s) / ends).clamp(0.0, 1.0));
+                let off = keep_within(a * pin * meander(s / wave, wander.seed), r);
+                out.push(CurveSample {
+                    pos: [b.pos[0] - b.tangent[1] * off, b.pos[1] + b.tangent[0] * off],
+                    ..b
+                });
+            }
+        }
+        measure(&mut out);
+        out
+    }
+
+    /// The length of one full meander when this path wanders by `wander`, metres; `None` when it
+    /// does not wander (no amount, or fewer than two distinct points).
+    pub fn wander_wavelength(&self, wander: Wander) -> Option<f32> {
+        wander_wavelength(&self.curve(), wander.amount_m)
     }
 
     fn hash_bytes(&self, out: &mut Vec<u8>) {
@@ -256,6 +296,188 @@ pub struct CurveSample {
     /// Where the sample is between the control points: the index of the point the span starts
     /// at plus how far along the span it is (0..1).
     pub knot: f32,
+}
+
+impl CurveSample {
+    /// The sample `t` (0..1) of the way from this one to `b`: position, tangent, distance along
+    /// the path, width and height all interpolated, the tangent kept a unit vector.
+    pub fn lerp(&self, b: &CurveSample, t: f32) -> CurveSample {
+        let l = |x: f32, y: f32| x + (y - x) * t;
+        let a = self;
+        let tx = l(a.tangent[0], b.tangent[0]);
+        let ty = l(a.tangent[1], b.tangent[1]);
+        let tl = (tx * tx + ty * ty).sqrt();
+        CurveSample {
+            pos: [l(a.pos[0], b.pos[0]), l(a.pos[1], b.pos[1])],
+            tangent: if tl > 0.0 {
+                [tx / tl, ty / tl]
+            } else {
+                a.tangent
+            },
+            s_m: l(a.s_m, b.s_m),
+            width_m: l(a.width_m, b.width_m),
+            height_m: l(a.height_m, b.height_m),
+            knot: l(a.knot, b.knot),
+        }
+    }
+}
+
+/// How far a path's line may stray sideways from where it was drawn: about `amount_m` metres
+/// at the farthest bends, as a meander whose bends swing from side to side, each its own length
+/// and swing, and whose length grows with the amount, so it looks like a meander at any setting.
+/// The ends stay where they were drawn. The bends are a function of distance along the line in
+/// metres and `seed` only, so the line is the same at every resolution, tile and thread count.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wander {
+    pub amount_m: f32,
+    pub seed: u32,
+}
+
+/// A full meander (a bend to each side) is on average this many times the amount long, so on a
+/// straight drawn line it runs at most about 45° off it...
+pub const WANDER_WAVELENGTH_PER_M: f32 = 10.0;
+/// ...and never shorter than this, metres, so a small wander is a gentle drift, not a ripple...
+pub const WANDER_MIN_WAVELENGTH_M: f32 = 200.0;
+/// ...nor than this many of the drawn curve's sample spacings (a tenth of the path's width), so
+/// a wide path meanders on the scale of its width and is never sampled finer than drawn.
+const WANDER_MIN_WAVELENGTH_SAMPLES: f32 = 8.0;
+/// To either side the line strays at most this share of the way to the drawn line's medial axis
+/// on that side (see [`room`]), so it never loops round a tight bend or crosses another stretch.
+const WANDER_ROOM_SHARE: f32 = 0.9;
+/// A wandered line is sampled a thirty-second of a meander apart, but never closer than this,
+/// metres.
+const WANDER_MIN_STEP_M: f32 = 10.0;
+/// Most samples one wandered path gets.
+const WANDER_MAX_SAMPLES: usize = 100_000;
+/// How much the bends' lengths vary: the meander runs up to this much faster or slower than
+/// its average.
+const WANDER_PACE: f32 = 0.45;
+/// How much the bends' swings vary: from this share of the amount up to all of it.
+const WANDER_LEAST_SWING: f32 = 0.55;
+
+/// Where the line is, sideways, `x` average meanders along, for `seed`: -1..1. A sine whose
+/// pace and swing are each changed smoothly by noise, so the bends always alternate (as a
+/// river's do) but no two are the same length or size.
+fn meander(x: f32, seed: u32) -> f32 {
+    // The pace noise's cells are a meander and a half long and its slope is at most about 1.5 a
+    // cell, so the phase moves on at no less than 1 - PACE of its average pace: it never stops
+    // or runs back.
+    let phase = x + WANDER_PACE * smooth_noise(x / 1.5, seed);
+    let swing = WANDER_LEAST_SWING
+        + (1.0 - WANDER_LEAST_SWING)
+            * 0.5
+            * (1.0 + smooth_noise(x / 1.3 + 0.41, crate::hash::hash_u32(seed ^ 0x5357_4e47)));
+    swing.clamp(0.0, 1.0) * (std::f32::consts::TAU * phase).sin()
+}
+
+/// Smooth noise of `x` (in cells) for `seed`, about -1..1: random values at whole cells joined
+/// by a Catmull-Rom spline, so it never stalls at a cell the way eased noise does.
+fn smooth_noise(x: f32, seed: u32) -> f32 {
+    let i = x.floor();
+    let f = x - i;
+    let i = i as i32;
+    let v = |k: i32| {
+        let h = crate::hash::hash_u32(
+            (i.wrapping_add(k) as u32).wrapping_mul(0x9e37_79b1) ^ seed.wrapping_mul(0xc2b2_ae3d),
+        );
+        (h >> 8) as f32 / 8_388_608.0 - 1.0
+    };
+    let (p0, p1, p2, p3) = (v(-1), v(0), v(1), v(2));
+    p1 + 0.5
+        * f
+        * (p2 - p0 + f * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + f * (3.0 * (p1 - p2) + p3 - p0)))
+}
+
+/// The full meander's length for a curve wandering by `amount_m`, or `None` when it does not.
+fn wander_wavelength(c: &[CurveSample], amount_m: f32) -> Option<f32> {
+    if amount_m.is_nan() || amount_m <= 0.0 || c.len() < 2 {
+        return None;
+    }
+    Some(
+        (WANDER_WAVELENGTH_PER_M * amount_m)
+            .max(WANDER_MIN_WAVELENGTH_M)
+            .max(WANDER_MIN_WAVELENGTH_SAMPLES * drawn_spacing(c)),
+    )
+}
+
+/// The farthest apart two neighbouring samples of the drawn curve are, metres.
+fn drawn_spacing(c: &[CurveSample]) -> f32 {
+    c.windows(2)
+        .map(|w| w[1].s_m - w[0].s_m)
+        .fold(0.0, f32::max)
+}
+
+/// How far the line may stray to the left and to the right at each sample of the drawn curve
+/// `c`, metres (infinite where nothing is in the way): a share of the radius of the largest
+/// circle that touches the drawn line at the sample on that side and holds no other part of
+/// it. That is the distance to the line's medial axis, so it is the bend's radius on the inside
+/// of a bend and half the gap where another stretch of the path lies across from it. Moved
+/// along their own sideways directions by less than this, no two samples can meet, so the line
+/// never loops back or crosses itself. Only parts of the path near enough to hold back a wander
+/// of `amount_m` are looked at, through a grid.
+fn room(c: &[CurveSample], amount_m: f32) -> Vec<[f32; 2]> {
+    let reach = 5.0 * amount_m;
+    let cell = |p: [f32; 2]| ((p[0] / reach).floor() as i64, (p[1] / reach).floor() as i64);
+    let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
+    for (i, s) in c.iter().enumerate() {
+        grid.entry(cell(s.pos)).or_default().push(i);
+    }
+    let mut room = vec![[f32::INFINITY; 2]; c.len()];
+    for (i, r) in room.iter_mut().enumerate() {
+        let (p, t) = (c[i].pos, c[i].tangent);
+        let (cx, cy) = cell(p);
+        for gx in cx - 1..=cx + 1 {
+            for gy in cy - 1..=cy + 1 {
+                for &j in grid.get(&(gx, gy)).map_or(&[][..], Vec::as_slice) {
+                    let d = [c[j].pos[0] - p[0], c[j].pos[1] - p[1]];
+                    let d2 = d[0] * d[0] + d[1] * d[1];
+                    // How far `j` lies to the left: the circle touching the line at `i` that
+                    // passes through `j` has radius |d|² / (2 × that).
+                    let left = t[0] * d[1] - t[1] * d[0];
+                    if j == i || d2 >= reach * reach || left == 0.0 {
+                        continue;
+                    }
+                    let side = usize::from(left < 0.0);
+                    r[side] = r[side].min(WANDER_ROOM_SHARE * d2 / (2.0 * left.abs()));
+                }
+            }
+        }
+    }
+    room
+}
+
+/// `off` (left positive) kept within `room` (left, right): unchanged up to half the room, then
+/// eased towards all of it, never reaching it.
+fn keep_within(off: f32, room: [f32; 2]) -> f32 {
+    let r = if off > 0.0 { room[0] } else { room[1] };
+    let x = off.abs();
+    if x <= 0.5 * r {
+        return off;
+    }
+    if r <= 0.0 {
+        return 0.0;
+    }
+    let h = 0.5 * r;
+    off.signum() * (h + h * ((x - h) / h).tanh())
+}
+
+/// Fill in each sample's distance along the path and its direction of travel, from its
+/// neighbours.
+fn measure(out: &mut [CurveSample]) {
+    let m = out.len();
+    for i in 1..m {
+        out[i].s_m = out[i - 1].s_m + dist(out[i - 1].pos, out[i].pos);
+    }
+    for i in 0..m {
+        let (a, b) = (out[i.saturating_sub(1)].pos, out[(i + 1).min(m - 1)].pos);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        out[i].tangent = if len > 0.0 {
+            [dx / len, dy / len]
+        } else {
+            [1.0, 0.0]
+        };
+    }
 }
 
 fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {

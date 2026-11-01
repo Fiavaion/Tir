@@ -17,6 +17,15 @@ unit = "Metres"
 help = "How high the low hills rise on the plain. Higher hills leave the river fewer ways down along your line."
 
 [[sliders]]
+node = 1
+param = "wander_m"
+label = "River wander"
+min = 0.0
+max = 500.0
+unit = "Metres"
+help = "How far the river's line may stray to either side of where it was drawn, in natural bends. At 0 it keeps exactly to the drawn curve."
+
+[[sliders]]
 node = 7
 param = "guide_width"
 label = "Guide width"

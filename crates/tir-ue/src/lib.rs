@@ -5,7 +5,8 @@ pub mod bridge;
 pub mod splines;
 pub use bridge::*;
 pub use splines::{
-    MAX_SPLINE_POINTS, SplinePath, SplinePoint, landscape_m, spline_path, spline_point_cm,
+    MAX_SPLINE_POINTS, SPLINE_POINT_SPACING_M, SplinePath, SplinePoint, landscape_m, spline_path,
+    spline_point_cm,
 };
 
 use anyhow::Context;

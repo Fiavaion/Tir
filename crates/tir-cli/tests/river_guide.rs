@@ -6,8 +6,8 @@
 
 use std::sync::Arc;
 use tir_core::{
-    Action, CancelToken, CookError, CookTarget, Engine, Extent, Field, Graph, GroupId, NodeId,
-    PATHS_PARAM, ParamValue, Path, PathList, PathPoint, PinRef, Wire, groups,
+    Action, CancelToken, CookError, CookTarget, CurveSample, Engine, Extent, Field, Graph, GroupId,
+    NodeId, PATHS_PARAM, ParamValue, Path, PathList, PathPoint, PinRef, Wire, groups,
 };
 
 fn pin(node: NodeId, pin: u16) -> PinRef {
@@ -55,15 +55,14 @@ fn channel(chan: &Field) -> Vec<[f32; 2]> {
         .collect()
 }
 
-/// Distance from each sample of `path` (every 50 m) to the nearest river channel cell, over
+/// Distance from each sample of `curve` (every 50 m) to the nearest river channel cell, over
 /// the stretch of the line between its first and last samples within `start_m` of the river:
 /// beyond that the line runs where too little land drains for a river yet (its source; a Mask
 /// has no direction, so the source may be at either end). Also returns the share of the line
 /// that stretch covers.
-fn line_to_river(chan: &Field, path: &Path, start_m: f32) -> (Vec<f32>, f32) {
+fn line_to_river(chan: &Field, curve: &[CurveSample], start_m: f32) -> (Vec<f32>, f32) {
     let cells = channel(chan);
     assert!(!cells.is_empty(), "no river");
-    let curve = path.curve();
     let len = curve.last().unwrap().s_m;
     let (mut all, mut s, mut k) = (Vec::new(), 0.0, 0);
     while s <= len {
@@ -120,9 +119,8 @@ fn mean_worst(v: &[f32]) -> (f32, f32) {
 }
 
 /// Longest run of channel cells along one grid line (rows, columns, diagonals) among the
-/// channel cells within `near` metres of `path`: a river that meanders never holds one long.
-fn longest_grid_run(chan: &Field, path: &Path, near: f32) -> usize {
-    let curve = path.curve();
+/// channel cells within `near` metres of `curve`: a river that meanders never holds one long.
+fn longest_grid_run(chan: &Field, curve: &[CurveSample], near: f32) -> usize {
     let (w, h) = (chan.w as i64, chan.h as i64);
     let on = |x: i64, y: i64| {
         x >= 0 && y >= 0 && x < w && y < h && chan.data[(y * w + x) as usize] >= 0.99 && {
@@ -150,34 +148,44 @@ fn longest_grid_run(chan: &Field, path: &Path, near: f32) -> usize {
     best
 }
 
-fn drawn_river() -> (tir_project::Project, Vec<Path>, tempfile::TempDir) {
+fn drawn_river() -> (tir_project::Project, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let p = tir_learn::build_scene("drawn-river", &dir.path().join("d.tir")).unwrap();
-    let line = &p.graph.nodes[&node_of(&p.graph, "path")];
-    let paths = line.params[PATHS_PARAM].paths().unwrap().0.to_vec();
-    (p, paths, dir)
+    (p, dir)
 }
 
-/// How well a guided river keeps to `path`, at `res`: (share of the line with a river along
-/// it, mean and worst distance from the line to the river in metres, longest straight grid
-/// run of its course near the line in metres).
-fn guided_stats(g: &Graph, rivers: NodeId, path: &Path, res: u32, e: Extent) -> [f32; 4] {
+/// The line the first path of the graph's Path node makes, as the Path cooks it (with its
+/// Wander): what the Mask, and so the guide, follows.
+fn river_line(g: &Graph) -> Vec<CurveSample> {
+    let line = &g.nodes[&node_of(g, "path")];
+    let path = &line.params[PATHS_PARAM].paths().unwrap().0[0];
+    tir_nodes::path::Style::from_params(&line.params).curve(path)
+}
+
+/// How well a guided river keeps to the Path's line, at `res`: (share of the line with a river
+/// along it, mean and worst distance from the line to the river in metres, longest straight
+/// grid run of its course near the line in metres).
+fn guided_stats(g: &Graph, rivers: NodeId, res: u32, e: Extent) -> [f32; 4] {
     let engine = tir_cli::make_engine(true);
+    let line = river_line(g);
     let chan = cook(&engine, g, rivers, res, e, 2);
-    let (along, covered) = line_to_river(&chan, path, 100.0);
+    let (along, covered) = line_to_river(&chan, &line, 100.0);
     let (mean, worst) = mean_worst(&along);
-    let run = longest_grid_run(&courses(&engine, g, rivers, res, e), path, RUN_NEAR_M);
+    let run = longest_grid_run(&courses(&engine, g, rivers, res, e), &line, RUN_NEAR_M);
     [covered, mean, worst, run as f32 * e.size_m[0] / res as f32]
 }
 
 /// Bounds for [`guided_stats`] on the Drawn River, whatever its seeds, as measured over Pattern
-/// and path seeds 1–16 at 505 and 1009: the river runs along at least 90% of the line (above
-/// that is its source), at most 11 m from it on average and 99 m at worst, and its longest
-/// straight run is 495 m at 505 (path seed 16, one 19.8 m cell under the bound; 349 m on
-/// average; 337 m for the shipped Scene) and 357 m at
-/// 1009. The longest runs are diagonal, where the drawn line (with the Path's roughness) runs
-/// at about 45° to the fall line: there the only other step either side of the line's
-/// direction is level, which the follow rule refuses, so the river can only step diagonally.
+/// and path seeds 1–16 at 505 and 1009 (the path's seed also picks how its line wanders): the
+/// river runs along at least 89% of the line (above that is its source), at most 12 m from it
+/// on average and 98 m at worst, and its longest straight run is 455 m at 505 (path seed 2;
+/// 354 m on average; 416 m for the shipped Scene) and 327 m at 1009. The longest runs are
+/// straight down the plain, where the wandered line turns back across the fall line on a wide
+/// bend and stays within a cell or two of one column for a while; the Scene's gentle curve
+/// with Wander 0 gives runs of 455–911 m. Runs along a diagonal, where the line (with the
+/// Path's roughness) runs at about 45° to the fall line, stay under 300 m: there the only other
+/// step either side of the line's direction is level, which the follow rule refuses, so the
+/// river can only step diagonally.
 const MIN_COVERED: f32 = 0.85;
 const MAX_MEAN_M: f32 = 20.0;
 const MAX_WORST_M: f32 = 120.0;
@@ -186,14 +194,29 @@ const MAX_RUN_M: f32 = 500.0;
 /// not the side streams running straight down the plain towards it.
 const RUN_NEAR_M: f32 = 60.0;
 
-/// The Drawn River with its hills' seed (the Pattern slider) or its path's seed set, measured
-/// at each resolution; returns the failures, printing every line.
-fn sweep(which: &str, seeds: &[i32], res: &[u32]) -> Vec<String> {
-    let (p, paths, _dir) = drawn_river();
+/// The Drawn River with its hills' seed (the Pattern slider) or its path's seed set, and its
+/// path's Wander (metres; `None` keeps the Scene's), measured at each resolution; returns the
+/// failures, printing every line. The path's seed picks both its roughness and its wander.
+/// Every case is also held to the water rules: no water uphill, climbing or perched.
+fn sweep(which: &str, seeds: &[i32], wander: Option<f32>, res: &[u32]) -> Vec<String> {
+    sweep_gated(which, seeds, wander, res, true)
+}
+
+/// [`sweep`], held to the bounds on how the river follows the line only when `looks` is set:
+/// the water rules always hold.
+fn sweep_gated(
+    which: &str,
+    seeds: &[i32],
+    wander: Option<f32>,
+    res: &[u32],
+    looks: bool,
+) -> Vec<String> {
+    let (p, _dir) = drawn_river();
     let rivers = node_of(&p.graph, "rivers");
+    let line = node_of(&p.graph, "path");
     let node = match which {
         "pattern" => node_of(&p.graph, "fractal_noise"),
-        _ => node_of(&p.graph, "path"),
+        _ => line,
     };
     let mut bad = Vec::new();
     for &seed in seeds {
@@ -203,15 +226,35 @@ fn sweep(which: &str, seeds: &[i32], res: &[u32]) -> Vec<String> {
             .unwrap()
             .params
             .insert("seed".into(), ParamValue::Int(seed));
+        if let Some(w) = wander {
+            g.nodes
+                .get_mut(&line)
+                .unwrap()
+                .params
+                .insert("wander_m".into(), ParamValue::Float(w));
+        }
+        let w = g.nodes[&line].params["wander_m"].as_f32();
+        let mut q = p.clone();
+        q.graph = g.clone();
         for &r in res {
-            let [covered, mean, worst, run] = guided_stats(&g, rivers, &paths[0], r, p.meta.extent);
+            let [covered, mean, worst, run] = guided_stats(&g, rivers, r, p.meta.extent);
+            let water = tir_cli::water::water_check(&tir_cli::make_engine(true), &q, r)
+                .unwrap()
+                .unwrap();
+            let wrong = water.uphill + water.climbs + water.perched;
             let line = format!(
-                "{which} seed {seed:>2} @{r:>4}: along {:>3.0}%, mean {mean:>3.0} m, worst {worst:>4.0} m, straight run {run:>4.0} m",
-                100.0 * covered
+                "{which} seed {seed:>2}, wander {w:>3.0} m @{r:>4}: along {:>3.0}%, mean {mean:>3.0} m, worst {worst:>4.0} m, straight run {run:>4.0} m; uphill {}, climbs {}, perched {}",
+                100.0 * covered,
+                water.uphill,
+                water.climbs,
+                water.perched
             );
             eprintln!("{line}");
-            if covered < MIN_COVERED || mean > MAX_MEAN_M || worst > MAX_WORST_M || run > MAX_RUN_M
-            {
+            let looks_wrong = covered < MIN_COVERED
+                || mean > MAX_MEAN_M
+                || worst > MAX_WORST_M
+                || run > MAX_RUN_M;
+            if (looks && looks_wrong) || wrong > 0 {
                 bad.push(line);
             }
         }
@@ -219,32 +262,57 @@ fn sweep(which: &str, seeds: &[i32], res: &[u32]) -> Vec<String> {
     bad
 }
 
-/// Other Patterns and other path seeds: the river keeps to the line and rules no long straight
-/// run. A few seeds here; `every_seed_of_the_drawn_river_follows_its_line` sweeps them all.
+/// Other Patterns and other path seeds (so other wandered lines): the river keeps to the line
+/// and rules no long straight run. A few seeds here;
+/// `every_seed_of_the_drawn_river_follows_its_line` sweeps them all.
 #[test]
 fn other_seeds_of_the_drawn_river_follow_the_line() {
-    let mut bad = sweep("pattern", &[2, 13], &[505]);
-    bad.extend(sweep("path", &[11], &[505]));
-    bad.extend(sweep("path", &[8], &[1009]));
+    let mut bad = sweep("pattern", &[2, 13], None, &[505]);
+    bad.extend(sweep("path", &[11], None, &[505]));
+    bad.extend(sweep("path", &[8], None, &[1009]));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// Pattern seeds 1–16 and path seeds 1–16 at 505 and 1009 (a few minutes in release):
+/// Other Wanders than the Scene's, on several path seeds (so other wandered lines): the river
+/// keeps to the line, rules no long straight run and never runs uphill. The full grid is in
+/// `every_seed_of_the_drawn_river_follows_its_line`.
+#[test]
+fn the_drawn_river_follows_its_line_at_other_wanders() {
+    let mut bad = Vec::new();
+    for (w, seeds) in [(100.0, &[3, 9][..]), (250.0, &[2, 9])] {
+        bad.extend(sweep("path", seeds, Some(w), &[505]));
+    }
+    bad.extend(sweep("path", &[4], Some(250.0), &[1009]));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Pattern seeds 1–16 and path seeds 1–16 at 505 and 1009 at the Scene's Wander, and path seeds
+/// 1–16 at Wander 100 m at 505, all held to every bound; and path seeds 1–16 at Wander 250 and
+/// 500 m at 505, held to the water rules only (several minutes in release):
 /// `cargo test --release -p tir-cli --test river_guide -- --ignored`.
+/// Not every seed keeps under the straight-run bound at every Wander (at 60 m path seed 12 runs
+/// 614 m; at 250 and 500 m a few seeds run past 500 m): that is how the river looks, not where
+/// the water goes, so those Wanders are held to every bound on chosen seeds only, in
+/// `the_drawn_river_follows_its_line_at_other_wanders`.
 #[test]
 #[ignore]
 fn every_seed_of_the_drawn_river_follows_its_line() {
     let seeds: Vec<i32> = (1..=16).collect();
-    let mut bad = sweep("pattern", &seeds, &[505, 1009]);
-    bad.extend(sweep("path", &seeds, &[505, 1009]));
+    let mut bad = sweep("pattern", &seeds, None, &[505, 1009]);
+    bad.extend(sweep("path", &seeds, None, &[505, 1009]));
+    bad.extend(sweep("path", &seeds, Some(100.0), &[505]));
+    for w in [250.0, 500.0] {
+        bad.extend(sweep_gated("path", &seeds, Some(w), &[505], false));
+    }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// River course cells within `near` metres of `path`, with the Guide wired and without it.
-fn course_near_line(g: &Graph, path: &Path, res: u32, e: Extent, near: f32) -> (usize, usize) {
+/// River course cells within `near` metres of the Path's line, with the Guide wired and without
+/// it.
+fn course_near_line(g: &Graph, res: u32, e: Extent, near: f32) -> (usize, usize) {
     let engine = tir_cli::make_engine(true);
     let rivers = drawn_rivers(g).unwrap();
-    let curve = path.curve();
+    let curve = river_line(g);
     let count = |c: &Field| {
         (0..c.data.len())
             .filter(|&i| {
@@ -271,7 +339,7 @@ fn course_near_line(g: &Graph, path: &Path, res: u32, e: Extent, near: f32) -> (
 /// for a lower floor beside it, and steering died above about 8%.)
 #[test]
 fn steering_holds_on_plains_tilted_2_to_15_percent() {
-    let (p, paths, _dir) = drawn_river();
+    let (p, _dir) = drawn_river();
     let tilt = node_of(&p.graph, "slope_ramp");
     let rivers = drawn_rivers(&p.graph).unwrap();
     let mut bad = Vec::new();
@@ -282,8 +350,8 @@ fn steering_holds_on_plains_tilted_2_to_15_percent() {
             .unwrap()
             .params
             .insert("rise".into(), ParamValue::Float(rise));
-        let [covered, mean, _, _] = guided_stats(&g, rivers, &paths[0], 505, p.meta.extent);
-        let (guided, free) = course_near_line(&g, &paths[0], 505, p.meta.extent, RUN_NEAR_M);
+        let [covered, mean, _, _] = guided_stats(&g, rivers, 505, p.meta.extent);
+        let (guided, free) = course_near_line(&g, 505, p.meta.extent, RUN_NEAR_M);
         let mut q = p.clone();
         q.graph = g.clone();
         let water = tir_cli::water::water_check(&tir_cli::make_engine(true), &q, 505)
@@ -312,7 +380,7 @@ fn steering_holds_on_plains_tilted_2_to_15_percent() {
 /// changes the land or the river, never takes the river off its line.
 #[test]
 fn each_lesson_step_keeps_the_guided_river() {
-    let (mut p, paths, _dir) = drawn_river();
+    let (mut p, _dir) = drawn_river();
     let (_, lesson) = tir_learn::load_lessons(&p).unwrap().remove(0);
     let rivers = drawn_rivers(&p.graph).unwrap();
     for (k, step) in lesson.steps.iter().enumerate() {
@@ -325,8 +393,8 @@ fn each_lesson_step_keeps_the_guided_river() {
             .unwrap()
             .params
             .insert(sol.param.clone(), sol.value.clone());
-        let [covered, mean, _, _] = guided_stats(&p.graph, rivers, &paths[0], 505, p.meta.extent);
-        let (guided, free) = course_near_line(&p.graph, &paths[0], 505, p.meta.extent, RUN_NEAR_M);
+        let [covered, mean, _, _] = guided_stats(&p.graph, rivers, 505, p.meta.extent);
+        let (guided, free) = course_near_line(&p.graph, 505, p.meta.extent, RUN_NEAR_M);
         eprintln!(
             "after step {} ({} = {:?}): along {:.0}%, mean {mean:.0} m; course near the line {guided} guided, {free} unguided",
             k + 1,
@@ -347,11 +415,11 @@ fn each_lesson_step_keeps_the_guided_river() {
 /// without straight grid-ruled runs. Unguided, it takes its own course far from the line.
 #[test]
 fn the_drawn_river_follows_its_line() {
-    let (p, paths, _dir) = drawn_river();
+    let (p, _dir) = drawn_river();
     let engine = tir_cli::make_engine(true);
     let rivers = node_of(&p.graph, "rivers");
     let e = p.meta.extent;
-    let [covered, mean, worst, run] = guided_stats(&p.graph, rivers, &paths[0], 505, e);
+    let [covered, mean, worst, run] = guided_stats(&p.graph, rivers, 505, e);
     eprintln!(
         "drawn river: along {:.0}% of the line; line to river mean {mean:.0} m, worst {worst:.0} m; longest straight run {run:.0} m",
         100.0 * covered
@@ -370,7 +438,7 @@ fn the_drawn_river_follows_its_line() {
     let mut g = p.graph.clone();
     g.disconnect(pin(rivers, 1)).unwrap();
     let free = cook(&engine, &g, rivers, 505, e, 2);
-    let (along, _) = line_to_river(&free, &paths[0], f32::INFINITY);
+    let (along, _) = line_to_river(&free, &river_line(&p.graph), f32::INFINITY);
     let (fmean, fworst) = mean_worst(&along);
     eprintln!("unguided: line to river mean {fmean:.0} m, worst {fworst:.0} m");
     assert!(
@@ -483,7 +551,7 @@ fn a_guide_drawn_up_a_slope_gives_no_uphill_water() {
         assert!(r.sheet as f32 <= 0.005 * r.wet as f32, "{name}: {r}");
         if name == "Up the slope" {
             let chan = cook(&engine, &g, rivers, 505, Extent::square(SIZE), 2);
-            let (along, covered) = line_to_river(&chan, &paths[0], 100.0);
+            let (along, covered) = line_to_river(&chan, &river_line(&g), 100.0);
             let (mean, worst) = mean_worst(&along);
             eprintln!(
                 "{name}: river along {:.0}% of the line, mean {mean:.0} m, worst {worst:.0} m",
@@ -548,8 +616,8 @@ fn a_guided_river_is_deterministic_and_matches_between_preview_and_build() {
     let p99 = diffs[diffs.len() * 99 / 100];
     let chan_a = cook(&engine, &g, rivers, 505, e, 2);
     let chan_b = cook(&engine, &g, rivers, 2017, e, 2);
-    let (la, _) = line_to_river(&chan_a, &up_the_slope(), 100.0);
-    let (lb, _) = line_to_river(&chan_b, &up_the_slope(), 100.0);
+    let (la, _) = line_to_river(&chan_a, &river_line(&g), 100.0);
+    let (lb, _) = line_to_river(&chan_b, &river_line(&g), 100.0);
     let ((ma, wa), (mb, wb)) = (mean_worst(&la), mean_worst(&lb));
     eprintln!(
         "505 vs 2017: height mean {mean:.2} m, 99th percentile {p99:.2} m; line to river 505 mean {ma:.0} worst {wa:.0}, 2017 mean {mb:.0} worst {wb:.0}"
