@@ -79,38 +79,44 @@ fn answer_pull(
     std::fs::write(out.join("landscape.json"), side.to_string()).unwrap();
 }
 
-#[test]
-fn a_landscape_pushed_at_a_quarter_size_pulls_back_at_real_size() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (bridge, home) = (tmp.path().join("Bridge"), tmp.path().join("home"));
+/// A fitted push of the rolling-hills recipe through a bridge under `tmp`, with `extra` push
+/// arguments: the bridge, the home folder, the layer's folder, the terrain as pushed (at real
+/// size) and the push's import settings.
+struct Pushed {
+    bridge: std::path::PathBuf,
+    home: std::path::PathBuf,
+    dir: std::path::PathBuf,
+    real: tir_core::Field,
+    imp: UeImport,
+}
+
+fn push_hills(tmp: &Path, extra: &[&str]) -> Pushed {
+    let (bridge, home) = (tmp.join("Bridge"), tmp.join("home"));
     std::fs::create_dir_all(&home).unwrap();
-    let proj = tmp.path().join("hills.tir");
+    let proj = tmp.join("hills.tir");
     let p = proj.to_str().unwrap();
     tir(&["new", p, "--recipe", "rolling-hills"], &bridge, &home);
-    let said = tir(
-        &[
-            "push",
-            p,
-            "--res",
-            "505",
-            "--layer",
-            "Tir",
-            "--fit",
-            "--no-layers",
-            "--scale",
-            "0.25",
-        ],
-        &bridge,
-        &home,
-    );
-    assert!(said.contains("size in Unreal"), "{said}");
+    let mut args = vec![
+        "push",
+        p,
+        "--res",
+        "505",
+        "--layer",
+        "Tir",
+        "--fit",
+        "--no-layers",
+    ];
+    args.extend_from_slice(extra);
+    let said = tir(&args, &bridge, &home);
+    if !extra.is_empty() {
+        assert!(said.contains("size in Unreal"), "{said}");
+    }
     // The terrain as pushed, at real size.
     let dir = bridge.join("Tir");
     let latest = tir_ue::read_latest(&dir).unwrap();
     let sidecar: Sidecar =
         serde_json::from_str(&std::fs::read_to_string(dir.join(&latest.sidecar)).unwrap()).unwrap();
     let imp: UeImport = serde_json::from_value(sidecar.ue.clone().unwrap()).unwrap();
-    assert_eq!(imp.scale, 0.25);
     let range = HeightRange {
         lo_m: sidecar.height_min_m,
         hi_m: sidecar.height_max_m,
@@ -118,6 +124,35 @@ fn a_landscape_pushed_at_a_quarter_size_pulls_back_at_real_size() {
     let (real, _) = tir_io::import_png(&dir.join(&latest.png), range, sidecar.extent).unwrap();
     let (lo, hi) = real.min_max();
     assert!(hi - lo > 50.0, "a terrain with relief: {lo}..{hi}");
+    Pushed {
+        bridge,
+        home,
+        dir,
+        real,
+        imp,
+    }
+}
+
+/// The largest height difference between `f` and `real`, in metres.
+fn worst_diff(f: &tir_core::Field, real: &tir_core::Field) -> f32 {
+    f.data
+        .iter()
+        .zip(&real.data)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max)
+}
+
+#[test]
+fn a_landscape_pushed_at_a_quarter_size_pulls_back_at_real_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Pushed {
+        bridge,
+        home,
+        dir,
+        real,
+        imp,
+    } = push_hills(tmp.path(), &["--scale", "0.25"]);
+    assert_eq!(imp.scale, 0.25);
 
     // Unreal answers the pull with its quarter-size landscape and the recorded size.
     answer_pull(&dir, &real, &imp, Some(0.25), [1.0; 3]);
@@ -134,13 +169,7 @@ fn a_landscape_pushed_at_a_quarter_size_pulls_back_at_real_size() {
     assert_eq!(back.extent.origin_m, [-1200.0, 480.0]);
     // Within one 16-bit step of Unreal's landscape, at real size (a few millimetres).
     let step_m = imp.z_scale / 128.0 / 100.0;
-    let worst = |f: &tir_core::Field| {
-        f.data
-            .iter()
-            .zip(&real.data)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f32, f32::max)
-    };
+    let worst = |f: &tir_core::Field| worst_diff(f, &real);
     assert!(
         worst(&back) <= step_m + 1e-3,
         "heights within {step_m} m: worst {}",
@@ -190,4 +219,51 @@ fn a_landscape_pushed_at_a_quarter_size_pulls_back_at_real_size() {
     std::fs::write(&side, j.to_string()).unwrap();
     let err = tir_nodes::unreal::decode_pull(&dir).unwrap_err();
     assert!(err.to_string().contains("size_in_unreal"), "{err}");
+}
+
+/// A real-size push is recorded on the landscape too (31 Oct review): the student pushes at 1×,
+/// scales the landscape 2 times across and 4 times up in Unreal, and the pull still comes back at
+/// real size.
+#[test]
+fn a_real_size_push_rescaled_in_unreal_pulls_back_at_real_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Pushed {
+        bridge,
+        home,
+        dir,
+        real,
+        imp,
+    } = push_hills(tmp.path(), &[]);
+    assert_eq!(imp.scale, 1.0);
+    let step_m = imp.z_scale / 128.0 / 100.0;
+
+    // As tir_bridge.py answers: the 1× push recorded, times the rescale since.
+    answer_pull(&dir, &real, &imp, Some(1.0), [2.0, 2.0, 4.0]);
+    let back = tir_nodes::unreal::decode_pull(&dir).unwrap();
+    for k in 0..2 {
+        assert!(
+            (back.extent.size_m[k] - real.extent.size_m[k]).abs() < 0.01,
+            "real-size extent: {:?} against {:?}",
+            back.extent,
+            real.extent
+        );
+    }
+    assert!(
+        worst_diff(&back, &real) <= step_m + 1e-3,
+        "heights after a rescale: worst {}",
+        worst_diff(&back, &real)
+    );
+    let shown = tir(&["pull-show", "--layer", "Tir"], &bridge, &home);
+    assert!(
+        shown.contains("rescaled in Unreal") && shown.contains("sent at 1 "),
+        "{shown}"
+    );
+
+    // Not rescaled: read as is, and nothing is said about scaling.
+    answer_pull(&dir, &real, &imp, Some(1.0), [1.0; 3]);
+    let same = tir_nodes::unreal::decode_pull(&dir).unwrap();
+    assert!((same.extent.size_m[0] - real.extent.size_m[0]).abs() < 0.01);
+    assert!(worst_diff(&same, &real) <= step_m + 1e-3);
+    let shown = tir(&["pull-show", "--layer", "Tir"], &bridge, &home);
+    assert!(!shown.contains("scaled back"), "{shown}");
 }
