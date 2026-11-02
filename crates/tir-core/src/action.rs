@@ -384,14 +384,19 @@ impl Action {
     /// strokes or its bypass. A frozen node keeps its result, so these are refused until it is
     /// unfrozen; moving, wiring, notes, locks and the output stay free.
     pub fn edits_frozen(&self, g: &Graph) -> bool {
-        let frozen = |n: &NodeId| g.nodes.get(n).is_some_and(|n| n.frozen);
+        self.frozen_edited(g).is_some()
+    }
+
+    /// The frozen node in `g` this edit would change, if any (see [`Self::edits_frozen`]).
+    pub fn frozen_edited(&self, g: &Graph) -> Option<NodeId> {
+        let frozen = |n: &NodeId| g.nodes.get(n).is_some_and(|n| n.frozen).then_some(*n);
         match self {
             Action::SetParam { node: n, .. }
             | Action::SetBypass { node: n, .. }
             | Action::AddStroke { node: n, .. }
             | Action::RemoveStroke { node: n, .. } => frozen(n),
-            Action::Group { actions, .. } => actions.iter().any(|a| a.edits_frozen(g)),
-            _ => false,
+            Action::Group { actions, .. } => actions.iter().find_map(|a| a.frozen_edited(g)),
+            _ => None,
         }
     }
 
@@ -777,6 +782,18 @@ pub fn plan_edits_locked(g: &Graph, actions: &[Action]) -> bool {
         // A step that does not apply is reported when the plan is applied for real.
         let _ = a.apply(&mut scratch);
         locked
+    })
+}
+
+/// The first frozen node a plan of `actions`, applied in turn to `g`, would change (see
+/// [`Action::edits_frozen`]); a frozen node the plan unfreezes first is free to change.
+pub fn plan_edits_frozen(g: &Graph, actions: &[Action]) -> Option<NodeId> {
+    let mut scratch = g.clone();
+    actions.iter().find_map(|a| {
+        let frozen = a.frozen_edited(&scratch);
+        // A step that does not apply is reported when the plan is applied for real.
+        let _ = a.apply(&mut scratch);
+        frozen
     })
 }
 

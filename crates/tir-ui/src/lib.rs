@@ -282,6 +282,9 @@ pub struct Core {
     pub(crate) revision: u64,
     /// `edits` as it was before the newest undo step began, while that step can still merge.
     step_start: Option<u64>,
+    /// Freezes and unfreezes made by edits, undo and redo since the engine last synced its
+    /// holds, in order (see [`tir_core::Engine::sync_frozen_after`]).
+    pub(crate) hold_events: Vec<tir_core::HoldEvent>,
 }
 
 pub struct ReplayState {
@@ -396,8 +399,16 @@ pub const LOCKED: &str =
 pub const LOCKED_ELSEWHERE: &str =
     "Locked in Advanced mode: switch to Advanced (View > Mode) and unlock it in the Outliner.";
 
-/// Why an edit to a frozen node's settings or bypass did nothing.
-pub const FROZEN: &str = "That node is frozen. Unfreeze to edit (its Freeze flag on the canvas).";
+/// How to unfreeze a node, in every mode (a frozen node always shows its Freeze flag).
+macro_rules! unfreeze_how {
+    () => {
+        "Unfreeze it with the \u{2744} button on the node or right-click \u{25b8} Unfreeze."
+    };
+}
+/// How to unfreeze a node, for messages that name it.
+pub const UNFREEZE_HOW: &str = unfreeze_how!();
+/// Why an edit to a frozen node's settings, strokes or bypass did nothing.
+pub const FROZEN: &str = concat!("That node is frozen. ", unfreeze_how!());
 
 /// Why an edit to something locked did nothing, for `mode`.
 pub fn locked_message(mode: Mode) -> &'static str {
@@ -410,11 +421,16 @@ pub fn locked_message(mode: Mode) -> &'static str {
 
 /// One undoable step that gives every Seed parameter in `graph` a new value in 1..=9999 (the
 /// range of a promoted seed slider), different from its current one. `salt` picks the values.
-/// Locked nodes keep their seeds; the second value is how many were skipped.
-pub fn new_seeds_action(graph: &Graph, registry: &Registry, salt: u64) -> (Option<Action>, usize) {
+/// Locked and frozen nodes keep their seeds; the other values are how many of each were
+/// skipped.
+pub fn new_seeds_action(
+    graph: &Graph,
+    registry: &Registry,
+    salt: u64,
+) -> (Option<Action>, usize, usize) {
     use tir_core::{ParamKind, ParamValue};
     let mut actions = vec![];
-    let mut locked = 0;
+    let (mut locked, mut frozen) = (0, 0);
     for (id, node) in &graph.nodes {
         let Some(schema) = registry.schema(&node.type_id) else {
             continue;
@@ -425,6 +441,10 @@ pub fn new_seeds_action(graph: &Graph, registry: &Registry, salt: u64) -> (Optio
             .any(|p| matches!(p.kind, ParamKind::Seed { .. }));
         if seeded && graph.is_locked(*id) {
             locked += 1;
+            continue;
+        }
+        if seeded && node.frozen {
+            frozen += 1;
             continue;
         }
         for p in &schema.params {
@@ -453,7 +473,7 @@ pub fn new_seeds_action(graph: &Graph, registry: &Registry, salt: u64) -> (Optio
         label: NEW_SEEDS.into(),
         actions,
     });
-    (action, locked)
+    (action, locked, frozen)
 }
 
 impl Core {
@@ -480,6 +500,7 @@ impl Core {
             saved_edits: 0,
             revision: 0,
             step_start: None,
+            hold_events: vec![],
         }
     }
 
@@ -518,11 +539,17 @@ impl Core {
         let cosmetic = self.cosmetic(&action);
         let p = &mut self.project;
         let depth = p.history.undo_depth();
-        match p
-            .history
-            .apply_in(&mut p.graph, &mut p.promoted, &mut p.materials, action, "")
-        {
+        match p.history.apply_in(
+            &mut p.graph,
+            &mut p.promoted,
+            &mut p.materials,
+            action.clone(),
+            "",
+        ) {
             Ok(()) => {
+                self.hold_events.push(tir_core::HoldEvent::RedoCleared);
+                let edit = tir_core::HoldStep::Edit;
+                tir_core::HoldEvent::of(&action, edit, &p.graph, &mut self.hold_events);
                 self.revision += 1;
                 if p.history.undo_depth() > depth {
                     self.step_start = Some(self.edits);
@@ -551,18 +578,19 @@ impl Core {
             .history
             .undo_in(&mut p.graph, &mut p.promoted, &mut p.materials)
         {
-            self.after_undo_or_redo();
+            self.after_undo_or_redo(tir_core::HoldStep::Undo);
         }
     }
 
     /// Rebuild and recook only for what the step just undone or redone (the last log entry)
     /// changed: a slider edit does neither, a parameter change only recooks.
-    fn after_undo_or_redo(&mut self) {
+    fn after_undo_or_redo(&mut self, step: tir_core::HoldStep) {
         self.revision += 1;
         self.edits += 1;
         let Some(a) = self.project.history.log.last().map(|e| &e.action) else {
             return;
         };
+        tir_core::HoldEvent::of(a, step, &self.project.graph, &mut self.hold_events);
         let (rebuild, recook) = (rebuilds_canvas_on_undo(a), !self.cosmetic(a));
         if rebuild {
             self.structure_rev += 1;
@@ -588,7 +616,7 @@ impl Core {
             .history
             .redo_in(&mut p.graph, &mut p.promoted, &mut p.materials)
         {
-            self.after_undo_or_redo();
+            self.after_undo_or_redo(tir_core::HoldStep::Redo);
         }
     }
 
@@ -598,18 +626,24 @@ impl Core {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0);
-        let (action, locked) = new_seeds_action(&self.project.graph, &self.registry, salt);
+        let (action, locked, frozen) = new_seeds_action(&self.project.graph, &self.registry, salt);
+        let nodes =
+            |n: usize, what: &str| format!("{n} {what} node{}", if n == 1 { "" } else { "s" });
         match action {
             Some(a) => {
                 self.apply(a);
-                if locked > 0 {
-                    self.status = format!(
-                        "New seeds for everything except {locked} locked node{}.",
-                        if locked == 1 { "" } else { "s" }
-                    );
+                let skipped: Vec<String> = [(locked, "locked"), (frozen, "frozen")]
+                    .into_iter()
+                    .filter(|(n, _)| *n > 0)
+                    .map(|(n, what)| nodes(n, what))
+                    .collect();
+                if !skipped.is_empty() {
+                    self.status =
+                        format!("New seeds for everything except {}.", skipped.join(" and "));
                 }
             }
             None if locked > 0 => self.status = locked_message(self.mode).into(),
+            None if frozen > 0 => self.status = FROZEN.into(),
             None => self.status = "Nothing in this project uses a random pattern yet.".into(),
         }
     }
@@ -748,6 +782,7 @@ impl Core {
         self.hovered = None;
         self.saved_edits = self.edits;
         self.step_start = None;
+        self.hold_events.clear();
         self.thumbs.clear();
         self.replay = None;
         self.load_count += 1;
@@ -820,6 +855,8 @@ pub struct TirApp {
     presets: presets::PresetState,
     /// Recently opened or saved project folders, newest first.
     recent: Vec<PathBuf>,
+    /// The project load (`Core::load_count`) the engine's holds belong to.
+    held_load: u64,
     /// Waiting on "Discard unsaved changes?" before replacing the open project.
     confirm_replace: Option<Replace>,
     /// The Paint Mask brush.
@@ -909,6 +946,7 @@ impl TirApp {
             picker: picker::PickerState::new(),
             presets: presets::PresetState::default(),
             recent,
+            held_load: 0,
             confirm_replace: None,
             paint: paint_ui::PaintState::default(),
             paths: path_ui::PathState::default(),
@@ -956,7 +994,20 @@ impl TirApp {
         }
     }
 
+    /// Bring the engine's holds in line with the project: none from a project replaced since
+    /// the last sync, then the freezes, unfreezes, undos and redos since, in order.
+    fn sync_holds(&mut self) {
+        if self.held_load != self.core.load_count {
+            self.engine.clear_holds();
+            self.held_load = self.core.load_count;
+        }
+        let events = std::mem::take(&mut self.core.hold_events);
+        self.engine
+            .sync_frozen_after(&self.core.project.graph, &events);
+    }
+
     fn send_cook(&mut self, graph: Graph, live: bool) {
+        self.sync_holds();
         let reg = self.core.registry.clone();
         let wired: Vec<NodeId> = graph.cookable_in_order(|n, pin| {
             reg.schema(&n.type_id)
@@ -997,8 +1048,6 @@ impl TirApp {
             })
             .collect();
         let thumbs = if live { vec![] } else { thumbs };
-        // Nodes frozen since the last cook are held as the project is now.
-        self.engine.sync_frozen(&self.core.project.graph);
         let colour_node = graph.topo_order().into_iter().rev().find(|id| {
             self.core
                 .registry
@@ -1833,6 +1882,52 @@ mod seed_tests {
                 assert!(seed || b.params.get(k) == Some(v), "{k} changed");
             }
         }
+    }
+
+    #[test]
+    fn new_seeds_skip_frozen_nodes_and_say_how_many() {
+        use tir_core::ParamKind;
+        let reg = tir_nodes::shared_registry();
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core::new(
+            tir_learn::build_scene("alpine-massif", dir.path()).unwrap(),
+            reg.clone(),
+            Mode::Standard,
+        );
+        let seeded: Vec<NodeId> = core
+            .project
+            .graph
+            .nodes
+            .values()
+            .filter(|n| {
+                reg.schema(&n.type_id)
+                    .unwrap()
+                    .params
+                    .iter()
+                    .any(|p| matches!(p.kind, ParamKind::Seed { .. }) && p.name == "seed")
+            })
+            .map(|n| n.id)
+            .collect();
+        assert!(seeded.len() >= 2);
+        let (frozen, other) = (seeded[0], seeded[1]);
+        core.project.graph.node_mut(frozen).unwrap().frozen = true;
+        let seed = |c: &Core, n: NodeId| {
+            let node = &c.project.graph.nodes[&n];
+            let p = reg.schema(&node.type_id).unwrap();
+            node.params
+                .get("seed")
+                .cloned()
+                .unwrap_or_else(|| p.param_schema("seed").unwrap().default_value())
+        };
+        let (kept, moved) = (seed(&core, frozen), seed(&core, other));
+        core.new_seeds_for_everything();
+        assert_eq!(seed(&core, frozen), kept, "the frozen node keeps its seed");
+        assert_ne!(seed(&core, other), moved, "the rest get new ones");
+        assert!(
+            core.status.contains("except 1 frozen node"),
+            "{}",
+            core.status
+        );
     }
 
     #[test]

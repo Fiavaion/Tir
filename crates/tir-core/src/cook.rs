@@ -14,7 +14,13 @@
 //! against eviction; if one is dropped anyway (Clear cache), it cooks again from the hold and
 //! comes out the same. A frozen node with no hold (a project just opened, or a headless build)
 //! cooks as an ordinary node; the next sync holds it as it is then.
+//!
+//! Holds belong to one project: the app calls [`Engine::clear_holds`] whenever it replaces the
+//! project. A hold let go by an unfreeze or a delete is kept aside, so undoing that step (or
+//! redoing an undone freeze) gives back the very result the node held; the app passes the
+//! steps as [`HoldEvent`]s to [`Engine::sync_frozen_after`].
 
+use crate::action::Action;
 use crate::field::{Extent, Value};
 use crate::graph::{Graph, NodeId};
 use crate::hash::Fnv64;
@@ -107,8 +113,84 @@ impl Cache {
 struct Hold {
     graph: Graph,
     holds: HashMap<NodeId, Arc<Hold>>,
-    /// The frozen node's key per cook target, worked out once each.
-    keys: Mutex<HashMap<TargetSig, u64>>,
+    /// The frozen node's key per cook target, worked out once each, least recently used first.
+    keys: Mutex<Vec<(TargetSig, u64)>>,
+}
+
+impl Hold {
+    fn new(graph: &Graph, holds: &HashMap<NodeId, Arc<Hold>>) -> Arc<Hold> {
+        Arc::new(Hold {
+            graph: graph.clone(),
+            holds: holds.clone(),
+            keys: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+/// How many of a held node's most recent cook targets stay pinned in the cache: the preview,
+/// the thumbnails, a quick brush cook and the mask view.
+const PINNED_TARGETS: usize = 4;
+/// Targets larger than this on a side (a full-size build) are never pinned: they may be
+/// evicted, and cook again from the hold, byte for byte, when asked for.
+const PIN_MAX_SIDE: u32 = 2049;
+
+/// How a node came to be frozen or unfrozen in the project's history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldStep {
+    Edit,
+    Undo,
+    Redo,
+}
+
+/// A change to which nodes are frozen, in the order the project's history made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldEvent {
+    /// The node is frozen now (frozen, or a frozen node added back).
+    Frozen(NodeId, HoldStep),
+    /// The node is no longer frozen (unfrozen, or a frozen node removed).
+    Unfrozen(NodeId, HoldStep),
+    /// A new edit cleared the redo stack.
+    RedoCleared,
+}
+
+impl HoldEvent {
+    /// The freeze changes `action` made when applied as `step` (an undo passes the inverse it
+    /// applied), appended to `out`. `after` is the graph it left: adding and removing a node
+    /// are one action that toggles, so whether a frozen node came or went is read from it.
+    pub fn of(action: &Action, step: HoldStep, after: &Graph, out: &mut Vec<HoldEvent>) {
+        let here = |id: NodeId| {
+            if after.nodes.contains_key(&id) {
+                HoldEvent::Frozen(id, step)
+            } else {
+                HoldEvent::Unfrozen(id, step)
+            }
+        };
+        match action {
+            Action::SetFrozen { node, old, new } if old != new => out.push(if *new {
+                HoldEvent::Frozen(*node, step)
+            } else {
+                HoldEvent::Unfrozen(*node, step)
+            }),
+            Action::AddNode { node } | Action::RemoveNode { node, .. } if node.frozen => {
+                out.push(here(node.id))
+            }
+            Action::Group { actions, .. } => {
+                for a in actions {
+                    HoldEvent::of(a, step, after, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Holds let go, kept for the step that gives them back.
+#[derive(Default)]
+struct Released {
+    /// Let go by an unfreeze or delete (an edit or a redo): back when that step is undone.
+    undo: HashMap<NodeId, Vec<Arc<Hold>>>,
+    /// Let go by undoing a freeze or an added frozen node: back when that undo is redone.
+    redo: HashMap<NodeId, Vec<Arc<Hold>>>,
 }
 
 type TargetSig = (u32, u32, [u32; 4]);
@@ -171,6 +253,8 @@ pub struct Engine {
     pub backend: Option<Arc<dyn Backend>>,
     /// The holds of the project's frozen nodes (see the module notes).
     holds: Mutex<HashMap<NodeId, Arc<Hold>>>,
+    /// Holds let go that undo or redo may give back.
+    released: Mutex<Released>,
 }
 
 impl Engine {
@@ -181,6 +265,7 @@ impl Engine {
             budget_bytes: 2 << 30,
             backend: None,
             holds: Mutex::new(HashMap::new()),
+            released: Mutex::new(Released::default()),
         }
     }
 
@@ -197,12 +282,60 @@ impl Engine {
         self.cache.lock().unwrap().bytes
     }
 
+    /// Let go of every hold, kept-aside ones too: the project was replaced, and its node ids
+    /// mean other nodes now.
+    pub fn clear_holds(&self) {
+        self.holds.lock().unwrap().clear();
+        *self.released.lock().unwrap() = Released::default();
+    }
+
     /// Bring the frozen nodes' holds in line with the project graph `graph`: a node frozen
     /// since the last sync is held as `graph` has it now, and a node no longer frozen (or gone)
     /// lets go. Only the app's project graph belongs here: any other graph would drop or make
     /// holds for nodes it happens to share ids with.
     pub fn sync_frozen(&self, graph: &Graph) {
+        self.sync_frozen_after(graph, &[]);
+    }
+
+    /// [`Self::sync_frozen`] after the history `events` since the last sync, in order: an
+    /// unfreeze keeps its hold aside, and undoing it (or redoing an undone freeze) gives that
+    /// hold back instead of holding the graph as it is now.
+    pub fn sync_frozen_after(&self, graph: &Graph, events: &[HoldEvent]) {
         let mut holds = self.holds.lock().unwrap();
+        let mut released = self.released.lock().unwrap();
+        for e in events {
+            match *e {
+                HoldEvent::RedoCleared => released.redo.clear(),
+                HoldEvent::Unfrozen(id, step) => {
+                    if let Some(h) = holds.remove(&id) {
+                        let aside = match step {
+                            HoldStep::Undo => &mut released.redo,
+                            HoldStep::Edit | HoldStep::Redo => &mut released.undo,
+                        };
+                        aside.entry(id).or_default().push(h);
+                    }
+                }
+                HoldEvent::Frozen(id, step) => {
+                    let back = match step {
+                        HoldStep::Undo => released.undo.get_mut(&id).and_then(Vec::pop),
+                        HoldStep::Redo => released.redo.get_mut(&id).and_then(Vec::pop),
+                        HoldStep::Edit => None,
+                    };
+                    match back {
+                        Some(h) => {
+                            holds.insert(id, h);
+                        }
+                        // Frozen by an edit: held as the graph is now, so a later step in
+                        // these events can keep it aside.
+                        None if !holds.contains_key(&id) && graph.nodes.contains_key(&id) => {
+                            let h = Hold::new(graph, &holds);
+                            holds.insert(id, h);
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
         holds.retain(|id, _| graph.nodes.get(id).is_some_and(|n| n.frozen));
         let fresh: Vec<NodeId> = graph
             .nodes
@@ -217,14 +350,7 @@ impl Engine {
         // other: they all hold this very graph.
         let older = holds.clone();
         for id in fresh {
-            holds.insert(
-                id,
-                Arc::new(Hold {
-                    graph: graph.clone(),
-                    holds: older.clone(),
-                    keys: Mutex::new(HashMap::new()),
-                }),
-            );
+            holds.insert(id, Hold::new(graph, &older));
         }
     }
 
@@ -265,8 +391,14 @@ impl Engine {
     /// Frozen node `id`'s key at `target`: its key in the graph it holds.
     fn held_key(&self, h: &Hold, id: NodeId, target: &CookTarget) -> u64 {
         let sig = target_sig(target);
-        if let Some(k) = h.keys.lock().unwrap().get(&sig) {
-            return *k;
+        {
+            let mut keys = h.keys.lock().unwrap();
+            if let Some(i) = keys.iter().position(|(s, _)| *s == sig) {
+                // Most recently used last.
+                let entry = keys.remove(i);
+                keys.push(entry);
+                return entry.1;
+            }
         }
         let scope = Scope {
             graph: &h.graph,
@@ -274,16 +406,27 @@ impl Engine {
             own: Some(id),
         };
         let k = self.scope_keys(scope, &scope.order(&[id]), target)[&id];
-        h.keys.lock().unwrap().insert(sig, k);
+        h.keys.lock().unwrap().push((sig, k));
         k
     }
 
-    /// The keys of the live frozen nodes' results, which eviction keeps.
+    /// The keys of the live frozen nodes' results that eviction keeps: each one's few most
+    /// recent preview-sized targets. Others (a build's) may go and cook again from the hold.
     fn pinned(&self) -> HashSet<u64> {
         let holds: Vec<Arc<Hold>> = self.holds.lock().unwrap().values().cloned().collect();
         holds
             .iter()
-            .flat_map(|h| h.keys.lock().unwrap().values().copied().collect::<Vec<_>>())
+            .flat_map(|h| {
+                h.keys
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .filter(|((w, h, _), _)| (*w).max(*h) <= PIN_MAX_SIDE)
+                    .take(PINNED_TARGETS)
+                    .map(|(_, k)| *k)
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 
@@ -937,6 +1080,71 @@ mod tests {
         plain.node_mut(s).unwrap().frozen = false;
         with_holds.sync_frozen(&plain);
         assert_eq!(fresh.keys(&plain, s, &t), with_holds.keys(&plain, s, &t));
+    }
+
+    #[test]
+    fn an_undone_unfreeze_gets_its_hold_back_until_the_holds_are_cleared() {
+        use HoldEvent::{Frozen, Unfrozen};
+        let (engine, mut g, a, _, s, _, _) = setup();
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let tok = CancelToken::new();
+        let at_0 = |g: &Graph| {
+            engine.cook(g, s, &t, &tok, None).unwrap().0[0]
+                .field()
+                .unwrap()
+                .get(0, 0)
+        };
+        let freeze = |g: &mut Graph, on: bool, e: HoldEvent| {
+            g.node_mut(s).unwrap().frozen = on;
+            engine.sync_frozen_after(g, &[e]);
+        };
+        freeze(&mut g, true, Frozen(s, HoldStep::Edit));
+        set_v(&mut g, a, 10.0);
+        freeze(&mut g, false, Unfrozen(s, HoldStep::Edit));
+        assert_eq!(at_0(&g), 13.0);
+        freeze(&mut g, true, Frozen(s, HoldStep::Undo));
+        assert_eq!(at_0(&g), 5.0, "the hold the unfreeze let go");
+        freeze(&mut g, false, Unfrozen(s, HoldStep::Redo));
+        engine.clear_holds();
+        freeze(&mut g, true, Frozen(s, HoldStep::Undo));
+        assert_eq!(at_0(&g), 13.0, "nothing kept after clear_holds");
+    }
+
+    #[test]
+    fn a_frozen_node_pins_only_its_recent_preview_sized_results() {
+        let (mut engine, mut g, _, b, s, _, _) = setup();
+        let tok = CancelToken::new();
+        let at = |w: u32, h: u32| CookTarget {
+            w,
+            h,
+            extent: Extent::square(8.0),
+        };
+        g.node_mut(s).unwrap().frozen = true;
+        engine.sync_frozen(&g);
+        let (build, preview) = (at(4096, 1), at(8, 8));
+        let (want, _) = engine.cook(&g, s, &build, &tok, None).unwrap();
+        engine.cook(&g, s, &preview, &tok, None).unwrap();
+        // Room for one build-sized field: other cooks push the build's result out.
+        engine.budget_bytes = 4096 * 4 + 1000;
+        for x in [1.0, 2.0, 3.0] {
+            set_v(&mut g, b, x);
+            engine.cook(&g, b, &build, &tok, None).unwrap();
+        }
+        let (_, st) = engine.cook(&g, s, &preview, &tok, None).unwrap();
+        assert_eq!(st.cooked, 0, "the preview stays pinned");
+        let (v, st) = engine.cook(&g, s, &build, &tok, None).unwrap();
+        assert!(st.cooked > 0, "the build's result was let go");
+        assert_eq!(data(&v), data(&want), "and cooks again the same");
+        // Of many preview sizes, only the most recent few stay.
+        engine.clear_cache();
+        engine.budget_bytes = 0;
+        for res in 2..=6 {
+            engine.cook(&g, s, &at(res, res), &tok, None).unwrap();
+        }
+        let (_, newest) = engine.cook(&g, s, &at(5, 5), &tok, None).unwrap();
+        let (_, oldest) = engine.cook(&g, s, &at(2, 2), &tok, None).unwrap();
+        assert_eq!(newest.cooked, 0);
+        assert!(oldest.cooked > 0);
     }
 
     #[test]
