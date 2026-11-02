@@ -257,6 +257,129 @@ pub(crate) fn spread(before: &[f32], solved: &[f32], w: usize, hh: usize) -> Vec
     out
 }
 
+/// The 9-point isotropic Laplacian (in cell units) of the height read by `at` at (x, y):
+/// (4·cardinals + diagonals − 20·centre) / 6. The 5-point stencil smooths along the axes faster
+/// than along the diagonals; this one has no preferred direction to second order. Mirrored by
+/// the GPU kernel fluvial_diffuse.
+pub(crate) fn laplacian9(at: impl Fn(i64, i64) -> f32, x: i64, y: i64) -> f32 {
+    let card = at(x + 1, y) + at(x - 1, y) + at(x, y + 1) + at(x, y - 1);
+    let diag = at(x + 1, y + 1) + at(x - 1, y + 1) + at(x + 1, y - 1) + at(x - 1, y - 1);
+    (4.0 * card + diag - 20.0 * at(x, y)) / 6.0
+}
+
+/// Exponent of the slope in the multiple-flow-direction split of hillslope water (Freeman,
+/// "Calculating catchment area with divergent flow based on a regular grid", Computers &
+/// Geosciences 17(3), 1991), each neighbour's share weighted by a contour length in the manner
+/// of Quinn et al., Hydrological Processes 5(1), 1991 ([`MFD_DIAGONAL`]).
+pub const MFD_EXPONENT: f32 = 1.1;
+
+/// Contour weight of a diagonal neighbour against a cardinal one. At 0.5 water spreads
+/// sideways at the same rate per metre downhill on a slope facing along the grid and on one
+/// facing along its diagonal (0.406 and 0.408 cells² per cell at exponent 1.1); Quinn's 0.71
+/// spreads it 40% faster on the first, so gullies gathered more on diagonal slopes.
+pub const MFD_DIAGONAL: f32 = 0.5;
+
+/// Drainage area (m²) at which hillslope water gathers into a channel. Below it water spreads
+/// over all lower neighbours; above it it runs to one receiver, so channels stay sharp.
+pub const CHANNEL_AREA_M2: f32 = 2.0e4;
+
+/// Hillslope water over the routing surface `key` (refreshed with it). Water spreads over every
+/// lower neighbour (multiple flow directions, [`MFD_EXPONENT`]) until its drainage area
+/// reaches [`CHANNEL_AREA_M2`]; from there it runs to the steepest one. Only neighbours before
+/// the cell on `key` receive (lower, ties by index), so water never runs uphill and every path
+/// ends at an outlet. Single-receiver routing on hillslopes cuts one-cell grooves along the
+/// grid whose spacing is the cell size.
+///
+/// Per cell, in m²: positive on a channel cell, the hillslope water it gathers (its own cell
+/// included), which each step passes down that step's channel receivers; negative on a
+/// hillslope cell, minus its whole drainage area. See [`area_from_water`].
+pub(crate) fn hillslope_water(key: &[f32], w: usize, hh: usize, mpp: f32) -> Vec<f32> {
+    let n = w * hh;
+    let cell_area = mpp * mpp;
+    let diag = mpp * std::f32::consts::SQRT_2;
+    // Upstream first: descending key, ties by descending index (the reverse of "before").
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    order
+        .par_sort_unstable_by(|&a, &b| key[b as usize].total_cmp(&key[a as usize]).then(b.cmp(&a)));
+    let mut total = vec![cell_area; n];
+    let mut gathered = vec![cell_area; n];
+    let mut out = vec![0.0f32; n];
+    for &i in &order {
+        let i = i as usize;
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        let kc = key[i];
+        let a = total[i];
+        let channel = a >= CHANNEL_AREA_M2;
+        out[i] = if channel { gathered[i] } else { -a };
+        let mut wts = [0.0f32; 8];
+        let mut nbs = [usize::MAX; 8];
+        let mut sum = 0.0f32;
+        let mut best = usize::MAX;
+        let mut best_s = f32::NEG_INFINITY;
+        for (k, (dx, dy)) in NB.iter().enumerate() {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < 0 || ny < 0 || nx >= w as i64 || ny >= hh as i64 {
+                continue;
+            }
+            let j = ny as usize * w + nx as usize;
+            if !(key[j] < kc || (key[j] == kc && j < i)) {
+                continue;
+            }
+            let (d, contour) = if k >= 4 {
+                (diag, MFD_DIAGONAL)
+            } else {
+                (mpp, 1.0)
+            };
+            let s = (kc - key[j]) / d;
+            if s > best_s {
+                best_s = s;
+                best = j;
+            }
+            if !channel && s > 0.0 {
+                wts[k] = contour * s.powf(MFD_EXPONENT);
+                nbs[k] = j;
+                sum += wts[k];
+            }
+        }
+        if best == usize::MAX {
+            continue; // an outlet
+        }
+        if sum > 0.0 {
+            for k in 0..8 {
+                if wts[k] > 0.0 {
+                    let q = a * wts[k] / sum;
+                    total[nbs[k]] += q;
+                    gathered[nbs[k]] += q;
+                }
+            }
+        } else {
+            total[best] += a;
+            if !channel {
+                gathered[best] += a;
+            }
+        }
+    }
+    out
+}
+
+/// Drainage area (m²) of a step: the channel cells' hillslope water ([`hillslope_water`])
+/// summed down this step's receivers `rcv` in stack `order`, plus each hillslope cell's own
+/// area. Mirrored on the GPU by fluvial_rcv (initial sums) and fluvial_hill.
+pub(crate) fn area_from_water(water: &[f32], rcv: &[u32], order: &[u32], area: &mut [f32]) {
+    area.iter_mut()
+        .zip(water)
+        .for_each(|(a, &v)| *a = v.max(0.0));
+    for &i in order.iter().rev() {
+        let r = rcv[i as usize] as usize;
+        if r != i as usize {
+            area[r] += area[i as usize];
+        }
+    }
+    area.iter_mut()
+        .zip(water)
+        .for_each(|(a, &v)| *a += (-v).max(0.0));
+}
+
 /// Topological order: every cell appears after its receiver (Braun & Willett's stack).
 pub(crate) fn stack(rcv: &[u32]) -> Vec<u32> {
     stack_segments(rcv).0
@@ -324,6 +447,11 @@ pub const ROUTE_EVERY: u32 = 16;
 /// edge stands this far above it (more than the routing surface's low relief).
 pub const EDGE_SPILL_M: f32 = 12.0;
 
+/// Talus steps per erosion step. The cut of one step can leave walls far steeper than the
+/// scree angle (one-cell gorge walls, which the grid holds along its axes); a single step of
+/// the isotropic talus relaxation leaves most of them standing.
+pub const TALUS_SUBSTEPS: u32 = 4;
+
 pub struct FluvialParams {
     /// Incision coefficient K (m^(1−2m)/yr).
     pub k: f32,
@@ -390,6 +518,7 @@ pub fn fluvial(
     // ground (`lake`) is carried along and the refreshed surface (`key`) orders the receivers.
     let mut lake = vec![0.0f32; n];
     let mut key = vec![0.0f32; n];
+    let mut water = vec![0.0f32; n];
     let noise = crate::simulate::flow::DrainageNoise::new(
         src.w,
         src.h,
@@ -412,19 +541,14 @@ pub fn fluvial(
                 .zip(route.data.iter().zip(&h))
                 .for_each(|(l, (&f, &hh))| *l = f - hh);
             key = route.data;
+            water = hillslope_water(&key, w, hh, mpp);
         }
         let routed: Vec<f32> = h.iter().zip(&lake).map(|(&v, &l)| v + l).collect();
         let scatter = Scatter::new(src.extent, mpp, step, p.seed);
         let (rcv, dist) = receivers_ordered(&routed, &key, w, hh, mpp, scatter);
         let (order, segments) = stack_segments(&rcv);
-        // Drainage area: donors before receivers.
-        area.iter_mut().for_each(|a| *a = cell_area);
-        for &i in order.iter().rev() {
-            let r = rcv[i as usize] as usize;
-            if r != i as usize {
-                area[r] += area[i as usize];
-            }
-        }
+        // Drainage area: hillslope water spread, channel water down the receivers.
+        area_from_water(&water, &rcv, &order, &mut area);
         // Implicit incision along the stack, receivers first. With deposition, part of what a
         // cell removes is handed to its receiver as sediment and dropped where capacity falls.
         let before = h.clone();
@@ -512,9 +636,7 @@ pub fn fluvial(
                             prev[yy * w + xx]
                         };
                         let (xi, yi) = (x as i64, y as i64);
-                        let lap = at(xi + 1, yi) + at(xi - 1, yi) + at(xi, yi + 1) + at(xi, yi - 1)
-                            - 4.0 * prev[y * w + x];
-                        *v = prev[y * w + x] + c * lap;
+                        *v = prev[y * w + x] + c * laplacian9(at, xi, yi);
                     }
                 });
                 for i in 0..n {
@@ -529,22 +651,24 @@ pub fn fluvial(
         }
         // Talus relaxation.
         if p.talus_deg > 0.0 {
-            let f = Field {
-                w: src.w,
-                h: src.h,
-                extent: src.extent,
-                data: h,
-            };
-            let out = thermal_step(&f, tan_talus * mpp, 0.5, hardness);
-            for i in 0..n {
-                let d = out.data[i] - f.data[i];
-                if d > 0.0 {
-                    deposit[i] += d;
-                } else {
-                    wear[i] -= d;
+            for _ in 0..TALUS_SUBSTEPS {
+                let f = Field {
+                    w: src.w,
+                    h: src.h,
+                    extent: src.extent,
+                    data: h,
+                };
+                let out = thermal_step(&f, tan_talus * mpp, 0.5, hardness);
+                for i in 0..n {
+                    let d = out.data[i] - f.data[i];
+                    if d > 0.0 {
+                        deposit[i] += d;
+                    } else {
+                        wear[i] -= d;
+                    }
                 }
+                h = out.data;
             }
-            h = out.data;
         }
     }
     Ok(FluvialResult {
@@ -884,6 +1008,160 @@ mod tests {
         let lock = grid_lock(&r.height, 128, 128);
         // Measured: 0.31 with steepest-descent receivers and no spreading, 0.19 now.
         assert!(lock < 0.24, "grid lock {lock:.3}");
+    }
+
+    /// Orientation of the fine relief (height minus a Gaussian blur of `sigma` cells) as the
+    /// audit's metrics.py measures it, with gradient angles taken from `frame_deg`:
+    /// (axis-lock: share of gradient energy within ±3° of 0° and 90° over the share a uniform
+    /// spread gives, so 1 = isotropic; aniso: the 2θ harmonic, 0 isotropic and 1 combed;
+    /// RMS of the fine relief), over the map less a margin of `m` cells.
+    fn fine_orientation(
+        f: &[f32],
+        w: usize,
+        h: usize,
+        m: usize,
+        sigma: f32,
+        frame_deg: f64,
+    ) -> [f64; 3] {
+        let blur = crate::util::gaussian_blur(
+            &Field {
+                w: w as u32,
+                h: h as u32,
+                extent: Extent::square(w as f32),
+                data: f.to_vec(),
+            },
+            sigma,
+        );
+        let fine: Vec<f32> = f.iter().zip(&blur.data).map(|(a, b)| a - b).collect();
+        let (mut tot, mut axis, mut re, mut im, mut rms, mut cnt) =
+            (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for y in m..h - m {
+            for x in m..w - m {
+                let i = y * w + x;
+                let gx = 0.5 * (fine[i + 1] - fine[i - 1]) as f64;
+                let gy = 0.5 * (fine[i + w] - fine[i - w]) as f64;
+                let e = gx * gx + gy * gy;
+                let th = (gy.atan2(gx).to_degrees() - frame_deg).rem_euclid(180.0);
+                if th.rem_euclid(90.0).min(90.0 - th.rem_euclid(90.0)) < 3.0 {
+                    axis += e;
+                }
+                tot += e;
+                re += e * (2.0 * th.to_radians()).cos();
+                im += e * (2.0 * th.to_radians()).sin();
+                rms += (fine[i] as f64).powi(2);
+                cnt += 1.0;
+            }
+        }
+        [
+            axis / tot.max(1e-30) / (12.0 / 180.0),
+            (re * re + im * im).sqrt() / tot.max(1e-30),
+            (rms / cnt).sqrt(),
+        ]
+    }
+
+    #[test]
+    fn a_tilted_plane_erodes_alike_whichever_way_it_faces() {
+        // A rough plane tilted towards 0° and 45°: the same ground turned about its centre.
+        // Erosion that does not depend on the grid cuts the same relief whichever way the
+        // plane faces. Measured in the plane's own frame, gullies along the fall line lock the
+        // gradient to the frame's axes; grid-locked erosion locks it harder when the frame is
+        // the grid's (before: axis-lock 4.94 at 0° against 3.66 at 45°, relief 7.35 against
+        // 7.82 m over the whole map; 4.57 against 1.72 and 7.99 against 9.25 m in its middle).
+        let (n, mpp) = (160usize, 5.0f32);
+        let f = crate::noise::Fractal {
+            octaves: 5,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 7,
+        };
+        let c = n as f32 * mpp / 2.0;
+        let run = |deg: f32| {
+            let (s, co) = deg.to_radians().sin_cos();
+            let src = Field::from_fn(
+                n as u32,
+                n as u32,
+                Extent::square(n as f32 * mpp),
+                |x, y| {
+                    // Ground coordinates of the cell in the plane's own frame.
+                    let (px, py) = (x as f32 * mpp - c, y as f32 * mpp - c);
+                    let (u, v) = (px * co + py * s, -px * s + py * co);
+                    400.0 - 0.45 * u + 25.0 * f.fbm(u / 220.0 + 3.1, v / 220.0 + 1.7)
+                },
+            );
+            let p = FluvialParams {
+                k: 4e-5,
+                m: 0.5,
+                diffusion: 0.005,
+                talus_deg: 30.0,
+                deposition: 0.3,
+                uplift: 0.0,
+                seed: 1,
+            };
+            fluvial(&src, &p, 120_000.0, 64, None, || Ok(()))
+                .unwrap()
+                .height
+        };
+        // The middle of the map only: the map's square edge drains the two differently.
+        let (m, sigma) = (n / 4, 8.0);
+        let at0 = fine_orientation(&run(0.0), n, n, m, sigma, 0.0);
+        let at45 = fine_orientation(&run(45.0), n, n, m, sigma, 45.0);
+        eprintln!("0°: {at0:.3?}, 45°: {at45:.3?}");
+        let lock = at0[0] / at45[0];
+        assert!(
+            (1.0 / 1.25..=1.25).contains(&lock),
+            "axis-lock {:.2} at 0° against {:.2} at 45°",
+            at0[0],
+            at45[0]
+        );
+        // Same relief whichever way it faces (in the plane's own frame).
+        assert!(
+            (at0[2] - at45[2]).abs() < 0.1 * at0[2],
+            "fine relief {:.2} m at 0°, {:.2} m at 45°",
+            at0[2],
+            at45[2]
+        );
+        assert!(
+            (at0[1] - at45[1]).abs() < 0.08,
+            "combing {:.3} at 0°, {:.3} at 45°",
+            at0[1],
+            at45[1]
+        );
+    }
+
+    #[test]
+    fn gullies_on_a_rough_cone_run_every_way() {
+        // Water runs off a cone in every direction, so the gullies cut in it should too:
+        // no more gradient along the grid axes than a uniform spread gives.
+        let (n, mpp) = (160usize, 5.0f32);
+        let f = crate::noise::Fractal {
+            octaves: 5,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 11,
+        };
+        let c = n as f32 * mpp / 2.0;
+        let src = Field::from_fn(
+            n as u32,
+            n as u32,
+            Extent::square(n as f32 * mpp),
+            |x, y| {
+                let (px, py) = (x as f32 * mpp - c, y as f32 * mpp - c);
+                400.0 - 0.45 * (px * px + py * py).sqrt() + 25.0 * f.fbm(px / 220.0, py / 220.0)
+            },
+        );
+        let p = FluvialParams {
+            k: 4e-5,
+            m: 0.5,
+            diffusion: 0.005,
+            talus_deg: 30.0,
+            deposition: 0.3,
+            uplift: 0.0,
+            seed: 1,
+        };
+        let r = fluvial(&src, &p, 120_000.0, 64, None, || Ok(())).unwrap();
+        let [lock, _, rms] = fine_orientation(&r.height, n, n, 10, 8.0, 0.0);
+        eprintln!("cone: axis-lock {lock:.3}, fine relief {rms:.2} m");
+        assert!(lock <= 1.15, "axis-lock {lock:.3}");
     }
 
     #[test]

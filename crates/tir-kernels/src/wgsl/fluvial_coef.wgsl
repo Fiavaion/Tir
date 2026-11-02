@@ -23,7 +23,7 @@ const EDGE_SPILL_M: f32 = 12.0;
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= p.w || id.y >= p.h) { return; }
     let i = id.y * p.w + id.x;
-    let cells = f32(cnt[i] + dlast[i]);
+    let cells = f32(cnt[i] + dlast[i]) / fl_scale();
     let ar = cells * p.cell_area;
     area[i] = ar;
     let r = rcv[i];

@@ -13,6 +13,14 @@ struct FP {
 // "No limit" for the clamp term of an outlet's map; finite so no kernel ever produces inf.
 const FL_BIG: f32 = 1.0e30;
 
+// Fixed-point scale of the drainage sums (hillslope water arrives in fractions of a cell):
+// the largest power of two that keeps the whole map's water, in cells, within 2^31.
+fn fl_scale() -> f32 {
+    let n = max(p.w * p.h, 2u);
+    let bits = 32u - countLeadingZeros(n - 1u);
+    return f32(1u << (31u - min(bits, 31u)));
+}
+
 fn fl_smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = clamp((x - e0) / max(e1 - e0, 1e-9), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);

@@ -1,7 +1,9 @@
 // Receiver over the routing surface: the neighbour drawn from the steepest D-infinity facet
 // (diagonal with probability tan α, scattered by world cell + seed), else steepest descent
 // among the neighbours that come before the cell on the last refreshed surface (`key`), and
-// the initial state of the drainage-area pointer jumping. Mirrors fluvial::receivers_ordered
+// the initial state of the drainage-area pointer jumping: each channel cell starts with the
+// hillslope water it gathers (fluvial::hillslope_water, positive on channel cells), in
+// fixed-point cells. Mirrors fluvial::receivers_ordered
 // (same facet and neighbour order, ties and draw).
 @group(0) @binding(1) var<storage, read> hgt: array<f32>;
 @group(0) @binding(2) var<storage, read> lake: array<f32>;
@@ -14,6 +16,7 @@
 @group(0) @binding(9) var<storage, read_write> len: array<u32>;
 @group(0) @binding(10) var<storage, read_write> counter: array<u32>;
 @group(0) @binding(11) var<storage, read> key: array<f32>;
+@group(0) @binding(12) var<storage, read> water: array<f32>;
 
 const NBX = array<i32, 8>(1, -1, 0, 0, 1, -1, 1, -1);
 const NBY = array<i32, 8>(0, 0, 1, -1, 1, 1, -1, -1);
@@ -86,7 +89,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     rcv[i] = best;
     dist[i] = best_d;
-    cnt[i] = 1u;
+    cnt[i] = u32(round(max(water[i], 0.0) / p.cell_area * fl_scale()));
     d0[i] = 0u;
     d1[i] = 0u;
     up[i] = best;

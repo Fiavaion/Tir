@@ -1,6 +1,9 @@
 //! Thermal (talus) erosion after Musgrave, Kolb & Mace (SIGGRAPH 1989): material above the
-//! angle of repose slides to lower neighbours. Gather formulation so it is deterministic and
-//! parallel: each cell computes what it loses and what each neighbour sends it.
+//! angle of repose slides downhill. Written as isotropic non-linear diffusion so a 45° slope and
+//! an axis-aligned one relax alike: the excess is judged on the gradient magnitude (Scharr's
+//! 3×3 stencil, Scharr 2000) and moved over the 9-point isotropic Laplacian's edges (cardinal
+//! 4/20, diagonal 1/20). Each edge carries one flux, computed identically from both ends, so
+//! mass is conserved; gather formulation, deterministic and parallel.
 
 use crate::shapes::node;
 use crate::simulate::steps_for_age;
@@ -11,55 +14,55 @@ use tir_core::{
     Unit, Value,
 };
 
+/// Neighbour offsets and their weight in the 9-point isotropic Laplacian (weights sum to 1).
 const NB: [(i64, i64, f32); 8] = [
-    (1, 0, 1.0),
-    (-1, 0, 1.0),
-    (0, 1, 1.0),
-    (0, -1, 1.0),
-    (1, 1, std::f32::consts::SQRT_2),
-    (-1, 1, std::f32::consts::SQRT_2),
-    (1, -1, std::f32::consts::SQRT_2),
-    (-1, -1, std::f32::consts::SQRT_2),
+    (1, 0, 0.2),
+    (-1, 0, 0.2),
+    (0, 1, 0.2),
+    (0, -1, 0.2),
+    (1, 1, 0.05),
+    (-1, 1, 0.05),
+    (1, -1, 0.05),
+    (-1, -1, 0.05),
 ];
 
-/// Index of the neighbour direction opposite to `NB[i]` (the diagonals are not `i ^ 1`).
-const OPPOSITE: [usize; 8] = [1, 0, 3, 2, 7, 6, 5, 4];
+/// Share of a cell's slope above the angle of repose: 1 − talus/|∇h|, 0 below it. |∇h| is the
+/// height change per cell from Scharr's stencil (edges clamped).
+fn excess_share(h: &Field, x: i64, y: i64, talus: f32) -> f32 {
+    let (w, hh) = (h.w as i64, h.h as i64);
+    let at = |dx: i64, dy: i64| {
+        h.get(
+            (x + dx).clamp(0, w - 1) as u32,
+            (y + dy).clamp(0, hh - 1) as u32,
+        )
+    };
+    let gx = (3.0 * (at(1, -1) - at(-1, -1))
+        + 10.0 * (at(1, 0) - at(-1, 0))
+        + 3.0 * (at(1, 1) - at(-1, 1)))
+        / 32.0;
+    let gy = (3.0 * (at(-1, 1) - at(-1, -1))
+        + 10.0 * (at(0, 1) - at(0, -1))
+        + 3.0 * (at(1, 1) - at(1, -1)))
+        / 32.0;
+    let g = (gx * gx + gy * gy).sqrt();
+    if g > talus { 1.0 - talus / g } else { 0.0 }
+}
 
 /// One thermal step. `talus` is tan(angle) × metres per pixel, i.e. the height drop per cell at
-/// the angle of repose. `rate` is the share of the excess moved per step.
+/// the angle of repose. `rate` (at most 1) is the share of the excess moved per step. A hard
+/// cell (`hardness` 1) gives nothing up but still receives.
 pub fn thermal_step(h: &Field, talus: f32, rate: f32, hardness: Option<&Field>) -> Field {
     let (w, hh) = (h.w as i64, h.h as i64);
-    // Outflow of cell (x,y): total sent and the per-neighbour share.
-    let send = |x: i64, y: i64| -> ([f32; 8], f32) {
-        let c = h.get(x as u32, y as u32);
-        let mut excess = [0.0f32; 8];
-        let mut total = 0.0;
-        let mut maxd = 0.0f32;
-        for (i, (dx, dy, dist)) in NB.iter().enumerate() {
-            let (nx, ny) = (x + dx, y + dy);
-            if nx < 0 || ny < 0 || nx >= w || ny >= hh {
-                continue;
+    let mut share = vec![0.0f32; h.data.len()];
+    share
+        .par_chunks_mut(h.w as usize)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, v) in row.iter_mut().enumerate() {
+                *v = excess_share(h, x as i64, y as i64, talus);
             }
-            let d = c - h.get(nx as u32, ny as u32) - talus * dist;
-            if d > 0.0 {
-                excess[i] = d;
-                total += d;
-                maxd = maxd.max(d);
-            }
-        }
-        if total <= 0.0 {
-            return ([0.0; 8], 0.0);
-        }
-        let hard = hardness
-            .map(|m| 1.0 - m.get(x as u32, y as u32))
-            .unwrap_or(1.0);
-        let amount = maxd * 0.5 * rate * hard;
-        let mut out = [0.0f32; 8];
-        for i in 0..8 {
-            out[i] = amount * excess[i] / total;
-        }
-        (out, amount)
-    };
+        });
+    let soft = |i: usize| hardness.map(|m| 1.0 - m.data[i]).unwrap_or(1.0);
     let mut out = h.clone();
     out.data
         .par_chunks_mut(h.w as usize)
@@ -67,19 +70,21 @@ pub fn thermal_step(h: &Field, talus: f32, rate: f32, hardness: Option<&Field>) 
         .for_each(|(y, row)| {
             for (x, v) in row.iter_mut().enumerate() {
                 let (xi, yi) = (x as i64, y as i64);
-                let (_, lost) = send(xi, yi);
-                let mut gained = 0.0;
-                for (i, (dx, dy, _)) in NB.iter().enumerate() {
+                let i = y * h.w as usize + x;
+                let c = h.data[i];
+                let mut flux = 0.0f32;
+                for (dx, dy, wk) in NB {
                     let (nx, ny) = (xi + dx, yi + dy);
                     if nx < 0 || ny < 0 || nx >= w || ny >= hh {
                         continue;
                     }
-                    // Neighbour n sends to us through its opposite direction index.
-                    let (s, _) = send(nx, ny);
-                    let opposite = OPPOSITE[i];
-                    gained += s[opposite];
+                    let j = ny as usize * h.w as usize + nx as usize;
+                    let dh = h.data[j] - c;
+                    // The higher end of the edge gives; its hardness holds the material back.
+                    let give = if dh > 0.0 { soft(j) } else { soft(i) };
+                    flux += wk * (0.5 * (share[i] + share[j])) * give * dh;
                 }
-                *v = *v - lost + gained;
+                *v = c + rate * flux;
             }
         });
     out
@@ -190,6 +195,59 @@ mod tests {
         assert!((total - total2).abs() < 1e-2, "mass {total} → {total2}");
         assert!(cur.get(16, 16) < 50.0);
         assert!(cur.get(17, 16) > 0.0);
+    }
+
+    /// Bilinear sample of `f` at fractional cell coordinates.
+    fn sample(f: &Field, x: f32, y: f32) -> f32 {
+        let (x0, y0) = (x.floor(), y.floor());
+        let (tx, ty) = (x - x0, y - y0);
+        let (x0, y0) = (x0 as u32, y0 as u32);
+        let a = f.get(x0, y0) * (1.0 - tx) + f.get(x0 + 1, y0) * tx;
+        let b = f.get(x0, y0 + 1) * (1.0 - tx) + f.get(x0 + 1, y0 + 1) * tx;
+        a * (1.0 - ty) + b * ty
+    }
+
+    #[test]
+    fn talus_relaxes_a_cone_into_a_round_cone() {
+        // A steep cone (3 m per cell against a talus of 1 m per cell). Relaxing each of the
+        // eight neighbours against talus × its distance settles slopes at 22.5° from the
+        // grid up to 8% steeper than along the axes and diagonals: the cone turns octagonal.
+        let n = 97u32;
+        let c = 48.0f32;
+        let h = Field::from_fn(n, n, Extent::square(n as f32), |x, y| {
+            let r = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
+            (60.0 - 3.0 * r).max(0.0)
+        });
+        let mut cur = h;
+        for _ in 0..600 {
+            cur = thermal_step(&cur, 1.0, 0.5, None);
+        }
+        // The 8-fold harmonic of the height around rings, as a shift of the contour in cells
+        // (height harmonic over the radial slope there).
+        let mut worst = 0.0f32;
+        for r in [12.0f32, 18.0, 24.0] {
+            let k = 128;
+            let (mut re, mut im, mut mean) = (0.0f32, 0.0f32, 0.0f32);
+            let mut slope = 0.0f32;
+            for i in 0..k {
+                let t = i as f32 / k as f32 * std::f32::consts::TAU;
+                let (s, co) = t.sin_cos();
+                let v = sample(&cur, c + r * co, c + r * s);
+                mean += v / k as f32;
+                re += v * (8.0 * t).cos() * 2.0 / k as f32;
+                im += v * (8.0 * t).sin() * 2.0 / k as f32;
+                slope += (sample(&cur, c + (r - 1.0) * co, c + (r - 1.0) * s)
+                    - sample(&cur, c + (r + 1.0) * co, c + (r + 1.0) * s))
+                    / 2.0
+                    / k as f32;
+            }
+            assert!(
+                mean > 1.0 && slope > 0.1,
+                "ring {r}: height {mean}, slope {slope}"
+            );
+            worst = worst.max((re * re + im * im).sqrt() / slope);
+        }
+        assert!(worst < 0.15, "contours are {worst:.2} cells out of round");
     }
 
     #[test]

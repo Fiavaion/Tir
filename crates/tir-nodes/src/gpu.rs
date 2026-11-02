@@ -325,7 +325,10 @@ fn route_surface(
 ///
 /// Per step: receivers over the breached surface (D-infinity facets with a seeded draw),
 /// ordered by the last refresh of it (see `fluvial::receivers_ordered`); drainage area by
-/// pointer doubling (integer atomics, so the sum is order-independent); the implicit n = 1 update
+/// pointer doubling (fixed-point integer atomics, so the sum is order-independent) of the
+/// channel cells' hillslope water, plus each hillslope cell's own area
+/// (`fluvial::area_from_water`; the hillslope water itself is spread on the CPU with the
+/// breached surface, `fluvial::hillslope_water`); the implicit n = 1 update
 /// h_i = (h0_i + F_i·min(h_rcv, h0_i)) / (1 + F_i) written as h_i = a_i + min(c_i·h_rcv, g_i),
 /// a form that survives composition, so it is solved by pointer jumping in log2(longest flow
 /// path) gather passes (after Jain et al., FastFlow, 2024); the change spread over each
@@ -404,6 +407,7 @@ pub fn erosion(
     let mut h_c = s.zeros(n);
     let lake = s.zeros(n);
     let key = s.zeros(n);
+    let water = s.zeros(n);
     let rcv = s.zeros(n);
     let dist = s.zeros(n);
     let cnt = s.zeros(n);
@@ -434,8 +438,11 @@ pub fn erosion(
         if step % crate::simulate::fluvial::ROUTE_EVERY == 0 {
             let cur = s.read(&h_a).ok()?;
             let (route, offset) = route_surface(w, hh, src.extent, cur, &noise);
+            let spread =
+                crate::simulate::fluvial::hillslope_water(&route, w as usize, hh as usize, mpp);
             s.write(&key, &route);
             s.write(&lake, &offset);
+            s.write(&water, &spread);
         }
         s.dispatch(
             "fluvial_rcv",
@@ -445,6 +452,7 @@ pub fn erosion(
             &params_at(0, 0.0, Scatter::new(src.extent, mpp, step, p.seed)),
             &[
                 &h_a, &lake, &rcv, &dist, &cnt, &d[0], &d[1], &up[0], &len[0], &counter, &key,
+                &water,
             ],
         );
         // Drainage area: double until no flow path is longer than 2^levels. Extra levels are
@@ -480,6 +488,14 @@ pub fn erosion(
         // two `d` buffers hold the clamp term g (the last one is read by the coef pass).
         let last = ((level - 1) % 2) as usize;
         let g = [&d[1 - last], &d[last]];
+        s.dispatch(
+            "fluvial_hill",
+            tir_kernels::FLUVIAL_HILL,
+            w,
+            hh,
+            &params(0, 0.0),
+            &[&water, g[1]],
+        );
         s.dispatch(
             "fluvial_coef",
             tir_kernels::FLUVIAL_COEF,
@@ -533,23 +549,25 @@ pub fn erosion(
             }
         }
         if p.talus_deg > 0.0 {
-            s.dispatch(
-                "thermal",
-                tir_kernels::THERMAL,
-                w,
-                hh,
-                &thermal_params,
-                &[&h_a, &hard, &h_b],
-            );
-            s.dispatch(
-                "fluvial_account",
-                tir_kernels::FLUVIAL_ACCOUNT,
-                w,
-                hh,
-                &params(0, 0.0),
-                &[&h_a, &h_b, &wear, &deposit],
-            );
-            std::mem::swap(&mut h_a, &mut h_b);
+            for _ in 0..crate::simulate::fluvial::TALUS_SUBSTEPS {
+                s.dispatch(
+                    "thermal",
+                    tir_kernels::THERMAL,
+                    w,
+                    hh,
+                    &thermal_params,
+                    &[&h_a, &hard, &h_b],
+                );
+                s.dispatch(
+                    "fluvial_account",
+                    tir_kernels::FLUVIAL_ACCOUNT,
+                    w,
+                    hh,
+                    &params(0, 0.0),
+                    &[&h_a, &h_b, &wear, &deposit],
+                );
+                std::mem::swap(&mut h_a, &mut h_b);
+            }
         }
     }
     Some(FluvialResult {
@@ -1038,7 +1056,7 @@ mod tests {
             &hgt, &key, w as usize, h as usize, mpp, scatter,
         );
         let mut s = Session::new(gpu);
-        let (hb, lake, kb) = (s.buffer(&hgt), s.zeros(n), s.buffer(&key));
+        let (hb, lake, kb, water) = (s.buffer(&hgt), s.zeros(n), s.buffer(&key), s.zeros(n));
         let rcv = s.zeros(n);
         let bufs = [
             s.zeros(n),
@@ -1075,7 +1093,7 @@ mod tests {
             &params,
             &[
                 &hb, &lake, &rcv, &bufs[0], &bufs[1], &bufs[2], &bufs[3], &bufs[4], &bufs[5],
-                &counter, &kb,
+                &counter, &kb, &water,
             ],
         );
         let rcv_gpu: Vec<u32> = s.read(&rcv).unwrap().iter().map(|v| v.to_bits()).collect();

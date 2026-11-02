@@ -37,6 +37,7 @@ macro_rules! fluvial {
 /// the shared fluvial header.
 pub const FLUVIAL_RCV: &str = fluvial!("fluvial_rcv.wgsl");
 pub const FLUVIAL_AREA: &str = fluvial!("fluvial_area.wgsl");
+pub const FLUVIAL_HILL: &str = fluvial!("fluvial_hill.wgsl");
 pub const FLUVIAL_COEF: &str = fluvial!("fluvial_coef.wgsl");
 pub const FLUVIAL_JUMP: &str = fluvial!("fluvial_jump.wgsl");
 pub const FLUVIAL_APPLY: &str = fluvial!("fluvial_apply.wgsl");
