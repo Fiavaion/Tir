@@ -181,6 +181,26 @@ fn vnoise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
+// Triplanar weights from a surface normal: |n|^4 normalised, with faces under 2 % faded out
+// rather than cut. On flat ground this is exactly (0, 1, 0), so top-down results are unchanged.
+fn tri_weights(n: vec3<f32>) -> vec3<f32> {
+    var t = pow(abs(n), vec3<f32>(4.0));
+    t = t / (t.x + t.y + t.z);
+    t = max(t - 0.02, vec3<f32>(0.0));
+    return t / (t.x + t.y + t.z);
+}
+
+// Value noise projected from above and, on steep faces only, from the two sides, so noise on
+// a cliff is not stretched into vertical streaks. The side samples are skipped where their
+// weight is negligible, so flat ground costs one lookup as before.
+fn tri_noise(p: vec3<f32>, n: vec3<f32>, scale: f32) -> f32 {
+    let w = tri_weights(n);
+    var v = w.y * vnoise(p.xz * scale);
+    if (w.x > 0.001) { v += w.x * vnoise(vec2<f32>(p.z, p.y) * scale); }
+    if (w.z > 0.001) { v += w.z * vnoise(vec2<f32>(p.x, p.y) * scale); }
+    return v;
+}
+
 // Soft shadow: march towards the sun over the height field (Quilez-style penumbra).
 fn sun_shadow(p: vec3<f32>, l: vec3<f32>) -> f32 {
     if (u.look.z < 0.5 || l.y <= 0.02) { return 1.0; }
@@ -269,7 +289,7 @@ fn surface_albedo(h: f32, n: vec3<f32>, ao: f32, world: vec3<f32>) -> vec3<f32> 
     let b = biome(u32(u.look.x), u.extent.z, u.extent.w);
     let slope = acos(clamp(n.y, 0.0, 1.0));
     let t = clamp((h - u.extent.z) / max(u.extent.w - u.extent.z, 1.0), 0.0, 1.0);
-    let n1 = vnoise(world.xz * 0.004) * 0.6 + vnoise(world.xz * 0.02) * 0.4;
+    let n1 = tri_noise(world, n, 0.004) * 0.6 + tri_noise(world, n, 0.02) * 0.4;
     // Flats: low colour grading to the dry upland with height, broken by noise.
     var c = mix(b.low, b.mid, smoothstep(0.15, 0.75, t + (n1 - 0.5) * 0.18));
     c = mix(c, b.scree, smoothstep(0.42, 0.62, slope + (n1 - 0.5) * 0.15));   // ~24°..36°
@@ -282,7 +302,7 @@ fn surface_albedo(h: f32, n: vec3<f32>, ao: f32, world: vec3<f32>) -> vec3<f32> 
         let ss = 1.0 - smoothstep(0.65, 0.95, slope);
         c = mix(c, pow(vec3<f32>(0.90, 0.92, 0.96), vec3<f32>(2.2)), sh * ss);
     }
-    return c * (0.9 + 0.2 * vnoise(world.xz * 0.08));
+    return c * (0.9 + 0.2 * tri_noise(world, n, 0.08));
 }
 
 // ---------- textured material ----------
@@ -364,10 +384,7 @@ fn tile_sample(k: u32, inv_t: f32, off: vec3<f32>, r: vec3<f32>, bp: vec3<f32>,
 fn material_surface(p: vec3<f32>, r: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, gx3: vec3<f32>, gy3: vec3<f32>) -> Surface {
     let count = min(u32(mat.info.x), 8u);
     // Triplanar weights (|n|⁴), with faces under 2 % faded out rather than cut, renormalised.
-    var tri = pow(abs(ng), vec3<f32>(4.0));
-    tri = tri / (tri.x + tri.y + tri.z);
-    tri = max(tri - 0.02, vec3<f32>(0.0));
-    tri = tri / (tri.x + tri.y + tri.z);
+    let tri = tri_weights(ng);
     let far = clamp((length(r) - mat.dist.x) / max(mat.dist.y - mat.dist.x, 1.0), 0.0, 1.0);
     var w: array<f32, 8>;
     var alb: array<vec3<f32>, 8>;
@@ -454,7 +471,7 @@ fn material_surface(p: vec3<f32>, r: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, gx
         total += w[k];
     }
     let inv = 1.0 / max(total, 1e-6);
-    s.albedo *= inv * macro_variation(p);
+    s.albedo *= inv * macro_variation(p, ng);
     s.roughness *= inv;
     dn *= inv;
     // Tilt the terrain normal by the texture's slope, within the surface's own plane.
@@ -464,8 +481,8 @@ fn material_surface(p: vec3<f32>, r: vec3<f32>, ng: vec3<f32>, uv: vec2<f32>, gx
 
 // Brightness multiplier 1 ± Macro Strength from value noise on a Macro Size lattice, anchored
 // to the world.
-fn macro_variation(p: vec3<f32>) -> f32 {
-    return 1.0 + mat.dist.w * (vnoise(p.xz / max(mat.dist.z, 1.0)) * 2.0 - 1.0);
+fn macro_variation(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    return 1.0 + mat.dist.w * (tri_noise(p, n, 1.0 / max(mat.dist.z, 1.0)) * 2.0 - 1.0);
 }
 
 // Sun specular for the textured preview (GGX, F0 = 0.04 as for rock and soil).
@@ -558,7 +575,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         let steep = smoothstep(0.55, 1.1, acos(clamp(n.y, 0.0, 1.0)));
         let band = vnoise(vec2<f32>(h * 0.11, (i.world.x + i.world.z) * 0.006)) * 0.5
                  + vnoise(vec2<f32>(h * 0.35, (i.world.x - i.world.z) * 0.02)) * 0.5;
-        let grain = vnoise(vec2<f32>(i.world.x * 0.09 + h * 0.05, i.world.z * 0.09 - h * 0.05));
+        let grain = tri_noise(i.world, n, 0.09);
         // Bedding shows in patches, not everywhere, or every cliff reads as brushed metal.
         let bedding = smoothstep(0.35, 0.75, vnoise(i.world.xz * 0.0025 + vec2<f32>(h * 0.001, 0.0)));
         let tone = 1.0 + ((band - 0.5) * 0.55 * bedding + (grain - 0.5) * 0.3);

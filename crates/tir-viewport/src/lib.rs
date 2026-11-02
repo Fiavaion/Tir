@@ -15,6 +15,7 @@ pub use glam;
 use glam::camera::rh::{proj::directx as proj, view};
 use glam::{Mat4, Vec3};
 pub use pick::Surface;
+use rayon::prelude::*;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use tir_core::{ColourField, Field};
@@ -596,15 +597,16 @@ impl TerrainRenderer {
         write_f32(queue, &self.height_tex, height.w, height.h, &height.data);
         self.extent_m = height.extent.size_m;
         self.height_range = height.min_max();
-        self.grid_n = height.w.min(height.h).clamp(16, 1024);
+        self.grid_n = mesh_grid(height.w, height.h);
         self.has_colour = colour.is_some();
         self.has_mask = mask.is_some();
         if let Some(c) = colour {
             self.colour_tex = make_tex(device, c.w, c.h, wgpu::TextureFormat::Rgba8Unorm);
+            // Parallel: an 8192² colour field is 67 million pixels.
             let bytes: Vec<u8> = c
                 .data
-                .iter()
-                .flat_map(|p| {
+                .par_iter()
+                .flat_map_iter(|p| {
                     p.iter()
                         .map(|v| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8)
                 })
@@ -633,8 +635,12 @@ impl TerrainRenderer {
             self.mask_tex = make_tex(device, m.w, m.h, wgpu::TextureFormat::R32Float);
             write_f32(queue, &self.mask_tex, m.w, m.h, &m.data);
         }
-        let ao = horizon_ao(height);
-        self.ao_tex = make_tex(device, height.w, height.h, wgpu::TextureFormat::R8Unorm);
+        // Occlusion is soft, so it is worked out on at most AO_MAX_SIDE² cells and stretched
+        // over the terrain by the sampler: 4096² and 8192² previews do not stall the UI thread.
+        let ao_src = ao_source(height);
+        let ao_field = ao_src.as_ref().unwrap_or(height);
+        let ao = horizon_ao(ao_field);
+        self.ao_tex = make_tex(device, ao_field.w, ao_field.h, wgpu::TextureFormat::R8Unorm);
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.ao_tex,
@@ -645,12 +651,12 @@ impl TerrainRenderer {
             &ao,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(height.w),
-                rows_per_image: Some(height.h),
+                bytes_per_row: Some(ao_field.w),
+                rows_per_image: Some(ao_field.h),
             },
             wgpu::Extent3d {
-                width: height.w,
-                height: height.h,
+                width: ao_field.w,
+                height: ao_field.h,
                 depth_or_array_layers: 1,
             },
         );
@@ -1273,11 +1279,47 @@ fn make_bind_group(
     })
 }
 
+/// Most grid points per side of the terrain mesh; the textures keep their full resolution.
+pub const MESH_MAX: u32 = 2048;
+
+/// Grid points per side for a height field of `w`×`h` cells.
+pub fn mesh_grid(w: u32, h: u32) -> u32 {
+    w.min(h).clamp(16, MESH_MAX)
+}
+
+/// Longest side, in cells, that ambient occlusion is worked out on.
+pub const AO_MAX_SIDE: u32 = 1024;
+
+/// `f` averaged down by a whole factor so its longest side is at most [`AO_MAX_SIDE`]; `None`
+/// when it already is.
+pub fn ao_source(f: &Field) -> Option<Field> {
+    let k = f.w.max(f.h).div_ceil(AO_MAX_SIDE);
+    if k <= 1 {
+        return None;
+    }
+    let (w, h) = ((f.w / k).max(1), (f.h / k).max(1));
+    let mut out = Field::new(w, h, f.extent);
+    out.data
+        .par_chunks_mut(w as usize)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, o) in row.iter_mut().enumerate() {
+                let mut sum = 0.0f32;
+                for j in 0..k {
+                    for i in 0..k {
+                        sum += f.get(x as u32 * k + i, y as u32 * k + j);
+                    }
+                }
+                *o = sum / (k * k) as f32;
+            }
+        });
+    Some(out)
+}
+
 /// Horizon-based ambient occlusion of a height field (Timonen 2013 style): for 8 azimuths,
 /// the maximum elevation angle to the terrain along the ray, sampled at doubling strides.
 /// Returns one byte per cell, 255 = fully open.
 pub fn horizon_ao(f: &Field) -> Vec<u8> {
-    use rayon::prelude::*;
     let (w, h) = (f.w as i64, f.h as i64);
     let mpp = f.extent.metres_per_px(f.w).max(1e-6);
     let dirs: [(i64, i64); 8] = [
@@ -1827,5 +1869,31 @@ mod tests {
             mean_abs_diff(&height, &weight) > 5.0,
             "height blend did nothing"
         );
+    }
+
+    #[test]
+    fn the_mesh_grid_follows_the_field_up_to_2048() {
+        assert_eq!(mesh_grid(4096, 4096), 2048);
+        assert_eq!(mesh_grid(8192, 8192), 2048);
+        assert_eq!(mesh_grid(2048, 2048), 2048);
+        assert_eq!(mesh_grid(1024, 2048), 1024);
+        assert_eq!(mesh_grid(4, 4), 16);
+    }
+
+    #[test]
+    fn occlusion_is_worked_out_on_at_most_1024_cells_a_side() {
+        let small = Field::new(1024, 1024, Extent::square(100.0));
+        assert!(ao_source(&small).is_none());
+        let mut big = Field::new(4096, 4096, Extent::square(100.0));
+        big.data
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, v)| *v = (i % 4) as f32);
+        let a = ao_source(&big).unwrap();
+        assert_eq!((a.w, a.h), (1024, 1024));
+        assert!((a.get(3, 3) - 1.5).abs() < 1e-5);
+        let odd = Field::new(3000, 3000, Extent::square(100.0));
+        let o = ao_source(&odd).unwrap();
+        assert!(o.w <= 1024 && o.w >= 750, "{}", o.w);
     }
 }

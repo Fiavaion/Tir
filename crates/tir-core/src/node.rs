@@ -4,15 +4,36 @@ use crate::field::{Extent, Value};
 use crate::schema::{NodeSchema, Params};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use thiserror::Error;
 
 #[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken(Arc<AtomicBool>, Arc<CookProgress>);
+
+/// Nodes the engine has finished (done) and nodes it has been asked to cook (total) under one
+/// token, so the UI can show a progress bar for a long cook.
+#[derive(Debug, Default)]
+struct CookProgress {
+    done: AtomicU32,
+    total: AtomicU32,
+}
 
 impl CancelToken {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// The engine is about to cook `n` more nodes under this token.
+    pub fn add_total(&self, n: usize) {
+        self.1.total.fetch_add(n as u32, Ordering::Relaxed);
+    }
+    /// The engine finished one node (cooked, cached or held).
+    pub fn add_done(&self) {
+        self.1.done.fetch_add(1, Ordering::Relaxed);
+    }
+    /// `(nodes done, nodes to cook)` so far under this token.
+    pub fn progress(&self) -> (u32, u32) {
+        let total = self.1.total.load(Ordering::Relaxed);
+        (self.1.done.load(Ordering::Relaxed).min(total), total)
     }
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);

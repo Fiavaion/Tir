@@ -202,12 +202,31 @@ fn backup(p: &std::path::Path, overwrite: bool) {
 /// The preview resolution saved in the settings file (default 1024, the size this Mac cooks a
 /// Recipe at in a couple of seconds; a 256² pass shows first).
 pub fn load_preview_res() -> u32 {
-    read_settings(&settings_path())
+    preview_res_from(&read_settings(&settings_path()))
+}
+
+/// The sizes the Preview resolution menu offers.
+pub const PREVIEW_RESOLUTIONS: [u32; 5] = [256, 512, 1024, 2048, 4096];
+
+/// The one-off size of the "Preview at 8K" button.
+pub const BIG_PREVIEW_RES: u32 = 8192;
+
+fn preview_res_from(table: &toml::Table) -> u32 {
+    table
         .get("preview_res")
         .and_then(|v| v.as_integer())
         .and_then(|v| u32::try_from(v).ok())
-        .filter(|r| [256, 512, 1024, 2048].contains(r))
+        .filter(|r| PREVIEW_RESOLUTIONS.contains(r))
         .unwrap_or(1024)
+}
+
+/// A one-off high-resolution look at the current graph ("Preview at 8K"), shown until the
+/// graph next changes. The saved preview size is not touched.
+#[derive(Clone, Copy)]
+struct BigPreview {
+    res: u32,
+    /// The `cook_rev` it was asked for; any other revision means the graph changed.
+    rev: u64,
 }
 
 fn textured_preview_from(table: &toml::Table) -> bool {
@@ -846,6 +865,10 @@ pub struct TirApp {
     inspector: panels::Inspector,
     gpu_name: String,
     preview_res: u32,
+    /// A one-off bigger preview in progress or on show; see [`BigPreview`].
+    big_preview: Option<BigPreview>,
+    /// When the cook the status bar is waiting for was asked for.
+    cook_started: Option<std::time::Instant>,
     /// The view currently shows the quick low-resolution pass; the full one is still cooking.
     cook_partial: bool,
     pub assistant: assistant::AssistantState,
@@ -940,6 +963,8 @@ impl TirApp {
             inspector: panels::Inspector::load(),
             gpu_name,
             preview_res: load_preview_res(),
+            big_preview: None,
+            cook_started: None,
             cook_partial: false,
             assistant: assistant::AssistantState::new(),
             unreal: unreal::UnrealState::default(),
@@ -977,6 +1002,34 @@ impl TirApp {
         app
     }
 
+    /// The size cooks are asked for: the one-off big preview while it is on, else the saved one.
+    fn cook_res(&self) -> u32 {
+        self.big_preview.map_or(self.preview_res, |b| b.res)
+    }
+
+    /// "Preview at 8K": cook the current graph once at [`BIG_PREVIEW_RES`] and show it until the
+    /// graph next changes. Refuses, in words, when this computer cannot hold it.
+    fn start_big_preview(&mut self) {
+        let graph = self.core.graph();
+        if let Err(msg) = tir_cli::check_build_memory(graph, &self.engine, BIG_PREVIEW_RES, false) {
+            self.core.status = format!("Not enough memory for an 8K preview. {msg}");
+            return;
+        }
+        self.big_preview = Some(BigPreview {
+            res: BIG_PREVIEW_RES,
+            rev: self.core.cook_rev,
+        });
+        self.force_cook = true;
+        self.core.status = "Cooking an 8K preview. Change anything to stop it.".into();
+    }
+
+    /// Stop the 8K preview, or drop it, and go back to the normal preview size.
+    fn end_big_preview(&mut self) {
+        if self.big_preview.take().is_some() {
+            self.force_cook = true;
+        }
+    }
+
     fn request_cook(&mut self) {
         self.send_cook(self.core.graph().clone(), false);
     }
@@ -990,6 +1043,7 @@ impl TirApp {
             .live_graph(&self.core)
             .or_else(|| self.paths.live_graph(&self.core));
         if let Some(g) = live {
+            self.big_preview = None;
             self.send_cook(g, true);
         }
     }
@@ -1065,16 +1119,16 @@ impl TirApp {
                 .and_then(|s| s.outputs.iter().position(|o| o.name == "water"))
                 .map(|pin| (id, pin))
         });
+        let res = self.cook_res();
+        if !live {
+            self.cook_started = Some(std::time::Instant::now());
+        }
         self.worker.request(CookRequest {
             rev: self.core.cook_rev,
             graph,
             node,
             target: CookTarget::square(
-                if live {
-                    LIVE_RES.min(self.preview_res)
-                } else {
-                    self.preview_res
-                },
+                if live { LIVE_RES.min(res) } else { res },
                 self.core.project.meta.extent,
             ),
             // An untitled copy reads its assets from the staging folder until it is saved.
@@ -1088,7 +1142,8 @@ impl TirApp {
             thumb_res: 64,
             colour_node,
             water_node,
-            coarse_res: (self.preview_res > 256 && !live).then_some(256),
+            // The 8K look goes straight to its one pass: the bar then counts a single run.
+            coarse_res: (res > 256 && !live && self.big_preview.is_none()).then_some(256),
             mask_overlay: self.mask_view.overlay.clone().filter(|_| !live),
             overlay_rev: self.mask_view.rev,
             material: self
@@ -1136,7 +1191,7 @@ impl TirApp {
             surface: self.viewport.surface(),
             camera: &self.viewport.camera,
             rect: resp.rect,
-            res: self.preview_res,
+            res: self.cook_res(),
             extent: self.core.project.meta.extent,
             cooked,
             now: ui.input(|i| i.time),
@@ -1267,6 +1322,9 @@ impl TirApp {
                 return;
             }
             self.cooked_rev = resp.rev;
+            if !resp.partial {
+                self.cook_started = None;
+            }
             self.last_cook_ms = resp.millis;
             self.last_nodes_cooked = resp.stats.cooked;
             self.cook_partial = resp.partial;
@@ -1642,7 +1700,7 @@ impl eframe::App for TirApp {
                 let cooked = brush.and_then(|n| self.cooked_paint_mask(n));
                 if let Some(n) = brush {
                     self.paint
-                        .sync(&self.core, n, self.preview_res, extent, cooked.clone());
+                        .sync(&self.core, n, self.cook_res(), extent, cooked.clone());
                 }
                 // A material layer shown on the terrain, else the selected group's mask when it
                 // has one, else the result's own.
@@ -1700,6 +1758,13 @@ impl eframe::App for TirApp {
         }
         self.sync_snarl();
         self.follow_mask_overlay();
+        // Any change to the graph ends the 8K look; the normal preview comes back.
+        if self
+            .big_preview
+            .is_some_and(|b| b.rev != self.core.cook_rev)
+        {
+            self.big_preview = None;
+        }
         let stale = self.cooked_rev != self.core.cook_rev
             || self.force_cook
             || self.mask_view.needs_cook()
@@ -2275,6 +2340,16 @@ mod settings_tests {
     use super::*;
 
     const SAMPLE: &str = "recent = [\"/a/one.tir\", \"/b/two.tir\"]\nmode = \"learning\"\n\n[assistant]\nmode = \"local\"\nmodel = \"llama\"\n";
+
+    #[test]
+    fn the_saved_preview_size_allows_4k_and_nothing_bigger() {
+        let size = |v: &str| preview_res_from(&format!("preview_res = {v}").parse().unwrap());
+        assert_eq!(size("4096"), 4096);
+        assert_eq!(size("2048"), 2048);
+        assert_eq!(size("8192"), 1024);
+        assert_eq!(size("300"), 1024);
+        assert_eq!(preview_res_from(&toml::Table::new()), 1024);
+    }
 
     #[test]
     fn save_keeps_other_keys_tables_and_recent() {

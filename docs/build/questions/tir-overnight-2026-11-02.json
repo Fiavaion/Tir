@@ -1,0 +1,95 @@
+{
+  "exported": "2026-11-02T20:07:41.713Z",
+  "answers": {
+    "look": {
+      "question": "1. What should the landscapes be judged against?",
+      "choice": "geology",
+      "choice_text": "Believable real geology: shapes a geographer would accept, checked against real elevation data where possible",
+      "notes": "can you train the system based on existing heightmaps or do you have access to a dataset that covers this"
+    },
+    "structure": {
+      "question": "2. Adopt a layered structure, like Gaea's Primitives → Landscapes → Surfaces?",
+      "choice": "yes_new_nodes",
+      "choice_text": "Yes, and new or reworked nodes are allowed (e.g. an Uplift node, erosion that runs at several scales)",
+      "notes": null
+    },
+    "scope": {
+      "question": "3. How much overnight?",
+      "choice": "audit_fix_worst",
+      "choice_text": "Audit everything at 4K, fix shared node bugs, build the new structure, then rebuild the worst landform families first and go as far as the night allows",
+      "notes": null
+    },
+    "lessons": {
+      "question": "4. Lessons point at specific nodes (\"the Warp called meander\"). When a Scene is rebuilt…",
+      "choice": "update",
+      "choice_text": "Update its lessons to the new graph, keeping the same learning goals; every lesson must still pass tir lesson-check",
+      "notes": null
+    },
+    "reference": {
+      "question": "5. May I download real elevation data as a reference pack?",
+      "choice": "yes",
+      "choice_text": "Yes, for comparison only",
+      "notes": null
+    },
+    "landing": {
+      "question": "6. Where should the overnight work land?",
+      "choice": "branch",
+      "choice_text": "On a branch (overnight/structural-pass), pushed; the app on this PC built from it for your morning test; merged to main only after you approve",
+      "notes": null
+    },
+    "morning": {
+      "question": "7. When do you start testing?",
+      "choice": null,
+      "choice_text": null,
+      "notes": "10am in the morning"
+    },
+    "providers": {
+      "question": "8. Which AI providers should Tír offer?",
+      "choice": "all_three",
+      "choice_text": "Spark, Ollama and Claude, chosen in settings; Spark the default where it's reachable",
+      "notes": null
+    },
+    "models": {
+      "question": "9. Spark models per feature?",
+      "choice": "as_shown",
+      "choice_text": "As shown, each changeable in settings",
+      "notes": null
+    },
+    "ai_overnight": {
+      "question": "10. AI work overnight (runs beside the structural pass)?",
+      "choice": "spark_rag",
+      "choice_text": "The Spark client, connection test and settings, plus AI-2 retrieval (RAG) on Spark's embed and rerank",
+      "notes": null
+    },
+    "vision_model": {
+      "question": "11. Local vision model for Ollama?",
+      "choice": "small",
+      "choice_text": "A small one that runs on 16 GB student laptops; Spark or Claude for better judgement",
+      "notes": null
+    },
+    "colour_key": {
+      "question": "12. Sketch colour key (sketch → paths and masks)?",
+      "choice": "fixed",
+      "choice_text": "Fixed, with a printable sheet (e.g. blue river, brown ridge, green forest)",
+      "notes": null
+    },
+    "student_images": {
+      "question": "13. May student images leave the machine?",
+      "choice": "spark_ok_cloud_teacher",
+      "choice_text": "To Spark yes; to Claude only if a teacher turns it on",
+      "notes": "the cloud api is only for testing and benchmarking, looking for a performance level with local as close to cloud as possible using the benckmark as a goal and utilising rag and harness to improve the accuracy"
+    },
+    "photo_graph": {
+      "question": "14. Reference photo → graph: what may the AI change?",
+      "choice": "nodes",
+      "choice_text": "Add and remove nodes, not just settings; the result is always an ordinary graph you can undo",
+      "notes": null
+    },
+    "anything_else": {
+      "question": "15. Anything else for tonight?",
+      "choice": null,
+      "choice_text": null,
+      "notes": "should we connect the spark to the app now, do you need the api key for anthropic?"
+    }
+  }
+}

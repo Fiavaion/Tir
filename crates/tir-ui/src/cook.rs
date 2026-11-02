@@ -261,6 +261,17 @@ impl CookWorker {
         let _ = self.tx.send(req);
     }
 
+    /// `(nodes done, nodes to cook)` of the request being cooked now; `None` when the newest
+    /// request was cancelled or nothing has started.
+    pub fn progress(&self) -> Option<(u32, u32)> {
+        self.current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|t| !t.is_cancelled())
+            .map(|t| t.progress())
+    }
+
     pub fn poll(&self) -> Option<CookResponse> {
         let mut last: Option<CookResponse> = None;
         while let Ok(r) = self.rx.try_recv() {

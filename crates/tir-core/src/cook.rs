@@ -520,6 +520,7 @@ impl Engine {
         let graph = scope.graph;
         let order = scope.order(nodes);
         let keys = self.scope_keys(scope, &order, target);
+        cancel.add_total(order.len());
         let mut stats = EngineStats::default();
         let mut results: HashMap<NodeId, Vec<Value>> = HashMap::new();
         // Readers left per node: an output is dropped once every node that reads it has
@@ -541,6 +542,7 @@ impl Engine {
             let held = scope.hold(id);
             if let Some(v) = self.cache.lock().unwrap().get(key) {
                 stats.cache_hits += 1;
+                cancel.add_done();
                 results.insert(id, v);
                 if held.is_none() {
                     release_inputs(graph, id, nodes, &mut readers, &mut results);
@@ -559,6 +561,7 @@ impl Engine {
                 stats.cache_hits += st.cache_hits;
                 stats.timings.extend(st.timings);
                 results.insert(id, out.remove(&id).unwrap_or_default());
+                cancel.add_done();
                 continue;
             }
             let n = graph.nodes.get(&id).ok_or(CookError::MissingNode(id))?;
@@ -625,6 +628,7 @@ impl Engine {
                 .unwrap()
                 .insert(key, values.clone(), self.budget_bytes, &pinned);
             results.insert(id, values);
+            cancel.add_done();
             release_inputs(graph, id, nodes, &mut readers, &mut results);
         }
         results.retain(|id, _| nodes.contains(id));
@@ -922,6 +926,19 @@ mod tests {
             engine.cook(&g, s, &t, &tok, None).unwrap_err(),
             CookError::Cancelled
         );
+    }
+
+    #[test]
+    fn a_cook_reports_nodes_done_out_of_total() {
+        let (engine, g, _, _, s, _, _) = setup();
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let tok = CancelToken::new();
+        assert_eq!(tok.progress(), (0, 0));
+        engine.cook(&g, s, &t, &tok, None).unwrap();
+        assert_eq!(tok.progress(), (3, 3));
+        // A second cook is all cache hits and still counts every node.
+        engine.cook(&g, s, &t, &tok, None).unwrap();
+        assert_eq!(tok.progress(), (6, 6));
     }
 
     #[test]

@@ -10,7 +10,15 @@ Read this first. Then read [WINDOWS.md](WINDOWS.md) for setting up the PC.
 - **Blockers:** none.
 - **Optional owner action:** in the Epic Launcher, "Verify" UE 5.8 on the Mac. Only `SimpleForest.umap` in the PCG plugin was ever modified.
 
-## Merged today (1 Nov)
+## 2 Nov on Windows (PC arrival)
+
+- **First Windows CI:** `pwsh scripts/ci.ps1` on `0ab2f93`: `ci: 603 passed, 0 failed, 10 ignored (40 test runs)`, fmt, clippy and deny clean. One test fewer than the Mac run (a `cfg(unix)` test). `river_guide` took about 60 min (Unreal was installing alongside). No path-string or GPU parity failures.
+- **4K preview and 8K preview button (uncommitted):** preview menu adds 4096²; viewport mesh cap 1024 → 2048; "Preview at 8K" one-off cook with memory check; status-bar progress bar (nodes done / total, Cancel); ambient occlusion computed from at most 1024². tir-ui 207/0, tir-viewport 16/0. A 4K cook of Alpine Range takes about 60 s in the app.
+- **River-corridor walls found and fixed (fix awaiting owner approval):** the sharper preview showed 400–500 m single-cell drops along river corridors, at 2048² and 4096² alike. The cause is the Rivers node's bank carving, not Erosion. Details in [GAEA-PLAN.md](GAEA-PLAN.md) Phase 1.
+- **Triplanar (uncommitted):** `terrain.wgsl` procedural albedo and cliff grain are now triplanar (textured layers already were). It's a small gain; the remaining cliff smear comes from the top-down per-cell colour field.
+- UE 5.8.4 on this PC is at `D:\Program Files\Epic Games\UE_5.8`.
+
+## Merged 1 Nov
 
 | What | Notes |
 |---|---|
@@ -65,7 +73,8 @@ Each piece had a fresh review, and every finding was fixed with a test.
 
 ## Next tasks, in order
 
-1. Owner tests the app by hand, including the new panel, the node flags, Freeze and Effect masks.
+1. Owner tests the app by hand, including the new panel, the node flags, Freeze and Effect masks. In progress on Windows.
+   - Then the feature plan in [GAEA-PLAN.md](GAEA-PLAN.md), starting with Phase 1: the river-corridor walls and triplanar texturing.
 2. Small gaps left over from the Freeze review:
    - the command-line assistant (`tir-cli/src/lib.rs:55`) checks locks but not frozen nodes;
    - editing a Path on a frozen node (`path_ui.rs` ~432) is refused only when the edit ends;
@@ -81,5 +90,5 @@ Each piece had a fresh review, and every finding was fixed with a test.
 ## References
 
 - [WINDOWS.md](WINDOWS.md), [SOAK.md](SOAK.md), [SCORECARD.md](SCORECARD.md)
-- [PLAN.md](PLAN.md), [ADVANCED-PLAN.md](ADVANCED-PLAN.md), [MATERIALS-PLAN.md](MATERIALS-PLAN.md), [AI-PLAN.md](AI-PLAN.md)
+- [PLAN.md](PLAN.md), [GAEA-PLAN.md](GAEA-PLAN.md), [ADVANCED-PLAN.md](ADVANCED-PLAN.md), [MATERIALS-PLAN.md](MATERIALS-PLAN.md), [AI-PLAN.md](AI-PLAN.md)
 - Questions: [2026-10-31 decisions](questions/2026-10-31-decisions.html), [2026-10-30 decisions](questions/2026-10-30-decisions.html), [spikes/ue-splines/FINDINGS.md](../spikes/ue-splines/FINDINGS.md)

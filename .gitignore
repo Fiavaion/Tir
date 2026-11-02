@@ -20,3 +20,6 @@ $RECYCLE.BIN/
 
 # Claude Code agent worktrees
 /.claude/worktrees/
+
+# Local secrets (Spark gateway key etc.); see .env.example
+.env

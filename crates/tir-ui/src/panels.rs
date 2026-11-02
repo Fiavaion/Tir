@@ -239,13 +239,32 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                 }
                 ui.separator();
                 ui.label("Preview resolution");
-                for r in [256u32, 512, 1024, 2048] {
+                for r in crate::PREVIEW_RESOLUTIONS {
                     if ui.radio(app.preview_res == r, format!("{r}²")).clicked() {
                         app.preview_res = r;
                         crate::save_setting("preview_res", &r.to_string());
                         app.core.cook_rev += 1;
                         ui.close();
                     }
+                }
+                if app.big_preview.is_some() {
+                    if ui
+                        .button("Back to normal preview")
+                        .on_hover_text("Stop the 8K preview and show the normal preview size again")
+                        .clicked()
+                    {
+                        app.end_big_preview();
+                        ui.close();
+                    }
+                } else if ui
+                    .button("Preview at 8K")
+                    .on_hover_text(
+                        "Cook the graph once at 8192² to inspect the detail. It takes a while                          and a lot of memory; changing anything goes back to the normal preview.",
+                    )
+                    .clicked()
+                {
+                    app.start_big_preview();
+                    ui.close();
                 }
                 ui.separator();
                 ui.label("Look (when no colour node is wired)");
@@ -387,6 +406,46 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
     });
 }
 
+/// The status bar's cook indicator: a progress bar (nodes done of nodes to cook, and the time
+/// so far) for the 8K preview and for any cook that takes more than a moment, a spinner for a
+/// quick one. Before the worker has started on a request there is no count yet, so the bar
+/// is animated with no number.
+fn cook_progress(app: &mut TirApp, ui: &mut Ui) {
+    let big = app.big_preview.is_some();
+    let secs = app.cook_started.map(|t| t.elapsed().as_secs_f32());
+    if let Some(secs) = secs.filter(|s| big || *s > 0.4) {
+        let what = if big {
+            "Cooking 8K preview".to_string()
+        } else {
+            format!("Cooking {}² preview", app.cook_res())
+        };
+        let bar = match app.worker.progress() {
+            Some((done, total)) if total > 0 => egui::ProgressBar::new(done as f32 / total as f32)
+                .text(format!("{what}… {done} / {total} nodes · {secs:.0} s")),
+            _ => egui::ProgressBar::new(0.0)
+                .animate(true)
+                .text(format!("{what}… {secs:.0} s")),
+        };
+        ui.add(bar.desired_width(300.0));
+        if big && ui.button("Cancel").clicked() {
+            app.end_big_preview();
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    } else if app.cooked_rev != app.core.cook_rev || app.cook_partial || secs.is_some() {
+        ui.spinner();
+        ui.label(if app.cook_partial {
+            "refining…"
+        } else {
+            "cooking…"
+        });
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    } else if big {
+        ui.label("8K preview. Change anything to go back.");
+    }
+}
+
 pub fn status_bar(app: &mut TirApp, ui: &mut Ui) {
     egui::Panel::bottom("status").show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -394,17 +453,12 @@ pub fn status_bar(app: &mut TirApp, ui: &mut Ui) {
             ui.separator();
             ui.label(format!(
                 "Preview {}²  ·  last cook {:.0} ms, {} nodes",
-                app.preview_res, app.last_cook_ms, app.last_nodes_cooked
+                app.cook_res(),
+                app.last_cook_ms,
+                app.last_nodes_cooked
             ));
             ui.separator();
-            if app.cooked_rev != app.core.cook_rev || app.cook_partial {
-                ui.spinner();
-                ui.label(if app.cook_partial {
-                    "refining…"
-                } else {
-                    "cooking…"
-                });
-            }
+            cook_progress(app, ui);
             ui.separator();
             ui.label(&app.core.status);
             for w in tir_core::lint::lint(app.core.graph(), &app.core.registry) {

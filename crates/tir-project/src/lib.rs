@@ -465,6 +465,17 @@ mod tests {
     use super::*;
     use tir_core::{Action, ParamValue, Params, PinRef, Unit};
 
+    #[test]
+    fn a_project_keeps_a_4k_preview_size_and_clamps_larger_ones() {
+        let mut m = Project::new("T").meta;
+        m.preview_res = 4096;
+        migrate(&mut m).unwrap();
+        assert_eq!(m.preview_res, 4096);
+        m.preview_res = 8192;
+        migrate(&mut m).unwrap();
+        assert_eq!(m.preview_res, 4096);
+    }
+
     fn sample() -> Project {
         let mut p = Project::new("Test Island");
         let g = &mut p.graph;

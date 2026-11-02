@@ -2189,7 +2189,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
             app.poll_cook(&ctx);
         }
-        let t = tir_core::CookTarget::square(app.preview_res, app.core.project.meta.extent);
+        let t = tir_core::CookTarget::square(app.cook_res(), app.core.project.meta.extent);
         // The same engine and backend as the worker's: the same bytes.
         let (v, _) = app
             .engine
