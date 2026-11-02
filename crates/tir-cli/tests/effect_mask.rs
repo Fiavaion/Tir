@@ -274,3 +274,84 @@ fn a_masked_gpu_node_agrees_with_the_cpu() {
     // Each backend is still deterministic with the mask wired.
     assert_eq!(gpu.data, cook(false).data);
 }
+
+/// A node's change masks (deposits, wear, scree, lakes) follow its Effect mask: zero where the
+/// mask is black, and what the node made where it is white. Erosion's flow describes the land
+/// it was given, not the change, so the mask leaves it alone.
+#[test]
+fn change_masks_are_zero_where_the_effect_mask_is_black() {
+    let t = CookTarget::square(65, Extent::square(4000.0));
+    let engine = tir_cli::make_engine(true);
+    // (node, params, outputs that follow the mask, outputs that do not)
+    type Case = (
+        &'static str,
+        Vec<(&'static str, ParamValue)>,
+        Vec<usize>,
+        Vec<usize>,
+    );
+    let cases: Vec<Case> = vec![
+        ("hydraulic_erode", vec![], vec![1, 2], vec![]),
+        ("erosion", vec![], vec![2, 3], vec![1]),
+        (
+            "thermal_erode",
+            vec![("angle", ParamValue::Float(5.0))],
+            vec![1],
+            vec![],
+        ),
+        (
+            "fill_sinks",
+            vec![("max_depth", ParamValue::Float(1000.0))],
+            vec![1],
+            vec![],
+        ),
+    ];
+    for (node, params, follow, keep) in cases {
+        let schema = tir_nodes::registry().schema(node).unwrap().clone();
+        let em = schema.effect_mask_pin().unwrap() as u16;
+        let mut graph = Graph::new();
+        let hills = add(&mut graph, "fractal_noise", &[]);
+        let n = add(&mut graph, node, &params);
+        let select = add(&mut graph, "island_falloff", &[]);
+        graph.connect(pin(hills, 0), pin(n, 0)).unwrap();
+        graph.connect(pin(select, 0), pin(n, em)).unwrap();
+        let cook = |graph: &Graph, id| {
+            engine
+                .cook(graph, id, &t, &CancelToken::new(), None)
+                .unwrap_or_else(|e| panic!("{node}: {e}"))
+                .0
+        };
+        let masked = cook(&graph, n);
+        let m = cook(&graph, select)[0].field().unwrap().clone();
+        let mut open = graph.clone();
+        open.disconnect(pin(n, em)).unwrap();
+        let unmasked = cook(&open, n);
+        assert!(m.data.contains(&0.0), "{node}: some black");
+        for &o in &follow {
+            let (got, was) = (masked[o].field().unwrap(), unmasked[o].field().unwrap());
+            let name = &schema.outputs[o].name;
+            assert!(schema.outputs[o].follows_effect_mask, "{node}.{name}");
+            assert!(
+                was.data
+                    .iter()
+                    .zip(&m.data)
+                    .any(|(&w, &m)| m == 0.0 && w != 0.0),
+                "{node}.{name}: has something to hide"
+            );
+            for ((&got, &was), &m) in got.data.iter().zip(&was.data).zip(&m.data) {
+                assert_eq!(got, was * m.clamp(0.0, 1.0), "{node}.{name}");
+                if m == 0.0 {
+                    assert_eq!(got, 0.0, "{node}.{name}: zero where black");
+                }
+            }
+        }
+        for &o in &keep {
+            assert!(!schema.outputs[o].follows_effect_mask);
+            assert_eq!(
+                bits(&masked[o..=o]),
+                bits(&unmasked[o..=o]),
+                "{node}.{}",
+                schema.outputs[o].name
+            );
+        }
+    }
+}

@@ -21,7 +21,8 @@ use tir_core::{
 
 pub const PAINT_MASK: &str = "paint_mask";
 
-/// The layer colours a Paint Mask can show in the viewport's Mask view (sRGB).
+/// The layer colours a Paint Mask can use for its brush ring and its Outliner swatch (sRGB);
+/// the painted mask itself shows in grey.
 pub const PAINT_COLOURS: [(&str, [u8; 3]); 6] = [
     ("Yellow", [255, 217, 26]),
     ("Red", [235, 64, 52]),
@@ -83,7 +84,7 @@ node!(
         ParamSchema::enumeration(
             "colour",
             "Layer colour",
-            "The colour this layer shows in the viewport while you paint it.",
+            "The colour of this layer's brush ring and its swatch in the Outliner, to tell layers apart. The painted mask itself shows in grey.",
             &PAINT_COLOURS.map(|(n, _)| n),
             0
         )

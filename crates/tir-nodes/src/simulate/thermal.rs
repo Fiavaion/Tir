@@ -101,7 +101,7 @@ node!(
     .input(PinSchema::optional("hardness", DataKind::Mask))
     .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
-    .output(PinSchema::new("scree", DataKind::Mask))
+    .output(PinSchema::new("scree", DataKind::Mask).change())
     .param(
         ParamSchema::float(
             "angle",

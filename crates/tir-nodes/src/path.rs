@@ -462,7 +462,7 @@ node!(
         ParamSchema::enumeration(
             "colour",
             "Colour",
-            "The colour these paths and their mask show in the viewport while you draw them.",
+            "The colour these paths are drawn in while you edit them, and their swatch in the Outliner. Their mask shows in grey.",
             &PATH_COLOURS.map(|(n, _)| n),
             0
         )

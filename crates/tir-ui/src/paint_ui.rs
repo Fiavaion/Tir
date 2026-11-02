@@ -55,7 +55,7 @@ pub(crate) const MASK_COOKING: &str = "The mask is still cooking: paint again in
 pub(crate) const PAINT_IN_ADVANCED: &str =
     "To paint this mask in the viewport, switch to Advanced mode (View > Mode).";
 
-/// The Mask view colour for node `id`'s layer (0..1).
+/// The colour that tells node `id`'s layer apart: its brush ring and Outliner swatch (0..1).
 pub(crate) fn overlay_colour(graph: &Graph, id: NodeId) -> [f32; 3] {
     let c = graph
         .nodes

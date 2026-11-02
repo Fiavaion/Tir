@@ -72,11 +72,11 @@ In Advanced mode the right of the viewport has a tool palette. Hover a tool to s
 A **Paint Mask** node is a mask you paint by hand on the terrain, for "a forest here" or "no erosion in this valley".
 
 1. Add a Paint Mask (from the node palette, or from the tool palette's offer).
-2. Choose Paint (B) and drag on the terrain. The painted area shows in the layer's colour.
+2. Choose Paint (B) and drag on the terrain. The painted area shows in grey in the Mask view; the brush ring uses the layer's colour.
 3. Set the brush in the panel at the top left: **Radius** in metres, **Strength**, **Hardness** and the **Edge** shape.
 4. Wire the Paint Mask's output into any Mask pin, such as a masked group's.
 
-Each stroke is one undo step. Strokes are kept as lines in metres, not pixels, so the mask stays sharp at any build size. Give each Paint Mask a **Layer name** and a **Colour** so several are easy to tell apart.
+Each stroke is one undo step. Strokes are kept as lines in metres, not pixels, so the mask stays sharp at any build size. Give each Paint Mask a **Layer name** and a **Colour** so several are easy to tell apart in the Outliner and by their brush rings.
 
 ## 7. Paths and Direction
 

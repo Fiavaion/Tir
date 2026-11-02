@@ -1542,8 +1542,8 @@ impl eframe::App for TirApp {
                     .as_ref()
                     .and_then(|v| v.first())
                     .and_then(|v| v.field().cloned());
-                // The selected Paint Mask's brush: its layer shows in its colour. The selected
-                // Path's editor: its mask shows in the path colour.
+                // The selected Paint Mask's brush: its ring is drawn in the layer colour. The selected
+                // Path's editor: its paths are drawn in the path colour.
                 let brush = paint_ui::brush_node(&self.core);
                 let path = path_ui::path_node(&self.core);
                 if tool_ui::stop_unselected(

@@ -1043,7 +1043,9 @@ impl TerrainRenderer {
         pass.draw(0..3, 0..1);
         pass.set_pipeline(&self.pipeline);
         pass.draw(0..self.grid_n * self.grid_n * 6, 0..1);
-        if settings.water_level_m.is_finite() || self.has_water {
+        // The Mask view shows the mask alone: no water surface over lakes and rivers.
+        let mask_view = settings.overlay == Overlay::Mask && self.has_mask;
+        if !mask_view && (settings.water_level_m.is_finite() || self.has_water) {
             pass.set_pipeline(&self.water_pipeline);
             pass.draw(0..self.grid_n * self.grid_n * 6, 0..1);
         }
