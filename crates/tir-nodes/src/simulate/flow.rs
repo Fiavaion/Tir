@@ -390,8 +390,9 @@ node!(
         "flat water"
     ])
     .input(PinSchema::new("height", DataKind::Height))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
-    .output(PinSchema::new("lakes", DataKind::Mask))
+    .output(PinSchema::new("lakes", DataKind::Mask).change())
     .param(
         ParamSchema::float(
             "max_depth",

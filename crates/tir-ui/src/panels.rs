@@ -504,6 +504,38 @@ impl Inspector {
     }
 }
 
+/// Clicking a node on the canvas shows its settings even when it was already selected
+/// (choosing another node turns to the Node tab through [`Inspector::follow_selection`]).
+/// Call with the canvas's `ui` after the canvas is drawn.
+pub(crate) fn follow_canvas_click(app: &mut TirApp, ui: &Ui) {
+    let Some(sel) = app.core.selected else {
+        return;
+    };
+    let Some(sid) = app.canvas.sids.get(&crate::groups_ui::Item::Node(sel)) else {
+        return;
+    };
+    let ctx = ui.ctx();
+    let Some(clicked) = ctx.viewport(|v| v.interact_widgets.clicked) else {
+        return;
+    };
+    // The id egui-snarl gives a node's frame on the canvas (`id_salt("tir-canvas")`).
+    let frame = ui
+        .id()
+        .with(egui::Id::new("tir-canvas"))
+        .with(("snarl-node", *sid))
+        .with("frame");
+    let (Some(f), Some(c)) = (ctx.read_response(frame), ctx.read_response(clicked)) else {
+        return;
+    };
+    if f.layer_id == c.layer_id
+        && f.rect.contains(c.rect.center())
+        && app.inspector.tab != Tab::Node
+    {
+        app.inspector.tab = Tab::Node;
+        ctx.request_repaint();
+    }
+}
+
 pub fn right_panel(app: &mut TirApp, ui: &mut Ui) {
     app.inspector
         .follow_selection(app.core.selected, app.canvas.selected_group);
@@ -791,7 +823,12 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
     if rest.is_empty() {
         return;
     }
-    let open = app.inspector.more_is_open(&schema.type_id);
+    let kept = app.inspector.more_is_open(&schema.type_id);
+    // A lesson step that asks for one of these settings shows them while it is on screen,
+    // without changing what is kept for this kind of node.
+    let lesson = crate::learn::step_target(app.core.mode, &app.learn)
+        .is_some_and(|(n, p)| n == id && rest.iter().any(|ps| ps.name == p));
+    let open = kept || lesson;
     let text = format!(
         "{} More settings ({})",
         if open { '⏷' } else { '⏵' },
@@ -799,7 +836,9 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
     );
     let r = ui
         .add(egui::Button::selectable(open, text).min_size(egui::vec2(0.0, 24.0)))
-        .on_hover_text(if open {
+        .on_hover_text(if lesson && !kept {
+            "Open for the lesson step, which uses one of these settings"
+        } else if open {
             "Hide the other settings (stays closed for this kind of node)"
         } else {
             "Show the rest of this node's settings (stays open for this kind of node)"
@@ -808,7 +847,7 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
         egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "More settings")
     });
     if r.clicked() {
-        app.inspector.set_more(&schema.type_id, !open);
+        app.inspector.set_more(&schema.type_id, !kept);
     }
     if open {
         for ps in rest {
@@ -861,6 +900,8 @@ pub(crate) fn param_row(
     // Learning keeps a lesson's sliders as they are: no promoting or removing.
     let promotable = app.core.mode != Mode::Learning && resettable;
     let mut changed = false;
+    let mut ended = false;
+    let control_id = egui::Id::new(("param", id, &ps.name));
     let row = ui.horizontal(|ui| {
         ui.set_min_height(row_h);
         ui.add_sized(
@@ -872,14 +913,7 @@ pub(crate) fn param_row(
         .on_hover_text(&ps.help);
         let tool_w = 24.0 + ui.spacing().item_spacing.x;
         let width = ui.available_width() - tool_w * 3.0;
-        changed = crate::param_row::param_control(
-            ui,
-            egui::Id::new(("param", id, &ps.name)),
-            ps,
-            &mut v,
-            !read_only,
-            width,
-        );
+        changed = crate::param_row::param_control(ui, control_id, ps, &mut v, !read_only, width);
         // The tools sit at the right edge, whatever width the control took.
         ui.add_space((ui.max_rect().right() - ui.cursor().min.x - tool_w * 3.0).max(0.0));
         let info =
@@ -887,23 +921,35 @@ pub(crate) fn param_row(
         if info.clicked() {
             help_open = !help_open;
         }
+        // Reset and the slider button are drawn only for the row under the pointer or with
+        // keyboard focus, but are always there, so Tab and a screen reader reach them.
+        let faded = |ui: &mut Ui| {
+            if !tools {
+                ui.set_opacity(0.0);
+            }
+        };
         if resettable {
-            let reset = ui.add_visible(tools, |ui: &mut Ui| {
-                small_button(
-                    ui,
-                    !read_only,
-                    "↺",
-                    &format!("Reset {} to default", ps.label),
-                )
-                .on_hover_text("Reset to default")
-            });
+            let reset = ui
+                .scope(|ui| {
+                    faded(ui);
+                    small_button(
+                        ui,
+                        !read_only,
+                        "↺",
+                        &format!("Reset {} to default", ps.label),
+                    )
+                    .on_hover_text("Reset to default")
+                })
+                .inner;
             if reset.clicked() {
                 v = ps.default_value();
                 changed = true;
+                ended = true;
             }
         }
         if promotable {
-            ui.add_visible(tools, |ui: &mut Ui| {
+            ui.scope(|ui| {
+                faded(ui);
                 promote_button(app, ui, id, schema, ps, promoted_at, read_only)
             });
         }
@@ -922,8 +968,13 @@ pub(crate) fn param_row(
     if help_open {
         ui.label(egui::RichText::new(&ps.help).weak().small());
     }
+    ended |= crate::param_row::edit_ended(ui, control_id);
     if changed && !read_only {
         commit_param(&mut app.core, id, ps, v);
+    }
+    // A typed value, a released drag or a click is finished: the next edit is its own step.
+    if ended {
+        app.core.project.history.seal();
     }
 }
 
@@ -1378,7 +1429,6 @@ pub(crate) mod tests {
         frame(&mut app, &ctx, vec![]);
         type_value(&mut app, &ctx, "Height", "1.2 km");
         assert_eq!(height(&app), 1200.0, "1.2 km typed is 1200 m");
-        app.core.project.history.seal();
         // Past the top of its range, it stops at the top.
         type_value(&mut app, &ctx, "Height", "99 km");
         assert_eq!(height(&app), 9000.0);
@@ -1386,6 +1436,247 @@ pub(crate) mod tests {
         assert_eq!(height(&app), 1200.0);
         app.core.undo();
         assert_eq!(height(&app), before, "a typed value is undone like a drag");
+    }
+
+    #[test]
+    fn each_typed_value_is_its_own_undo_step() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let id = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let height = |app: &TirApp| app.core.graph().nodes[&id].params["height"].as_f32();
+        frame(&mut app, &ctx, vec![]);
+        type_value(&mut app, &ctx, "Height", "1.2 km");
+        type_value(&mut app, &ctx, "Height", "3 km");
+        assert_eq!(height(&app), 3000.0);
+        app.core.undo();
+        assert_eq!(
+            height(&app),
+            1200.0,
+            "undo takes back only the last typed value"
+        );
+    }
+
+    /// Press the slider of the setting called `name` `from` points right of its middle, drag
+    /// it `dx` points further and let go.
+    fn drag_slider(app: &mut TirApp, ctx: &egui::Context, name: &str, from: f32, dx: f32) {
+        let seen = frame(app, ctx, vec![]);
+        let at = find(&seen, name, "Slider").center() + egui::vec2(from, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let to = at + egui::vec2(dx, 0.0);
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(at, true)],
+            vec![egui::Event::PointerMoved(at + egui::vec2(dx / 2.0, 0.0))],
+            vec![egui::Event::PointerMoved(to)],
+            vec![button(to, false)],
+            vec![],
+        ] {
+            frame(app, ctx, events);
+        }
+    }
+
+    #[test]
+    fn one_drag_is_one_undo_step_and_the_next_drag_another() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let id = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let height = |app: &TirApp| app.core.graph().nodes[&id].params["height"].as_f32();
+        let before = height(&app);
+        frame(&mut app, &ctx, vec![]);
+        drag_slider(&mut app, &ctx, "Height", -20.0, 10.0);
+        let first = height(&app);
+        assert!(first > before, "{first} after {before}");
+        drag_slider(&mut app, &ctx, "Height", -10.0, 10.0);
+        assert!(height(&app) > first, "{} after {first}", height(&app));
+        app.core.undo();
+        assert_eq!(height(&app), first, "the second drag is undone alone");
+        app.core.undo();
+        assert_eq!(height(&app), before);
+    }
+
+    /// The name of the first setting of `type_id` that waits behind More settings.
+    fn other_setting(app: &TirApp, type_id: &str) -> String {
+        let s = app.core.registry.schema(type_id).unwrap();
+        s.params.iter().find(|p| !p.key).unwrap().name.clone()
+    }
+
+    #[test]
+    fn a_lesson_step_on_a_setting_behind_more_settings_opens_it_while_it_lasts() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.inspector.set_more("erosion", false);
+        app.core.set_mode(Mode::Learning);
+        let id = app.core.add_node("erosion", [0.0, 0.0]).unwrap();
+        let param = other_setting(&app, "erosion");
+        let (_, rest) = labels(&app, "erosion");
+        let lesson = tir_learn::Lesson::from_toml(&format!(
+            "title = \"t\"\n[[steps]]\nkind = \"modify\"\nprompt = \"Change {rest}\"\n\
+             [steps.check]\nnode = {}\nparam = \"{param}\"\nmin = -1e9\n",
+            id.0
+        ))
+        .unwrap();
+        app.learn.lessons = vec![("01.toml".into(), lesson)];
+        frame(&mut app, &ctx, vec![]);
+        let seen = frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.inspector.tab, Tab::Node);
+        assert!(has(&seen, &rest), "{rest} is shown for the lesson step");
+        assert!(
+            !Inspector::load().more_is_open("erosion"),
+            "and not kept for the kind of node"
+        );
+        app.learn.dismissed = true;
+        let seen = frame(&mut app, &ctx, vec![]);
+        assert!(
+            !has(&seen, &rest),
+            "closed again once the lesson is put away"
+        );
+    }
+
+    #[test]
+    fn reset_and_slider_buttons_are_reachable_without_pointing_at_the_row() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        frame(&mut app, &ctx, vec![]);
+        let promote = "Promote to the sliders: Height";
+        // One frame with a Tab (Shift+Tab when `back`); the name of the widget with focus.
+        let tab = |app: &mut TirApp, back: bool| -> Option<String> {
+            let modifiers = if back {
+                egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 2400.0),
+                )),
+                events: vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    },
+                ],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| right_panel(app, ui))
+                .textures_delta
+                .clear();
+            // Focus moves at the end of the frame with the key; the next frame shows it.
+            let input = egui::RawInput {
+                events: vec![egui::Event::ModifiersChanged(Default::default())],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| right_panel(app, ui));
+            out.textures_delta.clear();
+            let u = out.platform_output.accesskit_update?;
+            let n = u.nodes.iter().find(|(id, _)| *id == u.focus)?;
+            Some(n.1.label().or(n.1.value())?.to_string())
+        };
+        let mut reached = false;
+        for _ in 0..60 {
+            if tab(&mut app, false).as_deref() == Some(promote) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches {promote}");
+        // On into the next row, then back: Shift+Tab finds it again.
+        assert_ne!(tab(&mut app, false).as_deref(), Some(promote));
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(tab(&mut app, true).as_deref(), Some(promote));
+    }
+
+    #[test]
+    fn clicking_the_selected_node_on_the_canvas_turns_to_the_node_tab() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let id = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        app.core.selected = Some(id);
+        // The app's own frame: the right panel, then the canvas.
+        let canvas_ui = std::cell::Cell::new(egui::Id::NULL);
+        let run = |app: &mut TirApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 1000.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                app.sync_snarl();
+                right_panel(app, ui);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    canvas_ui.set(ui.id());
+                    crate::canvas::show(app, ui);
+                    follow_canvas_click(app, ui);
+                });
+            });
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update
+        };
+        run(&mut app, vec![]);
+        run(&mut app, vec![]);
+        app.inspector.tab = Tab::Project;
+        let update = run(&mut app, vec![]).unwrap();
+        // The node's title on the canvas, moved from the canvas's own layer to the screen.
+        let title = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| {
+                let b = n.bounds()?;
+                (n.role() == egui::accesskit::Role::Label
+                    && n.value().is_some_and(|v| v.ends_with("Mountain")))
+                .then(|| egui::pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0))
+            })
+            .expect("the node's title on the canvas");
+        let sid = app.canvas.sids[&crate::groups_ui::Item::Node(id)];
+        let frame_id = canvas_ui
+            .get()
+            .with(egui::Id::new("tir-canvas"))
+            .with(("snarl-node", sid))
+            .with("frame");
+        let layer = ctx.read_response(frame_id).expect("node frame").layer_id;
+        let at = ctx
+            .layer_transform_to_global(layer)
+            .map_or(title, |t| t * title);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run(&mut app, vec![egui::Event::PointerMoved(at)]);
+        run(&mut app, vec![press(true)]);
+        run(&mut app, vec![press(false)]);
+        run(&mut app, vec![]);
+        assert_eq!(app.core.selected, Some(id));
+        assert_eq!(app.inspector.tab, Tab::Node);
     }
 
     #[test]

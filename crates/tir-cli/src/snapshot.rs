@@ -25,6 +25,9 @@ pub struct SnapshotOptions {
     pub materials: Option<tir_core::Materials>,
     /// Show the material's mean colours instead of its textures.
     pub no_textures: bool,
+    /// Show this node's first output as a mask on the terrain, in grey (the viewport's Mask
+    /// view, as when the node is selected).
+    pub mask: Option<tir_core::NodeId>,
 }
 
 impl SnapshotOptions {
@@ -130,12 +133,24 @@ pub fn render_rgba(
             .and_then(|(v, _)| v.into_iter().nth(pin))
             .and_then(|v| v.field().cloned())
     });
+    let mask = match o.mask {
+        Some(n) => {
+            let (v, _) = engine.cook(graph, n, &target, &cancel, dir)?;
+            let m = v
+                .into_iter()
+                .next()
+                .and_then(|v| v.coerce(tir_core::DataKind::Mask))
+                .context("the mask node makes no mask")?;
+            Some(m.field().context("no mask")?.clone())
+        }
+        None => None,
+    };
     r.upload(
         device,
         queue,
         field,
         colour.as_deref(),
-        None,
+        mask.as_deref(),
         water_field.as_deref(),
     );
     if let Some(pv) = &material {
@@ -154,6 +169,9 @@ pub fn render_rgba(
         ..Default::default()
     };
     settings.fog *= haze;
+    if mask.is_some() {
+        settings.overlay = tir_viewport::Overlay::Mask;
+    }
     if let Some(b) = &o.biome {
         settings.biome = tir_viewport::Biome::ALL
             .into_iter()

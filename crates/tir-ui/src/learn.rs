@@ -58,6 +58,20 @@ pub(crate) fn show_panel(mode: crate::Mode, learn: &LearnState) -> bool {
     lessons_shown(mode, &learn.lessons) && (learn.visible || !learn.lessons.is_empty())
 }
 
+/// The node and setting that the lesson step on screen asks the student to change, so the node
+/// panel can show that setting even when it is not a key setting.
+pub(crate) fn step_target(
+    mode: crate::Mode,
+    learn: &LearnState,
+) -> Option<(tir_core::NodeId, String)> {
+    if learn.dismissed || !show_panel(mode, learn) {
+        return None;
+    }
+    let steps = &learn.lessons.get(learn.lesson)?.1.steps;
+    let step = steps.get(learn.step.min(steps.len().checked_sub(1)?))?;
+    step.target().map(|(n, p)| (n, p.to_string()))
+}
+
 pub fn panel(app: &mut TirApp, ui: &mut Ui) {
     if app.learn.dismissed {
         if ui.small_button("Show lessons").clicked() {

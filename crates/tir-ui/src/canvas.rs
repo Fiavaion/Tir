@@ -555,7 +555,9 @@ impl Viewer<'_> {
                 );
             }
         }
-        (name, None)
+        let tip = (input && name == tir_core::EFFECT_MASK_PIN)
+            .then(|| tir_core::EFFECT_MASK_HELP.to_string());
+        (name, tip)
     }
 
     fn pin(&mut self, item: Item, i: usize, input: bool, ui: &mut Ui) -> PinInfo {

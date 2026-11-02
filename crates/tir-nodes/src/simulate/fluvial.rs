@@ -596,10 +596,11 @@ node!(
     ])
     .input(PinSchema::new("height", DataKind::Height))
     .input(PinSchema::optional("hardness", DataKind::Mask))
+    .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("flow", DataKind::Mask))
-    .output(PinSchema::new("wear", DataKind::Mask))
-    .output(PinSchema::new("deposit", DataKind::Mask))
+    .output(PinSchema::new("wear", DataKind::Mask).change())
+    .output(PinSchema::new("deposit", DataKind::Mask).change())
     .param(ParamSchema::float(
         "age",
         "Age",

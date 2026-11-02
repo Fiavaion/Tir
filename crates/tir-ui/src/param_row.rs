@@ -17,7 +17,9 @@ const FINE: f32 = 0.1;
 
 /// Draw the control for `ps` editing `v`, `width` points wide; `id` keeps controls of the same
 /// setting on different nodes apart. A screen reader calls it by the setting's label. True when
-/// the student changed the value (always within the schema's range).
+/// the student changed the value (always within the schema's range). [`edit_ended`] then says
+/// whether that edit is finished (a typed value, a released drag, a click), so the caller can
+/// make it its own undo step.
 pub(crate) fn param_control(
     ui: &mut Ui,
     id: Id,
@@ -26,6 +28,64 @@ pub(crate) fn param_control(
     enabled: bool,
     width: f32,
 ) -> bool {
+    let (changed, ended) = control(ui, id, ps, v, enabled, width);
+    if ended {
+        ui.data_mut(|d| d.insert_temp(id.with("ended"), true));
+    }
+    changed
+}
+
+/// Whether the edit of the control drawn with `id` this frame is finished: a typed value was
+/// committed, a drag was let go, or a switch, choice or button was clicked. Asking clears it.
+pub(crate) fn edit_ended(ui: &Ui, id: Id) -> bool {
+    ui.data_mut(|d| d.remove_temp::<bool>(id.with("ended")))
+        .unwrap_or(false)
+}
+
+/// A Shift drag in progress on a slider: where it started (0..1 along the slider) and how far
+/// the pointer has moved since, in points.
+#[derive(Clone, Copy, Default)]
+struct FineDrag {
+    start: f32,
+    moved: f32,
+}
+
+/// Shift held while dragging slider `s` moves it [`FINE`] times as fast as the pointer, from
+/// where it was (`old`, 0..1) when the Shift drag began. The position to use this frame, 0..1,
+/// also on the frame the drag is let go (when the slider itself jumps to the pointer); `None`
+/// leaves the slider's own value.
+fn fine_drag(ui: &Ui, id: Id, s: &egui::Response, old: f32) -> Option<f32> {
+    let key = id.with("fine");
+    let state = ui.data(|d| d.get_temp::<FineDrag>(key));
+    let at = |st: FineDrag| (st.start + FINE * st.moved / s.rect.width().max(1.0)).clamp(0.0, 1.0);
+    if s.dragged() && ui.input(|i| i.modifiers.shift_only()) {
+        let mut st = state.unwrap_or(FineDrag {
+            start: old,
+            moved: 0.0,
+        });
+        st.moved += s.drag_delta().x;
+        ui.data_mut(|d| d.insert_temp(key, st));
+        return Some(at(st));
+    }
+    if state.is_some() {
+        ui.data_mut(|d| d.remove_temp::<FineDrag>(key));
+    }
+    if s.drag_stopped() {
+        state.map(at)
+    } else {
+        None
+    }
+}
+
+/// [`param_control`]'s work: (changed, the edit is finished).
+fn control(
+    ui: &mut Ui,
+    id: Id,
+    ps: &ParamSchema,
+    v: &mut ParamValue,
+    enabled: bool,
+    width: f32,
+) -> (bool, bool) {
     let name = ps.label.as_str();
     match (&ps.kind, v) {
         (ParamKind::Float { min, max, log, .. }, ParamValue::Float(f)) => {
@@ -42,9 +102,8 @@ pub(crate) fn param_control(
             );
             s.widget_info(|| WidgetInfo::slider(enabled, *f as f64, name));
             let mut changed = s.changed();
-            if s.dragged() && ui.input(|i| i.modifiers.shift_only()) {
-                let t = to_t(old, *min, *max, log) + FINE * s.drag_delta().x / s.rect.width();
-                *f = from_t(t.clamp(0.0, 1.0), *min, *max, log);
+            if let Some(t) = fine_drag(ui, id, &s, to_t(old, *min, *max, log)) {
+                *f = from_t(t, *min, *max, log);
                 changed = *f != old;
             }
             let span = max - min;
@@ -67,7 +126,7 @@ pub(crate) fn param_control(
             d.widget_info(|| value_info(enabled, *f as f64, name));
             changed |= d.changed();
             *f = f.clamp(*min, *max);
-            changed
+            (changed, ended(changed, &[&s, &d]))
         }
         (ParamKind::Int { min, max, .. }, ParamValue::Int(i)) => {
             let slider_w = (width - VALUE_WIDTH - ui.spacing().item_spacing.x).max(40.0);
@@ -81,11 +140,9 @@ pub(crate) fn param_control(
             );
             s.widget_info(|| WidgetInfo::slider(enabled, *i as f64, name));
             let mut changed = s.changed();
-            if s.dragged() && ui.input(|x| x.modifiers.shift_only()) {
-                let span = (*max - *min) as f32;
-                let t =
-                    (old - *min) as f32 / span.max(1.0) + FINE * s.drag_delta().x / s.rect.width();
-                *i = *min + (t.clamp(0.0, 1.0) * span).round() as i32;
+            let span = (*max - *min) as f32;
+            if let Some(t) = fine_drag(ui, id, &s, (old - *min) as f32 / span.max(1.0)) {
+                *i = *min + (t * span).round() as i32;
                 changed = *i != old;
             }
             let unit = ps.unit;
@@ -101,7 +158,7 @@ pub(crate) fn param_control(
             d.widget_info(|| value_info(enabled, *i as f64, name));
             changed |= d.changed();
             *i = (*i).clamp(*min, *max);
-            changed
+            (changed, ended(changed, &[&s, &d]))
         }
         (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
             let d = ui.add_enabled(enabled, egui::DragValue::new(i));
@@ -114,11 +171,15 @@ pub(crate) fn param_control(
                 *i = (*i).wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
                 changed = true;
             }
-            changed
+            (changed, ended(changed, &[&d]))
         }
-        (ParamKind::Bool { .. }, ParamValue::Bool(b)) => switch(ui, enabled, b, name).changed(),
+        (ParamKind::Bool { .. }, ParamValue::Bool(b)) => {
+            let changed = switch(ui, enabled, b, name).changed();
+            (changed, changed)
+        }
         (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => {
-            choice(ui, id, enabled, options, s, name, width)
+            let changed = choice(ui, id, enabled, options, s, name, width);
+            (changed, changed)
         }
         (ParamKind::Text { .. }, ParamValue::Text(t)) => {
             let file = ps.name == "path";
@@ -129,6 +190,8 @@ pub(crate) fn param_control(
             );
             r.widget_info(|| WidgetInfo::text_edit(enabled, "", t.as_str(), name));
             let mut changed = r.changed();
+            // Typing is one step, finished when the text box is left.
+            let mut ended = r.lost_focus();
             if file
                 && crate::panels::small_button(ui, enabled, "…", "Choose a file")
                     .on_hover_text("Choose a file")
@@ -139,23 +202,32 @@ pub(crate) fn param_control(
             {
                 *t = f.display().to_string();
                 changed = true;
+                ended = true;
             }
-            changed
+            (changed, ended)
         }
         (ParamKind::Strokes, v @ ParamValue::Strokes(_)) => {
             let empty = v.strokes().is_none_or(|l| l.is_empty());
             ui.label(v.describe());
             // Clearing every stroke is one undo step.
-            clear(ui, enabled && !empty, "Take away every stroke", v, ps)
+            let changed = clear(ui, enabled && !empty, "Take away every stroke", v, ps);
+            (changed, changed)
         }
         (ParamKind::Paths, v @ ParamValue::Paths(_)) => {
             let empty = v.paths().is_none_or(|l| l.is_empty());
             ui.label(v.describe());
             // Clearing every path is one undo step.
-            clear(ui, enabled && !empty, "Delete every path", v, ps)
+            let changed = clear(ui, enabled && !empty, "Delete every path", v, ps);
+            (changed, changed)
         }
-        _ => false,
+        _ => (false, false),
     }
+}
+
+/// A slider or typed value's edit is finished when a drag on any of `parts` is let go, or when
+/// it changed without a drag (a typed value committed, an arrow key).
+fn ended(changed: bool, parts: &[&egui::Response]) -> bool {
+    parts.iter().any(|r| r.drag_stopped()) || (changed && !parts.iter().any(|r| r.dragged()))
 }
 
 fn clear(ui: &mut Ui, enabled: bool, help: &str, v: &mut ParamValue, ps: &ParamSchema) -> bool {
@@ -208,10 +280,11 @@ fn from_t(t: f32, min: f32, max: f32, log: bool) -> f32 {
 }
 
 /// Read a typed value in the setting's unit: "1500", "1500 m", "1.5 km", "35°", "35 deg",
-/// "2000 years", "2 kyr", "50 %". Thousands separators are ignored. `None` for anything else, so
-/// the value stays as it was.
+/// "2000 years", "2 kyr", "50 %", and "50%" for a 0..1 strength (0.5). A comma before one or
+/// two digits is a decimal point ("1,5 km"); otherwise commas separate thousands ("1,500 m").
+/// `None` for anything else, so the value stays as it was.
 pub(crate) fn parse_with_unit(text: &str, unit: Unit) -> Option<f64> {
-    let t = text.trim().to_lowercase().replace([',', '_'], "");
+    let t = decimal_comma(&text.trim().to_lowercase().replace('_', ""));
     let split = t
         .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))
         .unwrap_or(t.len());
@@ -226,10 +299,24 @@ pub(crate) fn parse_with_unit(text: &str, unit: Unit) -> Option<f64> {
         (Unit::Years, "k" | "kyr" | "ka" | "thousand years") => 1000.0,
         (Unit::Years, "myr" | "ma" | "million years") => 1e6,
         (Unit::Percent, "%") => 1.0,
+        (Unit::Ratio, "%") => 0.01,
         _ => return None,
     };
     let v = number * factor;
     v.is_finite().then_some(v)
+}
+
+/// `t` with its commas read: a single comma followed by one or two digits, with no dot in the
+/// number, becomes a decimal point; every other comma is a thousands separator and goes.
+fn decimal_comma(t: &str) -> String {
+    if let Some(i) = t.find(',')
+        && !t.contains('.')
+        && t.matches(',').count() == 1
+        && (1..=2).contains(&t[i + 1..].chars().take_while(char::is_ascii_digit).count())
+    {
+        return t.replacen(',', ".", 1);
+    }
+    t.replace(',', "")
 }
 
 /// An on/off switch with "On" or "Off" written beside it, so its state is never colour alone.
@@ -277,6 +364,15 @@ pub(crate) fn switch(ui: &mut Ui, enabled: bool, on: &mut bool, name: &str) -> e
     r
 }
 
+/// A side-by-side choice's text: the chosen one has a check mark, so it is never colour alone.
+fn segment_text(option: &str, chosen: bool) -> String {
+    if chosen {
+        format!("✔ {option}")
+    } else {
+        option.to_string()
+    }
+}
+
 /// One of `options`: side-by-side buttons for up to [`SEGMENTED_MAX`], else a drop-down.
 fn choice(
     ui: &mut Ui,
@@ -292,7 +388,7 @@ fn choice(
         ui.add_enabled_ui(enabled, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for o in options {
-                let r = ui.selectable_value(s, o.clone(), o.as_str());
+                let r = ui.selectable_value(s, o.clone(), segment_text(o, *s == *o));
                 r.widget_info(|| {
                     WidgetInfo::selected(WidgetType::Button, enabled, *s == *o, o.as_str())
                 });
@@ -336,6 +432,167 @@ mod tests {
         // A unit that does not belong to the setting, or no number, changes nothing.
         assert_eq!(parse_with_unit("3 km", Unit::Degrees), None);
         assert_eq!(parse_with_unit("tall", Unit::Metres), None);
+    }
+
+    #[test]
+    fn a_comma_before_one_or_two_digits_is_a_decimal_point() {
+        assert_eq!(parse_with_unit("1,5", Unit::Metres), Some(1.5));
+        assert_eq!(parse_with_unit("1,5 km", Unit::Metres), Some(1500.0));
+        assert_eq!(parse_with_unit("0,25", Unit::Ratio), Some(0.25));
+        // Three digits after it, or several commas, or a dot as well: thousands.
+        assert_eq!(parse_with_unit("1,500", Unit::Metres), Some(1500.0));
+        assert_eq!(parse_with_unit("1,500 m", Unit::Metres), Some(1500.0));
+        assert_eq!(
+            parse_with_unit("1,250,000 yr", Unit::Years),
+            Some(1_250_000.0)
+        );
+        assert_eq!(parse_with_unit("1,500.5", Unit::Metres), Some(1500.5));
+    }
+
+    #[test]
+    fn a_percentage_on_a_strength_is_a_fraction() {
+        assert_eq!(parse_with_unit("50%", Unit::Ratio), Some(0.5));
+        assert_eq!(parse_with_unit("5 %", Unit::Ratio), Some(0.05));
+        // A setting already in percent keeps the number.
+        assert_eq!(parse_with_unit("50%", Unit::Percent), Some(50.0));
+    }
+
+    /// One headless frame of `param_control` for `ps` editing `v`, Shift held when `shift`.
+    /// Returns whether it changed, whether the edit ended, and the slider's rect.
+    fn drag_frame(
+        ctx: &egui::Context,
+        ps: &ParamSchema,
+        v: &mut ParamValue,
+        events: Vec<egui::Event>,
+        shift: bool,
+    ) -> (bool, bool, Option<egui::Rect>) {
+        let held = egui::Event::ModifiersChanged(if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        });
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 200.0),
+            )),
+            events: std::iter::once(held).chain(events).collect(),
+            ..Default::default()
+        };
+        let (mut changed, mut ended) = (false, false);
+        let mut out = ctx.run_ui(input, |ui| {
+            changed = param_control(ui, Id::new("t"), ps, v, true, 300.0);
+            ended = edit_ended(ui, Id::new("t"));
+        });
+        out.textures_delta.clear();
+        let slider = out.platform_output.accesskit_update.and_then(|u| {
+            u.nodes.iter().find_map(|(_, n)| {
+                let b = n.bounds()?;
+                (n.role() == egui::accesskit::Role::Slider).then(|| {
+                    egui::Rect::from_min_max(
+                        egui::pos2(b.x0 as f32, b.y0 as f32),
+                        egui::pos2(b.x1 as f32, b.y1 as f32),
+                    )
+                })
+            })
+        });
+        (changed, ended, slider)
+    }
+
+    /// Drag the slider of `ps` from its middle `dx` points to the right in small steps with
+    /// Shift held, then let go. Returns the value just before letting go, after it, the
+    /// slider's width and whether the edit ended only on the frame it was let go.
+    fn shift_drag(ps: &ParamSchema, v: &mut ParamValue, dx: f32) -> (f32, f32, f32, bool) {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        drag_frame(&ctx, ps, v, vec![], true);
+        let rect = drag_frame(&ctx, ps, v, vec![], true).2.expect("a slider");
+        let at = rect.center();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        drag_frame(&ctx, ps, v, vec![egui::Event::PointerMoved(at)], true);
+        let mut ended_early = drag_frame(&ctx, ps, v, vec![button(at, true)], true).1;
+        let steps = 40;
+        let mut pos = at;
+        for _ in 0..steps {
+            pos.x += dx / steps as f32;
+            ended_early |= drag_frame(&ctx, ps, v, vec![egui::Event::PointerMoved(pos)], true).1;
+        }
+        let held = v.as_f32();
+        let (_, ended, _) = drag_frame(&ctx, ps, v, vec![button(pos, false)], true);
+        drag_frame(&ctx, ps, v, vec![], true);
+        (held, v.as_f32(), rect.width(), ended && !ended_early)
+    }
+
+    #[test]
+    fn shift_drags_a_tenth_as_fast_and_holds_when_let_go() {
+        let ps = ParamSchema::float("h", "Height", "", Unit::Metres, 0.0, 1000.0, 500.0);
+        let mut v = ps.default_value();
+        let (held, after, width, ended) = shift_drag(&ps, &mut v, 100.0);
+        let expected = 500.0 + FINE * 100.0 / width * 1000.0;
+        assert!((held - expected).abs() < 1.0, "{held} vs {expected}");
+        assert_eq!(after, held, "letting go keeps the fine value");
+        assert!(ended, "the drag is one edit, finished when let go");
+    }
+
+    #[test]
+    fn shift_drags_whole_number_sliders_too() {
+        let ps = ParamSchema::int("n", "Count", "", 0, 100, 50);
+        let mut v = ps.default_value();
+        let (held, after, width, _) = shift_drag(&ps, &mut v, 200.0);
+        let expected = 50.0 + (FINE * 200.0 / width * 100.0).round();
+        assert!(held > 50.0, "small steps add up: {held}");
+        assert_eq!(held, expected);
+        assert_eq!(after, held);
+    }
+
+    #[test]
+    fn side_by_side_choices_mark_the_chosen_one_without_colour() {
+        let ps = ParamSchema::enumeration("p", "Profile", "", &["Ridge", "Valley"], 0);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut v = ps.default_value();
+        let mut texts = vec![];
+        let mut toggled = vec![];
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                param_control(ui, Id::new("t"), &ps, &mut v, true, 300.0);
+            });
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+            toggled = out
+                .platform_output
+                .accesskit_update
+                .map(|u| {
+                    u.nodes
+                        .iter()
+                        .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
+                        .map(|(_, n)| format!("{:?} {:?}", n.label(), n.toggled()))
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        assert!(texts.iter().any(|t| t == "✔ Ridge"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Valley"), "{texts:?}");
+        assert!(
+            toggled.contains(&"Some(\"Ridge\") Some(True)".into()),
+            "{toggled:?}"
+        );
+        assert!(
+            toggled.contains(&"Some(\"Valley\") Some(False)".into()),
+            "{toggled:?}"
+        );
     }
 
     #[test]

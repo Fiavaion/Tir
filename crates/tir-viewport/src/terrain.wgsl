@@ -15,7 +15,6 @@ struct Uniforms {
     flags: vec4<f32>,        // use_colour, is_2d, mask_present, exaggeration
     eye: vec4<f32>,          // camera position, w = fog density (per metre)
     look: vec4<f32>,         // biome, snow_line_m, shadows (0/1), ao (0/1)
-    mask_col: vec4<f32>,     // Mask view colour
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var height_tex: texture_2d<f32>;
@@ -584,8 +583,12 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         let s = atan(sqrt(dx * dx + dy * dy)) / 1.5708;
         col = mix(col, vec3<f32>(1.0, 0.2, 0.1), clamp(s * 1.3, 0.0, 1.0) * 0.8);
     } else if (overlay == 2u && u.flags.z > 0.5) {
-        let m = textureSample(mask_tex, samp, i.uv).r;
-        col = mix(col, u.mask_col.rgb, m * 0.85);
+        // The Mask view shows the mask itself in grey, white = 1 and black = 0, as display
+        // values (no tone map or fog; the water pass is not drawn in this view), lit just
+        // enough that the land's shape reads.
+        let m = clamp(textureSample(mask_tex, samp, i.uv).r, 0.0, 1.0);
+        let light = 0.65 + 0.35 * clamp(ndl * shadow * 0.85 + 0.15 * ao, 0.0, 1.0);
+        return vec4<f32>(vec3<f32>((0.04 + 0.96 * m) * light), 1.0);
     } else if (overlay == 3u) {
         col = vec3<f32>(0.9) * (ndl * shadow * 0.85 + 0.15 * ao);
     }
