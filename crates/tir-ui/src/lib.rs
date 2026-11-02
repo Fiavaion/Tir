@@ -1530,6 +1530,7 @@ impl eframe::App for TirApp {
                 .default_size(400.0)
                 .show(ui, |ui| {
                     canvas::show(self, ui);
+                    panels::follow_canvas_click(self, ui);
                 });
         } else {
             panels::simple_panel(self, ui);

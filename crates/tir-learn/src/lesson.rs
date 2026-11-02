@@ -129,6 +129,14 @@ pub struct Step {
     pub solution: Option<Solution>,
 }
 
+impl Step {
+    /// The node and setting a Modify step asks the student to change, if its check names one.
+    pub fn target(&self) -> Option<(NodeId, &str)> {
+        let c = self.check.as_ref()?;
+        (self.kind == StepKind::Modify).then_some((c.node?, c.param.as_deref()?))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lesson {
     pub title: String,
