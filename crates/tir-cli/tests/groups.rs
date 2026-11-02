@@ -223,6 +223,7 @@ fn river_gorge_inserts_into_a_blank_project_on_a_mountain() {
             bypass: false,
             note: String::new(),
             locked: false,
+            frozen: false,
         };
         let id = node.id;
         p.history

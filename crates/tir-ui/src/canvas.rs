@@ -238,12 +238,82 @@ pub(crate) fn wire_action(g: &Graph, from: PinRef, to: PinRef) -> Result<Action,
     Ok(action)
 }
 
+/// Flag glyphs on a node's header: View, Bypass, Output, Freeze, and the lock badge.
+const VIEW_GLYPH: &str = "👁";
+const BYPASS_GLYPH: &str = "⏭";
+const OUTPUT_GLYPH: &str = "🏁";
+const FREEZE_GLYPH: &str = "❄";
+const LOCK_GLYPH: &str = "🔒";
+
+/// Width of the key settings on a node's body.
+const BODY_WIDTH: f32 = 180.0;
+
+/// One flag on a node's header: a small square toggle, filled when on and outlined when off
+/// (its state is never colour alone). A screen reader hears `name` and on or off.
+fn flag(
+    ui: &mut Ui,
+    on: bool,
+    enabled: bool,
+    glyph: &str,
+    name: &str,
+    tip: &str,
+) -> egui::Response {
+    let size = egui::vec2(18.0, 18.0);
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, r) = ui.allocate_exact_size(size, sense);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, name));
+    if ui.is_rect_visible(rect) {
+        let v = ui.visuals();
+        let (fill, stroke, text) = if on {
+            (
+                v.selection.bg_fill,
+                egui::Stroke::new(1.5, v.selection.stroke.color),
+                v.strong_text_color(),
+            )
+        } else {
+            (
+                Color32::TRANSPARENT,
+                egui::Stroke::new(1.0, v.weak_text_color()),
+                v.weak_text_color(),
+            )
+        };
+        let stroke = if r.hovered() && enabled {
+            egui::Stroke::new(stroke.width + 0.5, v.strong_text_color())
+        } else {
+            stroke
+        };
+        ui.painter()
+            .rect(rect, 3.0, fill, stroke, egui::StrokeKind::Inside);
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            egui::FontId::proportional(11.0),
+            text,
+        );
+    }
+    r.on_hover_text(format!("{tip} ({})", if on { "on" } else { "off" }))
+}
+
+/// A badge on a node's header that shows a state it cannot change from there.
+fn badge(ui: &mut Ui, glyph: &str, name: &str, tip: &str) {
+    let r = ui.add(egui::Label::new(glyph).sense(egui::Sense::hover()));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
+    r.on_hover_text(tip);
+}
+
 struct Viewer<'a> {
     core: &'a mut Core,
     cv: &'a mut CanvasView,
     read_only: bool,
     /// Where the canvas is on screen, to frame a group after looking inside it.
     canvas_rect: egui::Rect,
+    /// View ▸ Settings on nodes.
+    settings_on_nodes: bool,
 }
 
 impl Viewer<'_> {
@@ -291,6 +361,154 @@ impl Viewer<'_> {
             self.core.status = crate::masks_ui::NEEDS_ADVANCED.into();
         }
         locked
+    }
+
+    /// The key settings `n` shows on its body (none with View ▸ Settings on nodes off).
+    fn body_settings(&self, n: NodeId) -> Vec<tir_core::ParamSchema> {
+        if !self.settings_on_nodes {
+            return vec![];
+        }
+        self.schema(n)
+            .map(|s| s.key_params().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Show node `id` in the viewport for now, or stop (the View flag; not saved).
+    fn toggle_view(&mut self, id: NodeId) {
+        self.core.solo = if self.core.solo == Some(id) {
+            None
+        } else {
+            Some(id)
+        };
+        self.core.cook_rev += 1;
+    }
+
+    /// The flag strip at the start of node `id`'s header. Learning shows View and Bypass only.
+    fn flags(&mut self, id: NodeId, title: &str, ui: &mut Ui) {
+        let g = self.core.graph();
+        let Some(n) = g.nodes.get(&id) else {
+            return;
+        };
+        let (bypass, frozen, old_output) = (n.bypass, n.frozen, g.output);
+        let output = g.result_node() == Some(id);
+        let view = self.core.solo == Some(id);
+        let enabled = !self.read_only;
+        let tip_view = "View: show this node in the viewport for now. Not saved.";
+        if flag(
+            ui,
+            view,
+            enabled,
+            VIEW_GLYPH,
+            &format!("View {title}"),
+            tip_view,
+        )
+        .clicked()
+        {
+            self.toggle_view(id);
+        }
+        let tip = "Bypass: pass the input straight through, as if this node were not there";
+        if flag(
+            ui,
+            bypass,
+            enabled,
+            BYPASS_GLYPH,
+            &format!("Bypass {title}"),
+            tip,
+        )
+        .clicked()
+        {
+            self.core.pending.push(Action::SetBypass {
+                node: id,
+                old: bypass,
+                new: !bypass,
+            });
+        }
+        if self.core.mode == crate::Mode::Learning {
+            return;
+        }
+        let tip = "Output: the project's result, saved with it and built and exported";
+        if flag(
+            ui,
+            output,
+            enabled,
+            OUTPUT_GLYPH,
+            &format!("Output {title}"),
+            tip,
+        )
+        .clicked()
+            && !output
+        {
+            self.core.pending.push(Action::SetOutput {
+                old: old_output,
+                new: Some(id),
+            });
+        }
+        let tip = "Freeze: keep this node's result as it is now, whatever changes upstream";
+        if flag(
+            ui,
+            frozen,
+            enabled,
+            FREEZE_GLYPH,
+            &format!("Freeze {title}"),
+            tip,
+        )
+        .clicked()
+        {
+            self.core.pending.push(Action::SetFrozen {
+                node: id,
+                old: frozen,
+                new: !frozen,
+            });
+        }
+    }
+
+    /// Node `id`'s key settings under its thumbnail, edited as in the node panel (one undo
+    /// step per drag). Locked or frozen nodes show them greyed out.
+    fn key_settings(&mut self, id: NodeId, settings: Vec<tir_core::ParamSchema>, ui: &mut Ui) {
+        let g = self.core.graph();
+        let Some(node) = g.nodes.get(&id) else {
+            return;
+        };
+        let locked = g.is_locked(id);
+        let enabled = !self.read_only && !locked && !node.frozen;
+        let values: Vec<tir_core::ParamValue> = settings
+            .iter()
+            .map(|ps| {
+                ps.clamp(
+                    node.params
+                        .get(&ps.name)
+                        .cloned()
+                        .unwrap_or_else(|| ps.default_value()),
+                )
+            })
+            .collect();
+        let why = if node.frozen {
+            Some(crate::FROZEN)
+        } else if locked {
+            Some(crate::locked_message(self.core.mode))
+        } else {
+            None
+        };
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (ps, mut v) in settings.into_iter().zip(values) {
+            let label = ui.label(egui::RichText::new(&ps.label).small());
+            label.on_hover_text(why.unwrap_or(&ps.help));
+            let changed = ui
+                .horizontal(|ui| {
+                    crate::param_row::param_control(
+                        ui,
+                        egui::Id::new(("node-setting", id, &ps.name)),
+                        &ps,
+                        &mut v,
+                        enabled,
+                        BODY_WIDTH,
+                    )
+                })
+                .inner;
+            if changed && enabled {
+                crate::panels::commit_param(self.core, id, &ps, v);
+            }
+        }
     }
 
     /// True when node `n` is not shown at this level (outside the group being looked inside).
@@ -432,38 +650,67 @@ impl SnarlViewer<Item> for Viewer<'_> {
             }
         };
         let title = self.title(&Item::Node(id));
+        ui.spacing_mut().item_spacing.x = 2.0;
+        self.flags(id, &title, ui);
+        ui.add_space(4.0);
         let g = self.core.graph();
-        let bypass = g.nodes.get(&id).is_some_and(|n| n.bypass);
+        let (bypass, frozen) = g
+            .nodes
+            .get(&id)
+            .map_or((false, false), |n| (n.bypass, n.frozen));
         let hidden = !bypass && g.is_bypassed(id);
         let locked = g.is_locked(id);
+        let output = g.result_node() == Some(id);
         let beginner = self.schema(id).is_some_and(|s| s.beginner);
+        // The flags show bypass, output and freeze; a hidden group has no flag here.
         let text = format!(
-            "{}{}{}{}",
+            "{}{}{}",
             if beginner { "★ " } else { "" },
             title,
-            if bypass {
-                "  (bypassed)"
-            } else if hidden {
-                "  (hidden)"
-            } else {
-                ""
-            },
-            if locked { "  (locked)" } else { "" }
+            if hidden { "  (hidden)" } else { "" },
         );
+        // A screen reader hears every state the flags and badges show.
+        let states = [
+            (bypass, "bypassed"),
+            (hidden, "hidden"),
+            (locked, "locked"),
+            (frozen, "frozen"),
+            (output, "the output"),
+            (self.core.solo == Some(id), "in the viewport"),
+        ];
+        let spoken: String = std::iter::once(title.clone())
+            .chain(states.iter().filter(|s| s.0).map(|s| s.1.to_string()))
+            .collect::<Vec<_>>()
+            .join(", ");
         let r = ui
             .add(egui::Label::new(egui::RichText::new(text).strong()).sense(egui::Sense::click()));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
         if r.clicked() {
             self.core.selected = Some(id);
             self.cv.selected_group = None;
         }
-        if self.core.solo == Some(id) {
-            ui.colored_label(Color32::from_rgb(230, 159, 0), "⏺");
+        if locked {
+            badge(
+                ui,
+                LOCK_GLYPH,
+                "Locked",
+                "Locked: its settings, wiring and place cannot be changed (unlock it in the Outliner, Advanced).",
+            );
+        }
+        // Learning has no Freeze flag, so a frozen node says so here.
+        if frozen && self.core.mode == crate::Mode::Learning {
+            badge(
+                ui,
+                FREEZE_GLYPH,
+                "Frozen",
+                "Frozen: it keeps its result whatever changes upstream.",
+            );
         }
     }
 
     fn has_body(&mut self, item: &Item) -> bool {
         match item {
-            Item::Node(n) => self.core.thumbs.contains_key(n),
+            Item::Node(n) => self.core.thumbs.contains_key(n) || !self.body_settings(*n).is_empty(),
             Item::Group(_) => true,
             Item::Header(_) => false,
         }
@@ -485,24 +732,42 @@ impl SnarlViewer<Item> for Viewer<'_> {
             }
             Item::Header(_) => return,
         };
-        if let Some(t) = self.core.thumbs.get(&id) {
-            let r = ui.add(
-                egui::Image::new(t)
-                    .fit_to_exact_size(egui::vec2(96.0, 96.0))
-                    .sense(egui::Sense::click()),
-            );
-            let r = r.on_hover_text(
-                "Click: show this node in the viewport (solo). Click again to show the output.",
-            );
-            if r.clicked() {
-                self.core.solo = if self.core.solo == Some(id) {
-                    None
+        let settings = self.body_settings(id);
+        let frozen = self.core.graph().nodes.get(&id).is_some_and(|n| n.frozen);
+        ui.vertical(|ui| {
+            if let Some(t) = self.core.thumbs.get(&id) {
+                let r = ui.add(
+                    egui::Image::new(t)
+                        .fit_to_exact_size(egui::vec2(96.0, 96.0))
+                        .sense(egui::Sense::click()),
+                );
+                if frozen {
+                    // A frost veil and a snowflake in the corner: this picture is held.
+                    let p = ui.painter();
+                    p.rect_filled(r.rect, 0.0, Color32::from_white_alpha(40));
+                    let at = r.rect.right_top() + egui::vec2(-10.0, 10.0);
+                    p.circle_filled(at, 9.0, Color32::from_black_alpha(160));
+                    p.text(
+                        at,
+                        egui::Align2::CENTER_CENTER,
+                        FREEZE_GLYPH,
+                        egui::FontId::proportional(12.0),
+                        Color32::WHITE,
+                    );
+                }
+                let r = r.on_hover_text(if frozen {
+                    "Frozen: this result is held. Click: show this node in the viewport (View)."
                 } else {
-                    Some(id)
-                };
-                self.core.cook_rev += 1;
+                    "Click: show this node in the viewport (View). Click again to show the output."
+                });
+                if r.clicked() {
+                    self.toggle_view(id);
+                }
             }
-        }
+            if !settings.is_empty() {
+                self.key_settings(id, settings, ui);
+            }
+        });
     }
 
     #[allow(refining_impl_trait)]
@@ -693,12 +958,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
             })
             .clicked()
         {
-            self.core.solo = if self.core.solo == Some(id) {
-                None
-            } else {
-                Some(id)
-            };
-            self.core.cook_rev += 1;
+            self.toggle_view(id);
             ui.close();
         }
         if ui
@@ -881,6 +1141,7 @@ pub fn show(app: &mut TirApp, ui: &mut Ui) {
         cv: &mut app.canvas,
         read_only,
         canvas_rect,
+        settings_on_nodes: app.settings_on_nodes,
     };
     SnarlWidget::new()
         .id_salt("tir-canvas")
@@ -1473,6 +1734,171 @@ mod tests {
         assert!(!core.graph().is_locked(b));
     }
 
+    use crate::panels::tests::{Seen, app, click_with, find, frame_with, has, type_text};
+
+    /// Where the canvas's own layer is kept for the test (`ctx` data).
+    const LAYER: &str = "test-canvas-layer";
+
+    /// One frame of the app's canvas, as `update` runs it: sync, draw, apply what was queued.
+    fn draw(app: &mut TirApp, ui: &mut Ui) {
+        // The snarl draws on a layer of its own, panned and zoomed to frame the graph.
+        let layer = egui::LayerId::new(
+            ui.layer_id().order,
+            ui.id().with(egui::Id::new("tir-canvas")),
+        );
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new(LAYER), layer));
+        sync_snarl(app);
+        show(app, ui);
+        for a in std::mem::take(&mut app.core.pending) {
+            app.core.apply(a);
+        }
+    }
+
+    /// Two frames of the canvas; every named widget, placed where it is on screen.
+    fn canvas(app: &mut TirApp, ctx: &egui::Context) -> Vec<Seen> {
+        frame_with(draw, app, ctx, vec![]);
+        let mut seen = frame_with(draw, app, ctx, vec![]);
+        let layer: egui::LayerId = ctx.data(|d| d.get_temp(egui::Id::new(LAYER))).unwrap();
+        if let Some(t) = ctx.layer_transform_to_global(layer) {
+            for s in &mut seen {
+                s.rect = t * s.rect;
+            }
+        }
+        seen
+    }
+
+    fn click_flag(app: &mut TirApp, ctx: &egui::Context, name: &str) {
+        let seen = canvas(app, ctx);
+        click_with(draw, app, ctx, find(&seen, name, "CheckBox"));
+    }
+
+    fn flag_on(seen: &[Seen], name: &str) -> Option<bool> {
+        seen.iter()
+            .find(|s| s.name == name && s.role == "CheckBox")
+            .and_then(|s| s.on)
+    }
+
+    fn label(app: &TirApp, type_id: &str) -> String {
+        app.core.registry.schema(type_id).unwrap().label.clone()
+    }
+
+    #[test]
+    fn each_flag_toggles_through_its_action_and_undoes() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let m = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        app.core.add_node("terrace", [400.0, 0.0]).unwrap();
+        let (mt, tt) = (label(&app, "mountain"), label(&app, "terrace"));
+        let node = |app: &TirApp| app.core.project.graph.nodes[&m].clone();
+        // View: shows the node in the viewport for now; not an edit.
+        let steps = app.core.project.history.log.len();
+        click_flag(&mut app, &ctx, &format!("View {mt}"));
+        assert_eq!(app.core.solo, Some(m));
+        assert_eq!(
+            flag_on(&canvas(&mut app, &ctx), &format!("View {mt}")),
+            Some(true)
+        );
+        click_flag(&mut app, &ctx, &format!("View {mt}"));
+        assert_eq!(app.core.solo, None);
+        assert_eq!(
+            app.core.project.history.log.len(),
+            steps,
+            "View is not saved"
+        );
+        // Bypass.
+        click_flag(&mut app, &ctx, &format!("Bypass {mt}"));
+        assert!(node(&app).bypass);
+        app.core.undo();
+        assert!(!node(&app).bypass);
+        // Output: exactly one node shows it on.
+        let seen = canvas(&mut app, &ctx);
+        assert_eq!(flag_on(&seen, &format!("Output {mt}")), Some(false));
+        assert_eq!(flag_on(&seen, &format!("Output {tt}")), Some(true));
+        click_flag(&mut app, &ctx, &format!("Output {mt}"));
+        assert_eq!(app.core.project.graph.output, Some(m));
+        let seen = canvas(&mut app, &ctx);
+        assert_eq!(flag_on(&seen, &format!("Output {mt}")), Some(true));
+        assert_eq!(flag_on(&seen, &format!("Output {tt}")), Some(false));
+        app.core.undo();
+        assert_eq!(app.core.project.graph.output, None);
+        // Freeze: held by the engine at the next cook; settings and bypass are refused.
+        click_flag(&mut app, &ctx, &format!("Freeze {mt}"));
+        assert!(node(&app).frozen);
+        app.request_cook();
+        assert!(app.engine.is_held(m));
+        let before = node(&app);
+        app.core
+            .set_param(m, "height", tir_core::ParamValue::Float(10.0));
+        assert_eq!(app.core.status, crate::FROZEN);
+        click_flag(&mut app, &ctx, &format!("Bypass {mt}"));
+        assert_eq!(node(&app), before, "unfreeze to edit");
+        app.core.undo();
+        assert!(!node(&app).frozen);
+        app.request_cook();
+        assert!(!app.engine.is_held(m));
+    }
+
+    #[test]
+    fn learning_shows_view_and_bypass_flags_only() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let mt = label(&app, "mountain");
+        let names = |f: &str| format!("{f} {mt}");
+        let seen = canvas(&mut app, &ctx);
+        for f in ["View", "Bypass", "Output", "Freeze"] {
+            assert!(has(&seen, &names(f)), "Standard shows {f}");
+        }
+        app.core.set_mode(crate::Mode::Learning);
+        let seen = canvas(&mut app, &ctx);
+        assert!(has(&seen, &names("View")) && has(&seen, &names("Bypass")));
+        assert!(!has(&seen, &names("Output")) && !has(&seen, &names("Freeze")));
+        // The header's spoken name carries the states the flags show.
+        app.core.apply(Action::SetBypass {
+            node: app.core.selected.unwrap(),
+            old: false,
+            new: true,
+        });
+        let seen = canvas(&mut app, &ctx);
+        assert!(has(&seen, &format!("{mt}, bypassed, the output")));
+    }
+
+    #[test]
+    fn a_key_setting_on_a_node_commits_one_step_that_undoes() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let id = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let height = |app: &TirApp| app.core.graph().nodes[&id].params["height"].as_f32();
+        let before = height(&app);
+        let steps = app.core.project.history.log.len();
+        let seen = canvas(&mut app, &ctx);
+        click_with(draw, &mut app, &ctx, find(&seen, "Height", "SpinButton"));
+        type_text(draw, &mut app, &ctx, "1.2 km");
+        assert_eq!(height(&app), 1200.0);
+        assert_eq!(app.core.project.history.log.len(), steps + 1);
+        assert!(matches!(
+            app.core.project.history.log.last().map(|e| &e.action),
+            Some(Action::SetParam { .. })
+        ));
+        assert_eq!(app.core.graph().nodes[&id].pos, [0.0, 0.0], "no drag");
+        app.core.undo();
+        assert_eq!(height(&app), before);
+        // View > Settings on nodes off: the node has no body left to show.
+        app.settings_on_nodes = false;
+        let seen = canvas(&mut app, &ctx);
+        assert!(!has(&seen, "Height"));
+    }
+
     #[test]
     fn only_advanced_can_unwire_a_groups_mask_pin() {
         let (mut core, [a, ..], banks, _) = setup();
@@ -1506,6 +1932,7 @@ mod tests {
                 cv: &mut c.cv,
                 read_only: false,
                 canvas_rect: egui::Rect::NOTHING,
+                settings_on_nodes: true,
             };
             viewer.drop_inputs(&in_pin, &mut c.snarl);
             viewer.disconnect(&out_pin, &in_pin, &mut c.snarl);

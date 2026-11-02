@@ -216,6 +216,7 @@ pub fn cut_out_group(
         bypass: false,
         note: format!("Where “{}” changed the land", b.name),
         locked: false,
+        frozen: false,
     };
     let mut actions = vec![Action::AddNode { node: change }];
     for (from, pin) in [(before, 0), (after, 1)] {
@@ -294,6 +295,7 @@ fn insert_mask(
         bypass: false,
         note: String::new(),
         locked: false,
+        frozen: false,
     };
     let to = |pin| PinRef { node: id, pin };
     let outs: Vec<Wire> = g.wires.iter().filter(|w| w.from == exit).copied().collect();

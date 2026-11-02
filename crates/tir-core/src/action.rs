@@ -66,6 +66,12 @@ pub enum Action {
         old: Option<NodeId>,
         new: Option<NodeId>,
     },
+    /// Freeze or unfreeze a node: a frozen node keeps its result while things upstream change.
+    SetFrozen {
+        node: NodeId,
+        old: bool,
+        new: bool,
+    },
     /// Several actions applied, undone and redone as one step (e.g. New seeds for everything).
     Group {
         label: String,
@@ -178,6 +184,11 @@ impl Action {
                 new: old,
             },
             Action::SetOutput { old, new } => Action::SetOutput { old: new, new: old },
+            Action::SetFrozen { node, old, new } => Action::SetFrozen {
+                node,
+                old: new,
+                new: old,
+            },
             Action::Group { label, actions } => Action::Group {
                 label,
                 actions: actions.iter().rev().map(Action::invert).collect(),
@@ -217,6 +228,13 @@ impl Action {
                 }
             }
             Action::SetOutput { .. } => "Set output".into(),
+            Action::SetFrozen { new, .. } => {
+                if *new {
+                    "Freeze".into()
+                } else {
+                    "Unfreeze".into()
+                }
+            }
             Action::Group { label, .. } => label.clone(),
             Action::SetPromoted { old, new } => match new.len().cmp(&old.len()) {
                 std::cmp::Ordering::Greater => "Promote slider".into(),
@@ -308,7 +326,9 @@ impl Action {
         match self {
             Action::SetParam { old, new, .. } => old.as_ref().is_some_and(|o| same_value(o, new)),
             Action::MoveNode { old, new, .. } => same_pos(old, new),
-            Action::SetBypass { old, new, .. } | Action::SetLocked { old, new, .. } => old == new,
+            Action::SetBypass { old, new, .. }
+            | Action::SetLocked { old, new, .. }
+            | Action::SetFrozen { old, new, .. } => old == new,
             Action::SetGroup { old, new } => old == new && same_pos(&old.pos, &new.pos),
             Action::SetMaterials { old, new } => old == new,
             Action::SetPromoted { old, new } => old == new,
@@ -331,6 +351,7 @@ impl Action {
             Action::AddNode { .. }
             | Action::SetBypass { .. }
             | Action::SetLocked { .. }
+            | Action::SetFrozen { .. }
             | Action::SetOutput { .. }
             | Action::SetPromoted { .. }
             | Action::SetMaterials { .. } => false,
@@ -356,6 +377,21 @@ impl Action {
                 let moved = old.members.symmetric_difference(&new.members).any(node);
                 toggles != *new && (g.group_locked(old.id) || moved)
             }
+        }
+    }
+
+    /// True when this edit would change what a frozen node in `g` makes: its settings, its
+    /// strokes or its bypass. A frozen node keeps its result, so these are refused until it is
+    /// unfrozen; moving, wiring, notes, locks and the output stay free.
+    pub fn edits_frozen(&self, g: &Graph) -> bool {
+        let frozen = |n: &NodeId| g.nodes.get(n).is_some_and(|n| n.frozen);
+        match self {
+            Action::SetParam { node: n, .. }
+            | Action::SetBypass { node: n, .. }
+            | Action::AddStroke { node: n, .. }
+            | Action::RemoveStroke { node: n, .. } => frozen(n),
+            Action::Group { actions, .. } => actions.iter().any(|a| a.edits_frozen(g)),
+            _ => false,
         }
     }
 
@@ -403,6 +439,10 @@ impl Action {
             }
             Action::SetOutput { new, .. } => {
                 g.output = *new;
+                Ok(())
+            }
+            Action::SetFrozen { node, new, .. } => {
+                g.node_mut(*node)?.frozen = *new;
                 Ok(())
             }
             // All or nothing: a failure part-way undoes what was applied.
@@ -806,6 +846,7 @@ mod tests {
             bypass: false,
             note: String::new(),
             locked: false,
+            frozen: false,
         }
     }
 
@@ -857,6 +898,16 @@ mod tests {
             },
         )
         .unwrap();
+        h.apply(
+            &mut g,
+            Action::SetFrozen {
+                node: bi,
+                old: false,
+                new: true,
+            },
+        )
+        .unwrap();
+        assert!(g.node(bi).unwrap().frozen);
         h.apply(
             &mut g,
             Action::MoveNode {
@@ -1802,11 +1853,58 @@ mod tests {
                 bypass: false,
                 note: String::new(),
                 locked: false,
+                frozen: false,
             },
         };
         // Wiring into a node the plan adds is fine; wiring into the locked one is not.
         assert!(!plan_edits_locked(&g, &[add.clone(), wire(c)]));
         assert!(plan_edits_locked(&g, &[add, wire(c), wire(b)]));
+    }
+
+    #[test]
+    fn a_frozen_node_refuses_setting_stroke_and_bypass_edits_only() {
+        let mut g = Graph::new();
+        let a = g.add_node("a", Params::new(), [0.0; 2]);
+        let b = g.add_node("b", Params::new(), [0.0; 2]);
+        let set = |node| Action::SetParam {
+            node,
+            name: "v".into(),
+            old: None,
+            new: ParamValue::Float(1.0),
+        };
+        let bypass = Action::SetBypass {
+            node: a,
+            old: false,
+            new: true,
+        };
+        assert!(!set(a).edits_frozen(&g) && !bypass.edits_frozen(&g));
+        let freeze = Action::SetFrozen {
+            node: a,
+            old: false,
+            new: true,
+        };
+        assert!(!freeze.edits_locked(&g) && !freeze.edits_frozen(&g));
+        let mut h = History::new();
+        h.apply(&mut g, freeze.clone()).unwrap();
+        assert_eq!(freeze.describe(), "Freeze");
+        assert_eq!(freeze.invert().describe(), "Unfreeze");
+        assert!(set(a).edits_frozen(&g) && bypass.edits_frozen(&g));
+        assert!(!set(b).edits_frozen(&g), "only the frozen node");
+        let grouped = Action::Group {
+            label: "x".into(),
+            actions: vec![set(b), set(a)],
+        };
+        assert!(grouped.edits_frozen(&g), "any part");
+        let mv = Action::MoveNode {
+            node: a,
+            old: [0.0; 2],
+            new: [1.0, 1.0],
+        };
+        assert!(!mv.edits_frozen(&g), "a frozen node still moves");
+        // Unfreezing is never refused, and undo takes the freeze off.
+        assert!(!freeze.invert().edits_frozen(&g));
+        h.undo(&mut g).unwrap();
+        assert!(!g.nodes[&a].frozen);
     }
 
     #[test]

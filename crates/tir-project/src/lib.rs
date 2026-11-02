@@ -480,6 +480,7 @@ mod tests {
             bypass: false,
             note: String::new(),
             locked: false,
+            frozen: false,
         };
         let b = Node {
             id: g.alloc_id(),
@@ -489,6 +490,7 @@ mod tests {
             bypass: true,
             note: "steps".into(),
             locked: false,
+            frozen: false,
         };
         let (ai, bi) = (a.id, b.id);
         h.apply_captioned(g, Action::AddNode { node: a }, "Start with hills")
@@ -566,6 +568,7 @@ mod tests {
             bypass: false,
             note: String::new(),
             locked: false,
+            frozen: false,
         };
         p.history
             .apply(&mut p.graph, Action::AddNode { node })
@@ -648,6 +651,7 @@ mod tests {
             bypass: false,
             note: String::new(),
             locked: false,
+            frozen: false,
         };
         p.history
             .apply(&mut p.graph, Action::AddNode { node })
@@ -1111,5 +1115,33 @@ mask = { node = 12, pin = 0 }
             "{text}"
         );
         assert_eq!(Project::load(dir.path()).unwrap().graph, p.graph);
+    }
+
+    #[test]
+    fn a_frozen_node_is_saved_only_when_frozen_and_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        let plain = p.graph_toml().unwrap();
+        assert!(!plain.contains("frozen"), "{plain}");
+        // A file from before Freeze reads back with every node unfrozen.
+        let old = graph_from_toml(&plain).unwrap();
+        assert!(old.nodes.values().all(|n| !n.frozen));
+        p.history
+            .apply(
+                &mut p.graph,
+                Action::SetFrozen {
+                    node: NodeId(2),
+                    old: false,
+                    new: true,
+                },
+            )
+            .unwrap();
+        p.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        assert_eq!(text.matches("frozen = true").count(), 1, "{text}");
+        let q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.graph, p.graph);
+        assert!(q.graph.nodes[&NodeId(2)].frozen);
+        assert_eq!(History::replay(&q.history.log, None).unwrap(), q.graph);
     }
 }

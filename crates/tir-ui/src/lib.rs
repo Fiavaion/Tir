@@ -231,6 +231,21 @@ pub fn load_textured_preview() -> bool {
     textured_preview_from(&read_settings(&settings_path()))
 }
 
+/// The settings-file key of View ▸ Settings on nodes.
+pub(crate) const SETTINGS_ON_NODES: &str = "settings_on_nodes";
+
+fn settings_on_nodes_from(table: &toml::Table) -> bool {
+    table
+        .get(SETTINGS_ON_NODES)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+/// View ▸ Settings on nodes: each canvas node shows its key settings (default on).
+pub fn load_settings_on_nodes() -> bool {
+    settings_on_nodes_from(&read_settings(&settings_path()))
+}
+
 /// Everything the canvas viewer and panels mutate. Kept separate from GPU state so the snarl
 /// viewer can borrow it mutably while the widget runs.
 pub struct Core {
@@ -352,6 +367,7 @@ fn edits_in_place(a: &Action) -> bool {
         | Action::MoveNode { .. }
         | Action::SetNote { .. }
         | Action::SetLocked { .. }
+        | Action::SetFrozen { .. }
         | Action::SetPromoted { .. }
         | Action::SetMaterials { .. }
         | Action::AddStroke { .. }
@@ -379,6 +395,9 @@ pub const LOCKED: &str =
 /// The same outside Advanced, where the Outliner is not shown.
 pub const LOCKED_ELSEWHERE: &str =
     "Locked in Advanced mode: switch to Advanced (View > Mode) and unlock it in the Outliner.";
+
+/// Why an edit to a frozen node's settings or bypass did nothing.
+pub const FROZEN: &str = "That node is frozen. Unfreeze to edit (its Freeze flag on the canvas).";
 
 /// Why an edit to something locked did nothing, for `mode`.
 pub fn locked_message(mode: Mode) -> &'static str {
@@ -489,6 +508,10 @@ impl Core {
         if action.edits_locked(&self.project.graph) {
             self.status = locked_message(self.mode).into();
             self.structure_rev += 1;
+            return;
+        }
+        if action.edits_frozen(&self.project.graph) {
+            self.status = FROZEN.into();
             return;
         }
         let structural = !edits_in_place(&action);
@@ -661,6 +684,7 @@ impl Core {
             bypass: false,
             note: String::new(),
             locked: false,
+            frozen: false,
         };
         self.apply(Action::AddNode { node });
         self.selected = Some(id);
@@ -775,6 +799,8 @@ pub struct TirApp {
     materials: materials_ui::MaterialsState,
     /// View ▸ Outliner (Advanced).
     show_outliner: bool,
+    /// View ▸ Settings on nodes: key settings drawn on each canvas node.
+    settings_on_nodes: bool,
     viewport: viewport::ViewportWidget,
     show_graph: bool,
     reveal_started: Option<f64>,
@@ -867,6 +893,7 @@ impl TirApp {
             last_group_overlay: None,
             materials: materials_ui::MaterialsState::default(),
             show_outliner: false,
+            settings_on_nodes: load_settings_on_nodes(),
             viewport,
             show_graph: standard,
             reveal_started: None,
@@ -969,6 +996,8 @@ impl TirApp {
             })
             .collect();
         let thumbs = if live { vec![] } else { thumbs };
+        // Nodes frozen since the last cook are held as the project is now.
+        self.engine.sync_frozen(&self.core.project.graph);
         let colour_node = graph.topo_order().into_iter().rev().find(|id| {
             self.core
                 .registry
@@ -2209,6 +2238,22 @@ mod settings_tests {
         assert_eq!(rev, 2);
         // The Unreal auto-push follows cook_rev, which a view setting must not move.
         assert_eq!(core.cook_rev, cook_rev);
+    }
+
+    #[test]
+    fn settings_on_nodes_defaults_on_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.toml");
+        std::fs::write(&p, SAMPLE).unwrap();
+        assert!(settings_on_nodes_from(&read_settings(&p)), "missing key");
+        for on in [false, true, false] {
+            save_setting_at(&p, SETTINGS_ON_NODES, &on.to_string());
+            assert_eq!(settings_on_nodes_from(&read_settings(&p)), on);
+        }
+        assert_eq!(
+            mode_from(&read_settings(&p)),
+            mode_from(&SAMPLE.parse().unwrap())
+        );
     }
 
     #[test]

@@ -194,6 +194,16 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
                          parents, with their masks and show, solo and lock switches",
                     );
                 }
+                if ui
+                    .checkbox(&mut app.settings_on_nodes, "Settings on nodes")
+                    .on_hover_text("Show each node's key settings on the node itself in the graph")
+                    .changed()
+                {
+                    crate::save_setting(
+                        crate::SETTINGS_ON_NODES,
+                        &app.settings_on_nodes.to_string(),
+                    );
+                }
                 if app.core.mode == Mode::Learning
                     && ui
                         .button(if app.show_graph {
@@ -743,6 +753,9 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
     if locked {
         ui.label(egui::RichText::new(crate::locked_message(app.core.mode)).weak());
     }
+    if node.frozen {
+        ui.label(egui::RichText::new(crate::FROZEN).weak());
+    }
     if node.type_id == tir_nodes::paint::PAINT_MASK {
         ui.label(
             egui::RichText::new(if crate::paint_ui::brush_allowed(app.core.mode) {
@@ -763,7 +776,7 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
             .weak(),
         );
     }
-    let read_only = read_only || locked;
+    let read_only = read_only || locked || node.frozen;
     let (key, rest): (Vec<&ParamSchema>, Vec<&ParamSchema>) =
         schema.params.iter().partition(|p| p.key);
     // A node with no key settings marked shows them all.
@@ -1134,20 +1147,26 @@ pub fn build_window(app: &mut TirApp, ctx: &egui::Context) {
     app.build.open = open;
 }
 
+/// Headless wiring tests of the right panel; the canvas tests share this harness.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    /// What a screen reader gets for one widget.
-    struct Seen {
-        name: String,
-        role: String,
-        rect: egui::Rect,
+    /// What a screen reader gets for one widget: its name, role, place and, for a toggle,
+    /// whether it is on.
+    pub(crate) struct Seen {
+        pub(crate) name: String,
+        pub(crate) role: String,
+        pub(crate) rect: egui::Rect,
+        pub(crate) on: Option<bool>,
     }
+
+    /// What a test draws each frame.
+    pub(crate) type Draw = fn(&mut TirApp, &mut Ui);
 
     /// The app in Standard mode with an empty project, one wiring test at a time (they share
     /// this test run's settings file).
-    fn app() -> Option<(std::sync::MutexGuard<'static, ()>, TirApp)> {
+    pub(crate) fn app() -> Option<(std::sync::MutexGuard<'static, ()>, TirApp)> {
         static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let Some(mut app) = crate::test_app() else {
@@ -1162,6 +1181,16 @@ mod tests {
 
     /// Run the right panel for a frame with `events`; returns every named widget.
     fn frame(app: &mut TirApp, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<Seen> {
+        frame_with(right_panel, app, ctx, events)
+    }
+
+    /// Run `draw` for a frame with `events`; returns every named widget.
+    pub(crate) fn frame_with(
+        draw: Draw,
+        app: &mut TirApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<Seen> {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1170,7 +1199,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        let mut out = ctx.run_ui(input, |ui| right_panel(app, ui));
+        let mut out = ctx.run_ui(input, |ui| draw(app, ui));
         out.textures_delta.clear();
         out.platform_output
             .accesskit_update
@@ -1186,6 +1215,7 @@ mod tests {
                                 egui::pos2(b.x0 as f32, b.y0 as f32),
                                 egui::pos2(b.x1 as f32, b.y1 as f32),
                             ),
+                            on: n.toggled().map(|t| t == egui::accesskit::Toggled::True),
                         })
                     })
                     .collect()
@@ -1193,12 +1223,16 @@ mod tests {
             .unwrap_or_default()
     }
 
-    fn has(seen: &[Seen], name: &str) -> bool {
+    pub(crate) fn has(seen: &[Seen], name: &str) -> bool {
         seen.iter().any(|s| s.name == name)
     }
 
-    /// Click the centre of `rect` over three frames, as a pointer does.
     fn click(app: &mut TirApp, ctx: &egui::Context, rect: egui::Rect) {
+        click_with(right_panel, app, ctx, rect);
+    }
+
+    /// Click the centre of `rect` over three frames, as a pointer does.
+    pub(crate) fn click_with(draw: Draw, app: &mut TirApp, ctx: &egui::Context, rect: egui::Rect) {
         let at = rect.center();
         let press = |pressed| egui::Event::PointerButton {
             pos: at,
@@ -1211,11 +1245,11 @@ mod tests {
             vec![press(true)],
             vec![press(false)],
         ] {
-            frame(app, ctx, events);
+            frame_with(draw, app, ctx, events);
         }
     }
 
-    fn find(seen: &[Seen], name: &str, role: &str) -> egui::Rect {
+    pub(crate) fn find(seen: &[Seen], name: &str, role: &str) -> egui::Rect {
         seen.iter()
             .find(|s| s.name == name && s.role == role)
             .map(|s| s.rect)
@@ -1306,6 +1340,11 @@ mod tests {
     fn type_value(app: &mut TirApp, ctx: &egui::Context, name: &str, text: &str) {
         let seen = frame(app, ctx, vec![]);
         click(app, ctx, find(&seen, name, "SpinButton"));
+        type_text(right_panel, app, ctx, text);
+    }
+
+    /// Select all of the focused text and type `text`, then Enter.
+    pub(crate) fn type_text(draw: Draw, app: &mut TirApp, ctx: &egui::Context, text: &str) {
         let key = |key, modifiers| egui::Event::Key {
             key,
             physical_key: None,
@@ -1313,7 +1352,8 @@ mod tests {
             repeat: false,
             modifiers,
         };
-        frame(
+        frame_with(
+            draw,
             app,
             ctx,
             vec![
@@ -1322,7 +1362,7 @@ mod tests {
                 key(egui::Key::Enter, egui::Modifiers::NONE),
             ],
         );
-        frame(app, ctx, vec![]);
+        frame_with(draw, app, ctx, vec![]);
     }
 
     #[test]

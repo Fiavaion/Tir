@@ -5,12 +5,21 @@
 //! group it sits in), the keys of its connected inputs, and the target resolution and
 //! extent. Dirty propagation therefore falls out of key changes: editing a parameter changes
 //! the key of that node and every node downstream, and nothing else.
+//!
+//! A frozen node (`Node::frozen`) keeps the result it had when it was frozen. The app hands the
+//! engine its project graph with [`Engine::sync_frozen`]; each newly frozen node then gets a
+//! hold: a copy of the graph as it was at that moment. The frozen node's key and result come
+//! from its hold at every resolution, so edits upstream never recook it, nodes downstream key
+//! off the held key, and nothing upstream of it is cooked for it. Its cache entries are pinned
+//! against eviction; if one is dropped anyway (Clear cache), it cooks again from the hold and
+//! comes out the same. A frozen node with no hold (a project just opened, or a headless build)
+//! cooks as an ordinary node; the next sync holds it as it is then.
 
 use crate::field::{Extent, Value};
 use crate::graph::{Graph, NodeId};
 use crate::hash::Fnv64;
 use crate::node::{Backend, CancelToken, CookCtx, CookError, Registry};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hasher;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -62,7 +71,9 @@ impl Cache {
             e.values.clone()
         })
     }
-    fn insert(&mut self, key: u64, values: Vec<Value>, budget: usize) {
+    /// Insert, then evict the least recently used entries while over `budget`, never `key` or
+    /// a `pinned` one (a frozen node's result), so pinned entries may hold the cache over budget.
+    fn insert(&mut self, key: u64, values: Vec<Value>, budget: usize, pinned: &HashSet<u64>) {
         let bytes: usize = values.iter().map(Value::bytes).sum();
         self.tick += 1;
         self.bytes += bytes;
@@ -76,18 +87,80 @@ impl Cache {
         ) {
             self.bytes -= old.bytes;
         }
-        while self.bytes > budget && self.entries.len() > 1 {
-            let (&victim, _) = self
+        while self.bytes > budget {
+            let Some((&victim, _)) = self
                 .entries
                 .iter()
+                .filter(|(k, _)| **k != key && !pinned.contains(k))
                 .min_by_key(|(_, e)| e.last_used)
-                .unwrap();
-            if victim == key {
+            else {
                 break;
-            }
+            };
             let e = self.entries.remove(&victim).unwrap();
             self.bytes -= e.bytes;
         }
+    }
+}
+
+/// What a frozen node holds: the graph as it was when the node was frozen, with the holds of
+/// the frozen nodes in it at that time (so a hold never changes after it is made).
+struct Hold {
+    graph: Graph,
+    holds: HashMap<NodeId, Arc<Hold>>,
+    /// The frozen node's key per cook target, worked out once each.
+    keys: Mutex<HashMap<TargetSig, u64>>,
+}
+
+type TargetSig = (u32, u32, [u32; 4]);
+
+fn target_sig(t: &CookTarget) -> TargetSig {
+    let e = &t.extent;
+    (
+        t.w,
+        t.h,
+        [e.origin_m[0], e.origin_m[1], e.size_m[0], e.size_m[1]].map(f32::to_bits),
+    )
+}
+
+/// The graph a cook reads, the holds of the frozen nodes in it, and the one frozen node (if
+/// any) that cooks normally here because this is its own hold.
+#[derive(Clone, Copy)]
+struct Scope<'a> {
+    graph: &'a Graph,
+    holds: &'a HashMap<NodeId, Arc<Hold>>,
+    own: Option<NodeId>,
+}
+
+impl<'a> Scope<'a> {
+    fn hold(&self, id: NodeId) -> Option<&'a Arc<Hold>> {
+        if self.own == Some(id) || !self.graph.nodes.get(&id).is_some_and(|n| n.frozen) {
+            return None;
+        }
+        self.holds.get(&id)
+    }
+
+    /// The nodes cooking `nodes` needs, in cook order: their ancestors, without going past a
+    /// held frozen node (it never reads its inputs here).
+    fn order(&self, nodes: &[NodeId]) -> Vec<NodeId> {
+        let mut needed = HashSet::new();
+        let mut stack: Vec<NodeId> = nodes.to_vec();
+        while let Some(id) = stack.pop() {
+            if !needed.insert(id) || self.hold(id).is_some() {
+                continue;
+            }
+            stack.extend(self.graph.inputs_of(id).map(|w| w.from.node));
+        }
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
+        for &n in nodes {
+            order.extend(
+                self.graph
+                    .ancestors_topo(n)
+                    .into_iter()
+                    .filter(|id| needed.contains(id) && seen.insert(*id)),
+            );
+        }
+        order
     }
 }
 
@@ -96,6 +169,8 @@ pub struct Engine {
     cache: Mutex<Cache>,
     pub budget_bytes: usize,
     pub backend: Option<Arc<dyn Backend>>,
+    /// The holds of the project's frozen nodes (see the module notes).
+    holds: Mutex<HashMap<NodeId, Arc<Hold>>>,
 }
 
 impl Engine {
@@ -105,6 +180,7 @@ impl Engine {
             cache: Mutex::new(Cache::default()),
             budget_bytes: 2 << 30,
             backend: None,
+            holds: Mutex::new(HashMap::new()),
         }
     }
 
@@ -121,14 +197,94 @@ impl Engine {
         self.cache.lock().unwrap().bytes
     }
 
-    /// Cache keys for every ancestor of `node` (inclusive), in cook order.
+    /// Bring the frozen nodes' holds in line with the project graph `graph`: a node frozen
+    /// since the last sync is held as `graph` has it now, and a node no longer frozen (or gone)
+    /// lets go. Only the app's project graph belongs here: any other graph would drop or make
+    /// holds for nodes it happens to share ids with.
+    pub fn sync_frozen(&self, graph: &Graph) {
+        let mut holds = self.holds.lock().unwrap();
+        holds.retain(|id, _| graph.nodes.get(id).is_some_and(|n| n.frozen));
+        let fresh: Vec<NodeId> = graph
+            .nodes
+            .values()
+            .filter(|n| n.frozen && !holds.contains_key(&n.id))
+            .map(|n| n.id)
+            .collect();
+        if fresh.is_empty() {
+            return;
+        }
+        // Holds made together see only the older holds, which comes to the same as seeing each
+        // other: they all hold this very graph.
+        let older = holds.clone();
+        for id in fresh {
+            holds.insert(
+                id,
+                Arc::new(Hold {
+                    graph: graph.clone(),
+                    holds: older.clone(),
+                    keys: Mutex::new(HashMap::new()),
+                }),
+            );
+        }
+    }
+
+    /// True when node `id` is held frozen (it was frozen at the last [`Self::sync_frozen`]).
+    pub fn is_held(&self, id: NodeId) -> bool {
+        self.holds.lock().unwrap().contains_key(&id)
+    }
+
+    /// Cache keys for every node cooking `node` reads (inclusive), in cook order: its
+    /// ancestors, stopping at held frozen nodes.
     pub fn keys(&self, graph: &Graph, node: NodeId, target: &CookTarget) -> BTreeMap<NodeId, u64> {
+        let holds = self.holds.lock().unwrap().clone();
+        let scope = Scope {
+            graph,
+            holds: &holds,
+            own: None,
+        };
+        self.scope_keys(scope, &scope.order(&[node]), target)
+    }
+
+    fn scope_keys(
+        &self,
+        scope: Scope,
+        order: &[NodeId],
+        target: &CookTarget,
+    ) -> BTreeMap<NodeId, u64> {
         let mut keys = BTreeMap::new();
-        for id in graph.ancestors_topo(node) {
-            let key = self.key_for(graph, id, target, &keys);
+        for &id in order {
+            let key = match scope.hold(id) {
+                Some(h) => self.held_key(h, id, target),
+                None => self.key_for(scope.graph, id, target, &keys),
+            };
             keys.insert(id, key);
         }
         keys
+    }
+
+    /// Frozen node `id`'s key at `target`: its key in the graph it holds.
+    fn held_key(&self, h: &Hold, id: NodeId, target: &CookTarget) -> u64 {
+        let sig = target_sig(target);
+        if let Some(k) = h.keys.lock().unwrap().get(&sig) {
+            return *k;
+        }
+        let scope = Scope {
+            graph: &h.graph,
+            holds: &h.holds,
+            own: Some(id),
+        };
+        let k = self.scope_keys(scope, &scope.order(&[id]), target)[&id];
+        h.keys.lock().unwrap().insert(sig, k);
+        k
+    }
+
+    /// The keys of the live frozen nodes' results, which eviction keeps.
+    fn pinned(&self) -> HashSet<u64> {
+        let holds: Vec<Arc<Hold>> = self.holds.lock().unwrap().values().cloned().collect();
+        holds
+            .iter()
+            .flat_map(|h| h.keys.lock().unwrap().values().copied().collect::<Vec<_>>())
+            .collect()
     }
 
     fn key_for(
@@ -201,24 +357,36 @@ impl Engine {
         cancel: &CancelToken,
         project_dir: Option<&std::path::Path>,
     ) -> Result<(HashMap<NodeId, Vec<Value>>, EngineStats), CookError> {
-        let mut keys = HashMap::new();
-        let mut order = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for &n in nodes {
-            keys.extend(self.keys(graph, n, target));
-            order.extend(
-                graph
-                    .ancestors_topo(n)
-                    .into_iter()
-                    .filter(|&id| seen.insert(id)),
-            );
-        }
+        let holds = self.holds.lock().unwrap().clone();
+        let scope = Scope {
+            graph,
+            holds: &holds,
+            own: None,
+        };
+        self.cook_scope(scope, nodes, target, cancel, project_dir)
+    }
+
+    fn cook_scope(
+        &self,
+        scope: Scope,
+        nodes: &[NodeId],
+        target: &CookTarget,
+        cancel: &CancelToken,
+        project_dir: Option<&std::path::Path>,
+    ) -> Result<(HashMap<NodeId, Vec<Value>>, EngineStats), CookError> {
+        let graph = scope.graph;
+        let order = scope.order(nodes);
+        let keys = self.scope_keys(scope, &order, target);
         let mut stats = EngineStats::default();
         let mut results: HashMap<NodeId, Vec<Value>> = HashMap::new();
         // Readers left per node: an output is dropped once every node that reads it has
         // cooked, so a full-size build holds only the live frontier, not the whole graph.
+        // A held frozen node reads nothing here.
         let mut readers: HashMap<NodeId, usize> = HashMap::new();
         for &id in &order {
+            if scope.hold(id).is_some() {
+                continue;
+            }
             for w in graph.inputs_of(id) {
                 *readers.entry(w.from.node).or_default() += 1;
             }
@@ -227,10 +395,27 @@ impl Engine {
         for id in order {
             cancel.check()?;
             let key = keys[&id];
+            let held = scope.hold(id);
             if let Some(v) = self.cache.lock().unwrap().get(key) {
                 stats.cache_hits += 1;
                 results.insert(id, v);
-                release_inputs(graph, id, nodes, &mut readers, &mut results);
+                if held.is_none() {
+                    release_inputs(graph, id, nodes, &mut readers, &mut results);
+                }
+                continue;
+            }
+            // A frozen node not in the cache cooks from the graph it holds (the same key).
+            if let Some(h) = held {
+                let own = Scope {
+                    graph: &h.graph,
+                    holds: &h.holds,
+                    own: Some(id),
+                };
+                let (mut out, st) = self.cook_scope(own, &[id], target, cancel, project_dir)?;
+                stats.cooked += st.cooked;
+                stats.cache_hits += st.cache_hits;
+                stats.timings.extend(st.timings);
+                results.insert(id, out.remove(&id).unwrap_or_default());
                 continue;
             }
             let n = graph.nodes.get(&id).ok_or(CookError::MissingNode(id))?;
@@ -283,10 +468,11 @@ impl Engine {
             };
             stats.timings.push((id, t0.elapsed()));
             stats.cooked += 1;
+            let pinned = self.pinned();
             self.cache
                 .lock()
                 .unwrap()
-                .insert(key, values.clone(), self.budget_bytes);
+                .insert(key, values.clone(), self.budget_bytes, &pinned);
             results.insert(id, values);
             release_inputs(graph, id, nodes, &mut readers, &mut results);
         }
@@ -577,6 +763,144 @@ mod tests {
                 .unwrap_err(),
             CookError::MissingInput("b".into())
         );
+    }
+
+    fn set_v(g: &mut Graph, id: NodeId, v: f32) {
+        g.node_mut(id)
+            .unwrap()
+            .params
+            .insert("v".into(), ParamValue::Float(v));
+    }
+
+    fn data(v: &[Value]) -> Vec<u32> {
+        v[0].field()
+            .unwrap()
+            .data
+            .iter()
+            .map(|x| x.to_bits())
+            .collect()
+    }
+
+    #[test]
+    fn a_frozen_node_holds_its_result_while_upstream_changes_until_unfrozen() {
+        let (mut engine, mut g, a, b, s, cc, ac) = setup();
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let tok = CancelToken::new();
+        let (before, _) = engine.cook(&g, s, &t, &tok, None).unwrap();
+        g.node_mut(s).unwrap().frozen = true;
+        engine.sync_frozen(&g);
+        assert!(engine.is_held(s));
+        let cooks = (cc.load(Ordering::SeqCst), ac.load(Ordering::SeqCst));
+        // Freezing changes no key: nothing cooks again.
+        let (v, st) = engine.cook(&g, s, &t, &tok, None).unwrap();
+        assert_eq!((st.cooked, data(&v)), (0, data(&before)));
+        // Upstream edits: the frozen node keeps its result, and nothing upstream cooks.
+        for x in [10.0, 20.0, 30.0] {
+            set_v(&mut g, a, x);
+            let (v, st) = engine.cook(&g, s, &t, &tok, None).unwrap();
+            assert_eq!(data(&v), data(&before), "held at {x}");
+            assert_eq!(st.cooked, 0);
+        }
+        assert_eq!(
+            (cc.load(Ordering::SeqCst), ac.load(Ordering::SeqCst)),
+            cooks
+        );
+        // Under cache pressure (room for one field) its entry stays: still no cook.
+        engine.budget_bytes = 8 * 8 * 4;
+        for x in [1.0, 2.0, 3.0] {
+            set_v(&mut g, b, x);
+            engine.cook(&g, b, &t, &tok, None).unwrap();
+        }
+        let (v, st) = engine.cook(&g, s, &t, &tok, None).unwrap();
+        assert_eq!((st.cooked, data(&v)), (0, data(&before)));
+        assert_eq!(ac.load(Ordering::SeqCst), cooks.1, "never recooked");
+        // Unfrozen, it cooks the new inputs: 30 + 3.
+        g.node_mut(s).unwrap().frozen = false;
+        engine.sync_frozen(&g);
+        assert!(!engine.is_held(s));
+        let (v, _) = engine.cook(&g, s, &t, &tok, None).unwrap();
+        assert_eq!(v[0].field().unwrap().get(0, 0), 33.0);
+    }
+
+    #[test]
+    fn a_frozen_node_cooks_from_what_it_holds_at_any_size_and_after_a_cleared_cache() {
+        let (engine, mut g, a, b, s, _, _) = setup();
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let tok = CancelToken::new();
+        g.node_mut(s).unwrap().frozen = true;
+        engine.sync_frozen(&g);
+        set_v(&mut g, a, 10.0);
+        // Never cooked before the edit, at two sizes, and again with the cache cleared: 2 + 3.
+        for res in [8, 4, 8] {
+            let tr = CookTarget::square(res, Extent::square(8.0));
+            let (v, _) = engine.cook(&g, s, &tr, &tok, None).unwrap();
+            assert_eq!(v[0].field().unwrap().get(0, 0), 5.0, "at {res}");
+            engine.clear_cache();
+        }
+        // Nodes downstream key off the held key: a's edit does not reach them.
+        let d = g.add_node("add", Params::new(), [0.0; 2]);
+        g.connect(PinRef { node: s, pin: 0 }, PinRef { node: d, pin: 0 })
+            .unwrap();
+        g.connect(PinRef { node: a, pin: 0 }, PinRef { node: d, pin: 1 })
+            .unwrap();
+        let k = engine.keys(&g, d, &t);
+        assert!(!k.contains_key(&b), "nothing upstream of the frozen node");
+        set_v(&mut g, a, 11.0);
+        let k2 = engine.keys(&g, d, &t);
+        assert_eq!(k[&s], k2[&s]);
+        assert_ne!(k[&d], k2[&d], "d reads a directly too");
+        let (v, _) = engine.cook(&g, d, &t, &tok, None).unwrap();
+        assert_eq!(v[0].field().unwrap().get(0, 0), 16.0);
+    }
+
+    #[test]
+    fn a_frozen_node_without_a_hold_cooks_normally_then_holds_from_the_next_sync() {
+        // As after reopening a project: frozen in the file, nothing held yet.
+        let (engine, mut g, a, _, s, _, _) = setup();
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let tok = CancelToken::new();
+        g.node_mut(s).unwrap().frozen = true;
+        set_v(&mut g, a, 4.0);
+        let (v, _) = engine.cook(&g, s, &t, &tok, None).unwrap();
+        assert_eq!(v[0].field().unwrap().get(0, 0), 7.0, "cooks as it is");
+        engine.sync_frozen(&g);
+        set_v(&mut g, a, 9.0);
+        let (v, _) = engine.cook(&g, s, &t, &tok, None).unwrap();
+        assert_eq!(v[0].field().unwrap().get(0, 0), 7.0, "then holds");
+        // Unfrozen graphs key exactly as before (goldens rely on it).
+        let (fresh, mut plain, ..) = setup();
+        let (with_holds, ..) = setup();
+        plain.node_mut(s).unwrap().frozen = false;
+        with_holds.sync_frozen(&plain);
+        assert_eq!(fresh.keys(&plain, s, &t), with_holds.keys(&plain, s, &t));
+    }
+
+    #[test]
+    fn nested_freezes_keep_each_held_result() {
+        let (engine, mut g, a, b, s, _, _) = setup();
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let tok = CancelToken::new();
+        // d = s + b, with s frozen at 2 + 3 first; then a and b change and d is frozen too.
+        let d = g.add_node("add", Params::new(), [0.0; 2]);
+        g.connect(PinRef { node: s, pin: 0 }, PinRef { node: d, pin: 0 })
+            .unwrap();
+        g.connect(PinRef { node: b, pin: 0 }, PinRef { node: d, pin: 1 })
+            .unwrap();
+        g.node_mut(s).unwrap().frozen = true;
+        engine.sync_frozen(&g);
+        set_v(&mut g, a, 100.0);
+        set_v(&mut g, b, 1.0);
+        g.node_mut(d).unwrap().frozen = true;
+        engine.sync_frozen(&g);
+        engine.clear_cache();
+        // d = (held 5) + 1, even after s is unfrozen and its own result moves on.
+        g.node_mut(s).unwrap().frozen = false;
+        engine.sync_frozen(&g);
+        set_v(&mut g, b, 50.0);
+        let (v, _) = engine.cook(&g, d, &t, &tok, None).unwrap();
+        assert_eq!(v[0].field().unwrap().get(0, 0), 6.0);
+        let (v, _) = engine.cook(&g, s, &t, &tok, None).unwrap();
+        assert_eq!(v[0].field().unwrap().get(0, 0), 150.0);
     }
 
     #[test]

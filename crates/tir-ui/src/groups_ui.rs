@@ -1303,6 +1303,7 @@ pub(crate) fn add_node_in_view(core: &mut Core, view: Option<GroupId>, type_id: 
             bypass: false,
             note: String::new(),
             locked: false,
+            frozen: false,
         },
     };
     match place_in_view(&core.project.graph, add, view) {
@@ -1567,6 +1568,7 @@ mod tests {
                 bypass: false,
                 note: String::new(),
                 locked: false,
+                frozen: false,
             },
         };
         let mut g2 = g.clone();

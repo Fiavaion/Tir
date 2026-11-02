@@ -76,6 +76,8 @@ A node does one job. You join nodes with wires. Data flows from left to right.
 - **Show me (help)** gives a one-line description of the node. **Remove** deletes it.
 - **Undo** is ⌘Z. Redo is ⇧⌘Z.
 
+**Node flags.** The small square buttons at the left of each node's title bar are its flags. A flag is filled when it is on and outlined when it is off. **View** (👁) shows that node in the viewport for now, the same as clicking its thumbnail. It is not saved. **Bypass** (⏭) switches the node off without deleting it. In Standard and Advanced mode there are two more. **Output** (🏁) marks the node that is the project's final terrain, and only one node has it on. **Freeze** (❄) keeps the node's result as it is now, so changes further up the graph no longer reach it, and its thumbnail shows a snowflake. To change a frozen node's own settings, unfreeze it first. After you reopen a project, a frozen node cooks once and then stays as it is. A padlock (🔒) means the node is locked in the Outliner. A node's key settings, its two or three most-used values, sit under its thumbnail and work like the sliders in the right panel. To hide them, turn off **View ▸ Settings on nodes**. You can undo Bypass, Output, Freeze and changes to settings. The right-click menu still has Bypass and Set as output.
+
 To put a parameter in the Simple view, press the ↑ button next to it.
 
 To list every node on the command line, run `tir nodes`.
