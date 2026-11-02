@@ -3,7 +3,8 @@
 //! an axis-aligned one relax alike: the excess is judged on the gradient magnitude (Scharr's
 //! 3×3 stencil, Scharr 2000) and moved over the 9-point isotropic Laplacian's edges (cardinal
 //! 4/20, diagonal 1/20). Each edge carries one flux, computed identically from both ends, so
-//! mass is conserved; gather formulation, deterministic and parallel.
+//! mass is conserved. Each edge also responds to its own drop, so one-cell spikes and
+//! checkerboards (zero central difference) relax too; gather formulation, deterministic and parallel.
 
 use crate::shapes::node;
 use crate::simulate::steps_for_age;
@@ -48,6 +49,12 @@ fn excess_share(h: &Field, x: i64, y: i64, talus: f32) -> f32 {
     if g > talus { 1.0 - talus / g } else { 0.0 }
 }
 
+/// Share of one edge's drop above the repose drop `limit` (talus × edge length), 0 below it.
+fn edge_share(dh: f32, limit: f32) -> f32 {
+    let a = dh.abs();
+    if a > limit { 1.0 - limit / a } else { 0.0 }
+}
+
 /// One thermal step. `talus` is tan(angle) × metres per pixel, i.e. the height drop per cell at
 /// the angle of repose. `rate` (at most 1) is the share of the excess moved per step. A hard
 /// cell (`hardness` 1) gives nothing up but still receives.
@@ -82,7 +89,17 @@ pub fn thermal_step(h: &Field, talus: f32, rate: f32, hardness: Option<&Field>) 
                     let dh = h.data[j] - c;
                     // The higher end of the edge gives; its hardness holds the material back.
                     let give = if dh > 0.0 { soft(j) } else { soft(i) };
-                    flux += wk * (0.5 * (share[i] + share[j])) * give * dh;
+                    let dist = if dx != 0 && dy != 0 {
+                        std::f32::consts::SQRT_2
+                    } else {
+                        1.0
+                    };
+                    // The gradient judges smooth slopes; the edge's own drop catches relief that
+                    // alternates cell to cell, where central differences cancel. Both are
+                    // symmetric in the two ends, so the flux is too.
+                    let own = edge_share(dh, talus * dist);
+                    let s = (0.5 * (share[i] + share[j])).max(own);
+                    flux += wk * s * give * dh;
                 }
                 *v = c + rate * flux;
             }
@@ -266,5 +283,111 @@ mod tests {
         }
         let total2: f32 = cur.data.iter().sum();
         assert!((total - total2).abs() < 0.05, "mass {total} → {total2}");
+    }
+
+    /// Steepest drop across any edge, per unit distance, in units of the talus drop.
+    fn steepest(f: &Field, talus: f32) -> f32 {
+        let mut m = 0.0f32;
+        for y in 0..f.h {
+            for x in 0..f.w {
+                for (dx, dy, d) in [
+                    (1i64, 0i64, 1.0f32),
+                    (0, 1, 1.0),
+                    (1, 1, std::f32::consts::SQRT_2),
+                    (1, -1, std::f32::consts::SQRT_2),
+                ] {
+                    let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                    if nx < 0 || ny < 0 || nx >= f.w as i64 || ny >= f.h as i64 {
+                        continue;
+                    }
+                    let dh = (f.get(x, y) - f.get(nx as u32, ny as u32)).abs();
+                    m = m.max(dh / d / talus);
+                }
+            }
+        }
+        m
+    }
+
+    fn relax(f: &Field, steps: usize, hardness: Option<&Field>) -> Field {
+        let mut cur = f.clone();
+        for _ in 0..steps {
+            cur = thermal_step(&cur, 1.0, 0.5, hardness);
+        }
+        cur
+    }
+
+    fn mass(f: &Field) -> f64 {
+        f.data.iter().map(|v| *v as f64).sum()
+    }
+
+    fn alternating_cases() -> Vec<(&'static str, Field)> {
+        let e = Extent::square(32.0);
+        vec![
+            (
+                "checkerboard",
+                Field::from_fn(32, 32, e, |x, y| if (x + y) % 2 == 0 { 10.0 } else { 0.0 }),
+            ),
+            (
+                "stripes",
+                Field::from_fn(32, 32, e, |x, _| if (x / 2) % 2 == 0 { 10.0 } else { 0.0 }),
+            ),
+            (
+                "spike",
+                Field::from_fn(
+                    32,
+                    32,
+                    e,
+                    |x, y| {
+                        if x == 16 && y == 16 { 10.0 } else { 0.0 }
+                    },
+                ),
+            ),
+        ]
+    }
+
+    #[test]
+    fn alternating_relief_relaxes_to_the_talus_slope() {
+        for (name, f) in alternating_cases() {
+            let before = steepest(&f, 1.0);
+            let after = steepest(&relax(&f, 500, None), 1.0);
+            assert!(before > 5.0, "{name}: test relief too gentle ({before})");
+            assert!(after < 1.1, "{name}: steepest edge is {after:.2} x talus");
+        }
+    }
+
+    #[test]
+    fn alternating_relief_conserves_mass_with_and_without_hardness() {
+        let e = Extent::square(32.0);
+        let hard = Field::from_fn(
+            32,
+            32,
+            e,
+            |x, y| {
+                if (x * 7 + y * 3) % 5 == 0 { 1.0 } else { 0.3 }
+            },
+        );
+        for (name, f) in alternating_cases() {
+            for hd in [None, Some(&hard)] {
+                let out = relax(&f, 200, hd);
+                let (a, b) = (mass(&f), mass(&out));
+                assert!((a - b).abs() < 0.05, "{name}: mass {a} -> {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hard_cell_in_a_spike_keeps_its_height() {
+        let e = Extent::square(32.0);
+        let f = Field::from_fn(
+            32,
+            32,
+            e,
+            |x, y| {
+                if x == 16 && y == 16 { 10.0 } else { 0.0 }
+            },
+        );
+        let hard = Field::from_fn(32, 32, e, |x, y| if x == 16 && y == 16 { 1.0 } else { 0.0 });
+        let out = relax(&f, 50, Some(&hard));
+        assert_eq!(out.get(16, 16), 10.0);
     }
 }

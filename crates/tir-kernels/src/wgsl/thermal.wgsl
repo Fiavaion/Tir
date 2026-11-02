@@ -29,6 +29,13 @@ fn excess_share(x: i32, y: i32) -> f32 {
     return 0.0;
 }
 
+// Share of one edge's drop above the repose drop `limit`, 0 below it.
+fn edge_share(dh: f32, limit: f32) -> f32 {
+    let a = abs(dh);
+    if (a > limit) { return 1.0 - limit / a; }
+    return 0.0;
+}
+
 fn soft(i: u32) -> f32 {
     if (p.has_hardness != 0u) { return 1.0 - hardness[i]; }
     return 1.0;
@@ -53,7 +60,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let dh = hin[j] - c;
         var give = soft(i);
         if (dh > 0.0) { give = soft(j); }
-        flux += WK[k] * (0.5 * (si + excess_share(nx, ny))) * give * dh;
+        var dist = 1.0;
+        if (DX[k] != 0 && DY[k] != 0) { dist = 1.41421354; }
+        let s = max(0.5 * (si + excess_share(nx, ny)), edge_share(dh, p.talus * dist));
+        flux += WK[k] * s * give * dh;
     }
     hout[i] = c + p.rate * flux;
 }
