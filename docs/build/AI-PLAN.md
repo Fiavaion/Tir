@@ -51,6 +51,7 @@ Status: planned 31 Oct 2026, not started. Builds after the Advanced phases and t
 - Tests: synthetic sketches with known geometry give paths within a tolerance; determinism; nothing leaves the machine.
 
 ### AI-2: retrieval upgrade (the RAG part)
+**Status (2 Nov, overnight):** text retrieval on Spark is built. `retrieve.rs` embeds Scenes and Recipes (the `tir corpus` examples) with `embed` (`query: ` / `passage: ` prefixes), reranks the best 8 with `rerank`, and keeps a hash-keyed index file in `cache/` that refills itself when the library changes (`tir ai-index` does it on demand and drops stale entries). Word overlap stays as the path when no provider is configured or the embedder fails. The fixed eval is `docs/ai/retrieval-eval.json` (32 query → Scene pairs), run live with `tir ai-eval`: hit@3 100% for embed and embed + rerank against 81% for word overlap (hit@1 88% / 91% against 62%). Not done: node help in the index, image embeddings, terrain signatures.
 - Text embeddings (local Ollama embedding model) over Scenes, Recipes, the cookbook, node help and `tir corpus` examples, replacing word overlap in `retrieve.rs`. Kept as a cached index file that is rebuilt when the library changes.
 - Image embeddings of every Scene's thumbnail and heightmap, so a reference photo retrieves similar Scenes directly.
 - Terrain signatures per Scene, all deterministic and cheap: slope histogram, hypsometric curve, drainage density, relief, roughness by scale.

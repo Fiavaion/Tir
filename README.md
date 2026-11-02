@@ -26,6 +26,21 @@ tir snapshot my.tir --out shot.png
 
 Run `tir --help` for the rest (`push`, `pull`, `nodes`, `ask` and more).
 
+## The assistant and Spark
+
+The assistant can run on the college's own inference server ("Spark", an OpenAI-compatible gateway on a private Tailscale network), on a local Ollama model, or on the Claude API (testing and benchmarking only). You pick one in the Assistant settings; Tír never falls back from one to another.
+
+Spark is configured outside Tír's settings so the key is never saved in a project or in `settings.toml`. Set `SPARK_BASE_URL` and `SPARK_API_KEY` in the environment, or copy `.env.example` to `.env` (git-ignored) next to the app or in the Tír folder. When they are present and no provider has been chosen, Spark is the default. `tir ai-test` says hello to the server and prints the result; the Assistant settings have the same Test connection button. If the server cannot be reached the message is "AI server unavailable", with a reminder to check Tailscale.
+
+| Feature | Spark model (each is a setting) |
+|---|---|
+| Planning and building graphs | `chat` (fastest valid plans in the 2 Nov probe; `chat-think` is slower but more thorough) |
+| Quick answers and the tutor | `chat` |
+| Judging the render (one picture per request) | `chat` |
+| Finding similar Scenes and Recipes | `embed`, then `rerank` |
+
+Pictures work on `chat`, `chat-think` and `agent` only. `tir ai-index` brings the retrieval index up to date (it also updates itself when the Scenes change), `tir ai-eval` reports how often the right Scene is in the top 3 (word overlap against embeddings against embeddings plus rerank), and `tir ai-probe` times every model on a fixed brief. Parallel requests are a setting (default 8, never above the server's capacity).
+
 ## Guides
 
 - [Getting started](docs/guide/getting-started.md): install, the start picker, sliders, the node graph, the assistant, DEM import and sending terrain to Unreal. For students.

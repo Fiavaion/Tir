@@ -153,7 +153,7 @@ enum Cmd {
         /// Apply the plan to the project and save it (otherwise just print it).
         #[arg(long)]
         apply: bool,
-        /// Provider: local | claude. Defaults to the saved assistant settings.
+        /// Provider: local | claude | spark. Defaults to the saved assistant settings.
         #[arg(long)]
         provider: Option<String>,
         /// Model name (an Ollama tag or a Claude model id).
@@ -165,6 +165,21 @@ enum Cmd {
         /// Save the picture the vision model judged to this PNG.
         #[arg(long)]
         look_out: Option<PathBuf>,
+    },
+    /// Say hello to the Spark server (model `chat`) and print whether it answered.
+    AiTest,
+    /// Probe the Spark models: latency, a fixed brief through the assistant, picture input.
+    /// Writes target/spark-probe.json and .md.
+    AiProbe {
+        #[arg(long, default_value = "target")]
+        out: PathBuf,
+    },
+    /// Bring the Spark retrieval index (embeddings of Scenes and Recipes) up to date.
+    AiIndex,
+    /// hit@3 of word overlap, embeddings and embeddings + rerank on the fixed eval set.
+    AiEval {
+        #[arg(long, default_value = "target")]
+        out: PathBuf,
     },
     /// Render a project with the viewport renderer to a PNG (headless screenshot).
     Snapshot {
@@ -533,6 +548,7 @@ fn main() -> Result<()> {
             if let Some(pr) = provider {
                 settings.provider = match pr.as_str() {
                     "claude" => tir_ai::ProviderKind::Claude,
+                    "spark" => tir_ai::ProviderKind::Spark,
                     _ => tir_ai::ProviderKind::Local,
                 };
             }
@@ -546,6 +562,7 @@ fn main() -> Result<()> {
                 match settings.provider {
                     tir_ai::ProviderKind::Local => settings.ollama_model = m,
                     tir_ai::ProviderKind::Claude => settings.claude_model = m,
+                    tir_ai::ProviderKind::Spark => settings.spark_plan_model = m,
                 }
             }
             if settings.provider == tir_ai::ProviderKind::Local && settings.ollama_model.is_empty()
@@ -624,6 +641,22 @@ fn main() -> Result<()> {
                 p.save(&dir)?;
                 println!("applied and saved {}", dir.display());
             }
+        }
+        Cmd::AiTest => {
+            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            tir_cli::ai::test(&tir_ai::AiSettings::load(&tir.join("settings.toml")))?;
+        }
+        Cmd::AiProbe { out } => {
+            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            tir_cli::ai::probe(&tir_ai::AiSettings::load(&tir.join("settings.toml")), &out)?;
+        }
+        Cmd::AiIndex => {
+            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            tir_cli::ai::index(&tir_ai::AiSettings::load(&tir.join("settings.toml")))?;
+        }
+        Cmd::AiEval { out } => {
+            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            tir_cli::ai::eval(&tir_ai::AiSettings::load(&tir.join("settings.toml")), &out)?;
         }
         Cmd::Corpus { out } => {
             let mut lines = Vec::new();

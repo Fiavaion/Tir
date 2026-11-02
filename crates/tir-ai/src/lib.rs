@@ -2,14 +2,17 @@
 //!
 //! The model never touches the graph directly. It answers with a short reply plus a list of
 //! edits in JSON; `plan` turns those into ordinary `Action`s that go through the same undo
-//! stack as a mouse click. Two providers: a local model through Ollama (the default: nothing
-//! leaves the machine) and the Claude API (opt-in, needs a key; see PLAN.md amendment A6).
+//! stack as a mouse click. Three providers, chosen in the settings and never swapped for one
+//! another automatically: Spark (the college's own inference server, the default when it is
+//! configured), a local model through Ollama (nothing leaves the machine), and the Claude API
+//! (testing and benchmarking only; needs a key; see PLAN.md amendment A6).
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub mod look;
 pub mod retrieve;
+pub mod spark;
 
 use tir_core::{
     Action, DataKind, Graph, Node, NodeId, ParamKind, ParamValue, PinRef, Registry, Wire,
@@ -21,6 +24,21 @@ pub enum ProviderKind {
     #[default]
     Local,
     Claude,
+    /// The college's Spark gateway; address and key come from `SPARK_*` (see [`spark`]).
+    Spark,
+}
+
+/// What a Spark model is used for. Each has its own setting; an empty one uses the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SparkRole {
+    /// Planning and building graphs.
+    Plan,
+    /// Quick answers and the tutor.
+    Quick,
+    /// Judging renders (needs a model that takes pictures).
+    Look,
+    Embed,
+    Rerank,
 }
 
 /// Saved in `~/Documents/Tir/settings.toml` under `[assistant]`, except the Claude API key,
@@ -42,6 +60,15 @@ pub struct AiSettings {
     pub vision_model: String,
     /// Ollama model for example retrieval by meaning; empty picks one automatically.
     pub embed_model: String,
+    /// Spark models per feature; empty uses the default (see [`AiSettings::spark_model`]).
+    /// The address and key are not here: they come from `SPARK_BASE_URL` / `SPARK_API_KEY`.
+    pub spark_plan_model: String,
+    pub spark_quick_model: String,
+    pub spark_look_model: String,
+    pub spark_embed_model: String,
+    pub spark_rerank_model: String,
+    /// Requests in flight at once on Spark (the server's own capacity is the upper bound).
+    pub spark_max_parallel: usize,
 }
 
 impl Default for AiSettings {
@@ -55,15 +82,51 @@ impl Default for AiSettings {
             look: true,
             vision_model: String::new(),
             embed_model: String::new(),
+            spark_plan_model: String::new(),
+            spark_quick_model: String::new(),
+            spark_look_model: String::new(),
+            spark_embed_model: String::new(),
+            spark_rerank_model: String::new(),
+            spark_max_parallel: spark::DEFAULT_PARALLEL,
         }
     }
 }
 
 impl AiSettings {
+    /// The Spark model for a feature: the setting, else `embed`, `rerank`, and `chat` for
+    /// everything else. Planning defaults to `chat` too: in the 2 Nov probe it gave a valid,
+    /// cooking plan in 27 s, while `agent` timed out at 600 s on the same brief.
+    pub fn spark_model(&self, role: SparkRole) -> String {
+        let (set, default) = match role {
+            SparkRole::Plan => (&self.spark_plan_model, "chat"),
+            SparkRole::Quick => (&self.spark_quick_model, "chat"),
+            SparkRole::Look => (&self.spark_look_model, "chat"),
+            SparkRole::Embed => (&self.spark_embed_model, "embed"),
+            SparkRole::Rerank => (&self.spark_rerank_model, "rerank"),
+        };
+        if set.trim().is_empty() {
+            default.into()
+        } else {
+            set.trim().into()
+        }
+    }
+
+    /// The Spark client, when `SPARK_BASE_URL` and `SPARK_API_KEY` are set (environment or
+    /// `.env`), with this setting's parallel limit.
+    pub fn spark_client(&self) -> Option<spark::SparkClient> {
+        spark::SparkConfig::discover()
+            .map(|c| spark::SparkClient::new(c.with_parallel(self.spark_max_parallel)))
+    }
+
     /// Read the `[assistant]` table of a settings file (defaults when absent) and the Claude
-    /// key from the Keychain.
+    /// key from the Keychain. A file that never chose a provider gets Spark when Spark is
+    /// configured on this computer; a chosen provider is never changed.
     pub fn load(path: &std::path::Path) -> AiSettings {
-        Self::load_with(path, &secrets::Keychain)
+        let mut s = Self::load_with(path, &secrets::Keychain);
+        if !provider_is_saved(path) && spark::SparkConfig::present() {
+            s.provider = ProviderKind::Spark;
+        }
+        s
     }
 
     /// [`AiSettings::load`] with a chosen key store. A plain-text key left in the file by an
@@ -108,6 +171,14 @@ impl AiSettings {
         std::fs::write(path, toml::to_string(&table)?)?;
         Ok(())
     }
+}
+
+fn provider_is_saved(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("assistant").and_then(|a| a.get("provider").cloned()))
+        .is_some()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -869,6 +940,12 @@ impl Provider for Claude {
             .header("anthropic-version", "2026-10-21")
             .config()
             .timeout_global(Some(std::time::Duration::from_secs(300)))
+            // ureq is built with native-tls only; without this an https call panics.
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .build(),
+            )
             .http_status_as_error(false)
             .build()
             .send_json(&body)
@@ -973,6 +1050,45 @@ pub fn provider(settings: &AiSettings) -> Box<dyn Provider + Send> {
             api_key: settings.claude_api_key.clone(),
             model: settings.claude_model.clone(),
         }),
+        ProviderKind::Spark => Box::new(spark_provider(settings, SparkRole::Plan)),
+    }
+}
+
+/// A chat model on Spark for one feature. Without `SPARK_*` configured the provider's own
+/// error says so when it is used; nothing else is tried instead.
+pub fn spark_provider(settings: &AiSettings, role: SparkRole) -> UnconfiguredSpark {
+    UnconfiguredSpark {
+        inner: settings.spark_client().map(|client| spark::Spark {
+            client,
+            model: settings.spark_model(role),
+        }),
+        model: settings.spark_model(role),
+    }
+}
+
+/// [`spark::Spark`], or the plain statement that Spark is not set up on this computer.
+pub struct UnconfiguredSpark {
+    inner: Option<spark::Spark>,
+    model: String,
+}
+
+impl Provider for UnconfiguredSpark {
+    fn name(&self) -> String {
+        format!("{} (Spark)", self.model)
+    }
+    fn chat(
+        &self,
+        system: &str,
+        history: &[ChatMessage],
+        schema: &serde_json::Value,
+    ) -> Result<String> {
+        match &self.inner {
+            Some(s) => s.chat(system, history, schema),
+            None => bail!(
+                "Spark is not set up on this computer. {}",
+                spark::env_hint()
+            ),
+        }
     }
 }
 
@@ -1487,7 +1603,8 @@ pub struct Models {
     pub planner: Box<dyn Provider + Send>,
     pub eye: Option<Box<dyn Provider + Send>>,
     pub planner_sees: bool,
-    pub embedder: Option<retrieve::OllamaEmbedder>,
+    pub embedder: Option<Box<dyn retrieve::Embedder>>,
+    pub reranker: Option<Box<dyn retrieve::Reranker>>,
     /// Why looking is off, in plain words.
     pub notes: Vec<String>,
 }
@@ -1505,10 +1622,27 @@ pub fn choose_models(settings: &AiSettings) -> Models {
     } else {
         list.iter().find(|m| m.can("embedding"))
     }
-    .map(|m| retrieve::OllamaEmbedder {
-        url: settings.ollama_url.clone(),
-        model: m.name.clone(),
+    .map(|m| {
+        Box::new(retrieve::OllamaEmbedder {
+            url: settings.ollama_url.clone(),
+            model: m.name.clone(),
+        }) as Box<dyn retrieve::Embedder>
     });
+    let (embedder, reranker) = match (&settings.provider, settings.spark_client()) {
+        // On Spark the retrieval models are Spark's too (no mixing with a local Ollama).
+        (ProviderKind::Spark, Some(client)) => (
+            Some(Box::new(spark::SparkEmbedder {
+                client: client.clone(),
+                model: settings.spark_model(SparkRole::Embed),
+            }) as Box<dyn retrieve::Embedder>),
+            Some(Box::new(spark::SparkReranker {
+                client,
+                model: settings.spark_model(SparkRole::Rerank),
+            }) as Box<dyn retrieve::Reranker>),
+        ),
+        (ProviderKind::Spark, None) => (None, None),
+        _ => (embedder, None),
+    };
     let planner = provider(settings);
     let (eye, planner_sees): (Option<Box<dyn Provider + Send>>, bool) = match settings.provider {
         ProviderKind::Claude if settings.look => (
@@ -1519,6 +1653,23 @@ pub fn choose_models(settings: &AiSettings) -> Models {
             true,
         ),
         ProviderKind::Claude => (None, false),
+        ProviderKind::Spark => {
+            let plan_model = settings.spark_model(SparkRole::Plan);
+            let look_model = settings.spark_model(SparkRole::Look);
+            if settings.look && !spark::accepts_images(&look_model) {
+                notes.push(format!(
+                    "Spark model `{look_model}` cannot look at pictures, so the assistant will not look at the result. Use chat, chat-think or agent for looking."
+                ));
+                (None, false)
+            } else if settings.look {
+                (
+                    Some(Box::new(spark_provider(settings, SparkRole::Look))),
+                    spark::accepts_images(&plan_model),
+                )
+            } else {
+                (None, false)
+            }
+        }
         ProviderKind::Local => {
             let planner_sees = list
                 .iter()
@@ -1557,6 +1708,7 @@ pub fn choose_models(settings: &AiSettings) -> Models {
         eye,
         planner_sees,
         embedder,
+        reranker,
         notes,
     }
 }
@@ -1589,14 +1741,12 @@ pub fn ask(
         .unwrap_or("");
     let t = std::time::Instant::now();
     let all = examples();
-    let (picked, how) = retrieve::pick(
+    let (picked, how) = retrieve::pick_with(
         &all,
         request,
         3,
-        models
-            .embedder
-            .as_ref()
-            .map(|e| e as &dyn retrieve::Embedder),
+        models.embedder.as_deref(),
+        models.reranker.as_deref(),
         retrieve::default_cache_dir().as_deref(),
     );
     let examples = examples_prompt(&picked);
@@ -2229,6 +2379,98 @@ mod tests {
         let out = look::run(&planner, Some(&eye), false, Some(&broken), &job, "", &hist).unwrap();
         assert!(out.look.is_none() && eye.count() == 0);
         assert!(out.notes.iter().any(|n| n.contains("no GPU")));
+    }
+
+    #[test]
+    fn the_eval_set_parses_and_scores_a_ranking() {
+        let cases = retrieve::eval_cases();
+        assert!(cases.len() >= 25, "{} cases", cases.len());
+        assert!(cases.iter().all(|c| !c.expect.is_empty()));
+        let all = vec![
+            ex("Glacial Trough", "a u-shaped glacial valley"),
+            ex("Caldera", "a collapsed volcano"),
+        ];
+        let two = [
+            retrieve::EvalCase {
+                query: "a fjord".into(),
+                expect: vec!["Glacial Trough".into()],
+            },
+            retrieve::EvalCase {
+                query: "a crater".into(),
+                expect: vec!["Caldera".into()],
+            },
+            retrieve::EvalCase {
+                query: "gone".into(),
+                expect: vec!["Not A Scene".into()],
+            },
+        ];
+        let s = retrieve::hit_at(&two, &all, 1, |q| {
+            Ok(if q == "a fjord" { vec![0] } else { vec![0, 1] })
+        })
+        .unwrap();
+        assert_eq!((s.hits, s.scored, s.skipped), (1, 2, 1));
+        assert_eq!(s.misses[0].0, "a crater");
+        assert_eq!(
+            retrieve::rank_by_words(&all, "collapsed volcano", 2),
+            vec![1]
+        );
+    }
+
+    struct Reverse;
+    impl retrieve::Reranker for Reverse {
+        fn rerank(&self, _q: &str, docs: &[String], top_n: usize) -> Result<Vec<usize>> {
+            Ok((0..docs.len()).rev().take(top_n).collect())
+        }
+        fn model(&self) -> String {
+            "reverse".into()
+        }
+    }
+
+    #[test]
+    fn rerank_reorders_the_pool_and_the_index_tracks_the_library() {
+        let dir = std::env::temp_dir().join(format!("tir-index-{}", std::process::id()));
+        let mut all = vec![
+            ex("Erg", "an ocean of sand dunes"),
+            ex("Icecap", "a frozen glacier plateau"),
+            ex("Atoll", "a ring reef around a lagoon"),
+        ];
+        let e = FakeEmbed {
+            calls: Default::default(),
+        };
+        let first = retrieve::ranked(&all, "sand dunes", &e, Some(&dir)).unwrap()[0].1;
+        assert_eq!(all[first].name, "Erg");
+        // The reranker sees the embedding order (Erg first) and here reverses it.
+        let order =
+            retrieve::ranked_reranked(&all, "sand dunes", &e, &Reverse, Some(&dir)).unwrap();
+        assert_eq!(order.len(), 3);
+        assert_ne!(order[0], first);
+        let r = retrieve::build_index(&all, &e, Some(&dir)).unwrap();
+        assert_eq!((r.briefs, r.embedded, r.dropped), (3, 0, 0));
+        all.remove(1);
+        all.push(ex("Caldera", "a collapsed volcano"));
+        let r2 = retrieve::build_index(&all, &e, Some(&dir)).unwrap();
+        assert_eq!((r2.embedded, r2.dropped), (1, 1));
+        assert_ne!(r.library_hash, r2.library_hash);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn spark_models_default_per_feature_and_the_settings_hold_no_key() {
+        let mut s = AiSettings::default();
+        assert_eq!(s.spark_model(SparkRole::Plan), "chat");
+        assert_eq!(s.spark_model(SparkRole::Quick), "chat");
+        assert_eq!(s.spark_model(SparkRole::Look), "chat");
+        assert_eq!(s.spark_model(SparkRole::Embed), "embed");
+        assert_eq!(s.spark_model(SparkRole::Rerank), "rerank");
+        s.spark_plan_model = " code ".into();
+        s.provider = ProviderKind::Spark;
+        assert_eq!(s.spark_model(SparkRole::Plan), "code");
+        let text = toml::to_string(&s).unwrap();
+        assert!(text.contains("provider = \"spark\""));
+        assert!(!text.to_lowercase().contains("api_key"), "{text}");
+        let back: AiSettings = toml::from_str(&text).unwrap();
+        assert_eq!(back.provider, ProviderKind::Spark);
+        assert_eq!(back.spark_max_parallel, 8);
     }
 
     struct FakeEmbed {

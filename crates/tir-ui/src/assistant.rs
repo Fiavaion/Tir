@@ -25,6 +25,9 @@ pub struct AssistantState {
     pub models: Vec<String>,
     pub show_settings: bool,
     key_status: String,
+    /// The answer to "Test connection" being fetched off the UI thread.
+    test_rx: Option<Receiver<String>>,
+    test_result: String,
     rx: Option<Receiver<anyhow::Result<Outcome>>>,
     /// The model list being fetched from Ollama off the UI thread.
     models_rx: Option<Receiver<anyhow::Result<Vec<String>>>>,
@@ -46,6 +49,8 @@ impl AssistantState {
             models: vec![],
             show_settings: false,
             key_status: String::new(),
+            test_rx: None,
+            test_result: String::new(),
             rx: None,
             models_rx: None,
         }
@@ -68,6 +73,27 @@ impl AssistantState {
             let _ = tx.send(tir_ai::ollama_models(&url));
         });
         self.models_rx = Some(rx);
+    }
+
+    /// Say hello to Spark's `chat` model on a background thread; `poll` picks up the line.
+    fn test_spark(&mut self) {
+        if self.test_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let client = self.settings.spark_client();
+        std::thread::spawn(move || {
+            let line = match client {
+                Some(c) => tir_ai::spark::connection_line(&c.test_connection("chat")),
+                None => format!(
+                    "Spark is not set up on this computer. {}",
+                    tir_ai::spark::env_hint()
+                ),
+            };
+            let _ = tx.send(line);
+        });
+        self.test_rx = Some(rx);
+        self.test_result = "Testing…".into();
     }
 
     fn take_models(&mut self) {
@@ -105,7 +131,16 @@ fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
 
 pub fn poll(app: &mut TirApp, ctx: &egui::Context) {
     app.assistant.take_models();
-    if app.assistant.models_rx.is_some() {
+    if let Some(line) = app
+        .assistant
+        .test_rx
+        .as_ref()
+        .and_then(|rx| rx.try_recv().ok())
+    {
+        app.assistant.test_rx = None;
+        app.assistant.test_result = line;
+    }
+    if app.assistant.models_rx.is_some() || app.assistant.test_rx.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     let got = app.assistant.rx.as_ref().and_then(|rx| rx.try_recv().ok());
@@ -219,6 +254,10 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
                     ProviderKind::Claude => {
                         format!("Claude API · {}", app.assistant.settings.claude_model)
                     }
+                    ProviderKind::Spark => format!(
+                        "Spark · {}",
+                        app.assistant.settings.spark_model(tir_ai::SparkRole::Plan)
+                    ),
                 };
                 ui.label(egui::RichText::new(name).weak());
                 if ui.small_button("Settings").clicked() {
@@ -377,6 +416,13 @@ fn settings_ui(app: &mut TirApp, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.label("Run the model");
         changed |= ui
+            .radio_value(
+                &mut s.provider,
+                ProviderKind::Spark,
+                "on the college server (Spark)",
+            )
+            .changed();
+        changed |= ui
             .radio_value(&mut s.provider, ProviderKind::Local, "on this Mac (Ollama)")
             .changed();
         changed |= ui
@@ -422,6 +468,82 @@ fn settings_ui(app: &mut TirApp, ui: &mut Ui) {
                 app.assistant.save_settings();
             }
         }
+        ProviderKind::Spark => {
+            let configured = tir_ai::spark::SparkConfig::present();
+            const CHAT: &[&str] = &[
+                "chat",
+                "chat-think",
+                "agent",
+                "code",
+                "chat-balanced",
+                "chat-open",
+                "code-lightning",
+            ];
+            changed |= spark_model_row(
+                ui,
+                "Planning and building",
+                &mut s.spark_plan_model,
+                CHAT,
+                "chat",
+            );
+            changed |= spark_model_row(
+                ui,
+                "Quick answers and tutor",
+                &mut s.spark_quick_model,
+                CHAT,
+                "chat",
+            );
+            changed |= spark_model_row(
+                ui,
+                "Judging the picture",
+                &mut s.spark_look_model,
+                tir_ai::spark::IMAGE_MODELS,
+                "chat",
+            );
+            ui.horizontal(|ui| {
+                ui.label("Retrieval models");
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut s.spark_embed_model)
+                            .hint_text("embed")
+                            .desired_width(90.0),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut s.spark_rerank_model)
+                            .hint_text("rerank")
+                            .desired_width(90.0),
+                    )
+                    .changed();
+                ui.label("Requests at once");
+                changed |= ui
+                    .add(egui::DragValue::new(&mut s.spark_max_parallel).range(1..=16))
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                let busy = app.assistant.test_rx.is_some();
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Test connection"))
+                    .clicked()
+                {
+                    app.assistant.test_spark();
+                }
+                ui.label(&app.assistant.test_result);
+            });
+            let note = if configured {
+                "The request, the node list, the current graph and, when looking is on, small pictures of the terrain go to the college's Spark server over Tailscale. Nothing falls back to another provider.".to_string()
+            } else {
+                format!(
+                    "Spark is not set up on this computer. {}",
+                    tir_ai::spark::env_hint()
+                )
+            };
+            ui.label(egui::RichText::new(note).weak());
+            if changed {
+                app.assistant.save_settings();
+            }
+        }
         ProviderKind::Claude => {
             let mut save_key = false;
             ui.horizontal(|ui| {
@@ -456,6 +578,35 @@ fn settings_ui(app: &mut TirApp, ui: &mut Ui) {
             }
         }
     }
+}
+
+/// One Spark feature's model: a drop-down of the allowed names; empty means the default.
+fn spark_model_row(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    options: &[&str],
+    default: &str,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        egui::ComboBox::from_id_salt(label)
+            .selected_text(if value.is_empty() {
+                format!("{default} (default)")
+            } else {
+                value.clone()
+            })
+            .show_ui(ui, |ui| {
+                changed |= ui
+                    .selectable_value(value, String::new(), format!("{default} (default)"))
+                    .changed();
+                for m in options {
+                    changed |= ui.selectable_value(value, (*m).to_string(), *m).changed();
+                }
+            });
+    });
+    changed
 }
 
 /// Apply the assistant's plan, each action its own undo step. A plan that would change
