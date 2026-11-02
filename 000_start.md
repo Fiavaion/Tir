@@ -6,8 +6,8 @@
 
 - One branch: `main`, pushed to https://github.com/Fiavaion/Tir (private). There are no other branches, worktrees or stashes.
 - Hand-over commit: see `git log -1` after cloning. The last Mac merges were the soak test (`c0eef7c`) and the Unreal bridge pull fix (`451078e`).
-- Milestone: M6 hardening. The soak test is done. The accessibility pass waits for the node-controls redesign.
-- Paused: the node-controls redesign. It waits for the owner's answers to `docs/build/questions/2026-11-01-node-controls.html`.
+- Milestone: M6 hardening. The soak test and the node-controls redesign (settings panel, node flags, Freeze, Effect mask) are done and merged (2 Nov).
+- Nothing is paused. The next step is the owner's manual test.
 - Full status, deferrals and references: `docs/build/STATUS.md`. Windows specifics and backlog: `docs/build/WINDOWS.md`.
 
 ## 2. Toolchain
@@ -38,7 +38,7 @@ pwsh scripts/ci.ps1 -SkipSlow  # without the ~20 min river_guide suite
 cargo run -p tir-app --release
 ```
 
-- Expected on the Mac (Metal): `ci: 551 passed, 0 failed, 11 ignored`. Windows has **never** been run, so expect some first-run failures; they are backlog item 1 in WINDOWS.md. Path-string assertions and GPU parity are the likely ones.
+- Expected on the Mac (Metal): `ci: 604 passed, 0 failed, 11 ignored`. Windows has **never** been run, so expect some first-run failures; they are backlog item 1 in WINDOWS.md. Path-string assertions and GPU parity are the likely ones.
 - Known slow or flaky: `river_guide` (~18 min in debug); `tests/water.rs` guide test is very slow if a soak shares the GPU; `soak::short_soak` (90 s, 300 MB limit) could flake under heavy load.
 - Read the totals from the `ci:` line, never by summing a merged `2>&1` log.
 
@@ -63,14 +63,13 @@ cargo run -p tir-app --release
 
 1. Run the arrive checks above: install, clone, memory, `pwsh scripts/ci.ps1`. Fix first-run Windows failures (WINDOWS.md backlog 1, 4).
 2. The owner's manual test of the app, on the Mac build or a Windows `cargo run`.
-3. Node-controls redesign, once `tir-node-controls-2026-11-01.json` (exported from the form) is in hand. **This resumes the paused work.**
+3. Fix what the owner's manual test finds, then the small Freeze gaps listed in STATUS.md.
 4. Accessibility pass.
 5. The rest of the WINDOWS.md backlog: GPU parity on DX12/NVIDIA, PowerShell twins of the `ue-*.sh` scripts, Credential Manager for the API key, packaging.
 
 ## 7. Open owner decisions
 
 All are in `docs/build/STATUS.md`:
-- the node-controls form;
 - the cook-cache budget (2 GiB, about 3 GB of memory while editing);
 - the soak gate headroom (198 MB against 200 MB);
 - the Scene tweaks with no answer yet.

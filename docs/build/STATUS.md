@@ -1,11 +1,11 @@
-# Tír — status (1 Nov 2026, final Mac pass; development moves to Windows)
+# Tír — status (2 Nov 2026, node controls redesign merged; development moves to Windows)
 
 Read this first. Then read [WINDOWS.md](WINDOWS.md) for setting up the PC.
 
 ## Where things stand
 
 - **Branch:** `main`, shared on GitHub (`Fiavaion/Tir`, private). Pull before starting; push when done.
-- **Test status:** CI on merged main: `ci: 551 passed, 0 failed, 11 ignored (39 test runs)` on c0eef7c, exit 0; fmt, clippy and `cargo deny check licenses` clean
+- **Test status:** CI on merged main: `ci: 604 passed, 0 failed, 11 ignored (40 test runs)` on 7843825, exit 0; fmt, clippy and `cargo deny check licenses` clean
 - **Unreal (logged, not gating):** bridge test at 1x and 0.25x passes, and the reopened pull is identical. Spline test 2/2. No crash lines.
 - **Blockers:** none.
 - **Optional owner action:** in the Epic Launcher, "Verify" UE 5.8 on the Mac. Only `SimpleForest.umap` in the PCG plugin was ever modified.
@@ -21,6 +21,21 @@ Read this first. Then read [WINDOWS.md](WINDOWS.md) for setting up the PC.
 | Path Wander for Drawn River | `wander_m` 0 to 500 m; default 0 is byte-identical to before; "River wander" slider; lesson step 3 |
 | Unreal bridge pull fix | waits for the heightmap to compile; refuses all-zero exports; rescale warning shown in Tír; `tir pull-show` |
 | Soak test | headless app, 2 hours of edits, memory sampled. See [SOAK.md](SOAK.md) |
+
+## Merged 2 Nov: node controls redesign
+
+The owner's form answers are in [questions/tir-node-controls-2026-11-01.json](questions/tir-node-controls-2026-11-01.json). The owner asked for node flags like TouchDesigner's, under Tír's own names.
+
+| What | Notes |
+|---|---|
+| Settings panel | Node and Project tabs; 1 to 3 key settings per node (`ParamSchema.key`), the rest behind "More settings" (remembered per node type in settings.toml); one-line rows; type values with units ("1.5 km", "35°", "1,5", "50%"); Shift fine-drag; switches, side-by-side buttons for up to 4 choices; one undo step per typed value or drag; a lesson step opens "More settings" when it checks a setting there |
+| Node flags | 👁 View (temporary preview), ⏭ Bypass, 🏁 Output (saved result), ❄ Freeze. Learning shows View and Bypass, plus Freeze on frozen nodes so they can be unfrozen. Freeze/Unfreeze is also in the right-click menu |
+| Freeze | the engine holds the node's result (`Engine::sync_frozen_after`); upstream edits don't recook it; holds are cleared when another project loads; undo restores the held result; settings refused with "Unfreeze to edit"; only small preview results are pinned in the cache |
+| Settings on nodes | key sliders under each node's thumbnail; View ▸ "Settings on nodes" turns them off |
+| Effect mask | optional last input on 13 land-changing nodes; one engine blend `a + (b - a) * m`; the node's change masks (deposits, wear, scree, lakes) follow it; unwired nodes are byte-identical |
+| Mask view | selecting a node that makes a mask shows the mask in grey on the terrain, with no water drawn over it; the coloured tint and `mask_colour` are gone; `tir snapshot --mask <node>` |
+
+Each piece had a fresh review, and every finding was fixed with a test.
 
 ## Soak result
 
@@ -50,10 +65,18 @@ Read this first. Then read [WINDOWS.md](WINDOWS.md) for setting up the PC.
 
 ## Next tasks, in order
 
-1. Owner tests the app by hand.
-2. Owner answers [questions/2026-11-01-node-controls.html](questions/2026-11-01-node-controls.html) (export `tir-node-controls-2026-11-01.json`). Then build the node-controls redesign: key settings on the node, and a full panel without nested accordions.
-3. Accessibility pass.
+1. Owner tests the app by hand, including the new panel, the node flags, Freeze and Effect masks.
+2. Small gaps left over from the Freeze review:
+   - the command-line assistant (`tir-cli/src/lib.rs:55`) checks locks but not frozen nodes;
+   - editing a Path on a frozen node (`path_ui.rs` ~432) is refused only when the edit ends;
+   - the Paint Mask brush sliders aren't disabled on a frozen node.
+3. Accessibility pass. It can be lighter now, because the redesign added keyboard focus and screen-reader names.
 4. Windows backlog in [WINDOWS.md](WINDOWS.md): the first real `pwsh scripts/ci.ps1` run, GPU parity on DX12 and NVIDIA, PowerShell twins of the Unreal scripts, and the rest.
+5. Owner calls still open:
+   - Rivers and Sea have no Effect mask, because masking them would leave water walls;
+   - the brush colour shows only on the cursor while painting;
+   - the cook-cache budget;
+   - the soak gate headroom.
 
 ## References
 
