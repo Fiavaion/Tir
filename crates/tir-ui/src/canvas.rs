@@ -493,20 +493,21 @@ impl Viewer<'_> {
         for (ps, mut v) in settings.into_iter().zip(values) {
             let label = ui.label(egui::RichText::new(&ps.label).small());
             label.on_hover_text(why.unwrap_or(&ps.help));
+            let control_id = egui::Id::new(("node-setting", id, &ps.name));
             let changed = ui
                 .horizontal(|ui| {
                     crate::param_row::param_control(
-                        ui,
-                        egui::Id::new(("node-setting", id, &ps.name)),
-                        &ps,
-                        &mut v,
-                        enabled,
-                        BODY_WIDTH,
+                        ui, control_id, &ps, &mut v, enabled, BODY_WIDTH,
                     )
                 })
                 .inner;
             if changed && enabled {
                 crate::panels::commit_param(self.core, id, &ps, v);
+            }
+            // A typed value, a released drag or a click is finished: the next edit is its own
+            // step, as in the node panel.
+            if crate::param_row::edit_ended(ui, control_id) {
+                self.core.project.history.seal();
             }
         }
     }
@@ -1893,6 +1894,14 @@ mod tests {
             Some(Action::SetParam { .. })
         ));
         assert_eq!(app.core.graph().nodes[&id].pos, [0.0, 0.0], "no drag");
+        // A second typed value is its own step: the first one ended its edit.
+        let seen = canvas(&mut app, &ctx);
+        click_with(draw, &mut app, &ctx, find(&seen, "Height", "SpinButton"));
+        type_text(draw, &mut app, &ctx, "1.3 km");
+        assert_eq!(height(&app), 1300.0);
+        assert_eq!(app.core.project.history.log.len(), steps + 2);
+        app.core.undo();
+        assert_eq!(height(&app), 1200.0);
         app.core.undo();
         assert_eq!(height(&app), before);
         // View > Settings on nodes off: the node has no body left to show.

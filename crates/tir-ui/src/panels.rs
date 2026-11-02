@@ -1650,8 +1650,11 @@ pub(crate) mod tests {
             .iter()
             .find_map(|(_, n)| {
                 let b = n.bounds()?;
+                // Its spoken name is the title and then its states ("Mountain, the output").
                 (n.role() == egui::accesskit::Role::Label
-                    && n.value().is_some_and(|v| v.ends_with("Mountain")))
+                    && n.label()
+                        .or(n.value())
+                        .is_some_and(|v| v.starts_with("Mountain")))
                 .then(|| egui::pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0))
             })
             .expect("the node's title on the canvas");
