@@ -322,10 +322,14 @@ fn release_inputs(
     }
 }
 
-/// Blend each Height output of a node with an Effect mask back towards the node's first
-/// Height input, by the mask `m` clamped to 0..1: `a + (b - a) * m`, in the order Layer With
-/// Mask uses, so 0 gives the land it was given and 1 what the node made. Other outputs (masks
-/// such as flow or deposits) are left as the node made them.
+/// Apply a node's Effect mask `m` (clamped to 0..1, pointwise) to what the node made.
+///
+/// Each Height output is blended back towards the node's first Height input, `a + (b - a) * m`,
+/// in the order Layer With Mask uses, so 0 gives the land it was given and 1 what the node made.
+/// Each Mask output marked as a description of the change (deposits, wear, scree, lakes) is
+/// multiplied by `m`, so it reports no change where the mask kept the land as it was. Other
+/// outputs describe the land rather than the node's action (Erosion's flow is where water
+/// gathers on the land it was given) and are left as the node made them.
 fn effect_blend(
     schema: &crate::schema::NodeSchema,
     inputs: &[Option<Value>],
@@ -344,20 +348,30 @@ fn effect_blend(
         return Ok(values);
     };
     let size = |f: &crate::field::Field| (f.w, f.h);
+    let wrong_size = || CookError::Node("The effect mask is not the same size as the land.".into());
     values
         .into_iter()
-        .map(|v| match v {
+        .zip(&schema.outputs)
+        .map(|(v, pin)| match v {
             Value::Height(b) => {
                 if size(&b) != size(a) || size(m) != size(a) {
-                    return Err(CookError::Node(
-                        "The effect mask is not the same size as the land.".into(),
-                    ));
+                    return Err(wrong_size());
                 }
                 let mut out = Arc::unwrap_or_clone(b);
                 for ((o, &a), &m) in out.data.iter_mut().zip(&a.data).zip(&m.data) {
                     *o = a + (*o - a) * m.clamp(0.0, 1.0);
                 }
                 Ok(Value::Height(Arc::new(out)))
+            }
+            Value::Mask(b) if pin.follows_effect_mask => {
+                if size(&b) != size(m) {
+                    return Err(wrong_size());
+                }
+                let mut out = Arc::unwrap_or_clone(b);
+                for (o, &m) in out.data.iter_mut().zip(&m.data) {
+                    *o *= m.clamp(0.0, 1.0);
+                }
+                Ok(Value::Mask(Arc::new(out)))
             }
             other => Ok(other),
         })

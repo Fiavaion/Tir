@@ -409,6 +409,11 @@ pub struct PinSchema {
     /// reads it, blending the node's Height outputs back towards the land it was given.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub effect_mask: bool,
+    /// An output that describes what the node changed (deposits, wear, scree, lakes): with an
+    /// Effect mask wired, the engine multiplies it by the mask, so it reports no change where
+    /// the mask kept the land as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows_effect_mask: bool,
 }
 
 impl PinSchema {
@@ -419,6 +424,7 @@ impl PinSchema {
             optional: false,
             mask_only: false,
             effect_mask: false,
+            follows_effect_mask: false,
         }
     }
     pub fn optional(name: &str, kind: DataKind) -> Self {
@@ -428,6 +434,7 @@ impl PinSchema {
             optional: true,
             mask_only: false,
             effect_mask: false,
+            follows_effect_mask: false,
         }
     }
     /// An optional input that takes a Mask and nothing else (see [`PinSchema::mask_only`]).
@@ -436,6 +443,12 @@ impl PinSchema {
             mask_only: true,
             ..Self::optional(name, DataKind::Mask)
         }
+    }
+    /// Marks an output as a description of the node's change (see
+    /// [`PinSchema::follows_effect_mask`]).
+    pub fn change(mut self) -> Self {
+        self.follows_effect_mask = true;
+        self
     }
     /// Whether a wire carrying `from` may go into this input.
     pub fn accepts(&self, from: DataKind) -> bool {
@@ -446,8 +459,7 @@ impl PinSchema {
 /// The name (and label) of a node's Effect mask input.
 pub const EFFECT_MASK_PIN: &str = "Effect mask";
 /// The line every node with an Effect mask adds to its help.
-pub const EFFECT_MASK_HELP: &str =
-    "Effect mask: white = the node acts, black = the land stays as it was.";
+pub const EFFECT_MASK_HELP: &str = "Effect mask: white = the node acts, black = the land stays as it was. Any extra masks the node makes that show what it changed (deposits, wear, scree, lakes) follow the Effect mask too.";
 
 /// How well the preview resolution predicts the build (PRD FR-S1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
