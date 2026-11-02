@@ -182,6 +182,7 @@ impl Builder {
             bypass: false,
             note: String::new(),
             locked: false,
+            frozen: false,
         };
         self.cursor[0] += 240.0;
         self.project

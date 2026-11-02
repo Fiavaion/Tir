@@ -38,6 +38,11 @@ pub struct Node {
     /// Locked in the Outliner: its parameters, wiring, place and group cannot be changed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// Frozen: keeps the result it had when frozen and is not cooked again when anything
+    /// upstream changes. What it holds lives in the cook engine, not in the file, so after
+    /// reopening a project it cooks once and then stays as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub frozen: bool,
 }
 
 /// Stable group identity within a graph.
@@ -163,6 +168,7 @@ impl Graph {
             bypass: false,
             note: String::new(),
             locked: false,
+            frozen: false,
         });
         id
     }
