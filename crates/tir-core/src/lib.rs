@@ -19,8 +19,8 @@ pub mod promoted;
 pub mod schema;
 pub mod strokes;
 
-pub use action::{Action, History, LogEntry, plan_edits_locked};
-pub use cook::{CookTarget, Engine, EngineStats};
+pub use action::{Action, History, LogEntry, plan_edits_frozen, plan_edits_locked};
+pub use cook::{CookTarget, Engine, EngineStats, HoldEvent, HoldStep};
 pub use field::{ColourField, DataKind, DirectionField, Extent, Field, Value, axis};
 pub use graph::{Graph, Group, GroupId, Node, NodeId, PinRef, Wire};
 pub use material::{Blend, LayerMask, MaterialLayer, Materials};

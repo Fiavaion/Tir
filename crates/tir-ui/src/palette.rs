@@ -200,7 +200,7 @@ fn is_type(core: &Core, id: Option<NodeId>, type_id: &str) -> bool {
 }
 
 /// How the status line names node `id`: a Paint Mask by its layer name when it has one.
-fn node_name(core: &Core, id: NodeId) -> String {
+pub(crate) fn node_name(core: &Core, id: NodeId) -> String {
     let Some(n) = core.project.graph.nodes.get(&id) else {
         return String::new();
     };

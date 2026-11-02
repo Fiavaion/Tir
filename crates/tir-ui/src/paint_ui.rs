@@ -378,6 +378,16 @@ impl PaintState {
                     core.status = crate::locked_message(core.mode).into();
                     return out;
                 }
+                if core
+                    .project
+                    .graph
+                    .nodes
+                    .get(&node)
+                    .is_some_and(|n| n.frozen)
+                {
+                    core.status = crate::FROZEN.into();
+                    return out;
+                }
                 let brush = brush_of(core, node, self.tool);
                 let Some(base) = self.base(core, node, view) else {
                     core.status = MASK_COOKING.into();
@@ -1326,6 +1336,35 @@ mod tests {
             stroke: brush_of(&core, node, StrokeMode::Paint),
         });
         assert!(strokes_of(&core.project.graph, node).is_empty());
+        assert!(!core.is_dirty());
+    }
+
+    #[test]
+    fn a_frozen_paint_mask_refuses_a_stroke_as_it_starts() {
+        let (mut core, node, height, cam) = setup(Mode::Advanced);
+        core.apply(Action::SetFrozen {
+            node,
+            old: false,
+            new: true,
+        });
+        core.mark_saved();
+        let depth = core.project.history.undo_depth();
+        let mut state = PaintState::default();
+        let outcomes = drag(
+            &mut core,
+            &mut state,
+            node,
+            &height,
+            &cam,
+            [0.2, 0.5],
+            [0.8, 0.5],
+            egui::Modifiers::NONE,
+            None,
+        );
+        assert!(outcomes.iter().all(|o| !o.started), "no stroke starts");
+        assert!(strokes_of(&core.project.graph, node).is_empty());
+        assert_eq!(core.status, crate::FROZEN);
+        assert_eq!(core.project.history.undo_depth(), depth);
         assert!(!core.is_dirty());
     }
 

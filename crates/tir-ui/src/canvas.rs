@@ -244,6 +244,8 @@ const BYPASS_GLYPH: &str = "⏭";
 const OUTPUT_GLYPH: &str = "🏁";
 const FREEZE_GLYPH: &str = "❄";
 const LOCK_GLYPH: &str = "🔒";
+/// The Freeze flag's and menu item's tooltip.
+const FREEZE_TIP: &str = "Freeze: keep this node's result as it is now, whatever changes upstream";
 
 /// Width of the key settings on a node's body.
 const BODY_WIDTH: f32 = 180.0;
@@ -383,7 +385,8 @@ impl Viewer<'_> {
         self.core.cook_rev += 1;
     }
 
-    /// The flag strip at the start of node `id`'s header. Learning shows View and Bypass only.
+    /// The flag strip at the start of node `id`'s header. Learning shows View and Bypass, and
+    /// Freeze only on a frozen node, so it can be unfrozen there.
     fn flags(&mut self, id: NodeId, title: &str, ui: &mut Ui) {
         let g = self.core.graph();
         let Some(n) = g.nodes.get(&id) else {
@@ -423,34 +426,36 @@ impl Viewer<'_> {
                 new: !bypass,
             });
         }
-        if self.core.mode == crate::Mode::Learning {
-            return;
-        }
+        let learning = self.core.mode == crate::Mode::Learning;
         let tip = "Output: the project's result, saved with it and built and exported";
-        if flag(
-            ui,
-            output,
-            enabled,
-            OUTPUT_GLYPH,
-            &format!("Output {title}"),
-            tip,
-        )
-        .clicked()
-            && !output
+        // Shown on (as the result) with no saved output, a click saves it as the output.
+        if !learning
+            && flag(
+                ui,
+                output,
+                enabled,
+                OUTPUT_GLYPH,
+                &format!("Output {title}"),
+                tip,
+            )
+            .clicked()
+            && old_output != Some(id)
         {
             self.core.pending.push(Action::SetOutput {
                 old: old_output,
                 new: Some(id),
             });
         }
-        let tip = "Freeze: keep this node's result as it is now, whatever changes upstream";
+        if learning && !frozen {
+            return;
+        }
         if flag(
             ui,
             frozen,
             enabled,
             FREEZE_GLYPH,
             &format!("Freeze {title}"),
-            tip,
+            FREEZE_TIP,
         )
         .clicked()
         {
@@ -692,21 +697,16 @@ impl SnarlViewer<Item> for Viewer<'_> {
             self.core.selected = Some(id);
             self.cv.selected_group = None;
         }
+        // The title takes clicks, so it opens the node's menu itself.
+        if !self.read_only {
+            r.context_menu(|ui| self.show_node_menu(node, &[], &[], ui, snarl));
+        }
         if locked {
             badge(
                 ui,
                 LOCK_GLYPH,
                 "Locked",
                 "Locked: its settings, wiring and place cannot be changed (unlock it in the Outliner, Advanced).",
-            );
-        }
-        // Learning has no Freeze flag, so a frozen node says so here.
-        if frozen && self.core.mode == crate::Mode::Learning {
-            badge(
-                ui,
-                FREEZE_GLYPH,
-                "Frozen",
-                "Frozen: it keeps its result whatever changes upstream.",
             );
         }
     }
@@ -983,6 +983,19 @@ impl SnarlViewer<Item> for Viewer<'_> {
             self.core
                 .pending
                 .push(Action::SetOutput { old, new: Some(id) });
+            ui.close();
+        }
+        let frozen = self.core.graph().nodes.get(&id).is_some_and(|n| n.frozen);
+        if ui
+            .button(if frozen { "Unfreeze" } else { "Freeze" })
+            .on_hover_text(FREEZE_TIP)
+            .clicked()
+        {
+            self.core.pending.push(Action::SetFrozen {
+                node: id,
+                old: frozen,
+                new: !frozen,
+            });
             ui.close();
         }
         if ui.button("Show me (help)").clicked() {
@@ -1843,6 +1856,259 @@ mod tests {
         assert!(!node(&app).frozen);
         app.request_cook();
         assert!(!app.engine.is_held(m));
+    }
+
+    /// Freeze or unfreeze `node` as one step.
+    fn set_frozen(app: &mut TirApp, node: NodeId, new: bool) {
+        app.core.apply(Action::SetFrozen {
+            node,
+            old: !new,
+            new,
+        });
+    }
+
+    /// Node `node`'s key and a hash of its bytes at a small size, after the app's own sync
+    /// of the holds.
+    fn cooked(app: &mut TirApp, node: NodeId) -> (u64, u64) {
+        app.request_cook();
+        let t = tir_core::CookTarget::square(32, app.core.project.meta.extent);
+        let key = app.engine.keys(app.core.graph(), node, &t)[&node];
+        let (v, _) = app
+            .engine
+            .cook(
+                app.core.graph(),
+                node,
+                &t,
+                &tir_core::CancelToken::new(),
+                None,
+            )
+            .unwrap();
+        let bytes: Vec<u8> = v[0]
+            .field()
+            .unwrap()
+            .data
+            .iter()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        (key, tir_core::hash::fnv64(&bytes))
+    }
+
+    #[test]
+    fn a_new_project_holds_nothing_over_from_the_last_one() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let freeze_mountain = |app: &mut TirApp, height: f32| {
+            let m = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+            app.core
+                .set_param(m, "height", tir_core::ParamValue::Float(height));
+            set_frozen(app, m, true);
+            m
+        };
+        let m = freeze_mountain(&mut app, 500.0);
+        let (old, _) = cooked(&mut app, m);
+        app.core.load_project(Project::new("Untitled"));
+        let m2 = freeze_mountain(&mut app, 2500.0);
+        assert_eq!(m2, m, "the same id in the new project");
+        let (new, _) = cooked(&mut app, m2);
+        // What a fresh engine makes of the new project.
+        let fresh = tir_core::Engine::new(app.core.registry.clone());
+        fresh.sync_frozen(app.core.graph());
+        let t = tir_core::CookTarget::square(32, app.core.project.meta.extent);
+        assert_ne!(new, old, "not the last project's Mountain");
+        assert_eq!(new, fresh.keys(app.core.graph(), m2, &t)[&m2]);
+    }
+
+    #[test]
+    fn undoing_an_unfreeze_gives_back_the_frozen_result() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let m = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let t = app.core.add_node("terrace", [400.0, 0.0]).unwrap();
+        app.core.apply(Action::Connect {
+            wire: tir_core::Wire {
+                from: pin(m, 0),
+                to: pin(t, 0),
+            },
+        });
+        set_frozen(&mut app, t, true);
+        let held = cooked(&mut app, t);
+        app.core
+            .set_param(m, "height", tir_core::ParamValue::Float(3000.0));
+        assert_eq!(cooked(&mut app, t), held, "frozen");
+        set_frozen(&mut app, t, false);
+        let live = cooked(&mut app, t);
+        assert_ne!(live.0, held.0, "unfrozen, it reads the raised Mountain");
+        app.core.undo();
+        assert!(app.core.graph().nodes[&t].frozen);
+        assert_eq!(cooked(&mut app, t), held, "undo gives back what it held");
+        for _ in 0..2 {
+            app.core.redo();
+            assert_eq!(cooked(&mut app, t).0, live.0);
+            app.core.undo();
+            assert_eq!(cooked(&mut app, t), held);
+        }
+        // Undo the raise and the freeze, then redo both: the freeze holds the same again.
+        app.core.undo();
+        app.core.undo();
+        assert!(!app.core.graph().nodes[&t].frozen);
+        cooked(&mut app, t);
+        app.core.redo();
+        app.core.redo();
+        assert_eq!(
+            cooked(&mut app, t),
+            held,
+            "a redone freeze holds what it held"
+        );
+        // A frozen node deleted and brought back by undo keeps its result too.
+        app.core.remove_node(t);
+        cooked(&mut app, m);
+        app.core.undo();
+        assert_eq!(cooked(&mut app, t), held, "undo of a delete");
+        // A fresh freeze after an edit holds the land as it is now.
+        set_frozen(&mut app, t, false);
+        app.core
+            .set_param(m, "height", tir_core::ParamValue::Float(1200.0));
+        set_frozen(&mut app, t, true);
+        let now = cooked(&mut app, t);
+        assert_ne!(now.0, held.0);
+        set_frozen(&mut app, t, false);
+        cooked(&mut app, t);
+        app.core.undo();
+        assert_eq!(cooked(&mut app, t), now, "the newest freeze, not the first");
+    }
+
+    #[test]
+    fn dragging_a_slider_on_a_node_moves_the_value_not_the_node() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let id = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let height = |app: &TirApp| app.core.graph().nodes[&id].params["height"].as_f32();
+        let before = height(&app);
+        let seen = canvas(&mut app, &ctx);
+        let at = find(&seen, "Height", "Slider").center() - egui::vec2(10.0, 0.0);
+        let to = at + egui::vec2(30.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![button(at, true)],
+            vec![egui::Event::PointerMoved(at + egui::vec2(15.0, 0.0))],
+            vec![egui::Event::PointerMoved(to)],
+            vec![button(to, false)],
+            vec![],
+        ] {
+            frame_with(draw, &mut app, &ctx, events);
+        }
+        assert!(height(&app) > before, "{} after {before}", height(&app));
+        assert_eq!(
+            app.core.graph().nodes[&id].pos,
+            [0.0, 0.0],
+            "the node stays"
+        );
+    }
+
+    #[test]
+    fn the_shown_output_flag_saves_that_node_as_the_output() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let m = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let mt = label(&app, "mountain");
+        assert_eq!(app.core.graph().output, None);
+        assert_eq!(
+            flag_on(&canvas(&mut app, &ctx), &format!("Output {mt}")),
+            Some(true),
+            "shown as the result without being saved as the output"
+        );
+        click_flag(&mut app, &ctx, &format!("Output {mt}"));
+        assert_eq!(app.core.graph().output, Some(m), "now saved");
+        // Clicking the saved output again changes nothing.
+        let steps = app.core.project.history.log.len();
+        click_flag(&mut app, &ctx, &format!("Output {mt}"));
+        assert_eq!(app.core.project.history.log.len(), steps);
+    }
+
+    /// Right-click the centre of `rect` and draw the menu that opens.
+    fn right_click(app: &mut TirApp, ctx: &egui::Context, rect: egui::Rect) -> Vec<Seen> {
+        let at = rect.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![press(false)],
+        ] {
+            frame_with(draw, app, ctx, events);
+        }
+        frame_with(draw, app, ctx, vec![]);
+        frame_with(draw, app, ctx, vec![])
+    }
+
+    #[test]
+    fn the_node_menu_freezes_and_unfreezes_in_every_mode() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let m = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let mt = label(&app, "mountain");
+        let frozen = |app: &TirApp| app.core.graph().nodes[&m].frozen;
+        for mode in [
+            crate::Mode::Standard,
+            crate::Mode::Advanced,
+            crate::Mode::Learning,
+        ] {
+            app.core.set_mode(mode);
+            for (item, after) in [("Freeze", true), ("Unfreeze", false)] {
+                let seen = canvas(&mut app, &ctx);
+                // The header's title, whose spoken name carries the node's states.
+                let title = seen
+                    .iter()
+                    .find(|s| s.role == "Label" && s.name.starts_with(&format!("{mt},")))
+                    .unwrap();
+                let menu = right_click(&mut app, &ctx, title.rect);
+                click_with(draw, &mut app, &ctx, find(&menu, item, "Button"));
+                assert_eq!(frozen(&app), after, "{item} in {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn learning_shows_a_frozen_nodes_flag_so_it_can_be_unfrozen() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let m = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let mt = label(&app, "mountain");
+        set_frozen(&mut app, m, true);
+        app.core.set_mode(crate::Mode::Learning);
+        let seen = canvas(&mut app, &ctx);
+        assert_eq!(flag_on(&seen, &format!("Freeze {mt}")), Some(true));
+        click_flag(&mut app, &ctx, &format!("Freeze {mt}"));
+        assert!(!app.core.graph().nodes[&m].frozen);
+        assert!(
+            !has(&canvas(&mut app, &ctx), &format!("Freeze {mt}")),
+            "hidden again once unfrozen"
+        );
+        assert!(crate::FROZEN.contains("right-click"));
     }
 
     #[test]

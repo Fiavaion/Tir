@@ -459,10 +459,18 @@ fn settings_ui(app: &mut TirApp, ui: &mut Ui) {
 }
 
 /// Apply the assistant's plan, each action its own undo step. A plan that would change
-/// anything locked is applied not at all, and the status says why.
+/// anything locked or frozen is applied not at all, and the status says why.
 pub(crate) fn apply_plan(core: &mut crate::Core, actions: Vec<Action>) {
     if tir_core::plan_edits_locked(&core.project.graph, &actions) {
         core.status = crate::locked_message(core.mode).into();
+        return;
+    }
+    if let Some(n) = tir_core::plan_edits_frozen(&core.project.graph, &actions) {
+        core.status = format!(
+            "Assistant changes not applied: they change {}, which is frozen. {}",
+            crate::palette::node_name(core, n),
+            crate::UNFREEZE_HOW
+        );
         return;
     }
     for a in actions {
@@ -519,5 +527,30 @@ mod tests {
             assert!(core.graph().nodes[&a].params.contains_key("v"));
             assert!(core.status.starts_with("Assistant changes applied"));
         }
+    }
+
+    #[test]
+    fn a_plan_touching_a_frozen_node_applies_nothing_and_names_it() {
+        let (mut core, a, b) = core(Mode::Standard);
+        core.project.graph.node_mut(b).unwrap().locked = false;
+        core.project.graph.node_mut(b).unwrap().frozen = true;
+        let before = core.project.graph.clone();
+        apply_plan(&mut core, vec![set(a), set(b)]);
+        assert_eq!(core.project.graph, before, "nothing applied");
+        assert!(!core.project.history.can_undo());
+        assert!(
+            core.status.contains(&format!("t {}", b.0)) && core.status.contains("frozen"),
+            "{}",
+            core.status
+        );
+        // A plan that unfreezes it first may change it.
+        let unfreeze = Action::SetFrozen {
+            node: b,
+            old: true,
+            new: false,
+        };
+        apply_plan(&mut core, vec![unfreeze, set(b)]);
+        assert!(core.graph().nodes[&b].params.contains_key("v"));
+        assert!(core.status.starts_with("Assistant changes applied"));
     }
 }
