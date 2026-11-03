@@ -609,6 +609,14 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
     let sum = b.add("blend", &[("mode", e("add"))], "Add the plain noise.");
     b.wire(plateau, 0, sum, 0, "");
     b.wire(plain, 0, sum, 1, "");
+    let tilt = b.add_below(
+        "slope_ramp",
+        &[("rise", f(60.0)), ("angle", f(20.0))],
+        "A slight tilt across the whole scene gives the washes somewhere to drain to.",
+    );
+    let tilted = b.add("blend", &[("mode", e("add"))], "Add the tilt.");
+    b.wire(sum, 0, tilted, 0, "");
+    b.wire(tilt, 0, tilted, 1, "");
     let strata = b.add_below(
         "strata",
         &[
@@ -620,7 +628,7 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
         ],
         "Strata describes the rock layers: some hard, some soft. The soft ones weather back into benches.",
     );
-    b.wire(sum, 0, strata, 0, "");
+    b.wire(tilted, 0, strata, 0, "");
     let uplift = b.add(
         "uplift",
         &[("rate", f(150.0)), ("hardness", f(0.3))],
@@ -653,7 +661,7 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
         ],
         "Landscape Erosion cuts washes across the plain while the caprock holds the mesas up: the cliffs retreat, they do not melt.",
     );
-    b.wire(sum, 0, landscape, 0, "");
+    b.wire(tilted, 0, landscape, 0, "");
     b.wire(
         uplift,
         0,
