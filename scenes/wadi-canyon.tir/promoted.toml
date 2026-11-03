@@ -8,7 +8,7 @@ unit = "None"
 help = "Try another version of this landscape with the same settings."
 
 [[sliders]]
-node = 5
+node = 15
 param = "width"
 label = "Wadi width"
 min = 30.0
@@ -18,7 +18,7 @@ help = "Width of the canyon floor."
 section = "shape"
 
 [[sliders]]
-node = 6
+node = 11
 param = "thickness"
 label = "Rock layer thickness"
 min = 10.0
@@ -27,11 +27,11 @@ unit = "Metres"
 help = "Thickness of the hard and soft rock layers in the walls."
 
 [[sliders]]
-node = 7
+node = 10
 param = "age"
 label = "Erosion age"
-min = 20000.0
-max = 300000.0
+min = 100000.0
+max = 1500000.0
 unit = "Years"
 help = "How long rain and rivers have worked on the land."
 

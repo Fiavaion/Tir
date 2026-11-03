@@ -1715,6 +1715,44 @@ fn highland_moor(b: &mut Builder) -> Vec<(String, Lesson)> {
     )
 }
 
+/// A winding river line across a square map of side `size`, down the slope of a Slope Ramp
+/// rising towards `angle_deg`: edge to edge through the centre, swinging up to `amp` metres
+/// either side in about `waves` bends, with the bends easing out towards both ends.
+fn winding_course(size: f32, angle_deg: f32, amp: f32, waves: f32, width: f32) -> ParamValue {
+    let a = angle_deg.to_radians();
+    let c = 0.5 * size;
+    let s = c / a.cos().abs().max(a.sin().abs());
+    let (x0, y0) = (c + s * a.cos(), c + s * a.sin());
+    let (dx, dy) = (-2.0 * s * a.cos(), -2.0 * s * a.sin());
+    let len = (dx * dx + dy * dy).sqrt();
+    let (ux, uy) = (dx / len, dy / len);
+    let (nx, ny) = (-uy, ux);
+    // Run 300 m past both edges so the river leaves the map cleanly.
+    let ext = 300.0;
+    let n = ((len + 2.0 * ext) / 200.0) as usize;
+    let tau = std::f32::consts::TAU;
+    let points = (0..=n)
+        .map(|i| {
+            let along = -ext + i as f32 * (len + 2.0 * ext) / n as f32;
+            let t = (along / len).clamp(0.0, 1.0);
+            let ease = 1.0f32.min(4.0 * t).min(4.0 * (1.0 - t));
+            let off = amp
+                * ease
+                * (0.8 * (tau * waves * t + 0.4).sin()
+                    + 0.35 * (tau * waves * 1.7 * t + 2.5).sin());
+            let x = x0 + ux * along + nx * off;
+            let y = y0 + uy * along + ny * off;
+            // Whole decimetres, so the saved text reads back to the same numbers.
+            let r = |v: f32| (v * 10.0).round() / 10.0;
+            tir_core::PathPoint::new([r(x), r(y)], width, 100.0)
+        })
+        .collect();
+    ParamValue::Paths(tir_core::PathList::new(vec![tir_core::Path {
+        name: "River".into(),
+        points,
+    }]))
+}
+
 fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
     b.view(34.0, 300.0, 0.8, 22.0, 35.0, 0.8);
     b.project.meta.extent = Extent::square(8000.0);
@@ -1723,7 +1761,7 @@ fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
         &[
             ("scale", f(2600.0)),
             ("height", f(160.0)),
-            ("octaves", ParamValue::Int(5)),
+            ("octaves", ParamValue::Int(8)),
             ("seed", ParamValue::Int(6)),
         ],
         "A high, almost flat plateau.",
@@ -1742,57 +1780,115 @@ fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
     let sum = b.add("blend", &[("mode", e("add"))], "");
     b.wire(lift, 0, sum, 0, "");
     b.wire(tilt, 0, sum, 1, "");
-    let rivers = b.add(
-        "rivers",
+    let course = b.add_below(
+        "path",
         &[
-            ("min_area", f(0.6)),
-            ("width", f(45.0)),
-            ("depth", f(70.0)),
-            ("valley", f(0.2)),
-            ("fill", f(0.08)),
+            (
+                tir_core::PATHS_PARAM,
+                winding_course(8000.0, 35.0, 700.0, 2.5, 100.0),
+            ),
+            ("profile", e("Valley")),
+            ("edge_m", f(250.0)),
+            ("roughness", f(0.6)),
+            ("roughness_size_m", f(500.0)),
+            ("seed", ParamValue::Int(7)),
         ],
-        "Rivers cuts the gorges: the bigger the catchment, the deeper and wider the canyon.",
+        "A Path draws the main river's course down the tilt: the line the big canyon follows.",
     );
-    b.wire(sum, 0, rivers, 0, "");
+    let walls = b.add(
+        "remap",
+        &[("low", f(450.0)), ("high", f(0.0)), ("curve", f(1.0))],
+        "Remap turns the path into how deep the river had cut when the plateau began to rise.",
+    );
+    b.wire(course, 0, walls, 0, "");
+    let cut = b.add(
+        "blend",
+        &[("mode", e("subtract"))],
+        "The river's old valley is taken out of the plateau.",
+    );
+    b.wire(sum, 0, cut, 0, "");
+    b.wire(walls, 0, cut, 1, "");
+    let drain = b.add(
+        "fill_sinks",
+        &[("max_depth", f(9000.0))],
+        "Fill Sinks lets every hollow drain, so the river runs downhill all the way.",
+    );
+    b.wire(cut, 0, drain, 0, "");
+    let uplift = b.add_below(
+        "uplift",
+        &[("rate", f(450.0)), ("hardness", f(0.45))],
+        "Uplift lifts the whole plateau slowly while the river holds its course, as the Colorado Plateau rose around the Colorado River.",
+    );
+    b.wire(
+        course,
+        0,
+        uplift,
+        0,
+        "The river line is the low point of the uplift: it stays put.",
+    );
+    let landscape = b.add(
+        "landscape_erosion",
+        &[
+            ("age", f(650000.0)),
+            ("strength", f(0.5)),
+            ("smoothing", f(0.1)),
+            ("talus", f(60.0)),
+            ("detail", f(0.8)),
+        ],
+        "Landscape Erosion lets the rivers cut down as the land rises: side canyons grow back into the plateau from the main gorge.",
+    );
+    b.wire(drain, 0, landscape, 0, "");
+    b.wire(uplift, 0, landscape, 1, "");
+    b.wire(
+        uplift,
+        1,
+        landscape,
+        2,
+        "Hardness from Uplift: harder rock keeps more of the plateau.",
+    );
     let strata = b.add_below(
         "strata",
         &[
             ("thickness", f(45.0)),
-            ("variation", f(0.5)),
-            ("contrast", f(0.8)),
+            ("variation", f(0.9)),
+            ("contrast", f(0.9)),
             ("roughness", f(0.25)),
             ("seed", ParamValue::Int(9)),
         ],
         "Rock layers for the canyon walls.",
     );
-    b.wire(rivers, 0, strata, 0, "");
+    b.wire(landscape, 0, strata, 0, "");
     let erosion = b.add(
-        "erosion",
+        "surface_erosion",
         &[
-            ("age", f(80000.0)),
+            ("age", f(20000.0)),
             ("strength", f(0.5)),
-            ("smoothing", f(0.03)),
-            ("talus", f(42.0)),
-            ("deposition", f(0.5)),
-            ("detail", f(0.8)),
+            ("spacing", f(80.0)),
+            ("talus", f(60.0)),
+            ("deposition", f(0.4)),
+            ("detail", f(0.6)),
         ],
-        "Erosion benches the walls along the hard layers and gullies the rim.",
+        "Surface Erosion wears the walls into steps along the hard layers and gullies the rim.",
     );
-    b.wire(rivers, 0, erosion, 0, "");
+    b.wire(landscape, 0, erosion, 0, "");
     b.wire(strata, 0, erosion, 1, "Hardness from Strata.");
-    let (_, blend) = fine_detail(b, erosion, 160.0, 8.0);
+    let (_, blend) = fine_detail(b, erosion, 80.0, 5.0);
     let river = b.add(
         "rivers",
         &[
-            ("min_area", f(0.6)),
+            ("min_area", f(3.0)),
             ("width", f(30.0)),
             ("depth", f(3.0)),
             ("valley", f(0.3)),
             ("fill", f(0.6)),
+            ("lake_depth", f(0.0)),
+            ("guide_width", f(300.0)),
+            ("guide_strength", f(1.0)),
         ],
-        "A second Rivers lays the river on the finished canyon floor. Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.",
+        "Rivers lays the river on the finished canyon floor, led by the Path. Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.",
     );
     b.wire(blend, 0, river, 0, "");
+    b.wire(course, 1, river, 1, "The Path's mask is the river's guide.");
     colour_from(
         b,
         river,
@@ -1804,22 +1900,22 @@ fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
     );
     b.output(river, "");
     b.promote(
-        rivers,
-        "depth",
+        walls,
+        "low",
         "Canyon depth",
-        10.0,
         150.0,
+        800.0,
         Unit::Metres,
-        "Depth of the gorges where they start; the main canyon is several times deeper.",
+        "How deep the main canyon is cut below the plateau; rising land deepens it further.",
     );
     b.promote(
-        rivers,
-        "min_area",
+        landscape,
+        "strength",
         "Gorge density",
-        0.2,
-        5.0,
+        0.1,
+        1.0,
         Unit::Ratio,
-        "Smaller numbers mean more side canyons.",
+        "Higher numbers mean more and deeper side canyons.",
     );
     b.promote(
         strata,
@@ -1833,21 +1929,21 @@ fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
     b.pattern(base);
     short_lessons(
         "Canyonlands",
-        "What will happen if you bypass Rivers?",
+        "What will happen if you bypass Landscape Erosion?",
         &[
-            "The gorges vanish and only a gently tilted plateau is left",
-            "The canyons get deeper",
-            "The rock layers disappear",
+            "The side canyons vanish and only the main gorge is left",
+            "The plateau turns into mountains",
+            "The river dries up",
         ],
-        "Rivers carves the gorges; Strata and Erosion only dress their walls.",
-        rivers,
+        "The side canyons are cut by the streams that run into the main gorge while the plateau rises; Strata and Surface Erosion only dress their walls.",
+        landscape,
         (
-            rivers,
-            "depth",
-            "Cut the canyons deeper: Canyon depth 100 m or more.",
-            "Canyon depth is the Depth on Rivers.",
-            100.0,
-            110.0,
+            walls,
+            "low",
+            "Cut the main canyon deeper: Canyon depth 600 m or more.",
+            "Canyon depth is the New lowest on the Remap after the Path.",
+            600.0,
+            650.0,
         ),
     )
 }

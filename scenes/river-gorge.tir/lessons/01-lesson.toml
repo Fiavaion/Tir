@@ -2,35 +2,34 @@ title = "River Gorge: meanders cut into rock"
 
 [[steps]]
 kind = "predict"
-prompt = "What will happen if the river stops looping (Strength 0 on the Warp called meander)?"
+prompt = "What will happen if you bypass Landscape Erosion?"
 options = [
-    "The gorge runs dead straight",
-    "The gorge disappears",
-    "The river dries up",
+    "The walls turn into smooth ramps with no side valleys",
+    "The gorge fills up with water",
+    "The river runs straight",
 ]
 answer = 0
-explain = "This river once wound across a flat plain. As the land was slowly lifted, the river cut down and kept its loops, leaving incised meanders like the Goosenecks of the San Juan River in Utah."
+explain = "This river once wound across a plain. As the land was slowly lifted, the river cut down and kept its loops, leaving incised meanders like the Goosenecks of the San Juan River in Utah. Landscape Erosion is the rain and the side streams that then carved the spurs and side valleys into the walls."
 
 [steps.action]
-op = "set_param"
-node = 7
-name = "strength"
-old = 2200
-new = 0.0
+op = "set_bypass"
+node = 9
+old = false
+new = true
 
 [[steps]]
 kind = "modify"
-prompt = "The faster the land rises, the deeper the river cuts. Make the Gorge depth 800 m or more."
+prompt = "The faster the land rises, the deeper the river cuts. Make the land rise at 600 m or more per million years."
 hints = [
-    "Gorge depth is the High on the Remap called walls.",
+    "The rise is the Uplift per million years on the Uplift node.",
 ]
 
 [steps.check]
-node = 6
-param = "high"
-min = 800.0
+node = 8
+param = "rate"
+min = 600.0
 
 [steps.solution]
-node = 6
-param = "high"
-value = 850.0
+node = 8
+param = "rate"
+value = 650.0

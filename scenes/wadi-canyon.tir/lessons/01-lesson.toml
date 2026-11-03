@@ -13,7 +13,7 @@ explain = "A rare storm can send a flood down a wadi that rises metres in minute
 
 [steps.action]
 op = "set_param"
-node = 10
+node = 15
 name = "fill"
 old = 0.15
 new = 0.9
@@ -26,11 +26,11 @@ hints = [
 ]
 
 [steps.check]
-node = 6
+node = 11
 param = "thickness"
 min = 60.0
 
 [steps.solution]
-node = 6
+node = 11
 param = "thickness"
 value = 65.0

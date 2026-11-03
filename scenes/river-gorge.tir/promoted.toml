@@ -9,33 +9,33 @@ help = "Try another version of this landscape with the same settings."
 
 [[sliders]]
 node = 6
-param = "high"
+param = "low"
 label = "Gorge depth"
-min = 400.0
-max = 900.0
+min = 150.0
+max = 600.0
 unit = "Metres"
 help = "How deep the river has cut below the old plain."
 
 [[sliders]]
-node = 7
-param = "strength"
+node = 5
+param = "wander_m"
 label = "Meander bend"
 min = 0.0
-max = 4000.0
+max = 500.0
 unit = "Metres"
-help = "How far the river loops from side to side."
+help = "How far the river strays from its drawn course in extra bends."
 
 [[sliders]]
-node = 14
+node = 9
 param = "age"
 label = "Erosion age"
-min = 30000.0
-max = 400000.0
+min = 100000.0
+max = 1500000.0
 unit = "Years"
 help = "How long rain and rivers have worked on the land."
 
 [[sliders]]
-node = 17
+node = 15
 param = "width"
 label = "River width"
 min = 20.0
