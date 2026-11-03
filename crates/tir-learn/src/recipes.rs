@@ -1049,6 +1049,7 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
             ("smoothing", f(0.3)),
             ("talus", f(38.0)),
             ("detail", f(0.15)),
+            ("edge", e("fixed")),
         ],
         "Landscape Erosion lets rivers cut into the rising rock for a million years: a branching valley network between the ridges, which is what makes mountains look real.",
     );

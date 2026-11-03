@@ -61,7 +61,8 @@
     "strength": 1.0,
     "smoothing": 0.3,
     "talus": 38,
-    "detail": 0.15
+    "detail": 0.15,
+    "edge": "fixed"
    }
   ],
   "glacier": [
