@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub mod bench;
 pub mod look;
+pub mod repair;
 pub mod retrieve;
 pub mod spark;
 
@@ -72,6 +73,52 @@ pub struct AiSettings {
     pub spark_rerank_model: String,
     /// Requests in flight at once on Spark (the server's own capacity is the upper bound).
     pub spark_max_parallel: usize,
+    /// How the model is asked to answer: an edit list, the whole graph, or chosen per request.
+    pub plan_format: PlanFormat,
+}
+
+/// The reply shape the prompt teaches. Both shapes are always accepted when parsing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PlanFormat {
+    /// The whole graph for a new or empty project on Spark or a local model; the edit list
+    /// otherwise (edits to an existing graph, and Claude).
+    #[default]
+    Auto,
+    /// A list of edits (add, set, wire, …) against the current graph.
+    Edits,
+    /// The whole graph after the change; the harness works out the edits.
+    Graph,
+}
+
+impl PlanFormat {
+    pub fn parse(s: &str) -> Result<PlanFormat> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(PlanFormat::Auto),
+            "edits" => Ok(PlanFormat::Edits),
+            "graph" => Ok(PlanFormat::Graph),
+            other => bail!("plan format must be edits, graph or auto, not {other}"),
+        }
+    }
+
+    /// Edits or Graph for this request.
+    pub fn resolve(self, provider: &ProviderKind, graph: &Graph) -> PlanFormat {
+        match self {
+            PlanFormat::Auto if graph.nodes.is_empty() && *provider != ProviderKind::Claude => {
+                PlanFormat::Graph
+            }
+            PlanFormat::Auto => PlanFormat::Edits,
+            f => f,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PlanFormat::Auto => "auto",
+            PlanFormat::Edits => "edits",
+            PlanFormat::Graph => "graph",
+        }
+    }
 }
 
 impl Default for AiSettings {
@@ -92,6 +139,7 @@ impl Default for AiSettings {
             spark_embed_model: String::new(),
             spark_rerank_model: String::new(),
             spark_max_parallel: spark::DEFAULT_PARALLEL,
+            plan_format: PlanFormat::Auto,
         }
     }
 }
@@ -402,12 +450,312 @@ pub enum Edit {
     },
 }
 
+/// The model's answer: either an edit list (`edits`) or the whole graph after the change
+/// (`nodes`, `wires`, `output`), which [`reply_edits`] turns into edits.
 #[derive(Clone, Debug, Deserialize, Serialize, Default)]
 pub struct Reply {
     #[serde(default)]
     pub say: String,
     #[serde(default)]
     pub edits: Vec<Edit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Vec<PlanNode>>,
+    /// `{"from": "id.port", "to": "id.port"}` objects (ports by name or index); also
+    /// `["id.port", "id.port"]` pairs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wires: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<serde_json::Value>,
+}
+
+/// One node of a whole-graph reply. `id` is an existing node's number ("5") or a new name.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct PlanNode {
+    pub id: serde_json::Value,
+    #[serde(rename = "type")]
+    pub type_id: String,
+    #[serde(default)]
+    pub params: BTreeMap<String, serde_json::Value>,
+}
+
+fn id_text(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.trim().to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Split "id.port" into the id and the port (`None` when no port is given).
+fn split_port(s: &str) -> (&str, Option<&str>) {
+    match s.trim().rsplit_once('.') {
+        Some((a, b)) if !a.is_empty() && !b.is_empty() => (a.trim(), Some(b.trim())),
+        _ => (s.trim(), None),
+    }
+}
+
+/// A port named or numbered in a reply, against a list of pin names.
+fn port_index(port: Option<&str>, pins: &[String]) -> Option<u16> {
+    let Some(p) = port else { return Some(0) };
+    if let Ok(i) = p.parse::<u16>() {
+        return ((i as usize) < pins.len() || pins.is_empty()).then_some(i);
+    }
+    pins.iter()
+        .position(|n| n.eq_ignore_ascii_case(p))
+        .map(|i| i as u16)
+}
+
+fn pin_list(pins: &[tir_core::PinSchema]) -> String {
+    pins.iter()
+        .enumerate()
+        .map(|(i, p)| format!("{i}:{}{}", p.name, kind_tag(p.kind)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The edits a reply asks for against `graph`. A whole-graph reply is diffed against the
+/// graph: nodes it leaves out are removed (unless it names none of the existing ones, which
+/// reads as "add these"), listed params that differ are set, wires it does not list go and
+/// wires it lists are made, and the output is set. Ports may be names or indices. Errors name
+/// the wire or node and list the ports that exist.
+pub fn reply_edits(reply: &Reply, graph: &Graph, registry: &Registry) -> Result<Vec<Edit>> {
+    let Some(nodes) = reply.nodes.as_ref().filter(|n| !n.is_empty()) else {
+        return Ok(reply.edits.clone());
+    };
+    let mut edits = Vec::new();
+    // id in the reply -> node type, and whether it is an existing node kept as it is.
+    let mut types: BTreeMap<String, String> = BTreeMap::new();
+    let mut kept: Vec<NodeId> = Vec::new();
+    let mut adds = Vec::new();
+    let mut sets = Vec::new();
+    for n in nodes {
+        let id = id_text(&n.id);
+        if id.is_empty() {
+            bail!("a node in \"nodes\" has no id (type {})", n.type_id);
+        }
+        if types.insert(id.clone(), n.type_id.clone()).is_some() {
+            bail!("node id `{id}` is used twice in \"nodes\"; give every node its own id");
+        }
+        let existing = id
+            .parse::<u64>()
+            .ok()
+            .map(NodeId)
+            .filter(|nid| graph.nodes.contains_key(nid));
+        match existing {
+            Some(nid) if graph.nodes[&nid].type_id == n.type_id => {
+                kept.push(nid);
+                let cur = &graph.nodes[&nid];
+                let schema = registry.schema(&cur.type_id);
+                for (k, v) in &n.params {
+                    let same = schema
+                        .and_then(|s| s.param_schema(k))
+                        .and_then(|ps| json_to_param(&ps.kind, v).map(|x| ps.clamp(x)))
+                        .is_some_and(|x| cur.params.get(k) == Some(&x));
+                    if !same {
+                        sets.push(Edit::Set {
+                            node: id.clone(),
+                            param: k.clone(),
+                            value: v.clone(),
+                        });
+                    }
+                }
+            }
+            // A new node, or an existing id given a different type (the old one goes).
+            _ => adds.push(Edit::Add {
+                id: id.clone(),
+                type_id: n.type_id.clone(),
+                params: n.params.clone(),
+            }),
+        }
+    }
+    let additive = kept.is_empty() && !graph.nodes.is_empty();
+    if !additive {
+        for id in graph.nodes.keys().filter(|id| !kept.contains(id)) {
+            edits.push(Edit::Remove {
+                node: id.0.to_string(),
+            });
+        }
+    }
+    edits.extend(adds);
+    edits.extend(sets);
+    // Wires, resolved to pin indices by the node types.
+    let schema_of = |id: &str| -> Result<&tir_core::NodeSchema> {
+        let t = types.get(id).cloned().or_else(|| {
+            // An existing node the reply did not list (additive replies may wire to them).
+            id.parse::<u64>()
+                .ok()
+                .and_then(|n| graph.nodes.get(&NodeId(n)))
+                .map(|n| n.type_id.clone())
+        });
+        let t = t.ok_or_else(|| {
+            anyhow!(
+                "`{id}` is not one of the nodes in \"nodes\" (ids there: {})",
+                types.keys().cloned().collect::<Vec<_>>().join(", ")
+            )
+        })?;
+        registry
+            .schema(&t)
+            .ok_or_else(|| anyhow!("no node type `{t}` (node `{id}`)"))
+    };
+    let mut wanted: Vec<(String, u16, String, u16)> = Vec::new();
+    for (i, w) in reply.wires.iter().enumerate() {
+        let (from, to) = match w {
+            serde_json::Value::Array(a) if a.len() == 2 => (id_text(&a[0]), id_text(&a[1])),
+            serde_json::Value::Object(o) => {
+                let side = |k: &str, port: &str| -> String {
+                    let base = o.get(k).map(id_text).unwrap_or_default();
+                    match o.get(port) {
+                        Some(p) if !base.contains('.') => format!("{base}.{}", id_text(p)),
+                        _ => base,
+                    }
+                };
+                (side("from", "out"), side("to", "input"))
+            }
+            other => bail!(
+                "wire {} is not {{\"from\": \"id.port\", \"to\": \"id.port\"}}: {other}",
+                i + 1
+            ),
+        };
+        let (fa, fp) = split_port(&from);
+        let (ta, tp) = split_port(&to);
+        let sf = schema_of(fa).with_context(|| format!("wire {} ({from} -> {to})", i + 1))?;
+        let st = schema_of(ta).with_context(|| format!("wire {} ({from} -> {to})", i + 1))?;
+        let outs: Vec<String> = sf.outputs.iter().map(|p| p.name.clone()).collect();
+        let ins: Vec<String> = st.inputs.iter().map(|p| p.name.clone()).collect();
+        let o = port_index(fp, &outs).ok_or_else(|| {
+            anyhow!(
+                "wire {} ({from} -> {to}): {} `{fa}` has no output `{}`; its outputs are {}",
+                i + 1,
+                sf.type_id,
+                fp.unwrap_or(""),
+                pin_list(&sf.outputs)
+            )
+        })?;
+        let input = port_index(tp, &ins).ok_or_else(|| {
+            anyhow!(
+                "wire {} ({from} -> {to}): {} `{ta}` has no input `{}`; its inputs are {}",
+                i + 1,
+                st.type_id,
+                tp.unwrap_or(""),
+                pin_list(&st.inputs)
+            )
+        })?;
+        wanted.push((fa.to_string(), o, ta.to_string(), input));
+    }
+    // Existing wires between kept nodes that the reply does not list are taken out first.
+    for w in &graph.wires {
+        if !(kept.contains(&w.from.node) && kept.contains(&w.to.node)) || additive {
+            continue;
+        }
+        let listed = wanted.iter().any(|(f, o, t, i)| {
+            *f == w.from.node.0.to_string()
+                && *o == w.from.pin
+                && *t == w.to.node.0.to_string()
+                && *i == w.to.pin
+        });
+        if !listed {
+            edits.push(Edit::Unwire {
+                to: w.to.node.0.to_string(),
+                input: w.to.pin,
+            });
+        }
+    }
+    for (f, o, t, i) in wanted {
+        let exists = graph.wires.iter().any(|w| {
+            w.from.node.0.to_string() == f
+                && w.from.pin == o
+                && w.to.node.0.to_string() == t
+                && w.to.pin == i
+                && kept.contains(&w.from.node)
+                && kept.contains(&w.to.node)
+        });
+        if !exists {
+            edits.push(Edit::Wire {
+                from: f,
+                out: o,
+                to: t,
+                input: i,
+            });
+        }
+    }
+    if let Some(o) = &reply.output {
+        let text = id_text(o);
+        let (id, _) = split_port(&text);
+        if !id.is_empty() {
+            edits.push(Edit::Output {
+                node: id.to_string(),
+            });
+        }
+    }
+    Ok(edits)
+}
+
+/// The whole-graph reply that builds `graph` from an empty project: the shape a model should
+/// answer with in [`PlanFormat::Graph`]. Node ids become `<type><id>`; parameters at their
+/// default are left out (the library gives the defaults), and painted or drawn ones too.
+pub fn graph_reply_for(graph: &Graph, registry: &Registry, keep_ids: bool) -> serde_json::Value {
+    let label = |id: NodeId| {
+        if keep_ids {
+            id.0.to_string()
+        } else {
+            format!("{}{}", graph.nodes[&id].type_id, id.0)
+        }
+    };
+    let mut nodes = Vec::new();
+    for id in graph.topo_order() {
+        let n = &graph.nodes[&id];
+        let defaults = registry
+            .schema(&n.type_id)
+            .map(|s| s.default_params())
+            .unwrap_or_default();
+        let params: serde_json::Map<String, serde_json::Value> = n
+            .params
+            .iter()
+            .filter(|(k, v)| defaults.get(*k) != Some(*v))
+            .filter_map(|(k, v)| {
+                let v = match v {
+                    ParamValue::Float(x) => serde_json::json!(x),
+                    ParamValue::Int(x) => serde_json::json!(x),
+                    ParamValue::Bool(x) => serde_json::json!(x),
+                    ParamValue::Enum(s) | ParamValue::Text(s) => serde_json::json!(s),
+                    ParamValue::Strokes(_) | ParamValue::Paths(_) => return None,
+                };
+                Some((k.clone(), v))
+            })
+            .collect();
+        let mut j = serde_json::json!({"id": label(id), "type": n.type_id});
+        if !params.is_empty() {
+            j["params"] = serde_json::Value::Object(params);
+        }
+        nodes.push(j);
+    }
+    let pin_name = |id: NodeId, pin: u16, out: bool| -> String {
+        registry
+            .schema(&graph.nodes[&id].type_id)
+            .and_then(|s| {
+                if out {
+                    s.outputs.get(pin as usize)
+                } else {
+                    s.inputs.get(pin as usize)
+                }
+            })
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| pin.to_string())
+    };
+    let wires: Vec<serde_json::Value> = graph
+        .wires
+        .iter()
+        .map(|w| {
+            serde_json::json!({
+                "from": format!("{}.{}", label(w.from.node), pin_name(w.from.node, w.from.pin, true)),
+                "to": format!("{}.{}", label(w.to.node), pin_name(w.to.node, w.to.pin, false)),
+            })
+        })
+        .collect();
+    let mut out = serde_json::json!({"nodes": nodes, "wires": wires});
+    if let Some(o) = graph.output.filter(|o| graph.nodes.contains_key(o)) {
+        out["output"] = serde_json::json!(label(o));
+    }
+    out
 }
 
 /// What a pin carries, for the library: nothing for Height (most pins), else its kind.
@@ -700,6 +1048,33 @@ pub fn examples_prompt(picked: &[&Example]) -> String {
     out
 }
 
+/// The examples section in the shape the prompt teaches: for [`PlanFormat::Graph`] each
+/// example is the whole-graph reply that builds it (a few-shot answer to copy).
+pub fn examples_prompt_for(picked: &[&Example], format: PlanFormat, registry: &Registry) -> String {
+    if format != PlanFormat::Graph {
+        return examples_prompt(picked);
+    }
+    if picked.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\n\nWORKED EXAMPLES (finished scenes from the library, each as the reply that builds it from an empty project: copy their structure and values when the request is similar)\n",
+    );
+    for e in picked.iter() {
+        out.push_str(&format!(
+            "# {} ({} m across): {}\n{}\n",
+            e.name,
+            e.extent_m,
+            e.description,
+            graph_reply_for(&e.graph_obj, registry, false)
+        ));
+    }
+    out
+}
+
+/// Pins, kinds and the result: rules both reply shapes share.
+const WIRING_RULES: &str = "Pins carry Height (untagged in the library), Mask, Colour or Direction; a wire must join pins of the same kind, except that a Height may go into a Mask input (not one tagged Mask only). A Direction (from a path's out 2) says which way the land runs and goes only into a Direction input. An input pin holds one wire. A blend mixes exactly two heights (inputs a and b; its third input is an optional mask): to combine three shapes, blend two, then blend that result with the third. The output is the final HEIGHT node of the chain, never a colour or sea node: a colour node (surface_colour) and a sea node take the height as their input and feed nothing; the viewport draws them. Every node must feed the output, or feed a colour or sea node that hangs off the output's chain.";
+
 pub fn system_prompt(
     registry: &Registry,
     graph: &Graph,
@@ -719,13 +1094,50 @@ pub fn system_prompt_with(
     teaching: bool,
     examples: &str,
 ) -> String {
+    system_prompt_for(
+        registry,
+        graph,
+        extent_m,
+        height_range,
+        teaching,
+        examples,
+        PlanFormat::Edits,
+    )
+}
+
+/// The system prompt teaching one reply shape (`format` is Edits or Graph; Auto counts as
+/// Edits). `examples` is the text from [`examples_prompt_for`] in the same format.
+pub fn system_prompt_for(
+    registry: &Registry,
+    graph: &Graph,
+    extent_m: f32,
+    height_range: Option<(f32, f32)>,
+    teaching: bool,
+    examples: &str,
+    format: PlanFormat,
+) -> String {
     let voice = if teaching {
-        "The user is a student learning how terrain is made. Explain what each edit does and why, in one or two plain sentences, before listing the edits. Prefer small, understandable steps."
+        "The user is a student learning how terrain is made. Explain what your change does and why, in one or two plain sentences. Prefer small, understandable steps."
     } else {
         "The user is an experienced artist. Be brief: say what you changed in one sentence."
     };
-    format!(
-        "You are the assistant inside Tír, a node-based terrain generator. The user asks for terrain changes in plain language; you answer with JSON only, in this exact shape:\n\
+    let (shape, current) = if format == PlanFormat::Graph {
+        (
+            format!(
+                "You are the assistant inside Tír, a node-based terrain generator. The user asks for terrain in plain language; you answer with JSON only: the WHOLE graph after your change, in this exact shape:\n\
+{{\"say\": \"<short reply>\", \"nodes\": [{{\"id\": \"<id>\", \"type\": \"<node type>\", \"params\": {{\"<name>\": <number|string|bool>}}}}, ...], \"wires\": [{{\"from\": \"<id>.<output name>\", \"to\": \"<id>.<input name>\"}}, ...], \"output\": \"<id>\"}}\n\
+Rules: list every node the graph should have. A node already in the CURRENT GRAPH keeps its id (\"5\") and its params unless you list new values; a node you leave out is removed. New nodes get a short id you choose (\"hills\", \"erode\"). Params you leave out stay at their default (shown in the library). Ports are named as in the library (\"erode.flow\" -> \"paint.flow\"); an index (\"erode.1\") also works. {WIRING_RULES} Parameters are world units (metres, degrees, years), never pixels. Only use node types and parameter names from the library. To answer a question without changing anything, return the current graph unchanged. If the request is impossible with these nodes, say so in \"say\" and return the current graph unchanged.\n"
+            ),
+            if graph.nodes.is_empty() {
+                "(empty: {\"nodes\": [], \"wires\": []})\n".to_string()
+            } else {
+                format!("{}\n", graph_reply_for(graph, registry, true))
+            },
+        )
+    } else {
+        (
+            format!(
+                "You are the assistant inside Tír, a node-based terrain generator. The user asks for terrain changes in plain language; you answer with JSON only, in this exact shape:\n\
 {{\"say\": \"<short reply>\", \"edits\": [ ... ]}}\n\
 Each edit is one of:\n\
   {{\"op\":\"add\",\"id\":\"<alias>\",\"type\":\"<node type>\",\"params\":{{...}}}}\n\
@@ -737,11 +1149,17 @@ Each edit is one of:\n\
   {{\"op\":\"output\",\"node\":\"<id or alias>\"}}\n\
   {{\"op\":\"group\",\"name\":\"<name>\",\"nodes\":[\"<id or alias>\", ...],\"entry\":\"<id>.<input pin>\",\"exit\":\"<id>.<output pin>\"}}\n\
   {{\"op\":\"ungroup\",\"group\":<group id>}}\n\
-Rules: groups only label nodes for the student (entry is where the land underneath goes in, exit is the group's result); they never change the terrain. Existing nodes are referred to by their numeric id as a string (\"5\"). New nodes get an alias you choose (\"e1\") and may be referred to by it in later edits of the same reply. An input pin holds one wire; wiring to a busy pin replaces the wire. Pins carry Height (untagged in the library), Mask, Colour or Direction; a wire must join pins of the same kind, except that a Height may go into a Mask input (not one tagged Mask only). A Direction (from a path's out 2) says which way the land runs and goes only into a Direction input. Parameters are world units (metres, degrees, years), never pixels. Only use node types and parameter names from the library. To answer a question without changing anything, return an empty edits list. If the request is impossible with these nodes, say so in \"say\" and return no edits.\n\
+Rules: groups only label nodes for the student (entry is where the land underneath goes in, exit is the group's result); they never change the terrain. Existing nodes are referred to by their numeric id as a string (\"5\"). New nodes get an alias you choose (\"e1\") and may be referred to by it in later edits of the same reply. Wiring to a busy pin replaces the wire. {WIRING_RULES} Parameters are world units (metres, degrees, years), never pixels. Only use node types and parameter names from the library. To answer a question without changing anything, return an empty edits list. If the request is impossible with these nodes, say so in \"say\" and return no edits.\n"
+            ),
+            graph_prompt(graph),
+        )
+    };
+    format!(
+        "{shape}\
 Terrain practice: keep the base shape low in detail; erosion (type erosion) is what makes land look real, and fine noise goes after erosion; surface_colour takes the erosion's flow (out 1) and deposit (out 3) pins; rivers go after erosion; strata hardness goes into erosion's hardness input; sea needs a level and the viewport draws it.\n\
 {voice}\n\n\
 The project is {extent_m} m across.{}\n\n\
-NODE LIBRARY\n{}\n\nFIELD GUIDE\n{}{}\n\nCURRENT GRAPH\n{}",
+NODE LIBRARY\n{}\n\nFIELD GUIDE\n{}{}\n\nCURRENT GRAPH\n{current}",
         match height_range {
             Some((lo, hi)) => format!(
                 " The current output ranges from {lo:.0} m to {hi:.0} m; a sea needs a level inside that range to show."
@@ -751,7 +1169,6 @@ NODE LIBRARY\n{}\n\nFIELD GUIDE\n{}{}\n\nCURRENT GRAPH\n{}",
         library_prompt(registry),
         COOKBOOK,
         examples,
-        graph_prompt(graph)
     )
 }
 
@@ -1119,25 +1536,70 @@ impl Provider for UnconfiguredSpark {
 
 /// Parse the model's text into a reply. Tolerates text around the JSON object.
 pub fn parse_reply(text: &str) -> Result<Reply> {
-    if let Ok(r) = serde_json::from_str::<Reply>(text) {
-        return Ok(r);
-    }
-    let start = text
-        .find('{')
-        .ok_or_else(|| anyhow!("no JSON in reply: {text}"))?;
-    let end = text
-        .rfind('}')
-        .ok_or_else(|| anyhow!("no JSON in reply: {text}"))?;
-    serde_json::from_str::<Reply>(&text[start..=end])
+    let value = match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(v) => v,
+        Err(_) => {
+            let start = text
+                .find('{')
+                .ok_or_else(|| anyhow!("no JSON in reply: {text}"))?;
+            let end = text
+                .rfind('}')
+                .ok_or_else(|| anyhow!("no JSON in reply: {text}"))?;
+            serde_json::from_str::<serde_json::Value>(&text[start..=end])
+                .with_context(|| format!("reply was not an edit plan: {text}"))?
+        }
+    };
+    serde_json::from_value::<Reply>(lift_graph(value))
         .with_context(|| format!("reply was not an edit plan: {text}"))
+}
+
+/// `{"say": …, "graph": {"nodes": …}}` reads as `{"say": …, "nodes": …}`.
+fn lift_graph(mut v: serde_json::Value) -> serde_json::Value {
+    if let Some(obj) = v.as_object_mut()
+        && !obj.contains_key("nodes")
+        && let Some(serde_json::Value::Object(g)) = obj.remove("graph")
+    {
+        for (k, x) in g {
+            obj.entry(k).or_insert(x);
+        }
+    }
+    v
 }
 
 /// A planned change: the actions to apply plus the words for the log.
 #[derive(Debug, Default)]
 pub struct Plan {
     pub actions: Vec<Action>,
+    /// Notes for the log; repairs start with [`repair::NOTE`].
     pub warnings: Vec<String>,
+    /// The model's raw replies that led to this plan, in order (for the bench's records).
+    pub replies: Vec<String>,
 }
+
+impl Plan {
+    /// The repairs made to this plan, without their prefix.
+    pub fn repairs(&self) -> impl Iterator<Item = &str> {
+        self.warnings
+            .iter()
+            .filter_map(|w| w.strip_prefix(repair::NOTE))
+    }
+}
+
+/// Planning failed after the correction round. Carries the model's raw replies so a
+/// benchmark can keep them and plan them again offline.
+#[derive(Debug)]
+pub struct PlanFailed {
+    pub message: String,
+    pub replies: Vec<String>,
+}
+
+impl std::fmt::Display for PlanFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PlanFailed {}
 
 fn json_to_param(kind: &ParamKind, v: &serde_json::Value) -> Option<ParamValue> {
     match kind {
@@ -1197,10 +1659,18 @@ fn sanity(plan: &Plan, height_range: Option<(f32, f32)>) -> Result<()> {
 
 /// Turn edits into actions against `graph`. Aliases from `add` edits resolve within the plan;
 /// the graph itself is not modified (a scratch copy tracks ids and wires).
+///
+/// The plan is then repaired (see [`repair`]): sources a later wire pushed out of a two-input
+/// Blend are put back (in its free pin, or through a chained Blend), wires of the wrong kind
+/// are dropped, a colour or sea result moves to the height feeding it, and nodes the plan
+/// added that feed nothing are removed. Each repair is a note starting with [`repair::NOTE`].
+/// What repair cannot fix is an error naming the node, the pin and the kind it needs.
 pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> {
     let mut g = graph.clone();
     let mut aliases: BTreeMap<String, NodeId> = BTreeMap::new();
     let mut out = Plan::default();
+    let ref_notes = std::cell::RefCell::new(Vec::<String>::new());
+    let not_digit = |c: char| !c.is_ascii_digit();
     let resolve = |s: &str, aliases: &BTreeMap<String, NodeId>, g: &Graph| -> Result<NodeId> {
         // Models write "e1", "e1.0" (with a pin), "node 5", "n5" or "#5": accept all of them.
         let key = s.trim();
@@ -1211,15 +1681,47 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
         if let Some(id) = aliases.get(key) {
             return Ok(*id);
         }
-        let digits = key.trim_start_matches(|c: char| !c.is_ascii_digit());
-        let n: u64 = digits.parse().map_err(|_| anyhow!("unknown node `{s}`"))?;
-        let id = NodeId(n);
-        if g.nodes.contains_key(&id) {
-            Ok(id)
-        } else {
-            Err(anyhow!("no node {n} in the graph"))
+        let digits = key.trim_start_matches(not_digit);
+        if let Ok(n) = digits.parse::<u64>() {
+            if g.nodes.contains_key(&NodeId(n)) {
+                return Ok(NodeId(n));
+            }
+            // A number that is no node, but one alias of this reply carries it ("13" for "n13").
+            let same: Vec<(&String, &NodeId)> = aliases
+                .iter()
+                .filter(|(a, _)| a.trim_start_matches(not_digit) == digits)
+                .collect();
+            if let [(a, id)] = same.as_slice() {
+                ref_notes.borrow_mut().push(format!(
+                    "{}`{s}` is not a node; read it as `{a}` from this reply",
+                    repair::NOTE
+                ));
+                return Ok(**id);
+            }
         }
+        let ci: Vec<(&String, &NodeId)> = aliases
+            .iter()
+            .filter(|(a, _)| a.eq_ignore_ascii_case(key))
+            .collect();
+        if let [(a, id)] = ci.as_slice() {
+            ref_notes.borrow_mut().push(format!(
+                "{}`{s}` read as `{a}` from this reply",
+                repair::NOTE
+            ));
+            return Ok(**id);
+        }
+        Err(anyhow!(
+            "`{s}` is not a node: the existing node ids are [{}] and the aliases added so far in this reply are [{}]; add a node before wiring or setting it",
+            g.nodes
+                .keys()
+                .filter(|id| graph.nodes.contains_key(id))
+                .map(|id| id.0.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+            aliases.keys().cloned().collect::<Vec<_>>().join(", ")
+        ))
     };
+    let mut displaced: Vec<repair::Displaced> = Vec::new();
     let mut cursor = g
         .nodes
         .values()
@@ -1308,19 +1810,30 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
                 let b = resolve(to, &aliases, &g)?;
                 let sa = registry.schema(&g.nodes[&a].type_id).unwrap();
                 let sb = registry.schema(&g.nodes[&b].type_id).unwrap();
-                let po = sa
-                    .outputs
-                    .get(*o as usize)
-                    .ok_or_else(|| anyhow!("{} has no output {o}", sa.type_id))?;
-                let pi = sb
-                    .inputs
-                    .get(*input as usize)
-                    .ok_or_else(|| anyhow!("{} has no input {input}", sb.type_id))?;
-                if !pi.accepts(po.kind) {
-                    out.warnings.push(format!(
-                        "{}.{} is {:?} but {}.{} wants {:?}",
-                        sa.type_id, po.name, po.kind, sb.type_id, pi.name, pi.kind
-                    ));
+                if sa.outputs.get(*o as usize).is_none() {
+                    bail!(
+                        "node {} ({}) has no output {o}; its outputs are {}",
+                        a.0,
+                        sa.type_id,
+                        pin_list(&sa.outputs)
+                    );
+                }
+                let is_blend = sb.type_id == "blend";
+                if sb.inputs.get(*input as usize).is_none() {
+                    if is_blend {
+                        // A third height aimed at a two-input Blend: chained in after planning.
+                        displaced.push(repair::Displaced {
+                            blend: b,
+                            source: PinRef { node: a, pin: *o },
+                        });
+                        continue;
+                    }
+                    bail!(
+                        "node {} ({}) has no input {input}; its inputs are {}",
+                        b.0,
+                        sb.type_id,
+                        pin_list(&sb.inputs)
+                    );
                 }
                 let wire = Wire {
                     from: PinRef { node: a, pin: *o },
@@ -1330,6 +1843,12 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
                     },
                 };
                 if let Some(old) = g.wires.iter().find(|w| w.to == wire.to).cloned() {
+                    if is_blend && *input < 2 && old.from != wire.from {
+                        displaced.push(repair::Displaced {
+                            blend: b,
+                            source: old.from,
+                        });
+                    }
                     g.wires.retain(|w| w.to != wire.to);
                     out.actions.push(Action::Disconnect { wire: old });
                 }
@@ -1343,6 +1862,12 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
                     pin: *input,
                 };
                 if let Some(old) = g.wires.iter().find(|w| w.to == pin).cloned() {
+                    if g.nodes[&b].type_id == "blend" && *input < 2 {
+                        displaced.push(repair::Displaced {
+                            blend: b,
+                            source: old.from,
+                        });
+                    }
                     g.wires.retain(|w| w.to != pin);
                     out.actions.push(Action::Disconnect { wire: old });
                 }
@@ -1430,7 +1955,23 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
             }
         }
     }
-    check_structure(&g, registry)?;
+    out.warnings.append(&mut ref_notes.borrow_mut());
+    // Repairs, on top of what the edits did.
+    let added: std::collections::BTreeSet<NodeId> = g
+        .nodes
+        .keys()
+        .filter(|id| !graph.nodes.contains_key(id))
+        .copied()
+        .collect();
+    let mut rep = repair::Repairs::default();
+    repair::chain_displaced(&mut g, &displaced, &added, &mut rep, &mut cursor)?;
+    let mut more = repair::repair_graph(graph, &mut g, registry)?;
+    rep.actions.append(&mut more.actions);
+    rep.notes.append(&mut more.notes);
+    out.actions.append(&mut rep.actions);
+    out.warnings
+        .extend(rep.notes.iter().map(|n| format!("{}{n}", repair::NOTE)));
+    check_structure(&g, registry, &more.dropped)?;
     // Graph lints the edits introduce (ones already there are not the plan's doing).
     let before = tir_core::lint::lint(graph, registry);
     out.warnings.extend(
@@ -1443,8 +1984,11 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
 
 /// The graph the plan leaves behind must cook: every required input wired, every wire
 /// carrying a kind the input accepts (height into mask is fine; mask or colour into height is
-/// not). Errors here feed the correction round.
-fn check_structure(g: &Graph, registry: &Registry) -> Result<()> {
+/// not). Errors here feed the correction round: every problem at once, each naming the node,
+/// the pin and the kind it needs. `dropped` are wires repair took out, so an input they leave
+/// empty can say why.
+fn check_structure(g: &Graph, registry: &Registry, dropped: &[repair::Dropped]) -> Result<()> {
+    let mut problems = Vec::new();
     for (id, n) in &g.nodes {
         let Some(schema) = registry.schema(&n.type_id) else {
             continue;
@@ -1452,12 +1996,31 @@ fn check_structure(g: &Graph, registry: &Registry) -> Result<()> {
         for (i, pin) in schema.inputs.iter().enumerate() {
             let wire = g.inputs_of(*id).find(|w| w.to.pin as usize == i);
             match wire {
-                None if !pin.optional => bail!(
-                    "node {} ({}) has nothing wired into its required input {i} `{}`",
-                    id.0,
-                    n.type_id,
-                    pin.name
-                ),
+                None if !pin.optional => {
+                    let why = dropped
+                        .iter()
+                        .find(|d| d.wire.to.node == *id && d.wire.to.pin as usize == i)
+                        .map(|d| {
+                            format!(
+                                " (the wire from node {} output {} was dropped: it carried {} and this input takes {})",
+                                d.wire.from.node.0,
+                                d.wire.from.pin,
+                                d.carried.map(|k| k.label()).unwrap_or("nothing"),
+                                pin.kind.label()
+                            )
+                        })
+                        .unwrap_or_default();
+                    problems.push(format!(
+                        "node {} ({}) has nothing wired into its required input {i} `{}`, which takes {}{why}; wire a {} output into {}.{}",
+                        id.0,
+                        n.type_id,
+                        pin.name,
+                        pin.kind.label(),
+                        pin.kind.label(),
+                        id.0,
+                        pin.name
+                    ));
+                }
                 None => {}
                 Some(w) => {
                     let from_kind = g
@@ -1466,23 +2029,30 @@ fn check_structure(g: &Graph, registry: &Registry) -> Result<()> {
                         .and_then(|f| registry.schema(&f.type_id))
                         .and_then(|s| s.outputs.get(w.from.pin as usize))
                         .map(|o| o.kind);
-                    let ok = from_kind.is_some_and(|k| pin.accepts(k));
-                    if !ok {
-                        bail!(
-                            "wire {}.{} -> {}.{} carries {:?} but input `{}` of {} needs {:?}",
+                    if !from_kind.is_some_and(|k| pin.accepts(k)) {
+                        problems.push(format!(
+                            "wire {}.{} -> {}.{} carries {} but input `{}` of node {} ({}) takes {}",
                             w.from.node.0,
                             w.from.pin,
                             id.0,
                             i,
-                            from_kind,
+                            from_kind.map(|k| k.label()).unwrap_or("nothing"),
                             pin.name,
+                            id.0,
                             n.type_id,
-                            pin.kind
-                        );
+                            if pin.mask_only {
+                                "Mask only"
+                            } else {
+                                pin.kind.label()
+                            }
+                        ));
                     }
                 }
             }
         }
+    }
+    if !problems.is_empty() {
+        bail!("{}", problems.join("; "));
     }
     Ok(())
 }
@@ -1584,27 +2154,117 @@ pub fn describe(a: &Action) -> String {
     }
 }
 
-/// One planning round against `graph`: ask, parse, plan, and on a plan that fails validation
-/// one automatic correction round with the error shown to the model.
+/// The JSON schema of a whole-graph reply (see [`reply_schema`] for the edit list).
+pub fn graph_reply_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["say", "nodes", "wires", "output"],
+        "properties": {
+            "say": {"type": "string"},
+            "nodes": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "type"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "type": {"type": "string"},
+                        "params": {"type": "object", "additionalProperties": true}
+                    }
+                }
+            },
+            "wires": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["from", "to"],
+                    "properties": {"from": {"type": "string"}, "to": {"type": "string"}}
+                }
+            },
+            "output": {"type": "string"}
+        }
+    })
+}
+
+/// A reply that did not plan: the parsed reply (if it parsed) and why.
+type Failed = (Option<Box<Reply>>, anyhow::Error);
+
+/// Parse, turn into edits, plan (with repairs) and check one reply. `strict` (the first
+/// round) also refuses a sea level outside the terrain and a flat result; after the
+/// correction round those are only notes.
+fn attempt(
+    text: &str,
+    job: &Job,
+    graph: &Graph,
+    before_relief: Option<f32>,
+    strict: bool,
+) -> std::result::Result<(Reply, Plan), Failed> {
+    let r = parse_reply(text).map_err(|e| (None, e))?;
+    let edits = reply_edits(&r, graph, job.registry).map_err(|e| (Some(Box::new(r.clone())), e))?;
+    let mut pl = plan(&edits, graph, job.registry).map_err(|e| (Some(Box::new(r.clone())), e))?;
+    if strict {
+        sanity(&pl, job.height_range).map_err(|e| (Some(Box::new(r.clone())), e))?;
+    }
+    let mut g = graph.clone();
+    for a in &pl.actions {
+        a.apply(&mut g).map_err(|e| {
+            (
+                Some(Box::new(r.clone())),
+                anyhow!("the plan did not apply: {e}"),
+            )
+        })?;
+    }
+    if !pl.actions.is_empty()
+        && let Some(msg) = repair::flat_error(&g, job.extent_m, before_relief)
+    {
+        if strict {
+            return Err((Some(Box::new(r)), anyhow!(msg)));
+        }
+        pl.warnings.push(msg);
+    }
+    let reply = Reply {
+        say: r.say,
+        edits,
+        ..Default::default()
+    };
+    Ok((reply, pl))
+}
+
+/// One planning round against `graph`: ask, parse, plan and repair, and on a plan that
+/// repair could not make valid one automatic correction round with the precise error shown to
+/// the model. The reply comes back as the edits that were planned (a whole-graph reply is
+/// turned into edits). A plan that fails after the correction is a [`PlanFailed`].
 pub fn plan_round(
     p: &dyn Provider,
     system: &str,
-    registry: &Registry,
+    job: &Job,
     graph: &Graph,
-    height_range: Option<(f32, f32)>,
     history: &[ChatMessage],
+    format: PlanFormat,
 ) -> Result<(Reply, Plan)> {
-    let schema = reply_schema();
+    let schema = if format == PlanFormat::Graph {
+        graph_reply_schema()
+    } else {
+        reply_schema()
+    };
+    // A result that was already flat is the user's; an empty graph was not flat.
+    let before_relief = if graph.nodes.is_empty() {
+        None
+    } else {
+        repair::relief(graph, job.extent_m).ok()
+    };
+    let mut replies = Vec::new();
     let text = p.chat(system, history, &schema)?;
-    let (reply, err) = match parse_reply(&text) {
-        Ok(r) => match plan(&r.edits, graph, registry).and_then(|pl| {
-            sanity(&pl, height_range)?;
-            Ok(pl)
-        }) {
-            Ok(pl) => return Ok((r, pl)),
-            Err(e) => (Some(r), e),
-        },
-        Err(e) => (None, e),
+    replies.push(text.clone());
+    let (reply, err) = match attempt(&text, job, graph, before_relief, true) {
+        Ok((r, mut pl)) => {
+            pl.replies = replies;
+            return Ok((r, pl));
+        }
+        Err(x) => x,
     };
     let mut again = history.to_vec();
     again.push(ChatMessage::assistant(
@@ -1613,13 +2273,37 @@ pub fn plan_round(
             .and_then(|r| serde_json::to_string(r).ok())
             .unwrap_or(text),
     ));
+    let how = if format == PlanFormat::Graph {
+        "Reply again with the whole corrected graph as JSON ({\"say\", \"nodes\", \"wires\", \"output\"}), using only node types, parameter names and port names from the library."
+    } else {
+        "Reply again with a corrected JSON plan that uses only node types and parameter names from the library."
+    };
     again.push(ChatMessage::user(format!(
-        "That plan could not be applied: {err:#}. Reply again with a corrected JSON plan that uses only node types and parameter names from the library."
+        "That plan has a problem: {err:#}. {how}"
     )));
     let text = p.chat(system, &again, &schema)?;
-    let reply = parse_reply(&text)?;
-    let plan = plan(&reply.edits, graph, registry)?;
-    Ok((reply, plan))
+    replies.push(text.clone());
+    match attempt(&text, job, graph, before_relief, false) {
+        Ok((r, mut pl)) => {
+            pl.replies = replies;
+            Ok((r, pl))
+        }
+        Err((_, e)) => Err(anyhow::Error::new(PlanFailed {
+            message: format!("{e:#}"),
+            replies,
+        })),
+    }
+}
+
+/// Plan one saved model reply again, offline (no model, no correction round): what the
+/// current parser, planner and repairs make of it. For benchmarks.
+pub fn replan(text: &str, job: &Job) -> Result<(Reply, Plan)> {
+    let before = if job.graph.nodes.is_empty() {
+        None
+    } else {
+        repair::relief(job.graph, job.extent_m).ok()
+    };
+    attempt(text, job, job.graph, before, false).map_err(|(_, e)| e)
 }
 
 /// The provider that plans, the provider that looks (if any), and whether the planner can
@@ -1775,7 +2459,8 @@ pub fn ask(
         models.reranker.as_deref(),
         retrieve::default_cache_dir().as_deref(),
     );
-    let examples = examples_prompt(&picked);
+    let format = settings.plan_format.resolve(&settings.provider, job.graph);
+    let examples = examples_prompt_for(&picked, format, job.registry);
     let names = picked
         .iter()
         .map(|e| e.name.as_str())
@@ -1786,6 +2471,7 @@ pub fn ask(
         retrieve::Retrieval::Meaning(m) => format!("examples by meaning ({m}): {names}"),
         retrieve::Retrieval::Words(why) => format!("examples by word overlap ({why}): {names}"),
     });
+    notes.push(format!("reply format: {}", format.label()));
     let retrieval_s = t.elapsed().as_secs_f32();
     let mut out = look::run(
         models.planner.as_ref(),
@@ -1795,6 +2481,7 @@ pub fn ask(
         job,
         &examples,
         history,
+        format,
     )?;
     out.timings.insert(0, ("examples".into(), retrieval_s));
     notes.append(&mut out.notes);
@@ -2000,9 +2687,390 @@ mod tests {
         };
         let ok = plan(&reply(1).edits, &g, &reg).unwrap();
         assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
-        for out in [0, 2] {
-            assert!(plan(&reply(out).edits, &g, &reg).is_err(), "path out {out}");
+        // A height or a direction into the guide is dropped by repair (the guide is optional),
+        // and the note says what it carried and what the input takes.
+        for (out, kind) in [(0, "Height"), (2, "Direction")] {
+            let p = plan(&reply(out).edits, &g, &reg).unwrap();
+            assert!(
+                !p.actions.iter().any(|a| matches!(
+                    a,
+                    Action::Connect { wire } if wire.to.pin == 1 && wire.from.node == path
+                )) || p
+                    .actions
+                    .iter()
+                    .any(|a| matches!(a, Action::Disconnect { .. })),
+                "path out {out}"
+            );
+            let notes: Vec<&str> = p.repairs().collect();
+            assert!(
+                notes
+                    .iter()
+                    .any(|n| n
+                        .contains(&format!("carries {kind} but input `guide` takes Mask only"))),
+                "{notes:?}"
+            );
         }
+    }
+
+    fn apply(g: &Graph, p: &Plan) -> Graph {
+        let mut g = g.clone();
+        for a in &p.actions {
+            a.apply(&mut g).unwrap();
+        }
+        g
+    }
+
+    fn job<'a>(reg: &'a Registry, g: &'a Graph) -> Job<'a> {
+        Job {
+            registry: reg,
+            graph: g,
+            extent_m: 4000.0,
+            height_range: None,
+            teaching: false,
+        }
+    }
+
+    #[test]
+    fn a_whole_graph_reply_rebuilds_the_graph_it_came_from() {
+        let reg = tir_nodes::shared_registry();
+        let mut g = Graph::new();
+        let mut params = reg.schema("fractal_noise").unwrap().default_params();
+        params.insert("height".into(), ParamValue::Float(700.0));
+        let hills = g.add_node("fractal_noise", params, [0.0; 2]);
+        let erode = g.add_node(
+            "erosion",
+            reg.schema("erosion").unwrap().default_params(),
+            [0.0; 2],
+        );
+        let paint = g.add_node(
+            "surface_colour",
+            reg.schema("surface_colour").unwrap().default_params(),
+            [0.0; 2],
+        );
+        g.connect(
+            PinRef {
+                node: hills,
+                pin: 0,
+            },
+            PinRef {
+                node: erode,
+                pin: 0,
+            },
+        )
+        .unwrap();
+        for (from, to) in [(0, 0), (1, 1)] {
+            g.connect(
+                PinRef {
+                    node: erode,
+                    pin: from,
+                },
+                PinRef {
+                    node: paint,
+                    pin: to,
+                },
+            )
+            .unwrap();
+        }
+        g.output = Some(erode);
+        let j = graph_reply_for(&g, &reg, false);
+        let text = j.to_string();
+        // Ports by name, defaults left out.
+        assert!(text.contains("\"erosion2.flow\""), "{text}");
+        assert!(text.contains("\"height\":700"), "{text}");
+        assert!(!text.contains("lacunarity"), "{text}");
+        let mut reply = j.clone();
+        reply["say"] = serde_json::json!("hills");
+        let r = parse_reply(&format!("Here: {reply} ok")).unwrap();
+        let edits = reply_edits(&r, &Graph::new(), &reg).unwrap();
+        let p = plan(&edits, &Graph::new(), &reg).unwrap();
+        assert_eq!(p.repairs().count(), 0, "{:?}", p.warnings);
+        let back = apply(&Graph::new(), &p);
+        assert_eq!(graph_reply_for(&back, &reg, false), j);
+        // Nested under "graph" and ports by index read the same.
+        let nested = serde_json::json!({"say": "", "graph": {
+            "nodes": [{"id": "a", "type": "mountain"}, {"id": 7, "type": "terrace"}],
+            "wires": [["a.0", "7.0"]], "output": "7"}});
+        let r = parse_reply(&nested.to_string()).unwrap();
+        let p = plan(
+            &reply_edits(&r, &Graph::new(), &reg).unwrap(),
+            &Graph::new(),
+            &reg,
+        )
+        .unwrap();
+        let back = apply(&Graph::new(), &p);
+        assert_eq!(back.nodes[&back.output.unwrap()].type_id, "terrace");
+    }
+
+    #[test]
+    fn a_whole_graph_reply_is_diffed_against_the_current_graph() {
+        let (reg, g) = one_noise(); // node 1 fractal_noise, the output
+        let r = parse_reply(
+            r#"{"say":"","nodes":[
+                {"id":"1","type":"fractal_noise","params":{"height":900,"scale":1500}},
+                {"id":"t","type":"terrace"}],
+              "wires":[{"from":"1.height","to":"t.height"}],"output":"t"}"#,
+        )
+        .unwrap();
+        let edits = reply_edits(&r, &g, &reg).unwrap();
+        // scale 1500 is the default already: only height is set; nothing is removed.
+        let sets: Vec<&Edit> = edits
+            .iter()
+            .filter(|e| matches!(e, Edit::Set { .. }))
+            .collect();
+        assert_eq!(sets.len(), 1, "{edits:?}");
+        assert!(!edits.iter().any(|e| matches!(e, Edit::Remove { .. })));
+        let after = apply(&g, &plan(&edits, &g, &reg).unwrap());
+        assert_eq!(after.nodes.len(), 2);
+        assert_eq!(after.nodes[&after.output.unwrap()].type_id, "terrace");
+        // Leaving node 1 out of a reply that keeps another existing node removes it.
+        let r = parse_reply(
+            r#"{"say":"","nodes":[{"id":"2","type":"terrace"},{"id":"m","type":"mountain"}],
+              "wires":[{"from":"m","to":"2"}],"output":"2"}"#,
+        )
+        .unwrap();
+        let edits = reply_edits(&r, &after, &reg).unwrap();
+        assert!(
+            matches!(&edits[0], Edit::Remove { node } if node == "1"),
+            "{edits:?}"
+        );
+        // A port that does not exist names the node and lists the real ones.
+        let bad = parse_reply(
+            r#"{"say":"","nodes":[{"id":"m","type":"mountain"},{"id":"x","type":"blend"}],
+              "wires":[{"from":"m.flow","to":"x.a"}],"output":"x"}"#,
+        )
+        .unwrap();
+        let e = format!("{:#}", reply_edits(&bad, &Graph::new(), &reg).unwrap_err());
+        assert!(
+            e.contains("mountain `m` has no output `flow`; its outputs are 0:height"),
+            "{e}"
+        );
+        let bad = parse_reply(
+            r#"{"say":"","nodes":[{"id":"m","type":"mountain"}],
+              "wires":[{"from":"m","to":"q.a"}],"output":"m"}"#,
+        )
+        .unwrap();
+        let e = format!("{:#}", reply_edits(&bad, &Graph::new(), &reg).unwrap_err());
+        assert!(e.contains("`q` is not one of the nodes"), "{e}");
+    }
+
+    #[test]
+    fn churn_on_a_two_input_blend_is_rewritten_as_a_chain_of_blends() {
+        let reg = tir_nodes::shared_registry();
+        // Three ridges into one blend: the third wire replaces the second on pin 1.
+        let r = parse_reply(
+            r#"{"say":"","edits":[
+                {"op":"add","id":"a","type":"ridge_line"},
+                {"op":"add","id":"b","type":"ridge_line","params":{"angle":90}},
+                {"op":"add","id":"c","type":"ridge_line","params":{"angle":45}},
+                {"op":"add","id":"m","type":"blend","params":{"mode":"max"}},
+                {"op":"wire","from":"a","to":"m"},
+                {"op":"wire","from":"b","to":"m","input":1},
+                {"op":"unwire","to":"m","input":1},
+                {"op":"wire","from":"c","to":"m","input":1},
+                {"op":"output","node":"m"}]}"#,
+        )
+        .unwrap();
+        let p = plan(&r.edits, &Graph::new(), &reg).unwrap();
+        let g = apply(&Graph::new(), &p);
+        let out = g.output.unwrap();
+        assert_ne!(out, NodeId(4), "the chained blend is the result now");
+        assert_eq!(g.nodes[&out].type_id, "blend");
+        assert_eq!(g.nodes[&out].params["mode"], ParamValue::Enum("max".into()));
+        assert_eq!(g.ancestors_topo(out).len(), 5, "all three ridges feed it");
+        assert!(
+            p.repairs().any(|n| n.contains("chained")),
+            "{:?}",
+            p.warnings
+        );
+        // The same input twice (the input left out both times): the first goes to the free pin.
+        let r = parse_reply(
+            r#"{"say":"","edits":[
+                {"op":"add","id":"a","type":"ridge_line"},
+                {"op":"add","id":"b","type":"terrace"},
+                {"op":"add","id":"p","type":"plane"},
+                {"op":"add","id":"m","type":"blend"},
+                {"op":"wire","from":"p","to":"b"},
+                {"op":"wire","from":"a","to":"m"},
+                {"op":"wire","from":"b","to":"m"}]}"#,
+        )
+        .unwrap();
+        let p = plan(&r.edits, &Graph::new(), &reg).unwrap();
+        let g = apply(&Graph::new(), &p);
+        assert_eq!(g.inputs_of(NodeId(4)).count(), 2);
+        assert!(p.repairs().any(|n| n.contains("free input 1")));
+        // A third height aimed at a pin a blend does not have is chained too.
+        let r = parse_reply(
+            r#"{"say":"","edits":[
+                {"op":"add","id":"a","type":"ridge_line"},
+                {"op":"add","id":"b","type":"ridge_line"},
+                {"op":"add","id":"c","type":"ridge_line"},
+                {"op":"add","id":"m","type":"blend"},
+                {"op":"wire","from":"a","to":"m","input":0},
+                {"op":"wire","from":"b","to":"m","input":1},
+                {"op":"wire","from":"c","to":"m","input":3}]}"#,
+        )
+        .unwrap();
+        let g = apply(&Graph::new(), &plan(&r.edits, &Graph::new(), &reg).unwrap());
+        assert_eq!(g.nodes.len(), 5);
+    }
+
+    #[test]
+    fn a_colour_result_and_strays_are_repaired_and_a_missing_number_reads_as_its_alias() {
+        let reg = tir_nodes::shared_registry();
+        let r = parse_reply(
+            r#"{"say":"","edits":[
+                {"op":"add","id":"n9","type":"mountain"},
+                {"op":"add","id":"n2","type":"surface_colour"},
+                {"op":"add","id":"n3","type":"ridge_line"},
+                {"op":"wire","from":"9","to":"n2"},
+                {"op":"output","node":"n2"}]}"#,
+        )
+        .unwrap();
+        // There is no node 9; "9" can only mean alias n9.
+        let p = plan(&r.edits, &Graph::new(), &reg).unwrap();
+        let g = apply(&Graph::new(), &p);
+        assert_eq!(g.nodes[&g.output.unwrap()].type_id, "mountain");
+        assert_eq!(g.nodes.len(), 2, "the stray ridge is gone");
+        let notes: Vec<&str> = p.repairs().collect();
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        // An id that is nothing at all is a precise error.
+        let bad = parse_reply(
+            r#"{"say":"","edits":[{"op":"add","id":"hills","type":"mountain"},{"op":"output","node":"zz"}]}"#,
+        )
+        .unwrap();
+        let e = plan(&bad.edits, &Graph::new(), &reg)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("`zz` is not a node") && e.contains("[hills]"),
+            "{e}"
+        );
+        // An empty required input says which kind it takes.
+        let bad = parse_reply(
+            r#"{"say":"","edits":[{"op":"add","id":"m","type":"blend"},{"op":"add","id":"a","type":"mountain"},{"op":"wire","from":"a","to":"m"}]}"#,
+        )
+        .unwrap();
+        let e = plan(&bad.edits, &Graph::new(), &reg)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("required input 1 `b`, which takes Height") && e.contains("into 1.b"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_flat_result_goes_to_the_correction_round_with_its_cause() {
+        let reg = tir_nodes::shared_registry();
+        let empty = Graph::new();
+        let flat = r#"{"say":"","nodes":[{"id":"p","type":"plane","params":{"height":50}}],"wires":[],"output":"p"}"#;
+        let good = r#"{"say":"","nodes":[{"id":"m","type":"mountain"}],"wires":[],"output":"m"}"#;
+        let planner = Scripted::new(&[flat, good]);
+        let (reply, p) = plan_round(
+            &planner,
+            "sys",
+            &job(&reg, &empty),
+            &empty,
+            &[ChatMessage::user("a mountain")],
+            PlanFormat::Graph,
+        )
+        .unwrap();
+        assert_eq!(planner.count(), 2);
+        let ask = planner.calls.lock().unwrap()[1]
+            .last()
+            .unwrap()
+            .content
+            .clone();
+        assert!(ask.contains("is flat") && ask.contains("plane#1"), "{ask}");
+        assert!(ask.contains("whole corrected graph"), "{ask}");
+        assert_eq!(p.replies.len(), 2);
+        assert!(reply.nodes.is_none() && !reply.edits.is_empty());
+        // Failing twice is a PlanFailed that keeps both replies.
+        let planner = Scripted::new(&[
+            r#"{"say":"","edits":[{"op":"add","id":"x","type":"volcano_maker"}]}"#,
+        ]);
+        let e = plan_round(
+            &planner,
+            "sys",
+            &job(&reg, &empty),
+            &empty,
+            &[ChatMessage::user("a volcano")],
+            PlanFormat::Edits,
+        )
+        .unwrap_err();
+        let f = e.downcast_ref::<PlanFailed>().unwrap();
+        assert_eq!(f.replies.len(), 2);
+        assert!(f.message.contains("volcano_maker"));
+        // Offline replanning of a saved reply.
+        let (_, p) = replan(good, &job(&reg, &empty)).unwrap();
+        assert_eq!(p.actions.len(), 2);
+    }
+
+    #[test]
+    fn the_plan_format_follows_the_setting_the_provider_and_the_project() {
+        let empty = Graph::new();
+        let (_, one) = one_noise();
+        let auto = PlanFormat::Auto;
+        assert_eq!(
+            auto.resolve(&ProviderKind::Spark, &empty),
+            PlanFormat::Graph
+        );
+        assert_eq!(
+            auto.resolve(&ProviderKind::Local, &empty),
+            PlanFormat::Graph
+        );
+        assert_eq!(
+            auto.resolve(&ProviderKind::Claude, &empty),
+            PlanFormat::Edits
+        );
+        assert_eq!(auto.resolve(&ProviderKind::Spark, &one), PlanFormat::Edits);
+        assert_eq!(
+            PlanFormat::Graph.resolve(&ProviderKind::Claude, &one),
+            PlanFormat::Graph
+        );
+        assert_eq!(PlanFormat::parse("Graph").unwrap(), PlanFormat::Graph);
+        assert!(PlanFormat::parse("json").is_err());
+        let s = AiSettings {
+            plan_format: PlanFormat::Edits,
+            ..Default::default()
+        };
+        let back: AiSettings = toml::from_str(&toml::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.plan_format, PlanFormat::Edits);
+        let old: AiSettings = toml::from_str("provider = \"spark\"").unwrap();
+        assert_eq!(old.plan_format, PlanFormat::Auto);
+    }
+
+    /// The prompt must stay within Spark's limits: the whole system prompt with the three
+    /// biggest examples under about 40k tokens (4 characters a token).
+    #[test]
+    fn the_system_prompt_with_the_biggest_examples_stays_under_40k_tokens() {
+        let reg = tir_nodes::shared_registry();
+        let all = examples();
+        let mut by_size: Vec<&Example> = all.iter().collect();
+        by_size.sort_by_key(|e| std::cmp::Reverse(e.graph.len()));
+        let picked = &by_size[..3];
+        for f in [PlanFormat::Graph, PlanFormat::Edits] {
+            let ex = examples_prompt_for(picked, f, &reg);
+            let s = system_prompt_for(&reg, &Graph::new(), 8000.0, None, true, &ex, f);
+            let tokens = s.len() / 4;
+            eprintln!(
+                "{} prompt: {} chars, about {tokens} tokens",
+                f.label(),
+                s.len()
+            );
+            assert!(tokens < 40_000, "{} prompt is {tokens} tokens", f.label());
+            assert!(s.contains("blend mixes exactly two heights"));
+        }
+        let g = system_prompt_for(
+            &reg,
+            &Graph::new(),
+            8000.0,
+            None,
+            false,
+            "",
+            PlanFormat::Graph,
+        );
+        assert!(g.contains("\"nodes\"") && !g.contains("\"op\":\"add\""));
     }
 
     #[test]
@@ -2339,6 +3407,7 @@ mod tests {
             &job,
             "",
             &[ChatMessage::user("make the hills taller")],
+            PlanFormat::Edits,
         )
         .unwrap();
         assert_eq!(planner.count(), 2, "first plan + exactly one correction");
@@ -2386,7 +3455,18 @@ mod tests {
         let planner = Scripted::new(&[SET_HEIGHT]);
         let eye = Scripted::new(&[r#"{"matches":true,"verdict":"taller hills","fix":""}"#]);
         let hist = [ChatMessage::user("taller")];
-        let out = look::run(&planner, Some(&eye), false, Some(&render), &job, "", &hist).unwrap();
+        let e = PlanFormat::Edits;
+        let out = look::run(
+            &planner,
+            Some(&eye),
+            false,
+            Some(&render),
+            &job,
+            "",
+            &hist,
+            e,
+        )
+        .unwrap();
         assert_eq!((planner.count(), eye.count()), (1, 1));
         assert!(planner.calls.lock().unwrap()[0][0].images.is_empty());
         let l = out.look.unwrap();
@@ -2394,7 +3474,7 @@ mod tests {
         assert!(look::verdict_line(&l).contains("taller hills"));
 
         let planner = Scripted::new(&[SET_HEIGHT]);
-        let out = look::run(&planner, None, false, Some(&render), &job, "", &hist).unwrap();
+        let out = look::run(&planner, None, false, Some(&render), &job, "", &hist, e).unwrap();
         assert!(out.look.is_none());
         assert_eq!(out.plan.actions.len(), 1);
 
@@ -2402,7 +3482,17 @@ mod tests {
         let planner = Scripted::new(&[SET_HEIGHT]);
         let eye = Scripted::new(&[r#"{"matches":true,"verdict":"ok","fix":""}"#]);
         let broken = |_: &Graph| -> Result<Vec<u8>> { Err(anyhow!("no GPU")) };
-        let out = look::run(&planner, Some(&eye), false, Some(&broken), &job, "", &hist).unwrap();
+        let out = look::run(
+            &planner,
+            Some(&eye),
+            false,
+            Some(&broken),
+            &job,
+            "",
+            &hist,
+            e,
+        )
+        .unwrap();
         assert!(out.look.is_none() && eye.count() == 0);
         assert!(out.notes.iter().any(|n| n.contains("no GPU")));
     }

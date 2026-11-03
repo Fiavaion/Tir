@@ -165,6 +165,10 @@ enum Cmd {
         /// Save the picture the vision model judged to this PNG.
         #[arg(long)]
         look_out: Option<PathBuf>,
+        /// Reply format the model is taught: edits | graph | auto (default: the saved setting;
+        /// auto is the whole graph for an empty project on Spark or Ollama, else edits).
+        #[arg(long)]
+        plan_format: Option<String>,
     },
     /// Say hello to the Spark server (model `chat`) and print whether it answered.
     AiTest,
@@ -182,7 +186,7 @@ enum Cmd {
         out: PathBuf,
     },
     /// Run the fixed layout/material briefs through the assistant from an empty project and
-    /// check the cooked results. One run per brief. Writes ai-bench-<provider>-<model>.json/.md.
+    /// check the cooked results. Writes ai-bench-<provider>-<model>.json/.md.
     AiBench {
         /// local | claude | spark. Defaults to the saved assistant settings.
         #[arg(long)]
@@ -199,9 +203,15 @@ enum Cmd {
         /// Folder for the result files and the result projects.
         #[arg(long, default_value = "target/bench")]
         out: PathBuf,
-        /// Score the saved results again with the current checks (no model calls).
+        /// Score the saved results again with the current checks and repairs (no model calls).
         #[arg(long)]
         rescore: bool,
+        /// Runs per brief; the report gives k/N per brief and the mean ± spread.
+        #[arg(long, default_value_t = 1)]
+        repeats: usize,
+        /// Reply format: edits | graph | auto (default: the saved setting).
+        #[arg(long)]
+        plan_format: Option<String>,
     },
     /// Render a project with the viewport renderer to a PNG (headless screenshot).
     Snapshot {
@@ -562,6 +572,7 @@ fn main() -> Result<()> {
             model,
             no_look,
             look_out,
+            plan_format,
         } => {
             let mut p = Project::load(&project)?;
             let reg = tir_nodes::shared_registry();
@@ -614,6 +625,9 @@ fn main() -> Result<()> {
             });
             if no_look {
                 settings.look = false;
+            }
+            if let Some(f) = plan_format {
+                settings.plan_format = tir_ai::PlanFormat::parse(&f)?;
             }
             let job = tir_ai::Job {
                 registry: &reg,
@@ -679,6 +693,8 @@ fn main() -> Result<()> {
             briefs,
             out,
             rescore,
+            repeats,
+            plan_format,
         } => {
             let tir = tir_core::folders::tir_dir().unwrap_or_default();
             tir_cli::ai_bench::run(
@@ -690,6 +706,8 @@ fn main() -> Result<()> {
                     filter: briefs,
                     out,
                     rescore,
+                    repeats,
+                    plan_format,
                 },
             )?;
         }
