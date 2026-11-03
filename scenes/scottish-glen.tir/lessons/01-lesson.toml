@@ -13,9 +13,9 @@ explain = "Long, narrow lochs fill the basins the ice scooped out: Loch Morar is
 
 [steps.action]
 op = "set_param"
-node = 7
+node = 17
 name = "lake_depth"
-old = 300.0
+old = 80.0
 new = 0.0
 
 [[steps]]

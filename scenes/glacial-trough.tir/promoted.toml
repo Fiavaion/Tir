@@ -17,17 +17,17 @@ unit = "Metres"
 help = "Height of the highest peaks."
 
 [[sliders]]
-node = 7
+node = 12
 param = "width"
 label = "Trough width"
-min = 150.0
-max = 500.0
+min = 400.0
+max = 2000.0
 unit = "Metres"
-help = "Width of the flat valley floor the glacier left."
+help = "Width of the trough the glacier carved, from wall to wall."
 section = "shape"
 
 [[sliders]]
-node = 8
+node = 17
 param = "snow_line"
 label = "Snow line"
 min = 600.0
@@ -36,10 +36,10 @@ unit = "Metres"
 help = "Snow lies above this height."
 
 [[sliders]]
-node = 4
+node = 11
 param = "age"
 label = "Erosion age"
-min = 50000.0
-max = 500000.0
+min = 100000.0
+max = 1500000.0
 unit = "Years"
-help = "How long rain and rivers have worked on the land."
+help = "How long rivers cut the valleys before the ice came."

@@ -2153,64 +2153,156 @@ fn fjord_coast(b: &mut Builder) -> Vec<(String, Lesson)> {
     b.wire(ridges, 0, warp, 0, "");
     let sink = b.add(
         "remap",
-        &[("low", f(-350.0)), ("high", f(1500.0)), ("curve", f(1.0))],
-        "Remap drops the valley floors well below sea level: that is what makes a fjord.",
+        &[("low", f(-100.0)), ("high", f(1500.0)), ("curve", f(1.5))],
+        "Remap sets the mountains' height; the lowest valleys at the coast start just below the sea.",
     );
     b.wire(warp, 0, sink, 0, "");
-    let erosion = b.add(
-        "erosion",
-        &[
-            ("age", f(150000.0)),
-            ("strength", f(0.9)),
-            ("smoothing", f(0.12)),
-            ("talus", f(40.0)),
-            ("deposition", f(0.3)),
-            ("detail", f(0.9)),
-        ],
-        "Erosion carves the valleys.",
+    let tilt = b.add(
+        "slope_ramp",
+        &[("rise", f(900.0)), ("angle", f(0.0))],
+        "Slope Ramp lifts the land inland, away from the coast on the left.",
     );
-    b.wire(sink, 0, erosion, 0, "");
-    let (_, blend) = fine_detail(b, erosion, 200.0, 8.0);
+    let land = b.add("blend", &[("mode", e("add"))], "");
+    b.wire(sink, 0, land, 0, "");
+    b.wire(tilt, 0, land, 1, "");
+    let course = b.add_below(
+        "path",
+        &[
+            (
+                tir_core::PATHS_PARAM,
+                winding_course(9000.0, 0.0, 500.0, 1.5, 300.0),
+            ),
+            ("profile", e("Valley")),
+            ("edge_m", f(900.0)),
+            ("roughness", f(0.4)),
+            ("roughness_size_m", f(800.0)),
+            ("seed", ParamValue::Int(3)),
+        ],
+        "A Path draws the main fjord, from the mountains down to the sea.",
+    );
+    let floor = b.add(
+        "remap",
+        &[("low", f(-200.0)), ("high", f(500.0)), ("curve", f(1.0))],
+        "Remap turns the same tilt into the floor of the old river valley: just below the sea at the coast, rising inland.",
+    );
+    b.wire(tilt, 0, floor, 0, "");
+    let cut = b.add(
+        "blend",
+        &[("mode", e("min"))],
+        "Along the Path the land drops to that floor: the valley the glacier later followed.",
+    );
+    b.wire(land, 0, cut, 0, "");
+    b.wire(floor, 0, cut, 1, "");
+    b.wire(course, 1, cut, 2, "The Path's mask says where.");
+    let uplift = b.add_below(
+        "uplift",
+        &[("rate", f(600.0)), ("hardness", f(0.5))],
+        "Uplift: the mountains rise slowly, fastest where they are highest.",
+    );
+    b.wire(cut, 0, uplift, 0, "");
+    let landscape = b.add(
+        "landscape_erosion",
+        &[
+            ("age", f(1000000.0)),
+            ("strength", f(1.0)),
+            ("smoothing", f(0.3)),
+            ("talus", f(38.0)),
+            ("detail", f(0.15)),
+            ("edge", e("fixed")),
+        ],
+        "Landscape Erosion: before the ice ages, rivers cut branching valleys down to the sea.",
+    );
+    b.wire(cut, 0, landscape, 0, "");
+    b.wire(uplift, 0, landscape, 1, "");
+    b.wire(uplift, 1, landscape, 2, "");
+    let ice = b.add(
+        "glacial_carve",
+        &[
+            (
+                tir_core::PATHS_PARAM,
+                winding_course(9000.0, 0.0, 500.0, 1.5, 300.0),
+            ),
+            ("width", f(1200.0)),
+            ("depth", f(500.0)),
+            ("overdeepening", f(0.2)),
+            ("seed", ParamValue::Int(4)),
+        ],
+        "Glacial Carve: a glacier ground the main valley into a deep U-shaped trough, far below today's sea level.",
+    );
+    b.wire(landscape, 0, ice, 0, "");
+    let scree = b.add(
+        "thermal_erode",
+        &[("angle", f(40.0)), ("age", f(500.0)), ("rate", f(0.5))],
+        "Thermal Erode: rock falls from the steep trough walls and settles as scree.",
+    );
+    b.wire(ice, 0, scree, 0, "");
+    let (_, blend) = fine_detail(b, scree, 120.0, 4.0);
     let rivers = b.add(
         "rivers",
         &[
             ("min_area", f(2.0)),
-            ("width", f(60.0)),
-            ("depth", f(25.0)),
-            ("valley", f(0.8)),
+            ("width", f(25.0)),
+            ("depth", f(2.0)),
+            ("valley", f(0.3)),
+            ("fill", f(0.8)),
+            ("lake_depth", f(30.0)),
+            ("guide_width", f(600.0)),
+            ("guide_strength", f(1.0)),
         ],
-        "Rivers with a very wide flat floor: the glacier's U-shaped trough.",
+        "Rivers run down the valleys into the fjord. Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.",
     );
-    b.wire(blend, 0, rivers, 0, "Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.");
+    b.wire(blend, 0, rivers, 0, "");
+    b.wire(
+        course,
+        1,
+        rivers,
+        1,
+        "The Path's mask leads the main river.",
+    );
     let sea = b.add(
         "sea",
         &[("level", f(0.0)), ("shore", f(12.0))],
-        "The sea fills the troughs.",
+        "The sea floods the trough: a fjord.",
     );
     b.wire(rivers, 0, sea, 0, "");
     b.wire(rivers, 1, sea, 1, "River water joins the sea.");
-    colour_from(
-        b,
-        rivers,
-        erosion,
-        "alpine",
-        1000.0,
-        0.0,
+    let colour = b.add(
+        "surface_colour",
+        &[
+            ("biome", e("alpine")),
+            ("snow_line", f(1000.0)),
+            ("sea_level", f(0.0)),
+        ],
         "Alpine colours, snow above 1000 m.",
+    );
+    b.wire(rivers, 0, colour, 0, "");
+    b.wire(
+        landscape,
+        1,
+        colour,
+        1,
+        "The flow map darkens the river channels.",
+    );
+    b.wire(
+        scree,
+        1,
+        colour,
+        2,
+        "The scree map colours the loose rock under the walls.",
     );
     b.output(rivers, "");
     b.promote(
-        sink,
-        "low",
+        ice,
+        "depth",
         "Sea depth",
-        -900.0,
-        -50.0,
+        200.0,
+        1200.0,
         Unit::Metres,
-        "How far the valley floors sit below the sea.",
+        "How deep the glacier cut the fjord: the deeper, the further the sea reaches inland.",
     );
     b.promote(
-        ridges,
-        "height",
+        sink,
+        "high",
         "Mountain height",
         600.0,
         3500.0,
@@ -2218,30 +2310,30 @@ fn fjord_coast(b: &mut Builder) -> Vec<(String, Lesson)> {
         "Height of the ridges.",
     );
     b.promote(
-        erosion,
+        landscape,
         "age",
         "Weathering",
-        0.0,
-        400000.0,
+        100000.0,
+        2000000.0,
         Unit::Years,
-        "How long rain and ice have worked.",
+        "How long rivers cut the valleys before the ice came.",
     );
     b.pattern(ridges);
     short_lessons(
         "Fjord Coast",
-        "What will happen if you bypass Remap?",
+        "What will happen if you bypass Glacial Carve?",
         &[
-            "The sea drains away: nothing sits below 0 m any more",
+            "The sea leaves the valley: only a river valley is left above the sea",
             "The mountains get sharper",
             "The snow line rises",
         ],
-        "Remap is what sinks the valley floors under the sea.",
-        sink,
+        "The glacier dug the trough far below sea level; when the ice melted, the sea flowed in.",
+        ice,
         (
-            ridges,
-            "height",
+            sink,
+            "high",
             "Raise the mountains to 2500 m or more.",
-            "Mountain height is the Height on Ridged Noise.",
+            "Mountain height is the New highest on the Remap after Warp.",
             2500.0,
             2600.0,
         ),

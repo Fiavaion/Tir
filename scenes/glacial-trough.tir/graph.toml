@@ -1,5 +1,5 @@
-next_id = 9
-output = 7
+next_id = 18
+output = 16
 
 [[nodes]]
 id = 1
@@ -28,62 +28,160 @@ type = "remap"
 pos = [40.0, 540.0]
 
 [nodes.params]
-low = 200
-high = 1900
-curve = 1.0
+low = 900
+high = 2300
+curve = 1.5
 
 [[nodes]]
 id = 4
-type = "erosion"
+type = "slope_ramp"
 pos = [300.0, 100.0]
 
 [nodes.params]
-age = 150000
-strength = 0.8
-smoothing = 0.12
-talus = 42
-deposition = 0.3
-detail = 0.9
+rise = 600
+angle = 153
 
 [[nodes]]
 id = 5
-type = "fractal_noise"
-pos = [300.0, 320.0]
-
-[nodes.params]
-height = 8
-octaves = 4
-scale = 200
-seed = 31
-
-[[nodes]]
-id = 6
 type = "blend"
-pos = [300.0, 540.0]
+pos = [300.0, 320.0]
 
 [nodes.params]
 mode = "add"
 
 [[nodes]]
+id = 6
+type = "path"
+pos = [300.0, 540.0]
+
+[nodes.params]
+profile = "Valley"
+edge_m = 450
+roughness = 0.4
+roughness_size_m = 800
+wander_m = 0.0
+seed = 3
+
+[[nodes.params.paths.path]]
+name = "Glacier"
+points = "-267.1,7036.5,100,100 5.5,6897.8,100,100 291.8,6785.7,100,100 578,6673.4,100,100 862.3,6557.5,100,100 1144.4,6437.2,100,100 1424.8,6313.6,100,100 1704.8,6189.3,100,100 1985.5,6066.2,100,100 2266.9,5944.7,100,100 2540.3,5807.3,100,100 2808.8,5660.4,100,100 3072.5,5504.1,100,100 3329.2,5334.2,100,100 3577.7,5148.2,100,100 3818,4946.1,100,100 4051.4,4730.6,100,100 4280.7,4507.1,100,100 4509.8,4283.2,100,100 4743.3,4067.7,100,100 4985.8,3870,100,100 5241.5,3698,100,100 5513.3,3557.6,100,100 5802.7,3451.6,100,100 6109.1,3379,100,100 6430.3,3335.1,100,100 6763.5,3314.9,100,100 7097.2,3295.6,100,100 7414.7,3244.6,100,100 7712.8,3155.5,100,100 7991.2,3028.1,100,100 8253,2868.2,100,100 8503.3,2685.7,100,100 8748.6,2493.3,100,100 8995.2,2303.6,100,100 9267.1,2163.5,100,100"
+
+[[nodes]]
 id = 7
-type = "rivers"
+type = "remap"
 pos = [560.0, 100.0]
 
 [nodes.params]
-min_area = 12
-width = 500
-depth = 100
-valley = 1.0
-fill = 0.1
+low = 500
+high = 1100
+curve = 1.0
 
 [[nodes]]
 id = 8
-type = "surface_colour"
+type = "blend"
 pos = [560.0, 320.0]
 
 [nodes.params]
+mode = "min"
+
+[[nodes]]
+id = 9
+type = "fill_sinks"
+pos = [560.0, 540.0]
+
+[nodes.params]
+max_depth = 9000
+
+[[nodes]]
+id = 10
+type = "uplift"
+pos = [820.0, 100.0]
+
+[nodes.params]
+rate = 800
+hardness = 0.5
+
+[[nodes]]
+id = 11
+type = "landscape_erosion"
+pos = [820.0, 320.0]
+
+[nodes.params]
+age = 1000000
+strength = 1.0
+smoothing = 0.3
+talus = 38
+detail = 0.15
+edge = "outlets"
+
+[[nodes]]
+id = 12
+type = "glacial_carve"
+pos = [820.0, 540.0]
+
+[nodes.params]
+width = 1400
+depth = 400
+overdeepening = 0.15
+hanging = true
+seed = 4
+
+[[nodes.params.paths.path]]
+name = "Glacier"
+points = "-267.1,7036.5,100,100 5.5,6897.8,100,100 291.8,6785.7,100,100 578,6673.4,100,100 862.3,6557.5,100,100 1144.4,6437.2,100,100 1424.8,6313.6,100,100 1704.8,6189.3,100,100 1985.5,6066.2,100,100 2266.9,5944.7,100,100 2540.3,5807.3,100,100 2808.8,5660.4,100,100 3072.5,5504.1,100,100 3329.2,5334.2,100,100 3577.7,5148.2,100,100 3818,4946.1,100,100 4051.4,4730.6,100,100 4280.7,4507.1,100,100 4509.8,4283.2,100,100 4743.3,4067.7,100,100 4985.8,3870,100,100 5241.5,3698,100,100 5513.3,3557.6,100,100 5802.7,3451.6,100,100 6109.1,3379,100,100 6430.3,3335.1,100,100 6763.5,3314.9,100,100 7097.2,3295.6,100,100 7414.7,3244.6,100,100 7712.8,3155.5,100,100 7991.2,3028.1,100,100 8253,2868.2,100,100 8503.3,2685.7,100,100 8748.6,2493.3,100,100 8995.2,2303.6,100,100 9267.1,2163.5,100,100"
+
+[[nodes]]
+id = 13
+type = "thermal_erode"
+pos = [1080.0, 100.0]
+
+[nodes.params]
+angle = 40
+age = 500
+rate = 0.5
+
+[[nodes]]
+id = 14
+type = "fractal_noise"
+pos = [1080.0, 320.0]
+
+[nodes.params]
+height = 5
+octaves = 4
+scale = 120
+seed = 31
+
+[[nodes]]
+id = 15
+type = "blend"
+pos = [1080.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 16
+type = "rivers"
+pos = [1340.0, 100.0]
+
+[nodes.params]
+min_area = 4
+width = 30
+depth = 2
+valley = 0.3
+fill = 0.8
+lake_depth = 40
+guide_width = 600
+guide_strength = 1.0
+
+[[nodes]]
+id = 17
+type = "surface_colour"
+pos = [1340.0, 320.0]
+
+[nodes.params]
 biome = "alpine"
-snow_line = 1500
+snow_line = 1800
 variation = 1.0
 
 [[wires]]
@@ -107,7 +205,7 @@ pin = 0
 node = 3
 pin = 0
 [wires.to]
-node = 4
+node = 5
 pin = 0
 
 [[wires]]
@@ -115,12 +213,12 @@ pin = 0
 node = 4
 pin = 0
 [wires.to]
-node = 6
-pin = 0
+node = 5
+pin = 1
 
 [[wires]]
 [wires.from]
-node = 6
+node = 4
 pin = 0
 [wires.to]
 node = 7
@@ -131,8 +229,8 @@ pin = 0
 node = 5
 pin = 0
 [wires.to]
-node = 6
-pin = 1
+node = 8
+pin = 0
 
 [[wires]]
 [wires.from]
@@ -140,20 +238,124 @@ node = 7
 pin = 0
 [wires.to]
 node = 8
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 1
+[wires.to]
+node = 8
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 10
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 4
-pin = 1
-[wires.to]
 node = 8
+pin = 0
+[wires.to]
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 11
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 4
-pin = 3
+node = 10
+pin = 1
 [wires.to]
-node = 8
+node = 11
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 12
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 0
+[wires.to]
+node = 13
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 0
+[wires.to]
+node = 15
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 14
+pin = 0
+[wires.to]
+node = 15
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 15
+pin = 0
+[wires.to]
+node = 16
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 1
+[wires.to]
+node = 16
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 16
+pin = 0
+[wires.to]
+node = 17
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 1
+[wires.to]
+node = 17
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 1
+[wires.to]
+node = 17
 pin = 2

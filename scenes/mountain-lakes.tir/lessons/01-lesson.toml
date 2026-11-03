@@ -2,9 +2,9 @@ title = "Mountain Lakes: hollows left by ice"
 
 [[steps]]
 kind = "predict"
-prompt = "What will happen if you bypass the Sea node that holds the lakes?"
+prompt = "What will happen if you bypass Glacial Carve, the ice that once filled these valleys?"
 options = [
-    "The lakes vanish and leave dry hollows in the valley floors",
+    "The lakes vanish and the valleys narrow into V-shaped river valleys",
     "The mountains sink",
     "The snow melts",
 ]
@@ -13,7 +13,7 @@ explain = "Glaciers scoop rock basins out of valley floors and leave ridges of d
 
 [steps.action]
 op = "set_bypass"
-node = 7
+node = 8
 old = false
 new = true
 
