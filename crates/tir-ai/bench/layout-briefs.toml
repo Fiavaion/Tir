@@ -1,5 +1,5 @@
-# Layout and material briefs for `tir ai-bench`. Each is run once per provider and model from an
-# empty project, and the cooked result is checked. The checks are honest proxies on a coarse
+# Layout and material briefs for `tir ai-bench`. Each is run `--repeats` times (default once) per
+# provider and model from an empty project, and the cooked result is checked. The checks are honest proxies on a coarse
 # cook, not a judge of beauty; see crates/tir-ai/src/bench.rs for what each kind measures.
 #
 # Every brief also gets the universal checks (plan_valid, cook_ok, output_height, no_dangling).
@@ -121,4 +121,134 @@ text = "Green hills everywhere, except a black and red lava field in the north-e
 checks = [
   { kind = "colour_warm", region = "ne", min = 0.08 },
   { kind = "colour_region_differs", region = "ne", vs = "sw", min = 0.15 },
+]
+
+# ---------------------------------------------------------------------------------------
+# Second set (3 Nov): placement by compass side and quadrant, several features at once,
+# materials in regions, water bodies, and scale words. Regions: ne/nw/se/sw are 40 % corner
+# squares, north/south/east/west thirds, centre a disc of radius 0.12, frame the outer 15 %.
+# New kinds: region_higher (mirror of region_lower), relief_m (absolute metres, 2nd..98th
+# percentile, for "massive"/"small"), high_fraction (share of the map above half the relief),
+# colour_white (snow-like pixels), and peak_at also takes ne/nw/se/sw/centre.
+
+[[brief]]
+id = "volcano-nw-lake-se"
+text = "A tall volcano in the north-west corner of the map and a lake in the south-east corner."
+checks = [
+  { kind = "peak_at", side = "nw" },
+  { kind = "region_lower", region = "se", vs = "all", min = 0.10 },
+  { kind = "has_node", any = ["sea", "fill_sinks", "rivers"] },
+]
+
+[[brief]]
+id = "hills-south-plains-north"
+text = "Rolling hills across the southern part of the map, and flat grassland plains in the north."
+checks = [
+  { kind = "region_higher", region = "south", vs = "north", min = 0.15 },
+  { kind = "rougher", region = "south", vs = "north", ratio = 1.5 },
+]
+
+[[brief]]
+id = "massive-range-west"
+text = "A massive mountain range along the west edge, about two kilometres high, falling away to lowlands in the east."
+# 1800 m, not 2000: the 2nd..98th percentile range clips the highest summits of a range
+# that does reach 2 km. Noted, not hidden.
+checks = [
+  { kind = "side_lower", side = "east", min = 0.30 },
+  { kind = "relief_m", min = 1800.0 },
+]
+
+[[brief]]
+id = "small-hills"
+text = "Small, gentle hills everywhere, nothing taller than about two hundred metres."
+checks = [
+  { kind = "relief_m", max = 250.0 },
+]
+
+[[brief]]
+id = "twin-peaks-ne-sw"
+text = "Two separate mountains: one in the north-east corner and one in the south-west corner, with low ground elsewhere."
+checks = [
+  { kind = "region_higher", region = "ne", vs = "se", min = 0.20 },
+  { kind = "region_higher", region = "sw", vs = "nw", min = 0.20 },
+]
+
+[[brief]]
+id = "bay-east"
+text = "A coastline where the sea fills a wide bay cut into the east side of the map, with land on the other three sides."
+checks = [
+  { kind = "side_lower", side = "east", min = 0.20 },
+  { kind = "has_node", any = ["sea"] },
+]
+
+[[brief]]
+id = "plateau-massive"
+text = "A massive high plateau covering most of the map, with cliffs dropping to a narrow lowland strip around the edges."
+checks = [
+  { kind = "high_fraction", min = 0.45 },
+  { kind = "centre_higher", min = 0.30 },
+]
+
+[[brief]]
+id = "small-hill-centre"
+text = "A single small hill in the middle of a flat plain."
+checks = [
+  { kind = "centre_higher", min = 0.30 },
+  { kind = "high_fraction", max = 0.15 },
+]
+
+[[brief]]
+id = "snow-north-only"
+text = "Mountains across the whole map, with snow on the peaks in the northern part only; the southern mountains are bare rock."
+checks = [
+  { kind = "colour_white", region = "north", min = 0.10, vs = "south", max = 0.05 },
+]
+
+[[brief]]
+id = "desert-west-forest-east"
+text = "Sandy desert in the western half of the map and green forested hills in the eastern half."
+# colour_warm 0.05 is low on purpose: pale sand is only slightly redder than it is green.
+checks = [
+  { kind = "colour_region_differs", region = "west", vs = "east", min = 0.15 },
+  { kind = "colour_warm", region = "west", min = 0.05 },
+]
+
+[[brief]]
+id = "river-west-east"
+text = "A river crossing the map from west to east through a long valley between hills."
+checks = [
+  { kind = "band_lower", axis = "y", stat = "min", min = 0.10, continuity = 0.7 },
+  { kind = "has_node", any = ["rivers"] },
+]
+
+[[brief]]
+id = "lake-centre-mountains"
+text = "A large lake in the centre of the map, ringed by mountains."
+checks = [
+  { kind = "region_lower", region = "centre", vs = "frame", min = 0.20 },
+  { kind = "has_node", any = ["sea", "fill_sinks", "rivers"] },
+]
+
+[[brief]]
+id = "canyon-north-south"
+text = "A deep, narrow canyon running north to south through the middle of a high plateau."
+checks = [
+  { kind = "band_lower", axis = "x", stat = "min", min = 0.15, continuity = 0.8 },
+]
+
+[[brief]]
+id = "islands-south"
+text = "A chain of small islands along the southern part of the map, with open sea everywhere else."
+checks = [
+  { kind = "region_higher", region = "south", vs = "north", min = 0.15 },
+  { kind = "high_fraction", max = 0.35 },
+  { kind = "has_node", any = ["sea"] },
+]
+
+[[brief]]
+id = "ridge-diagonal"
+text = "One long mountain ridge running diagonally from the south-west corner to the north-east corner."
+checks = [
+  { kind = "region_higher", region = "ne", vs = "nw", min = 0.15 },
+  { kind = "region_higher", region = "sw", vs = "se", min = 0.15 },
 ]

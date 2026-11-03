@@ -2,7 +2,9 @@
 //! vision model, and when the picture does not match the request run exactly one correction
 //! round, then look once more for the final verdict.
 
-use crate::{ChatMessage, Job, Plan, Provider, Reply, describe, plan_round, system_prompt_with};
+use crate::{
+    ChatMessage, Job, Plan, PlanFormat, Provider, Reply, describe, plan_round, system_prompt_for,
+};
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use std::time::Instant;
@@ -99,7 +101,9 @@ fn apply_all(graph: &Graph, actions: &[Action]) -> Result<Graph> {
 
 /// Plan, then look and correct at most once. Without an eye or a renderer this is just the
 /// planning round. Rendering or looking failures never fail the request: the plan stands and
-/// a note says why there is no verdict.
+/// a note says why there is no verdict. `format` is the reply shape the prompt teaches
+/// (Edits or Graph, already resolved); `examples` must be in the same shape.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     planner: &dyn Provider,
     eye: Option<&dyn Provider>,
@@ -108,6 +112,7 @@ pub fn run(
     job: &Job,
     examples: &str,
     history: &[ChatMessage],
+    format: PlanFormat,
 ) -> Result<Outcome> {
     let mut notes = Vec::new();
     let mut timings = Vec::new();
@@ -123,13 +128,14 @@ pub fn run(
         .map(|m| m.content.clone())
         .unwrap_or_default();
     let system_for = |g: &Graph| {
-        system_prompt_with(
+        system_prompt_for(
             job.registry,
             g,
             job.extent_m,
             job.height_range,
             job.teaching,
             examples,
+            format,
         )
     };
 
@@ -154,10 +160,10 @@ pub fn run(
     let (reply, plan) = plan_round(
         planner,
         &system_for(job.graph),
-        job.registry,
+        job,
         job.graph,
-        job.height_range,
         &hist,
+        format,
     )?;
     lap("plan", &mut timings);
     let (Some(eye), Some(render)) = (eye, render) else {
@@ -230,8 +236,13 @@ pub fn run(
     again.push(ChatMessage::assistant(
         serde_json::to_string(&reply).unwrap_or_default(),
     ));
+    let reply_with = if format == PlanFormat::Graph {
+        "Reply with JSON giving the whole graph with the fix (the current graph unchanged if you think it is right)."
+    } else {
+        "Reply with JSON listing only the further edits that fix this (an empty list if you think it is right)."
+    };
     let mut ask = ChatMessage::user(format!(
-        "I rendered the result and looked at it. Verdict: {} What to change: {} The CURRENT GRAPH now includes your edits. Reply with JSON listing only the further edits that fix this (an empty list if you think it is right).",
+        "I rendered the result and looked at it. Verdict: {} What to change: {} The CURRENT GRAPH now includes your changes. {reply_with}",
         v1.verdict,
         if v1.fix.is_empty() {
             "(no suggestion)"
@@ -243,14 +254,7 @@ pub fn run(
         ask = ask.with_png(&png1);
     }
     again.push(ask);
-    let (reply2, plan2) = match plan_round(
-        planner,
-        &system_for(&g1),
-        job.registry,
-        &g1,
-        job.height_range,
-        &again,
-    ) {
+    let (reply2, plan2) = match plan_round(planner, &system_for(&g1), job, &g1, &again, format) {
         Ok(r) => r,
         Err(e) => {
             notes.push(format!("the correction round failed: {e:#}"));
@@ -283,9 +287,11 @@ pub fn run(
     let mut all = plan;
     all.actions.extend(plan2.actions);
     all.warnings.extend(plan2.warnings);
+    all.replies.extend(plan2.replies);
     let reply = Reply {
         say: format!("{} {}", reply.say, reply2.say).trim().to_string(),
         edits: reply.edits.into_iter().chain(reply2.edits).collect(),
+        ..Default::default()
     };
     // Final look: verdict only, no further correction.
     let look = match render(&g2) {

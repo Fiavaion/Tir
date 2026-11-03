@@ -86,24 +86,8 @@ fn attached(graph: &Graph, id: NodeId, result: NodeId) -> bool {
             .any(|w| w.from.node == result || graph.reaches(w.from.node, result))
 }
 
-/// Nodes that do not feed the result: left over from churn. A render overlay (`is_overlay`:
-/// colour, sea) that takes the terrain as input is a legitimate second sink.
-pub fn dangling_nodes(
-    graph: &Graph,
-    result: NodeId,
-    is_overlay: impl Fn(&str) -> bool,
-) -> Vec<NodeId> {
-    graph
-        .nodes
-        .iter()
-        .filter(|(id, n)| {
-            **id != result
-                && !graph.reaches(**id, result)
-                && !(is_overlay(&n.type_id) && attached(graph, **id, result))
-        })
-        .map(|(id, _)| *id)
-        .collect()
-}
+/// Nodes that do not feed the result (the same rule the planner's repair uses).
+pub use crate::repair::dangling_nodes;
 
 // ---------------------------------------------------------------------------------------
 // Geometry
@@ -238,14 +222,14 @@ fn need<T: Copy>(v: Option<T>, what: &str, kind: &str) -> Result<T> {
 fn ge(measured: f32, needed: f32, what: &str) -> (bool, String) {
     (
         measured >= needed,
-        format!("{what} {measured:.2} (needs ≥ {needed:.2})"),
+        format!("{what} {measured:.3} (needs ≥ {needed:.2})"),
     )
 }
 
 fn le(measured: f32, needed: f32, what: &str) -> (bool, String) {
     (
         measured <= needed,
-        format!("{what} {measured:.2} (needs ≤ {needed:.2})"),
+        format!("{what} {measured:.3} (needs ≤ {needed:.2})"),
     )
 }
 
@@ -275,8 +259,36 @@ fn evaluate(
                 },
             ));
         }
-        "colour_region_differs" | "colour_warm" | "snow_aspect" => {
+        "colour_region_differs" | "colour_warm" | "snow_aspect" | "colour_white" => {
             return colour_check(spec, cooked);
+        }
+        // Absolute relief in metres (2nd to 98th percentile), for scale words: "massive"
+        // asks for a minimum, "small" or "gentle" for a maximum. Says nothing about where.
+        "relief_m" => {
+            let mut s = cooked.height.data.clone();
+            if s.is_empty() || s.iter().any(|v| !v.is_finite()) {
+                bail!("the cooked height is empty or has NaN values");
+            }
+            s.sort_by(|a, b| a.total_cmp(b));
+            let r = s[(s.len() * 98 / 100).min(s.len() - 1)] - s[s.len() * 2 / 100];
+            let lo = spec.min.unwrap_or(f32::NEG_INFINITY);
+            let hi = spec.max.unwrap_or(f32::INFINITY);
+            if spec.min.is_none() && spec.max.is_none() {
+                bail!("relief_m needs `min` or `max`");
+            }
+            return Ok((
+                r >= lo && r <= hi,
+                format!(
+                    "relief {r:.0} m (needs {}{}{})",
+                    spec.min.map(|m| format!("≥ {m:.0} m")).unwrap_or_default(),
+                    if spec.min.is_some() && spec.max.is_some() {
+                        " and "
+                    } else {
+                        ""
+                    },
+                    spec.max.map(|m| format!("≤ {m:.0} m")).unwrap_or_default()
+                ),
+            ));
         }
         _ => {}
     }
@@ -347,11 +359,44 @@ fn evaluate(
                     "west" => u < 0.4,
                     "north" => v < 0.4,
                     "south" => v > 0.6,
+                    "ne" | "nw" | "se" | "sw" | "centre" => in_region(side, u, v)?,
                     _ => bail!("unknown side {side}"),
                 };
             Ok((
                 ok,
                 format!("highest point at u={u:.2} v={v:.2} (needs the {side} side)"),
+            ))
+        }
+        // The mirror of region_lower: region stands above vs by at least `min`.
+        "region_higher" => {
+            let region = spec
+                .region
+                .as_deref()
+                .context("region_higher needs `region`")?;
+            let vs = spec.vs.as_deref().unwrap_or("all");
+            let d = n.mean_in(region)? - n.mean_in(vs)?;
+            Ok(ge(
+                d,
+                need(spec.min, "min", kind)?,
+                &format!("{region} above {vs} by"),
+            ))
+        }
+        // Share of the map above half the relief: how much of it the high land covers
+        // ("a massive plateau over most of the map" vs "a small hill"). Blind to where.
+        "high_fraction" => {
+            let f = n.n.iter().filter(|x| **x > 0.5).count() as f32 / n.n.len() as f32;
+            if spec.min.is_none() && spec.max.is_none() {
+                bail!("high_fraction needs `min` or `max`");
+            }
+            let ok = f >= spec.min.unwrap_or(f32::NEG_INFINITY)
+                && f <= spec.max.unwrap_or(f32::INFINITY);
+            Ok((
+                ok,
+                format!(
+                    "share of the map above half the relief {f:.2} (needs {}{})",
+                    spec.min.map(|m| format!("≥ {m:.2} ")).unwrap_or_default(),
+                    spec.max.map(|m| format!("≤ {m:.2}")).unwrap_or_default()
+                ),
             ))
         }
         "region_lower" => {
@@ -609,6 +654,32 @@ fn colour_check(spec: &CheckSpec, cooked: &Cooked) -> Result<(bool, String)> {
                 "redness",
             ))
         }
+        // Share of white (snow-like: every channel over 0.75) pixels in region at least `min`,
+        // and, with `vs` and `max`, at most `max` in vs. White sand or salt pass too.
+        "colour_white" => {
+            let white = |region: &str| -> Result<f32> {
+                let v = colour_values(c, region)?;
+                Ok(
+                    v.iter().filter(|p| p[0].min(p[1]).min(p[2]) > 0.75).count() as f32
+                        / v.len() as f32,
+                )
+            };
+            let region = need(spec.region.as_deref(), "region", kind)?;
+            let a = white(region)?;
+            let (p1, d1) = ge(
+                a,
+                need(spec.min, "min", kind)?,
+                &format!("white share in {region}"),
+            );
+            match (spec.vs.as_deref(), spec.max) {
+                (Some(vs), Some(max)) => {
+                    let b = white(vs)?;
+                    let (p2, d2) = le(b, max, &format!("white share in {vs}"));
+                    Ok((p1 && p2, format!("{d1}; {d2}")))
+                }
+                _ => Ok((p1, d1)),
+            }
+        }
         // Among steep cells (over 15 degrees) the white share on north-facing ones minus that
         // on south-facing ones, and snow must exist (at least 5 % of north-facing cells).
         "snow_aspect" => {
@@ -733,7 +804,7 @@ mod tests {
     #[test]
     fn the_shipped_briefs_parse_and_every_check_kind_is_known() {
         let briefs = layout_briefs().unwrap();
-        assert_eq!(briefs.len(), 15);
+        assert_eq!(briefs.len(), 30);
         assert!(
             briefs
                 .iter()
@@ -757,6 +828,10 @@ mod tests {
             "diag_channel",
             "terraced",
             "rougher",
+            "region_higher",
+            "relief_m",
+            "high_fraction",
+            "colour_white",
         ];
         let mut ids = std::collections::BTreeSet::new();
         for b in &briefs {
@@ -1046,6 +1121,84 @@ mod tests {
         assert!(!run(&s, &h, Some(&snow_on(false))).pass);
         let everywhere = colour(|_, _| [0.95, 0.95, 0.95]);
         assert!(!run(&s, &h, Some(&everywhere)).pass);
+    }
+
+    #[test]
+    fn region_higher_and_quadrant_peaks_place_features_by_corner() {
+        // A peak in the north-east, a second in the south-west.
+        let twin = field(|u, v| {
+            let p = |cu: f32, cv: f32| {
+                1000.0 * (1.0 - ((u - cu).powi(2) + (v - cv).powi(2)).sqrt() * 5.0).max(0.0)
+            };
+            p(0.8, 0.2) + 0.9 * p(0.2, 0.8)
+        });
+        let mut r = spec("region_higher");
+        r.region = Some("ne".into());
+        r.vs = Some("se".into());
+        r.min = Some(0.2);
+        assert!(run(&r, &twin, None).pass, "{:?}", run(&r, &twin, None));
+        r.region = Some("nw".into());
+        assert!(!run(&r, &twin, None).pass);
+        let mut p = spec("peak_at");
+        p.side = Some("ne".into());
+        assert!(run(&p, &twin, None).pass, "{:?}", run(&p, &twin, None));
+        p.side = Some("sw".into());
+        assert!(
+            !run(&p, &twin, None).pass,
+            "the north-east peak is the taller"
+        );
+        p.side = Some("middle".into());
+        assert!(!run(&p, &twin, None).pass);
+    }
+
+    #[test]
+    fn relief_and_high_fraction_judge_scale_words() {
+        let massive = field(|u, _| 2500.0 * u);
+        let small = field(|u, v| 80.0 * (u * 20.0).sin() * (v * 17.0).cos());
+        let mut big = spec("relief_m");
+        big.min = Some(2000.0);
+        assert!(run(&big, &massive, None).pass);
+        assert!(!run(&big, &small, None).pass);
+        let mut low = spec("relief_m");
+        low.max = Some(250.0);
+        assert!(run(&low, &small, None).pass && !run(&low, &massive, None).pass);
+        assert!(
+            !run(&spec("relief_m"), &small, None).pass,
+            "needs min or max"
+        );
+        // A plateau over most of the map against a small central hill.
+        let plateau = field(|u, v| if dist_centre(u, v) < 0.45 { 800.0 } else { 0.0 });
+        let hill = field(|u, v| 300.0 * (1.0 - dist_centre(u, v) * 8.0).max(0.0));
+        let mut wide = spec("high_fraction");
+        wide.min = Some(0.45);
+        assert!(run(&wide, &plateau, None).pass && !run(&wide, &hill, None).pass);
+        let mut narrow = spec("high_fraction");
+        narrow.max = Some(0.15);
+        assert!(run(&narrow, &hill, None).pass && !run(&narrow, &plateau, None).pass);
+    }
+
+    #[test]
+    fn colour_white_finds_snow_in_the_north_only() {
+        let h = field(|u, v| 500.0 * (u * 9.0).sin() * (v * 7.0).cos());
+        let north_snow = colour(|_, v| {
+            if v < 0.33 {
+                [0.95, 0.95, 0.97]
+            } else {
+                [0.45, 0.4, 0.35]
+            }
+        });
+        let everywhere = colour(|_, _| [0.95, 0.95, 0.97]);
+        let mut s = spec("colour_white");
+        s.region = Some("north".into());
+        s.min = Some(0.10);
+        s.vs = Some("south".into());
+        s.max = Some(0.05);
+        assert!(run(&s, &h, Some(&north_snow)).pass);
+        assert!(
+            !run(&s, &h, Some(&everywhere)).pass,
+            "snow in the south too"
+        );
+        assert!(!run(&s, &h, None).pass, "no colour node");
     }
 
     #[test]
