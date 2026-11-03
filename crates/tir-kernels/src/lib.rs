@@ -18,6 +18,22 @@ pub const NOISE_GEN_DIR: &str = concat!(
     include_str!("wgsl/noise_gen_dir.wgsl")
 );
 pub const THERMAL: &str = include_str!("wgsl/thermal.wgsl");
+
+macro_rules! thermal_loose {
+    ($file:literal) => {
+        concat!(
+            include_str!("wgsl/thermal_loose_common.wgsl"),
+            include_str!(concat!("wgsl/", $file))
+        )
+    };
+}
+/// Thermal Erode over hard rock carrying loose debris, with cliff collapse (mirroring
+/// `tir_nodes::simulate::thermal::thermal_run`), each prefixed with the shared header.
+pub const THERMAL_SHARE: &str = thermal_loose!("thermal_share.wgsl");
+pub const THERMAL_GIVE: &str = thermal_loose!("thermal_give.wgsl");
+pub const THERMAL_MOVE: &str = thermal_loose!("thermal_move.wgsl");
+pub const THERMAL_ENVELOPE: &str = thermal_loose!("thermal_envelope.wgsl");
+pub const THERMAL_COLLAPSE: &str = thermal_loose!("thermal_collapse.wgsl");
 pub const HYDRAULIC: [&str; 4] = [
     include_str!("wgsl/hydraulic_0.wgsl"),
     include_str!("wgsl/hydraulic_1.wgsl"),

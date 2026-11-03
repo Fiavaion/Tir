@@ -166,6 +166,89 @@ pub fn thermal(
     })
 }
 
+/// Thermal Erode over hard rock with loose debris and cliff collapse; the CPU reference is
+/// `simulate::thermal::thermal_run`. Binds at most 5 storage buffers per kernel.
+pub fn thermal_loose(
+    ctx: &CookCtx,
+    src: &Field,
+    talus: f32,
+    rate: f32,
+    steps: u32,
+    hardness: &Field,
+    cliff: f32,
+) -> Option<Field> {
+    use crate::simulate::thermal::{COLLAPSE_EVERY, envelope_sweeps};
+    let gpu = tir_hal::gpu(ctx)?;
+    if (src.data.len() as u64) * 4 > max_buffer_bytes(gpu) {
+        return None; // too large for one storage buffer: use the CPU reference
+    }
+    let n = src.data.len();
+    let mut s = Session::new(gpu);
+    let mut a = s.buffer(&src.data);
+    let mut b = s.zeros(n);
+    let hard = s.buffer(&hardness.data);
+    let share = s.zeros(n);
+    let give = s.zeros(n);
+    let loose = s.zeros(n);
+    let env = [s.zeros(n), s.zeros(n)];
+    let params = pack_params(&[
+        U(ctx.w),
+        U(ctx.h),
+        F(talus),
+        F(rate),
+        F(cliff),
+        U(0),
+        U(0),
+        U(0),
+    ]);
+    let sweeps = envelope_sweeps(talus, cliff);
+    let (w, h) = (ctx.w, ctx.h);
+    for step in 0..steps {
+        if ctx.cancel.is_cancelled() {
+            return None;
+        }
+        if step % COLLAPSE_EVERY == 0 {
+            let k = tir_kernels::THERMAL_ENVELOPE;
+            s.dispatch("thermal_envelope", k, w, h, &params, &[&a, &env[0]]);
+            for i in 1..sweeps as usize {
+                let (from, to) = (&env[(i - 1) % 2], &env[i % 2]);
+                s.dispatch("thermal_envelope", k, w, h, &params, &[from, to]);
+            }
+            let last = &env[(sweeps as usize - 1) % 2];
+            let k = tir_kernels::THERMAL_COLLAPSE;
+            s.dispatch("thermal_collapse", k, w, h, &params, &[&a, last, &loose]);
+        }
+        let k = tir_kernels::THERMAL_SHARE;
+        s.dispatch("thermal_share", k, w, h, &params, &[&a, &share]);
+        let k = tir_kernels::THERMAL_GIVE;
+        s.dispatch(
+            "thermal_give",
+            k,
+            w,
+            h,
+            &params,
+            &[&a, &share, &hard, &loose, &give],
+        );
+        let k = tir_kernels::THERMAL_MOVE;
+        s.dispatch(
+            "thermal_move",
+            k,
+            w,
+            h,
+            &params,
+            &[&a, &share, &give, &loose, &b],
+        );
+        std::mem::swap(&mut a, &mut b);
+    }
+    let data = s.read(&a).ok()?;
+    Some(Field {
+        w: src.w,
+        h: src.h,
+        extent: src.extent,
+        data,
+    })
+}
+
 /// Returns (terrain, deposit_acc, flow_acc) in cell units.
 pub fn hydraulic(
     ctx: &CookCtx,
@@ -788,6 +871,46 @@ mod tests {
         let gpu = thermal(&ctx, &src, 0.7, 0.5, 20, None).unwrap();
         let d = max_abs_diff(&cpu.data, &gpu.data);
         assert!(d < 1e-2, "thermal diff {d}");
+    }
+
+    #[test]
+    fn thermal_over_hard_rock_matches_cpu() {
+        let Some(be) = backend() else { return };
+        let cancel = CancelToken::new();
+        let extent = Extent::square(64.0);
+        let ctx = CookCtx {
+            w: 64,
+            h: 64,
+            extent,
+            cancel: &cancel,
+            backend: Some(&be),
+            project_dir: None,
+        };
+        // A hard mesa with a soft notch, over rolling soft ground: debris, slides and collapse.
+        let src = crate::util::from_world(&ctx, |x, y| {
+            ((x * 0.3).sin() + (y * 0.2).cos()) * 5.0
+                + if (20.0..44.0).contains(&x) && (16.0..48.0).contains(&y) {
+                    50.0
+                } else {
+                    0.0
+                }
+        });
+        let hard = crate::util::from_world(&ctx, |x, y| {
+            if (20.0..44.0).contains(&x) && (16.0..48.0).contains(&y) && !(30.0..34.0).contains(&y)
+            {
+                1.0
+            } else {
+                0.2
+            }
+        });
+        let (talus, cliff) = (0.7, 12.0);
+        let cpu =
+            crate::simulate::thermal::thermal_run(&src, talus, 0.5, 40, &hard, cliff, &cancel)
+                .unwrap();
+        let gpu = thermal_loose(&ctx, &src, talus, 0.5, 40, &hard, cliff).unwrap();
+        let d = max_abs_diff(&cpu.data, &gpu.data);
+        assert!(d < 1e-2, "thermal over hard rock diff {d}");
+        assert!(max_abs_diff(&cpu.data, &src.data) > 1.0, "nothing moved");
     }
 
     #[test]
