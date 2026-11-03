@@ -1,5 +1,5 @@
-next_id = 14
-output = 12
+next_id = 13
+output = 11
 
 [[nodes]]
 id = 1
@@ -94,40 +94,33 @@ seed = 5
 
 [[nodes]]
 id = 10
-type = "erosion"
+type = "landscape_erosion"
 pos = [820.0, 100.0]
 
 [nodes.params]
-age = 120000
-strength = 0.6
+age = 100000
+strength = 0.5
 smoothing = 0.1
-talus = 40
-deposition = 0.4
-detail = 0.8
+talus = 50
+detail = 0.5
 
 [[nodes]]
 id = 11
-type = "fractal_noise"
+type = "surface_erosion"
 pos = [820.0, 320.0]
 
 [nodes.params]
-height = 7
-octaves = 4
-scale = 160
-seed = 31
+age = 3000
+strength = 0.3
+spacing = 150
+talus = 50
+deposition = 0.4
+detail = 0.5
 
 [[nodes]]
 id = 12
-type = "blend"
-pos = [820.0, 540.0]
-
-[nodes.params]
-mode = "add"
-
-[[nodes]]
-id = 13
 type = "surface_colour"
-pos = [1080.0, 100.0]
+pos = [820.0, 540.0]
 
 [nodes.params]
 biome = "alpine"
@@ -208,15 +201,31 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 9
-pin = 0
+node = 4
+pin = 1
 [wires.to]
 node = 10
-pin = 1
+pin = 2
 
 [[wires]]
 [wires.from]
 node = 10
+pin = 0
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 11
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 11
 pin = 0
 [wires.to]
 node = 12
@@ -225,31 +234,15 @@ pin = 0
 [[wires]]
 [wires.from]
 node = 11
-pin = 0
+pin = 1
 [wires.to]
 node = 12
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 12
-pin = 0
-[wires.to]
-node = 13
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 10
-pin = 1
-[wires.to]
-node = 13
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 10
+node = 11
 pin = 3
 [wires.to]
-node = 13
+node = 12
 pin = 2

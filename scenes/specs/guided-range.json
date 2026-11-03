@@ -3,56 +3,412 @@
  "description": "Two mountain ranges drawn as paths, meeting at a low pass: ridged peaks to 2300 m that run along the drawn lines, eroded valleys between the spurs, snow on the high crests.",
  "extent": 12000,
  "output": "rivers",
- "camera": {"pitch": 35, "yaw": 120, "distance": 1.0},
- "sun": {"altitude": 28, "azimuth": 300, "haze": 1.0},
+ "camera": {
+  "pitch": 35,
+  "yaw": 120,
+  "distance": 1.0
+ },
+ "sun": {
+  "altitude": 28,
+  "azimuth": 300,
+  "haze": 1.0
+ },
  "nodes": {
-  "lines": ["path", {
-   "profile": "Ridge", "edge_m": 1400, "roughness": 0.55, "roughness_size_m": 900,
-   "falloff_m": 2200, "seed": 3,
-   "paths": [
-    {"name": "West range", "points": [[700, 2000, 2000, 450], [2500, 3300, 2800, 1000], [4300, 4700, 3000, 1150], [5900, 6000, 2200, 600]]},
-    {"name": "North range", "points": [[6300, 6400, 2200, 600], [7500, 7700, 2800, 1100], [9200, 8300, 3000, 950], [11300, 8100, 2000, 400]]}
-   ]}],
-  "ridges": ["ridged_noise", {"scale": 1300, "height": 1400, "octaves": 6, "roughness": 0.5, "stretch": 5, "seed": 12}],
-  "along": ["blend", {"mode": "multiply"}],
-  "range": ["blend", {"mode": "add"}],
-  "hills": ["fractal_noise", {"scale": 3500, "height": 300, "octaves": 5, "seed": 7}],
-  "tilt": ["dome", {"height": 700, "radius": 9000}],
-  "land": ["blend", {"mode": "add"}],
-  "base": ["blend", {"mode": "add"}],
-  "erosion": ["erosion", {"age": 500000, "strength": 0.85, "smoothing": 0.1, "talus": 40, "deposition": 0.3, "detail": 0.9}],
-  "fine": ["fractal_noise", {"height": 8, "octaves": 4, "scale": 200, "seed": 31}],
-  "detail": ["blend", {"mode": "add"}],
-  "rivers": ["rivers", {"min_area": 3, "width": 30, "depth": 8, "valley": 0.3, "fill": 0.85}],
-  "colour": ["surface_colour", {"biome": "alpine", "snow_line": 1750, "variation": 1.0}]
+  "lines": [
+   "path",
+   {
+    "profile": "Ridge",
+    "edge_m": 1400,
+    "roughness": 0.55,
+    "roughness_size_m": 900,
+    "falloff_m": 2200,
+    "seed": 3,
+    "paths": [
+     {
+      "name": "West range",
+      "points": [
+       [
+        700,
+        2000,
+        2000,
+        450
+       ],
+       [
+        2500,
+        3300,
+        2800,
+        1000
+       ],
+       [
+        4300,
+        4700,
+        3000,
+        1150
+       ],
+       [
+        5900,
+        6000,
+        2200,
+        600
+       ]
+      ]
+     },
+     {
+      "name": "North range",
+      "points": [
+       [
+        6300,
+        6400,
+        2200,
+        600
+       ],
+       [
+        7500,
+        7700,
+        2800,
+        1100
+       ],
+       [
+        9200,
+        8300,
+        3000,
+        950
+       ],
+       [
+        11300,
+        8100,
+        2000,
+        400
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "ridges": [
+   "ridged_noise",
+   {
+    "scale": 1300,
+    "height": 1400,
+    "octaves": 6,
+    "roughness": 0.5,
+    "stretch": 5,
+    "seed": 12
+   }
+  ],
+  "along": [
+   "blend",
+   {
+    "mode": "multiply"
+   }
+  ],
+  "range": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "hills": [
+   "fractal_noise",
+   {
+    "scale": 3500,
+    "height": 300,
+    "octaves": 5,
+    "seed": 7
+   }
+  ],
+  "tilt": [
+   "dome",
+   {
+    "height": 700,
+    "radius": 9000
+   }
+  ],
+  "land": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "base": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "uplift": [
+   "uplift",
+   {
+    "rate": 500,
+    "hardness": 0.3
+   }
+  ],
+  "erosion": [
+   "landscape_erosion",
+   {
+    "age": 300000,
+    "strength": 0.8,
+    "smoothing": 0.05,
+    "talus": 45,
+    "detail": 0.4
+   }
+  ],
+  "glacier": [
+   "glacial_carve",
+   {
+    "width": 1200,
+    "depth": 120,
+    "threshold": 2200,
+    "overdeepening": 0.1
+   }
+  ],
+  "surface": [
+   "thermal_erode",
+   {
+    "angle": 40,
+    "age": 2000,
+    "rate": 0.5
+   }
+  ],
+  "rivers": [
+   "rivers",
+   {
+    "min_area": 3,
+    "width": 30,
+    "depth": 8,
+    "valley": 0.3,
+    "fill": 0.85,
+    "lake_depth": 0
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "alpine",
+    "snow_line": 1750,
+    "variation": 1.0
+   }
+  ]
  },
  "wires": [
-  ["lines", 2, "ridges", 0],
-  ["ridges", 0, "along", 0],
-  ["lines", 0, "along", 1],
-  ["lines", 0, "range", 0],
-  ["along", 0, "range", 1],
-  ["range", 0, "base", 0],
-  ["hills", 0, "land", 0],
-  ["tilt", 0, "land", 1],
-  ["land", 0, "base", 1],
-  ["base", 0, "erosion", 0],
-  ["erosion", 0, "detail", 0],
-  ["fine", 0, "detail", 1],
-  ["detail", 0, "rivers", 0],
-  ["rivers", 0, "colour", 0],
-  ["erosion", 1, "colour", 1],
-  ["erosion", 3, "colour", 2]
+  [
+   "lines",
+   2,
+   "ridges",
+   0
+  ],
+  [
+   "ridges",
+   0,
+   "along",
+   0
+  ],
+  [
+   "lines",
+   0,
+   "along",
+   1
+  ],
+  [
+   "lines",
+   0,
+   "range",
+   0
+  ],
+  [
+   "along",
+   0,
+   "range",
+   1
+  ],
+  [
+   "range",
+   0,
+   "base",
+   0
+  ],
+  [
+   "hills",
+   0,
+   "land",
+   0
+  ],
+  [
+   "tilt",
+   0,
+   "land",
+   1
+  ],
+  [
+   "land",
+   0,
+   "base",
+   1
+  ],
+  [
+   "base",
+   0,
+   "uplift",
+   0
+  ],
+  [
+   "base",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "uplift",
+   0,
+   "erosion",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "erosion",
+   2
+  ],
+  [
+   "erosion",
+   0,
+   "glacier",
+   0
+  ],
+  [
+   "glacier",
+   0,
+   "surface",
+   0
+  ],
+  [
+   "surface",
+   0,
+   "rivers",
+   0
+  ],
+  [
+   "rivers",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "surface",
+   1,
+   "colour",
+   2
+  ],
+  [
+   "erosion",
+   2,
+   "colour",
+   3
+  ]
  ],
  "promoted": [
-  {"node": "ridges", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."},
-  {"node": "ridges", "param": "height", "label": "Peak height", "min": 300, "max": 2000, "unit": "Metres", "help": "How high the ridged peaks rise above the drawn crest lines."},
-  {"node": "lines", "param": "falloff_m", "label": "Direction reach", "min": 0, "max": 6000, "unit": "Metres", "help": "How far beside the drawn lines the peaks still line up with them."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 100000, "max": 1500000, "unit": "Years", "help": "How long rivers and frost have worked on the ranges."},
-  {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 1000, "max": 3500, "unit": "Metres", "help": "Snow lies above this height."}
+  {
+   "node": "ridges",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  },
+  {
+   "node": "ridges",
+   "param": "height",
+   "label": "Peak height",
+   "min": 300,
+   "max": 2000,
+   "unit": "Metres",
+   "help": "How high the ridged peaks rise above the drawn crest lines."
+  },
+  {
+   "node": "lines",
+   "param": "falloff_m",
+   "label": "Direction reach",
+   "min": 0,
+   "max": 6000,
+   "unit": "Metres",
+   "help": "How far beside the drawn lines the peaks still line up with them."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 100000,
+   "max": 1500000,
+   "unit": "Years",
+   "help": "How long rivers and frost have worked on the ranges."
+  },
+  {
+   "node": "colour",
+   "param": "snow_line",
+   "label": "Snow line",
+   "min": 1000,
+   "max": 3500,
+   "unit": "Metres",
+   "help": "Snow lies above this height."
+  }
  ],
- "lesson": {"title": "Guided Range: telling the land which way to run", "steps": [
-  {"kind": "modify", "prompt": "Long, narrow ridges are typical of folded mountains such as the Jura or the Zagros. Stretch the peaks further along the lines: set Stretch on the Ridged Noise to 8 or more.", "hints": ["Stretch is on the Ridged Noise node.", "Drag it to 8."], "check": ["ridges", "stretch", 8, null], "solution": 8},
-  {"kind": "modify", "prompt": "The two ranges meet at a low pass. Let the lines steer the land farther out to the sides: raise Direction reach on the Path to 4000 m or more.", "hints": ["Direction reach is on the Path node.", "Drag it to 4000 m."], "check": ["lines", "falloff_m", 4000, null], "solution": 4000},
-  {"kind": "predict", "prompt": "The Ridged Noise gets its Direction from the Path, so its crests are stretched along the lines you drew. What happens if you disconnect that Direction wire?", "options": ["The peaks become a jumble of short ridges pointing every way, though the ranges still follow the lines", "The ranges disappear", "The mountains become twice as high"], "answer": 0, "explain": "The Path's Height still raises the ranges along the lines, but without its Direction the ridged noise has no preferred way to run, so the crests and valleys inside the ranges point in every direction. Real ranges are folded and faulted along their length, which is why their ridges and valleys run with the range.", "disconnect": ["lines", 2, "ridges", 0]}]}
+ "lesson": {
+  "title": "Guided Range: telling the land which way to run",
+  "steps": [
+   {
+    "kind": "modify",
+    "prompt": "Long, narrow ridges are typical of folded mountains such as the Jura or the Zagros. Stretch the peaks further along the lines: set Stretch on the Ridged Noise to 8 or more.",
+    "hints": [
+     "Stretch is on the Ridged Noise node.",
+     "Drag it to 8."
+    ],
+    "check": [
+     "ridges",
+     "stretch",
+     8,
+     null
+    ],
+    "solution": 8
+   },
+   {
+    "kind": "modify",
+    "prompt": "The two ranges meet at a low pass. Let the lines steer the land farther out to the sides: raise Direction reach on the Path to 4000 m or more.",
+    "hints": [
+     "Direction reach is on the Path node.",
+     "Drag it to 4000 m."
+    ],
+    "check": [
+     "lines",
+     "falloff_m",
+     4000,
+     null
+    ],
+    "solution": 4000
+   },
+   {
+    "kind": "predict",
+    "prompt": "The Ridged Noise gets its Direction from the Path, so its crests are stretched along the lines you drew. What happens if you disconnect that Direction wire?",
+    "options": [
+     "The peaks become a jumble of short ridges pointing every way, though the ranges still follow the lines",
+     "The ranges disappear",
+     "The mountains become twice as high"
+    ],
+    "answer": 0,
+    "explain": "The Path's Height still raises the ranges along the lines, but without its Direction the ridged noise has no preferred way to run, so the crests and valleys inside the ranges point in every direction. Real ranges are folded and faulted along their length, which is why their ridges and valleys run with the range.",
+    "disconnect": [
+     "lines",
+     2,
+     "ridges",
+     0
+    ]
+   }
+  ]
+ }
 }

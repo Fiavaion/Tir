@@ -2,21 +2,21 @@ title = "Alpine Massif: how a range drains"
 
 [[steps]]
 kind = "modify"
-prompt = "Older ranges have deeper, wider valleys and lower, rounder ridges. Let the rivers work for twice as long: Erosion age 1 000 000 years or more."
+prompt = "Ranges that have been rising and wearing down for longer have deeper, longer valleys reaching further into the peaks. Let the rivers work for twice as long: Erosion age 2 000 000 years."
 hints = [
-    "Erosion age is the Age on the Erosion node.",
-    "Drag it to 1 000 000.",
+    "Erosion age is the Duration on the Landscape Erosion node.",
+    "Drag it to 2 000 000.",
 ]
 
 [steps.check]
-node = 6
+node = 7
 param = "age"
-min = 1000000.0
+min = 2000000.0
 
 [steps.solution]
-node = 6
+node = 7
 param = "age"
-value = 1000000.0
+value = 2000000.0
 
 [[steps]]
 kind = "modify"
@@ -26,12 +26,12 @@ hints = [
 ]
 
 [steps.check]
-node = 10
+node = 11
 param = "snow_line"
 min = 2600.0
 
 [steps.solution]
-node = 10
+node = 11
 param = "snow_line"
 value = 2700.0
 

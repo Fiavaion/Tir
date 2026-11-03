@@ -13,7 +13,7 @@ explain = "Nunatak is a Greenlandic word for a peak standing out of the ice. Whe
 
 [steps.action]
 op = "set_param"
-node = 7
+node = 8
 name = "snow_line"
 old = 500
 new = 2500.0

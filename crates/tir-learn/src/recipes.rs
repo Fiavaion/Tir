@@ -1004,7 +1004,7 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
     let ridges = b.add(
         "ridged_noise",
         &[
-            ("scale", f(4000.0)),
+            ("scale", f(2800.0)),
             ("height", f(2000.0)),
             ("octaves", ParamValue::Int(7)),
             ("roughness", f(0.5)),
@@ -1017,39 +1017,115 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
         "Warp bends the ridges into curves.",
     );
     b.wire(ridges, 0, warp, 0, "");
-    let erosion = b.add(
-        "erosion",
-        &[
-            ("age", f(100000.0)),
-            ("strength", f(0.9)),
-            ("smoothing", f(0.1)),
-            ("talus", f(38.0)),
-            ("deposition", f(0.4)),
-            ("detail", f(1.0)),
-        ],
-        "Erosion carves a branching valley network between the ridges: this is what makes mountains look real.",
+    let remap = b.add(
+        "remap",
+        &[("low", f(200.0)), ("high", f(2200.0)), ("curve", f(1.0))],
+        "Remap sets the valley floors and the ridge tops to real heights.",
     );
-    b.wire(warp, 0, erosion, 0, "");
-    let (_, blend) = fine_detail(b, erosion, 200.0, 8.0);
+    b.wire(warp, 0, remap, 0, "");
+    let dome = b.add_below(
+        "dome",
+        &[("height", f(1300.0)), ("radius", f(5500.0))],
+        "A broad dome lifts the middle of the range, so its valleys fall outwards to the edges.",
+    );
+    let base = b.add(
+        "blend",
+        &[("mode", e("add"))],
+        "Add the dome under the ridges.",
+    );
+    b.wire(remap, 0, base, 0, "");
+    b.wire(dome, 0, base, 1, "");
+    let uplift = b.add(
+        "uplift",
+        &[("rate", f(1400.0)), ("hardness", f(0.3))],
+        "Uplift turns the shape into how fast the rock rises: fastest under the high ridges.",
+    );
+    b.wire(base, 0, uplift, 0, "");
+    let erosion = b.add(
+        "landscape_erosion",
+        &[
+            ("age", f(1_000_000.0)),
+            ("strength", f(1.0)),
+            ("smoothing", f(0.3)),
+            ("talus", f(38.0)),
+            ("detail", f(0.15)),
+        ],
+        "Landscape Erosion lets rivers cut into the rising rock for a million years: a branching valley network between the ridges, which is what makes mountains look real.",
+    );
+    b.wire(base, 0, erosion, 0, "");
+    b.wire(
+        uplift,
+        0,
+        erosion,
+        1,
+        "The uplift rate goes into the second input.",
+    );
+    b.wire(
+        uplift,
+        1,
+        erosion,
+        2,
+        "And the rock hardness into the third.",
+    );
+    let glacier = b.add_below(
+        "glacial_carve",
+        &[
+            ("width", f(1200.0)),
+            ("depth", f(120.0)),
+            ("threshold", f(1900.0)),
+            ("overdeepening", f(0.1)),
+        ],
+        "Glacial Carve gives the high valleys the U shape the ice left in them.",
+    );
+    b.wire(erosion, 0, glacier, 0, "");
+    let scree = b.add(
+        "thermal_erode",
+        &[("angle", f(40.0)), ("age", f(2000.0)), ("rate", f(0.5))],
+        "Thermal Erode crumbles the steepest faces into scree.",
+    );
+    b.wire(glacier, 0, scree, 0, "");
     let rivers = b.add(
         "rivers",
         &[
-            ("min_area", f(3.0)),
+            ("min_area", f(1.0)),
             ("width", f(30.0)),
             ("depth", f(6.0)),
             ("valley", f(0.3)),
+            ("lake_depth", f(0.0)),
         ],
         "Rivers puts water in the valley bottoms.",
     );
-    b.wire(blend, 0, rivers, 0, "Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.");
-    let colour = colour_from(
-        b,
-        rivers,
-        erosion,
-        "alpine",
-        1500.0,
-        -9999.0,
+    b.wire(scree, 0, rivers, 0, "Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.");
+    let colour = b.add(
+        "surface_colour",
+        &[
+            ("biome", e("alpine")),
+            ("snow_line", f(2200.0)),
+            ("sea_level", f(-9999.0)),
+        ],
         "Alpine colours: meadow low down, scree and rock on the faces, snow above the snow line.",
+    );
+    b.wire(rivers, 0, colour, 0, "");
+    b.wire(
+        erosion,
+        1,
+        colour,
+        1,
+        "The flow map darkens the river channels.",
+    );
+    b.wire(
+        scree,
+        1,
+        colour,
+        2,
+        "The scree map greys the foot of the faces.",
+    );
+    b.wire(
+        erosion,
+        2,
+        colour,
+        3,
+        "The wear map shows where the rock is freshly cut.",
     );
     let send = b.add(
         "send_to_unreal",
@@ -1059,8 +1135,8 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
     b.wire(rivers, 0, send, 0, "");
     b.output(rivers, "");
     b.promote(
-        ridges,
-        "height",
+        remap,
+        "high",
         "Peak height",
         500.0,
         5000.0,
@@ -1072,9 +1148,9 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
         "age",
         "Erosion age",
         0.0,
-        400000.0,
+        2_000_000.0,
         Unit::Years,
-        "How long rivers have carved.",
+        "How long rivers have carved while the range rose.",
     );
     b.promote(
         colour,
@@ -1103,14 +1179,14 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
                 advanced: false,
                 steps: vec![
                     predict(
-                        "What will happen if you bypass Erosion?",
+                        "What will happen if you bypass Landscape Erosion?",
                         &[
-                            "No valleys; the ridges stay as the noise made them",
+                            "No valley network; the ridges stay as the noise made them",
                             "The peaks get higher",
                             "Snow disappears",
                         ],
                         0,
-                        "Erosion is the only node that carves valleys.",
+                        "Landscape Erosion is the node that grows the branching valleys; the glacier and the scree only touch up what is already there.",
                         bypass(erosion),
                     ),
                     predict(
@@ -1145,11 +1221,11 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
                     ),
                     modify(
                         "Make the peaks at least 3500 m tall.",
-                        &["Peak height is the Height on Ridged Noise."],
-                        param_check(ridges, "height", Some(3500.0), None),
+                        &["Peak height is the High on the Remap node."],
+                        param_check(remap, "high", Some(3500.0), None),
                         Solution {
-                            node: ridges,
-                            param: "height".into(),
+                            node: remap,
+                            param: "high".into(),
                             value: f(3600.0),
                         },
                     ),

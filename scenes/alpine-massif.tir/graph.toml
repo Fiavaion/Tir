@@ -1,5 +1,5 @@
-next_id = 11
-output = 9
+next_id = 12
+output = 10
 
 [[nodes]]
 id = 1
@@ -51,52 +51,63 @@ mode = "add"
 
 [[nodes]]
 id = 6
-type = "erosion"
+type = "uplift"
 pos = [300.0, 540.0]
 
 [nodes.params]
-age = 500000
-strength = 0.85
-smoothing = 0.1
-talus = 40
-deposition = 0.3
-detail = 0.9
+rate = 1000
+hardness = 0.3
 
 [[nodes]]
 id = 7
-type = "fractal_noise"
+type = "landscape_erosion"
 pos = [560.0, 100.0]
 
 [nodes.params]
-height = 8
-octaves = 4
-scale = 200
-seed = 31
+age = 1000000
+strength = 1.0
+smoothing = 0.3
+talus = 38
+detail = 0.15
 
 [[nodes]]
 id = 8
-type = "blend"
+type = "glacial_carve"
 pos = [560.0, 320.0]
 
 [nodes.params]
-mode = "add"
+width = 1200
+depth = 120
+threshold = 2000
+overdeepening = 0.1
 
 [[nodes]]
 id = 9
-type = "rivers"
+type = "thermal_erode"
 pos = [560.0, 540.0]
 
 [nodes.params]
-min_area = 3
+angle = 40
+age = 2000
+rate = 0.5
+
+[[nodes]]
+id = 10
+type = "rivers"
+pos = [820.0, 100.0]
+
+[nodes.params]
+min_area = 1
 width = 30
 depth = 8
 valley = 0.3
 fill = 0.85
+lake_depth = 0
 
 [[nodes]]
-id = 10
+id = 11
 type = "surface_colour"
-pos = [820.0, 100.0]
+pos = [820.0, 320.0]
 
 [nodes.params]
 biome = "alpine"
@@ -137,19 +148,35 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 6
+node = 5
 pin = 0
 [wires.to]
-node = 8
+node = 6
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 8
+node = 5
 pin = 0
 [wires.to]
-node = 9
+node = 7
 pin = 0
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 0
+[wires.to]
+node = 7
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 1
+[wires.to]
+node = 7
+pin = 2
 
 [[wires]]
 [wires.from]
@@ -157,7 +184,15 @@ node = 7
 pin = 0
 [wires.to]
 node = 8
-pin = 1
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 9
+pin = 0
 
 [[wires]]
 [wires.from]
@@ -169,24 +204,32 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 6
+node = 10
+pin = 0
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
 pin = 1
 [wires.to]
-node = 10
+node = 11
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 6
-pin = 3
+node = 9
+pin = 1
 [wires.to]
-node = 10
+node = 11
 pin = 2
 
 [[wires]]
 [wires.from]
-node = 5
-pin = 0
+node = 7
+pin = 2
 [wires.to]
-node = 6
-pin = 0
+node = 11
+pin = 3

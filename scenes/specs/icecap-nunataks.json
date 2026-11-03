@@ -2,7 +2,7 @@
  "name": "Icecap Nunataks",
  "description": "An ice cap with black rock peaks poking through: smooth snow over everything but the steep summits and ridges.",
  "extent": 8000,
- "output": "detail",
+ "output": "surface",
  "camera": {
   "pitch": 20,
   "yaw": 40,
@@ -38,30 +38,38 @@
     "curve": 1.1
    }
   ],
+  "uplift": [
+   "uplift",
+   {
+    "rate": 800,
+    "hardness": 0.4
+   }
+  ],
   "erosion": [
-   "erosion",
+   "landscape_erosion",
    {
-    "age": 100000,
+    "age": 200000,
     "strength": 0.6,
-    "smoothing": 0.2,
-    "talus": 45,
-    "deposition": 0.3,
-    "detail": 0.8
+    "smoothing": 0.1,
+    "talus": 50,
+    "detail": 0.3
    }
   ],
-  "fine": [
-   "fractal_noise",
+  "glacier": [
+   "glacial_carve",
    {
-    "height": 6,
-    "octaves": 4,
-    "scale": 200,
-    "seed": 31
+    "width": 1200,
+    "depth": 80,
+    "threshold": 900,
+    "overdeepening": 0.0
    }
   ],
-  "detail": [
-   "blend",
+  "surface": [
+   "thermal_erode",
    {
-    "mode": "add"
+    "angle": 40,
+    "age": 2000,
+    "rate": 0.5
    }
   ],
   "colour": [
@@ -89,23 +97,41 @@
   [
    "remap",
    0,
+   "uplift",
+   0
+  ],
+  [
+   "remap",
+   0,
    "erosion",
    0
   ],
   [
+   "uplift",
+   0,
    "erosion",
-   0,
-   "detail",
-   0
-  ],
-  [
-   "fine",
-   0,
-   "detail",
    1
   ],
   [
-   "detail",
+   "uplift",
+   1,
+   "erosion",
+   2
+  ],
+  [
+   "erosion",
+   0,
+   "glacier",
+   0
+  ],
+  [
+   "glacier",
+   0,
+   "surface",
+   0
+  ],
+  [
+   "surface",
    0,
    "colour",
    0
@@ -117,19 +143,98 @@
    1
   ],
   [
-   "erosion",
-   3,
+   "surface",
+   1,
    "colour",
    2
+  ],
+  [
+   "erosion",
+   2,
+   "colour",
+   3
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "remap", "param": "high", "label": "Peak height", "min": 1000, "max": 2800, "unit": "Metres", "help": "Height of the highest peaks."},
-  {"node": "remap", "param": "low", "label": "Lowest ground", "min": 0, "max": 900, "unit": "Metres", "help": "Height of the lowest ground under the ice."},
-  {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 0, "max": 3000, "unit": "Metres", "help": "Snow and ice cover the ground above this height; only steep rock shows through."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 300000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "ridges", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Icecap Nunataks: peaks above the ice", "steps": [
-  {"kind": "predict", "prompt": "An ice sheet buries this land and only the steepest peaks, called nunataks, show through. What will happen if the climate warms and the snow line rises to 2500 m?", "options": ["The peaks get taller", "Nothing changes", "The ice melts back and the rock and valleys underneath appear"], "answer": 2, "explain": "Nunatak is a Greenlandic word for a peak standing out of the ice. When an ice sheet melts it leaves behind the valleys it carved and the bare rock it scraped.", "set": ["colour", "snow_line", 2500]},
-  {"kind": "modify", "prompt": "Raise the Peak height to 2200 m or more so that more summits stand above the ice.", "hints": ["Peak height is the High on the Remap node."], "check": ["remap", "high", 2200, null], "solution": 2300}]}}
+  {
+   "node": "remap",
+   "param": "high",
+   "label": "Peak height",
+   "min": 1000,
+   "max": 2800,
+   "unit": "Metres",
+   "help": "Height of the highest peaks."
+  },
+  {
+   "node": "remap",
+   "param": "low",
+   "label": "Lowest ground",
+   "min": 0,
+   "max": 900,
+   "unit": "Metres",
+   "help": "Height of the lowest ground under the ice."
+  },
+  {
+   "node": "colour",
+   "param": "snow_line",
+   "label": "Snow line",
+   "min": 0,
+   "max": 3000,
+   "unit": "Metres",
+   "help": "Snow and ice cover the ground above this height; only steep rock shows through."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 30000,
+   "max": 300000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "ridges",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Icecap Nunataks: peaks above the ice",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "An ice sheet buries this land and only the steepest peaks, called nunataks, show through. What will happen if the climate warms and the snow line rises to 2500 m?",
+    "options": [
+     "The peaks get taller",
+     "Nothing changes",
+     "The ice melts back and the rock and valleys underneath appear"
+    ],
+    "answer": 2,
+    "explain": "Nunatak is a Greenlandic word for a peak standing out of the ice. When an ice sheet melts it leaves behind the valleys it carved and the bare rock it scraped.",
+    "set": [
+     "colour",
+     "snow_line",
+     2500
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Raise the Peak height to 2200 m or more so that more summits stand above the ice.",
+    "hints": [
+     "Peak height is the High on the Remap node."
+    ],
+    "check": [
+     "remap",
+     "high",
+     2200,
+     null
+    ],
+    "solution": 2300
+   }
+  ]
+ }
+}

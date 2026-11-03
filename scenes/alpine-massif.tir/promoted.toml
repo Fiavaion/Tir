@@ -26,16 +26,16 @@ unit = "Metres"
 help = "How far the middle of the range is pushed up. A higher dome sends the valleys outwards."
 
 [[sliders]]
-node = 6
+node = 7
 param = "age"
 label = "Erosion age"
 min = 100000.0
-max = 1500000.0
+max = 2000000.0
 unit = "Years"
-help = "How long rivers and frost have worked on the range."
+help = "How long the rivers have cut while the range rose."
 
 [[sliders]]
-node = 10
+node = 11
 param = "snow_line"
 label = "Snow line"
 min = 1200.0

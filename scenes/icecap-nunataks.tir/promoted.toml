@@ -26,7 +26,7 @@ unit = "Metres"
 help = "Height of the lowest ground under the ice."
 
 [[sliders]]
-node = 7
+node = 8
 param = "snow_line"
 label = "Snow line"
 min = 0.0
@@ -35,7 +35,7 @@ unit = "Metres"
 help = "Snow and ice cover the ground above this height; only steep rock shows through."
 
 [[sliders]]
-node = 4
+node = 5
 param = "age"
 label = "Erosion age"
 min = 30000.0
