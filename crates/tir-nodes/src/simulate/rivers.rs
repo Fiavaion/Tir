@@ -40,6 +40,9 @@ const BANK_SLOPE_MAX: f32 = 32.0;
 /// How far from the channel's edge the bank slope is limited, in channel half widths; the
 /// limit eases off over the outer half so it leaves no step where it ends.
 const BANK_SLOPE_REACH: f32 = 4.0;
+/// The bank slope limit reaches at least this many valley floor widths (beyond the channel)
+/// from the channel's edge, so its full strength covers the floor's edge.
+const FLOOR_EDGE_REACH: f32 = 3.0;
 /// Cells over which "the land around" is smoothed for the bank slope limit.
 const BANK_LAND_BLUR: f32 = 8.0;
 
@@ -979,7 +982,10 @@ pub fn rivers(
             // one distance from the water along the whole river; the bank slope limit (after
             // this loop) lays it back. The angle wanders with the bank roughness.
             // How far back the bank is laid wanders too, so its top edge is no line either.
-            let reach = BANK_SLOPE_REACH * hw * (1.0 + 1.2 * r0).clamp(0.3, 2.0);
+            // It also reaches well past the valley floor's edge: there a valley side standing
+            // over the floor was left as a one-cell step along the river, a dark scratch.
+            let reach = (BANK_SLOPE_REACH * hw * (1.0 + 1.2 * r0).clamp(0.3, 2.0))
+                .max(FLOOR_EDGE_REACH * (vw - hw));
             let out = (d - hw) / reach.max(mpp);
             if out < 1.0 {
                 let (x, y) = ((c % w) as u32, (c / w) as u32);

@@ -1176,13 +1176,13 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
     let rivers = b.add(
         "rivers",
         &[
-            ("min_area", f(1.0)),
-            ("width", f(30.0)),
-            ("depth", f(6.0)),
+            ("min_area", f(2.0)),
+            ("width", f(10.0)),
+            ("depth", f(4.0)),
             ("valley", f(0.3)),
             ("lake_depth", f(0.0)),
         ],
-        "Rivers puts water in the valley bottoms.",
+        "Rivers puts water in the valley bottoms: thin streams high up, wider rivers lower down.",
     );
     b.wire(scree, 0, rivers, 0, "Rivers goes last, after every node that changes the height, so its water lies on exactly the ground you see.");
     let colour = b.add(
@@ -1226,11 +1226,11 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
     b.promote(
         remap,
         "high",
-        "Peak height",
+        "Ridge height",
         500.0,
         5000.0,
         Unit::Metres,
-        "Height of the highest ridges.",
+        "Height of the ridge tops before the dome lifts the middle of the range.",
     );
     b.promote(
         erosion,
@@ -1309,8 +1309,8 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
                         },
                     ),
                     modify(
-                        "Make the peaks at least 3500 m tall.",
-                        &["Peak height is the High on the Remap node."],
+                        "Raise the ridges to at least 3500 m.",
+                        &["Ridge height is the High on the Remap node."],
                         param_check(remap, "high", Some(3500.0), None),
                         Solution {
                             node: remap,

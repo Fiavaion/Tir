@@ -1,6 +1,6 @@
 {
  "name": "Alpine Massif",
- "description": "A high alpine massif: sharp ridged peaks to 2600 m, deep river-cut valleys with scree, snow above 2000 m, streams in the valley floors.",
+ "description": "A high alpine massif: sharp ridged peaks to 3000 m, deep river-cut valleys with scree, snow above 2400 m, streams in the valley floors.",
  "extent": 10000,
  "output": "rivers",
  "camera": {
@@ -85,9 +85,9 @@
   "rivers": [
    "rivers",
    {
-    "min_area": 1,
-    "width": 30,
-    "depth": 8,
+    "min_area": 3,
+    "width": 10,
+    "depth": 5,
     "valley": 0.3,
     "fill": 0.85,
     "lake_depth": 0
@@ -97,7 +97,7 @@
    "surface_colour",
    {
     "biome": "alpine",
-    "snow_line": 2050,
+    "snow_line": 2400,
     "variation": 1.0
    }
   ]

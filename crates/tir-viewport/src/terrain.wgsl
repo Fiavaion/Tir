@@ -295,14 +295,33 @@ fn surface_albedo(h: f32, n: vec3<f32>, ao: f32, world: vec3<f32>) -> vec3<f32> 
     c = mix(c, b.scree, smoothstep(0.42, 0.62, slope + (n1 - 0.5) * 0.15));   // ~24°..36°
     c = mix(c, b.rock, smoothstep(0.60, 0.85, slope));                        // ~34°..49°
     c = mix(c, b.dark, (1.0 - ao) * 0.6);
-    // Snow: above the line, not on steep faces, feathered by noise.
+    // Snow (the Surface Colour node's snow_cover): bare ground near the line, then snow lower
+    // on shaded faces and in hollows, patchy below the line, a crisp edge, shed by steep rock.
     if (b.snow_line > -1e8) {
-        let line = b.snow_line + (n1 - 0.5) * 120.0;
-        let sh = smoothstep(line - 60.0, line + 60.0, h);
-        let ss = 1.0 - smoothstep(0.65, 0.95, slope);
-        c = mix(c, pow(vec3<f32>(0.90, 0.92, 0.96), vec3<f32>(2.2)), sh * ss);
+        c = mix(c, b.scree, smoothstep(b.snow_line - 300.0, b.snow_line - 50.0, h) * 0.7);
+        c = mix(c, pow(vec3<f32>(0.90, 0.92, 0.96), vec3<f32>(2.2)), snow_cover(h, n, slope, world, b.snow_line));
     }
     return c * (0.9 + 0.2 * tri_noise(world, n, 0.08));
+}
+
+fn snow_cover(h: f32, n: vec3<f32>, slope: f32, world: vec3<f32>, snow_line: f32) -> f32 {
+    // Facing north (towards -z, the map's -y): about sin(slope).
+    let north = -n.z;
+    let r = 60.0;
+    let uv = world_to_uv(world);
+    let du = vec2<f32>(r / u.extent.x, 0.0);
+    let dv = vec2<f32>(0.0, r / u.extent.y);
+    let around = (height_lin(uv + du) + height_lin(uv - du) + height_lin(uv + dv) + height_lin(uv - dv)) * 0.25;
+    let hollow = clamp(around - h, -30.0, 30.0);
+    let q = world.xz;
+    let patches = vnoise(q / 700.0) * 0.5 + vnoise(q / 180.0 + 3.1) * 0.3 + vnoise(q / 45.0 + 7.7) * 0.2;
+    let line = snow_line - max(north, 0.0) * 300.0 + max(-north, 0.0) * 60.0
+        - hollow * select(2.0, 4.0, hollow > 0.0)
+        + 40.0 - 220.0 * clamp(patches, 0.0, 1.0);
+    let lies = smoothstep(line - 6.0, line + 6.0, h);
+    let steepest = 0.62 + 0.15 * smoothstep(0.0, 500.0, h - line);
+    let fine = (vnoise(q / 25.0 + 1.3) - 0.5) * 0.12;
+    return lies * (1.0 - smoothstep(steepest, steepest + 0.1, slope + fine));
 }
 
 // ---------- textured material ----------

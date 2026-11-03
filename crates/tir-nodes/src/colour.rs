@@ -360,6 +360,45 @@ mod tests {
     }
 
     #[test]
+    fn snow_lies_lower_on_shaded_faces_and_ends_in_a_crisp_edge() {
+        // Two 20° faces, 50 m below the snow line at their middle: one turned north (rising
+        // towards +y), one south.
+        let e = tir_core::Extent::square(1000.0);
+        let rise = 20f32.to_radians().tan() * 1000.0 / 64.0;
+        let face = |dir: f32| {
+            tir_core::Field::from_fn(64, 64, e, move |_, y| {
+                1950.0 + dir * (y as f32 - 31.5) * rise
+            })
+        };
+        let snow = |h: &tir_core::Field| {
+            let l = surface_layers(
+                h,
+                "alpine",
+                Some(2000.0),
+                None,
+                None,
+                None,
+                None,
+                7,
+                0.0,
+                None,
+            );
+            l[layer("Snow")].clone()
+        };
+        let (north, south) = (snow(&face(1.0)), snow(&face(-1.0)));
+        let share = |s: &[u8]| s.iter().filter(|&&v| v > 128).count() as f32 / s.len() as f32;
+        assert!(
+            share(&north) > share(&south) + 0.2,
+            "north {} south {}",
+            share(&north),
+            share(&south)
+        );
+        // The edge is a few metres of height, not a haze: few pixels are part-covered.
+        let part = north.iter().filter(|&&v| v > 25 && v < 230).count();
+        assert!(part <= 3 * 64, "{part} part-covered pixels");
+    }
+
+    #[test]
     fn ramp_interpolates() {
         let s = palette("greyscale");
         assert_eq!(ramp(&s, 0.5), [0.5; 3]);
@@ -480,6 +519,10 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
         a[2] + (b[2] - a[2]) * t,
     ]
 }
+
+/// Distance at which `snow_cover` compares the ground around a cell with the cell, to find
+/// hollows that hold snow and crests the wind scours (metres).
+const SNOW_HOLLOW_M: f32 = 60.0;
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
@@ -605,6 +648,39 @@ impl<'a> SurfaceModel<'a> {
         }
     }
 
+    /// How much snow lies at a pixel (0..1). The line drops on shaded (north-facing, towards −y)
+    /// faces and in hollows such as cirques, rises a little on sunny faces and crests, and is
+    /// broken into patches below it by noise in world coordinates. The edge itself is a narrow
+    /// band, so snow ends crisply instead of fading out like haze. Steep rock sheds it, less so
+    /// well above the line.
+    fn snow_cover(&self, x: u32, y: u32, hm: f32, slope: f32, p: [f32; 2]) -> f32 {
+        let height = self.height;
+        let mpp = height.extent.metres_per_px(height.w).max(1e-6);
+        let (xi, yi) = (x as i64, y as i64);
+        let at = |dx: i64, dy: i64| height.get_clamped(xi + dx, yi + dy);
+        let gx = (at(1, 0) - at(-1, 0)) / (2.0 * mpp);
+        let gy = (at(0, 1) - at(0, -1)) / (2.0 * mpp);
+        // About sin(slope) on a face turned north, minus that on one turned south.
+        let north = gy / (1.0 + gx * gx + gy * gy).sqrt();
+        // Hollow (+) or crest (−): how far the ground around lies above the cell, in metres.
+        let k = (SNOW_HOLLOW_M / mpp).round().max(1.0) as i64;
+        let hollow = ((at(k, 0) + at(-k, 0) + at(0, k) + at(0, -k)) * 0.25 - hm).clamp(-30.0, 30.0);
+        let seed = self.seed ^ 0x5e0;
+        let patches = (crate::noise::gradient(p[0] / 700.0, p[1] / 700.0, seed) * 0.5
+            + crate::noise::gradient(p[0] / 180.0, p[1] / 180.0, seed ^ 0x51) * 0.3
+            + crate::noise::gradient(p[0] / 45.0, p[1] / 45.0, seed ^ 0x52) * 0.2)
+            * 0.5
+            + 0.5;
+        let v = self.variation;
+        let line = self.snow_line - north.max(0.0) * 300.0 + (-north).max(0.0) * 60.0
+            - hollow * if hollow > 0.0 { 4.0 } else { 2.0 }
+            + v * (40.0 - 220.0 * patches.clamp(0.0, 1.0));
+        let lies = smoothstep(line - 6.0, line + 6.0, hm);
+        let steepest = 0.62 + 0.15 * smoothstep(0.0, 500.0, hm - line);
+        let fine = crate::noise::gradient(p[0] / 25.0, p[1] / 25.0, seed ^ 0x53) * 0.06 * v;
+        lies * (1.0 - smoothstep(steepest, steepest + 0.1, slope + fine))
+    }
+
     /// One pixel, in painting order. `b` starts at the low (Grass) colour.
     fn paint<B: Brush>(&self, x: u32, y: u32, b: &mut B) {
         let (pal, seed, variation) = (&self.pal, self.seed, self.variation);
@@ -684,10 +760,13 @@ impl<'a> SurfaceModel<'a> {
         b.mix(GRASS, pal.low, floor * 0.5);
         b.mix(RIVERBED, pal.wet, channel * 0.6);
         if self.snow_line < 1e8 {
-            let line = self.snow_line + (n1 - 0.5) * 120.0 * variation;
-            let sh = smoothstep(line - 60.0, line + 60.0, hm);
-            let ss = 1.0 - smoothstep(0.65, 0.95, slope);
-            b.mix(SNOW, self.snow, sh * ss);
+            // Close to and above the line the ground between the snow is stony, not meadow.
+            b.mix(
+                SCREE,
+                pal.scree,
+                smoothstep(self.snow_line - 300.0, self.snow_line - 50.0, hm) * 0.7,
+            );
+            b.mix(SNOW, self.snow, self.snow_cover(x, y, hm, slope, p));
         }
         // Bare sand where the caller says so (dune crests, blowouts), whatever the biome.
         if let Some(m) = self.bare_sand {

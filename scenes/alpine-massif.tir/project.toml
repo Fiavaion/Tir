@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A high alpine massif: sharp ridged peaks to 2600 m, deep river-cut valleys with scree, snow above 2000 m, streams in the valley floors."
+description = "A high alpine massif: sharp ridged peaks to 3000 m, deep river-cut valleys with scree, snow above 2400 m, streams in the valley floors."
 grade = "scene"
 
 [extent]
