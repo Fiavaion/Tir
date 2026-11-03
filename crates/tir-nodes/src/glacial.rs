@@ -4,13 +4,22 @@
 //! of the land above an elevation threshold, found by routing flow over a coarse copy of the
 //! land (a cell a quarter of the trough wide) and smoothing the D8 courses into polylines.
 //!
+//! Before carving, every centre-line has its height, width and depth smoothed along it and is
+//! then refined by corner cutting into short pieces, so its bends are rounded and its
+//! attributes change gently from piece to piece: no fans of constant floor or radial creases
+//! where pieces meet.
+//!
 //! The cross-section comes from the exact distance to each straight piece of a centre-line, not
 //! from a nearest-cell lookup, so it is the same at any angle and resolution. Each piece offers
-//! a parabolic trough surface, floor `z - D` rising as `D (d / hw)²`; a cell is lowered to it
-//! where the land stands higher, eased in over a few metres (a soft ramp) and faded out from two
-//! to three half-widths so the cut ends with the land. The deepest cut of all pieces wins. The
-//! cut is never negative, so the node only lowers the land, and every term is continuous in
-//! world position, so it leaves no one-cell walls.
+//! a parabolic trough surface, floor `z - D` rising as `D (d / hw)²`, plus a share of the
+//! land's own small-scale relief (Floor roughness) so the floor is not polished smooth. A cell
+//! is lowered to it where the land stands higher. The cut eases in over the Shoulder width (a
+//! quadratic smooth maximum with zero, sized so the blend spans that many metres across the
+//! wall), so the wall rolls over into the land with no break in slope; the cap on the cut is a
+//! smooth minimum of the same width, and the cut fades out from two to three half-widths so it
+//! ends with the land. The deepest cut of all pieces wins. The cut is never negative, so the
+//! node only lowers the land, and every term is continuous in world position, so it leaves no
+//! one-cell walls.
 
 use crate::noise::Fractal;
 use crate::shapes::node;
@@ -39,6 +48,16 @@ const CELLS_PER_WIDTH: f32 = 4.0;
 const MAX_COARSE: u32 = 512;
 /// A valley holds a glacier where at least (this × trough width)² of land drains into it.
 const CATCHMENT_WIDTHS: f32 = 2.5;
+/// Defaults of the parameters added after the node first shipped, used when a saved project
+/// does not have them.
+const DEFAULT_SHOULDER: f32 = 200.0;
+const DEFAULT_ROUGHNESS: f32 = 0.3;
+/// The land's relief finer than this share of the trough width is what the floor keeps.
+const DETAIL_PER_WIDTH: f32 = 0.1;
+/// Centre-lines are refined until no piece is longer than this share of the half-width...
+const PIECE_PER_HW: f32 = 0.25;
+/// ...in at most this many rounds of corner cutting.
+const MAX_REFINE: usize = 6;
 
 /// One vertex of a centre-line: where it is, the height of the ice surface reference there,
 /// and the trough's half-width and depth.
@@ -106,6 +125,10 @@ struct Trough {
     depth: f32,
     overdeepening: f32,
     seed: u32,
+    /// Metres across the wall over which the trough rolls over into the land.
+    shoulder: f32,
+    /// Share of the land's small-scale relief left on the trough surface (0..1).
+    roughness: f32,
 }
 
 /// Smooth a polyline's positions with a moving average `k` vertices either side, keeping its
@@ -131,6 +154,89 @@ fn smooth_positions(v: &mut [Vertex], k: usize) {
     }
 }
 
+/// Moving average of `v` with `k` values either side, the window shrinking near the ends so the
+/// ends keep their values, twice (a triangular filter).
+fn smooth_values(v: &mut [f32], k: usize) {
+    let n = v.len();
+    if n < 3 || k == 0 {
+        return;
+    }
+    for _ in 0..2 {
+        let src = v.to_vec();
+        for i in 1..n - 1 {
+            let r = k.min(i).min(n - 1 - i);
+            v[i] = src[i - r..=i + r].iter().sum::<f32>() / (2 * r + 1) as f32;
+        }
+    }
+}
+
+fn piece_len(a: &Vertex, b: &Vertex) -> f32 {
+    (b.pos[0] - a.pos[0]).hypot(b.pos[1] - a.pos[1])
+}
+
+/// Make a centre-line fit to carve with: its reference height, half-width and depth smoothed
+/// along it over about one trough width, then corners cut (Chaikin, ends kept) until no piece
+/// is longer than a quarter of its narrowest half-width. The result is a rounded curve whose
+/// attributes change by little from one piece to the next.
+fn refine(line: &mut Vec<Vertex>, width: f32) {
+    let n = line.len();
+    if n < 3 {
+        return;
+    }
+    let length: f32 = line.windows(2).map(|p| piece_len(&p[0], &p[1])).sum();
+    let spacing = length / (n - 1) as f32;
+    if spacing > 0.0 {
+        let k = ((0.5 * width / spacing).round() as usize).min(64);
+        let mut z: Vec<f32> = line.iter().map(|v| v.z).collect();
+        let mut hw: Vec<f32> = line.iter().map(|v| v.hw).collect();
+        let mut depth: Vec<f32> = line.iter().map(|v| v.depth).collect();
+        smooth_values(&mut z, k);
+        smooth_values(&mut hw, k);
+        smooth_values(&mut depth, k);
+        for (i, v) in line.iter_mut().enumerate() {
+            (v.z, v.hw, v.depth) = (z[i], hw[i], depth[i]);
+        }
+    }
+    let target = PIECE_PER_HW * line.iter().map(|v| v.hw).fold(f32::MAX, f32::min);
+    for _ in 0..MAX_REFINE {
+        let longest = line
+            .windows(2)
+            .map(|p| piece_len(&p[0], &p[1]))
+            .fold(0.0f32, f32::max);
+        if longest <= target {
+            break;
+        }
+        let mut out = Vec::with_capacity(2 * line.len());
+        out.push(line[0]);
+        for p in line.windows(2) {
+            out.push(p[0].lerp(&p[1], 0.25));
+            out.push(p[0].lerp(&p[1], 0.75));
+        }
+        out.push(line[line.len() - 1]);
+        *line = out;
+    }
+}
+
+/// Smooth maximum of `x` and zero: `x` above `k`, zero below `-k`, a parabola between that
+/// meets both with the same slope.
+#[inline]
+fn soft_pos(x: f32, k: f32) -> f32 {
+    if x >= k {
+        x
+    } else if x <= -k {
+        0.0
+    } else {
+        (x + k) * (x + k) / (4.0 * k)
+    }
+}
+
+/// Smooth minimum of `a` and `b` over a blend `k` wide (quadratic, C1).
+#[inline]
+fn soft_min(a: f32, b: f32, k: f32) -> f32 {
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - 0.25 * k * h * h
+}
+
 /// Centre-lines from drawn paths: each path's curve, the reference height being the land along
 /// it smoothed over one trough width.
 fn path_lines(paths: &[Path], src: &Field, t: &Trough) -> Vec<Vec<Vertex>> {
@@ -148,7 +254,7 @@ fn path_lines(paths: &[Path], src: &Field, t: &Trough) -> Vec<Vec<Vertex>> {
             let half = 0.5 * t.width;
             let mut lo = 0usize;
             let mut hi = 0usize;
-            let line = c
+            let mut line: Vec<Vertex> = c
                 .iter()
                 .enumerate()
                 .map(|(i, s)| {
@@ -168,6 +274,7 @@ fn path_lines(paths: &[Path], src: &Field, t: &Trough) -> Vec<Vec<Vertex>> {
                     }
                 })
                 .collect();
+            refine(&mut line, t.width);
             Some(line)
         })
         .collect()
@@ -297,6 +404,7 @@ fn flow_lines(src: &Field, t: &Trough, threshold: f32, hanging: bool) -> Vec<Vec
         }
         if line.len() >= 2 {
             smooth_positions(&mut line, (CELLS_PER_WIDTH * 0.5) as usize);
+            refine(&mut line, t.width);
             lines.push(line);
         }
     }
@@ -333,6 +441,16 @@ fn carve(
     };
     let basin_m = 1.5 * t.width.max(1.0);
     let (w, h, ext) = (src.w, src.h, src.extent);
+    // The land's relief finer than a tenth of the trough width, the share of it the trough
+    // surface keeps.
+    let detail = (t.roughness > 0.0).then(|| {
+        let low = gaussian_blur(src, DETAIL_PER_WIDTH * t.width / ext.metres_per_px(w));
+        let mut d = src.clone();
+        for (a, b) in d.data.iter_mut().zip(&low.data) {
+            *a = t.roughness * (*a - b);
+        }
+        d
+    });
     out.data
         .par_chunks_mut(w as usize)
         .zip(cut.data.par_chunks_mut(w as usize))
@@ -349,9 +467,13 @@ fn carve(
             if near.is_empty() {
                 return;
             }
+            let rough = detail
+                .as_ref()
+                .map(|d| &d.data[row * w as usize..(row + 1) * w as usize]);
             for x in 0..w as usize {
                 let p = ext.world_at(x as u32, row as u32, w, h);
                 let land = ol[x];
+                let keep = rough.map_or(0.0, |r| r[x]);
                 let mut best = 0.0f32;
                 let mut frac = 0.0f32;
                 for s in &near {
@@ -373,19 +495,17 @@ fn carve(
                     };
                     let depth = v.depth * od;
                     let u = d / v.hw;
-                    let surface = v.z - depth + depth * u * u;
-                    let k = 0.05 * depth;
-                    let x_ = land - surface;
-                    let soft = if x_ >= k {
-                        x_
-                    } else if x_ <= -k {
-                        0.0
-                    } else {
-                        (x_ + k) * (x_ + k) / (4.0 * k)
-                    };
+                    let surface = v.z - depth + depth * u * u + keep;
+                    // The blend's height range. The wall climbs `2 D u / hw` per metre, so a
+                    // range of `shoulder · D / hw` at u = 1 spans about `shoulder` metres
+                    // across a wall meeting flat land; growing smoothly with u keeps it as
+                    // wide where the wall meets land higher up.
+                    let k = (t.shoulder.min(v.hw) * depth / v.hw * (0.5 * (1.0 + u * u)).sqrt())
+                        .max(1e-3);
+                    let soft = soft_pos(land - surface, k);
                     // Never more than twice the ice's depth here, so where the ice thins out
                     // (or the coarse reference sits low) the cut thins out with it.
-                    let c = soft.min(MAX_CUT * depth)
+                    let c = soft_min(soft, MAX_CUT * depth, k).max(0.0)
                         * (1.0 - smoothstep(FADE_FROM * v.hw, FADE_TO * v.hw, d));
                     if c > best {
                         best = c;
@@ -475,6 +595,24 @@ node!(
         1.0,
         0.3
     ))
+    .param(ParamSchema::float(
+        "shoulder",
+        "Shoulder width",
+        "How far across the top of each trough wall rounds over into the land above, so the trough has no sharp rim.",
+        Unit::Metres,
+        0.0,
+        2000.0,
+        DEFAULT_SHOULDER
+    ))
+    .param(ParamSchema::float(
+        "roughness",
+        "Floor roughness",
+        "How much of the land's small bumps the ice leaves on the trough floor and walls; none polishes them smooth.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        DEFAULT_ROUGHNESS
+    ))
     .param(ParamSchema::boolean(
         "hanging",
         "Hanging valleys",
@@ -489,6 +627,14 @@ node!(
             depth: p_f32(p, "depth").max(0.0),
             overdeepening: p_f32(p, "overdeepening").clamp(0.0, 1.0),
             seed: p_seed_or(p, "seed", 1),
+            shoulder: p
+                .get("shoulder")
+                .map_or(DEFAULT_SHOULDER, |v| v.as_f32())
+                .max(0.0),
+            roughness: p
+                .get("roughness")
+                .map_or(DEFAULT_ROUGHNESS, |v| v.as_f32())
+                .clamp(0.0, 1.0),
         };
         let paths = p
             .get(PATHS_PARAM)
@@ -513,6 +659,7 @@ node!(
 mod tests {
     use super::*;
     use crate::relief_metrics::{axis_lock, max_step};
+    use crate::util::gaussian_blur;
     use tir_core::{Extent, PathList, PathPoint};
 
     const N: u32 = 256;
@@ -621,6 +768,159 @@ mod tests {
         let mask = bent[1].field().unwrap();
         assert!(mask.data.iter().all(|v| (0.0..=1.0).contains(v)));
         assert!(mask.sample_world(c[0], c[1]) > 0.9);
+    }
+
+    /// Percent of cells on straight kink lines, after the audit's `linkink`: cells where the
+    /// slope angle changes by more than 20° across two cells, lying on a line (structure-tensor
+    /// coherence of their density over 0.85).
+    fn straight_kinks(f: &Field) -> f32 {
+        let (w, h) = (f.w as usize, f.h as usize);
+        let cell = f.extent.metres_per_px(f.w);
+        // Central differences inside, one-sided at the edges, as `np.gradient` takes them.
+        fn grad(d: &[f32], w: usize, h: usize, x: usize, y: usize) -> (f32, f32) {
+            let z = |x: usize, y: usize| d[y * w + x];
+            let gx = if x == 0 {
+                z(1, y) - z(0, y)
+            } else if x == w - 1 {
+                z(x, y) - z(x - 1, y)
+            } else {
+                0.5 * (z(x + 1, y) - z(x - 1, y))
+            };
+            let gy = if y == 0 {
+                z(x, 1) - z(x, 0)
+            } else if y == h - 1 {
+                z(x, y) - z(x, y - 1)
+            } else {
+                0.5 * (z(x, y + 1) - z(x, y - 1))
+            };
+            (gx, gy)
+        }
+        let mut slope = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let (gx, gy) = grad(&f.data, w, h, x, y);
+                slope[y * w + x] = (gx.hypot(gy) / cell).atan().to_degrees();
+            }
+        }
+        let mut kink = Field::new(f.w, f.h, f.extent);
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let s = |x: usize, y: usize| slope[y * w + x];
+                let ds = (s(x + 1, y) - s(x - 1, y))
+                    .abs()
+                    .max((s(x, y + 1) - s(x, y - 1)).abs());
+                kink.data[y * w + x] = f32::from(u8::from(ds > 20.0));
+            }
+        }
+        let dens = gaussian_blur(&kink, 3.0);
+        let mut jxx = Field::new(f.w, f.h, f.extent);
+        let mut jyy = jxx.clone();
+        let mut jxy = jxx.clone();
+        for y in 0..h {
+            for x in 0..w {
+                let (gx, gy) = grad(&dens.data, w, h, x, y);
+                let i = y * w + x;
+                (jxx.data[i], jyy.data[i], jxy.data[i]) = (gx * gx, gy * gy, gx * gy);
+            }
+        }
+        let (jxx, jyy, jxy) = (
+            gaussian_blur(&jxx, 6.0),
+            gaussian_blur(&jyy, 6.0),
+            gaussian_blur(&jxy, 6.0),
+        );
+        let n = (0..w * h)
+            .filter(|&i| {
+                let (a, b, c) = (jxx.data[i], jyy.data[i], jxy.data[i]);
+                let coh = ((a - b).powi(2) + 4.0 * c * c).sqrt() / (a + b + 1e-12);
+                kink.data[i] > 0.5 && coh > 0.85
+            })
+            .count();
+        100.0 * n as f32 / (w * h) as f32
+    }
+
+    /// The rim of a trough rolls over into the land: no straight kink lines along a straight
+    /// trough at 45° or along a bend.
+    #[test]
+    fn trough_shoulders_leave_no_straight_kinks() {
+        let src = plane(1000.0);
+        let diag = cook(&src, vec![vec![[800.0, 800.0], [5200.0, 5200.0]]], &[]);
+        let k = straight_kinks(diag[0].field().unwrap());
+        assert!(k <= 0.05, "straight trough: {k}% straight kinks");
+        let arc: Vec<[f32; 2]> = (0..=8)
+            .map(|k| {
+                let a = (k as f32 * 11.25).to_radians();
+                [2000.0 + 2000.0 * a.cos(), 1000.0 + 2000.0 * a.sin()]
+            })
+            .collect();
+        let bent = cook(&src, vec![arc], &[]);
+        let k = straight_kinks(bent[0].field().unwrap());
+        assert!(k <= 0.05, "bent trough: {k}% straight kinks");
+    }
+
+    /// Across the shoulder the slope changes gradually: the second difference of a profile
+    /// across the trough stays within twice what the wall turning flat over the Shoulder width
+    /// gives, where a slope break would put a whole wall slope times a cell into one step.
+    #[test]
+    fn the_shoulder_has_no_slope_break() {
+        let src = plane(1000.0);
+        let out = cook(
+            &src,
+            vec![vec![[3000.0, 300.0], [3000.0, 5700.0]]],
+            &[("overdeepening", ParamValue::Float(0.0))],
+        );
+        let f = out[0].field().unwrap();
+        let cell = SIZE / N as f32;
+        let row = N / 2;
+        let z: Vec<f32> = (0..N).map(|x| f.get(x, row)).collect();
+        assert!(1000.0 - z[(N / 2) as usize] > 290.0, "no trough");
+        let worst = z
+            .windows(3)
+            .map(|v| (v[0] - 2.0 * v[1] + v[2]).abs())
+            .fold(0.0f32, f32::max);
+        // Wall slope at the rim 2 D / hw = 1, turning flat over 200 m.
+        let bound = 2.0 * (2.0 * 300.0 / 600.0) / DEFAULT_SHOULDER * cell * cell;
+        assert!(worst <= bound, "second difference {worst} m > {bound} m");
+    }
+
+    /// The floor keeps a share of the land's small bumps rather than being polished smooth,
+    /// and none with Floor roughness at zero.
+    #[test]
+    fn the_floor_keeps_some_input_roughness() {
+        let ext = Extent::square(SIZE);
+        let bumps = Fractal {
+            octaves: 3,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 7,
+        };
+        let src = Field::from_fn(N, N, ext, |x, y| {
+            let p = ext.world_at(x, y, N, N);
+            1000.0 + 12.0 * bumps.fbm(p[0] / 150.0, p[1] / 150.0)
+        });
+        let line = vec![vec![[3000.0, 300.0], [3000.0, 5700.0]]];
+        let cell = SIZE / N as f32;
+        // Standard deviation of relief finer than 60 m over the floor's middle.
+        let floor_relief = |f: &Field| {
+            let low = gaussian_blur(f, 60.0 / cell);
+            let v: Vec<f32> = (40..N - 40)
+                .flat_map(|y| (0..N).map(move |x| (x, y)))
+                .filter(|&(x, y)| (ext.world_at(x, y, N, N)[0] - 3000.0).abs() < 150.0)
+                .map(|(x, y)| f.get(x, y) - low.get(x, y))
+                .collect();
+            let m = v.iter().sum::<f32>() / v.len() as f32;
+            (v.iter().map(|a| (a - m).powi(2)).sum::<f32>() / v.len() as f32).sqrt()
+        };
+        let base = floor_relief(&src);
+        let od = ("overdeepening", ParamValue::Float(0.0));
+        let out = cook(&src, line.clone(), std::slice::from_ref(&od));
+        let f = out[0].field().unwrap();
+        only_lowers(&src, f);
+        assert!(f.sample_world(3000.0, 3000.0) < 1000.0 - 250.0, "no trough");
+        let kept = floor_relief(f) / base;
+        assert!(kept > 0.15, "the floor kept {kept} of the land's relief");
+        let smooth = cook(&src, line, &[od, ("roughness", ParamValue::Float(0.0))]);
+        let polished = floor_relief(smooth[0].field().unwrap()) / base;
+        assert!(polished < 0.05, "roughness 0 kept {polished}");
     }
 
     /// Overdeepening digs basins: the floor along the trough is deeper in places, and another
