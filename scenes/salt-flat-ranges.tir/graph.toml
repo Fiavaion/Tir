@@ -118,7 +118,7 @@ type = "clamp"
 pos = [820.0, 540.0]
 
 [nodes.params]
-min = 275
+min = 345
 max = 9000
 
 [[nodes]]
@@ -127,7 +127,7 @@ type = "sea"
 pos = [1080.0, 100.0]
 
 [nodes.params]
-level = 275
+level = 345
 shore = 2
 
 [[nodes]]
@@ -139,7 +139,7 @@ pos = [1080.0, 320.0]
 biome = "desert"
 snow_line = 9000
 variation = 0.8
-sea_level = 274
+sea_level = 344
 
 [[wires]]
 [wires.from]
