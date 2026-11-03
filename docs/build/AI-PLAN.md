@@ -34,12 +34,14 @@ Status: planned 31 Oct 2026, not started. Builds after the Advanced phases and t
 
 **Spark large models (3 Nov, client done, preflight NOT run):** `large-deepseek`, `large-glm`, `large-180b` (context 65,536, answer 12,000) are selectable (`--model large-deepseek`). The client sends `chat_template_kwargs {"enable_thinking": false}` unless `SPARK_REASONING=1` or the `spark_reasoning` setting is on, allows 900 s, at most 2 requests at once, and says "model not loaded on the Spark server" when the gateway lists models but the model answers 500/502/503 or not at all. While a large model is loaded retrieval falls back to word overlap with a note. Preflight on 3 Nov 15:00-15:15: every model, `large-deepseek` included, answered HTTP 500 (vLLM "Connect call failed"), so nothing was loaded and the table below is still to fill in.
 
+Preflight run 3 Nov (evening), `large-deepseek` (DeepSeek-V4-Flash, vLLM), one request each:
+
 | Check on `large-deepseek` | Result |
 |---|---|
-| plain answer, thinking off | not run (model not loaded) |
-| `response_format` json_object | not run |
-| `response_format` json_schema (guided decoding) | not run |
-| image input | not run |
+| plain answer | HTTP 200, 4.7 s. With only `enable_thinking: false` the model STILL reasons (`reasoning_content` filled, 400 of 400 tokens spent on it, no answer). Adding `thinking: false` to `chat_template_kwargs` stops it ("Hi there!", 4 tokens). The client now sends both keys. |
+| `response_format` json_object | pass, 4.2 s (`{"ok": true}`) |
+| `response_format` json_schema (guided decoding) | pass, 5.9 s (schema-conforming object) |
+| image input | pass, 9.4 s (described a 1x1 pink PNG correctly). `IMAGE_MODELS` not changed. |
 
 
 ## Decisions (orchestrator, 31 Oct)

@@ -464,7 +464,8 @@ fn chat_body(
     }
     if is_large(req.model) {
         // Reasoning is on by default on the server; ask for it explicitly either way.
-        body["chat_template_kwargs"] = serde_json::json!({"enable_thinking": reasoning});
+        body["chat_template_kwargs"] =
+            serde_json::json!({"enable_thinking": reasoning, "thinking": reasoning});
     }
     Ok(body)
 }
@@ -1203,6 +1204,7 @@ mod tests {
         let msgs = [ChatMessage::user("hi")];
         let off = chat_body(&req("large-deepseek", &msgs), false, false).unwrap();
         assert_eq!(off["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(off["chat_template_kwargs"]["thinking"], false);
         assert_eq!(off["max_tokens"], 12000);
         let on = chat_body(&req("large-glm", &msgs), true, true).unwrap();
         assert_eq!(on["chat_template_kwargs"]["enable_thinking"], true);
