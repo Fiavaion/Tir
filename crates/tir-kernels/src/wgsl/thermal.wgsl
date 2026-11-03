@@ -1,5 +1,6 @@
 // One isotropic thermal step, gather formulation. Mirrors tir_nodes::simulate::thermal::thermal_step:
-// the excess share of each cell from Scharr's gradient, one flux per 9-point Laplacian edge.
+// the excess share of each cell from its downhill Scharr gradient, one flux per 9-point
+// Laplacian edge.
 struct P { w: u32, h: u32, talus: f32, rate: f32, has_hardness: u32, _p0: u32, _p1: u32, _p2: u32 }
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> hin: array<f32>;
@@ -16,15 +17,23 @@ fn at(x: i32, y: i32) -> f32 {
     return hin[u32(yy * i32(p.w) + xx)];
 }
 
-// Share of the slope above the angle of repose: 1 − talus/|∇h|, 0 below it.
+// Neighbour height capped at the centre's: only ground below the cell counts towards its slope.
+fn dn(x: i32, y: i32, c: f32) -> f32 {
+    return min(at(x, y), c);
+}
+
+// Share of the downhill slope above the angle of repose: 1 − talus/|∇h|, 0 below it. |∇h| is
+// twice Scharr's gradient over neighbours capped at the cell's height (the full gradient on a
+// plane), so a hard cliff above a soft foot does not make the foot shed material.
 fn excess_share(x: i32, y: i32) -> f32 {
-    let gx = (3.0 * (at(x + 1, y - 1) - at(x - 1, y - 1))
-        + 10.0 * (at(x + 1, y) - at(x - 1, y))
-        + 3.0 * (at(x + 1, y + 1) - at(x - 1, y + 1))) / 32.0;
-    let gy = (3.0 * (at(x - 1, y + 1) - at(x - 1, y - 1))
-        + 10.0 * (at(x, y + 1) - at(x, y - 1))
-        + 3.0 * (at(x + 1, y + 1) - at(x + 1, y - 1))) / 32.0;
-    let g = sqrt(gx * gx + gy * gy);
+    let c = at(x, y);
+    let gx = (3.0 * (dn(x + 1, y - 1, c) - dn(x - 1, y - 1, c))
+        + 10.0 * (dn(x + 1, y, c) - dn(x - 1, y, c))
+        + 3.0 * (dn(x + 1, y + 1, c) - dn(x - 1, y + 1, c))) / 32.0;
+    let gy = (3.0 * (dn(x - 1, y + 1, c) - dn(x - 1, y - 1, c))
+        + 10.0 * (dn(x, y + 1, c) - dn(x, y - 1, c))
+        + 3.0 * (dn(x + 1, y + 1, c) - dn(x + 1, y - 1, c))) / 32.0;
+    let g = 2.0 * sqrt(gx * gx + gy * gy);
     if (g > p.talus) { return 1.0 - p.talus / g; }
     return 0.0;
 }

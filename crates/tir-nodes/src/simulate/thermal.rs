@@ -1,7 +1,7 @@
 //! Thermal (talus) erosion after Musgrave, Kolb & Mace (SIGGRAPH 1989): material above the
 //! angle of repose slides downhill. Written as isotropic non-linear diffusion so a 45° slope and
-//! an axis-aligned one relax alike: the excess is judged on the gradient magnitude (Scharr's
-//! 3×3 stencil, Scharr 2000) and moved over the 9-point isotropic Laplacian's edges (cardinal
+//! an axis-aligned one relax alike: the excess is judged on the downhill gradient magnitude
+//! (Scharr's 3×3 stencil, Scharr 2000) and moved over the 9-point isotropic Laplacian's edges (cardinal
 //! 4/20, diagonal 1/20). Each edge carries one flux, computed identically from both ends, so
 //! mass is conserved. Each edge also responds to its own drop, so one-cell spikes and
 //! checkerboards (zero central difference) relax too; gather formulation, deterministic and parallel.
@@ -27,15 +27,20 @@ const NB: [(i64, i64, f32); 8] = [
     (-1, -1, 0.05),
 ];
 
-/// Share of a cell's slope above the angle of repose: 1 − talus/|∇h|, 0 below it. |∇h| is the
-/// height change per cell from Scharr's stencil (edges clamped).
+/// Share of a cell's downhill slope above the angle of repose: 1 − talus/|∇h|, 0 below it.
+/// |∇h| is the height change per cell from Scharr's stencil (edges clamped) over neighbours
+/// capped at the cell's own height, doubled: on a plane that is exactly the full gradient, but
+/// higher ground (a hard cliff above a soft foot) cannot make a cell shed what its own drops
+/// to lower neighbours would not.
 fn excess_share(h: &Field, x: i64, y: i64, talus: f32) -> f32 {
     let (w, hh) = (h.w as i64, h.h as i64);
+    let c = h.get(x as u32, y as u32);
     let at = |dx: i64, dy: i64| {
         h.get(
             (x + dx).clamp(0, w - 1) as u32,
             (y + dy).clamp(0, hh - 1) as u32,
         )
+        .min(c)
     };
     let gx = (3.0 * (at(1, -1) - at(-1, -1))
         + 10.0 * (at(1, 0) - at(-1, 0))
@@ -45,7 +50,7 @@ fn excess_share(h: &Field, x: i64, y: i64, talus: f32) -> f32 {
         + 10.0 * (at(0, 1) - at(0, -1))
         + 3.0 * (at(1, 1) - at(1, -1)))
         / 32.0;
-    let g = (gx * gx + gy * gy).sqrt();
+    let g = 2.0 * (gx * gx + gy * gy).sqrt();
     if g > talus { 1.0 - talus / g } else { 0.0 }
 }
 
@@ -389,5 +394,103 @@ mod tests {
         let hard = Field::from_fn(32, 32, e, |x, y| if x == 16 && y == 16 { 1.0 } else { 0.0 });
         let out = relax(&f, 50, Some(&hard));
         assert_eq!(out.get(16, 16), 10.0);
+    }
+
+    /// Distance in cells outside the hard caprock block (cells 24..=39 on both axes).
+    fn out_of_cap(x: i64, y: i64) -> f32 {
+        let d = |v: i64| ((v as f32 - 31.5).abs() - 8.0).max(0.0);
+        d(x).hypot(d(y))
+    }
+
+    /// A hard caprock block, 40 high, standing on a soft apron that falls away from its foot
+    /// (`foot` high) at `slope` per cell.
+    fn caprock(foot: f32, slope: f32) -> (Field, Field) {
+        let e = Extent::square(64.0);
+        let f = Field::from_fn(64, 64, e, |x, y| match out_of_cap(x as i64, y as i64) {
+            0.0 => 40.0,
+            d => (foot - slope * d).max(0.0),
+        });
+        let hard = Field::from_fn(64, 64, e, |x, y| {
+            if out_of_cap(x as i64, y as i64) == 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        (f, hard)
+    }
+
+    #[test]
+    fn a_hard_cliff_does_not_wear_the_apron_resting_below_it() {
+        // Every soft slope is below the angle of repose; the cliff above is hard. Nothing moves.
+        let (f, hard) = caprock(15.0, 0.8);
+        let out = relax(&f, 300, Some(&hard));
+        let moved = f
+            .data
+            .iter()
+            .zip(&out.data)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(moved < 0.01, "the resting apron moved by {moved}");
+    }
+
+    #[test]
+    fn a_hard_caprock_does_not_undercut_its_soft_apron() {
+        // A steep soft apron under a hard cap relaxes to the talus slope right up to the cliff
+        // foot: no bench worn flat under the cliff, no pits, no one-cell walls.
+        let (f, hard) = caprock(25.0, 3.0);
+        let out = relax(&f, 800, Some(&hard));
+        assert!((mass(&f) - mass(&out)).abs() < 0.05, "mass changed");
+        let soft = |x: i64, y: i64| hard.get(x as u32, y as u32) == 0.0;
+        let at = |x: i64, y: i64| out.get(x as u32, y as u32);
+        let (mut undercut, mut walls, mut steep) = (0.0f32, 0usize, 0.0f32);
+        for y in 1..63i64 {
+            for x in 1..63i64 {
+                if !soft(x, y) {
+                    continue;
+                }
+                let (hc, d) = (at(x, y), out_of_cap(x, y));
+                for (dx, dy) in [(1i64, 0i64), (0, 1), (1, 1), (1, -1)] {
+                    let dist = if dx != 0 && dy != 0 {
+                        std::f32::consts::SQRT_2
+                    } else {
+                        1.0
+                    };
+                    let (a, b) = ((x + dx, y + dy), (x - dx, y - dy));
+                    let (ha, hb) = (at(a.0, a.1), at(b.0, b.1));
+                    // A one-cell wall: a soft cell standing above both neighbours on a line.
+                    if soft(a.0, a.1) && soft(b.0, b.1) && hc - ha > dist && hc - hb > dist {
+                        walls += 1;
+                    }
+                    for (p, hp) in [(a, ha), (b, hb)] {
+                        if !soft(p.0, p.1) {
+                            continue;
+                        }
+                        // Undercut: lower than a neighbour farther from the cap.
+                        if out_of_cap(p.0, p.1) > d {
+                            undercut = undercut.max((hp - hc) / dist);
+                        }
+                        steep = steep.max((hc - hp).abs() / dist);
+                    }
+                }
+            }
+        }
+        assert_eq!(walls, 0, "{walls} one-cell walls at the cliff foot");
+        assert!(
+            undercut <= 0.1,
+            "a soft cell sits {undercut:.2} x talus below its outer neighbour"
+        );
+        assert!(
+            steep < 1.1,
+            "the apron's steepest edge is {steep:.2} x talus"
+        );
+        // Mid-face foot cells (x = 23 and 40 on row 32) fall to the next cell at about talus.
+        for (foot, outer) in [(23, 22), (40, 41)] {
+            let drop = at(foot, 32) - at(outer, 32);
+            assert!(
+                drop > 0.8,
+                "foot cell {foot} drops only {drop:.2} to the next cell"
+            );
+        }
     }
 }
