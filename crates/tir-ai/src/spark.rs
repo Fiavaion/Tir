@@ -30,7 +30,16 @@ pub const MODELS: &[&str] = &[
     "chat-open",
     "code-lightning",
     "image",
+    "large-deepseek",
+    "large-glm",
+    "large-180b",
 ];
+
+/// The "large" models (65,536 context, 12,000 answer). One of them is loaded at a time, by
+/// the server's owner; while it is, the everyday models above are down.
+pub fn is_large(model: &str) -> bool {
+    model.starts_with("large-")
+}
 
 pub fn accepts_images(model: &str) -> bool {
     IMAGE_MODELS.contains(&model)
@@ -45,6 +54,9 @@ pub enum SparkError {
     Busy,
     /// 401/403.
     Auth,
+    /// The gateway answers but the model does not: connection or 5xx errors on one model
+    /// while the model list still works. The owner swaps which model is loaded.
+    ModelNotLoaded(String),
     /// 404: the model name is not on the server (or the base URL is wrong).
     ModelNotFound(String),
     /// 400 and other refusals, with the server's message.
@@ -69,6 +81,10 @@ impl fmt::Display for SparkError {
             SparkError::Auth => write!(
                 f,
                 "The AI server refused the key. Check SPARK_API_KEY (in the environment or the .env file)."
+            ),
+            SparkError::ModelNotLoaded(m) => write!(
+                f,
+                "The model `{m}` is not loaded on the Spark server right now (the server is up, but this model is down). Ask the server's owner to load it, or pick the model that is loaded."
             ),
             SparkError::ModelNotFound(m) => write!(
                 f,
@@ -95,6 +111,9 @@ pub struct SparkConfig {
     pub max_parallel: usize,
     /// First retry wait for 429/502/503 (then 2x, 3x). Tests shorten it.
     pub retry_base: Duration,
+    /// Let the large models reason (`enable_thinking`). Off by default: reasoning is slow and
+    /// eats the answer budget. Set with `SPARK_REASONING=1` or the assistant setting.
+    pub reasoning: bool,
 }
 
 impl fmt::Debug for SparkConfig {
@@ -103,6 +122,7 @@ impl fmt::Debug for SparkConfig {
             .field("base_url", &self.base_url)
             .field("api_key", &"<hidden>")
             .field("max_parallel", &self.max_parallel)
+            .field("reasoning", &self.reasoning)
             .finish()
     }
 }
@@ -201,6 +221,12 @@ impl SparkConfig {
             api_key: key.trim().to_string(),
             max_parallel: parallel,
             retry_base: Duration::from_secs(2),
+            reasoning: get("SPARK_REASONING").is_some_and(|v| {
+                matches!(
+                    v.trim().to_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            }),
         })
     }
 
@@ -213,12 +239,20 @@ impl SparkConfig {
         self.max_parallel = n.max(1);
         self
     }
+
+    /// Turn reasoning on (never off: the environment's choice stays).
+    pub fn with_reasoning(mut self, on: bool) -> Self {
+        self.reasoning |= on;
+        self
+    }
 }
 
 /// Which server a model runs on (models on one server share its slots) and how many requests
 /// it takes at once.
 pub fn server_of(model: &str) -> (&'static str, usize) {
     match model {
+        // One large model is loaded at a time; it takes one or two requests.
+        m if is_large(m) => ("large", 2),
         "chat" => ("chat", 16),
         "chat-think" => ("chat-think", 16),
         "code" => ("code", 16),
@@ -235,6 +269,7 @@ pub fn server_of(model: &str) -> (&'static str, usize) {
 /// Seconds before giving up on one request.
 pub fn timeout_for(model: &str) -> Duration {
     match model {
+        m if is_large(m) => LARGE_TIMEOUT,
         "chat-think" | "agent" => Duration::from_secs(300),
         _ => Duration::from_secs(120),
     }
@@ -245,10 +280,23 @@ pub fn timeout_for(model: &str) -> Duration {
 /// gateway itself allows 600 s or more.
 pub const PLAN_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// The large models are slow (a reasoning answer can run many minutes): at least 900 s.
+pub const LARGE_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// Planning wait for a model: [`PLAN_TIMEOUT`], or [`LARGE_TIMEOUT`] for the large ones.
+pub fn plan_timeout(model: &str) -> Duration {
+    if is_large(model) {
+        LARGE_TIMEOUT
+    } else {
+        PLAN_TIMEOUT
+    }
+}
+
 /// The largest answer a model gives, and the default we ask for.
 pub fn answer_cap(model: &str) -> u32 {
     match model {
         "code" => 12_000,
+        m if is_large(m) => 12_000,
         "chat-open" => 4_000,
         _ => 8_000,
     }
@@ -379,7 +427,11 @@ fn message_json(m: &ChatMessage, image: Option<&String>) -> serde_json::Value {
 
 /// The request body. Spark takes one picture per request, so only the newest picture in the
 /// conversation is sent.
-fn chat_body(req: &ChatRequest, stream: bool) -> Result<serde_json::Value, SparkError> {
+fn chat_body(
+    req: &ChatRequest,
+    stream: bool,
+    reasoning: bool,
+) -> Result<serde_json::Value, SparkError> {
     let newest = req
         .messages
         .iter()
@@ -409,6 +461,10 @@ fn chat_body(req: &ChatRequest, stream: bool) -> Result<serde_json::Value, Spark
     });
     if let Some(t) = req.temperature {
         body["temperature"] = serde_json::json!(t);
+    }
+    if is_large(req.model) {
+        // Reasoning is on by default on the server; ask for it explicitly either way.
+        body["chat_template_kwargs"] = serde_json::json!({"enable_thinking": reasoning});
     }
     Ok(body)
 }
@@ -477,7 +533,7 @@ impl SparkClient {
                 .send_json(body);
             let mut resp = match sent {
                 Ok(r) => r,
-                Err(e) => return Err(SparkError::Unavailable(e.to_string())),
+                Err(e) => return Err(self.down(model, e.to_string())),
             };
             let status = resp.status().as_u16();
             if (200..300).contains(&status) {
@@ -493,15 +549,61 @@ impl SparkClient {
                 401 | 403 => SparkError::Auth,
                 404 => SparkError::ModelNotFound(model.to_string()),
                 429 => SparkError::Busy,
-                502..=504 => SparkError::Unavailable(format!("status {status}")),
+                500 | 502..=504 => self.down(model, format!("status {status}")),
                 _ => SparkError::Rejected(status, error_message(&text)),
             });
         }
     }
 
+    /// A model that did not answer: not loaded when the gateway itself still lists models,
+    /// else the server is unreachable.
+    fn down(&self, model: &str, why: String) -> SparkError {
+        if self.list_models().is_ok() {
+            SparkError::ModelNotLoaded(model.to_string())
+        } else {
+            SparkError::Unavailable(why)
+        }
+    }
+
+    /// Names the gateway lists. Loaded or not: use [`SparkClient::test_connection`] for that.
+    pub fn list_models(&self) -> Result<Vec<String>, SparkError> {
+        let mut resp = ureq::get(&self.url("models"))
+            .header("Authorization", &format!("Bearer {}", self.cfg.api_key))
+            .config()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .build(),
+            )
+            .http_status_as_error(false)
+            .build()
+            .call()
+            .map_err(|e| SparkError::Unavailable(e.to_string()))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(match status {
+                401 | 403 => SparkError::Auth,
+                _ => SparkError::Unavailable(format!("status {status}")),
+            });
+        }
+        let v: serde_json::Value = resp
+            .body_mut()
+            .read_json()
+            .map_err(|e| SparkError::BadReply(e.to_string()))?;
+        Ok(v["data"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|m| m["id"].as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     /// One reply in full.
     pub fn chat(&self, req: &ChatRequest) -> Result<ChatReply, SparkError> {
-        let body = chat_body(req, false)?;
+        let body = chat_body(req, false, self.cfg.reasoning)?;
         let t = Instant::now();
         let (mut resp, _slot) = self.send(
             "chat/completions",
@@ -525,7 +627,7 @@ impl SparkClient {
         on_delta: &mut dyn FnMut(&str),
     ) -> Result<ChatReply, SparkError> {
         use std::io::BufRead;
-        let body = chat_body(req, true)?;
+        let body = chat_body(req, true, self.cfg.reasoning)?;
         let t = Instant::now();
         let (resp, _slot) = self.send(
             "chat/completions",
@@ -594,11 +696,7 @@ impl SparkClient {
             return Ok(r);
         }
         if content.trim().is_empty() {
-            return Err(SparkError::BadReply(format!(
-                "empty reply from {} (finish reason {})",
-                req.model,
-                if finish.is_empty() { "none" } else { &finish }
-            )));
+            return Err(empty_reply(req.model, &finish));
         }
         Ok(ChatReply {
             content,
@@ -731,6 +829,19 @@ pub fn connection_line(r: &Result<Connection, SparkError>) -> String {
     }
 }
 
+/// An answer with no text. With finish reason `length` the reasoning used up the budget.
+fn empty_reply(model: &str, finish: &str) -> SparkError {
+    let hint = if finish == "length" {
+        "; the answer ran out of tokens before the reply (reasoning counts). Turn reasoning off or allow more tokens"
+    } else {
+        ""
+    };
+    SparkError::BadReply(format!(
+        "empty reply from {model} (finish reason {}){hint}",
+        if finish.is_empty() { "none" } else { finish }
+    ))
+}
+
 fn reply_from_json(
     v: &serde_json::Value,
     model: &str,
@@ -740,15 +851,7 @@ fn reply_from_json(
     let content = content_text(&choice["message"]);
     let finish = choice["finish_reason"].as_str().unwrap_or("").to_string();
     if content.trim().is_empty() {
-        let hint = if finish == "length" {
-            "; the answer ran out of tokens before the reply (reasoning counts)"
-        } else {
-            ""
-        };
-        return Err(SparkError::BadReply(format!(
-            "empty reply from {model} (finish reason {}){hint}",
-            if finish.is_empty() { "none" } else { &finish }
-        )));
+        return Err(empty_reply(model, &finish));
     }
     Ok(ChatReply {
         content,
@@ -781,7 +884,7 @@ impl Provider for Spark {
             messages: history,
             max_tokens: None,
             temperature: Some(0.2),
-            timeout: Some(PLAN_TIMEOUT),
+            timeout: Some(plan_timeout(&self.model)),
         })?;
         Ok(r.content)
     }
@@ -948,6 +1051,7 @@ mod tests {
             api_key: "test-key-not-real".into(),
             max_parallel: 4,
             retry_base: Duration::from_millis(5),
+            reasoning: false,
         })
     }
 
@@ -1076,7 +1180,7 @@ mod tests {
             ChatMessage::assistant("ok"),
             ChatMessage::user("second").with_png(&png),
         ];
-        let body = chat_body(&req("chat", &msgs), false).unwrap();
+        let body = chat_body(&req("chat", &msgs), false, false).unwrap();
         let parts: usize = body["messages"]
             .as_array()
             .unwrap()
@@ -1090,8 +1194,62 @@ mod tests {
                 .unwrap()
                 .starts_with("data:image/png;base64,")
         );
-        let e = chat_body(&req("chat-open", &msgs), false).unwrap_err();
+        let e = chat_body(&req("chat-open", &msgs), false, false).unwrap_err();
         assert!(matches!(e, SparkError::Unsupported(_)));
+    }
+
+    #[test]
+    fn large_models_send_the_thinking_flag_and_get_the_big_limits() {
+        let msgs = [ChatMessage::user("hi")];
+        let off = chat_body(&req("large-deepseek", &msgs), false, false).unwrap();
+        assert_eq!(off["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(off["max_tokens"], 12000);
+        let on = chat_body(&req("large-glm", &msgs), true, true).unwrap();
+        assert_eq!(on["chat_template_kwargs"]["enable_thinking"], true);
+        // Everyday models are left alone.
+        let chat = chat_body(&req("chat", &msgs), false, false).unwrap();
+        assert!(chat.get("chat_template_kwargs").is_none());
+        assert_eq!(server_of("large-180b"), ("large", 2));
+        assert_eq!(timeout_for("large-deepseek"), Duration::from_secs(900));
+        assert_eq!(plan_timeout("large-glm"), Duration::from_secs(900));
+        assert_eq!(plan_timeout("chat"), PLAN_TIMEOUT);
+    }
+
+    #[test]
+    fn a_down_model_behind_a_live_gateway_is_not_loaded_not_a_crash() {
+        let list = json(
+            200,
+            serde_json::json!({"data": [{"id": "chat"}, {"id": "large-glm"}]}),
+        );
+        let (base, seen) = serve(vec![
+            json(503, serde_json::json!({})),
+            json(503, serde_json::json!({})),
+            json(503, serde_json::json!({})),
+            json(503, serde_json::json!({})),
+            list,
+        ]);
+        let msgs = [ChatMessage::user("hi")];
+        let e = client(&base).chat(&req("chat", &msgs)).unwrap_err();
+        assert!(
+            matches!(&e, SparkError::ModelNotLoaded(m) if m == "chat"),
+            "{e}"
+        );
+        assert!(e.to_string().contains("not loaded on the Spark server"));
+        assert_eq!(seen.lock().unwrap()[4].0, "/v1/models");
+    }
+
+    #[test]
+    fn thinking_that_eats_the_budget_is_reported_for_whole_and_streamed_replies() {
+        let length = serde_json::json!({"choices": [{"message": {"content": "", "reasoning_content": "hmm"}, "finish_reason": "length"}]});
+        let (base, _) = serve(vec![json(200, length.clone()), json(200, length)]);
+        let msgs = [ChatMessage::user("hi")];
+        let c = client(&base);
+        let e = c.chat(&req("large-deepseek", &msgs)).unwrap_err();
+        assert!(e.to_string().contains("ran out of tokens"), "{e}");
+        let e = c
+            .chat_stream(&req("large-deepseek", &msgs), &mut |_| {})
+            .unwrap_err();
+        assert!(e.to_string().contains("ran out of tokens"), "{e}");
     }
 
     #[test]

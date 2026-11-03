@@ -32,6 +32,16 @@ Status: planned 31 Oct 2026, not started. Builds after the Advanced phases and t
 - The "tir" key allows all ten models. The key has no limits of its own; servers are shared (chat/think/code 16 at once, balanced+lightning 8 total, chat-open 8, agent 16, image 1). The owner has exclusive use of Spark (2 Nov), so concurrency is a setting (`spark_max_parallel`) bounded by each server's capacity: 16 for chat/think/code/agent, 8 for balanced+lightning combined, 8 for chat-open, and image queued one at a time. Default 8 for benchmarks and development. In a classroom, where many students share the servers, the teacher setting should lower it (2–4 per student). Always retry 429/502/503 with a short wait. Gateway timeouts are 600–900 s.
 - Image input works on `chat` (fast), `chat-think` and `agent`, one image per request. So Spark covers vision; the small Ollama vision model is only for offline use.
 
+**Spark large models (3 Nov, client done, preflight NOT run):** `large-deepseek`, `large-glm`, `large-180b` (context 65,536, answer 12,000) are selectable (`--model large-deepseek`). The client sends `chat_template_kwargs {"enable_thinking": false}` unless `SPARK_REASONING=1` or the `spark_reasoning` setting is on, allows 900 s, at most 2 requests at once, and says "model not loaded on the Spark server" when the gateway lists models but the model answers 500/502/503 or not at all. While a large model is loaded retrieval falls back to word overlap with a note. Preflight on 3 Nov 15:00-15:15: every model, `large-deepseek` included, answered HTTP 500 (vLLM "Connect call failed"), so nothing was loaded and the table below is still to fill in.
+
+| Check on `large-deepseek` | Result |
+|---|---|
+| plain answer, thinking off | not run (model not loaded) |
+| `response_format` json_object | not run |
+| `response_format` json_schema (guided decoding) | not run |
+| image input | not run |
+
+
 ## Decisions (orchestrator, 31 Oct)
 
 1. **Home is `tir-ai`, not MCP.** The app must work offline for students without other AI apps, and the assistant already turns model output into validated, undoable `Action`s. An MCP server (`tir mcp`) comes last, as a thin wrapper over the same edit surface, so Claude Desktop / Claude Code can drive Tír too.

@@ -72,6 +72,8 @@ pub struct AiSettings {
     pub spark_rerank_model: String,
     /// Requests in flight at once on Spark (the server's own capacity is the upper bound).
     pub spark_max_parallel: usize,
+    /// Let the Spark `large-*` models reason (slower, needs answer room). Off by default.
+    pub spark_reasoning: bool,
 }
 
 impl Default for AiSettings {
@@ -92,6 +94,7 @@ impl Default for AiSettings {
             spark_embed_model: String::new(),
             spark_rerank_model: String::new(),
             spark_max_parallel: spark::DEFAULT_PARALLEL,
+            spark_reasoning: false,
         }
     }
 }
@@ -118,8 +121,12 @@ impl AiSettings {
     /// The Spark client, when `SPARK_BASE_URL` and `SPARK_API_KEY` are set (environment or
     /// `.env`), with this setting's parallel limit.
     pub fn spark_client(&self) -> Option<spark::SparkClient> {
-        spark::SparkConfig::discover()
-            .map(|c| spark::SparkClient::new(c.with_parallel(self.spark_max_parallel)))
+        spark::SparkConfig::discover().map(|c| {
+            spark::SparkClient::new(
+                c.with_parallel(self.spark_max_parallel)
+                    .with_reasoning(self.spark_reasoning),
+            )
+        })
     }
 
     /// Read the `[assistant]` table of a settings file (defaults when absent) and the Claude
@@ -1667,6 +1674,18 @@ pub fn choose_models(settings: &AiSettings) -> Models {
         ),
         (ProviderKind::Spark, None) => (None, None),
         _ => (embedder, None),
+    };
+    // While a large model is loaded the retrieval models are down: word overlap, said aloud.
+    let (embedder, reranker) = if settings.provider == ProviderKind::Spark
+        && spark::is_large(&settings.spark_model(SparkRole::Plan))
+    {
+        notes.push(
+            "Spark retrieval (embed/rerank) is unavailable while a large model is loaded, so examples are picked by word overlap."
+                .into(),
+        );
+        (None, None)
+    } else {
+        (embedder, reranker)
     };
     let planner = provider(settings);
     let (eye, planner_sees): (Option<Box<dyn Provider + Send>>, bool) = match settings.provider {

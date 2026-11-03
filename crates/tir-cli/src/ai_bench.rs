@@ -426,6 +426,14 @@ pub fn run(base: &AiSettings, o: &Options) -> Result<()> {
     if provider == "local" && model.is_empty() {
         bail!("pass --model for the local provider");
     }
+    if provider == "spark" && !o.rescore {
+        // One small request first: a model that is not loaded stops the run with a clear line.
+        let client = settings
+            .spark_client()
+            .context("Spark is not set up (SPARK_BASE_URL / SPARK_API_KEY)")?;
+        let c = client.test_connection(&model)?;
+        eprintln!("{}", tir_ai::spark::connection_line(&Ok(c)));
+    }
     let mut briefs = bench::layout_briefs()?;
     if let Some(f) = &o.filter {
         let words: Vec<&str> = f
@@ -440,8 +448,12 @@ pub fn run(base: &AiSettings, o: &Options) -> Result<()> {
     }
     let effort = (provider == "claude").then_some(settings.claude_effort.as_str());
     // Low effort keeps the plain name; other efforts get a suffix so runs do not overwrite.
+    let think = provider == "spark"
+        && tir_ai::spark::is_large(&model)
+        && settings.spark_client().is_some_and(|c| c.cfg.reasoning);
     let suffix = match effort {
         Some(e) if e != "low" => format!("-{e}"),
+        _ if think => "-think".to_string(),
         _ => String::new(),
     };
     let name = format!("ai-bench-{}-{}{suffix}", slug(&provider), slug(&model));
