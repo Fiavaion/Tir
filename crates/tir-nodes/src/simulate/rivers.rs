@@ -155,8 +155,20 @@ fn limit_bank_slope(mut h: Field, limit: &[f32], dist: &[f32], mpp: f32) -> Fiel
 /// it rises from the carving (`height` below `src`) no steeper than `rise[c]` (rise over run;
 /// infinite where there are no walls). An eikonal sweep from the carved cells, so the walls
 /// are the same in every direction and run smoothly along the river, whichever course cell is
-/// nearest; nothing is raised.
-fn raise_walls(height: &mut [f32], src: &[f32], rise: &[f32], w: usize, hh: usize, mpp: f32) {
+/// nearest; nothing is raised. Off the channels (`rmask` under 1) no cell is lowered below the
+/// water of its own nearest river (`level`) plus 0.3 m, so a stream beside a cut is never left
+/// perched above it (see [`taper_carving`]).
+#[allow(clippy::too_many_arguments)]
+fn raise_walls(
+    height: &mut [f32],
+    src: &[f32],
+    rise: &[f32],
+    rmask: &[f32],
+    level: &[f32],
+    w: usize,
+    hh: usize,
+    mpp: f32,
+) {
     if !rise.iter().any(|r| r.is_finite()) {
         return;
     }
@@ -171,7 +183,10 @@ fn raise_walls(height: &mut [f32], src: &[f32], rise: &[f32], w: usize, hh: usiz
             return;
         }
         let (a, b) = upwind(x, y, w, hh, |nb| wall[nb]);
-        let v = eikonal_step(a, b, rise[c] * mpp);
+        let mut v = eikonal_step(a, b, rise[c] * mpp);
+        if rmask[c] < 1.0 {
+            v = v.max(level[c] + 0.3);
+        }
         if v < wall[c] {
             wall[c] = v;
         }
@@ -1335,6 +1350,14 @@ pub fn rivers(
         });
     // Water never climbs along a course.
     settle_downstream(&mut cross, &inside, &rcv, &order);
+    // Off the channels a cell may be carved for another river's stretch nearby, but never below
+    // the water of its own nearest river (plus the 0.3 m its banks start above it): that would
+    // leave its own river perched above the land beside it.
+    for c in 0..n {
+        if rmask[c] < 1.0 && height[c] < cross[c] + 0.3 {
+            height[c] = src.data[c].min(cross[c] + 0.3);
+        }
+    }
     let water = cross.clone();
     let mk = |data: Vec<f32>| Field {
         w: src.w,
@@ -1352,7 +1375,16 @@ pub fn rivers(
         s + (c - s) * m
     });
     let mut height = zip(&height, &carved, |h, c| h.min(c.max(h - 1.0)));
-    raise_walls(&mut height.data, &src.data, &wall_rise, w, hh, mpp);
+    raise_walls(
+        &mut height.data,
+        &src.data,
+        &wall_rise,
+        &rmask.data,
+        &cross,
+        w,
+        hh,
+        mpp,
+    );
     let height = limit_bank_slope(height, &bank_limit, &dist, mpp);
     // Under the water the blur must not lift the bed: in a narrow cut through steep ground it
     // would dam the channel. The bed there is hidden, so its staircase does not show.
@@ -1363,6 +1395,15 @@ pub fn rivers(
         |h, r, m| if m >= 1.0 { h.min(r) } else { h },
     );
     taper_carving(&mut height.data, &src.data, &rmask.data, &cross, w, hh, mpp);
+    // The bed along a course never rises downstream (outside lakes): where the cell-by-cell
+    // course and its smoothed centre line disagree about the ground, the course is cut down
+    // to the bed upstream of it.
+    for &i in order.iter().rev() {
+        let (i, r) = (i as usize, rcv[i as usize] as usize);
+        if r != i && inside[i] && inside[r] && lake[i] == NO_LAKE && lake[r] == NO_LAKE {
+            height.data[r] = height.data[r].min(height.data[i]);
+        }
+    }
     // The level is smoothed before the surface drops away beside the channel: blurring the
     // dropped surface would pull the water at the channel's edges below the level. Smoothing
     // only ever lowers it, so a step down (below a confluence) is not lifted into a sill that
