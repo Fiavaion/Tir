@@ -470,6 +470,23 @@ pub enum Fidelity {
     Approximate,
 }
 
+/// A function that maps a node's saved params from an older version onto the current ones.
+/// All migrations compare equal: a schema's identity is its data.
+#[derive(Clone, Copy)]
+pub struct Migration(pub fn(&Params) -> Params);
+
+impl std::fmt::Debug for Migration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Migration")
+    }
+}
+
+impl PartialEq for Migration {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeSchema {
     /// Stable type id, e.g. "fractal_noise".
@@ -488,6 +505,10 @@ pub struct NodeSchema {
     pub fidelity: Fidelity,
     /// Maximum spatial reach in metres (for tiled-build halos). 0 = pointwise.
     pub reach_m: f32,
+    /// Maps the params of a project saved before a param was replaced onto the current ones
+    /// (run by [`NodeSchema::normalise_params`] before defaults are filled in).
+    #[serde(skip)]
+    pub migrate: Option<Migration>,
 }
 
 impl NodeSchema {
@@ -504,7 +525,13 @@ impl NodeSchema {
             params: vec![],
             fidelity: Fidelity::Exact,
             reach_m: 0.0,
+            migrate: None,
         }
+    }
+    /// Set how params saved by an older version of the node are mapped onto this one's.
+    pub fn migrate(mut self, f: fn(&Params) -> Params) -> Self {
+        self.migrate = Some(Migration(f));
+        self
     }
     pub fn beginner(mut self) -> Self {
         self.beginner = true;
@@ -573,6 +600,14 @@ impl NodeSchema {
 
     /// Fill missing params with defaults and clamp present ones.
     pub fn normalise_params(&self, params: &Params) -> Params {
+        let migrated;
+        let params = match self.migrate {
+            Some(Migration(f)) => {
+                migrated = f(params);
+                &migrated
+            }
+            None => params,
+        };
         self.params
             .iter()
             .map(|p| {

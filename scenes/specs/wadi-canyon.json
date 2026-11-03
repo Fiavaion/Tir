@@ -401,8 +401,9 @@
   "bed": [
    "rivers",
    {
-    "min_area": 3,
-    "width": 60,
+    "min_area": 1.2,
+    "start_width": 3,
+    "mouth_width": 180,
     "depth": 3,
     "valley": 0.6,
     "fill": 0.15,
@@ -551,7 +552,7 @@
  "promoted": [
   {
    "node": "bed",
-   "param": "width",
+   "param": "mouth_width",
    "label": "Wadi width",
    "min": 30,
    "max": 400,

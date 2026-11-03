@@ -105,8 +105,9 @@
   "lakes": [
    "rivers",
    {
-    "min_area": 1,
-    "width": 25,
+    "min_area": 0.4,
+    "start_width": 2,
+    "mouth_width": 75,
     "depth": 2,
     "valley": 0.3,
     "fill": 0.85,

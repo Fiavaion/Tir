@@ -22,15 +22,15 @@ new = 12.0
 kind = "modify"
 prompt = "Near the sea the channel widens as the tide floods in and out. Make the River width 150 m or more."
 hints = [
-    "River width is the Width on the Rivers node.",
+    "River width is the Mouth width on the Rivers node.",
 ]
 
 [steps.check]
 node = 8
-param = "width"
+param = "mouth_width"
 min = 150.0
 
 [steps.solution]
 node = 8
-param = "width"
+param = "mouth_width"
 value = 160.0

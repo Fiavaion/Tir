@@ -154,9 +154,8 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
         sea_above,
         ..Default::default()
     };
-    let mut mask = None;
+    let mut channel: Option<Vec<bool>> = None;
     if let Some(id) = rivers_node {
-        mask = Some(cook(id, 2)?);
         let wire_in = |pin: u16| p.graph.inputs_of(id).find(|wi| wi.to.pin == pin).copied();
         if let Some(wire) = wire_in(0) {
             let input = cook(wire.from.node, wire.from.pin as usize)?;
@@ -168,6 +167,7 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
             let params = schema.normalise_params(&p.graph.nodes[&id].params);
             let r = tir_nodes::simulate::rivers::rivers_with(&input, guide.as_ref(), &params);
             courses(&r, &input, &ground, mpp, &mut rep);
+            channel = Some(r.channel);
         }
     }
     let top = Field {
@@ -221,7 +221,7 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
                 (false, false) => 0.0,
             };
             let (gx, gy) = (slope(i + 1, i - 1), slope(i + w, i - w));
-            let in_chan = mask.as_ref().is_some_and(|m| m.data[i] >= 0.99);
+            let in_chan = channel.as_ref().is_some_and(|m| m[i]);
             if !in_chan && (gx * gx + gy * gy).sqrt() > tan5 {
                 rep.sheet += 1;
                 rep.sheet_cells.push(i);

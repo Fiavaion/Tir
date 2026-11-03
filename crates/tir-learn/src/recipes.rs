@@ -420,8 +420,9 @@ fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
     let rivers = b.add(
         "rivers",
         &[
-            ("min_area", f(1.0)),
-            ("width", f(20.0)),
+            ("min_area", f(0.5)),
+            ("start_width", f(3.0)),
+            ("mouth_width", f(50.0)),
             ("depth", f(4.0)),
             ("valley", f(0.5)),
         ],
@@ -945,8 +946,9 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
     let rivers = b.add(
         "rivers",
         &[
-            ("min_area", f(1.5)),
-            ("width", f(10.0)),
+            ("min_area", f(0.7)),
+            ("start_width", f(2.0)),
+            ("mouth_width", f(40.0)),
             ("depth", f(1.5)),
             ("valley", f(0.15)),
             ("fill", f(0.8)),
@@ -1176,8 +1178,9 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
     let rivers = b.add(
         "rivers",
         &[
-            ("min_area", f(2.0)),
-            ("width", f(10.0)),
+            ("min_area", f(0.4)),
+            ("start_width", f(2.0)),
+            ("mouth_width", f(50.0)),
             ("depth", f(4.0)),
             ("valley", f(0.3)),
             ("lake_depth", f(0.0)),
@@ -1375,8 +1378,9 @@ fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
     let rivers = b.add(
         "rivers",
         &[
-            ("min_area", f(1.0)),
-            ("width", f(40.0)),
+            ("min_area", f(0.5)),
+            ("start_width", f(4.0)),
+            ("mouth_width", f(90.0)),
             ("depth", f(8.0)),
             ("valley", f(0.5)),
         ],
@@ -1807,8 +1811,9 @@ fn highland_moor(b: &mut Builder) -> Vec<(String, Lesson)> {
     let rivers = b.add(
         "rivers",
         &[
-            ("min_area", f(1.2)),
-            ("width", f(14.0)),
+            ("min_area", f(0.6)),
+            ("start_width", f(3.0)),
+            ("mouth_width", f(45.0)),
             ("depth", f(3.0)),
             ("valley", f(0.6)),
         ],
@@ -2048,8 +2053,9 @@ fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
     let river = b.add(
         "rivers",
         &[
-            ("min_area", f(3.0)),
-            ("width", f(30.0)),
+            ("min_area", f(1.2)),
+            ("start_width", f(4.0)),
+            ("mouth_width", f(80.0)),
             ("depth", f(3.0)),
             ("valley", f(0.3)),
             ("fill", f(0.6)),
@@ -2380,8 +2386,9 @@ fn fjord_coast(b: &mut Builder) -> Vec<(String, Lesson)> {
     let rivers = b.add(
         "rivers",
         &[
-            ("min_area", f(2.0)),
-            ("width", f(25.0)),
+            ("min_area", f(0.8)),
+            ("start_width", f(3.0)),
+            ("mouth_width", f(60.0)),
             ("depth", f(2.0)),
             ("valley", f(0.3)),
             ("fill", f(0.8)),

@@ -48,8 +48,9 @@ type = "rivers"
 pos = [300.0, 320.0]
 
 [nodes.params]
-min_area = 2.5
-width = 70
+min_area = 1
+start_width = 3
+mouth_width = 80
 depth = 5
 valley = 0.8
 fill = 0.95

@@ -43,11 +43,12 @@ fn cook(engine: &Engine, g: &Graph, n: NodeId, res: u32, e: Extent, out: usize) 
     v[out].field().unwrap().clone()
 }
 
-/// River channel cells (the Rivers `rivers` mask at full strength) as world positions.
+/// River channel cells (the Rivers `rivers` mask above zero: it is fractional where a channel
+/// is narrower than a pixel) as world positions.
 fn channel(chan: &Field) -> Vec<[f32; 2]> {
     let w = chan.w as usize;
     (0..chan.data.len())
-        .filter(|&i| chan.data[i] >= 0.99)
+        .filter(|&i| chan.data[i] > 0.0)
         .map(|i| {
             chan.extent
                 .world_at((i % w) as u32, (i / w) as u32, chan.w, chan.h)
@@ -123,7 +124,7 @@ fn mean_worst(v: &[f32]) -> (f32, f32) {
 fn longest_grid_run(chan: &Field, curve: &[CurveSample], near: f32) -> usize {
     let (w, h) = (chan.w as i64, chan.h as i64);
     let on = |x: i64, y: i64| {
-        x >= 0 && y >= 0 && x < w && y < h && chan.data[(y * w + x) as usize] >= 0.99 && {
+        x >= 0 && y >= 0 && x < w && y < h && chan.data[(y * w + x) as usize] > 0.0 && {
             let p = chan.extent.world_at(x as u32, y as u32, chan.w, chan.h);
             curve
                 .iter()

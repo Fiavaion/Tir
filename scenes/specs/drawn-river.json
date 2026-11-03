@@ -151,7 +151,8 @@
    "rivers",
    {
     "min_area": 1.5,
-    "width": 35,
+    "start_width": 3,
+    "mouth_width": 105,
     "depth": 4,
     "valley": 0.6,
     "fill": 0.85,

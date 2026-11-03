@@ -73,8 +73,9 @@
   "rivers": [
    "rivers",
    {
-    "min_area": 1.5,
-    "width": 90,
+    "min_area": 0.6,
+    "start_width": 3,
+    "mouth_width": 100,
     "depth": 6,
     "valley": 0.9,
     "fill": 0.95
@@ -176,8 +177,8 @@
   {"node": "hills", "param": "height", "label": "Hill height", "min": 80, "max": 500, "unit": "Metres", "help": "Height of the hills either side of the estuary."},
   {"node": "tilt", "param": "rise", "label": "Land slope", "min": 10, "max": 150, "unit": "Metres", "help": "How much the land rises from the coast to the far edge."},
   {"node": "erosion", "param": "age", "label": "Erosion age", "min": 20000, "max": 200000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "rivers", "param": "width", "label": "River width", "min": 30, "max": 200, "unit": "Metres", "help": "Width of the river channels near the sea."},
+  {"node": "rivers", "param": "mouth_width", "label": "River width", "min": 30, "max": 200, "unit": "Metres", "help": "Width of the river channels near the sea."},
   {"node": "hills", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Estuary Marsh: a drowned valley", "steps": [
   {"kind": "predict", "prompt": "At the end of the last ice age the sea rose about 120 m and flooded the lower ends of river valleys. What will happen if the sea rises another 10 m (Level 12 m on Sea)?", "options": ["The river gets narrower", "Nothing changes", "The sea floods further up the valley and over the marsh"], "answer": 2, "explain": "Estuaries are river valleys drowned by the sea. The tide then carries mud in and out twice a day, and it settles to build the flat marshes.", "set": ["sea", "level", 12]},
-  {"kind": "modify", "prompt": "Near the sea the channel widens as the tide floods in and out. Make the River width 150 m or more.", "hints": ["River width is the Width on the Rivers node."], "check": ["rivers", "width", 150, null], "solution": 160}]}}
+  {"kind": "modify", "prompt": "Near the sea the channel widens as the tide floods in and out. Make the River width 150 m or more.", "hints": ["River width is the Mouth width on the Rivers node."], "check": ["rivers", "mouth_width", 150, null], "solution": 160}]}}

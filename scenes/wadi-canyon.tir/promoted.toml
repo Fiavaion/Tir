@@ -9,7 +9,7 @@ help = "Try another version of this landscape with the same settings."
 
 [[sliders]]
 node = 15
-param = "width"
+param = "mouth_width"
 label = "Wadi width"
 min = 30.0
 max = 400.0

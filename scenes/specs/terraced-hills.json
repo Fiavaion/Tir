@@ -77,8 +77,9 @@
   "stream": [
    "rivers",
    {
-    "min_area": 0.4,
-    "width": 8,
+    "min_area": 0.16,
+    "start_width": 2,
+    "mouth_width": 40,
     "depth": 2,
     "valley": 0.2,
     "fill": 0.85,

@@ -195,8 +195,9 @@
   "rivers": [
    "rivers",
    {
-    "min_area": 3,
-    "width": 14,
+    "min_area": 1.2,
+    "start_width": 2,
+    "mouth_width": 42,
     "depth": 2,
     "valley": 0.2,
     "fill": 0.9,
@@ -393,7 +394,7 @@
   {"node": "r2", "param": "height", "label": "Middle ridge height", "min": 150, "max": 900, "unit": "Metres", "help": "Height of the middle fold ridge."},
   {"node": "warp", "param": "strength", "label": "Ridge bending", "min": 0, "max": 1200, "unit": "Metres", "help": "How far the folds are bent out of line."},
   {"node": "erosion", "param": "age", "label": "Erosion age", "min": 300000, "max": 3000000, "unit": "Years", "help": "How long rivers have worn the ridges down."},
-  {"node": "rivers", "param": "width", "label": "River width", "min": 10, "max": 120, "unit": "Metres", "help": "Width of the rivers in the valleys."},
+  {"node": "rivers", "param": "mouth_width", "label": "River width", "min": 10, "max": 120, "unit": "Metres", "help": "Width of the rivers in the valleys."},
   {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Appalachian Folds: ridges and valleys", "steps": [
   {"kind": "predict", "prompt": "These ridges are folds in layered rock: hard sandstone stands up as ridges and soft shale wears into valleys. What will happen if you bypass Warp?", "options": ["The ridges disappear", "The ridges become perfectly straight and parallel", "The rivers dry up"], "answer": 1, "explain": "The folds formed when continents collided and squeezed the rock unevenly, so real fold ridges curve and swing. Warp stands in for that unevenness.", "bypass": "warp"},

@@ -166,7 +166,8 @@ pos = [1340.0, 100.0]
 
 [nodes.params]
 min_area = 4
-width = 30
+start_width = 3
+mouth_width = 90
 depth = 2
 valley = 0.3
 fill = 0.8

@@ -11,8 +11,8 @@ use crate::simulate::fluvial::{receivers, stack};
 use crate::util::*;
 use rayon::prelude::*;
 use tir_core::{
-    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
-    Unit, Value,
+    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, ParamValue, Params,
+    PinSchema, Unit, Value,
 };
 
 fn vw_of(half_width: f32, valley: f32) -> f32 {
@@ -45,6 +45,45 @@ const BANK_SLOPE_REACH: f32 = 4.0;
 const FLOOR_EDGE_REACH: f32 = 3.0;
 /// Cells over which "the land around" is smoothed for the bank slope limit.
 const BANK_LAND_BLUR: f32 = 8.0;
+
+/// The bed slope at which a river has the width its drainage area gives it (rise over run).
+const REF_SLOPE: f32 = 0.02;
+/// Width follows the slope as (slope / REF_SLOPE)^-0.2, held between these factors: narrower
+/// on a steep reach, wider on a gentle one. The depth is not scaled with it: a deeper channel
+/// on steep ground upset the lakes' flat surfaces, and the same depth in a narrower channel
+/// already reads as a deeper cut.
+const SLOPE_FACTOR_MIN: f32 = 0.6;
+const SLOPE_FACTOR_MAX: f32 = 1.6;
+/// Cells downstream over which a river's bed slope is measured.
+const SLOPE_REACH: usize = 6;
+/// A channel narrower than a pixel is carved at least this fraction as deep as a full one, so
+/// the water stays continuous along a thin headwater stream.
+const MIN_CARVE: f32 = 0.15;
+
+/// How the environment scales the width at cell `i`: the bed
+/// slope over the next few cells downstream. Width goes as (slope / REF_SLOPE)^-0.2.
+fn slope_factor(ground: &[f32], rcv: &[u32], i: usize, w: usize, mpp: f32) -> f32 {
+    let mut at = i;
+    let mut run = 0.0f32;
+    for _ in 0..SLOPE_REACH {
+        let next = rcv[at] as usize;
+        if next == at {
+            break;
+        }
+        let dx = (at % w).abs_diff(next % w) as f32;
+        let dy = (at / w).abs_diff(next / w) as f32;
+        run += dx.hypot(dy) * mpp;
+        at = next;
+    }
+    let slope = if run > 0.0 {
+        ((ground[i] - ground[at]) / run).max(0.0)
+    } else {
+        0.0
+    };
+    (slope.max(1e-4) / REF_SLOPE)
+        .powf(-0.2)
+        .clamp(SLOPE_FACTOR_MIN, SLOPE_FACTOR_MAX)
+}
 
 /// Walls of a cut through a rim rise this much steeper than the land around it, and at least
 /// as steep as reaching the cut's depth within `WALL_DEEP_M` (a deep cut is a gorge whatever
@@ -732,21 +771,30 @@ pub struct RiverResult {
     pub depth: Field,
     /// River cells: enough land drains through them.
     pub course: Vec<bool>,
+    /// Cells inside the carved channel, whatever its width (the `rivers` mask is fractional
+    /// where a channel is narrower than a pixel).
+    pub channel: Vec<bool>,
     /// Each cell's downstream neighbour along the courses (its own index at the border).
     pub receiver: Vec<u32>,
     /// Cells inside a lake.
     pub lake: Vec<bool>,
 }
 
-/// `min_area_m2`: drainage area at which a stream counts as a river. `width`/`depth` apply at
-/// that area and grow with the square root of the area. `valley` widens a gentle valley floor.
+/// `min_area_m2`: drainage area at which a stream counts as a river. The channel is
+/// `start_width` wide at that area and grows with the square root of the drainage area (hydraulic
+/// geometry), reaching `mouth_width` at the largest drainage area on the map; a steep reach is
+/// narrower, a gentle one wider ([`slope_factor`]). A channel narrower
+/// than a pixel is carved and masked in proportion to the pixel it covers. `depth` applies at
+/// the start and grows with the drainage area to the 0.2 power, up to four times. `valley`
+/// widens a gentle valley floor.
 /// `seed` picks the routing across flats and the bank roughness ([`stream_seeds`]). A `guide`
 /// steers the courses near it along it where that is still downhill ([`guided_receivers`]).
 #[allow(clippy::too_many_arguments)]
 pub fn rivers(
     src: &Field,
     min_area_m2: f32,
-    width: f32,
+    start_width: f32,
+    mouth_width: f32,
     depth: f32,
     valley: f32,
     fill: f32,
@@ -786,6 +834,7 @@ pub fn rivers(
             water: none,
             rivers: Field::new(src.w, src.h, src.extent),
             depth: Field::new(src.w, src.h, src.extent),
+            channel: vec![false; n],
             course: inside,
             receiver: rcv,
             lake: vec![false; n],
@@ -798,12 +847,30 @@ pub fn rivers(
     // the channel is cut down through the rim instead of the water running uphill.
     let mut half = vec![0.0f32; n];
     let mut dep = vec![0.0f32; n];
+    let mut cover = vec![0.0f32; n];
     let mut level = vec![0.0f32; n];
+    let a_max = (0..n)
+        .filter(|&i| inside[i])
+        .map(|i| area[i])
+        .fold(a0, f32::max);
+    // Width goes with the square root of the drainage area, interpolated so the start is
+    // `start_width` and the largest river on the map ends at `mouth_width`.
+    let grow_max = (a_max / a0).sqrt() - 1.0;
+    let mouth_width = mouth_width.max(start_width);
     for i in 0..n {
         if inside[i] {
-            let s = (area[i] / a0).powf(0.35);
-            half[i] = (width * 0.5 * s).max(mpp * 0.75);
-            dep[i] = (depth * s.sqrt()).min(depth * 4.0);
+            let ratio = area[i] / a0;
+            let grow = if grow_max > 1e-6 {
+                ((ratio.sqrt() - 1.0) / grow_max).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let sf = slope_factor(&src.data, &rcv, i, w, mpp);
+            let wid = (start_width + (mouth_width - start_width) * grow) * sf;
+            half[i] = 0.5 * wid;
+            // A channel narrower than a pixel carves, and counts in the mask, in proportion.
+            cover[i] = (wid / mpp).min(1.0);
+            dep[i] = (depth * ratio.powf(0.2)).min(depth * 4.0) * cover[i].max(MIN_CARVE);
             level[i] = if lake[i] != NO_LAKE {
                 surface[lake[i] as usize] - depth * (1.0 - fill)
             } else {
@@ -1014,6 +1081,10 @@ pub fn rivers(
         extent: src.extent,
         data,
     };
+    // The mask handed on is fractional where a channel is narrower than a pixel; the carving
+    // below still uses the full-strength mask.
+    let channel: Vec<bool> = rmask.iter().map(|&v| v >= 1.0).collect();
+    let shown: Vec<f32> = (0..n).map(|c| rmask[c] * cover[idx[c] as usize]).collect();
     // Steepest-descent paths turn in 45° steps; a one-cell blur inside the channel takes the
     // staircase off the banks and the water surface.
     let rmask = mk(rmask);
@@ -1076,8 +1147,9 @@ pub fn rivers(
     RiverResult {
         height,
         water,
-        rivers: rmask,
+        rivers: mk(shown),
         depth: depth.map(|v| v / dmax),
+        channel,
         course: inside,
         receiver: rcv,
         lake: lake.iter().map(|&l| l != NO_LAKE).collect(),
@@ -1095,7 +1167,8 @@ pub fn rivers_with(src: &Field, guide: Option<&Field>, p: &Params) -> RiverResul
     rivers(
         src,
         p_f32(p, "min_area") * 1.0e6,
-        p_f32(p, "width"),
+        p_f32(p, "start_width"),
+        p_f32(p, "mouth_width"),
         p_f32(p, "depth"),
         p_f32(p, "valley"),
         p_f32(p, "fill"),
@@ -1104,6 +1177,24 @@ pub fn rivers_with(src: &Field, guide: Option<&Field>, p: &Params) -> RiverResul
         p_seed_or(p, "seed", ROUTING_DEFAULT_SEED),
         guide.as_ref(),
     )
+}
+
+/// Projects saved before Start and Mouth width kept one `width`: the width at the starting
+/// catchment, which grew as (area / start area)^0.35 and so reached about five times as much
+/// (a hundred times the starting catchment) at the biggest river. Such a project loads with
+/// Start width = `width` and Mouth width = five times it, which keeps rivers about as wide
+/// as they were; the schema's limits then clamp both. Params already saved in the new form
+/// win over `width`.
+fn migrate_width(old: &Params) -> Params {
+    let mut p = old.clone();
+    if let Some(w) = p.remove("width") {
+        let w = w.as_f32();
+        p.entry("start_width".into())
+            .or_insert(ParamValue::Float(w));
+        p.entry("mouth_width".into())
+            .or_insert(ParamValue::Float(w * 5.0));
+    }
+    p
 }
 
 node!(
@@ -1115,9 +1206,12 @@ node!(
         "Carves river channels where enough land drains through, and gives them a water surface the viewport can draw. A Guide mask leads them along a line you drew, where the land lets water flow along it."
     )
     .beginner()
+    .migrate(migrate_width)
     .synonyms(&[
         "river",
         "stream",
+        "tributary",
+        "widen",
         "creek",
         "water",
         "channel",
@@ -1146,13 +1240,22 @@ node!(
         .log()
     )
     .param(ParamSchema::float(
-        "width",
-        "Width",
-        "Width of a river at the starting catchment; bigger rivers are wider.",
+        "start_width",
+        "Start width",
+        "Width of a river where it begins, at the catchment that starts it. Small streams stay about this narrow.",
+        Unit::Metres,
+        0.5,
+        100.0,
+        2.0
+    ).key())
+    .param(ParamSchema::float(
+        "mouth_width",
+        "Mouth width",
+        "Width the biggest river on the map reaches at its mouth. Rivers widen as streams join them, and a steep reach is narrower than a gentle one.",
         Unit::Metres,
         2.0,
-        500.0,
-        25.0
+        1000.0,
+        50.0
     ).key())
     .param(ParamSchema::float(
         "depth",
@@ -1162,7 +1265,7 @@ node!(
         0.5,
         100.0,
         5.0
-    ).key())
+    ))
     .param(ParamSchema::float(
         "valley",
         "Valley floor",
@@ -1269,6 +1372,7 @@ mod tests {
                 &land,
                 200.0 * 200.0,
                 20.0,
+                80.0,
                 3.0,
                 0.3,
                 0.85,
@@ -1440,7 +1544,21 @@ mod tests {
             let dy = (y as f32 - 32.0).abs();
             100.0 + x as f32 * 0.02 + (dy - 12.0).max(0.0) * 3.0
         });
-        let run = |seed| rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 1.0, seed, None);
+        let run = |seed| {
+            rivers(
+                &f,
+                50.0 * 50.0,
+                20.0,
+                20.0 * 4.0,
+                4.0,
+                0.3,
+                0.85,
+                30.0,
+                1.0,
+                seed,
+                None,
+            )
+        };
         let (a, b) = (run(1), run(2));
         assert_ne!(a.height.data, b.height.data);
         assert_eq!(b.height.data, run(2).height.data);
@@ -1455,7 +1573,19 @@ mod tests {
             let dy = (y as f32 - 32.0).abs();
             x as f32 * 0.5 + dy * 2.0 + 100.0
         });
-        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1, None);
+        let r = rivers(
+            &f,
+            50.0 * 50.0,
+            20.0,
+            20.0 * 4.0,
+            4.0,
+            0.3,
+            0.85,
+            30.0,
+            0.0,
+            1,
+            None,
+        );
         let mid = |x: u32| (32 * w + x) as usize;
         // Channel carved and wet along the trough, with a water surface above the bed.
         assert!(r.height.data[mid(10)] < f.data[mid(10)]);
@@ -1469,6 +1599,77 @@ mod tests {
     }
 
     #[test]
+    fn a_river_starts_thin_and_widens_downstream_with_water_all_along() {
+        // Tilted valley, 1 km cells. Start 40 m (4% of a cell), mouth 800 m.
+        let (w, h) = (96usize, 64usize);
+        let f = Field::from_fn(96, 64, Extent::square(96000.0), |x, y| {
+            x as f32 * 0.5 + (y as f32 - 32.0).abs() * 2.0 + 100.0
+        });
+        let r = rivers(&f, 4.0e8, 40.0, 800.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1, None);
+        let at = |x: usize| r.rivers.data[32 * w + x];
+        let (head, mid, mouth) = (at(88), at(50), at(4));
+        assert!(
+            head < 0.2,
+            "a headwater stream is a fraction of a cell: {head}"
+        );
+        assert!(head < mid && mid < mouth, "widens: {head} {mid} {mouth}");
+        assert!(
+            mouth > 3.0 * head,
+            "the trunk is clearly wider: {head} to {mouth}"
+        );
+        // Water along the whole course, with no gap, even where it is thin.
+        for i in 0..w * h {
+            if r.course[i] {
+                assert!(
+                    r.water.data[i] > r.height.data[i] + 0.02,
+                    "dry gap in the course at ({}, {})",
+                    i % w,
+                    i / w
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_steep_reach_is_narrower_than_a_gentle_one() {
+        let w = 40usize;
+        let rcv: Vec<u32> = (0..w).map(|x| (x + 1).min(w - 1) as u32).collect();
+        let on = |slope: f32| {
+            let ground: Vec<f32> = (0..w).map(|x| 500.0 - x as f32 * 10.0 * slope).collect();
+            slope_factor(&ground, &rcv, 5, w, 10.0)
+        };
+        assert!(on(0.3) < on(0.02) && on(0.02) < on(0.001));
+        assert!((on(0.02) - 1.0).abs() < 1e-3);
+        assert!(on(0.3) >= SLOPE_FACTOR_MIN && on(0.0) <= SLOPE_FACTOR_MAX);
+    }
+
+    #[test]
+    fn a_project_saved_with_one_width_loads_with_a_start_and_a_mouth_width() {
+        use tir_core::ParamValue;
+        let schema = Rivers.schema();
+        let mut old = Params::new();
+        old.insert("width".into(), ParamValue::Float(10.0));
+        old.insert("min_area".into(), ParamValue::Float(2.0));
+        let p = schema.normalise_params(&old);
+        assert_eq!(p["start_width"].as_f32(), 10.0);
+        assert_eq!(p["mouth_width"].as_f32(), 50.0);
+        assert_eq!(p["min_area"].as_f32(), 2.0);
+        assert!(!p.contains_key("width"));
+        // An absurd old width is clamped by the schema, not a panic.
+        old.insert("width".into(), ParamValue::Float(5000.0));
+        let p = schema.normalise_params(&old);
+        assert_eq!(p["start_width"].as_f32(), 100.0);
+        assert_eq!(p["mouth_width"].as_f32(), 1000.0);
+        // New params win over a stray width.
+        old.insert("start_width".into(), ParamValue::Float(3.0));
+        let p = schema.normalise_params(&old);
+        assert_eq!(p["start_width"].as_f32(), 3.0);
+        // And the node runs on the migrated params.
+        let f = Field::from_fn(32, 32, Extent::square(320.0), |x, _| x as f32);
+        let _ = rivers_with(&f, None, &p);
+    }
+
+    #[test]
     fn banks_cut_into_a_steep_valley_side_are_laid_back_and_roughness_leaves_the_water() {
         // A river much wider than its valley floor, whose lower sides are 39° walls: the
         // channel cuts into them. The banks must rise back to the land without a cliff, and
@@ -1478,8 +1679,32 @@ mod tests {
             let dy = (y as f32 - 48.0).abs();
             x as f32 * 0.5 + dy.min(6.0) * 8.0 + (dy - 6.0).max(0.0) * 2.0 + 100.0
         });
-        let even = rivers(&f, 50.0 * 50.0, 120.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1, None);
-        let rough = rivers(&f, 50.0 * 50.0, 120.0, 4.0, 0.3, 0.85, 30.0, 1.0, 1, None);
+        let even = rivers(
+            &f,
+            50.0 * 50.0,
+            120.0,
+            120.0 * 4.0,
+            4.0,
+            0.3,
+            0.85,
+            30.0,
+            0.0,
+            1,
+            None,
+        );
+        let rough = rivers(
+            &f,
+            50.0 * 50.0,
+            120.0,
+            120.0 * 4.0,
+            4.0,
+            0.3,
+            0.85,
+            30.0,
+            1.0,
+            1,
+            None,
+        );
         for r in [&even, &rough] {
             let mut steepest = 0.0f32;
             for x in 10..86u32 {
@@ -1523,7 +1748,19 @@ mod tests {
                 x as f32 * 0.1 + 60.0
             }
         });
-        let r = rivers(&f, 300.0 * 300.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1, None);
+        let r = rivers(
+            &f,
+            300.0 * 300.0,
+            20.0,
+            20.0 * 4.0,
+            4.0,
+            0.3,
+            0.85,
+            30.0,
+            0.0,
+            1,
+            None,
+        );
         let trough = (20 * w + 10) as usize;
         assert!(
             r.water.data[trough] > r.height.data[trough],
@@ -1543,8 +1780,20 @@ mod tests {
     fn a_river_meanders_across_a_flat_floor() {
         // The river used to cross this floor as one straight line up from the outlet.
         let f = crate::simulate::flow::tests::flat_basin();
-        let r = rivers(&f, 200.0 * 200.0, 2.0, 1.0, 0.0, 0.85, 0.0, 0.0, 1, None);
-        let chan: Vec<bool> = r.rivers.data.iter().map(|&v| v >= 0.99).collect();
+        let r = rivers(
+            &f,
+            200.0 * 200.0,
+            2.0,
+            2.0 * 4.0,
+            1.0,
+            0.0,
+            0.85,
+            0.0,
+            0.0,
+            1,
+            None,
+        );
+        let chan: Vec<bool> = r.rivers.data.iter().map(|&v| v > 0.0).collect();
         assert!(chan.iter().filter(|&&c| c).count() > 100, "a river forms");
         let run = crate::simulate::flow::tests::longest_grid_line(&chan, 200, 200);
         assert!(run < 30, "straight run of {run} cells across the flat");
@@ -1565,7 +1814,19 @@ mod tests {
         // The river runs down into a 200 m hollow 600 m across and must leave it over the rim.
         // It used to run down to the floor and climb back out, the water surface climbing too.
         let f = valley(200.0, 30.0);
-        let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1, None);
+        let r = rivers(
+            &f,
+            50.0 * 50.0,
+            20.0,
+            20.0 * 4.0,
+            4.0,
+            0.3,
+            0.85,
+            30.0,
+            0.0,
+            1,
+            None,
+        );
         let w = 96usize;
         let mut i = 32 * w + 90;
         assert!(r.course[i], "a river starts upstream");
@@ -1610,7 +1871,19 @@ mod tests {
         // water must be held there too, or it stands below the river leaving it.
         for (pit, radius) in [(200.0, 30.0), (400.0, 30.0), (120.0, 12.0)] {
             let f = valley(pit, radius);
-            let r = rivers(&f, 50.0 * 50.0, 20.0, 100.0, 0.3, 0.05, 30.0, 0.0, 1, None);
+            let r = rivers(
+                &f,
+                50.0 * 50.0,
+                20.0,
+                20.0 * 4.0,
+                100.0,
+                0.3,
+                0.05,
+                30.0,
+                0.0,
+                1,
+                None,
+            );
             for i in 0..r.course.len() {
                 let k = r.receiver[i] as usize;
                 if r.course[i] && r.lake[i] && r.course[k] && !r.lake[k] && k != i {
@@ -1637,7 +1910,19 @@ mod tests {
         let mut lakes_seen = 0;
         for (pit, radius) in [(15.0, 8.0), (30.0, 12.0), (60.0, 10.0), (120.0, 25.0)] {
             let f = valley(pit, radius);
-            let r = rivers(&f, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.6, 1, None);
+            let r = rivers(
+                &f,
+                50.0 * 50.0,
+                20.0,
+                20.0 * 4.0,
+                4.0,
+                0.3,
+                0.85,
+                30.0,
+                0.6,
+                1,
+                None,
+            );
             let (w, h) = (96usize, 64usize);
             let wet = |i: usize| r.lake[i] && r.water.data[i] > r.height.data[i] + 0.05;
             let mut seen = vec![false; w * h];
@@ -1691,6 +1976,7 @@ mod tests {
             &shallow,
             50.0 * 50.0,
             20.0,
+            80.0,
             4.0,
             0.3,
             0.85,
@@ -1704,7 +1990,19 @@ mod tests {
             "hollow fills"
         );
         let deep = valley(200.0, 30.0);
-        let r = rivers(&deep, 50.0 * 50.0, 20.0, 4.0, 0.3, 0.85, 30.0, 0.0, 1, None);
+        let r = rivers(
+            &deep,
+            50.0 * 50.0,
+            20.0,
+            20.0 * 4.0,
+            4.0,
+            0.3,
+            0.85,
+            30.0,
+            0.0,
+            1,
+            None,
+        );
         let d = r.water.data[centre] - r.height.data[centre];
         assert!(
             d > 15.0 && d < 45.0,
@@ -1714,6 +2012,7 @@ mod tests {
             &deep,
             50.0 * 50.0,
             20.0,
+            80.0,
             4.0,
             0.3,
             0.85,
@@ -1841,7 +2140,19 @@ mod sea_and_wall_tests {
             1000.0 + 0.8 * x as f32 + 40.0 * f.fbm(x as f32 / 20.0, y as f32 / 20.0)
                 - 400.0 * (1.0 - r / 36.0).max(0.0)
         });
-        let r = rivers(&src, 3.0e4, 30.0, 6.0, 0.3, 0.85, 30.0, 0.0, 1, None);
+        let r = rivers(
+            &src,
+            3.0e4,
+            30.0,
+            30.0 * 4.0,
+            6.0,
+            0.3,
+            0.85,
+            30.0,
+            0.0,
+            1,
+            None,
+        );
         let (w, h) = (128usize, 128usize);
         let mpp = 20.0f32;
         let cut = |i: usize| src.data[i] - r.height.data[i];

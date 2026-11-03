@@ -403,7 +403,8 @@
    "rivers",
    {
     "min_area": 4,
-    "width": 50,
+    "start_width": 3,
+    "mouth_width": 150,
     "depth": 1.5,
     "valley": 0,
     "fill": 0.9,
@@ -579,7 +580,7 @@
   },
   {
    "node": "streams",
-   "param": "width",
+   "param": "mouth_width",
    "label": "River width",
    "min": 20,
    "max": 150,

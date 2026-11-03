@@ -22,15 +22,15 @@ new = 20.0
 kind = "modify"
 prompt = "The deposits block the channels, so the river splits into branches that spread across the delta. Make the Channel width 120 m or more."
 hints = [
-    "Channel width is the Width on the Rivers node.",
+    "Channel width is the Mouth width on the Rivers node.",
 ]
 
 [steps.check]
 node = 5
-param = "width"
+param = "mouth_width"
 min = 120.0
 
 [steps.solution]
 node = 5
-param = "width"
+param = "mouth_width"
 value = 130.0

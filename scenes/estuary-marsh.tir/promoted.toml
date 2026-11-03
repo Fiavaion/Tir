@@ -36,7 +36,7 @@ help = "How long rain and rivers have worked on the land."
 
 [[sliders]]
 node = 8
-param = "width"
+param = "mouth_width"
 label = "River width"
 min = 30.0
 max = 200.0

@@ -60,8 +60,9 @@
   "rivers": [
    "rivers",
    {
-    "min_area": 2.5,
-    "width": 15,
+    "min_area": 1,
+    "start_width": 2,
+    "mouth_width": 45,
     "depth": 3,
     "valley": 0.4,
     "fill": 0.9,
