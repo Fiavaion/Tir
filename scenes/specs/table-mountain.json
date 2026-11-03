@@ -4,9 +4,9 @@
  "extent": 9000,
  "output": "detail",
  "camera": {
-  "pitch": 14,
+  "pitch": 24,
   "yaw": 40,
-  "distance": 0.8
+  "distance": 1.3
  },
  "sun": {
   "altitude": 28,
@@ -17,23 +17,30 @@
   "blob": [
    "fractal_noise",
    {
-    "scale": 3000,
+    "scale": 4500,
     "height": 1000,
-    "octaves": 4,
+    "octaves": 3,
     "seed": 8
    }
   ],
   "warp": [
    "warp",
    {
-    "strength": 500,
-    "scale": 2600
+    "strength": 400,
+    "scale": 2600,
+    "octaves": 2
+   }
+  ],
+  "smooth": [
+   "blur",
+   {
+    "radius": 150
    }
   ],
   "mask": [
    "height_select",
    {
-    "min": 560,
+    "min": 500,
     "max": 9000,
     "softness": 60
    }
@@ -43,11 +50,11 @@
    {
     "top": 1250,
     "floor": 250,
-    "cliff": 0.7,
+    "cliff": 0.6,
     "apron": 30
    }
   ],
-  "lowland": [
+  "plain": [
    "fractal_noise",
    {
     "scale": 1800,
@@ -72,23 +79,39 @@
     "seed": 7
    }
   ],
-  "erosion": [
-   "erosion",
+  "uplift": [
+   "uplift",
    {
-    "age": 150000,
-    "strength": 0.6,
-    "smoothing": 0.15,
-    "talus": 42,
-    "deposition": 0.4,
-    "detail": 0.8
+    "rate": 250,
+    "hardness": 0.3
+   }
+  ],
+  "landscape": [
+   "landscape_erosion",
+   {
+    "age": 300000,
+    "strength": 0.5,
+    "smoothing": 0.1,
+    "talus": 40,
+    "cell": 30,
+    "edge": "outlets",
+    "detail": 0.9
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 38,
+    "age": 2000,
+    "rate": 0.5
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 7,
+    "height": 3,
     "octaves": 4,
-    "scale": 160,
+    "scale": 60,
     "seed": 31
    }
   ],
@@ -117,6 +140,12 @@
   [
    "warp",
    0,
+   "smooth",
+   0
+  ],
+  [
+   "smooth",
+   0,
    "mask",
    0
   ],
@@ -133,7 +162,7 @@
    0
   ],
   [
-   "lowland",
+   "plain",
    0,
    "sum",
    1
@@ -145,19 +174,49 @@
    0
   ],
   [
-   "sum",
+   "tepui",
    0,
-   "erosion",
+   "uplift",
    0
   ],
   [
    "strata",
    0,
-   "erosion",
+   "uplift",
    1
   ],
   [
-   "erosion",
+   "sum",
+   0,
+   "landscape",
+   0
+  ],
+  [
+   "uplift",
+   0,
+   "landscape",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "landscape",
+   2
+  ],
+  [
+   "landscape",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "tepui",
+   1,
+   "scree",
+   1
+  ],
+  [
+   "scree",
    0,
    "detail",
    0
@@ -175,25 +234,104 @@
    0
   ],
   [
-   "erosion",
+   "landscape",
    1,
    "colour",
    1
   ],
   [
-   "erosion",
-   3,
+   "scree",
+   1,
    "colour",
    2
+  ],
+  [
+   "landscape",
+   2,
+   "colour",
+   3
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "tepui", "param": "top", "label": "Plateau height", "min": 700, "max": 2500, "unit": "Metres", "help": "Height of the flat top."},
-  {"node": "tepui", "param": "apron", "label": "Scree slope", "min": 20, "max": 45, "unit": "Degrees", "help": "Angle of the scree slopes below the cliffs."},
-  {"node": "strata", "param": "thickness", "label": "Rock layer thickness", "min": 10, "max": 150, "unit": "Metres", "help": "Thickness of the hard and soft rock layers."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "blob", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Table Mountain: a hard, flat cap", "steps": [
-  {"kind": "predict", "prompt": "What will happen if only a tenth of the rise is a vertical face (Cliff 0.1 on Plateau)?", "options": ["The top becomes pointed", "The sheer walls give way to long steep slopes", "The mountain disappears"], "answer": 1, "explain": "Flat-topped mountains such as Table Mountain and the tepuis of Venezuela are capped by a hard, flat-lying layer of sandstone. It breaks away in vertical slabs at the edge, so the cliffs stay sheer as they retreat.", "set": ["tepui", "cliff", 0.1]},
-  {"kind": "modify", "prompt": "Mount Roraima, a tepui, has its flat top at about 2800 m, ringed by cliffs about 400 m high. Raise the Plateau height to 2000 m or more.", "hints": ["Plateau height is the Top on the Plateau node."], "check": ["tepui", "top", 2000, null], "solution": 2100}]}}
+  {
+   "node": "tepui",
+   "param": "top",
+   "label": "Plateau height",
+   "min": 700,
+   "max": 2500,
+   "unit": "Metres",
+   "help": "Height of the flat top."
+  },
+  {
+   "node": "tepui",
+   "param": "apron",
+   "label": "Scree slope",
+   "min": 20,
+   "max": 45,
+   "unit": "Degrees",
+   "help": "Angle of the scree slopes below the cliffs."
+  },
+  {
+   "node": "strata",
+   "param": "thickness",
+   "label": "Rock layer thickness",
+   "min": 10,
+   "max": 150,
+   "unit": "Metres",
+   "help": "Thickness of the hard and soft rock layers."
+  },
+  {
+   "node": "landscape",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 50000,
+   "max": 400000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "blob",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Table Mountain: a hard, flat cap",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "What will happen if only a tenth of the rise is a vertical face (Cliff 0.1 on Plateau)?",
+    "options": [
+     "The top becomes pointed",
+     "The sheer walls give way to long steep slopes",
+     "The mountain disappears"
+    ],
+    "answer": 1,
+    "explain": "Flat-topped mountains such as Table Mountain and the tepuis of Venezuela are capped by a hard, flat-lying layer of sandstone. It breaks away in vertical slabs at the edge, so the cliffs stay sheer as they retreat.",
+    "set": [
+     "tepui",
+     "cliff",
+     0.1
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Mount Roraima, a tepui, has its flat top at about 2800 m, ringed by cliffs about 400 m high. Raise the Plateau height to 2000 m or more.",
+    "hints": [
+     "Plateau height is the Top on the Plateau node."
+    ],
+    "check": [
+     "tepui",
+     "top",
+     2000,
+     null
+    ],
+    "solution": 2100
+   }
+  ]
+ }
+}

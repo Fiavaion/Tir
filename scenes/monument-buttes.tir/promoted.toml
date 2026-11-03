@@ -35,7 +35,7 @@ unit = "Degrees"
 help = "Angle of the scree slopes below the cliffs."
 
 [[sliders]]
-node = 8
+node = 9
 param = "age"
 label = "Erosion age"
 min = 30000.0

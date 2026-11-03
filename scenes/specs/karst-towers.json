@@ -30,8 +30,8 @@
   "mask": [
    "height_select",
    {
-    "min": 330,
-    "max": 9000,
+    "min": -9000,
+    "max": 200,
     "softness": 40
    }
   ],
@@ -65,23 +65,49 @@
     "mode": "add"
    }
   ],
-  "erosion": [
-   "erosion",
+  "strata": [
+   "strata",
    {
-    "age": 40000,
-    "strength": 0.3,
+    "thickness": 40,
+    "variation": 0.4,
+    "contrast": 0.5,
+    "roughness": 0.3,
+    "seed": 5
+   }
+  ],
+  "uplift": [
+   "uplift",
+   {
+    "rate": 150,
+    "hardness": 0.3
+   }
+  ],
+  "landscape": [
+   "landscape_erosion",
+   {
+    "age": 100000,
+    "strength": 0.4,
     "smoothing": 0.05,
-    "talus": 60,
-    "deposition": 0.2,
-    "detail": 0.6
+    "talus": 50,
+    "cell": 30,
+    "edge": "outlets",
+    "detail": 0.9
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 55,
+    "age": 500,
+    "rate": 0.5
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 5,
+    "height": 3,
     "octaves": 4,
-    "scale": 120,
+    "scale": 60,
     "seed": 31
    }
   ],
@@ -140,11 +166,53 @@
   [
    "sum",
    0,
-   "erosion",
+   "strata",
    0
   ],
   [
-   "erosion",
+   "round",
+   0,
+   "uplift",
+   0
+  ],
+  [
+   "tower",
+   1,
+   "uplift",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "landscape",
+   0
+  ],
+  [
+   "uplift",
+   0,
+   "landscape",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "landscape",
+   2
+  ],
+  [
+   "landscape",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "strata",
+   0,
+   "scree",
+   1
+  ],
+  [
+   "scree",
    0,
    "detail",
    0
@@ -162,30 +230,109 @@
    0
   ],
   [
-   "erosion",
+   "landscape",
    1,
    "colour",
    1
   ],
   [
-   "erosion",
-   3,
+   "scree",
+   1,
    "colour",
    2
+  ],
+  [
+   "landscape",
+   2,
+   "colour",
+   3
   ]
  ],
  "sun": {
   "altitude": 32,
   "azimuth": 300,
   "haze": 1.2
- }
-,
+ },
  "promoted": [
-  {"node": "tower", "param": "top", "label": "Tower height", "min": 80, "max": 450, "unit": "Metres", "help": "Height of the towers above the plain."},
-  {"node": "cells", "param": "scale", "label": "Tower spacing", "min": 200, "max": 900, "unit": "Metres", "help": "Distance between the towers."},
-  {"node": "tower", "param": "apron", "label": "Foot slope", "min": 30, "max": 60, "unit": "Degrees", "help": "How steep the ground is at the foot of each tower."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 10000, "max": 200000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "cells", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Karst Towers: rock that dissolves", "steps": [
-  {"kind": "predict", "prompt": "What will happen if the slope at the foot of each tower drops to 20° (Apron on Plateau)?", "options": ["Each tower sits on a broad, gentle cone of rubble", "The towers get taller", "The plain floods"], "answer": 0, "explain": "Limestone dissolves in rainwater, which is a weak acid. The rock is carried away in solution instead of piling up as rubble, so karst towers rise steeply straight out of the plain. A gentle apron is what a rock that crumbles would leave.", "set": ["tower", "apron", 20]},
-  {"kind": "modify", "prompt": "In a warm, wet climate the plain between the towers can be dissolved away faster than the towers themselves, so they stand ever taller. Raise the Tower height to 300 m or more.", "hints": ["Tower height is the Top on the Plateau node."], "check": ["tower", "top", 300, null], "solution": 300}]}}
+  {
+   "node": "tower",
+   "param": "top",
+   "label": "Tower height",
+   "min": 80,
+   "max": 450,
+   "unit": "Metres",
+   "help": "Height of the towers above the plain."
+  },
+  {
+   "node": "cells",
+   "param": "scale",
+   "label": "Tower spacing",
+   "min": 200,
+   "max": 900,
+   "unit": "Metres",
+   "help": "Distance between the towers."
+  },
+  {
+   "node": "tower",
+   "param": "apron",
+   "label": "Foot slope",
+   "min": 30,
+   "max": 60,
+   "unit": "Degrees",
+   "help": "How steep the ground is at the foot of each tower."
+  },
+  {
+   "node": "landscape",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 10000,
+   "max": 200000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "cells",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Karst Towers: rock that dissolves",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "What will happen if the slope at the foot of each tower drops to 20° (Apron on Plateau)?",
+    "options": [
+     "Each tower sits on a broad, gentle cone of rubble",
+     "The towers get taller",
+     "The plain floods"
+    ],
+    "answer": 0,
+    "explain": "Limestone dissolves in rainwater, which is a weak acid. The rock is carried away in solution instead of piling up as rubble, so karst towers rise steeply straight out of the plain. A gentle apron is what a rock that crumbles would leave.",
+    "set": [
+     "tower",
+     "apron",
+     20
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "In a warm, wet climate the plain between the towers can be dissolved away faster than the towers themselves, so they stand ever taller. Raise the Tower height to 300 m or more.",
+    "hints": [
+     "Tower height is the Top on the Plateau node."
+    ],
+    "check": [
+     "tower",
+     "top",
+     300,
+     null
+    ],
+    "solution": 300
+   }
+  ]
+ }
+}

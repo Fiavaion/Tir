@@ -17,7 +17,7 @@ unit = "Metres"
 help = "Height from the lowest gully floor to the highest ridge."
 
 [[sliders]]
-node = 2
+node = 4
 param = "thickness"
 label = "Layer thickness"
 min = 3.0
@@ -26,7 +26,7 @@ unit = "Metres"
 help = "Thickness of the soft and hard bands."
 
 [[sliders]]
-node = 3
+node = 7
 param = "age"
 label = "Erosion age"
 min = 30000.0
@@ -35,7 +35,7 @@ unit = "Years"
 help = "How long storms have cut the gullies."
 
 [[sliders]]
-node = 3
+node = 7
 param = "talus"
 label = "Steepest slope"
 min = 30.0

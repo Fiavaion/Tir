@@ -1,24 +1,321 @@
-{"name": "Monument Buttes", "description": "Isolated buttes and towers of red layered rock standing on a flat desert plain, each with a vertical caprock cliff over a scree skirt.",
- "extent": 6000, "output": "detail", "camera": {"pitch": 18, "yaw": 35, "distance": 0.9},
+{
+ "name": "Monument Buttes",
+ "description": "Isolated buttes and towers of red layered rock standing on a flat desert plain, each with a vertical caprock cliff over a scree skirt.",
+ "extent": 6000,
+ "output": "detail",
+ "camera": {
+  "pitch": 18,
+  "yaw": 35,
+  "distance": 0.9
+ },
  "nodes": {
-  "cells": ["cells", {"scale": 1100, "height": 600, "mode": "centres", "jitter": 1.0, "seed": 5}],
-  "warp": ["warp", {"strength": 200, "scale": 900, "octaves": 3}],
-  "mask": ["height_select", {"min": 430, "max": 9000, "softness": 40}],
-  "butte": ["plateau", {"top": 320, "floor": 60, "cliff": 0.45, "apron": 32}],
-  "plain": ["fractal_noise", {"height": 25, "octaves": 4, "scale": 1500, "seed": 3}],
-  "sum": ["blend", {"mode": "add"}],
-  "strata": ["strata", {"thickness": 22, "variation": 0.5, "contrast": 0.8, "roughness": 0.25, "seed": 9}],
-  "erosion": ["erosion", {"age": 120000, "strength": 0.7, "smoothing": 0.08, "talus": 36, "deposition": 0.5, "detail": 0.8}],
-  "fine": ["fractal_noise", {"height": 6, "octaves": 4, "scale": 160, "seed": 31}],
-  "detail": ["blend", {"mode": "add"}],
-  "colour": ["surface_colour", {"biome": "desert", "snow_line": 9000, "variation": 0.8}]},
- "wires": [["cells",0,"warp",0],["warp",0,"mask",0],["mask",0,"butte",0],["butte",0,"sum",0],["plain",0,"sum",1],["sum",0,"strata",0],["sum",0,"erosion",0],["strata",0,"erosion",1],["erosion",0,"detail",0],["fine",0,"detail",1],["detail",0,"colour",0],["erosion",1,"colour",1],["erosion",3,"colour",2]],
+  "cells": [
+   "cells",
+   {
+    "scale": 1100,
+    "height": 600,
+    "mode": "centres",
+    "jitter": 1.0,
+    "seed": 5
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 200,
+    "scale": 900,
+    "octaves": 3
+   }
+  ],
+  "mask": [
+   "height_select",
+   {
+    "min": 430,
+    "max": 9000,
+    "softness": 40
+   }
+  ],
+  "butte": [
+   "plateau",
+   {
+    "top": 320,
+    "floor": 60,
+    "cliff": 0.45,
+    "apron": 32
+   }
+  ],
+  "plain": [
+   "fractal_noise",
+   {
+    "height": 40,
+    "octaves": 4,
+    "scale": 1500,
+    "seed": 3
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "strata": [
+   "strata",
+   {
+    "thickness": 22,
+    "variation": 0.5,
+    "contrast": 0.3,
+    "roughness": 0.25,
+    "seed": 9
+   }
+  ],
+  "uplift": [
+   "uplift",
+   {
+    "rate": 120,
+    "hardness": 0.3
+   }
+  ],
+  "landscape": [
+   "landscape_erosion",
+   {
+    "age": 200000,
+    "strength": 0.5,
+    "smoothing": 0.1,
+    "talus": 40,
+    "cell": 30,
+    "edge": "outlets",
+    "detail": 0.9
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 45,
+    "age": 2000,
+    "rate": 0.5
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 3,
+    "octaves": 4,
+    "scale": 60,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "desert",
+    "snow_line": 9000,
+    "variation": 0.8
+   }
+  ]
+ },
+ "wires": [
+  [
+   "cells",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "mask",
+   0
+  ],
+  [
+   "mask",
+   0,
+   "butte",
+   0
+  ],
+  [
+   "butte",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "plain",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "strata",
+   0
+  ],
+  [
+   "butte",
+   0,
+   "uplift",
+   0
+  ],
+  [
+   "butte",
+   1,
+   "uplift",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "landscape",
+   0
+  ],
+  [
+   "uplift",
+   0,
+   "landscape",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "landscape",
+   2
+  ],
+  [
+   "landscape",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "strata",
+   0,
+   "scree",
+   1
+  ],
+  [
+   "scree",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "landscape",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "scree",
+   1,
+   "colour",
+   2
+  ],
+  [
+   "landscape",
+   2,
+   "colour",
+   3
+  ]
+ ],
  "promoted": [
-  {"node": "butte", "param": "top", "label": "Butte height", "min": 150, "max": 600, "unit": "Metres", "help": "Height of the butte tops."},
-  {"node": "strata", "param": "thickness", "label": "Rock layer thickness", "min": 5, "max": 80, "unit": "Metres", "help": "Thickness of the hard and soft rock layers."},
-  {"node": "butte", "param": "apron", "label": "Scree slope", "min": 20, "max": 45, "unit": "Degrees", "help": "Angle of the scree slopes below the cliffs."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "cells", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Monument Buttes: mesa, butte, spire", "steps": [
-  {"kind": "predict", "prompt": "Each butte is what is left of an old plateau, kept flat by a hard caprock while its cliffs retreat. What will happen if the cliffs retreat further (Min 520 m on Height Select)?", "options": ["The buttes get taller", "The plain rises", "The buttes shrink to narrow towers and some disappear"], "answer": 2, "explain": "As its cliffs retreat, a wide mesa narrows to a butte, then a spire, then nothing. Monument Valley shows every stage.", "set": ["mask", "min", 520]},
-  {"kind": "modify", "prompt": "Thicker rock layers give fewer, taller cliff bands. Set Rock layer thickness to 40 m or more.", "hints": ["Rock layer thickness is the Thickness on the Strata node."], "check": ["strata", "thickness", 40, null], "solution": 45}]}}
+  {
+   "node": "butte",
+   "param": "top",
+   "label": "Butte height",
+   "min": 150,
+   "max": 600,
+   "unit": "Metres",
+   "help": "Height of the butte tops."
+  },
+  {
+   "node": "strata",
+   "param": "thickness",
+   "label": "Rock layer thickness",
+   "min": 5,
+   "max": 80,
+   "unit": "Metres",
+   "help": "Thickness of the hard and soft rock layers."
+  },
+  {
+   "node": "butte",
+   "param": "apron",
+   "label": "Scree slope",
+   "min": 20,
+   "max": 45,
+   "unit": "Degrees",
+   "help": "Angle of the scree slopes below the cliffs."
+  },
+  {
+   "node": "landscape",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 30000,
+   "max": 400000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "cells",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Monument Buttes: mesa, butte, spire",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "Each butte is what is left of an old plateau, kept flat by a hard caprock while its cliffs retreat. What will happen if the cliffs retreat further (Min 520 m on Height Select)?",
+    "options": [
+     "The buttes get taller",
+     "The plain rises",
+     "The buttes shrink to narrow towers and some disappear"
+    ],
+    "answer": 2,
+    "explain": "As its cliffs retreat, a wide mesa narrows to a butte, then a spire, then nothing. Monument Valley shows every stage.",
+    "set": [
+     "mask",
+     "min",
+     520
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Thicker rock layers give fewer, taller cliff bands. Set Rock layer thickness to 40 m or more.",
+    "hints": [
+     "Rock layer thickness is the Thickness on the Strata node."
+    ],
+    "check": [
+     "strata",
+     "thickness",
+     40,
+     null
+    ],
+    "solution": 45
+   }
+  ]
+ }
+}

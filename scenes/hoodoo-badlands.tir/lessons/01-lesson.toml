@@ -15,11 +15,11 @@ explain = "Hoodoos stand where a hard cap shelters the soft rock beneath from th
 op = "disconnect"
 
 [steps.action.wire.from]
-node = 2
+node = 4
 pin = 0
 
 [steps.action.wire.to]
-node = 3
+node = 7
 pin = 1
 
 [[steps]]
@@ -30,11 +30,11 @@ hints = [
 ]
 
 [steps.check]
-node = 3
+node = 7
 param = "age"
 min = 300000.0
 
 [steps.solution]
-node = 3
+node = 7
 param = "age"
 value = 300000.0

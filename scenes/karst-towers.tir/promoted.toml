@@ -35,7 +35,7 @@ unit = "Degrees"
 help = "How steep the ground is at the foot of each tower."
 
 [[sliders]]
-node = 8
+node = 10
 param = "age"
 label = "Erosion age"
 min = 10000.0

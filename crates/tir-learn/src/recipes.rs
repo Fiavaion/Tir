@@ -593,7 +593,7 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
             ("cliff", f(0.4)),
             ("apron", f(30.0)),
         ],
-        "Plateau raises the footprint into a flat top with a vertical caprock cliff and a scree apron below it.",
+        "Plateau raises the footprint into a flat top with a steep caprock cliff and a scree apron below it. Its second output marks the hard caprock.",
     );
     b.wire(foot, 0, plateau, 0, "");
     let plain = b.add_below(
@@ -606,58 +606,106 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
         ],
         "Gentle noise so the plain is not a snooker table.",
     );
-    let sum1 = b.add("blend", &[("mode", e("add"))], "Add the plain noise.");
-    b.wire(plateau, 0, sum1, 0, "");
-    b.wire(plain, 0, sum1, 1, "");
-    let tilt = b.add_below(
-        "slope_ramp",
-        &[("rise", f(60.0)), ("angle", f(20.0))],
-        "A slight tilt across the whole scene gives rain somewhere to drain to.",
-    );
-    let sum2 = b.add("blend", &[("mode", e("add"))], "Add the tilt.");
-    b.wire(sum1, 0, sum2, 0, "");
-    b.wire(tilt, 0, sum2, 1, "");
+    let sum = b.add("blend", &[("mode", e("add"))], "Add the plain noise.");
+    b.wire(plateau, 0, sum, 0, "");
+    b.wire(plain, 0, sum, 1, "");
     let strata = b.add_below(
         "strata",
         &[
             ("thickness", f(30.0)),
             ("variation", f(0.6)),
-            ("contrast", f(0.7)),
+            ("contrast", f(0.4)),
             ("roughness", f(0.3)),
             ("seed", ParamValue::Int(3)),
         ],
-        "Strata describes the rock layers: some hard, some soft. Erosion will carve the soft ones back into benches.",
+        "Strata describes the rock layers: some hard, some soft. The soft ones weather back into benches.",
     );
-    b.wire(sum2, 0, strata, 0, "");
-    let erosion = b.add(
-        "erosion",
+    b.wire(sum, 0, strata, 0, "");
+    let uplift = b.add(
+        "uplift",
+        &[("rate", f(150.0)), ("hardness", f(0.3))],
+        "Uplift raises the land slowly, fastest under the mesas. Its hardness comes from the caprock.",
+    );
+    b.wire(
+        plateau,
+        0,
+        uplift,
+        0,
+        "The Plateau's height is the uplift guide.",
+    );
+    b.wire(
+        plateau,
+        1,
+        uplift,
+        1,
+        "The caprock is the hard rock: it keeps the mesa tops flat while the plain wears down.",
+    );
+    let landscape = b.add(
+        "landscape_erosion",
         &[
-            ("age", f(160000.0)),
-            ("strength", f(0.9)),
-            ("smoothing", f(0.12)),
-            ("talus", f(33.0)),
-            ("deposition", f(0.5)),
-            ("detail", f(0.7)),
+            ("age", f(200000.0)),
+            ("strength", f(0.5)),
+            ("smoothing", f(0.1)),
+            ("talus", f(40.0)),
+            ("cell", f(30.0)),
+            ("edge", e("outlets")),
+            ("detail", f(0.9)),
         ],
-        "Erosion gullies the cliffs, piles scree at their feet and cuts washes across the plain. The hardness pin comes from Strata.",
+        "Landscape Erosion cuts washes across the plain while the caprock holds the mesas up: the cliffs retreat, they do not melt.",
     );
-    b.wire(sum2, 0, erosion, 0, "");
+    b.wire(sum, 0, landscape, 0, "");
+    b.wire(
+        uplift,
+        0,
+        landscape,
+        1,
+        "The uplift rate goes into the second input.",
+    );
+    b.wire(
+        uplift,
+        1,
+        landscape,
+        2,
+        "And the caprock hardness into the third.",
+    );
+    let scree = b.add(
+        "thermal_erode",
+        &[("angle", f(45.0)), ("age", f(2000.0)), ("rate", f(0.5))],
+        "Thermal Erode crumbles the soft layers on the cliffs into scree; Strata says which layers are soft.",
+    );
+    b.wire(landscape, 0, scree, 0, "");
     b.wire(
         strata,
         0,
-        erosion,
+        scree,
         1,
-        "Hardness into Erosion: hard layers resist, soft ones crumble.",
+        "Hardness from Strata: hard layers stand as cliff bands.",
     );
-    let (_, blend) = fine_detail(b, erosion, 180.0, 5.0);
-    colour_from(
-        b,
-        erosion,
-        erosion,
-        "desert",
-        9000.0,
-        -9999.0,
+    let (_, blend) = fine_detail(b, scree, 60.0, 3.0);
+    let colour = b.add(
+        "surface_colour",
+        &[
+            ("biome", e("desert")),
+            ("snow_line", f(9000.0)),
+            ("sea_level", f(-9999.0)),
+        ],
         "Desert colours: sand on the flats, red rock on the cliffs.",
+    );
+    b.wire(blend, 0, colour, 0, "");
+    b.wire(landscape, 1, colour, 1, "The flow map darkens the washes.");
+    b.wire(
+        scree,
+        1,
+        colour,
+        2,
+        "The scree map greys the foot of the cliffs.",
+    );
+    b.wire(
+        landscape,
+        2,
+        colour,
+        3,
+        "The wear map shows freshly cut rock.",
     );
     b.output(blend, "");
     b.promote(
@@ -688,13 +736,13 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
         "Vertical distance between the rock layers.",
     );
     b.promote(
-        erosion,
+        landscape,
         "age",
         "Weathering",
         0.0,
         500000.0,
         Unit::Years,
-        "How long the cliffs have crumbled.",
+        "How long rain and washes have worn the plain between the mesas.",
     );
     b.pattern(base);
     vec![
@@ -716,15 +764,26 @@ fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
                         bypass(plateau),
                     ),
                     predict(
-                        "What will happen if you bypass Strata?",
+                        "What will happen if you disconnect Strata from Thermal Erode?",
                         &[
-                            "The benches on the cliffs disappear: every layer erodes the same way",
+                            "The cliff bands fade: every layer crumbles the same way",
                             "The mesas become taller",
                             "The plains get bumpy",
                         ],
                         0,
-                        "Strata only feeds hardness into Erosion; without it the rock is uniform.",
-                        bypass(strata),
+                        "Strata only tells Thermal Erode which layers are hard; without it the rock weathers alike.",
+                        Action::Disconnect {
+                            wire: Wire {
+                                from: PinRef {
+                                    node: strata,
+                                    pin: 0,
+                                },
+                                to: PinRef {
+                                    node: scree,
+                                    pin: 1,
+                                },
+                            },
+                        },
                     ),
                 ],
             },
@@ -2057,29 +2116,74 @@ fn badlands(b: &mut Builder) -> Vec<(String, Lesson)> {
         "Thin striped layers, some much softer than others.",
     );
     b.wire(sum, 0, strata, 0, "");
-    let erosion = b.add(
-        "erosion",
+    let uplift = b.add(
+        "uplift",
+        &[("rate", f(1500.0)), ("hardness", f(0.3))],
+        "Uplift raises the hills while the streams cut down into them.",
+    );
+    b.wire(base, 0, uplift, 0, "The hills are the uplift guide.");
+    b.wire(strata, 0, uplift, 1, "Hardness from Strata.");
+    let landscape = b.add(
+        "landscape_erosion",
         &[
             ("age", f(300000.0)),
             ("strength", f(1.0)),
             ("smoothing", f(0.02)),
             ("talus", f(45.0)),
+            ("cell", f(30.0)),
+            ("edge", e("outlets")),
+            ("detail", f(1.0)),
+        ],
+        "Landscape Erosion cuts the branching valley network: soft rock, almost no soil creep.",
+    );
+    b.wire(sum, 0, landscape, 0, "");
+    b.wire(uplift, 0, landscape, 1, "");
+    b.wire(uplift, 1, landscape, 2, "");
+    let erosion = b.add(
+        "erosion",
+        &[
+            ("age", f(60000.0)),
+            ("strength", f(1.0)),
+            ("smoothing", f(0.06)),
+            ("talus", f(50.0)),
             ("deposition", f(0.1)),
             ("detail", f(1.0)),
         ],
-        "Heavy rain, almost no soil creep and little deposition: the gullies stay sharp.",
+        "Heavy rain cuts dense gullies into the valley sides: the knife-edge ridges between them stay sharp.",
     );
-    b.wire(sum, 0, erosion, 0, "");
-    b.wire(strata, 0, erosion, 1, "");
-    let (_, blend) = fine_detail(b, erosion, 120.0, 3.0);
-    colour_from(
-        b,
-        erosion,
-        erosion,
-        "desert",
-        9000.0,
-        -9999.0,
+    b.wire(landscape, 0, erosion, 0, "");
+    b.wire(strata, 0, erosion, 1, "Hard stripes hold out as ledges.");
+    let scree = b.add(
+        "thermal_erode",
+        &[("angle", f(45.0)), ("age", f(1000.0)), ("rate", f(0.5))],
+        "Thermal Erode lets loose mud slide off the steepest walls.",
+    );
+    b.wire(erosion, 0, scree, 0, "");
+    let (_, blend) = fine_detail(b, scree, 120.0, 3.0);
+    let colour = b.add(
+        "surface_colour",
+        &[
+            ("biome", e("desert")),
+            ("snow_line", f(9000.0)),
+            ("sea_level", f(-9999.0)),
+        ],
         "Grey-red mudstone stripes.",
+    );
+    b.wire(blend, 0, colour, 0, "");
+    b.wire(
+        erosion,
+        1,
+        colour,
+        1,
+        "The flow map darkens the gully floors.",
+    );
+    b.wire(scree, 1, colour, 2, "The scree map marks the slumped mud.");
+    b.wire(
+        landscape,
+        2,
+        colour,
+        3,
+        "The wear map shows freshly cut rock.",
     );
     b.output(blend, "");
     b.promote(
@@ -2089,7 +2193,7 @@ fn badlands(b: &mut Builder) -> Vec<(String, Lesson)> {
         0.0,
         600000.0,
         Unit::Years,
-        "How long it has rained.",
+        "How long the storms have been cutting gullies.",
     );
     b.promote(
         strata,
@@ -2112,21 +2216,21 @@ fn badlands(b: &mut Builder) -> Vec<(String, Lesson)> {
     b.pattern(base);
     short_lessons(
         "Badlands",
-        "What will happen if you bypass Strata?",
+        "What will happen if you bypass Erosion?",
         &[
-            "The stripes on the gully walls vanish and the rock erodes evenly",
-            "The gullies fill in",
+            "The dense gullies vanish and only the broad valleys are left",
             "The hills get taller",
+            "The stripes change colour",
         ],
-        "Strata only changes which layers erode fast.",
-        strata,
+        "Landscape Erosion cuts the main valleys; Erosion cuts the dense gullies into their soft sides.",
+        erosion,
         (
             erosion,
             "age",
-            "Rain for longer: 450 000 years or more.",
+            "Rain for longer: 150 000 years or more.",
             "Rain is the Age on Erosion.",
-            450000.0,
-            480000.0,
+            150000.0,
+            160000.0,
         ),
     )
 }
