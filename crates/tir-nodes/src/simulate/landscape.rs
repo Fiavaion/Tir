@@ -14,7 +14,7 @@
 use crate::shapes::node;
 use crate::simulate::flow::ROUTING_DEFAULT_SEED;
 use crate::simulate::fluvial::{
-    CHANNEL_AREA_M2, FluvialExtra, FluvialParams, FluvialResult, fluvial_with,
+    CHANNEL_AREA_M2, EdgeMode, FluvialExtra, FluvialParams, FluvialResult, fluvial_with,
 };
 use crate::util::*;
 use std::borrow::Cow;
@@ -123,6 +123,19 @@ pub struct LandscapeParams {
     /// Share of the input's relief finer than a coarse cell laid back on the hillslopes.
     pub keep_detail: f32,
     pub seed: u32,
+    /// What the map edge does.
+    pub edge: EdgeMode,
+}
+
+/// The "edge" options of Landscape Erosion, in the order of [`EdgeMode`]'s choices there.
+const EDGE_OPTIONS: [&str; 3] = ["outlets", "lowered", "fixed"];
+
+fn edge_mode(name: &str) -> EdgeMode {
+    match name {
+        "lowered" => EdgeMode::Lowered,
+        "fixed" => EdgeMode::Fixed,
+        _ => EdgeMode::Outlets,
+    }
 }
 
 pub struct LandscapeResult {
@@ -150,10 +163,12 @@ pub fn landscape_erosion(
 ) -> Result<LandscapeResult, CookError> {
     let (cw, ch) = coarse_dims(src.extent, p.cell_m);
     let coarse_in = regrid(src, cw, ch);
-    // Base level: the map edge does not rise, so the land between can come to steady state.
+    // A fixed edge is the base level everywhere: it does not rise. Otherwise the edge rises
+    // with the land and the solver holds the base level just beyond the map where water leaves.
+    let held = p.edge == EdgeMode::Fixed;
     let edge = |i: usize| {
         let (x, y) = (i as u32 % cw, i as u32 / cw);
-        x == 0 || y == 0 || x == cw - 1 || y == ch - 1
+        held && (x == 0 || y == 0 || x == cw - 1 || y == ch - 1)
     };
     let rate: Vec<f32> = match uplift {
         Some(u) => regrid(u, cw, ch)
@@ -185,6 +200,7 @@ pub fn landscape_erosion(
     let extra = FluvialExtra {
         uplift: Some(&rate),
         channel_area: CHANNEL_AREA_M2,
+        edge: p.edge,
     };
     let FluvialResult {
         height, area, wear, ..
@@ -274,7 +290,8 @@ node!(
         "erodibility",
         "guide"
     ])
-    .input(PinSchema::new("guide", DataKind::Height))
+    // A Mask pin takes a Height too (scaled to 0–1 from its lowest to its highest point).
+    .input(PinSchema::new("guide", DataKind::Mask))
     .input(PinSchema::optional("hardness", DataKind::Mask))
     .input(PinSchema::optional("mask", DataKind::Mask))
     .output(PinSchema::new("uplift", DataKind::Height))
@@ -302,11 +319,21 @@ node!(
             0.3
         )
         .key()
-    ),
+    )
+    .param(ParamSchema::boolean(
+        "normalise",
+        "Stretch guide",
+        "On: the lowest point of the guide does not rise and its highest rises at the full rate. Off: a guide of 1 rises at the full rate and 0.5 at half, so a flat block rises evenly.",
+        true
+    )),
     |ctx, inputs, p| {
         let guide = fit(ctx, input_field(inputs, 0, "guide")?);
-        let (lo, hi) = guide.min_max();
-        let range = (hi - lo).max(1e-6);
+        let (lo, range) = if p_bool(p, "normalise") {
+            let (lo, hi) = guide.min_max();
+            (lo, (hi - lo).max(1e-6))
+        } else {
+            (0.0, 1.0)
+        };
         let rate = p_f32(p, "rate").max(0.0);
         let within = opt_field(inputs, 2).map(|m| fit(ctx, m));
         let uplift: Vec<f32> = guide
@@ -437,6 +464,13 @@ node!(
         )
         .key()
     )
+    .param(ParamSchema::enumeration(
+        "edge",
+        "Map edge",
+        "Outlets: rivers leave the map where big valleys reach it and the rest of the edge rises with the land. Lowered: the whole edge rises and wears down wherever water runs off. Fixed: the edge stays at its starting height (can leave a raised rim).",
+        &EDGE_OPTIONS,
+        0
+    ))
     .param(ParamSchema::seed_with(
         "seed",
         "Changes which way the small valleys wander, without changing how much the land wears down.",
@@ -457,6 +491,7 @@ node!(
             talus_deg: p_f32(p, "talus"),
             keep_detail: p_f32(p, "detail").clamp(0.0, 1.0),
             seed: p_seed_or(p, "seed", ROUTING_DEFAULT_SEED),
+            edge: edge_mode(p_str(p, "edge")),
         };
         ctx.cancel.check()?;
         let r = landscape_erosion(
@@ -483,6 +518,53 @@ node!(
 /// "Formation of evenly spaced ridges and valleys", Nature 460, 2009).
 pub fn rill_diffusion(k: f32, spacing_m: f32) -> f32 {
     0.5 * k * spacing_m * spacing_m
+}
+
+/// Largest change of erodibility from place to place in Surface Erosion (±20 %).
+const RILL_JITTER: f32 = 0.2;
+
+/// Surface Erosion's incision coefficient and hardness for `k` and the wired `hardness`.
+///
+/// With one K and one D everywhere the rills settle at the single wavelength where incision
+/// balances diffusion (√(D/K), Perron et al. 2009) and comb the slopes at a regular pitch.
+/// Real ground varies in how easily it cuts, so the rock's erodibility here varies by up to
+/// ±[`RILL_JITTER`] in smooth patches about half a rill spacing across (world position and the
+/// node's seed): the local spacing then wanders by about ±10 % and the comb loses its single
+/// pitch. The mean erodibility is unchanged. Folded into the hardness (1 − erodibility) so the
+/// CPU and GPU solvers see the same rock.
+fn rill_rock(
+    ctx: &CookCtx,
+    k: f32,
+    hardness: Option<&Field>,
+    spacing_m: f32,
+    seed: u32,
+) -> (f32, Field) {
+    let f = crate::noise::Fractal {
+        octaves: 2,
+        lacunarity: 2.0,
+        gain: 0.5,
+        seed: seed ^ 0x7241_11a5,
+    };
+    // Patches of about half a rill spacing (measured: broader patches leave the comb nearly as
+    // regular, rib p90 3.75 → 3.62 at two spacings against 3.14 at half a spacing).
+    let scale = 0.5 * spacing_m.max(1.0);
+    let jitter = from_world(ctx, |x, y| {
+        1.0 + RILL_JITTER * (2.0 * f.fbm(x / scale, y / scale)).clamp(-1.0, 1.0)
+    });
+    let top = 1.0 + RILL_JITTER;
+    let rock = Field {
+        data: jitter
+            .data
+            .iter()
+            .enumerate()
+            .map(|(i, &j)| {
+                let soft = hardness.map_or(1.0, |m| 1.0 - m.data[i].clamp(0.0, 1.0));
+                1.0 - soft * j / top
+            })
+            .collect(),
+        ..jitter
+    };
+    (k * top, rock)
 }
 
 node!(
@@ -597,14 +679,19 @@ node!(
         let steps = (20.0 + 100.0 * p_f32(p, "detail")).round() as u32;
         let steps = if age > 0.0 { steps } else { 0 };
         let k = p_f32(p, "strength") * 4e-5;
+        let spacing = p_f32(p, "spacing");
+        let seed = p_seed_or(p, "seed", ROUTING_DEFAULT_SEED);
+        let (k_top, rock) = rill_rock(ctx, k, hardness.as_ref(), spacing, seed);
+        let hardness = Some(rock);
         let params = FluvialParams {
-            k,
+            k: k_top,
             m: 0.5,
-            diffusion: rill_diffusion(k, p_f32(p, "spacing")),
+            // The spacing is set by the mean erodibility.
+            diffusion: rill_diffusion(k, spacing),
             talus_deg: p_f32(p, "talus"),
             deposition: p_f32(p, "deposition"),
             uplift: 0.0,
-            seed: p_seed_or(p, "seed", ROUTING_DEFAULT_SEED),
+            seed,
         };
         let channel_area = p_f32(p, "channel_area").max(1.0);
         // The GPU solver spreads hillslope water up to Erosion's channel area; any other area
@@ -621,6 +708,7 @@ node!(
                 let extra = FluvialExtra {
                     uplift: None,
                     channel_area,
+                    edge: EdgeMode::Fixed,
                 };
                 fluvial_with(
                     &src,
@@ -716,6 +804,7 @@ mod tests {
             talus_deg: 38.0,
             keep_detail: 0.3,
             seed: 1,
+            edge: EdgeMode::Outlets,
         }
     }
 
@@ -993,10 +1082,26 @@ mod tests {
         });
         let inputs = [Some(Value::Height(src.clone().into())), None];
         let out = cook(&SurfaceErosion, 96, e, &inputs, &[]);
-        // The default is the Erosion solver with diffusion from the rill spacing.
+        // The default is the Erosion solver with diffusion from the rill spacing, on rock whose
+        // erodibility varies a little from place to place.
         let k = 0.5 * 4e-5;
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 96,
+            h: 96,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let (k_top, rock) = rill_rock(&ctx, k, None, 40.0, ROUTING_DEFAULT_SEED);
+        let (lo, hi) = rock.min_max();
+        assert!(
+            lo >= -1e-6 && hi > lo && hi <= 1.0 - 0.8 / 1.2 + 1e-6,
+            "{lo}..{hi}"
+        );
         let p = FluvialParams {
-            k,
+            k: k_top,
             m: 0.5,
             diffusion: rill_diffusion(k, 40.0),
             talus_deg: 38.0,
@@ -1004,7 +1109,8 @@ mod tests {
             uplift: 0.0,
             seed: ROUTING_DEFAULT_SEED,
         };
-        let r = crate::simulate::fluvial::fluvial(&src, &p, 30_000.0, 70, None, || Ok(())).unwrap();
+        let r = crate::simulate::fluvial::fluvial(&src, &p, 30_000.0, 70, Some(&rock), || Ok(()))
+            .unwrap();
         assert_eq!(out[0].field().unwrap().data, r.height);
         // A larger channel area spreads the hillslope water further: other land.
         let wide = cook(&SurfaceErosion, 96, e, &inputs, &[("channel_area", 2.0e5)]);

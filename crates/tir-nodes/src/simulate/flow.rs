@@ -193,9 +193,56 @@ pub fn breached_surface(f: &Field, seed: u32) -> Field {
 /// [`breached_surface`] with the noise built in advance.
 pub fn breached_surface_with(f: &Field, noise: &DrainageNoise) -> Field {
     let (w, h) = (f.w as usize, f.h as usize);
+    let ground = routing_ground(f, noise);
+    let (out, parent, order) = flood(&ground, w, h, &noise.pot, None);
+    carved(f, out, &parent, &order)
+}
+
+/// [`breached_surface_with`] where water leaves the map only at outlets: the border cells whose
+/// catchment on the surface flooded from the whole border covers at least `min_cells` cells,
+/// and always the one with the largest catchment. The rest of the border drains as the
+/// interior does, into the map and along it to an outlet, as the land beyond the map's edge
+/// would carry it. Returns the surface and which cells are outlets.
+pub fn breached_surface_outlets(
+    f: &Field,
+    noise: &DrainageNoise,
+    min_cells: f32,
+) -> (Field, Vec<bool>) {
+    let (w, h) = (f.w as usize, f.h as usize);
+    let ground = routing_ground(f, noise);
+    let (_, parent, order) = flood(&ground, w, h, &noise.pot, None);
+    // Each cell's border cell (parents are flooded before their children) and the catchments.
+    let mut root = vec![0u32; w * h];
+    let mut cells = vec![0u32; w * h];
+    for &i in &order {
+        let p = parent[i as usize];
+        let r = if p == u32::MAX { i } else { root[p as usize] };
+        root[i as usize] = r;
+        cells[r as usize] += 1;
+    }
+    let mut outlet = vec![false; w * h];
+    let mut largest = (0u32, usize::MAX);
+    for (i, &c) in cells.iter().enumerate() {
+        if c > 0 && c as f32 >= min_cells {
+            outlet[i] = true;
+        }
+        if c > largest.0 {
+            largest = (c, i);
+        }
+    }
+    if largest.1 != usize::MAX {
+        outlet[largest.1] = true;
+    }
+    let (out, parent, order) = flood(&ground, w, h, &noise.pot, Some(&outlet));
+    (carved(f, out, &parent, &order), outlet)
+}
+
+/// The ground breached routing floods: `f` with the low relief of `noise` on gentle slopes.
+fn routing_ground(f: &Field, noise: &DrainageNoise) -> Vec<f32> {
+    let (w, h) = (f.w as usize, f.h as usize);
     let mpp = f.extent.metres_per_px(f.w).max(1e-6);
     let at = |x: usize, y: usize| f.data[y.min(h - 1) * w + x.min(w - 1)];
-    let ground: Vec<f32> = (0..w * h)
+    (0..w * h)
         .into_par_iter()
         .map(|i| {
             let (x, y) = (i % w, i / w);
@@ -205,8 +252,11 @@ pub fn breached_surface_with(f: &Field, noise: &DrainageNoise) -> Field {
             let k = (1.0 - s / BREACH_RELIEF_SLOPE).clamp(0.0, 1.0);
             f.data[i] + noise.relief[i] * k * k
         })
-        .collect();
-    let (mut out, parent, order) = flood(&ground, w, h, &noise.pot);
+        .collect()
+}
+
+/// The flooded heights `out` with the course out of every hollow carved.
+fn carved(f: &Field, mut out: Vec<f32>, parent: &[u32], order: &[u32]) -> Field {
     // Children are flooded after their parents: walking the flood order backwards lowers each
     // parent below every cell that drains into it, which only changes the courses out of hollows.
     for &i in order.iter().rev() {
@@ -233,8 +283,15 @@ fn just_below(x: f32) -> f32 {
 
 /// The Priority-Flood of [`breached_surface`]: the flooded heights (cells below the flood level
 /// keep their own height instead of being raised to it), each cell's parent (the cell that
-/// flooded it; `u32::MAX` on the border) and the order cells were flooded in.
-fn flood(ground: &[f32], w: usize, h: usize, pot: &[f32]) -> (Vec<f32>, Vec<u32>, Vec<u32>) {
+/// flooded it; `u32::MAX` where the flood starts) and the order cells were flooded in. The flood
+/// starts at every border cell, or at the cells `seeds` marks.
+fn flood(
+    ground: &[f32],
+    w: usize,
+    h: usize,
+    pot: &[f32],
+    seeds: Option<&[bool]>,
+) -> (Vec<f32>, Vec<u32>, Vec<u32>) {
     let n = w * h;
     let mut out = vec![f32::INFINITY; n];
     let mut parent = vec![u32::MAX; n];
@@ -243,7 +300,11 @@ fn flood(ground: &[f32], w: usize, h: usize, pot: &[f32]) -> (Vec<f32>, Vec<u32>
     let mut heap = BinaryHeap::new();
     for i in 0..n {
         let (x, y) = (i % w, i / w);
-        if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+        let seed = match seeds {
+            Some(s) => s[i],
+            None => x == 0 || y == 0 || x == w - 1 || y == h - 1,
+        };
+        if seed {
             out[i] = ground[i];
             done[i] = true;
             heap.push(flood_key(out[i], i));
@@ -557,5 +618,55 @@ pub(crate) mod tests {
         assert_eq!(acc.get(0, 8), 1.0);
         let total: f32 = acc.data.iter().sum();
         assert!(total >= 256.0);
+    }
+
+    #[test]
+    fn with_few_outlets_every_cell_still_drains_off_the_map() {
+        // Rough hills with closed hollows: water may leave only at the outlets, so every other
+        // cell, the rest of the border included, needs a way down to one of them.
+        let n = 96usize;
+        let e = Extent::square(3840.0);
+        let fr = crate::noise::Fractal {
+            octaves: 5,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 11,
+        };
+        let f = Field::from_fn(n as u32, n as u32, e, |x, y| {
+            300.0 * fr.fbm(x as f32 / 30.0, y as f32 / 30.0)
+        });
+        let noise = DrainageNoise::new(f.w, f.h, f.extent, 3);
+        let (surface, outlet) = breached_surface_outlets(&f, &noise, 300.0);
+        let on_border = |i: usize| {
+            let (x, y) = (i % n, i / n);
+            x == 0 || y == 0 || x == n - 1 || y == n - 1
+        };
+        let outlets: Vec<usize> = (0..n * n).filter(|&i| outlet[i]).collect();
+        let border = (0..n * n).filter(|&i| on_border(i)).count();
+        assert!(!outlets.is_empty() && outlets.iter().all(|&i| on_border(i)));
+        assert!(outlets.len() < border / 4, "{} outlets", outlets.len());
+        for i in (0..n * n).filter(|&i| !outlet[i]) {
+            let (x, y) = ((i % n) as i64, (i / n) as i64);
+            let lower = (-1..=1i64).any(|dy| {
+                (-1..=1i64).any(|dx| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    (0..n as i64).contains(&nx)
+                        && (0..n as i64).contains(&ny)
+                        && surface.data[ny as usize * n + nx as usize] < surface.data[i]
+                })
+            });
+            assert!(lower, "cell {x},{y} holds its water");
+        }
+        // Same input, same surface.
+        let again = breached_surface_outlets(&f, &noise, 300.0);
+        assert_eq!(again.1, outlet);
+        assert!(
+            again
+                .0
+                .data
+                .iter()
+                .zip(&surface.data)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
     }
 }

@@ -607,6 +607,8 @@ pub struct FluvialExtra<'a> {
     pub uplift: Option<&'a [f32]>,
     /// Drainage area (m²) at which hillslope water gathers into a channel.
     pub channel_area: f32,
+    /// How the map edge behaves.
+    pub edge: EdgeMode,
 }
 
 impl Default for FluvialExtra<'_> {
@@ -614,9 +616,29 @@ impl Default for FluvialExtra<'_> {
         FluvialExtra {
             uplift: None,
             channel_area: CHANNEL_AREA_M2,
+            edge: EdgeMode::Fixed,
         }
     }
 }
+
+/// What the map edge does while the land erodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeMode {
+    /// Every border cell is an outlet that rises only with the uplift it is given; a hollow
+    /// spilling over the edge cuts its sill down (Erosion's edge).
+    Fixed,
+    /// Every border cell is an outlet that rises with its uplift and is cut, like any channel,
+    /// towards its starting height one cell beyond the map (the base level outside).
+    Lowered,
+    /// Water leaves only where the catchments draining off the map are large (see
+    /// [`OUTLET_AREA_M2`]); those outlets are cut towards their starting height as in
+    /// `Lowered`, and the rest of the border rises and erodes as the interior does.
+    Outlets,
+}
+
+/// Catchment (m²) over which water leaving the map in [`EdgeMode::Outlets`] keeps an outlet.
+/// Smaller streams at the edge join their neighbours inside the map, as they would beyond it.
+pub const OUTLET_AREA_M2: f32 = 2.0e5;
 
 /// [`fluvial`] with the settings of [`FluvialExtra`].
 pub fn fluvial_with(
@@ -668,15 +690,25 @@ pub fn fluvial_with(
     for step in 0..steps {
         tick()?;
         if step % ROUTE_EVERY == 0 {
-            let route = crate::simulate::flow::breached_surface_with(
-                &Field {
-                    w: src.w,
-                    h: src.h,
-                    extent: src.extent,
-                    data: h.clone(),
-                },
-                &noise,
-            );
+            let ground = Field {
+                w: src.w,
+                h: src.h,
+                extent: src.extent,
+                data: h.clone(),
+            };
+            let route = match extra.edge {
+                EdgeMode::Outlets => {
+                    crate::simulate::flow::breached_surface_outlets(
+                        &ground,
+                        &noise,
+                        OUTLET_AREA_M2 / cell_area,
+                    )
+                    .0
+                }
+                EdgeMode::Fixed | EdgeMode::Lowered => {
+                    crate::simulate::flow::breached_surface_with(&ground, &noise)
+                }
+            };
             lake.iter_mut()
                 .zip(route.data.iter().zip(&h))
                 .for_each(|(l, (&f, &hh))| *l = f - hh);
@@ -713,11 +745,23 @@ pub fn fluvial_with(
                     let (x, y) = (i % w, i / w);
                     let edge = x == 0 || y == 0 || x == w - 1 || y == hh - 1;
                     let up = before[i] + uplift_at(i) * dt;
-                    let new = if edge && before[i] - key[i] > EDGE_SPILL_M {
-                        let f = p.k * hard[i] * area[i].powf(p.m) * dt / mpp;
-                        (up + f * key[i]) / (1.0 + f)
-                    } else {
-                        up
+                    let f = p.k * hard[i] * area[i].powf(p.m) * dt / mpp;
+                    let new = match extra.edge {
+                        EdgeMode::Fixed if edge && before[i] - key[i] > EDGE_SPILL_M => {
+                            (up + f * key[i]) / (1.0 + f)
+                        }
+                        EdgeMode::Fixed => up,
+                        // The water runs on off the map to the base level: the ground there
+                        // stays at the height the map's edge started at, or lower where a
+                        // hollow spills over the edge (as for a fixed edge).
+                        EdgeMode::Lowered | EdgeMode::Outlets if edge => {
+                            let mut base = src.data[i].min(before[i]);
+                            if before[i] - key[i] > EDGE_SPILL_M {
+                                base = base.min(key[i]);
+                            }
+                            (up + f * base) / (1.0 + f)
+                        }
+                        EdgeMode::Lowered | EdgeMode::Outlets => up,
                     };
                     unsafe { *hp.at(i) = new };
                     continue;
