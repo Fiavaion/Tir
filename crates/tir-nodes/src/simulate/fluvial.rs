@@ -609,6 +609,8 @@ pub struct FluvialExtra<'a> {
     pub channel_area: f32,
     /// How the map edge behaves.
     pub edge: EdgeMode,
+    /// Closed hollows fill with the sediment their water brings in ([`fill_hollows`]).
+    pub fill_hollows: bool,
 }
 
 impl Default for FluvialExtra<'_> {
@@ -617,8 +619,39 @@ impl Default for FluvialExtra<'_> {
             uplift: None,
             channel_area: CHANNEL_AREA_M2,
             edge: EdgeMode::Fixed,
+            fill_hollows: false,
         }
     }
+}
+
+/// Rise (m) per cell across a filled hollow, towards its spill point, so water crossing it
+/// always has a way out. Larger than f32 resolves at any terrain height up to 8 km.
+pub const HOLLOW_FILL_RISE_M: f32 = 1.0e-3;
+
+/// Fills every closed hollow of `h` (on `like`'s grid) to its spill height, rising
+/// [`HOLLOW_FILL_RISE_M`] a cell away from the spill (Priority-Flood + ε, Barnes, Lehman & Mulla
+/// 2014), and adds what it lays down to `deposit`.
+///
+/// The solve is detachment-limited: what it removes leaves the map, and the breached routing
+/// leads a hollow's water through it along its lowest course out, so nothing fills the hollow
+/// but uplift. Where the floor rises slower than its sill is cut (the low ground of a stretched
+/// uplift guide does not rise at all) a hollow is carried for ever, hundreds of metres deep. A
+/// real lake traps the sediment of its catchment until it is full and its river runs over the
+/// fill; over the hundreds of thousands of years Landscape Erosion runs, it is taken as full.
+pub(crate) fn fill_hollows(h: &mut Vec<f32>, like: &Field, deposit: &mut [f32]) {
+    let filled = crate::simulate::flow::fill_sinks(
+        &Field {
+            w: like.w,
+            h: like.h,
+            extent: like.extent,
+            data: h.clone(),
+        },
+        HOLLOW_FILL_RISE_M,
+    );
+    for ((d, &before), &after) in deposit.iter_mut().zip(h.iter()).zip(&filled.data) {
+        *d += after - before;
+    }
+    *h = filled.data;
 }
 
 /// What the map edge does while the land erodes.
@@ -690,6 +723,11 @@ pub fn fluvial_with(
     for step in 0..steps {
         tick()?;
         if step % ROUTE_EVERY == 0 {
+            // Hollows are filled before the water is routed, so the solve and the routing see
+            // the same ground: no cell lies under still water the incision cannot reach.
+            if extra.fill_hollows {
+                fill_hollows(&mut h, src, &mut deposit);
+            }
             let ground = Field {
                 w: src.w,
                 h: src.h,
@@ -854,6 +892,10 @@ pub fn fluvial_with(
                 h = out.data;
             }
         }
+    }
+    // The steps since the last refresh can leave small hollows: filled as on a refresh.
+    if extra.fill_hollows && steps > 0 {
+        fill_hollows(&mut h, src, &mut deposit);
     }
     Ok(FluvialResult {
         height: h,

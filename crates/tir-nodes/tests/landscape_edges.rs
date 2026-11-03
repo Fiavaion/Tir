@@ -90,8 +90,9 @@ fn an_evenly_rising_map_has_no_step_at_its_edge() {
         rings[12]
     );
     // Water still leaves the map: nothing is held within 480 m of the edge, and hollows deeper
-    // than half a metre cover under 2 % of it. (Under this fast, even uplift a few inland
-    // hollows lag behind their sills whatever the edge does: 1.4 % with a fixed edge.)
+    // than half a metre cover under 0.1 % of it. (Before the node filled the hollows it left,
+    // a few inland hollows lagged behind their sills under this fast, even uplift whatever the
+    // edge did: 1.4 % with a fixed edge.)
     let filled = fill_sinks(h, 0.0);
     let (mut wet, mut near) = (0usize, 0usize);
     for (i, (a, b)) in filled.data.iter().zip(&h.data).enumerate() {
@@ -106,7 +107,122 @@ fn an_evenly_rising_map_has_no_step_at_its_edge() {
     let share = wet as f32 / h.data.len() as f32;
     eprintln!("cells in hollows {share:.4}, {near} near the edge");
     assert_eq!(near, 0, "{near} cells hold water near the edge");
-    assert!(share < 0.02, "{:.2}% of the map in hollows", 100.0 * share);
+    assert!(
+        share <= 0.001,
+        "{:.2}% of the map in hollows",
+        100.0 * share
+    );
+}
+
+/// Share of `f` in closed hollows deeper than half a metre, and the deepest hollow (m).
+fn hollows(f: &Field) -> (f32, f32) {
+    let filled = fill_sinks(f, 0.0);
+    let (mut wet, mut deepest) = (0usize, 0.0f32);
+    for (a, b) in filled.data.iter().zip(&f.data) {
+        if a - b > 0.5 {
+            wet += 1;
+        }
+        deepest = deepest.max(a - b);
+    }
+    (wet as f32 / f.data.len() as f32, deepest)
+}
+
+/// Cooks node `t` of the library with its default settings but `set`.
+fn cook_type(
+    t: &str,
+    n: u32,
+    e: Extent,
+    inputs: &[Option<Value>],
+    set: &[(&str, ParamValue)],
+) -> Vec<Value> {
+    let reg = tir_nodes::registry();
+    let imp = reg.get(t).unwrap();
+    let mut ins = inputs.to_vec();
+    ins.resize(imp.schema().inputs.len(), None);
+    cook(imp.as_ref(), n, e, &ins, set)
+}
+
+#[test]
+fn deep_ridged_hollows_are_not_carried_through_landscape_erosion() {
+    // The chain that left a 484 ha, 222 m deep hollow in Mountain Lakes: ridged noise warped
+    // and remapped (a third of it in closed hollows up to 640 m deep), rising with its own
+    // height, eroded for a million years at full strength. The valley floors barely rise, and
+    // the solve led water through each hollow without ever filling it: 8–12 % of the map
+    // stayed in hollows up to 100 m deep whatever the edge. Lakes are the graph's choice
+    // (Rivers' lakes, Fill Sinks), not this node's.
+    let (n, size) = (256u32, 8000.0f32);
+    let e = Extent::square(size);
+    let f = ParamValue::Float;
+    let ridged = cook_type(
+        "ridged_noise",
+        n,
+        e,
+        &[],
+        &[
+            ("scale", f(3000.0)),
+            ("height", f(1600.0)),
+            ("octaves", ParamValue::Int(6)),
+            ("seed", ParamValue::Int(5)),
+        ],
+    );
+    let warped = cook_type(
+        "warp",
+        n,
+        e,
+        &[Some(ridged[0].clone())],
+        &[("strength", f(500.0)), ("scale", f(2800.0))],
+    );
+    let ground = cook_type(
+        "remap",
+        n,
+        e,
+        &[Some(warped[0].clone())],
+        &[("low", f(200.0)), ("high", f(1600.0)), ("curve", f(1.5))],
+    );
+    let (wet0, deep0) = hollows(ground[0].field().unwrap());
+    assert!(
+        wet0 > 0.2 && deep0 > 300.0,
+        "{wet0} of the input, {deep0} m"
+    );
+    let up = cook_type(
+        "uplift",
+        n,
+        e,
+        &[Some(ground[0].clone())],
+        &[("rate", f(800.0)), ("hardness", f(0.5))],
+    );
+    let inputs = [
+        Some(ground[0].clone()),
+        Some(up[0].clone()),
+        Some(up[1].clone()),
+    ];
+    for edge in ["outlets", "fixed"] {
+        let set = [
+            ("age", f(1.0e6)),
+            ("strength", f(1.0)),
+            ("edge", ParamValue::Enum(edge.into())),
+        ];
+        let out = cook(&LandscapeErosion, n, e, &inputs, &set);
+        let (wet, deepest) = hollows(out[0].field().unwrap());
+        eprintln!(
+            "{edge}: {:.3}% of the map in hollows, deepest {deepest:.2} m",
+            100.0 * wet
+        );
+        assert!(wet <= 0.001, "{edge}: {:.2}% in hollows", 100.0 * wet);
+        assert!(deepest <= 2.0, "{edge}: a hollow {deepest:.1} m deep");
+        if edge == "outlets" {
+            let again = cook(&LandscapeErosion, n, e, &inputs, &set);
+            for (a, b) in out.iter().zip(&again) {
+                let (a, b) = (a.field().unwrap(), b.field().unwrap());
+                assert!(
+                    a.data
+                        .iter()
+                        .zip(&b.data)
+                        .all(|(p, q)| p.to_bits() == q.to_bits())
+                );
+            }
+        }
+    }
 }
 
 #[test]

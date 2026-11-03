@@ -7,14 +7,17 @@
 //! (`fluvial::fluvial_with`: Braun & Willett, Geomorphology 180–181, 2013, implicit and O(n) per
 //! step, over the breached Priority-Flood routing surface, multiple flow directions on
 //! hillslopes and one receiver in channels) run with a spatial uplift towards steady state,
-//! where incision balances uplift. On the coarse grid one-cell channels are 30–60 m wide, as
+//! where incision balances uplift. Closed hollows fill with sediment as lakes do
+//! (`fluvial::fill_hollows`), so the node makes no lakes: those are the graph's choice. On the
+//! coarse grid one-cell channels are 30–60 m wide, as
 //! real valley floors are; laid over the output grid with a cubic B-spline (C², never
 //! overshoots), their centre lines curve instead of stepping from cell to cell.
 
 use crate::shapes::node;
 use crate::simulate::flow::ROUTING_DEFAULT_SEED;
 use crate::simulate::fluvial::{
-    CHANNEL_AREA_M2, EdgeMode, FluvialExtra, FluvialParams, FluvialResult, fluvial_with,
+    CHANNEL_AREA_M2, EdgeMode, FluvialExtra, FluvialParams, FluvialResult, fill_hollows,
+    fluvial_with,
 };
 use crate::util::*;
 use std::borrow::Cow;
@@ -45,6 +48,10 @@ const LANDSCAPE_YEARS_PER_STEP: f32 = 2000.0;
 /// Incision coefficient K at "River cutting" 1 (m^(1−2m)/yr at m = 0.5), rescaled for other m
 /// so that a 1 km² catchment cuts at the same rate whatever the concavity.
 const LANDSCAPE_K: f32 = 2.0e-5;
+
+/// Depth (m) of the input's closed hollows, which the solve fills with sediment, over which the
+/// input's fine relief fades out.
+const BURIED_M: (f32, f32) = (1.0, 10.0);
 
 /// Drainage area (m²) at which K is the same for every concavity.
 const K_REFERENCE_AREA_M2: f32 = 1.0e6;
@@ -201,6 +208,7 @@ pub fn landscape_erosion(
         uplift: Some(&rate),
         channel_area: CHANNEL_AREA_M2,
         edge: p.edge,
+        fill_hollows: true,
     };
     let FluvialResult {
         height, area, wear, ..
@@ -230,15 +238,36 @@ pub fn landscape_erosion(
     let area_out: Vec<f32> = on_grid(&ln_area).iter().map(|v| v.exp()).collect();
     let smooth_out = on_grid(&coarse.data);
     let smooth_in = on_grid(&coarse_in.data);
-    // The input's relief finer than a coarse cell, kept on hillslopes only: on a valley floor
-    // it would dam the water the coarse solve led through.
+    // The input's relief finer than a coarse cell, kept on bare hillslopes only: on a valley
+    // floor it would dam the water the coarse solve led through, and where the solve laid
+    // sediment it lies buried: the solve fills the input's closed hollows first of all (with no
+    // time, nothing is filled or buried).
     let (lo, hi) = (CHANNEL_AREA_M2.ln(), (10.0 * CHANNEL_AREA_M2).ln());
-    let height: Vec<f32> = (0..src.data.len())
+    let buried = if steps > 0 {
+        let lake_fill: Vec<f32> = crate::simulate::flow::fill_sinks(&coarse_in, 0.0)
+            .data
+            .iter()
+            .zip(&coarse_in.data)
+            .map(|(f, g)| f - g)
+            .collect();
+        on_grid(&lake_fill)
+    } else {
+        vec![0.0; src.data.len()]
+    };
+    let mut height: Vec<f32> = (0..src.data.len())
         .map(|i| {
             let hill = 1.0 - smoothstep(lo, hi, area_out[i].max(1.0).ln());
+            let hill = hill * (1.0 - smoothstep(BURIED_M.0, BURIED_M.1, buried[i]));
             smooth_out[i] + p.keep_detail * hill * (src.data[i] - smooth_in[i])
         })
         .collect();
+    // The coarse land drains everywhere, but laying it over a finer grid does not keep that:
+    // the blur raises a narrow gorge where it cuts through a ridge, and the kept detail can
+    // dam a small valley. Those hollows, all finer than a coarse cell, are filled as the
+    // coarse ones were.
+    if steps > 0 {
+        fill_hollows(&mut height, src, &mut vec![0.0; src.data.len()]);
+    }
     Ok(LandscapeResult {
         height,
         area: area_out,
@@ -709,6 +738,7 @@ node!(
                     uplift: None,
                     channel_area,
                     edge: EdgeMode::Fixed,
+                    fill_hollows: false,
                 };
                 fluvial_with(
                     &src,
