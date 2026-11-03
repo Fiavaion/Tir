@@ -7,6 +7,7 @@ pub mod combine;
 pub mod dem;
 pub mod direction;
 pub mod geology;
+pub mod glacial;
 pub mod gpu;
 pub mod masks;
 pub mod modify;
@@ -15,6 +16,8 @@ pub mod noise_nodes;
 pub mod output;
 pub mod paint;
 pub mod path;
+#[cfg(test)]
+mod relief_metrics;
 pub mod shapes;
 pub mod simulate;
 pub mod unreal;
@@ -39,6 +42,8 @@ pub fn registry() -> Registry {
     colour::register(&mut r);
     simulate::register(&mut r);
     output::register(&mut r);
+    // Phase 1c-B structural nodes.
+    glacial::register(&mut r);
     r
 }
 

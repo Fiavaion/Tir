@@ -2,6 +2,7 @@
 
 use crate::shapes::node;
 use crate::util::*;
+use rayon::prelude::*;
 use tir_core::{
     CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
     Registry, Unit, Value,
@@ -240,12 +241,13 @@ node!(
         "plateau",
         "Plateau",
         "Shapes",
-        "Raises a mask into a flat-topped plateau: a vertical cliff of caprock on top of a scree apron that runs down to the plain. The classic mesa and butte profile."
+        "Raises a mask into a flat-topped plateau: a steep caprock cliff on top of a scree apron that runs down to the plain. The classic mesa and butte profile."
     )
     .beginner()
-    .synonyms(&["mesa", "butte", "table", "cliff", "escarpment", "apron", "flat top"])
+    .synonyms(&["mesa", "butte", "table", "cliff", "escarpment", "apron", "flat top", "caprock"])
     .input(PinSchema::new("mask", DataKind::Mask))
     .output(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("hardness", DataKind::Mask))
     .param(ParamSchema::float(
         "top",
         "Top height",
@@ -276,10 +278,19 @@ node!(
     .param(ParamSchema::float(
         "apron",
         "Apron angle",
-        "Slope of the scree apron below the cliff.",
+        "Slope of the scree apron at the foot of the cliff; it eases out onto the plain.",
         Unit::Degrees,
         5.0,
         60.0,
+        30.0
+    ))
+    .param(ParamSchema::float(
+        "cliff_width",
+        "Cliff width",
+        "Horizontal width of the cliff face, centred on the mask's edge. A tall cliff is widened so its face stays below about 72°.",
+        Unit::Metres,
+        1.0,
+        2000.0,
         30.0
     )),
     |ctx, inputs, p| {
@@ -287,35 +298,121 @@ node!(
         let (top, floor) = (p_f32(p, "top"), p_f32(p, "floor"));
         let cliff = p_f32(p, "cliff").clamp(0.0, 1.0);
         let tan_a = p_f32(p, "apron").to_radians().tan().max(1e-3);
-        let (w, h) = (m.w as usize, m.h as usize);
-        let inside: Vec<bool> = m.data.iter().map(|&v| v >= 0.5).collect();
         let mpp = m.extent.metres_per_px(m.w);
-        let d = distance_to(&inside, w, h);
         let drop = (top - floor).max(0.0);
         let cliff_h = drop * cliff;
         let apron_h = drop - cliff_h;
-        let data: Vec<f32> = d
-            .iter()
-            .map(|&dc| {
-                let dm = dc * mpp;
-                if dm <= 0.0 {
-                    top
-                } else {
-                    // Half a cell of cliff keeps the edge vertical at any resolution.
-                    let fall = cliff_h + dm.max(0.0) * tan_a;
-                    (top - fall).max(floor).max(top - cliff_h - apron_h)
-                }
-            })
-            .collect();
+        // The face is a smoothstep (steepest 1.5 × cliff / width) over the apron's own slope;
+        // it never runs steeper than MAX_FACE_DEG, nor narrower than three cells.
+        let room = (MAX_FACE_DEG.to_radians().tan() - tan_a).max(0.5);
+        let cw = p_f32(p, "cliff_width")
+            .max(3.0 * mpp)
+            .max(1.5 * cliff_h / room);
+        // The apron is concave: its drop is apron × t(2 − t) over a run `run`, starting at the
+        // apron angle halfway down the cliff and easing out level onto the plain.
+        let run = 2.0 * apron_h / tan_a;
+        let sd = soft_signed_distance(m, 0.15 * cw / mpp);
+        let profile = |s_m: f32| -> (f32, f32) {
+            let c = cliff_h * smoothstep(-0.5 * cw, 0.5 * cw, s_m);
+            let t = if run > 0.0 {
+                (s_m / run).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let d = c + apron_h * t * (2.0 - t);
+            // Caprock: hard through the top and the cliff, soft from the cliff foot down.
+            let hard = 0.15
+                + 0.85 * (1.0 - smoothstep(0.7 * cliff_h, cliff_h + 0.1 * apron_h, d));
+            (top - d, hard)
+        };
+        let (hs, ks): (Vec<f32>, Vec<f32>) = sd.par_iter().map(|&s| profile(s * mpp)).unzip();
         let _ = ctx;
-        Ok(vec![height(Field {
+        let field = |data| Field {
             w: m.w,
             h: m.h,
             extent: m.extent,
             data,
-        })])
+        };
+        Ok(vec![height(field(hs)), mask(field(ks))])
     }
 );
+
+/// The steepest a Plateau cliff face runs, degrees.
+const MAX_FACE_DEG: f32 = 72.0;
+
+/// Signed distance in cells to the mask's 0.5 contour (negative inside), found to a fraction of
+/// a cell: each cell on the edge places the contour by one Newton step along the mask's
+/// gradient, every cell measures to its nearest edge cell's contour point, and the result is
+/// blurred by `blur_cells` (at least two) so no trace of the grid is left.
+fn soft_signed_distance(m: &Field, blur_cells: f32) -> Vec<f32> {
+    let (w, h) = (m.w as usize, m.h as usize);
+    let ms = crate::util::gaussian_blur(m, 1.0);
+    let at = |x: i64, y: i64| ms.get_clamped(x, y);
+    let inside: Vec<bool> = ms.data.iter().map(|&v| v >= 0.5).collect();
+    let edge: Vec<bool> = (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| {
+                let (nx, ny) = (x + dx, y + dy);
+                nx >= 0
+                    && ny >= 0
+                    && (nx as usize) < w
+                    && (ny as usize) < h
+                    && inside[ny as usize * w + nx as usize] != inside[i]
+            })
+        })
+        .collect();
+    if !edge.iter().any(|&e| e) {
+        let far = (w + h) as f32;
+        let v = if inside.first().copied().unwrap_or(false) {
+            -far
+        } else {
+            far
+        };
+        return vec![v; w * h];
+    }
+    // Where the contour crosses near each edge cell, in cell coordinates.
+    let point: Vec<[f32; 2]> = (0..w * h)
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            if !edge[i] {
+                return [x as f32, y as f32];
+            }
+            let gx = 0.5 * (at(x + 1, y) - at(x - 1, y));
+            let gy = 0.5 * (at(x, y + 1) - at(x, y - 1));
+            let g2 = gx * gx + gy * gy;
+            let (mut ox, mut oy) = if g2 > 1e-8 {
+                let k = (0.5 - ms.data[i]) / g2;
+                (k * gx, k * gy)
+            } else {
+                (0.0, 0.0)
+            };
+            let len = ox.hypot(oy);
+            if len > 1.0 {
+                ox /= len;
+                oy /= len;
+            }
+            [x as f32 + ox, y as f32 + oy]
+        })
+        .collect();
+    let (_, idx) = nearest_to(&edge, w, h);
+    let sd: Vec<f32> = (0..w * h)
+        .into_par_iter()
+        .map(|i| {
+            let q = point[idx[i] as usize];
+            let d = ((i % w) as f32 - q[0]).hypot((i / w) as f32 - q[1]);
+            if inside[i] { -d } else { d }
+        })
+        .collect();
+    let f = Field {
+        w: m.w,
+        h: m.h,
+        extent: m.extent,
+        data: sd,
+    };
+    crate::util::gaussian_blur(&f, blur_cells.max(2.0)).data
+}
 
 #[cfg(test)]
 mod tests {
@@ -345,5 +442,154 @@ mod tests {
         let (_, idx) = nearest_to(&two, w, h);
         assert_eq!(idx[1], 0);
         assert_eq!(idx[6 * w + 8], (3 * w + 4) as u32);
+    }
+
+    use crate::relief_metrics::{axis_lock, max_step, pct_steeper_than};
+    use tir_core::{CancelToken, Extent, ParamValue};
+
+    const PLATEAU_N: u32 = 384;
+    const PLATEAU_SIZE: f32 = 6000.0;
+
+    /// Plateau on a hard 0/1 `inside` mask with the given top, floor and cliff share.
+    fn plateau(
+        inside: impl Fn(f32, f32) -> bool + Sync,
+        top: f32,
+        floor: f32,
+        cliff: f32,
+    ) -> Vec<Value> {
+        let extent = Extent::square(PLATEAU_SIZE);
+        let m = Field::from_fn(PLATEAU_N, PLATEAU_N, extent, |x, y| {
+            let p = extent.world_at(x, y, PLATEAU_N, PLATEAU_N);
+            if inside(p[0], p[1]) { 1.0 } else { 0.0 }
+        });
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: PLATEAU_N,
+            h: PLATEAU_N,
+            extent,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut p = Plateau.schema().default_params();
+        p.insert("top".into(), ParamValue::Float(top));
+        p.insert("floor".into(), ParamValue::Float(floor));
+        p.insert("cliff".into(), ParamValue::Float(cliff));
+        Plateau.cook(&ctx, &[Some(mask(m))], &p).unwrap()
+    }
+
+    fn ellipse(deg: f32) -> impl Fn(f32, f32) -> bool + Sync {
+        let (s, c) = deg.to_radians().sin_cos();
+        move |x: f32, y: f32| {
+            let (dx, dy) = (x - 3000.0, y - 3000.0);
+            let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
+            (u / 1800.0).powi(2) + (v / 1000.0).powi(2) <= 1.0
+        }
+    }
+
+    /// The audit gates for designed cliffs: at most 1% of cells over 75° and no step between
+    /// neighbours over cell × tan 80°, whichever way the mesa lies, for a low mesa and a tall
+    /// table mountain. The old Plateau dropped the whole cliff in one cell.
+    #[test]
+    fn plateau_cliffs_are_never_one_cell_walls_at_any_angle() {
+        let cell = PLATEAU_SIZE / PLATEAU_N as f32;
+        for (top, floor, cliff) in [(400.0, 100.0, 0.35), (1250.0, 250.0, 0.7)] {
+            for deg in [0.0, 22.5, 45.0] {
+                let out = plateau(ellipse(deg), top, floor, cliff);
+                let f = out[0].field().unwrap();
+                let steep = pct_steeper_than(f, 75.0);
+                let step = max_step(f);
+                assert!(steep <= 1.0, "{top}/{cliff} at {deg}°: {steep}% over 75°");
+                assert!(
+                    step <= cell * 80f32.to_radians().tan(),
+                    "{top}/{cliff} at {deg}°: a {step} m step in a {cell} m cell"
+                );
+                let (lo, hi) = f.min_max();
+                assert!(
+                    (hi - top).abs() < 1.0 && (lo - floor).abs() < 1.0,
+                    "{lo}..{hi}"
+                );
+            }
+        }
+    }
+
+    /// A round mask gives a round mesa: the mid-cliff contour is a circle to a fraction of a
+    /// cell (no staircase from thresholding the mask at 0.5).
+    #[test]
+    fn a_round_mask_gives_a_round_mesa() {
+        let out = plateau(
+            |x, y| (x - 3000.0).hypot(y - 3000.0) <= 1500.0,
+            400.0,
+            100.0,
+            0.35,
+        );
+        let f = out[0].field().unwrap();
+        let level = 400.0 - 0.5 * 300.0 * 0.35;
+        let radii: Vec<f32> = (0..72)
+            .map(|k| {
+                let a = (k as f32 * 5.0).to_radians();
+                let at = |r: f32| f.sample_world(3000.0 + r * a.cos(), 3000.0 + r * a.sin());
+                let (mut lo, mut hi) = (500.0f32, 2500.0f32);
+                for _ in 0..40 {
+                    let mid = 0.5 * (lo + hi);
+                    if at(mid) > level {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                0.5 * (lo + hi)
+            })
+            .collect();
+        let mean = radii.iter().sum::<f32>() / radii.len() as f32;
+        let spread = radii.iter().fold(0.0f32, |m, r| m.max((r - mean).abs()));
+        let cell = PLATEAU_SIZE / PLATEAU_N as f32;
+        assert!(
+            spread <= 0.35 * cell,
+            "contour wanders {spread} m about {mean} m"
+        );
+        // Not locked to the grid: a round mesa's slopes face every way alike.
+        let lock = axis_lock(f, 40.0);
+        assert!(lock <= 1.15, "axis-lock {lock}");
+    }
+
+    /// Below the cliff the apron is concave, steepest at the cliff foot and easing out onto
+    /// the plain, and the caprock output is hard on the mesa and soft on the apron.
+    #[test]
+    fn the_apron_is_concave_and_the_caprock_is_hard() {
+        let out = plateau(
+            |x, y| (x - 3000.0).hypot(y - 3000.0) <= 1200.0,
+            400.0,
+            100.0,
+            0.35,
+        );
+        let f = out[0].field().unwrap();
+        let hard = out[1].field().unwrap();
+        assert!(matches!(out[1], Value::Mask(_)));
+        assert!(hard.data.iter().all(|v| (0.0..=1.0).contains(v)));
+        // A profile outwards along the x axis, every 10 m.
+        let prof: Vec<f32> = (0..250)
+            .map(|k| f.sample_world(3000.0 + 1000.0 + k as f32 * 10.0, 3000.0))
+            .collect();
+        assert!(
+            prof.windows(2).all(|p| p[1] <= p[0] + 1e-3),
+            "falls monotonically"
+        );
+        // Where the apron runs (below the cliff foot, above the plain), slopes ease outwards.
+        let foot = 400.0 - 300.0 * 0.35;
+        let apron: Vec<f32> = prof
+            .windows(2)
+            .filter(|p| p[0] < foot - 15.0 && p[1] > 100.0 + 15.0)
+            .map(|p| p[0] - p[1])
+            .collect();
+        assert!(apron.len() > 8, "apron too short: {}", apron.len());
+        let (first, last) = (apron[1], apron[apron.len() - 2]);
+        assert!(
+            first > 1.5 * last,
+            "not concave: {first} then {last} m per 10 m"
+        );
+        assert!(hard.sample_world(3000.0, 3000.0) > 0.9);
+        let apron_x = prof.iter().position(|&z| z < foot - 40.0).unwrap();
+        assert!(hard.sample_world(4000.0 + apron_x as f32 * 10.0, 3000.0) < 0.35);
     }
 }

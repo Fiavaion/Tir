@@ -329,24 +329,128 @@ node!(
         0.0,
         100.0,
         50.0
-    )),
+    ))
+    .param(ParamSchema::float(
+        "variation",
+        "Variation",
+        "How far this crater strays from the settings, up to about ±20% at 0.2: its depth, rim, size, floor shape and a rim that is not a perfect circle. 0 = exactly as set.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.2
+    ))
+    .param(ParamSchema::float(
+        "complexity",
+        "Complexity",
+        "Large impact craters have a flat floor, a central peak and slumped terraces on their walls. 0 = a simple bowl.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.0
+    ))
+    .param(ParamSchema::seed_with("seed", "How this crater strays from the settings.", 1)),
     |ctx, inputs, p| {
-        let (depth, rim, r) = (p_f32(p, "depth"), p_f32(p, "rim"), p_f32(p, "radius"));
         let e = ctx.extent;
         let cx = e.origin_m[0] + e.size_m[0] * p_f32(p, "x") / 100.0;
         let cy = e.origin_m[1] + e.size_m[1] * p_f32(p, "y") / 100.0;
-        Ok(vec![height(from_world(ctx, |x, y| {
-            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / r;
-            if d < 1.0 {
-                let floor = -depth * (1.0 - d * d * d * d);
-                let lip = rim * smoothstep(0.6, 1.0, d);
-                floor + lip
-            } else {
-                rim * (1.0 - smoothstep(1.0, 1.6, d))
-            }
-        }))])
+        let c = CraterShape::new(
+            p_f32(p, "depth"),
+            p_f32(p, "rim"),
+            p_f32(p, "radius"),
+            [cx, cy],
+            p_f32(p, "variation").clamp(0.0, 1.0),
+            p_f32(p, "complexity").clamp(0.0, 1.0),
+            p_seed_or(p, "seed", 1),
+        );
+        Ok(vec![height(from_world(ctx, |x, y| c.at(x, y)))])
     }
 );
+
+/// One crater's shape, its variation drawn from its centre's world position and the seed.
+struct CraterShape {
+    centre: [f32; 2],
+    depth: f32,
+    rim: f32,
+    radius: f32,
+    /// Floor exponent: higher is a flatter floor with steeper walls.
+    power: f32,
+    /// Where the rim starts to rise, as a share of the radius.
+    lip: f32,
+    /// Harmonics (k, amplitude of the radius, amplitude of the rim, phases) round the crater.
+    waves: [(f32, f32, f32, f32, f32); 3],
+    complexity: f32,
+    peak: f32,
+}
+
+impl CraterShape {
+    fn new(
+        depth: f32,
+        rim: f32,
+        radius: f32,
+        centre: [f32; 2],
+        var: f32,
+        complexity: f32,
+        seed: u32,
+    ) -> Self {
+        use tir_core::hash::hash2;
+        let (qx, qy) = (centre[0].round() as i32, centre[1].round() as i32);
+        let r = |k: u32| 2.0 * hash2(qx, qy, seed.wrapping_mul(0x9e37_79b9) ^ k) - 1.0;
+        let mut waves = [(0.0, 0.0, 0.0, 0.0, 0.0); 3];
+        for (i, wv) in waves.iter_mut().enumerate() {
+            let k = i as u32 * 4 + 10;
+            *wv = (
+                (i + 2) as f32,
+                var * 0.12 * r(k) / (i + 1) as f32,
+                var * 0.9 * r(k + 1) / (i + 1) as f32,
+                std::f32::consts::PI * r(k + 2),
+                std::f32::consts::PI * r(k + 3),
+            );
+        }
+        CraterShape {
+            centre,
+            depth: depth * (1.0 + var * r(1)),
+            rim: rim * (1.0 + var * r(2)),
+            radius: radius.max(1.0) * (1.0 + 0.5 * var * r(3)),
+            power: 4.0 * (1.0 + var * r(4)),
+            lip: 0.6 + 0.5 * var * r(5),
+            waves,
+            complexity,
+            peak: 0.45 * (1.0 + var * r(6)),
+        }
+    }
+
+    fn at(&self, x: f32, y: f32) -> f32 {
+        let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
+        let (mut stretch, mut lift) = (1.0f32, 1.0f32);
+        if self.waves.iter().any(|w| w.1 != 0.0 || w.2 != 0.0) {
+            let a = dy.atan2(dx);
+            for &(k, ar, ah, pr, ph) in &self.waves {
+                stretch += ar * (k * a + pr).cos();
+                lift += ah * (k * a + ph).cos();
+            }
+        }
+        let d = (dx * dx + dy * dy).sqrt() / (self.radius * stretch);
+        let rim = self.rim * lift.max(0.0);
+        if d >= 1.0 {
+            return rim * (1.0 - smoothstep(1.0, 1.6, d));
+        }
+        let c = self.complexity;
+        // A complex crater: a flat floor out to `f0`, then terraced walls.
+        let f0 = 0.45 * c;
+        let q = ((d - f0) / (1.0 - f0)).max(0.0);
+        let q = if c > 0.0 {
+            let x = q * 3.0;
+            let stair = (x.floor() + smoothstep(0.25, 0.75, x.fract())) / 3.0;
+            q + (stair - q) * 0.6 * c
+        } else {
+            q
+        };
+        let floor = -self.depth * (1.0 - q.powf(self.power));
+        let lip = rim * smoothstep(self.lip, 1.0, d);
+        let peak = c * self.depth * self.peak * (-(d / 0.15).powi(2)).exp();
+        floor + lip + peak
+    }
+}
 
 node!(
     Dome,
@@ -689,6 +793,225 @@ mod tests {
         assert!((f.get(0, 0) - 0.0).abs() < 1e-3);
         assert!((f.get(3, 3) - 1000.0).abs() < 1.0);
     }
+
+    use tir_core::ParamValue;
+
+    fn cook_at(
+        node: &dyn NodeImpl,
+        n: u32,
+        size_m: f32,
+        set: &[(&str, ParamValue)],
+    ) -> std::sync::Arc<Field> {
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: n,
+            h: n,
+            extent: Extent::square(size_m),
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut p = node.schema().default_params();
+        for (k, v) in set {
+            p.insert((*k).into(), v.clone());
+        }
+        let a = node.cook(&ctx, &[], &p).unwrap();
+        let b = node.cook(&ctx, &[], &p).unwrap();
+        let (a, b) = (a[0].field().unwrap(), b[0].field().unwrap());
+        assert!(
+            a.data
+                .iter()
+                .zip(&b.data)
+                .all(|(x, y)| x.to_bits() == y.to_bits()),
+            "{}: not byte-identical",
+            node.schema().type_id
+        );
+        a.clone()
+    }
+
+    fn f(v: f32) -> ParamValue {
+        ParamValue::Float(v)
+    }
+
+    /// Mean height on a ring of radius `r` about `c`, and how much it varies round the ring.
+    fn ring(f: &Field, c: [f32; 2], r: f32) -> (f32, f32) {
+        let v: Vec<f32> = (0..90)
+            .map(|k| {
+                let a = (k as f32 * 4.0).to_radians();
+                f.sample_world(c[0] + r * a.cos(), c[1] + r * a.sin())
+            })
+            .collect();
+        let mean = v.iter().sum::<f32>() / v.len() as f32;
+        let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / v.len() as f32).sqrt();
+        (mean, sd)
+    }
+
+    /// Two craters with the same settings in different places, or with another seed, are not
+    /// the same stamp: their depth, rim and profile differ, by at most about a fifth, and the
+    /// rim is not a perfect circle. Variation 0 gives the settings exactly.
+    #[test]
+    fn craters_vary_with_place_and_seed() {
+        let size = 8000.0;
+        let crater = |x: f32, y: f32, seed: i32, var: f32| {
+            cook_at(
+                &Crater,
+                256,
+                size,
+                &[
+                    ("x", f(x)),
+                    ("y", f(y)),
+                    ("seed", ParamValue::Int(seed)),
+                    ("variation", f(var)),
+                ],
+            )
+        };
+        let profile = |fl: &Field, x: f32, y: f32| -> Vec<f32> {
+            let c = [size * x / 100.0, size * y / 100.0];
+            (0..16).map(|k| ring(fl, c, k as f32 * 100.0).0).collect()
+        };
+        let differ = |a: &[f32], b: &[f32]| {
+            a.iter()
+                .zip(b)
+                .fold(0.0f32, |m, (x, y)| m.max((x - y).abs()))
+        };
+        let a = crater(30.0, 30.0, 1, 0.2);
+        let b = crater(70.0, 65.0, 1, 0.2);
+        let (pa, pb) = (profile(&a, 30.0, 30.0), profile(&b, 70.0, 65.0));
+        assert!(differ(&pa, &pb) > 12.0, "same stamp in two places: {pa:?}");
+        let c = crater(30.0, 30.0, 2, 0.2);
+        assert!(
+            differ(&pa, &profile(&c, 30.0, 30.0)) > 12.0,
+            "the seed changes nothing"
+        );
+        // Within about a fifth of the 300 m depth.
+        for p in [&pa, &pb] {
+            assert!(
+                p[0] < -300.0 * 0.75 && p[0] > -300.0 * 1.25,
+                "floor {}",
+                p[0]
+            );
+        }
+        // The rim crest is not the same height all round.
+        let (rim, sd) = ring(&a, [2400.0, 2400.0], 1000.0);
+        assert!(sd > 0.03 * rim.abs().max(10.0), "rim {rim} ± {sd}");
+        // No variation: the bowl exactly as set, round and 300 m deep.
+        let exact = crater(30.0, 30.0, 1, 0.0);
+        let (floor, sd0) = ring(&exact, [2400.0, 2400.0], 0.0);
+        assert!((floor + 300.0).abs() < 1.0 && sd0 < 1e-3);
+        assert!(ring(&exact, [2400.0, 2400.0], 700.0).1 < 0.5);
+    }
+
+    /// A complex crater has a central peak standing above its floor.
+    #[test]
+    fn a_complex_crater_has_a_central_peak() {
+        let fl = cook_at(
+            &Crater,
+            256,
+            12000.0,
+            &[
+                ("radius", f(3000.0)),
+                ("depth", f(600.0)),
+                ("complexity", f(1.0)),
+            ],
+        );
+        let c = [6000.0, 6000.0];
+        let centre = ring(&fl, c, 0.0).0;
+        let floor = ring(&fl, c, 1000.0).0;
+        assert!(centre > floor + 60.0, "peak {centre} over floor {floor}");
+        let simple = cook_at(
+            &Crater,
+            256,
+            12000.0,
+            &[("radius", f(3000.0)), ("depth", f(600.0))],
+        );
+        assert!(ring(&simple, c, 0.0).0 < ring(&simple, c, 1000.0).0 + 1.0);
+    }
+
+    /// Star dunes: arms that curve and flanks that bend, not planar facets (the audit found
+    /// 9.9% flat facets on star-dune-field; real sand seas about 1%).
+    #[test]
+    fn star_dune_arms_are_curved_not_planar() {
+        let fl = cook_at(
+            &Dunes,
+            563,
+            4500.0,
+            &[
+                ("wavelength", f(1700.0)),
+                ("height", f(260.0)),
+                ("direction", f(0.0)),
+                ("sinuosity", f(0.5)),
+                ("form", ParamValue::Enum("star".into())),
+                ("seed", ParamValue::Int(6)),
+            ],
+        );
+        let planar = crate::relief_metrics::planar_pct(&fl);
+        assert!(planar < 3.0, "{planar}% flat facets");
+    }
+
+    /// Transverse (erg) and linear (seif) dunes are not combed: crest directions spread enough
+    /// that the anisotropy at 150 m is within 0.30 of the real reference (0.13). The audit found
+    /// 0.85 and 0.76.
+    #[test]
+    fn erg_and_seif_crests_are_not_combed() {
+        for (form, wl, hgt, dir, sin, seed) in [
+            ("transverse", 1500.0, 110.0, 60.0, 0.5, 2),
+            ("linear", 1700.0, 120.0, 20.0, 0.6, 4),
+        ] {
+            let fl = cook_at(
+                &Dunes,
+                400,
+                16000.0,
+                &[
+                    ("wavelength", f(wl)),
+                    ("height", f(hgt)),
+                    ("direction", f(dir)),
+                    ("sinuosity", f(sin)),
+                    ("form", ParamValue::Enum(form.into())),
+                    ("seed", ParamValue::Int(seed)),
+                ],
+            );
+            let a = crate::relief_metrics::aniso(&fl, 150.0);
+            assert!(a <= 0.43, "{form}: anisotropy {a}");
+        }
+    }
+
+    /// Each dune is its own size: with Variation the field differs from one without, and the
+    /// crests of neighbouring dunes along the wind differ in height.
+    #[test]
+    fn neighbouring_dunes_differ() {
+        let set = |var: f32| {
+            vec![
+                ("sinuosity", f(0.0)),
+                ("direction", f(90.0)),
+                ("variation", f(var)),
+            ]
+        };
+        let a = cook_at(&Dunes, 400, 6000.0, &set(0.2));
+        let b = cook_at(&Dunes, 400, 6000.0, &set(0.0));
+        assert!(a.data != b.data, "Variation does nothing");
+        // Crest heights along rows across the wind direction (east): the highest point of each
+        // 300 m dune, compared with the next.
+        let mut ratios = vec![];
+        for row in [100u32, 200, 300] {
+            let crest: Vec<f32> = (0..20)
+                .map(|k| {
+                    (0..20)
+                        .map(|i| a.get(k * 20 + i, row))
+                        .fold(f32::MIN, f32::max)
+                })
+                .collect();
+            ratios.extend(
+                crest
+                    .windows(2)
+                    .map(|c| (c[0] - c[1]).abs() / c[0].max(c[1]).max(1e-3)),
+            );
+        }
+        let mean = ratios.iter().sum::<f32>() / ratios.len() as f32;
+        assert!(
+            mean > 0.05,
+            "neighbouring crests within {mean} of each other"
+        );
+    }
 }
 
 node!(
@@ -748,7 +1071,16 @@ node!(
         &["transverse", "barchan", "linear", "star"],
         0
     ).key())
-    .param(ParamSchema::seed_with("seed", "Which pattern of dunes.", 1)),
+    .param(ParamSchema::seed_with("seed", "Which pattern of dunes.", 1))
+    .param(ParamSchema::float(
+        "variation",
+        "Variation",
+        "How much each dune differs from its neighbours, up to about ±20% at 0.2 in height, length and crest direction, and how far the crest lines drift across the field. 0 = every dune alike.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.2
+    )),
     |ctx, _inputs, p| {
         let wl = p_f32(p, "wavelength").max(1.0);
         let amp = p_f32(p, "height");
@@ -757,17 +1089,39 @@ node!(
         let sin = p_f32(p, "sinuosity");
         let seed = p_seed(p, "seed");
         let form = p_str(p, "form").to_string();
+        let var = p_f32(p, "variation").clamp(0.0, 1.0);
         Ok(vec![height(dunes_field(
-            ctx, wl, amp, dx, dy, sin, &form, seed,
+            ctx, wl, amp, dx, dy, sin, var, &form, seed,
         ))])
     }
 );
 
 /// Angle of repose of dry sand: every slip face falls at this angle.
 const SLIP_DEG: f32 = 32.0;
+/// Steps of the dune drift warp (see [`dunes_field`]).
+const DRIFT_STEPS: u32 = 4;
+
+/// Smooth noise along one lane `k` (a dune's crest): -1..1, `s` in lattice units along it.
+fn lane_noise(k: i32, s: f32, seed: u32) -> f32 {
+    use tir_core::hash::hash2;
+    let j = s.floor();
+    let f = s - j;
+    let (a, b) = (hash2(k, j as i32, seed), hash2(k, j as i32 + 1, seed));
+    let e = f * f * (3.0 - 2.0 * f);
+    2.0 * (a + (b - a) * e) - 1.0
+}
 
 /// A sand sea as a function of world space. `wl` is the crest spacing, `amp` the height of a
-/// full-grown dune, `(dx, dy)` the unit wind vector (towards), `sin` the crest sinuosity.
+/// full-grown dune, `(dx, dy)` the unit wind vector (towards), `sin` the crest sinuosity and
+/// `var` how much each dune and the crest direction vary.
+///
+/// Variation works three ways, all smooth functions of world position and the seed:
+/// - the field is warped over a few dune spacings, so crest lines drift and curve across it
+///   instead of lying combed in one direction;
+/// - each dune (a period of the crest train, or a star) draws its own height and length, along
+///   its crest as smooth noise, so neighbours differ by up to `var` either way;
+/// - star dunes' arms curve, each arm has its own length, and every flank is concave, so no
+///   facet is planar.
 #[allow(clippy::too_many_arguments)]
 fn dunes_field(
     ctx: &CookCtx,
@@ -776,6 +1130,7 @@ fn dunes_field(
     dx: f32,
     dy: f32,
     sin: f32,
+    var: f32,
     form: &str,
     seed: u32,
 ) -> Field {
@@ -799,6 +1154,16 @@ fn dunes_field(
         gain: 0.5,
         seed: seed ^ 0x1a2b,
     };
+    // The drift of crest direction across the field: a warp over a few dune spacings.
+    let drift = crate::noise::Fractal {
+        octaves: 2,
+        lacunarity: 2.0,
+        gain: 0.5,
+        seed: seed ^ 0x6472_6966,
+    };
+    let drift_len = wl * 3.0;
+    let drift_amp = wl * 25.0 * var.min(0.4);
+    let dune_seed = tir_core::hash::hash_u32(seed ^ 0x6475_6e65);
     let spacing = |x: f32, y: f32| -> f32 {
         stretch.fbm(x / (wl * 3.2), y / (wl * 3.2)) * wl * (0.6 + 1.0 * sin)
     };
@@ -809,6 +1174,17 @@ fn dunes_field(
         let s = s.clamp(0.0, 1.0);
         let a = (s * std::f32::consts::FRAC_PI_2).sin();
         a * a * (0.55 + 0.45 * s)
+    };
+    // One dune's own height (±var) and the share of its period it fills (1 − var..1), from the
+    // dune's index `k` and smooth noise along its crest at `along` metres.
+    let own = |k: i32, along: f32| -> (f32, f32) {
+        if var <= 0.0 {
+            return (1.0, 1.0);
+        }
+        let s = along / (wl * 2.5);
+        let hgt = 1.0 + var * lane_noise(k, s, dune_seed);
+        let fill = 1.0 - var * (0.5 + 0.5 * lane_noise(k, s + 0.5, dune_seed ^ 0x3c));
+        (hgt, fill)
     };
     // One train of crests across the wind. `u` runs with the wind, `v` across it. Returns the
     // height in units of `amp`.
@@ -832,10 +1208,18 @@ fn dunes_field(
         // bows into linked crescents (barchanoid).
         let w = wander.fbm(v / (wl * 2.4), u / (wl * 6.0)) * sin * 0.9;
         let bow = -0.32 * size * (1.0 + 0.8 * sin);
-        let t = (u / wl + w + bow).rem_euclid(1.0);
+        let phase = u / wl + w + bow;
+        let t = phase.rem_euclid(1.0);
+        let (hk, fill) = own(phase.floor() as i32, v);
+        // This dune fills the end of its period; the rest is interdune flat.
+        let t = 1.0 - (1.0 - t) / fill;
+        if t <= 0.0 {
+            return 0.0;
+        }
         // Along the wind: interdune flat, windward back, brink, slip face at the angle of repose.
+        let size = size * hk;
         let h = amp * size;
-        let slip = (h / (tan_slip * wl)).min(0.3);
+        let slip = (h / (tan_slip * wl * fill)).min(0.3);
         let flat = if isolated { 0.3 } else { 0.08 };
         let back = (1.0 - slip - flat).max(0.2);
         let prof = if t < flat {
@@ -853,15 +1237,19 @@ fn dunes_field(
         let size = smoothstep(0.08, 0.9, e);
         let w = wander.fbm(u / (wl * 3.0), v / (wl * 8.0)) * sin * 0.7;
         let v = v + spacing(y, x);
-        let t = (v / wl + w).rem_euclid(1.0);
+        let phase = v / wl + w;
+        let t = phase.rem_euclid(1.0);
+        let (hk, _) = own(phase.floor() as i32, u);
+        let size = size * hk;
         let half = (amp * size / (tan_slip * wl)).clamp(0.08, 0.35);
         let d = (t - 0.5).abs();
         let prof = if d < half { 1.0 - d / half } else { 0.0 };
         // Soften the toe so the ridge sits on a sand sheet rather than a plane.
         prof.powf(1.15) * size
     };
-    // Star dunes: a peak in each cell of a jittered lattice, with three sharp ridges running
-    // through it (six arms), on a low sand sheet.
+    // Star dunes: a peak in each cell of a jittered lattice, with three ridges running through
+    // it (six arms), on a low sand sheet. The arms curl, each arm has its own length, and the
+    // flanks and the body are concave, so nothing is a plane.
     let star = |x: f32, y: f32| -> f32 {
         use tir_core::hash::hash2;
         let cell = wl * 0.95;
@@ -881,19 +1269,29 @@ fn dunes_field(
                 if d >= radius {
                     continue;
                 }
-                let size = 0.5 + 0.5 * hash2(cx, cy, seed ^ 0x9e37);
+                let r = |k: u32| 2.0 * hash2(cx, cy, dune_seed ^ k) - 1.0;
+                let size = (0.5 + 0.5 * hash2(cx, cy, seed ^ 0x9e37)) * (1.0 + var * r(1));
+                let curl = 1.1 * r(2);
                 let rot = id * std::f32::consts::PI
-                    + wander.fbm(x / (wl * 0.9), y / (wl * 0.9)) * sin * 0.45;
+                    + wander.fbm(x / (wl * 0.9), y / (wl * 0.9)) * sin * 0.45
+                    + curl * d / radius;
                 let ang = ry.atan2(rx) - rot;
+                let half = (size * amp / tan_slip).max(wl * 0.08);
                 let mut ridge = 0.0f32;
                 for k in 0..3 {
                     let a = k as f32 * std::f32::consts::FRAC_PI_3;
-                    let perp = (d * (ang - a).sin()).abs();
-                    let half = (size * amp / tan_slip).max(wl * 0.08);
-                    ridge = ridge.max(1.0 - perp / half);
+                    let (sn, cs) = (ang - a).sin_cos();
+                    let perp = (d * sn).abs();
+                    // Each of the six arms reaches its own share of the radius.
+                    let arm = (k * 2 + usize::from(cs < 0.0)) as u32;
+                    let reach = radius * (0.65 + 0.35 * (0.5 + 0.5 * r(10 + arm)));
+                    let fade = 1.0 - smoothstep(0.55 * reach, reach, d);
+                    let flank = (1.0 - perp / half).max(0.0);
+                    ridge = ridge.max(flank.powf(1.6) * fade);
                 }
-                let cone = (1.0 - d / radius).max(0.0).powf(0.85);
-                let h = size * cone * (0.45 + 0.55 * ridge.max(0.0));
+                let body = (1.0 - d / radius).max(0.0);
+                let cone = body * body * (1.6 - 0.6 * body);
+                let h = size * cone * (0.45 + 0.55 * ridge);
                 best = best.max(h);
             }
         }
@@ -902,7 +1300,18 @@ fn dunes_field(
     };
     Field::from_fn(ctx.w, ctx.h, ctx.extent, |px, py| {
         let pt = ctx.extent.world_at(px, py, ctx.w, ctx.h);
-        let (x, y) = (pt[0], pt[1]);
+        let (mut x, mut y) = (pt[0], pt[1]);
+        // Star dunes have no one crest direction to drift.
+        if drift_amp > 0.0 && form != "star" {
+            // Several small steps along the drift field, so the warp swirls the crests round
+            // without ever folding the sand back over itself.
+            for _ in 0..DRIFT_STEPS {
+                let (sx, sy) = (x / drift_len, y / drift_len);
+                let (ox, oy) = (drift.fbm(sx, sy), drift.fbm(sx + 31.7, sy - 12.9));
+                x += drift_amp / DRIFT_STEPS as f32 * ox;
+                y += drift_amp / DRIFT_STEPS as f32 * oy;
+            }
+        }
         let u = x * dx + y * dy;
         let v = -x * dy + y * dx;
         let value = match form {
