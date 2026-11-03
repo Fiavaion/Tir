@@ -1146,10 +1146,13 @@ const GUIDE_SHAPES: [(&str, &[[f32; 2]]); 5] = [
 ];
 
 /// The project `p` with a guide of `shape` (fractions of its extent), `width` wide, wired into
-/// the Rivers whose water is drawn.
+/// the Rivers whose water is drawn in place of any guide it had.
 fn guided_copy(p: &tir_project::Project, shape: &[[f32; 2]], width: f32) -> tir_project::Project {
     let mut p = p.clone();
     let rivers = drawn_rivers(&p.graph).unwrap();
+    if p.graph.input_wire(pin(rivers, 1)).is_some() {
+        p.graph.disconnect(pin(rivers, 1)).unwrap();
+    }
     let (s, o) = (p.meta.extent.size_m[0], p.meta.extent.origin_m);
     let pts: Vec<[f32; 2]> = shape
         .iter()
@@ -1173,7 +1176,7 @@ fn guided_copy(p: &tir_project::Project, shape: &[[f32; 2]], width: f32) -> tir_
     p
 }
 
-/// Every shipped Scene and Recipe with a Rivers node (the Drawn River is guided already): a
+/// Every shipped Scene and Recipe with a Rivers node, its own guide (if any) taken out: a
 /// wavering guide 400 m and 1200 m wide, and straight east–west, north–south and diagonal
 /// guides and a ring 1200 m wide, into the Rivers whose water is drawn. The water passes
 /// [`gate`] at 505 and 1009.
@@ -1193,10 +1196,7 @@ fn guides_on_every_shipped_landscape_keep_the_water_on_the_ground() {
     }
     let mut checked = 0;
     for (name, p, _dir) in &projects {
-        let Some(rivers) = drawn_rivers(&p.graph) else {
-            continue;
-        };
-        if p.graph.input_wire(pin(rivers, 1)).is_some() {
+        if drawn_rivers(&p.graph).is_none() {
             continue;
         }
         checked += 1;
