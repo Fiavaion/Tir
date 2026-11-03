@@ -58,14 +58,33 @@ Thresholds are measured native at 4096, and at 30 m against the family reference
 | Cells > 75° | ≤ 0.05% (cliff scenes ≤ 1%) | 27/43 |
 | Fine axis-lock | ≤ 1.15 | 18/43 |
 | Aniso (30 m) | ≤ ref + 0.10 (dunes ≤ ref + 0.30) | 35/43 |
-| Rib p90 | ≤ 2.0 (dunes and terraces exempt) | 13/43 |
-| Straight kinks | ≤ 0.05% (dune crests ≤ 0.5%) | 21/43 |
+| Rib p90 | ≤ 2.0 (the five dune landscapes and terraced-hills exempt) | 13/43 |
+| Straight kinks | ≤ 0.05% (dune crests ≤ 0.5%; terraced-hills, crater-field and meteor-crater exempt: designed terraces and crisp crater rims) | 21/43 |
 | Flat facets | ≤ ref + 1 point | 37/43 |
 | Slope histogram L1 | ≤ 40 vs ref, mean slope within ±25% | 5/43 |
 | Drainage density | ×0.5 to ×2 of ref | 20/43 |
 | Hypsometric integral | ref ± 0.15 | 22/43 |
 | Thin water sheets | ≤ 0.1% | — |
 | **All gates together** | | **0/43** |
+
+Exemptions are implemented in `target/audit/tools/scorecard.py` (`gates()`): an exempt landscape counts the gate as passed and is marked in the scorecard. The "Passing today" counts above predate the exemptions.
+
+## References (3 Nov)
+
+Eight more Copernicus GLO-30 crops (same download, 30 m processing and attribution as the first nine; comparison only, sizes matched to the Tír map extent) replace references that did not fit. Sea cells (z ≤ 0.5 m, plus one cell) are left out of the slope statistics for geirangerfjord and pilat-landes. Bboxes are in the pack's `sites.json` and `README.md`.
+
+| Landscape | Reference site |
+|---|---|
+| coastal-dunes | pilat-landes (Dune du Pilat / Landes coast, France; 5 km) |
+| crater-field, meteor-crater | meteor-crater-az (Meteor Crater and plain, Arizona; 7 km) |
+| fjord-coast | geirangerfjord (Geirangerfjord / Sunnylvsfjord, Norway; 9 km) |
+| monument-buttes, desert-mesas | monument-valley (Arizona/Utah; 6 km) |
+| hoodoo-badlands, badlands | badlands-sd (Badlands NP, South Dakota; 5 km) |
+| karst-towers | yangshuo-karst (Guilin / Yangshuo, China; 5 km) |
+| wadi-canyon, canyonlands | canyonlands-np (Green and Colorado canyons, Utah; 8 km, 576 m relief) |
+| appalachian-folds | valley-ridge-pa (Valley and Ridge, central Pennsylvania; 9 km) |
+
+All other landscapes keep their first-nine references (terraced-hills still uses glen-coe). meteor-crater-az holds one crater, so crater-field is only partly matched.
 
 ## Layered structure (1c)
 
