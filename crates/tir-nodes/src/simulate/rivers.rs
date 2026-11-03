@@ -50,6 +50,9 @@ const WALL_OVER_LAND: f32 = 1.5;
 const WALL_DEEP_M: f32 = 150.0;
 const WALL_MIN: f32 = 0.24; // 14°
 const WALL_MAX: f32 = 1.05; // 60°
+/// A river's bank steeper than this is a cliff the carving left, and is cut back to it
+/// (radians); see `taper_carving`.
+const BANK_CLIFF: f32 = 1.31; // 75°
 /// Cells either side over which the land's slope is measured for a cut's walls.
 const WALL_REACH: usize = 4;
 
@@ -108,6 +111,127 @@ fn limit_bank_slope(mut h: Field, limit: &[f32], dist: &[f32], mpp: f32) -> Fiel
         }
     }
     h
+}
+
+/// Make the carving end in walls no steeper than a cut's (`WALL_MAX`) instead of in a cliff.
+///
+/// Each cell is carved for its nearest course cell only, and how far the carving reaches is
+/// judged on the ground at that course cell, not at the cell. Where the land beside a river
+/// stands far higher than the ground at the river (the side of a deep hollow the river crosses
+/// on its floor, land nearer another course, the rim of a cut) the carving stopped at an edge
+/// and left a cliff as high as the land above it: hundreds of metres, one cell wide, in eroded
+/// mountains. Here a cell may rise above a neighbour by at most the rise the land had between
+/// them plus a `WALL_MAX` wall (a chamfer sweep), so the carving never adds more than a 60°
+/// rise to the slope the land already had: the cut fades out over a wall instead of ending at
+/// an edge. Land that was not carved beside it, or that already stood lower, is left alone,
+/// and channels (`rmask` 1) keep their beds. A river's banks (`rmask` between 0 and 1) keep
+/// the shape the river gave them unless they stand as a cliff steeper than `BANK_CLIFF`: their
+/// heights decide whether a river sits above the land beside it (perched), so a steep bank is
+/// left as it is and only a sheer one is cut back, to `BANK_CLIFF`.
+///
+/// No cell is lowered below the water level of its own nearest river (`level`, plus the
+/// 0.3 m the banks start above it): where a side stream runs on the land above a deep cut, the
+/// cut's walls stop at its banks, so the stream is never left standing above a lower floor
+/// beside it (perched) and its water never stands above its banks. There the carving on the
+/// cut's side is filled back instead (never above the land it was carved from), so the wall
+/// still climbs to the stream's banks at no more than `WALL_MAX`: the cut is a little narrower
+/// below the stream rather than ending in a cliff under it.
+fn taper_carving(
+    height: &mut [f32],
+    src: &[f32],
+    rmask: &[f32],
+    level: &[f32],
+    w: usize,
+    hh: usize,
+    mpp: f32,
+) {
+    let n = w * hh;
+    let fall = WALL_MAX.tan() * mpp;
+    if height.iter().zip(src).all(|(&h, &s)| h >= s - fall) {
+        return;
+    }
+    const STEPS: [(i64, i64, f32); 8] = [
+        (-1, 0, 1.0),
+        (1, 0, 1.0),
+        (0, -1, 1.0),
+        (0, 1, 1.0),
+        (-1, -1, std::f32::consts::SQRT_2),
+        (1, -1, std::f32::consts::SQRT_2),
+        (-1, 1, std::f32::consts::SQRT_2),
+        (1, 1, std::f32::consts::SQRT_2),
+    ];
+    let nbs = |c: usize| {
+        let (x, y) = ((c % w) as i64, (c / w) as i64);
+        STEPS.into_iter().filter_map(move |(dx, dy, len)| {
+            let (nx, ny) = (x + dx, y + dy);
+            (nx >= 0 && ny >= 0 && nx < w as i64 && ny < hh as i64)
+                .then(|| (ny as usize * w + nx as usize, len))
+        })
+    };
+    // Lower the land above the carving; `held` marks cells a river's level kept up.
+    let mut held = vec![false; n];
+    let cliff = BANK_CLIFF.tan() * mpp;
+    let lower = |c: usize, h: &mut [f32], held: &mut [bool]| {
+        if rmask[c] >= 1.0 {
+            return;
+        }
+        let rise = if rmask[c] > 0.0 { cliff } else { fall };
+        for (nb, len) in nbs(c) {
+            let v = h[nb] + rise * len + (src[c] - src[nb]).max(0.0);
+            if v < h[c] {
+                let floor = level[c] + 0.3;
+                if v < floor {
+                    held[c] = true;
+                }
+                h[c] = h[c].min(v.max(floor));
+            }
+        }
+    };
+    for _ in 0..2 {
+        for c in 0..n {
+            lower(c, height, &mut held);
+        }
+        for c in (0..n).rev() {
+            lower(c, height, &mut held);
+        }
+    }
+    if !held.iter().any(|&b| b) {
+        return;
+    }
+    // Below a cell kept up by its river the cut's wall cannot rise to it, so the land on the
+    // cut's side is raised back (never above the land it was carved from) until it climbs to
+    // that cell at no more than the same wall.
+    let mut lift: Vec<f32> = (0..n)
+        .map(|c| {
+            if held[c] {
+                height[c]
+            } else {
+                f32::NEG_INFINITY
+            }
+        })
+        .collect();
+    let raise = |c: usize, lift: &mut [f32]| {
+        if rmask[c] >= 1.0 {
+            return;
+        }
+        for (nb, len) in nbs(c) {
+            let v = (lift[nb] - fall * len - (src[nb] - src[c]).max(0.0)).min(src[c]);
+            if v > lift[c] && v > height[c] {
+                lift[c] = v;
+            }
+        }
+    };
+    for _ in 0..2 {
+        for c in 0..n {
+            raise(c, &mut lift);
+        }
+        for c in (0..n).rev() {
+            raise(c, &mut lift);
+        }
+    }
+    for (h, l) in height.iter_mut().zip(lift) {
+        *h = h.max(l);
+    }
 }
 
 /// A Guide mask for Rivers: water near it is steered along it wherever that is still downhill.
@@ -897,12 +1021,13 @@ pub fn rivers(
     let height = limit_bank_slope(height, &bank_limit, &dist, mpp);
     // Under the water the blur must not lift the bed: in a narrow cut through steep ground it
     // would dam the channel. The bed there is hidden, so its staircase does not show.
-    let height = zip3(
+    let mut height = zip3(
         &height,
         &raw,
         &rmask,
         |h, r, m| if m >= 1.0 { h.min(r) } else { h },
     );
+    taper_carving(&mut height.data, &src.data, &rmask.data, &cross, w, hh, mpp);
     // The level is smoothed before the surface drops away beside the channel: blurring the
     // dropped surface would pull the water at the channel's edges below the level. Smoothing
     // only ever lowers it, so a step down (below a confluence) is not lifted into a sill that
@@ -1690,6 +1815,100 @@ mod sea_and_wall_tests {
         assert!(sea_cells > 1000, "{sea_cells} sea cells");
         assert_eq!(lifted, 9, "the pool beside the river fills to it");
         assert!(sea_cells > 500, "{sea_cells} sea cells");
+    }
+
+    #[test]
+    fn land_beside_a_carved_river_rises_no_steeper_than_a_cut_wall() {
+        // A rough plateau with a 400 m hollow: the river leaves the hollow through a deep cut
+        // and side streams on the plateau run beside it. Each cell was carved only for its
+        // nearest course cell, out to a reach judged on the ground at that course cell, so the
+        // carving stopped at an edge (where a side stream was nearer, or where the hollow's side
+        // rose above the valley floor) and left cliffs hundreds of metres high.
+        let f = crate::noise::Fractal {
+            octaves: 5,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 4,
+        };
+        let src = Field::from_fn(128, 128, Extent::square(2560.0), |x, y| {
+            let r = ((x as f32 - 80.0).powi(2) + (y as f32 - 64.0).powi(2)).sqrt();
+            1000.0 + 0.8 * x as f32 + 40.0 * f.fbm(x as f32 / 20.0, y as f32 / 20.0)
+                - 400.0 * (1.0 - r / 36.0).max(0.0)
+        });
+        let r = rivers(&src, 3.0e4, 30.0, 6.0, 0.3, 0.85, 30.0, 0.0, 1, None);
+        let (w, h) = (128usize, 128usize);
+        let mpp = 20.0f32;
+        let cut = |i: usize| src.data[i] - r.height.data[i];
+        let deepest = (0..w * h).map(cut).fold(0.0f32, f32::max);
+        assert!(deepest > 150.0, "the rim is cut, {deepest:.0} m");
+        // Beside the channel the carving adds no more than a cut's wall to the land's own
+        // step between two cells.
+        let limit = WALL_MAX.tan() * mpp + 0.5;
+        let mut worst = 0.0f32;
+        for y in 0..h - 1 {
+            for x in 0..w - 1 {
+                let i = y * w + x;
+                for j in [i + 1, i + w] {
+                    if r.rivers.data[i] > 0.0 || r.rivers.data[j] > 0.0 {
+                        continue;
+                    }
+                    let step = (r.height.data[i] - r.height.data[j]).abs();
+                    worst = worst.max(step - (src.data[i] - src.data[j]).abs());
+                }
+            }
+        }
+        assert!(worst <= limit, "the carving adds a step of {worst:.0} m");
+    }
+
+    #[test]
+    fn the_walls_of_a_cut_stop_at_the_banks_of_a_stream_beside_it() {
+        // Flat land at 1000 m, a gorge carved to 600 m over x < 10 (its channel at x <= 2,
+        // water at 590 m) and a side stream in a channel at x = 14 (water at 997 m). Lowering
+        // the land between them to a 60° wall from the gorge took the stream's banks hundreds
+        // of metres below its water: the stream stood perched on a rib above the gorge.
+        let (w, hh, mpp) = (32usize, 16usize, 10.0f32);
+        let n = w * hh;
+        let src = vec![1000.0f32; n];
+        let mut height = src.clone();
+        let mut rmask = vec![0.0f32; n];
+        let mut level = vec![997.0f32; n];
+        for c in 0..n {
+            let x = c % w;
+            if x < 10 {
+                height[c] = 600.0;
+                level[c] = 590.0;
+            }
+            if x <= 2 {
+                rmask[c] = 1.0;
+                height[c] = 585.0;
+            }
+            if x == 14 {
+                rmask[c] = 1.0;
+                height[c] = 995.0;
+            }
+        }
+        taper_carving(&mut height, &src, &rmask, &level, w, hh, mpp);
+        let fall = WALL_MAX.tan() * mpp;
+        for c in 0..n {
+            assert!(height[c] <= src[c], "raised above the land at {c}");
+            if rmask[c] < 1.0 {
+                assert!(
+                    height[c] >= level[c] + 0.29,
+                    "x = {}: {:.0} m, below its river's water at {:.0} m",
+                    c % w,
+                    height[c],
+                    level[c]
+                );
+            }
+            // No cliff between two cells off the channels.
+            if c % w + 1 < w && rmask[c] < 1.0 && rmask[c + 1] < 1.0 {
+                let step = (height[c] - height[c + 1]).abs();
+                assert!(step <= fall + 0.01, "a {step:.0} m step at x = {}", c % w);
+            }
+        }
+        // The channels keep their beds.
+        assert_eq!(height[2], 585.0);
+        assert_eq!(height[14], 995.0);
     }
 
     #[test]
