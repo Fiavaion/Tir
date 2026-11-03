@@ -58,7 +58,12 @@ struct Row {
     graph: String,
     /// On rescore: whether the same result passed without the repairs.
     passed_before_repair: Option<bool>,
+    /// The Spark model was not loaded, so this run measured nothing about the model.
+    not_loaded: bool,
 }
+
+/// After this many `ModelNotLoaded` errors in a row the benchmark stops.
+const ABORT_AFTER_NOT_LOADED: usize = 3;
 
 impl Row {
     fn universal_ok(&self) -> bool {
@@ -161,6 +166,7 @@ fn empty_row(brief: &Brief, repeat: usize) -> Row {
         checks: vec![],
         graph: String::new(),
         passed_before_repair: None,
+        not_loaded: false,
     }
 }
 
@@ -188,7 +194,15 @@ fn run_brief(settings: &AiSettings, brief: &Brief, repeat: usize, project_dir: &
             if let Some(f) = e.downcast_ref::<tir_ai::PlanFailed>() {
                 row.replies = f.replies.clone();
             }
-            let msg = format!("{e:#}").chars().take(300).collect::<String>();
+            // The typed error when it survives, else the client's own wording.
+            let full = format!("{e:#}");
+            row.not_loaded = e.chain().any(|c| {
+                matches!(
+                    c.downcast_ref::<tir_ai::spark::SparkError>(),
+                    Some(tir_ai::spark::SparkError::ModelNotLoaded(_))
+                )
+            }) || full.contains("not loaded on the Spark server");
+            let msg = full.chars().take(300).collect::<String>();
             row.universal.push(fail("plan_valid", msg.clone()));
             row.error = Some(msg);
             return row;
@@ -466,7 +480,32 @@ struct Run<'a> {
     repeats: usize,
 }
 
-fn report(run: &Run, rows: &[Row]) -> (serde_json::Value, String) {
+/// Runs in order until done or until `ABORT_AFTER_NOT_LOADED` not-loaded runs in a row.
+/// `one` returns None to skip a (brief, repeat); `after_row` sees the rows so far (to write
+/// the partial results). Returns the rows and whether it aborted.
+fn run_rows(
+    briefs: &[Brief],
+    repeats: usize,
+    mut one: impl FnMut(usize, &Brief, usize) -> Option<Row>,
+    mut after_row: impl FnMut(&[Row]) -> Result<()>,
+) -> Result<(Vec<Row>, bool)> {
+    let mut rows: Vec<Row> = Vec::new();
+    let mut streak = 0;
+    for (i, b) in briefs.iter().enumerate() {
+        for k in 0..repeats {
+            let Some(row) = one(i, b, k) else { continue };
+            streak = if row.not_loaded { streak + 1 } else { 0 };
+            rows.push(row);
+            after_row(&rows)?;
+            if streak >= ABORT_AFTER_NOT_LOADED {
+                return Ok((rows, true));
+            }
+        }
+    }
+    Ok((rows, false))
+}
+
+fn report(run: &Run, rows: &[Row], aborted: bool) -> (serde_json::Value, String) {
     let Run {
         provider,
         model,
@@ -474,6 +513,10 @@ fn report(run: &Run, rows: &[Row]) -> (serde_json::Value, String) {
         plan_format,
         repeats,
     } = *run;
+    // Runs that hit a model that was not loaded measured nothing: keep them out of the numbers.
+    let not_loaded_runs = rows.iter().filter(|r| r.not_loaded).count();
+    let valid_rows: Vec<Row> = rows.iter().filter(|r| !r.not_loaded).cloned().collect();
+    let rows = &valid_rows[..];
     let total = rows.len();
     let passed = rows.iter().filter(|r| r.passed()).count();
     let cook_failures = rows.iter().filter(|r| !r.universal_pass("cook_ok")).count();
@@ -502,6 +545,8 @@ fn report(run: &Run, rows: &[Row]) -> (serde_json::Value, String) {
         "passed": passed, "pass_rate_mean": mean, "pass_rate_sd": sd,
         "passed_before_repair": passed_before, "repaired_runs": repaired,
         "cook_failures": cook_failures, "plan_failures": plan_failures, "dangling_graphs": dangling,
+        "not_loaded_runs": not_loaded_runs,
+        "aborted": aborted.then(|| format!("aborted: model not loaded after run {total}")),
         "median_latency_s": med, "claude_effort": effort, "claude_input_tokens": tin, "claude_output_tokens": tout,
         "per_brief": per.iter().map(|(id, k, n)| json!({"id": id, "passed": k, "runs": n})).collect::<Vec<_>>(),
     });
@@ -539,6 +584,13 @@ fn report(run: &Run, rows: &[Row]) -> (serde_json::Value, String) {
             String::new()
         }
     );
+    if aborted {
+        md.push_str(&format!(
+            "**Aborted: model not loaded after run {total}.** {not_loaded_runs} run(s) hit a model that was not loaded; they are left out of every count above.
+
+"
+        ));
+    }
     if repeats > 1 {
         md.push_str("| brief | passed |\n|---|---|\n");
         for (id, k, n) in &per {
@@ -647,9 +699,10 @@ pub fn run(base: &AiSettings, o: &Options) -> Result<()> {
         plan_format: &format_label,
         repeats,
     };
-    let mut rows: Vec<Row> = Vec::new();
-    for (i, b) in briefs.iter().enumerate() {
-        for k in 0..repeats {
+    let (rows, aborted) = run_rows(
+        &briefs,
+        repeats,
+        |i, b, k| {
             eprintln!(
                 "[{}/{}] {}{} ({provider}/{model})…",
                 i + 1,
@@ -665,7 +718,7 @@ pub fn run(base: &AiSettings, o: &Options) -> Result<()> {
             if repeats > 1 {
                 dir = dir.join(format!("r{}", k + 1));
             }
-            if let Some(prior) = &prior {
+            let row = if let Some(prior) = &prior {
                 let saved = prior["briefs"].as_array().and_then(|a| {
                     a.iter().find(|r| {
                         r["id"] == b.id.as_str() && r["repeat"].as_u64().unwrap_or(0) == k as u64
@@ -673,27 +726,44 @@ pub fn run(base: &AiSettings, o: &Options) -> Result<()> {
                 });
                 let Some(saved) = saved else {
                     eprintln!("  no saved result; skipped");
-                    continue;
+                    return None;
                 };
-                rows.push(rescore_brief(saved, b, k, &dir));
+                rescore_brief(saved, b, k, &dir)
             } else {
-                rows.push(run_brief(&settings, b, k, &dir));
-            }
-            let last = rows.last().unwrap();
+                run_brief(&settings, b, k, &dir)
+            };
             eprintln!(
                 "  {} in {:.0} s",
-                if last.passed() { "pass" } else { "fail" },
-                last.seconds
+                if row.not_loaded {
+                    "model not loaded"
+                } else if row.passed() {
+                    "pass"
+                } else {
+                    "fail"
+                },
+                row.seconds
             );
-            let (doc, md) = report(&run, &rows);
+            Some(row)
+        },
+        |rows| {
+            let (doc, md) = report(&run, rows, false);
             std::fs::write(
                 o.out.join(format!("{name}.json")),
                 serde_json::to_string_pretty(&doc)?,
             )?;
             std::fs::write(o.out.join(format!("{name}.md")), &md)?;
-        }
+            Ok(())
+        },
+    )?;
+    if aborted {
+        eprintln!("aborted: the model is not loaded; results so far are saved");
     }
-    let (_, md) = report(&run, &rows);
+    let (doc, md) = report(&run, &rows, aborted);
+    std::fs::write(
+        o.out.join(format!("{name}.json")),
+        serde_json::to_string_pretty(&doc)?,
+    )?;
+    std::fs::write(o.out.join(format!("{name}.md")), &md)?;
     print!("{md}");
     Ok(())
 }
@@ -750,7 +820,7 @@ mod tests {
             plan_format: "graph",
             repeats: 2,
         };
-        let (doc, md) = report(&run, &[a, b]);
+        let (doc, md) = report(&run, &[a, b], false);
         assert_eq!(doc["summary"]["passed_before_repair"], 0);
         assert_eq!(doc["summary"]["repaired_runs"], 1);
         assert_eq!(doc["summary"]["per_brief"][0]["passed"], 1);
@@ -758,5 +828,77 @@ mod tests {
         assert!(md.contains("| a | 1/2 |"), "{md}");
         assert!(md.contains("Without the repairs 0/2 would pass"), "{md}");
         assert!(md.contains("plane#3"), "{md}");
+    }
+
+    #[test]
+    fn three_not_loaded_runs_in_a_row_abort_and_stay_out_of_the_numbers() {
+        let briefs: Vec<Brief> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|id| Brief {
+                id: (*id).into(),
+                text: String::new(),
+                checks: vec![],
+            })
+            .collect();
+        let mut calls = 0;
+        let (rows, aborted) = run_rows(
+            &briefs,
+            2,
+            |_, b, k| {
+                calls += 1;
+                let mut r = row(&b.id, k, true);
+                // The stub model answers twice, then is unloaded.
+                if calls > 2 {
+                    r.universal.clear();
+                    r.universal.push(fail("plan_valid", "not loaded"));
+                    r.not_loaded = true;
+                }
+                Some(r)
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(aborted);
+        assert_eq!(calls, 5, "stops after the third not-loaded run");
+        assert_eq!(rows.len(), 5);
+        let run = Run {
+            provider: "spark",
+            model: "large-x",
+            effort: None,
+            plan_format: "graph",
+            repeats: 2,
+        };
+        let (doc, md) = report(&run, &rows, true);
+        assert_eq!(doc["summary"]["runs"], 2);
+        assert_eq!(doc["summary"]["passed"], 2);
+        assert_eq!(doc["summary"]["plan_failures"], 0);
+        assert_eq!(doc["summary"]["not_loaded_runs"], 3);
+        assert_eq!(
+            doc["summary"]["aborted"],
+            "aborted: model not loaded after run 2"
+        );
+        assert!(md.contains("Aborted: model not loaded after run 2"), "{md}");
+    }
+
+    #[test]
+    fn a_single_not_loaded_run_does_not_abort() {
+        let briefs = vec![Brief {
+            id: "a".into(),
+            text: String::new(),
+            checks: vec![],
+        }];
+        let (rows, aborted) = run_rows(
+            &briefs,
+            5,
+            |_, b, k| {
+                let mut r = row(&b.id, k, true);
+                r.not_loaded = k == 1;
+                Some(r)
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(!aborted);
+        assert_eq!(rows.len(), 5);
     }
 }
