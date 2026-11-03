@@ -10,6 +10,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub mod bench;
 pub mod look;
 pub mod retrieve;
 pub mod spark;
@@ -50,6 +51,8 @@ pub struct AiSettings {
     pub ollama_url: String,
     pub ollama_model: String,
     pub claude_model: String,
+    /// Claude reasoning effort: low (default, keeps the loop snappy), medium or high.
+    pub claude_effort: String,
     /// Held in memory only. Never written to the settings file; a key found there (older
     /// versions stored it in plain text) is moved to the Keychain on load.
     #[serde(skip_serializing)]
@@ -78,6 +81,7 @@ impl Default for AiSettings {
             ollama_url: "http://localhost:11434".into(),
             ollama_model: String::new(),
             claude_model: "claude-opus-5-5".into(),
+            claude_effort: "low".into(),
             claude_api_key: String::new(),
             look: true,
             vision_model: String::new(),
@@ -901,7 +905,22 @@ pub fn ollama_models(url: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+/// Input and output tokens the Claude client has used in this process (for benchmarks).
+static CLAUDE_TOKENS: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+pub fn claude_tokens() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        CLAUDE_TOKENS[0].load(Relaxed),
+        CLAUDE_TOKENS[1].load(Relaxed),
+    )
+}
+
 pub struct Claude {
+    pub effort: String,
     pub api_key: String,
     pub model: String,
 }
@@ -914,26 +933,22 @@ impl Provider for Claude {
         &self,
         system: &str,
         history: &[ChatMessage],
-        schema: &serde_json::Value,
+        _schema: &serde_json::Value,
     ) -> Result<String> {
         if self.api_key.trim().is_empty() {
             bail!("no Claude API key set (View → Assistant settings)");
         }
         let messages: Vec<_> = history.iter().map(claude_message).collect();
-        // Structured output pins the reply to the edit-plan schema; thinking stays at its
+        // The reply schema cannot be sent as structured output: `params` and `value` take
+        // arbitrary keys and values, which the API rejects (empty schemas, open objects). The
+        // system prompt asks for JSON and `parse_reply` extracts it. Thinking stays at its
         // default (adaptive) and effort low keeps the loop snappy.
         let body = serde_json::json!({
             "model": self.model,
             "max_tokens": 8000,
             "system": system,
             "messages": messages,
-            "output_config": {
-                "effort": "low",
-                "format": {
-                    "type": "json_schema",
-                    "schema": schema
-                }
-            }
+            "output_config": {"effort": self.effort}
         });
         let mut resp = ureq::post("https://api.anthropic.com/v1/messages")
             .header("x-api-key", &self.api_key)
@@ -941,9 +956,12 @@ impl Provider for Claude {
             .config()
             .timeout_global(Some(std::time::Duration::from_secs(300)))
             // ureq is built with native-tls only; without this an https call panics.
+            // Its default roots are the bundled WebPKI set, which is not compiled in,
+            // so trust the operating system's certificate store instead.
             .tls_config(
                 ureq::tls::TlsConfig::builder()
                     .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                     .build(),
             )
             .http_status_as_error(false)
@@ -959,6 +977,12 @@ impl Provider for Claude {
             bail!(
                 "Claude API {status}: {}",
                 v["error"]["message"].as_str().unwrap_or("unknown error")
+            );
+        }
+        for (i, k) in ["input_tokens", "output_tokens"].iter().enumerate() {
+            CLAUDE_TOKENS[i].fetch_add(
+                v["usage"][k].as_u64().unwrap_or(0),
+                std::sync::atomic::Ordering::Relaxed,
             );
         }
         if v["stop_reason"].as_str() == Some("refusal") {
@@ -1049,6 +1073,7 @@ pub fn provider(settings: &AiSettings) -> Box<dyn Provider + Send> {
         ProviderKind::Claude => Box::new(Claude {
             api_key: settings.claude_api_key.clone(),
             model: settings.claude_model.clone(),
+            effort: settings.claude_effort.clone(),
         }),
         ProviderKind::Spark => Box::new(spark_provider(settings, SparkRole::Plan)),
     }
@@ -1649,6 +1674,7 @@ pub fn choose_models(settings: &AiSettings) -> Models {
             Some(Box::new(Claude {
                 api_key: settings.claude_api_key.clone(),
                 model: settings.claude_model.clone(),
+                effort: settings.claude_effort.clone(),
             })),
             true,
         ),

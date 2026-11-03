@@ -1,0 +1,124 @@
+# Layout and material briefs for `tir ai-bench`. Each is run once per provider and model from an
+# empty project, and the cooked result is checked. The checks are honest proxies on a coarse
+# cook, not a judge of beauty; see crates/tir-ai/src/bench.rs for what each kind measures.
+#
+# Every brief also gets the universal checks (plan_valid, cook_ok, output_height, no_dangling).
+# Coordinates: u runs west to east, v north to south (row 0 is north, as in the snow code).
+# Heights are normalised to the field's 2nd..98th percentile range before comparing.
+# Fictional places only.
+
+[[brief]]
+id = "crater-centre"
+text = "I want mountain ranges around the edges of the landscape. In the centre, a massive crater from a recent impact, with lava-like textures in the crater itself."
+checks = [
+  { kind = "edges_higher", min = 0.10 },
+  { kind = "bowl_centre", min = 0.10 },
+  { kind = "colour_region_differs", region = "centre", vs = "frame", min = 0.15 },
+  { kind = "colour_warm", region = "centre", min = 0.08 },
+]
+
+[[brief]]
+id = "edge-ranges"
+text = "Mountain ranges along all four edges of the map, with a low flat valley floor in the middle."
+checks = [
+  { kind = "edges_higher", min = 0.20 },
+]
+
+[[brief]]
+id = "river-nw-se"
+text = "A river runs from the north-west corner of the map to the south-east corner, flowing downhill through a valley with hills on either side."
+checks = [
+  { kind = "diag_channel", min = 0.04, slope_min = 0.02 },
+]
+
+[[brief]]
+id = "lake-sw"
+text = "A calm lake in the south-west of the map, surrounded by hills."
+checks = [
+  { kind = "region_lower", region = "sw", vs = "all", min = 0.10 },
+  { kind = "has_node", any = ["sea", "fill_sinks", "rivers"] },
+]
+
+[[brief]]
+id = "island-volcano-east"
+text = "A tropical island surrounded by open sea, with a tall volcano at its eastern end."
+checks = [
+  { kind = "frame_low", max = 0.25 },
+  { kind = "peak_at", side = "east" },
+]
+
+[[brief]]
+id = "snow-north-faces"
+text = "Rugged alpine mountains where snow only lies on the north-facing slopes and the south-facing slopes stay bare rock."
+checks = [
+  { kind = "snow_aspect", min = 0.15 },
+]
+
+[[brief]]
+id = "canyon-middle"
+text = "A deep canyon running east to west across the middle of an otherwise flat plateau."
+checks = [
+  { kind = "band_lower", axis = "y", stat = "min", min = 0.15, continuity = 0.8 },
+]
+
+[[brief]]
+id = "terraces-east"
+text = "Rolling hills, with stepped terraces on the east side of the map only."
+checks = [
+  { kind = "terraced", region = "east", vs = "west", ratio = 1.3 },
+  { kind = "has_node", any = ["terrace"] },
+]
+
+[[brief]]
+id = "dunes-downwind"
+text = "A desert with one long ridge running north to south through the middle. The wind blows from the west, so sand dunes pile up east of the ridge only."
+checks = [
+  { kind = "band_higher", axis = "x", min = 0.10 },
+  { kind = "rougher", region = "east", vs = "west", ratio = 1.5 },
+  { kind = "has_node", any = ["dunes"] },
+]
+
+[[brief]]
+id = "centre-peak"
+text = "One huge mountain in the very centre of flat plains."
+checks = [
+  { kind = "centre_higher", min = 0.40 },
+]
+
+[[brief]]
+id = "twin-ridges"
+text = "Two long mountain ridges running north to south, one on the west side and one on the east side, with a wide valley between them."
+checks = [
+  { kind = "band_lower", axis = "x", min = 0.15 },
+]
+
+[[brief]]
+id = "north-coast"
+text = "A coastline: open sea along the whole north edge, with the land rising gently towards the south."
+checks = [
+  { kind = "side_lower", side = "north", min = 0.30 },
+]
+
+[[brief]]
+id = "mesa-centre"
+text = "A flat-topped mesa with steep cliffs in the centre, with low desert plains all around it."
+checks = [
+  { kind = "centre_higher", min = 0.30 },
+  { kind = "centre_flat", max = 0.06 },
+]
+
+[[brief]]
+id = "crater-lake"
+text = "A round volcanic crater in the middle of the map, half filled with water to make a crater lake."
+checks = [
+  { kind = "bowl_centre", min = 0.10 },
+  { kind = "has_node", any = ["sea", "fill_sinks"] },
+]
+
+[[brief]]
+id = "lava-field-ne"
+text = "Green hills everywhere, except a black and red lava field in the north-east corner."
+checks = [
+  { kind = "colour_warm", region = "ne", min = 0.08 },
+  { kind = "colour_region_differs", region = "ne", vs = "sw", min = 0.15 },
+]

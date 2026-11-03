@@ -8,6 +8,7 @@ use tir_core::{CancelToken, CookTarget, Engine, NodeId, ParamValue, Value};
 use tir_project::Project;
 
 pub mod ai;
+pub mod ai_bench;
 pub mod layers;
 pub mod materials;
 pub mod memory;

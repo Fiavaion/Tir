@@ -181,6 +181,28 @@ enum Cmd {
         #[arg(long, default_value = "target")]
         out: PathBuf,
     },
+    /// Run the fixed layout/material briefs through the assistant from an empty project and
+    /// check the cooked results. One run per brief. Writes ai-bench-<provider>-<model>.json/.md.
+    AiBench {
+        /// local | claude | spark. Defaults to the saved assistant settings.
+        #[arg(long)]
+        provider: Option<String>,
+        /// Model name (an Ollama tag, a Claude model id, or a Spark model).
+        #[arg(long)]
+        model: Option<String>,
+        /// Claude effort: low (default) | medium | high.
+        #[arg(long)]
+        effort: Option<String>,
+        /// Only briefs whose id contains one of these comma-separated words.
+        #[arg(long)]
+        briefs: Option<String>,
+        /// Folder for the result files and the result projects.
+        #[arg(long, default_value = "target/bench")]
+        out: PathBuf,
+        /// Score the saved results again with the current checks (no model calls).
+        #[arg(long)]
+        rescore: bool,
+    },
     /// Render a project with the viewport renderer to a PNG (headless screenshot).
     Snapshot {
         project: PathBuf,
@@ -649,6 +671,27 @@ fn main() -> Result<()> {
         Cmd::AiProbe { out } => {
             let tir = tir_core::folders::tir_dir().unwrap_or_default();
             tir_cli::ai::probe(&tir_ai::AiSettings::load(&tir.join("settings.toml")), &out)?;
+        }
+        Cmd::AiBench {
+            provider,
+            model,
+            effort,
+            briefs,
+            out,
+            rescore,
+        } => {
+            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            tir_cli::ai_bench::run(
+                &tir_ai::AiSettings::load(&tir.join("settings.toml")),
+                &tir_cli::ai_bench::Options {
+                    provider,
+                    model,
+                    effort,
+                    filter: briefs,
+                    out,
+                    rescore,
+                },
+            )?;
         }
         Cmd::AiIndex => {
             let tir = tir_core::folders::tir_dir().unwrap_or_default();
