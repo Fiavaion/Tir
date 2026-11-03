@@ -975,6 +975,61 @@ mod tests {
         }
     }
 
+    /// Slip faces stand at the angle of repose wherever the drift squeezes the crests: no step
+    /// between neighbouring cells (along the axes or the diagonals) is steeper than about 35°,
+    /// on an erg, a seif field and the default dunes.
+    #[test]
+    fn slip_faces_never_pass_the_angle_of_repose() {
+        let tan35 = 35f32.to_radians().tan();
+        for (name, set) in [
+            (
+                "erg",
+                vec![
+                    ("wavelength", f(1500.0)),
+                    ("height", f(110.0)),
+                    ("direction", f(60.0)),
+                    ("sinuosity", f(0.5)),
+                    ("seed", ParamValue::Int(2)),
+                ],
+            ),
+            (
+                "seif",
+                vec![
+                    ("wavelength", f(1700.0)),
+                    ("height", f(120.0)),
+                    ("direction", f(20.0)),
+                    ("sinuosity", f(0.6)),
+                    ("form", ParamValue::Enum("linear".into())),
+                    ("seed", ParamValue::Int(4)),
+                ],
+            ),
+            ("default", vec![]),
+        ] {
+            let size = if name == "default" { 2048.0 } else { 6144.0 };
+            let fl = cook_at(&Dunes, 512, size, &set);
+            let cell = size / 512.0;
+            let mut worst = 0.0f32;
+            for y in 0..511 {
+                for x in 0..511 {
+                    let c = fl.get(x, y);
+                    let s = (fl.get(x + 1, y) - c)
+                        .abs()
+                        .max((fl.get(x, y + 1) - c).abs())
+                        .max((fl.get(x + 1, y + 1) - c).abs() / std::f32::consts::SQRT_2)
+                        .max(
+                            (fl.get(x + 1, y) - fl.get(x, y + 1)).abs() / std::f32::consts::SQRT_2,
+                        );
+                    worst = worst.max(s / cell);
+                }
+            }
+            assert!(
+                worst <= tan35,
+                "{name}: a {:.1}° face",
+                worst.atan().to_degrees()
+            );
+        }
+    }
+
     /// Each dune is its own size: with Variation the field differs from one without, and the
     /// crests of neighbouring dunes along the wind differ in height.
     #[test]
@@ -1098,6 +1153,8 @@ node!(
 
 /// Angle of repose of dry sand: every slip face falls at this angle.
 const SLIP_DEG: f32 = 32.0;
+/// The steepest slope of the windward back over its mean slope.
+const WINDWARD_STEEPEST: f32 = 1.55;
 /// Steps of the dune drift warp (see [`dunes_field`]).
 const DRIFT_STEPS: u32 = 4;
 
@@ -1186,9 +1243,26 @@ fn dunes_field(
         let fill = 1.0 - var * (0.5 + 0.5 * lane_noise(k, s + 0.5, dune_seed ^ 0x3c));
         (hgt, fill)
     };
-    // One train of crests across the wind. `u` runs with the wind, `v` across it. Returns the
-    // height in units of `amp`.
-    let transverse = |u: f32, v: f32, x: f32, y: f32, isolated: bool| -> f32 {
+    // The drift warp of a world point: several small steps along the drift field, so the warp
+    // swirls the crests round without ever folding the sand back over itself.
+    let warp = |x: f32, y: f32| -> (f32, f32) {
+        let (mut x, mut y) = (x, y);
+        if drift_amp > 0.0 {
+            for _ in 0..DRIFT_STEPS {
+                let (sx, sy) = (x / drift_len, y / drift_len);
+                let (ox, oy) = (drift.fbm(sx, sy), drift.fbm(sx + 31.7, sy - 12.9));
+                x += drift_amp / DRIFT_STEPS as f32 * ox;
+                y += drift_amp / DRIFT_STEPS as f32 * oy;
+            }
+        }
+        (x, y)
+    };
+    // Where a world point lies in a train of crests across the wind: the crest phase (one per
+    // dune), how big the dune is there, and how far along its crest. `None` on bare ground.
+    let transverse_phase = |px: f32, py: f32, isolated: bool| -> Option<(f32, f32, f32)> {
+        let (x, y) = warp(px, py);
+        let u = x * dx + y * dy;
+        let v = -x * dy + y * dx;
         // How big the dune is here: slow noise across the field. Tall where the envelope is high,
         // fading to a sand sheet (or, for barchans, to bare interdune) where it is low.
         // The envelope is stretched along the crests so dunes swell and die along their
@@ -1200,7 +1274,7 @@ fn dunes_field(
             0.12 + 0.88 * smoothstep(0.0, 1.0, e)
         };
         if size <= 0.001 {
-            return 0.0;
+            return None;
         }
         let u = u + spacing(x, y);
         // Crests wander across the wind; each successive crest wanders differently. Where the
@@ -1208,7 +1282,33 @@ fn dunes_field(
         // bows into linked crescents (barchanoid).
         let w = wander.fbm(v / (wl * 2.4), u / (wl * 6.0)) * sin * 0.9;
         let bow = -0.32 * size * (1.0 + 0.8 * sin);
-        let phase = u / wl + w + bow;
+        Some((u / wl + w + bow, size, v))
+    };
+    // Where a world point lies across a train of linear ridges: phase, size, distance along.
+    let linear_phase = |px: f32, py: f32| -> (f32, f32, f32) {
+        let (x, y) = warp(px, py);
+        let u = x * dx + y * dy;
+        let v = -x * dy + y * dx;
+        let e = contrast(envelope.fbm(u / (wl * 3.0), v / (wl * 0.9)) * 0.5 + 0.5);
+        let size = smoothstep(0.08, 0.9, e);
+        let w = wander.fbm(u / (wl * 3.0), v / (wl * 8.0)) * sin * 0.7;
+        let v = v + spacing(y, x);
+        (v / wl + w, size, u)
+    };
+    // How fast the phase changes across the ground, per metre, from small steps either way.
+    // The warp, the wander and the spacing all stretch and squeeze it; the slip faces are cut
+    // to it, so they stand at the angle of repose wherever they are squeezed.
+    let step = wl * 0.002;
+    let rate = |phase: &dyn Fn(f32, f32) -> Option<f32>, x: f32, y: f32, at: f32| -> f32 {
+        let gx = phase(x + step, y).map_or(1.0 / wl, |p| (p - at) / step);
+        let gy = phase(x, y + step).map_or(0.0, |p| (p - at) / step);
+        gx.hypot(gy).max(0.2 / wl)
+    };
+    // One train of crests across the wind. Returns the height in units of `amp`.
+    let transverse = |x: f32, y: f32, isolated: bool| -> f32 {
+        let Some((phase, size, v)) = transverse_phase(x, y, isolated) else {
+            return 0.0;
+        };
         let t = phase.rem_euclid(1.0);
         let (hk, fill) = own(phase.floor() as i32, v);
         // This dune fills the end of its period; the rest is interdune flat.
@@ -1216,12 +1316,22 @@ fn dunes_field(
         if t <= 0.0 {
             return 0.0;
         }
-        // Along the wind: interdune flat, windward back, brink, slip face at the angle of repose.
-        let size = size * hk;
-        let h = amp * size;
-        let slip = (h / (tan_slip * wl * fill)).min(0.3);
+        let g = rate(
+            &|a, b| transverse_phase(a, b, isolated).map(|p| p.0),
+            x,
+            y,
+            phase,
+        );
+        // Along the wind: interdune flat, windward back, brink, slip face at the angle of
+        // repose: the face falls `h` over `slip` of a period that the ground crosses at `g`.
+        // Where the crests are squeezed close, the dune is lower, so its windward back (whose
+        // steepest part is WINDWARD_STEEPEST times its mean) stays gentler than its slip face.
         let flat = if isolated { 0.3 } else { 0.08 };
-        let back = (1.0 - slip - flat).max(0.2);
+        let fit = (1.0 - flat) / (1.0 + WINDWARD_STEEPEST) * tan_slip * fill / (amp * g).max(1e-9);
+        let size = (size * hk).min(fit);
+        let h = amp * size;
+        let slip = h * g / (tan_slip * fill);
+        let back = 1.0 - slip - flat;
         let prof = if t < flat {
             0.0
         } else if t < flat + back {
@@ -1232,16 +1342,16 @@ fn dunes_field(
         prof * size
     };
     // A ridge along the wind with a sharp crest and slip faces on both sides.
-    let linear = |u: f32, v: f32, x: f32, y: f32| -> f32 {
-        let e = contrast(envelope.fbm(u / (wl * 3.0), v / (wl * 0.9)) * 0.5 + 0.5);
-        let size = smoothstep(0.08, 0.9, e);
-        let w = wander.fbm(u / (wl * 3.0), v / (wl * 8.0)) * sin * 0.7;
-        let v = v + spacing(y, x);
-        let phase = v / wl + w;
+    let linear = |x: f32, y: f32| -> f32 {
+        let (phase, size, u) = linear_phase(x, y);
         let t = phase.rem_euclid(1.0);
         let (hk, _) = own(phase.floor() as i32, u);
-        let size = size * hk;
-        let half = (amp * size / (tan_slip * wl)).clamp(0.08, 0.35);
+        let g = rate(&|a, b| Some(linear_phase(a, b).0), x, y, phase);
+        // Flanks at the angle of repose (the 1.15 power steepens the crest by 1.15); where the
+        // ridges are squeezed close they are lower, so the flanks still fit.
+        let fit = 0.49 * tan_slip / (1.15 * amp * g).max(1e-9);
+        let size = (size * hk).min(fit);
+        let half = (1.15 * amp * size * g / tan_slip).clamp(0.08, 0.49);
         let d = (t - 0.5).abs();
         let prof = if d < half { 1.0 - d / half } else { 0.0 };
         // Soften the toe so the ridge sits on a sand sheet rather than a plane.
@@ -1298,28 +1408,83 @@ fn dunes_field(
         let e = contrast(envelope.fbm(x / (wl * 3.0), y / (wl * 3.0)) * 0.5 + 0.5);
         best.max(0.12 * e)
     };
-    Field::from_fn(ctx.w, ctx.h, ctx.extent, |px, py| {
+    let sand = Field::from_fn(ctx.w, ctx.h, ctx.extent, |px, py| {
         let pt = ctx.extent.world_at(px, py, ctx.w, ctx.h);
-        let (mut x, mut y) = (pt[0], pt[1]);
-        // Star dunes have no one crest direction to drift.
-        if drift_amp > 0.0 && form != "star" {
-            // Several small steps along the drift field, so the warp swirls the crests round
-            // without ever folding the sand back over itself.
-            for _ in 0..DRIFT_STEPS {
-                let (sx, sy) = (x / drift_len, y / drift_len);
-                let (ox, oy) = (drift.fbm(sx, sy), drift.fbm(sx + 31.7, sy - 12.9));
-                x += drift_amp / DRIFT_STEPS as f32 * ox;
-                y += drift_amp / DRIFT_STEPS as f32 * oy;
-            }
-        }
-        let u = x * dx + y * dy;
-        let v = -x * dy + y * dx;
+        let (x, y) = (pt[0], pt[1]);
+        // Star dunes have no one crest direction to drift, so they are not warped.
         let value = match form {
-            "barchan" => transverse(u, v, x, y, true),
-            "linear" => linear(u, v, x, y),
+            "barchan" => transverse(x, y, true),
+            "linear" => linear(x, y),
             "star" => star(x, y),
-            _ => transverse(u, v, x, y, false),
+            _ => transverse(x, y, false),
         };
         amp * value
-    })
+    });
+    // Sand never stands steeper than its angle of repose: where a squeezed crest still would,
+    // it avalanches, the brink falling and the toe filling by the same amount.
+    avalanche(&sand, (SLIP_DEG + 1.0).to_radians().tan())
+}
+
+/// The neighbour offsets of a 5 × 5 chamfer, the half a forward raster sweep looks back on.
+const CHAMFER: [(i64, i64); 8] = [
+    (-1, 0),
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+    (-2, -1),
+    (-1, -2),
+    (1, -2),
+    (2, -1),
+];
+
+/// `f` with no slope steeper than `tan`: the mean of its lowest cover from above and highest
+/// from below by cones of that slope (each the max or min over the field of a cone set on every
+/// cell), so a slope already gentler is untouched and a steeper one is laid back about its
+/// middle. The cones are measured with a 5 × 5 chamfer (16 directions, within 3% of
+/// Euclidean) in two raster sweeps, so the cost is linear and the result exact for that metric.
+fn avalanche(f: &Field, tan: f32) -> Field {
+    let (w, h) = (f.w as i64, f.h as i64);
+    let cell = f.extent.metres_per_px(f.w);
+    let limit: Vec<f32> = CHAMFER
+        .iter()
+        .map(|&(dx, dy)| tan * cell * ((dx * dx + dy * dy) as f32).sqrt())
+        .collect();
+    // `sign` 1: highest field below `f` (cut the brinks); -1: lowest above (fill the toes).
+    let sweep = |sign: f32| -> Vec<f32> {
+        let mut g = f.data.clone();
+        let at = |x: i64, y: i64| (y * w + x) as usize;
+        for pass in 0..2 {
+            for k in 0..w * h {
+                let k = if pass == 0 { k } else { w * h - 1 - k };
+                let (x, y) = (k % w, k / w);
+                let mut v = g[k as usize];
+                for (&(dx, dy), &lim) in CHAMFER.iter().zip(&limit) {
+                    let (dx, dy) = if pass == 0 { (dx, dy) } else { (-dx, -dy) };
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx >= w || ny >= h {
+                        continue;
+                    }
+                    let n = g[at(nx, ny)];
+                    v = if sign > 0.0 {
+                        v.min(n + lim)
+                    } else {
+                        v.max(n - lim)
+                    };
+                }
+                g[k as usize] = v;
+            }
+        }
+        g
+    };
+    let (below, above) = (sweep(1.0), sweep(-1.0));
+    Field {
+        w: f.w,
+        h: f.h,
+        extent: f.extent,
+        data: below
+            .iter()
+            .zip(&above)
+            .map(|(a, b)| 0.5 * (a + b))
+            .collect(),
+    }
 }
