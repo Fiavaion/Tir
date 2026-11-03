@@ -5,6 +5,7 @@
 pub mod flow;
 pub mod fluvial;
 pub mod hydraulic;
+pub mod landscape;
 pub mod rivers;
 pub mod thermal;
 

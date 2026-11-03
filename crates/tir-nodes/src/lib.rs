@@ -44,6 +44,8 @@ pub fn registry() -> Registry {
     output::register(&mut r);
     // Phase 1c-B structural nodes.
     glacial::register(&mut r);
+    // Layered erosion (Phase 1c): Uplift, Landscape Erosion, Surface Erosion.
+    simulate::landscape::register(&mut r);
     r
 }
 

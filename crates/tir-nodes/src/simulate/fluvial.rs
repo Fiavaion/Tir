@@ -294,73 +294,173 @@ pub const CHANNEL_AREA_M2: f32 = 2.0e4;
 /// included), which each step passes down that step's channel receivers; negative on a
 /// hillslope cell, minus its whole drainage area. See [`area_from_water`].
 pub(crate) fn hillslope_water(key: &[f32], w: usize, hh: usize, mpp: f32) -> Vec<f32> {
+    hillslope_water_with(key, w, hh, mpp, CHANNEL_AREA_M2)
+}
+
+/// [`hillslope_water`] with the drainage area (m²) at which water gathers into a channel.
+///
+/// Cells are visited upstream first (descending `key`, ties by descending index) and each pulls
+/// its water from the neighbours above it in that same order, so the sums are the same to the
+/// bit as pushing each cell's water down in a sweep over the sorted cells (asserted by a test
+/// against that sweep). Everything but the sums depends on `key` alone and runs in parallel:
+/// the sort (as integers), each cell's spreading weights (`powf`, most of the cost) and its
+/// steepest lower neighbour. Only the sums run in one thread, in batches whose inflow weights
+/// are computed in parallel just before.
+pub(crate) fn hillslope_water_with(
+    key: &[f32],
+    w: usize,
+    hh: usize,
+    mpp: f32,
+    channel_area: f32,
+) -> Vec<f32> {
     let n = w * hh;
     let cell_area = mpp * mpp;
     let diag = mpp * std::f32::consts::SQRT_2;
-    // Upstream first: descending key, ties by descending index (the reverse of "before").
-    let mut order: Vec<u32> = (0..n as u32).collect();
-    order
-        .par_sort_unstable_by(|&a, &b| key[b as usize].total_cmp(&key[a as usize]).then(b.cmp(&a)));
-    let mut total = vec![cell_area; n];
-    let mut gathered = vec![cell_area; n];
-    let mut out = vec![0.0f32; n];
-    for &i in &order {
-        let i = i as usize;
+    // `j` comes before `i` on the routing surface: lower, ties by index.
+    let before = |j: usize, i: usize| key[j] < key[i] || (key[j] == key[i] && j < i);
+    // The neighbours of a cell on the map, with their direction.
+    let around = |i: usize| {
         let (x, y) = ((i % w) as i64, (i / w) as i64);
-        let kc = key[i];
-        let a = total[i];
-        let channel = a >= CHANNEL_AREA_M2;
-        out[i] = if channel { gathered[i] } else { -a };
-        let mut wts = [0.0f32; 8];
-        let mut nbs = [usize::MAX; 8];
-        let mut sum = 0.0f32;
-        let mut best = usize::MAX;
-        let mut best_s = f32::NEG_INFINITY;
-        for (k, (dx, dy)) in NB.iter().enumerate() {
+        NB.iter().enumerate().filter_map(move |(k, (dx, dy))| {
             let (nx, ny) = (x + dx, y + dy);
-            if nx < 0 || ny < 0 || nx >= w as i64 || ny >= hh as i64 {
-                continue;
-            }
-            let j = ny as usize * w + nx as usize;
-            if !(key[j] < kc || (key[j] == kc && j < i)) {
-                continue;
-            }
-            let (d, contour) = if k >= 4 {
-                (diag, MFD_DIAGONAL)
-            } else {
-                (mpp, 1.0)
-            };
-            let s = (kc - key[j]) / d;
-            if s > best_s {
-                best_s = s;
-                best = j;
-            }
-            if !channel && s > 0.0 {
-                wts[k] = contour * s.powf(MFD_EXPONENT);
-                nbs[k] = j;
-                sum += wts[k];
-            }
+            (nx >= 0 && ny >= 0 && nx < w as i64 && ny < hh as i64)
+                .then(|| (k, ny as usize * w + nx as usize))
+        })
+    };
+    // The spreading weight of the edge from cell `i` to its neighbour `j` (direction `k`).
+    let weight = |i: usize, j: usize, k: usize| -> f32 {
+        let (d, contour) = if k >= 4 {
+            (diag, MFD_DIAGONAL)
+        } else {
+            (mpp, 1.0)
+        };
+        let s = (key[i] - key[j]) / d;
+        if s > 0.0 {
+            contour * s.powf(MFD_EXPONENT)
+        } else {
+            0.0
         }
-        if best == usize::MAX {
-            continue; // an outlet
-        }
-        if sum > 0.0 {
-            for k in 0..8 {
-                if wts[k] > 0.0 {
-                    let q = a * wts[k] / sum;
-                    total[nbs[k]] += q;
-                    gathered[nbs[k]] += q;
+    };
+    // Upstream first: descending key, ties by descending index (the reverse of `before`),
+    // sorted as integers (the f32 bits mapped so integer order is numeric order). −0 is
+    // counted as +0, as `before` counts them equal: ordered apart, a −0 cell beside a +0 cell
+    // would hand its water to a cell already done.
+    let order: Vec<u32> = {
+        let mut ks: Vec<u64> = key
+            .par_iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                let b = (v + 0.0).to_bits();
+                let o = if b & 0x8000_0000 != 0 {
+                    !b
+                } else {
+                    b | 0x8000_0000
+                };
+                ((o as u64) << 32) | i as u64
+            })
+            .collect();
+        ks.par_sort_unstable_by(|a, b| b.cmp(a));
+        ks.par_iter().map(|&k| k as u32).collect()
+    };
+    // Per cell: the sum of its spreading weights (used while it is a hillslope cell) and the
+    // direction of its steepest lower neighbour (`NO_RECEIVER` if none), as the sweep found
+    // them. Kept in two narrow arrays: five bytes a cell.
+    let (sums, best_dir): (Vec<f32>, Vec<u8>) = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let mut sum = 0.0f32;
+            let mut best = NO_RECEIVER;
+            let mut best_s = f32::NEG_INFINITY;
+            for (k, j) in around(i).filter(|&(_, j)| before(j, i)) {
+                let d = if k >= 4 { diag } else { mpp };
+                let s = (key[i] - key[j]) / d;
+                if s > best_s {
+                    best_s = s;
+                    best = k as u8;
+                }
+                if s > 0.0 {
+                    sum += weight(i, j, k);
                 }
             }
-        } else {
-            total[best] += a;
-            if !channel {
-                gathered[best] += a;
+            (sum, best)
+        })
+        .unzip();
+    let mut total = vec![cell_area; n];
+    let mut out = vec![0.0f32; n];
+    const BATCH: usize = 1 << 18;
+    let mut inflow: Vec<Inflow> = Vec::with_capacity(BATCH.min(n));
+    for batch in order.chunks(BATCH) {
+        // The neighbours above each cell, in the order the sweep reaches them, with the
+        // weight each gives it.
+        batch
+            .par_iter()
+            .map(|&i| {
+                let i = i as usize;
+                let mut f = Inflow {
+                    from: [0; 8],
+                    weight: [0.0; 8],
+                    dir: [0; 8],
+                    count: 0,
+                };
+                for (k, j) in around(i).filter(|&(_, j)| before(i, j)) {
+                    let mut p = f.count as usize;
+                    // Insertion sort, descending key then descending index.
+                    while p > 0 && before(f.from[p - 1] as usize, j) {
+                        f.from[p] = f.from[p - 1];
+                        f.weight[p] = f.weight[p - 1];
+                        f.dir[p] = f.dir[p - 1];
+                        p -= 1;
+                    }
+                    f.from[p] = j as u32;
+                    f.weight[p] = weight(j, i, OPPOSITE[k]);
+                    f.dir[p] = OPPOSITE[k] as u8;
+                    f.count += 1;
+                }
+                f
+            })
+            .collect_into_vec(&mut inflow);
+        for (&i, f) in batch.iter().zip(&inflow) {
+            let i = i as usize;
+            let (mut t, mut gathered) = (cell_area, cell_area);
+            for p in 0..f.count as usize {
+                let (j, wt) = (f.from[p] as usize, f.weight[p]);
+                let a = total[j];
+                let channel = a >= channel_area;
+                let sum = sums[j];
+                if !channel && sum > 0.0 {
+                    if wt > 0.0 {
+                        let q = a * wt / sum;
+                        t += q;
+                        gathered += q;
+                    }
+                } else if best_dir[j] == f.dir[p] {
+                    t += a;
+                    if !channel {
+                        gathered += a;
+                    }
+                }
             }
+            total[i] = t;
+            out[i] = if t >= channel_area { gathered } else { -t };
         }
     }
     out
 }
+
+/// The neighbours above a cell in [`hillslope_water_with`], the weight each gives it and the
+/// direction from each to the cell.
+struct Inflow {
+    from: [u32; 8],
+    weight: [f32; 8],
+    dir: [u8; 8],
+    count: u8,
+}
+
+/// A cell with no neighbour below it in [`hillslope_water_with`] (an outlet).
+const NO_RECEIVER: u8 = u8::MAX;
+
+/// Index into `NB` of the opposite direction.
+const OPPOSITE: [usize; 8] = [1, 0, 3, 2, 7, 6, 5, 4];
 
 /// Drainage area (m²) of a step: the channel cells' hillslope water ([`hillslope_water`])
 /// summed down this step's receivers `rcv` in stack `order`, plus each hillslope cell's own
@@ -487,8 +587,48 @@ pub fn fluvial(
     years: f32,
     steps: u32,
     hardness: Option<&Field>,
+    tick: impl FnMut() -> Result<(), CookError>,
+) -> Result<FluvialResult, CookError> {
+    fluvial_with(
+        src,
+        p,
+        years,
+        steps,
+        hardness,
+        &FluvialExtra::default(),
+        tick,
+    )
+}
+
+/// What Landscape Erosion and Surface Erosion set beyond [`FluvialParams`]. The default is
+/// Erosion's: uniform uplift from `FluvialParams::uplift` and [`CHANNEL_AREA_M2`].
+pub struct FluvialExtra<'a> {
+    /// Uplift of every cell (m/yr), in place of the uniform `FluvialParams::uplift`.
+    pub uplift: Option<&'a [f32]>,
+    /// Drainage area (m²) at which hillslope water gathers into a channel.
+    pub channel_area: f32,
+}
+
+impl Default for FluvialExtra<'_> {
+    fn default() -> Self {
+        FluvialExtra {
+            uplift: None,
+            channel_area: CHANNEL_AREA_M2,
+        }
+    }
+}
+
+/// [`fluvial`] with the settings of [`FluvialExtra`].
+pub fn fluvial_with(
+    src: &Field,
+    p: &FluvialParams,
+    years: f32,
+    steps: u32,
+    hardness: Option<&Field>,
+    extra: &FluvialExtra,
     mut tick: impl FnMut() -> Result<(), CookError>,
 ) -> Result<FluvialResult, CookError> {
+    let uplift_at = |i: usize| extra.uplift.map_or(p.uplift, |u| u[i]);
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
     let mpp = src.extent.metres_per_px(src.w).max(1e-6);
@@ -541,7 +681,7 @@ pub fn fluvial(
                 .zip(route.data.iter().zip(&h))
                 .for_each(|(l, (&f, &hh))| *l = f - hh);
             key = route.data;
-            water = hillslope_water(&key, w, hh, mpp);
+            water = hillslope_water_with(&key, w, hh, mpp, extra.channel_area);
         }
         let routed: Vec<f32> = h.iter().zip(&lake).map(|(&v, &l)| v + l).collect();
         let scatter = Scatter::new(src.extent, mpp, step, p.seed);
@@ -572,7 +712,7 @@ pub fn fluvial(
                     // edge would hold every such hollow at its spill height for ever.
                     let (x, y) = (i % w, i / w);
                     let edge = x == 0 || y == 0 || x == w - 1 || y == hh - 1;
-                    let up = before[i] + p.uplift * dt;
+                    let up = before[i] + uplift_at(i) * dt;
                     let new = if edge && before[i] - key[i] > EDGE_SPILL_M {
                         let f = p.k * hard[i] * area[i].powf(p.m) * dt / mpp;
                         (up + f * key[i]) / (1.0 + f)
@@ -598,7 +738,7 @@ pub fn fluvial(
                 // to the outlet): the water is still and nothing is cut, but sediment still
                 // passes through.
                 let target = hr.min(before[i]);
-                let new = (before[i] + p.uplift * dt + f * target) / (1.0 + f);
+                let new = (before[i] + uplift_at(i) * dt + f * target) / (1.0 + f);
                 let removed = (before[i] - new).max(0.0);
                 *hi = new.max(target);
                 // Sediment: receive from donors (accumulated in `sed`), carry on to the receiver.
@@ -830,7 +970,7 @@ node!(
 );
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tir_core::Extent;
 
@@ -1015,7 +1155,7 @@ mod tests {
     /// (axis-lock: share of gradient energy within ±3° of 0° and 90° over the share a uniform
     /// spread gives, so 1 = isotropic; aniso: the 2θ harmonic, 0 isotropic and 1 combed;
     /// RMS of the fine relief), over the map less a margin of `m` cells.
-    fn fine_orientation(
+    pub(crate) fn fine_orientation(
         f: &[f32],
         w: usize,
         h: usize,
@@ -1192,6 +1332,125 @@ mod tests {
         let max_area = r.area.iter().cloned().fold(0.0f32, f32::max);
         assert!(max_area > 100.0 * cell, "max area {max_area}");
         assert!(r.wear.iter().any(|&v| v > 1.0));
+    }
+}
+
+#[cfg(test)]
+mod water_tests {
+    use super::*;
+    use tir_core::Extent;
+
+    /// The sweep in sorted order that [`hillslope_water_with`] replaced: the reference its
+    /// output must match to the bit.
+    fn hillslope_water_sorted(key: &[f32], w: usize, hh: usize, mpp: f32) -> Vec<f32> {
+        let n = w * hh;
+        let cell_area = mpp * mpp;
+        let diag = mpp * std::f32::consts::SQRT_2;
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        order.par_sort_unstable_by(|&a, &b| {
+            key[b as usize].total_cmp(&key[a as usize]).then(b.cmp(&a))
+        });
+        let mut total = vec![cell_area; n];
+        let mut gathered = vec![cell_area; n];
+        let mut out = vec![0.0f32; n];
+        for &i in &order {
+            let i = i as usize;
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            let kc = key[i];
+            let a = total[i];
+            let channel = a >= CHANNEL_AREA_M2;
+            out[i] = if channel { gathered[i] } else { -a };
+            let mut wts = [0.0f32; 8];
+            let mut nbs = [usize::MAX; 8];
+            let mut sum = 0.0f32;
+            let mut best = usize::MAX;
+            let mut best_s = f32::NEG_INFINITY;
+            for (k, (dx, dy)) in NB.iter().enumerate() {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= w as i64 || ny >= hh as i64 {
+                    continue;
+                }
+                let j = ny as usize * w + nx as usize;
+                if !(key[j] < kc || (key[j] == kc && j < i)) {
+                    continue;
+                }
+                let (d, contour) = if k >= 4 {
+                    (diag, MFD_DIAGONAL)
+                } else {
+                    (mpp, 1.0)
+                };
+                let s = (kc - key[j]) / d;
+                if s > best_s {
+                    best_s = s;
+                    best = j;
+                }
+                if !channel && s > 0.0 {
+                    wts[k] = contour * s.powf(MFD_EXPONENT);
+                    nbs[k] = j;
+                    sum += wts[k];
+                }
+            }
+            if best == usize::MAX {
+                continue;
+            }
+            if sum > 0.0 {
+                for k in 0..8 {
+                    if wts[k] > 0.0 {
+                        let q = a * wts[k] / sum;
+                        total[nbs[k]] += q;
+                        gathered[nbs[k]] += q;
+                    }
+                }
+            } else {
+                total[best] += a;
+                if !channel {
+                    gathered[best] += a;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_negative_zero_beside_a_zero_loses_no_water() {
+        // Cell 1 at −0 stands "above" cell 0 at +0 (equal, higher index). Sorted by total
+        // order −0 came after +0, so its water reached a cell already done and was lost.
+        let key = [0.0f32, -0.0, 1.0];
+        let out = hillslope_water(&key, 3, 1, 1.0);
+        assert_eq!(out[0], -3.0, "the outlet drains all three cells: {out:?}");
+    }
+
+    #[test]
+    fn hillslope_water_matches_the_sorted_sweep_to_the_bit() {
+        // Rough ground with hollows and dead-flat patches (ties), drained and raw.
+        let (n, mpp) = (160usize, 7.5f32);
+        let f = crate::noise::Fractal {
+            octaves: 6,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 5,
+        };
+        let src = Field::from_fn(
+            n as u32,
+            n as u32,
+            Extent::square(n as f32 * mpp),
+            |x, y| {
+                let v = 120.0 * f.fbm(x as f32 / 40.0, y as f32 / 40.0) + 0.3 * y as f32;
+                if (60..90).contains(&x) && (20..50).contains(&y) {
+                    50.0
+                } else {
+                    v
+                }
+            },
+        );
+        let key = crate::simulate::flow::breached_surface(&src, 1).data;
+        for k in [&key, &src.data] {
+            let a = hillslope_water(k, n, n, mpp);
+            let b = hillslope_water_sorted(k, n, n, mpp);
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&a), bits(&b));
+            assert!(a.iter().any(|&v| v > 0.0) && a.iter().any(|&v| v < 0.0));
+        }
     }
 }
 
