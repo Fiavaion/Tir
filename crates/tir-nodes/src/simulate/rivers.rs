@@ -11,8 +11,8 @@ use crate::simulate::fluvial::{receivers, stack};
 use crate::util::*;
 use rayon::prelude::*;
 use tir_core::{
-    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, ParamValue, Params,
-    PinSchema, Unit, Value,
+    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
+    Unit, Value,
 };
 
 fn vw_of(half_width: f32, valley: f32) -> f32 {
@@ -1179,24 +1179,6 @@ pub fn rivers_with(src: &Field, guide: Option<&Field>, p: &Params) -> RiverResul
     )
 }
 
-/// Projects saved before Start and Mouth width kept one `width`: the width at the starting
-/// catchment, which grew as (area / start area)^0.35 and so reached about five times as much
-/// (a hundred times the starting catchment) at the biggest river. Such a project loads with
-/// Start width = `width` and Mouth width = five times it, which keeps rivers about as wide
-/// as they were; the schema's limits then clamp both. Params already saved in the new form
-/// win over `width`.
-fn migrate_width(old: &Params) -> Params {
-    let mut p = old.clone();
-    if let Some(w) = p.remove("width") {
-        let w = w.as_f32();
-        p.entry("start_width".into())
-            .or_insert(ParamValue::Float(w));
-        p.entry("mouth_width".into())
-            .or_insert(ParamValue::Float(w * 5.0));
-    }
-    p
-}
-
 node!(
     Rivers,
     NodeSchema::new(
@@ -1206,7 +1188,7 @@ node!(
         "Carves river channels where enough land drains through, and gives them a water surface the viewport can draw. A Guide mask leads them along a line you drew, where the land lets water flow along it."
     )
     .beginner()
-    .migrate(migrate_width)
+    .migrate(tir_core::migrate::rivers_width)
     .synonyms(&[
         "river",
         "stream",

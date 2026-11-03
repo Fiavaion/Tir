@@ -83,8 +83,11 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   0.5–0.8 mountains, 1.0 badlands. `smoothing` 0.03–0.12 keeps cliffs and ridges sharp,
   0.3–0.6 rounds hills and moors. `talus` 33 sand, 36–42 rock, 50–60 limestone towers.
   `deposition` 0.3 mountains, 0.5 desert plains, 0.8–0.9 deltas and tundra. `detail` 0.6–0.9.
-- **rivers**: `min_area` in km² (0.3 dense streams, 1–3 rivers, 5–12 one trunk). `width` and
-  `depth` grow with catchment. `valley` 0 narrow gorge … 1 flat valley floor (glacial trough,
+- **rivers**: `min_area` in km² (0.3 dense streams, 1–3 rivers, 5–12 one trunk).
+  `start_width` (m, default 2) is a stream's width where it begins and `mouth_width` (m,
+  default 50) the width of the biggest river on the map; rivers widen from one to the other as
+  streams join, and steep reaches are narrower. Never use `width`. `depth` grows with
+  catchment. `valley` 0 narrow gorge … 1 flat valley floor (glacial trough,
   glen). `fill` 0.05 dry wadi, 0.7–0.95 full. Courses follow the real ground downhill.
   `lake_depth` (m): hollows a river passes through fill as lakes up to this depth (default
   30); a deeper hollow keeps a lake that deep on its floor and the river cuts a gorge through

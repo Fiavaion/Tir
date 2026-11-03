@@ -13,6 +13,7 @@ pub mod groups;
 pub mod hash;
 pub mod lint;
 pub mod material;
+pub mod migrate;
 pub mod node;
 pub mod paths;
 pub mod promoted;

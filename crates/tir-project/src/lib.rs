@@ -396,6 +396,11 @@ impl Project {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
             Err(e) => (None, Some(format!("materials.toml: {e}"))),
         };
+        // Params saved by an older Tír take their current names here, so the panel, sliders,
+        // lessons and undo all see them (cooking migrates too, for graphs built in memory).
+        let mut graph: Graph = graph.into();
+        let mut promoted = promoted.sliders;
+        tir_core::migrate::project(&mut graph, &mut promoted);
         let mut history = History::new();
         if let Ok(s) = std::fs::read_to_string(dir.join("history.jsonl")) {
             // A torn or hand-edited line must not lock the student out of their project.
@@ -408,8 +413,8 @@ impl Project {
         Ok(Project {
             dir: Some(dir.to_path_buf()),
             meta,
-            graph: graph.into(),
-            promoted: promoted.sliders,
+            graph,
+            promoted,
             materials,
             materials_error,
             history,
@@ -537,6 +542,40 @@ mod tests {
         });
         p.meta.attribution.push("Test data".into());
         p
+    }
+
+    #[test]
+    fn a_project_saved_with_one_river_width_loads_with_start_and_mouth_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        let mut params = tir_core::Params::new();
+        params.insert("width".into(), tir_core::ParamValue::Float(25.0));
+        let rivers = p.graph.add_node("rivers", params, [0.0, 0.0]);
+        for param in ["width", "depth"] {
+            p.promoted.push(Promoted {
+                node: rivers,
+                param: param.into(),
+                label: "River".into(),
+                min: 1.0,
+                max: 100.0,
+                unit: Unit::Metres,
+                help: String::new(),
+                section: None,
+            });
+        }
+        p.save(dir.path()).unwrap();
+        let q = Project::load(dir.path()).unwrap();
+        let n = &q.graph.nodes[&rivers];
+        assert!(!n.params.contains_key("width"));
+        assert_eq!(n.params["start_width"].as_f32(), 25.0);
+        assert_eq!(n.params["mouth_width"].as_f32(), 125.0);
+        let names: Vec<_> = q
+            .promoted
+            .iter()
+            .filter(|s| s.node == rivers)
+            .map(|s| s.param.as_str())
+            .collect();
+        assert_eq!(names, ["mouth_width", "depth"]);
     }
 
     #[test]

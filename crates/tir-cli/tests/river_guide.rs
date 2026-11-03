@@ -43,12 +43,11 @@ fn cook(engine: &Engine, g: &Graph, n: NodeId, res: u32, e: Extent, out: usize) 
     v[out].field().unwrap().clone()
 }
 
-/// River channel cells (the Rivers `rivers` mask above zero: it is fractional where a channel
-/// is narrower than a pixel) as world positions.
+/// River channel cells (a 1/0 mask from [`channel_mask`]) as world positions.
 fn channel(chan: &Field) -> Vec<[f32; 2]> {
     let w = chan.w as usize;
     (0..chan.data.len())
-        .filter(|&i| chan.data[i] > 0.0)
+        .filter(|&i| chan.data[i] >= 0.99)
         .map(|i| {
             chan.extent
                 .world_at((i % w) as u32, (i / w) as u32, chan.w, chan.h)
@@ -88,8 +87,14 @@ fn line_to_river(chan: &Field, curve: &[CurveSample], start_m: f32) -> (Vec<f32>
     (all[first..=last].to_vec(), covered)
 }
 
-/// The river courses of `rivers` (one cell wide, each cell draining to the next) as a mask.
-fn courses(engine: &Engine, g: &Graph, rivers: NodeId, res: u32, e: Extent) -> Field {
+/// The Rivers node's result at `res`, with its input height.
+fn river_result(
+    engine: &Engine,
+    g: &Graph,
+    rivers: NodeId,
+    res: u32,
+    e: Extent,
+) -> (tir_nodes::simulate::rivers::RiverResult, Arc<Field>) {
     let input = |p: u16| {
         g.input_wire(pin(rivers, p))
             .map(|w| cook(engine, g, w.from.node, res, e, w.from.pin as usize))
@@ -102,14 +107,27 @@ fn courses(engine: &Engine, g: &Graph, rivers: NodeId, res: u32, e: Extent) -> F
         .unwrap()
         .normalise_params(&g.nodes[&rivers].params);
     let r = tir_nodes::simulate::rivers::rivers_with(&src, guide.as_deref(), &params);
+    (r, src)
+}
+
+fn flags_as_mask(flags: &[bool], src: &Field) -> Field {
     Field {
-        data: r
-            .course
-            .iter()
-            .map(|&c| if c { 1.0 } else { 0.0 })
-            .collect(),
-        ..(*src).clone()
+        data: flags.iter().map(|&c| if c { 1.0 } else { 0.0 }).collect(),
+        ..src.clone()
     }
+}
+
+/// The river courses of `rivers` (one cell wide, each cell draining to the next) as a mask.
+fn courses(engine: &Engine, g: &Graph, rivers: NodeId, res: u32, e: Extent) -> Field {
+    let (r, src) = river_result(engine, g, rivers, res, e);
+    flags_as_mask(&r.course, &src)
+}
+
+/// The cells inside the carved channel as a 1/0 mask: the `rivers` mask output is fractional
+/// where a channel is narrower than a pixel, and reaches out onto the banks.
+fn channel_mask(engine: &Engine, g: &Graph, rivers: NodeId, res: u32, e: Extent) -> Field {
+    let (r, src) = river_result(engine, g, rivers, res, e);
+    flags_as_mask(&r.channel, &src)
 }
 
 fn mean_worst(v: &[f32]) -> (f32, f32) {
@@ -124,7 +142,7 @@ fn mean_worst(v: &[f32]) -> (f32, f32) {
 fn longest_grid_run(chan: &Field, curve: &[CurveSample], near: f32) -> usize {
     let (w, h) = (chan.w as i64, chan.h as i64);
     let on = |x: i64, y: i64| {
-        x >= 0 && y >= 0 && x < w && y < h && chan.data[(y * w + x) as usize] > 0.0 && {
+        x >= 0 && y >= 0 && x < w && y < h && chan.data[(y * w + x) as usize] >= 0.99 && {
             let p = chan.extent.world_at(x as u32, y as u32, chan.w, chan.h);
             curve
                 .iter()
@@ -169,7 +187,7 @@ fn river_line(g: &Graph) -> Vec<CurveSample> {
 fn guided_stats(g: &Graph, rivers: NodeId, res: u32, e: Extent) -> [f32; 4] {
     let engine = tir_cli::make_engine(true);
     let line = river_line(g);
-    let chan = cook(&engine, g, rivers, res, e, 2);
+    let chan = channel_mask(&engine, g, rivers, res, e);
     let (along, covered) = line_to_river(&chan, &line, 100.0);
     let (mean, worst) = mean_worst(&along);
     let run = longest_grid_run(&courses(&engine, g, rivers, res, e), &line, RUN_NEAR_M);
@@ -438,7 +456,7 @@ fn the_drawn_river_follows_its_line() {
 
     let mut g = p.graph.clone();
     g.disconnect(pin(rivers, 1)).unwrap();
-    let free = cook(&engine, &g, rivers, 505, e, 2);
+    let free = channel_mask(&engine, &g, rivers, 505, e);
     let (along, _) = line_to_river(&free, &river_line(&p.graph), f32::INFINITY);
     let (fmean, fworst) = mean_worst(&along);
     eprintln!("unguided: line to river mean {fmean:.0} m, worst {fworst:.0} m");
@@ -551,7 +569,7 @@ fn a_guide_drawn_up_a_slope_gives_no_uphill_water() {
         assert_eq!(r.climbs, 0, "{name}: {r}");
         assert!(r.sheet as f32 <= 0.005 * r.wet as f32, "{name}: {r}");
         if name == "Up the slope" {
-            let chan = cook(&engine, &g, rivers, 505, Extent::square(SIZE), 2);
+            let chan = channel_mask(&engine, &g, rivers, 505, Extent::square(SIZE));
             let (along, covered) = line_to_river(&chan, &river_line(&g), 100.0);
             let (mean, worst) = mean_worst(&along);
             eprintln!(
@@ -615,8 +633,8 @@ fn a_guided_river_is_deterministic_and_matches_between_preview_and_build() {
     diffs.sort_by(f32::total_cmp);
     let mean = diffs.iter().sum::<f32>() / diffs.len() as f32;
     let p99 = diffs[diffs.len() * 99 / 100];
-    let chan_a = cook(&engine, &g, rivers, 505, e, 2);
-    let chan_b = cook(&engine, &g, rivers, 2017, e, 2);
+    let chan_a = channel_mask(&engine, &g, rivers, 505, e);
+    let chan_b = channel_mask(&engine, &g, rivers, 2017, e);
     let (la, _) = line_to_river(&chan_a, &river_line(&g), 100.0);
     let (lb, _) = line_to_river(&chan_b, &river_line(&g), 100.0);
     let ((ma, wa), (mb, wb)) = (mean_worst(&la), mean_worst(&lb));
