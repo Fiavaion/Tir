@@ -37,12 +37,41 @@
     "mode": "add"
    }
   ],
+  "soften": [
+   "blur",
+   {
+    "radius": 12
+   }
+  ],
+  "lowland": [
+   "height_select",
+   {
+    "min": -1000,
+    "max": 30,
+    "softness": 30
+   }
+  ],
+  "sheet": [
+   "fractal_noise",
+   {
+    "height": 60,
+    "octaves": 2,
+    "scale": 6000,
+    "seed": 11
+   }
+  ],
+  "sum2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
   "settle": [
    "thermal_erode",
    {
-    "age": 8,
+    "age": 300,
     "angle": 33,
-    "rate": 0.5
+    "rate": 1
    }
   ],
   "colour": [
@@ -56,19 +85,49 @@
  },
  "wires": [
   [
+   "small",
+   0,
+   "soften",
+   0
+  ],
+  [
    "star",
    0,
    "sum",
    0
   ],
   [
-   "small",
+   "soften",
    0,
    "sum",
    1
   ],
   [
+   "star",
+   0,
+   "lowland",
+   0
+  ],
+  [
+   "lowland",
+   0,
    "sum",
+   2
+  ],
+  [
+   "sum",
+   0,
+   "sum2",
+   0
+  ],
+  [
+   "sheet",
+   0,
+   "sum2",
+   1
+  ],
+  [
+   "sum2",
    0,
    "settle",
    0

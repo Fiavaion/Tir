@@ -28,13 +28,20 @@
     "direction": 70,
     "sinuosity": 0.6,
     "form": "barchan",
-    "seed": 5
+    "seed": 5,
+    "variation": 0.1
    }
   ],
   "sum": [
    "blend",
    {
     "mode": "add"
+   }
+  ],
+  "soften": [
+   "blur",
+   {
+    "radius": 12
    }
   ],
   "sheet": [
@@ -55,9 +62,9 @@
   "settle": [
    "thermal_erode",
    {
-    "age": 60,
-    "angle": 33,
-    "rate": 0.5
+    "age": 4000,
+    "angle": 31,
+    "rate": 1
    }
   ],
   "colour": [
@@ -71,13 +78,19 @@
  },
  "wires": [
   [
+   "small",
+   0,
+   "soften",
+   0
+  ],
+  [
    "big",
    0,
    "sum",
    0
   ],
   [
-   "small",
+   "soften",
    0,
    "sum",
    1

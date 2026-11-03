@@ -1,5 +1,5 @@
-next_id = 8
-output = 6
+next_id = 9
+output = 7
 
 [[nodes]]
 id = 1
@@ -26,6 +26,7 @@ direction = 70
 sinuosity = 0.6
 form = "barchan"
 seed = 5
+variation = 0.1
 
 [[nodes]]
 id = 3
@@ -37,8 +38,16 @@ mode = "add"
 
 [[nodes]]
 id = 4
-type = "fractal_noise"
+type = "blur"
 pos = [300.0, 100.0]
+
+[nodes.params]
+radius = 12
+
+[[nodes]]
+id = 5
+type = "fractal_noise"
+pos = [300.0, 320.0]
 
 [nodes.params]
 height = 60
@@ -47,32 +56,40 @@ scale = 4000
 seed = 8
 
 [[nodes]]
-id = 5
+id = 6
 type = "blend"
-pos = [300.0, 320.0]
+pos = [300.0, 540.0]
 
 [nodes.params]
 mode = "add"
 
 [[nodes]]
-id = 6
+id = 7
 type = "thermal_erode"
-pos = [300.0, 540.0]
+pos = [560.0, 100.0]
 
 [nodes.params]
-age = 60
-angle = 33
-rate = 0.5
+age = 4000
+angle = 31
+rate = 1
 
 [[nodes]]
-id = 7
+id = 8
 type = "surface_colour"
-pos = [560.0, 100.0]
+pos = [560.0, 320.0]
 
 [nodes.params]
 biome = "desert"
 snow_line = 9000
 variation = 0.5
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 4
+pin = 0
 
 [[wires]]
 [wires.from]
@@ -84,27 +101,19 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 2
-pin = 0
-[wires.to]
-node = 3
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 3
-pin = 0
-[wires.to]
-node = 5
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 4
 pin = 0
 [wires.to]
-node = 5
+node = 3
 pin = 1
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 6
+pin = 0
 
 [[wires]]
 [wires.from]
@@ -112,7 +121,7 @@ node = 5
 pin = 0
 [wires.to]
 node = 6
-pin = 0
+pin = 1
 
 [[wires]]
 [wires.from]
@@ -120,4 +129,12 @@ node = 6
 pin = 0
 [wires.to]
 node = 7
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 8
 pin = 0

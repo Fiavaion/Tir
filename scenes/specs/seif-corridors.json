@@ -12,7 +12,7 @@
   "seif": [
    "dunes",
    {
-    "wavelength": 1700,
+    "wavelength": 1300,
     "height": 120,
     "direction": 20,
     "sinuosity": 0.6,
@@ -37,10 +37,24 @@
     "mode": "add"
    }
   ],
+  "soften": [
+   "blur",
+   {
+    "radius": 12
+   }
+  ],
+  "lowland": [
+   "height_select",
+   {
+    "min": -1000,
+    "max": 20,
+    "softness": 20
+   }
+  ],
   "sheet": [
    "fractal_noise",
    {
-    "height": 35,
+    "height": 80,
     "octaves": 3,
     "scale": 3500,
     "seed": 3
@@ -55,9 +69,9 @@
   "settle": [
    "thermal_erode",
    {
-    "age": 60,
-    "angle": 33,
-    "rate": 0.5
+    "age": 300,
+    "angle": 31,
+    "rate": 1
    }
   ],
   "colour": [
@@ -71,16 +85,34 @@
  },
  "wires": [
   [
+   "small",
+   0,
+   "soften",
+   0
+  ],
+  [
    "seif",
    0,
    "sum",
    0
   ],
   [
-   "small",
+   "soften",
    0,
    "sum",
    1
+  ],
+  [
+   "seif",
+   0,
+   "lowland",
+   0
+  ],
+  [
+   "lowland",
+   0,
+   "sum",
+   2
   ],
   [
    "sum",

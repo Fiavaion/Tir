@@ -1658,12 +1658,19 @@ fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
             ("sinuosity", f(0.6)),
             ("form", e("barchan")),
             ("seed", ParamValue::Int(5)),
+            ("variation", f(0.1)),
         ],
         "Small crescent dunes climb the backs of the big ones.",
     );
+    let soften = b.add(
+        "blur",
+        &[("radius", f(12.0))],
+        "Blur rounds the small dunes' crests, so they ride on the big ones instead of scoring them.",
+    );
+    b.wire(small, 0, soften, 0, "");
     let sum = b.add("blend", &[("mode", e("add"))], "Add the two dune fields.");
     b.wire(big, 0, sum, 0, "");
-    b.wire(small, 0, sum, 1, "");
+    b.wire(soften, 0, sum, 1, "");
     let floor = b.add_below(
         "fractal_noise",
         &[
@@ -1679,8 +1686,8 @@ fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
     b.wire(floor, 0, sum2, 1, "");
     let settle = b.add(
         "thermal_erode",
-        &[("angle", f(33.0)), ("age", f(60.0)), ("rate", f(0.5))],
-        "Thermal Erode lets the slip faces settle to the angle sand rests at.",
+        &[("angle", f(31.0)), ("age", f(4000.0)), ("rate", f(1.0))],
+        "Where a small dune sits on a big one's slip face the two slopes add up; Thermal Erode lets that sand avalanche back to the angle it rests at.",
     );
     b.wire(sum2, 0, settle, 0, "");
     let colour = b.add(
