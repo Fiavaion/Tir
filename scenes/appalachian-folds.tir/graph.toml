@@ -1,5 +1,5 @@
-next_id = 14
-output = 12
+next_id = 26
+output = 24
 
 [[nodes]]
 id = 1
@@ -10,7 +10,7 @@ pos = [40.0, 100.0]
 height = 520
 width = 1500
 angle = 30
-offset = -30
+offset = -32
 
 [[nodes]]
 id = 2
@@ -18,10 +18,10 @@ type = "ridge_line"
 pos = [40.0, 320.0]
 
 [nodes.params]
-height = 480
-width = 1400
-angle = 32
-offset = 0
+height = 420
+width = 2100
+angle = 34
+offset = -4
 
 [[nodes]]
 id = 3
@@ -37,29 +37,28 @@ type = "ridge_line"
 pos = [300.0, 100.0]
 
 [nodes.params]
-height = 450
-width = 1500
-angle = 28
-offset = 30
+height = 330
+width = 1200
+angle = 26
+offset = 22
 
 [[nodes]]
 id = 5
-type = "blend"
+type = "slope_ramp"
 pos = [300.0, 320.0]
 
 [nodes.params]
-mode = "add"
+rise = 100
+angle = 300
 
 [[nodes]]
 id = 6
-type = "fractal_noise"
+type = "blend"
 pos = [300.0, 540.0]
 
 [nodes.params]
-scale = 2000
-height = 160
-octaves = 5
-seed = 9
+mode = "multiply"
+amount = 0.85
 
 [[nodes]]
 id = 7
@@ -71,37 +70,32 @@ mode = "add"
 
 [[nodes]]
 id = 8
-type = "warp"
+type = "ridge_line"
 pos = [560.0, 320.0]
 
 [nodes.params]
-strength = 400
-scale = 3000
-octaves = 3
+height = 260
+width = 1700
+angle = 37
+offset = 42
 
 [[nodes]]
 id = 9
-type = "erosion"
+type = "slope_ramp"
 pos = [560.0, 540.0]
 
 [nodes.params]
-age = 300000
-strength = 0.6
-smoothing = 0.3
-talus = 35
-deposition = 0.4
-detail = 0.8
+rise = 100
+angle = 130
 
 [[nodes]]
 id = 10
-type = "fractal_noise"
+type = "blend"
 pos = [820.0, 100.0]
 
 [nodes.params]
-height = 5
-octaves = 4
-scale = 160
-seed = 31
+mode = "multiply"
+amount = 0.9
 
 [[nodes]]
 id = 11
@@ -113,26 +107,146 @@ mode = "add"
 
 [[nodes]]
 id = 12
-type = "rivers"
+type = "fractal_noise"
 pos = [820.0, 540.0]
 
 [nodes.params]
-min_area = 3
-width = 30
-depth = 6
-valley = 0.5
-fill = 0.9
-lake_depth = 2.0
+scale = 2500
+height = 120
+octaves = 4
+seed = 9
 
 [[nodes]]
 id = 13
-type = "surface_colour"
+type = "blend"
 pos = [1080.0, 100.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 14
+type = "warp"
+pos = [1080.0, 320.0]
+
+[nodes.params]
+strength = 450
+scale = 3500
+octaves = 3
+
+[[nodes]]
+id = 15
+type = "strata"
+pos = [1080.0, 540.0]
+
+[nodes.params]
+thickness = 150
+variation = 0.4
+contrast = 1
+roughness = 0.2
+seed = 5
+
+[[nodes]]
+id = 16
+type = "uplift"
+pos = [1340.0, 100.0]
+
+[nodes.params]
+rate = 150
+hardness = 0.5
+
+[[nodes]]
+id = 17
+type = "slope_ramp"
+pos = [1340.0, 320.0]
+
+[nodes.params]
+rise = 150
+angle = 135
+
+[[nodes]]
+id = 18
+type = "fractal_noise"
+pos = [1340.0, 540.0]
+
+[nodes.params]
+scale = 3000
+height = 30
+octaves = 3
+seed = 12
+
+[[nodes]]
+id = 19
+type = "blend"
+pos = [1600.0, 100.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 20
+type = "landscape_erosion"
+pos = [1600.0, 320.0]
+
+[nodes.params]
+age = 1500000
+strength = 0.7
+smoothing = 0.05
+talus = 34
+detail = 0.3
+edge = "outlets"
+
+[[nodes]]
+id = 21
+type = "thermal_erode"
+pos = [1600.0, 540.0]
+
+[nodes.params]
+angle = 30
+age = 500
+rate = 0.5
+
+[[nodes]]
+id = 22
+type = "fractal_noise"
+pos = [1860.0, 100.0]
+
+[nodes.params]
+height = 3
+octaves = 4
+scale = 160
+seed = 31
+
+[[nodes]]
+id = 23
+type = "blend"
+pos = [1860.0, 320.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 24
+type = "rivers"
+pos = [1860.0, 540.0]
+
+[nodes.params]
+min_area = 3
+width = 14
+depth = 2
+valley = 0.2
+fill = 0.9
+lake_depth = 2
+
+[[nodes]]
+id = 25
+type = "surface_colour"
+pos = [2120.0, 100.0]
 
 [nodes.params]
 biome = "temperate"
 snow_line = 9000
-variation = 1.0
+variation = 1
 
 [[wires]]
 [wires.from]
@@ -152,23 +266,23 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 3
+node = 4
 pin = 0
 [wires.to]
-node = 5
+node = 6
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 4
+node = 5
 pin = 0
 [wires.to]
-node = 5
+node = 6
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 5
+node = 3
 pin = 0
 [wires.to]
 node = 7
@@ -184,34 +298,26 @@ pin = 1
 
 [[wires]]
 [wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 10
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 10
+pin = 1
+
+[[wires]]
+[wires.from]
 node = 7
 pin = 0
 [wires.to]
-node = 8
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 8
-pin = 0
-[wires.to]
-node = 9
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 9
-pin = 0
-[wires.to]
 node = 11
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 11
-pin = 0
-[wires.to]
-node = 12
 pin = 0
 
 [[wires]]
@@ -224,24 +330,152 @@ pin = 1
 
 [[wires]]
 [wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 13
+pin = 0
+
+[[wires]]
+[wires.from]
 node = 12
 pin = 0
 [wires.to]
 node = 13
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 0
+[wires.to]
+node = 14
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 9
-pin = 1
+node = 14
+pin = 0
 [wires.to]
-node = 13
+node = 15
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 14
+pin = 0
+[wires.to]
+node = 16
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 15
+pin = 0
+[wires.to]
+node = 16
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 9
-pin = 3
+node = 17
+pin = 0
 [wires.to]
-node = 13
+node = 19
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 18
+pin = 0
+[wires.to]
+node = 19
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 19
+pin = 0
+[wires.to]
+node = 20
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 16
+pin = 0
+[wires.to]
+node = 20
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 16
+pin = 1
+[wires.to]
+node = 20
 pin = 2
+
+[[wires]]
+[wires.from]
+node = 20
+pin = 0
+[wires.to]
+node = 21
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 21
+pin = 0
+[wires.to]
+node = 23
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 22
+pin = 0
+[wires.to]
+node = 23
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 23
+pin = 0
+[wires.to]
+node = 24
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 24
+pin = 0
+[wires.to]
+node = 25
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 20
+pin = 1
+[wires.to]
+node = 25
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 21
+pin = 1
+[wires.to]
+node = 25
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 20
+pin = 2
+[wires.to]
+node = 25
+pin = 3

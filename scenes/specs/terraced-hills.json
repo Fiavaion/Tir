@@ -11,14 +11,14 @@
  "sun": {
   "altitude": 22,
   "azimuth": 250,
-  "haze": 1.0
+  "haze": 1
  },
  "nodes": {
   "noise": [
    "fractal_noise",
    {
     "scale": 750,
-    "height": 460,
+    "height": 900,
     "octaves": 4,
     "seed": 12
    }
@@ -30,22 +30,47 @@
     "scale": 700
    }
   ],
+  "shape": [
+   "remap",
+   {
+    "low": 0,
+    "high": 1000,
+    "curve": 1.6,
+    "keep_range": true
+   }
+  ],
+  "uplift": [
+   "uplift",
+   {
+    "rate": 1500,
+    "hardness": 0.5
+   }
+  ],
   "erosion": [
-   "erosion",
+   "landscape_erosion",
    {
     "age": 60000,
-    "strength": 0.4,
-    "smoothing": 0.5,
-    "talus": 35,
-    "deposition": 0.5,
-    "detail": 0.6
+    "strength": 0.8,
+    "smoothing": 0.05,
+    "talus": 36,
+    "detail": 0.2,
+    "edge": "outlets",
+    "cell": 30
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 36,
+    "age": 300,
+    "rate": 0.5
    }
   ],
   "terrace": [
    "terrace",
    {
     "step": 9,
-    "sharpness": 0.6,
+    "sharpness": 0.45,
     "min_slope": 6
    }
   ],
@@ -53,11 +78,11 @@
    "rivers",
    {
     "min_area": 0.4,
-    "width": 10,
-    "depth": 3,
+    "width": 8,
+    "depth": 2,
     "valley": 0.2,
     "fill": 0.85,
-    "lake_depth": 4.0
+    "lake_depth": 4
    }
   ],
   "colour": [
@@ -77,9 +102,57 @@
    0
   ],
   [
+   "warp",
+   0,
+   "shape",
+   0
+  ],
+  [
+   "shape",
+   0,
+   "uplift",
+   0
+  ],
+  [
+   "shape",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "uplift",
+   0,
+   "erosion",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "erosion",
+   2
+  ],
+  [
    "erosion",
    0,
+   "scree",
+   0
+  ],
+  [
+   "scree",
+   0,
    "terrace",
+   0
+  ],
+  [
+   "terrace",
+   0,
+   "stream",
+   0
+  ],
+  [
+   "stream",
+   0,
+   "colour",
    0
   ],
   [
@@ -89,37 +162,25 @@
    1
   ],
   [
-   "erosion",
-   3,
+   "scree",
+   1,
    "colour",
    2
   ],
   [
-   "terrace",
-   0,
-   "stream",
-   0
-  ],
-  [
    "erosion",
-   0,
+   2,
    "colour",
-   0
-  ],
-  [
-   "warp",
-   0,
-   "erosion",
-   0
+   3
   ]
  ]
 ,
  "promoted": [
   {"node": "terrace", "param": "step", "label": "Step height", "min": 3, "max": 30, "unit": "Metres", "help": "Height of each terrace step."},
-  {"node": "noise", "param": "height", "label": "Hill height", "min": 150, "max": 800, "unit": "Metres", "help": "Height from the valley floors to the hilltops."},
+  {"node": "noise", "param": "height", "label": "Hill height", "min": 300, "max": 1500, "unit": "Metres", "help": "Height from the valley floors to the hilltops."},
   {"node": "terrace", "param": "min_slope", "label": "Flattest terraced slope", "min": 0, "max": 30, "unit": "Degrees", "help": "Ground gentler than this is left without terraces."},
   {"node": "erosion", "param": "age", "label": "Erosion age", "min": 20000, "max": 200000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
   {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Terraced Hills: steps made by people", "steps": [
-  {"kind": "predict", "prompt": "These terraces were made by farmers, cut along the contours so that rice fields hold water and the soil stays put. Each step is 9 m high. What will happen if the hills are made steeper (Height 800 on Fractal Noise)?", "options": ["The terraces get wider", "The terraces disappear", "The terraces get narrower, because the same height is climbed in a shorter distance"], "answer": 2, "explain": "On steep hills farmers build narrow terraces with tall walls; on gentle ones the fields are wide.", "set": ["noise", "height", 800]},
+  {"kind": "predict", "prompt": "These terraces were made by farmers, cut along the contours so that rice fields hold water and the soil stays put. Each step is 9 m high. What will happen if the hills are made steeper (Height 1400 on Fractal Noise)?", "options": ["The terraces get wider", "The terraces disappear", "The terraces get narrower, because the same height is climbed in a shorter distance"], "answer": 2, "explain": "On steep hills farmers build narrow terraces with tall walls; on gentle ones the fields are wide.", "set": ["noise", "height", 1400]},
   {"kind": "modify", "prompt": "Make each step 15 m high or more and see the terraces widen.", "hints": ["Step height is the Step on the Terrace node."], "check": ["terrace", "step", 15, null], "solution": 15}]}}

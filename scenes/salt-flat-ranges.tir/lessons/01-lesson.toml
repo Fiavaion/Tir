@@ -13,7 +13,7 @@ explain = "In a dry basin with no outlet, water evaporates and leaves its salt b
 
 [steps.action]
 op = "set_bypass"
-node = 7
+node = 12
 old = false
 new = true
 
@@ -21,7 +21,7 @@ new = true
 kind = "modify"
 prompt = "Streams from the ranges drop their gravel where they reach the basin, building fans. Give them longer: Erosion age 300 000 years or more."
 hints = [
-    "Erosion age is the Age on the Erosion node.",
+    "Erosion age is the Duration on the Landscape Erosion node.",
 ]
 
 [steps.check]

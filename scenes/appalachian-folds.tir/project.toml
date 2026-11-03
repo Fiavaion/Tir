@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "Long parallel forested ridges and valleys, like the folded Appalachians: three even ridges running diagonally across the land, cut by water gaps."
+description = "Long parallel forested ridges and valleys, like the folded Appalachians: folds of different height and width, some dying out along their length, worn into hard-rock ridges and cut by water gaps."
 grade = "scene"
 
 [extent]

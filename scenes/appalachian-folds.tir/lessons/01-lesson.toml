@@ -13,7 +13,7 @@ explain = "The folds formed when continents collided and squeezed the rock uneve
 
 [steps.action]
 op = "set_bypass"
-node = 8
+node = 14
 old = false
 new = true
 
@@ -21,12 +21,12 @@ new = true
 kind = "predict"
 prompt = "What will happen if you bypass the middle Ridge Line?"
 options = [
-    "All three ridges vanish",
+    "All the ridges vanish",
     "The valleys flood",
     "The middle ridge goes and one wide valley opens between the other two",
 ]
 answer = 2
-explain = "Each Ridge Line is one band of hard rock. Rivers follow the soft valleys between the bands, so the main streams run parallel to the ridges."
+explain = "Each Ridge Line is one fold, and Strata turns its layers into hard and soft bands. Rivers follow the soft bands, so most streams run parallel to the ridges; only the big ones cut across in water gaps."
 
 [steps.action]
 op = "set_bypass"
@@ -36,17 +36,17 @@ new = true
 
 [[steps]]
 kind = "modify"
-prompt = "These mountains are hundreds of millions of years old and were once far higher. Wear them down further: Erosion age 600 000 years or more."
+prompt = "These mountains are hundreds of millions of years old and were once far higher. Wear them down further: Erosion age 2 500 000 years or more."
 hints = [
-    "Erosion age is the Age on the Erosion node.",
+    "Erosion age is the Duration on the Landscape Erosion node.",
 ]
 
 [steps.check]
-node = 9
+node = 20
 param = "age"
-min = 600000.0
+min = 2500000.0
 
 [steps.solution]
-node = 9
+node = 20
 param = "age"
-value = 650000.0
+value = 2500000.0

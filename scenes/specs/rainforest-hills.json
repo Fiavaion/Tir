@@ -18,7 +18,7 @@
    "fractal_noise",
    {
     "scale": 1400,
-    "height": 600,
+    "height": 1000,
     "octaves": 6,
     "roughness": 0.55,
     "seed": 19
@@ -31,21 +31,46 @@
     "scale": 1000
    }
   ],
-  "erosion": [
-   "erosion",
+  "shape": [
+   "remap",
    {
-    "age": 250000,
+    "low": 0,
+    "high": 1000,
+    "curve": 1.6,
+    "keep_range": true
+   }
+  ],
+  "uplift": [
+   "uplift",
+   {
+    "rate": 1500,
+    "hardness": 0.5
+   }
+  ],
+  "erosion": [
+   "landscape_erosion",
+   {
+    "age": 300000,
     "strength": 0.8,
-    "smoothing": 0.25,
+    "smoothing": 0.05,
     "talus": 40,
-    "deposition": 0.3,
-    "detail": 0.9
+    "detail": 0.2,
+    "edge": "outlets",
+    "cell": 30
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 40,
+    "age": 500,
+    "rate": 0.5
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 5,
+    "height": 4,
     "octaves": 4,
     "scale": 120,
     "seed": 31
@@ -62,10 +87,10 @@
    {
     "min_area": 1.2,
     "width": 12,
-    "depth": 3,
+    "depth": 2,
     "valley": 0.2,
     "fill": 0.9,
-    "lake_depth": 2.0
+    "lake_depth": 2
    }
   ],
   "colour": [
@@ -87,19 +112,43 @@
   [
    "warp",
    0,
+   "shape",
+   0
+  ],
+  [
+   "shape",
+   0,
+   "uplift",
+   0
+  ],
+  [
+   "shape",
+   0,
    "erosion",
    0
   ],
   [
+   "uplift",
+   0,
+   "erosion",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "erosion",
+   2
+  ],
+  [
    "erosion",
    0,
-   "detail",
+   "scree",
    0
   ],
   [
-   "detail",
+   "scree",
    0,
-   "rivers",
+   "detail",
    0
   ],
   [
@@ -107,6 +156,12 @@
    0,
    "detail",
    1
+  ],
+  [
+   "detail",
+   0,
+   "rivers",
+   0
   ],
   [
    "rivers",
@@ -121,10 +176,16 @@
    1
   ],
   [
-   "erosion",
-   3,
+   "scree",
+   1,
    "colour",
    2
+  ],
+  [
+   "erosion",
+   2,
+   "colour",
+   3
   ]
  ]
 ,
@@ -135,5 +196,5 @@
   {"node": "rivers", "param": "depth", "label": "River depth", "min": 1, "max": 10, "unit": "Metres", "help": "Depth of the river channels."},
   {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Rainforest Hills: heavy rain", "steps": [
-  {"kind": "modify", "prompt": "Give the rain longer: Erosion age 450 000 years or more.", "hints": ["Erosion age is the Age on the Erosion node."], "check": ["erosion", "age", 450000, null], "solution": 500000},
-  {"kind": "predict", "prompt": "What will happen if you bypass Erosion?", "options": ["The forest turns to desert", "The sharp ridges and steep valleys vanish, leaving smooth lumps", "The hills get taller"], "answer": 1, "explain": "Tropical rain falls hard and often. It runs off in many small streams that cut a dense net of steep valleys between knife-edge ridges.", "bypass": "erosion"}]}}
+  {"kind": "modify", "prompt": "Give the rain longer: Erosion age 450 000 years or more.", "hints": ["Erosion age is the Duration on the Landscape Erosion node."], "check": ["erosion", "age", 450000, null], "solution": 500000},
+  {"kind": "predict", "prompt": "What will happen if you bypass Landscape Erosion?", "options": ["The forest turns to desert", "The sharp ridges and steep valleys vanish, leaving smooth lumps", "The hills get taller"], "answer": 1, "explain": "Tropical rain falls hard and often. It runs off in many small streams that cut a dense net of steep valleys between knife-edge ridges.", "bypass": "erosion"}]}}

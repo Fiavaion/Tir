@@ -8,7 +8,7 @@ unit = "None"
 help = "Try another version of this landscape with the same settings."
 
 [[sliders]]
-node = 4
+node = 7
 param = "step"
 label = "Step height"
 min = 3.0
@@ -20,13 +20,13 @@ help = "Height of each terrace step."
 node = 1
 param = "height"
 label = "Hill height"
-min = 150.0
-max = 800.0
+min = 300.0
+max = 1500.0
 unit = "Metres"
 help = "Height from the valley floors to the hilltops."
 
 [[sliders]]
-node = 4
+node = 7
 param = "min_slope"
 label = "Flattest terraced slope"
 min = 0.0
@@ -35,7 +35,7 @@ unit = "Degrees"
 help = "Ground gentler than this is left without terraces."
 
 [[sliders]]
-node = 3
+node = 5
 param = "age"
 label = "Erosion age"
 min = 20000.0
