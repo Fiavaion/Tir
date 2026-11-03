@@ -850,19 +850,6 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
     let m1 = b.add("blend", &[("mode", e("add"))], "Add it to the main cone.");
     b.wire(cone, 0, m1, 0, "");
     b.wire(side1, 0, m1, 1, "");
-    let m2 = m1;
-    let crater = b.add_below(
-        "crater",
-        &[("depth", f(320.0)), ("rim", f(60.0)), ("radius", f(400.0))],
-        "A crater dug at the summit.",
-    );
-    let cr = b.add(
-        "blend",
-        &[("mode", e("add"))],
-        "Blend adds the crater (negative in the middle) onto the cone.",
-    );
-    b.wire(m2, 0, cr, 0, "");
-    b.wire(crater, 0, cr, 1, "");
     let rough = b.add_below(
         "ridged_noise",
         &[
@@ -878,7 +865,7 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
         &[("mode", e("add")), ("amount", f(0.7))],
         "Blend the ribs onto the volcano.",
     );
-    b.wire(cr, 0, rg, 0, "");
+    b.wire(m1, 0, rg, 0, "");
     b.wire(rough, 0, rg, 1, "");
     let warp = b.add(
         "warp",
@@ -891,9 +878,13 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
     );
     b.wire(rg, 0, warp, 0, "");
     let apron = b.add_below(
-        "dome",
-        &[("height", f(260.0)), ("radius", f(3600.0))],
-        "A wide low dome under everything: the coastal plain where people would live.",
+        "mountain",
+        &[
+            ("height", f(260.0)),
+            ("radius", f(3600.0)),
+            ("sharpness", f(0.0)),
+        ],
+        "A wide low rise under everything: the apron of lava and ash that makes the coastal plain where people would live.",
     );
     let ap = b.add("blend", &[("mode", e("add"))], "");
     b.wire(warp, 0, ap, 0, "");
@@ -906,54 +897,84 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
     let sink = b.add("blend", &[("mode", e("add"))], "");
     b.wire(ap, 0, sink, 0, "");
     b.wire(sea, 0, sink, 1, "");
-    let floor = b.add_below(
-        "fractal_noise",
-        &[
-            ("scale", f(1500.0)),
-            ("height", f(60.0)),
-            ("octaves", ParamValue::Int(3)),
-            ("seed", ParamValue::Int(8)),
-        ],
-        "The sea floor: shallow noise.",
+    let uplift = b.add_below(
+        "uplift",
+        &[("rate", f(400.0)), ("hardness", f(0.5))],
+        "Uplift: new lava keeps building the island, fastest at the summit.",
     );
-    let floor2 = b.add(
-        "remap",
-        &[("low", f(-90.0)), ("high", f(-15.0)), ("curve", f(1.0))],
-        "Remap keeps the sea floor between 90 m and 15 m deep: a shelf.",
-    );
-    b.wire(floor, 0, floor2, 0, "");
-    let land = b.add(
-        "blend",
-        &[("mode", e("max"))],
-        "Max keeps whichever is higher: island or sea floor.",
-    );
-    b.wire(sink, 0, land, 0, "");
-    b.wire(floor2, 0, land, 1, "");
+    b.wire(sink, 0, uplift, 0, "");
     let erosion = b.add(
-        "erosion",
+        "landscape_erosion",
         &[
-            ("age", f(100000.0)),
-            ("strength", f(0.8)),
-            ("smoothing", f(0.05)),
-            ("talus", f(32.0)),
-            ("deposition", f(0.5)),
-            ("detail", f(0.8)),
+            ("age", f(150000.0)),
+            ("strength", f(0.6)),
+            ("smoothing", f(0.2)),
+            ("talus", f(34.0)),
+            ("detail", f(0.25)),
+            ("edge", e("lowered")),
         ],
-        "Rain carves radial gullies down the flanks and spreads fans on the coastal plain.",
+        "Landscape Erosion: rain carves radial gullies down the flanks and spreads fans on the coastal plain.",
     );
-    b.wire(land, 0, erosion, 0, "");
-    let (_, blend) = fine_detail(b, erosion, 160.0, 7.0);
-    colour_from(
-        b,
-        erosion,
-        erosion,
-        "volcanic",
-        9000.0,
-        0.0,
+    b.wire(sink, 0, erosion, 0, "");
+    b.wire(uplift, 0, erosion, 1, "");
+    b.wire(uplift, 1, erosion, 2, "");
+    let crater = b.add_below(
+        "crater",
+        &[
+            ("depth", f(320.0)),
+            ("rim", f(60.0)),
+            ("radius", f(400.0)),
+            ("variation", f(0.3)),
+        ],
+        "A crater at the summit, younger than the gullies: the volcano is still active.",
+    );
+    let cr = b.add(
+        "blend",
+        &[("mode", e("add"))],
+        "Blend adds the crater (negative in the middle) onto the worn cone.",
+    );
+    b.wire(erosion, 0, cr, 0, "");
+    b.wire(crater, 0, cr, 1, "");
+    let scree = b.add(
+        "thermal_erode",
+        &[("angle", f(34.0)), ("age", f(600.0)), ("rate", f(0.5))],
+        "Thermal Erode: loose rock slides off the crater walls and settles as scree.",
+    );
+    b.wire(cr, 0, scree, 0, "");
+    let (_, blend) = fine_detail(b, scree, 60.0, 6.0);
+    let rivers = b.add(
+        "rivers",
+        &[
+            ("min_area", f(1.5)),
+            ("width", f(10.0)),
+            ("depth", f(1.5)),
+            ("valley", f(0.15)),
+            ("fill", f(0.8)),
+            ("lake_depth", f(0.0)),
+        ],
+        "Narrow streams run down the gullies. Rivers goes last, after every node that changes the height.",
+    );
+    b.wire(blend, 0, rivers, 0, "");
+    let colour = b.add(
+        "surface_colour",
+        &[
+            ("biome", e("volcanic")),
+            ("snow_line", f(9000.0)),
+            ("sea_level", f(0.0)),
+        ],
         "Green lowlands, dark rock up the cone, sand where the land meets the sea.",
     );
+    b.wire(rivers, 0, colour, 0, "");
+    b.wire(erosion, 1, colour, 1, "The flow map darkens the gullies.");
+    b.wire(
+        scree,
+        1,
+        colour,
+        2,
+        "The scree map lightens loose rock below the crater rim.",
+    );
     b.output(
-        blend,
+        rivers,
         "Turn on Water at 0 m in the viewport to see the sea.",
     );
     b.promote(
@@ -1012,14 +1033,14 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
                         bypass(crater),
                     ),
                     predict(
-                        "What will happen if you bypass the Dome?",
+                        "What will happen if you bypass the wide, low Mountain under the island (the apron)?",
                         &[
                             "The coastal plain drops under the sea and the island shrinks to the cone",
                             "The volcano gets taller",
                             "The crater fills in",
                         ],
                         0,
-                        "The dome is the low apron that holds the lowlands above sea level.",
+                        "The apron holds the lowlands above sea level.",
                         bypass(apron),
                     ),
                 ],
@@ -1043,7 +1064,7 @@ fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
                     ),
                     modify(
                         "Rain for longer: 200 000 years or more.",
-                        &["Rain is the Age on Erosion."],
+                        &["Rain is the Duration on Landscape Erosion."],
                         param_check(erosion, "age", Some(200000.0), None),
                         Solution {
                             node: erosion,

@@ -8,12 +8,12 @@ hints = [
 ]
 
 [steps.check]
-node = 2
+node = 7
 param = "radius"
 min = 2000.0
 
 [steps.solution]
-node = 2
+node = 7
 param = "radius"
 value = 2100.0
 
@@ -25,12 +25,12 @@ hints = [
 ]
 
 [steps.check]
-node = 4
+node = 9
 param = "height"
 min = 450.0
 
 [steps.solution]
-node = 4
+node = 9
 param = "height"
 value = 480.0
 
@@ -47,6 +47,6 @@ explain = "The Crater node is the collapse. Without it the volcano keeps its pea
 
 [steps.action]
 op = "set_bypass"
-node = 2
+node = 7
 old = false
 new = true

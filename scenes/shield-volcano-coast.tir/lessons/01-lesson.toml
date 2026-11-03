@@ -2,7 +2,7 @@ title = "Shield Volcano Coast: runny lava, heavy rain"
 
 [[steps]]
 kind = "predict"
-prompt = "What will happen if the rain works for 400 000 years instead of 80 000 (Age on Erosion)?"
+prompt = "What will happen if the rain works for 400 000 years instead of 150 000 (Duration on Landscape Erosion)?"
 options = [
     "The volcano grows taller",
     "The coast becomes a beach all round",
@@ -13,16 +13,16 @@ explain = "In Hawaii the old island of Kauai is cut by deep valleys, while the y
 
 [steps.action]
 op = "set_param"
-node = 9
+node = 10
 name = "age"
-old = 80000
+old = 150000
 new = 400000.0
 
 [[steps]]
 kind = "modify"
 prompt = "Shield volcanoes are built of runny basalt lava that flows a long way before it sets, so they are broad and gentle. Make the volcano wider: Volcano radius 5500 m or more."
 hints = [
-    "Volcano radius is the Radius on the Dome node.",
+    "Volcano radius is the Radius on the big Mountain node.",
 ]
 
 [steps.check]

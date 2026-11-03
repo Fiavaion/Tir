@@ -1,5 +1,5 @@
 [[sliders]]
-node = 6
+node = 2
 param = "seed"
 label = "Pattern"
 min = 1.0
@@ -17,7 +17,7 @@ unit = "Metres"
 help = "Height of the volcano before its summit collapsed."
 
 [[sliders]]
-node = 2
+node = 7
 param = "depth"
 label = "Caldera depth"
 min = 200.0
@@ -26,7 +26,7 @@ unit = "Metres"
 help = "How far the summit fell in."
 
 [[sliders]]
-node = 2
+node = 7
 param = "radius"
 label = "Caldera radius"
 min = 600.0
@@ -35,7 +35,7 @@ unit = "Metres"
 help = "Size of the collapsed bowl, from its centre to the rim."
 
 [[sliders]]
-node = 4
+node = 9
 param = "height"
 label = "Resurgent dome"
 min = 0.0
@@ -44,7 +44,7 @@ unit = "Metres"
 help = "A small cone pushed up inside the caldera by new magma."
 
 [[sliders]]
-node = 9
+node = 6
 param = "age"
 label = "Erosion age"
 min = 10000.0

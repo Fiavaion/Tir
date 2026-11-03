@@ -1,19 +1,250 @@
-{"name": "Caldera", "description": "A collapsed volcano: a broad cone with a wide flat-floored caldera, a small resurgent cone inside it, radial gullies down the outer flanks, dark volcanic ground.",
- "extent": 9000, "output": "detail", "camera": {"pitch": 28, "yaw": 30, "distance": 0.9},
+{
+ "name": "Caldera",
+ "description": "A collapsed volcano: a broad cone with a wide flat-floored caldera, a small resurgent cone inside it, radial gullies down the outer flanks, dark volcanic ground.",
+ "extent": 9000,
+ "output": "streams",
+ "camera": {
+  "pitch": 28,
+  "yaw": 30,
+  "distance": 0.9
+ },
  "nodes": {
-  "cone": ["mountain", {"height": 1700, "radius": 4200, "sharpness": 0.4}],
-  "caldera": ["crater", {"depth": 700, "radius": 1500, "rim": 120}],
-  "sum": ["blend", {"mode": "add"}],
-  "inner": ["mountain", {"height": 260, "radius": 500, "sharpness": 0.5, "x": 47, "y": 52}],
-  "sum2": ["blend", {"mode": "add"}],
-  "ribs": ["ridged_noise", {"scale": 800, "height": 260, "octaves": 5, "seed": 4}],
-  "sum3": ["blend", {"mode": "add", "amount": 0.7}],
-  "warp": ["warp", {"strength": 350, "scale": 2600, "octaves": 2}],
-  "erosion": ["erosion", {"age": 40000, "strength": 0.8, "smoothing": 0.05, "talus": 33, "deposition": 0.5, "detail": 0.8}],
-  "fine": ["fractal_noise", {"height": 7, "octaves": 4, "scale": 160, "seed": 31}],
-  "detail": ["blend", {"mode": "add"}],
-  "colour": ["surface_colour", {"biome": "volcanic", "snow_line": 9000, "variation": 1.0}]},
- "wires": [["cone",0,"sum",0],["caldera",0,"sum",1],["sum",0,"sum2",0],["inner",0,"sum2",1],["sum2",0,"sum3",0],["ribs",0,"sum3",1],["sum3",0,"warp",0],["warp",0,"erosion",0],["erosion",0,"detail",0],["fine",0,"detail",1],["detail",0,"colour",0],["erosion",1,"colour",1],["erosion",3,"colour",2]],
+  "cone": [
+   "mountain",
+   {
+    "height": 1700,
+    "radius": 4200,
+    "sharpness": 0.4
+   }
+  ],
+  "ribs": [
+   "ridged_noise",
+   {
+    "scale": 800,
+    "height": 260,
+    "octaves": 5,
+    "seed": 4
+   }
+  ],
+  "sum3": [
+   "blend",
+   {
+    "mode": "add",
+    "amount": 0.7
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 350,
+    "scale": 2600,
+    "octaves": 2
+   }
+  ],
+  "uplift": [
+   "uplift",
+   {
+    "rate": 400,
+    "hardness": 0.5
+   }
+  ],
+  "erosion": [
+   "landscape_erosion",
+   {
+    "age": 80000,
+    "strength": 0.6,
+    "smoothing": 0.2,
+    "talus": 34,
+    "detail": 0.25,
+    "edge": "lowered"
+   }
+  ],
+  "caldera": [
+   "crater",
+   {
+    "depth": 700,
+    "radius": 1500,
+    "rim": 120,
+    "variation": 0.3,
+    "complexity": 0
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "inner": [
+   "mountain",
+   {
+    "height": 260,
+    "radius": 500,
+    "sharpness": 0.5,
+    "x": 47,
+    "y": 52
+   }
+  ],
+  "sum2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 36,
+    "age": 600,
+    "rate": 0.5
+   }
+  ],
+  "fine": [
+   "fractal_noise",
+   {
+    "height": 6,
+    "octaves": 4,
+    "scale": 60,
+    "seed": 31
+   }
+  ],
+  "detail": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "streams": [
+   "rivers",
+   {
+    "min_area": 1.5,
+    "width": 10,
+    "depth": 1.5,
+    "valley": 0.15,
+    "fill": 0.8,
+    "lake_depth": 0
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "volcanic",
+    "snow_line": 9000,
+    "variation": 1
+   }
+  ]
+ },
+ "wires": [
+  [
+   "cone",
+   0,
+   "sum",
+   0
+  ],
+  [
+   "caldera",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "sum3",
+   0
+  ],
+  [
+   "ribs",
+   0,
+   "sum3",
+   1
+  ],
+  [
+   "sum3",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "uplift",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "uplift",
+   0,
+   "erosion",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "erosion",
+   2
+  ],
+  [
+   "erosion",
+   0,
+   "sum2",
+   0
+  ],
+  [
+   "inner",
+   0,
+   "sum2",
+   1
+  ],
+  [
+   "sum2",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "scree",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "streams",
+   0
+  ],
+  [
+   "streams",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "scree",
+   1,
+   "colour",
+   2
+  ]
+ ]
+,
  "promoted": [
   {"node": "cone", "param": "height", "label": "Volcano height", "min": 800, "max": 3000, "unit": "Metres", "help": "Height of the volcano before its summit collapsed."},
   {"node": "caldera", "param": "depth", "label": "Caldera depth", "min": 200, "max": 1200, "unit": "Metres", "help": "How far the summit fell in."},

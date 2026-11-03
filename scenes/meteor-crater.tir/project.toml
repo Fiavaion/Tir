@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A single fresh impact crater in a flat desert: a deep bowl with a raised, broken rim and a skirt of ejecta, gullies down the inner walls."
+description = "A single fresh impact crater in a flat desert: a deep bowl with a raised, broken rim and a skirt of ejecta on a plain worn into shallow gullies."
 grade = "scene"
 
 [extent]

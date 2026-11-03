@@ -1,6 +1,6 @@
 {
  "name": "Meteor Crater",
- "description": "A single fresh impact crater in a flat desert: a deep bowl with a raised, broken rim and a skirt of ejecta, gullies down the inner walls.",
+ "description": "A single fresh impact crater in a flat desert: a deep bowl with a raised, broken rim and a skirt of ejecta on a plain worn into shallow gullies.",
  "extent": 5000,
  "output": "detail",
  "camera": {
@@ -28,7 +28,9 @@
    {
     "depth": 220,
     "rim": 60,
-    "radius": 700
+    "radius": 700,
+    "variation": 0.3,
+    "complexity": 0
    }
   ],
   "sum": [
@@ -42,7 +44,7 @@
    {
     "scale": 500,
     "height": 40,
-    "octaves": 4,
+    "octaves": 6,
     "seed": 9
    }
   ],
@@ -62,14 +64,22 @@
    }
   ],
   "erosion": [
-   "erosion",
+   "landscape_erosion",
    {
-    "age": 20000,
-    "strength": 0.6,
-    "smoothing": 0.05,
+    "age": 100000,
+    "strength": 0.8,
+    "smoothing": 0.2,
     "talus": 36,
-    "deposition": 0.4,
-    "detail": 0.7
+    "detail": 0.3,
+    "edge": "lowered"
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 30,
+    "age": 3000,
+    "rate": 0.5
    }
   ],
   "fine": [
@@ -100,18 +110,6 @@
   [
    "plain",
    0,
-   "sum",
-   0
-  ],
-  [
-   "crater",
-   0,
-   "sum",
-   1
-  ],
-  [
-   "sum",
-   0,
    "sum2",
    0
   ],
@@ -136,6 +134,24 @@
   [
    "erosion",
    0,
+   "sum",
+   0
+  ],
+  [
+   "crater",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "scree",
+   0,
    "detail",
    0
   ],
@@ -158,8 +174,8 @@
    1
   ],
   [
-   "erosion",
-   3,
+   "scree",
+   1,
    "colour",
    2
   ]
@@ -169,7 +185,7 @@
   {"node": "crater", "param": "radius", "label": "Crater radius", "min": 300, "max": 1500, "unit": "Metres", "help": "Size of the crater, from its centre to the rim."},
   {"node": "crater", "param": "depth", "label": "Crater depth", "min": 50, "max": 500, "unit": "Metres", "help": "Depth of the bowl."},
   {"node": "crater", "param": "rim", "label": "Rim height", "min": 0, "max": 150, "unit": "Metres", "help": "How high the rim stands above the plain."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 0, "max": 200000, "unit": "Years", "help": "How long rain has worn the crater since the impact."},
+  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 0, "max": 200000, "unit": "Years", "help": "How long rain wore the desert plain before the impact."},
   {"node": "ejecta", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Meteor Crater: an impact in the desert", "steps": [
   {"kind": "predict", "prompt": "What will happen if you bypass the Ridged Noise around the crater?", "options": ["The crater fills in", "The rough blanket of rock thrown out around the crater disappears", "The rim gets higher"], "answer": 1, "explain": "An impact blasts rock out of the bowl and drops it as a hummocky blanket around the crater. The rim itself is bedrock bent up and folded back by the blast.", "bypass": "ejecta"},

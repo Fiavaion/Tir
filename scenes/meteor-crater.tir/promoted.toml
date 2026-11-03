@@ -41,4 +41,4 @@ label = "Erosion age"
 min = 0.0
 max = 200000.0
 unit = "Years"
-help = "How long rain has worn the crater since the impact."
+help = "How long rain wore the desert plain before the impact."

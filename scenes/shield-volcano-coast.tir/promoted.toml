@@ -35,7 +35,7 @@ unit = "Metres"
 help = "The level the island is built on. Lower means it has sunk further into the sea."
 
 [[sliders]]
-node = 9
+node = 10
 param = "age"
 label = "Erosion age"
 min = 20000.0

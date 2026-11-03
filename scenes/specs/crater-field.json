@@ -25,7 +25,10 @@
     "rim": 140,
     "radius": 1500,
     "x": 38,
-    "y": 58
+    "y": 58,
+    "variation": 0.5,
+    "seed": 1,
+    "complexity": 0.7
    }
   ],
   "s1": [
@@ -41,7 +44,10 @@
     "rim": 90,
     "radius": 800,
     "x": 70,
-    "y": 30
+    "y": 30,
+    "variation": 0.5,
+    "seed": 2,
+    "complexity": 0.35
    }
   ],
   "s2": [
@@ -57,7 +63,10 @@
     "rim": 60,
     "radius": 450,
     "x": 62,
-    "y": 72
+    "y": 72,
+    "variation": 0.5,
+    "seed": 3,
+    "complexity": 0
    }
   ],
   "s3": [
@@ -73,7 +82,10 @@
     "rim": 40,
     "radius": 300,
     "x": 22,
-    "y": 25
+    "y": 25,
+    "variation": 0.5,
+    "seed": 4,
+    "complexity": 0
    }
   ],
   "s4": [
@@ -89,7 +101,10 @@
     "rim": 30,
     "radius": 220,
     "x": 48,
-    "y": 40
+    "y": 40,
+    "variation": 0.5,
+    "seed": 5,
+    "complexity": 0
    }
   ],
   "s5": [
@@ -104,7 +119,7 @@
     "scale": 500,
     "height": 15,
     "mode": "inverted",
-    "jitter": 1.0,
+    "jitter": 1,
     "seed": 6
    }
   ],
@@ -114,12 +129,27 @@
     "mode": "add"
    }
   ],
+  "ejecta": [
+   "ridged_noise",
+   {
+    "scale": 300,
+    "height": 40,
+    "octaves": 7,
+    "seed": 9
+   }
+  ],
+  "s7": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
   "settle": [
    "thermal_erode",
    {
-    "age": 400,
-    "angle": 34,
-    "rate": 0.6
+    "age": 3000,
+    "angle": 30,
+    "rate": 0.3
    }
   ],
   "colour": [
@@ -206,6 +236,18 @@
   ],
   [
    "s6",
+   0,
+   "s7",
+   0
+  ],
+  [
+   "ejecta",
+   0,
+   "s7",
+   1
+  ],
+  [
+   "s7",
    0,
    "settle",
    0

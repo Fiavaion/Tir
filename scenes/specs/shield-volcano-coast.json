@@ -2,7 +2,7 @@
  "name": "Shield Volcano Coast",
  "description": "A broad, gently sloping shield volcano meeting the sea, its flanks scored by deep radial gullies, black rock and green ridges, a rough coast.",
  "extent": 9000,
- "output": "detail",
+ "output": "streams",
  "camera": {
   "pitch": 20,
   "yaw": 120,
@@ -11,14 +11,15 @@
  "sun": {
   "altitude": 32,
   "azimuth": 300,
-  "haze": 1.0
+  "haze": 1
  },
  "nodes": {
   "shield": [
-   "dome",
+   "mountain",
    {
     "height": 950,
-    "radius": 4200
+    "radius": 4200,
+    "sharpness": 0.3
    }
   ],
   "ribs": [
@@ -70,23 +71,39 @@
     "octaves": 2
    }
   ],
-  "erosion": [
-   "erosion",
+  "uplift": [
+   "uplift",
    {
-    "age": 80000,
-    "strength": 1.0,
-    "smoothing": 0.08,
+    "rate": 400,
+    "hardness": 0.5
+   }
+  ],
+  "erosion": [
+   "landscape_erosion",
+   {
+    "age": 150000,
+    "strength": 0.6,
+    "smoothing": 0.2,
     "talus": 34,
-    "deposition": 0.4,
-    "detail": 0.8
+    "detail": 0.25,
+    "edge": "lowered",
+    "cell": 40
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 34,
+    "age": 300,
+    "rate": 0.5
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 7,
+    "height": 6,
     "octaves": 4,
-    "scale": 160,
+    "scale": 60,
     "seed": 31
    }
   ],
@@ -94,6 +111,17 @@
    "blend",
    {
     "mode": "add"
+   }
+  ],
+  "streams": [
+   "rivers",
+   {
+    "min_area": 1.5,
+    "width": 10,
+    "depth": 1.5,
+    "valley": 0.15,
+    "fill": 0.8,
+    "lake_depth": 0
    }
   ],
   "sea": [
@@ -108,7 +136,7 @@
    {
     "biome": "volcanic",
     "snow_line": 9000,
-    "variation": 1.0,
+    "variation": 1,
     "sea_level": 0
    }
   ]
@@ -139,48 +167,6 @@
    1
   ],
   [
-   "warp",
-   0,
-   "erosion",
-   0
-  ],
-  [
-   "erosion",
-   0,
-   "detail",
-   0
-  ],
-  [
-   "fine",
-   0,
-   "detail",
-   1
-  ],
-  [
-   "detail",
-   0,
-   "sea",
-   0
-  ],
-  [
-   "detail",
-   0,
-   "colour",
-   0
-  ],
-  [
-   "erosion",
-   1,
-   "colour",
-   1
-  ],
-  [
-   "erosion",
-   3,
-   "colour",
-   2
-  ],
-  [
    "sum2",
    0,
    "sum3",
@@ -197,6 +183,84 @@
    0,
    "warp",
    0
+  ],
+  [
+   "warp",
+   0,
+   "uplift",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "uplift",
+   0,
+   "erosion",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "erosion",
+   2
+  ],
+  [
+   "erosion",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "scree",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "fine",
+   0,
+   "detail",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "streams",
+   0
+  ],
+  [
+   "streams",
+   0,
+   "sea",
+   0
+  ],
+  [
+   "streams",
+   1,
+   "sea",
+   1
+  ],
+  [
+   "streams",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "erosion",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "scree",
+   1,
+   "colour",
+   2
   ]
  ]
 ,
@@ -207,5 +271,5 @@
   {"node": "erosion", "param": "age", "label": "Erosion age", "min": 20000, "max": 400000, "unit": "Years", "help": "How long rain has cut valleys into the flanks."},
   {"node": "ribs", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
  "lesson": {"title": "Shield Volcano Coast: runny lava, heavy rain", "steps": [
-  {"kind": "predict", "prompt": "What will happen if the rain works for 400 000 years instead of 80 000 (Age on Erosion)?", "options": ["The volcano grows taller", "The coast becomes a beach all round", "Rain cuts deeper, wider valleys into the flanks"], "answer": 2, "explain": "In Hawaii the old island of Kauai is cut by deep valleys, while the young Big Island is still smooth. Rain needs time.", "set": ["erosion", "age", 400000]},
-  {"kind": "modify", "prompt": "Shield volcanoes are built of runny basalt lava that flows a long way before it sets, so they are broad and gentle. Make the volcano wider: Volcano radius 5500 m or more.", "hints": ["Volcano radius is the Radius on the Dome node."], "check": ["shield", "radius", 5500, null], "solution": 5600}]}}
+  {"kind": "predict", "prompt": "What will happen if the rain works for 400 000 years instead of 150 000 (Duration on Landscape Erosion)?", "options": ["The volcano grows taller", "The coast becomes a beach all round", "Rain cuts deeper, wider valleys into the flanks"], "answer": 2, "explain": "In Hawaii the old island of Kauai is cut by deep valleys, while the young Big Island is still smooth. Rain needs time.", "set": ["erosion", "age", 400000]},
+  {"kind": "modify", "prompt": "Shield volcanoes are built of runny basalt lava that flows a long way before it sets, so they are broad and gentle. Make the volcano wider: Volcano radius 5500 m or more.", "hints": ["Volcano radius is the Radius on the big Mountain node."], "check": ["shield", "radius", 5500, null], "solution": 5600}]}}

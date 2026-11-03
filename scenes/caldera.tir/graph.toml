@@ -1,5 +1,5 @@
-next_id = 13
-output = 11
+next_id = 16
+output = 14
 
 [[nodes]]
 id = 1
@@ -13,13 +13,14 @@ sharpness = 0.4
 
 [[nodes]]
 id = 2
-type = "crater"
+type = "ridged_noise"
 pos = [40.0, 320.0]
 
 [nodes.params]
-depth = 700
-radius = 1500
-rim = 120
+scale = 800
+height = 260
+octaves = 5
+seed = 4
 
 [[nodes]]
 id = 3
@@ -28,11 +29,64 @@ pos = [40.0, 540.0]
 
 [nodes.params]
 mode = "add"
+amount = 0.7
 
 [[nodes]]
 id = 4
-type = "mountain"
+type = "warp"
 pos = [300.0, 100.0]
+
+[nodes.params]
+strength = 350
+scale = 2600
+octaves = 2
+
+[[nodes]]
+id = 5
+type = "uplift"
+pos = [300.0, 320.0]
+
+[nodes.params]
+rate = 400
+hardness = 0.5
+
+[[nodes]]
+id = 6
+type = "landscape_erosion"
+pos = [300.0, 540.0]
+
+[nodes.params]
+age = 80000
+strength = 0.6
+smoothing = 0.2
+talus = 34
+detail = 0.25
+edge = "lowered"
+
+[[nodes]]
+id = 7
+type = "crater"
+pos = [560.0, 100.0]
+
+[nodes.params]
+depth = 700
+radius = 1500
+rim = 120
+variation = 0.3
+complexity = 0
+
+[[nodes]]
+id = 8
+type = "blend"
+pos = [560.0, 320.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 9
+type = "mountain"
+pos = [560.0, 540.0]
 
 [nodes.params]
 height = 260
@@ -42,88 +96,84 @@ x = 47
 y = 52
 
 [[nodes]]
-id = 5
-type = "blend"
-pos = [300.0, 320.0]
-
-[nodes.params]
-mode = "add"
-
-[[nodes]]
-id = 6
-type = "ridged_noise"
-pos = [300.0, 540.0]
-
-[nodes.params]
-scale = 800
-height = 260
-octaves = 5
-seed = 4
-
-[[nodes]]
-id = 7
-type = "blend"
-pos = [560.0, 100.0]
-
-[nodes.params]
-mode = "add"
-amount = 0.7
-
-[[nodes]]
-id = 8
-type = "warp"
-pos = [560.0, 320.0]
-
-[nodes.params]
-strength = 350
-scale = 2600
-octaves = 2
-
-[[nodes]]
-id = 9
-type = "erosion"
-pos = [560.0, 540.0]
-
-[nodes.params]
-age = 40000
-strength = 0.8
-smoothing = 0.05
-talus = 33
-deposition = 0.5
-detail = 0.8
-
-[[nodes]]
 id = 10
-type = "fractal_noise"
+type = "blend"
 pos = [820.0, 100.0]
 
 [nodes.params]
-height = 7
-octaves = 4
-scale = 160
-seed = 31
+mode = "add"
 
 [[nodes]]
 id = 11
-type = "blend"
+type = "thermal_erode"
 pos = [820.0, 320.0]
+
+[nodes.params]
+angle = 36
+age = 600
+rate = 0.5
+
+[[nodes]]
+id = 12
+type = "fractal_noise"
+pos = [820.0, 540.0]
+
+[nodes.params]
+height = 6
+octaves = 4
+scale = 60
+seed = 31
+
+[[nodes]]
+id = 13
+type = "blend"
+pos = [1080.0, 100.0]
 
 [nodes.params]
 mode = "add"
 
 [[nodes]]
-id = 12
+id = 14
+type = "rivers"
+pos = [1080.0, 320.0]
+
+[nodes.params]
+min_area = 1.5
+width = 10
+depth = 1.5
+valley = 0.15
+fill = 0.8
+lake_depth = 0
+
+[[nodes]]
+id = 15
 type = "surface_colour"
-pos = [820.0, 540.0]
+pos = [1080.0, 540.0]
 
 [nodes.params]
 biome = "volcanic"
 snow_line = 9000
-variation = 1.0
+variation = 1
 
 [[wires]]
 [wires.from]
 node = 1
+pin = 0
+[wires.to]
+node = 8
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 8
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 8
 pin = 0
 [wires.to]
 node = 3
@@ -142,7 +192,7 @@ pin = 1
 node = 3
 pin = 0
 [wires.to]
-node = 5
+node = 4
 pin = 0
 
 [[wires]]
@@ -151,47 +201,47 @@ node = 4
 pin = 0
 [wires.to]
 node = 5
-pin = 1
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 6
+pin = 0
 
 [[wires]]
 [wires.from]
 node = 5
 pin = 0
 [wires.to]
-node = 7
-pin = 0
+node = 6
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 1
+[wires.to]
+node = 6
+pin = 2
 
 [[wires]]
 [wires.from]
 node = 6
 pin = 0
 [wires.to]
-node = 7
+node = 10
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 10
 pin = 1
-
-[[wires]]
-[wires.from]
-node = 7
-pin = 0
-[wires.to]
-node = 8
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 8
-pin = 0
-[wires.to]
-node = 9
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 9
-pin = 0
-[wires.to]
-node = 11
-pin = 0
 
 [[wires]]
 [wires.from]
@@ -199,28 +249,52 @@ node = 10
 pin = 0
 [wires.to]
 node = 11
-pin = 1
+pin = 0
 
 [[wires]]
 [wires.from]
 node = 11
 pin = 0
 [wires.to]
-node = 12
+node = 13
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 9
-pin = 1
-[wires.to]
 node = 12
+pin = 0
+[wires.to]
+node = 13
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 9
-pin = 3
+node = 13
+pin = 0
 [wires.to]
-node = 12
+node = 14
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 14
+pin = 0
+[wires.to]
+node = 15
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 1
+[wires.to]
+node = 15
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 1
+[wires.to]
+node = 15
 pin = 2
