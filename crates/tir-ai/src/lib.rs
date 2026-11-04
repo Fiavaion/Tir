@@ -820,6 +820,9 @@ pub fn library_prompt(registry: &Registry) -> String {
                 }
                 ParamKind::Seed { default } => format!("{}={default} [seed]", p.name),
                 ParamKind::Text { default } => format!("{}=\"{default}\"", p.name),
+                ParamKind::File { .. } => {
+                    format!("{}=[a file the student picks; cannot be set]", p.name)
+                }
                 ParamKind::Strokes => format!("{}=[painted by the student; cannot be set]", p.name),
                 ParamKind::Paths => format!("{}=[drawn by the student; cannot be set]", p.name),
             })
@@ -1623,8 +1626,8 @@ fn json_to_param(kind: &ParamKind, v: &serde_json::Value) -> Option<ParamValue> 
                 .map(|o| ParamValue::Enum(o.clone()))
         }),
         ParamKind::Text { .. } => v.as_str().map(|s| ParamValue::Text(s.to_string())),
-        // Painting and drawing paths are done by hand in the viewport.
-        ParamKind::Strokes | ParamKind::Paths => None,
+        // Painting, drawing paths and picking files are done by hand.
+        ParamKind::Strokes | ParamKind::Paths | ParamKind::File { .. } => None,
     }
 }
 
