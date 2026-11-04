@@ -274,7 +274,16 @@ pub(crate) fn outliner(app: &mut TirApp, ui: &mut Ui) {
                     app.show_outliner = false;
                 }
             });
-            let rows = outliner_rows(app.core.graph());
+            // The tree changes only when the project does (an edit, undo or a new project).
+            let key = (app.core.load_count, app.core.revision);
+            let rows = match &app.canvas.outliner_cache {
+                Some((k, rows)) if *k == key => rows.clone(),
+                _ => {
+                    let rows = outliner_rows(app.core.graph());
+                    app.canvas.outliner_cache = Some((key, rows.clone()));
+                    rows
+                }
+            };
             if app.core.graph().groups.is_empty() {
                 ui.label(
                     egui::RichText::new(format!(

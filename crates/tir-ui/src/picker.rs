@@ -81,8 +81,10 @@ pub struct PickerState {
     textures: HashMap<String, egui::TextureHandle>,
     decoding: Option<Decoded>,
     started: bool,
-    /// My Presets folders, rescanned each time the picker opens.
+    /// My Presets folders, rescanned on a worker each time the picker opens.
     presets: Vec<std::path::PathBuf>,
+    /// The scan of My Presets under way on a worker.
+    preset_scan: Option<Receiver<Vec<std::path::PathBuf>>>,
     preset_decoding: Option<Decoded>,
     was_open: bool,
     confirm_delete: Option<std::path::PathBuf>,
@@ -104,6 +106,7 @@ impl PickerState {
             decoding: None,
             started: false,
             presets: vec![],
+            preset_scan: None,
             preset_decoding: None,
             was_open: false,
             confirm_delete: None,
@@ -119,12 +122,16 @@ impl PickerState {
 
     /// List My Presets again and decode their pictures on a worker thread.
     fn rescan_presets(&mut self, ctx: &egui::Context) {
-        self.presets = crate::presets::scan_presets(&crate::presets::presets_root());
         self.textures.retain(|k, _| !k.starts_with(PRESET_PREFIX));
-        let dirs = self.presets.clone();
+        let (list_tx, list_rx) = channel();
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            let dirs = crate::presets::scan_presets(&crate::presets::presets_root());
+            if list_tx.send(dirs.clone()).is_err() {
+                return;
+            }
+            ctx.request_repaint();
             for d in dirs {
                 let img = std::fs::read(d.join(crate::presets::THUMB_FILE))
                     .ok()
@@ -138,6 +145,7 @@ impl PickerState {
             ctx.request_repaint();
         });
         self.preset_decoding = Some(rx);
+        self.preset_scan = Some(list_rx);
     }
 
     /// Start decoding every thumbnail on a worker thread (once).
@@ -162,6 +170,16 @@ impl PickerState {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.preset_scan {
+            match rx.try_recv() {
+                Ok(list) => {
+                    self.presets = list;
+                    self.preset_scan = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.preset_scan = None,
+            }
+        }
         if drain(&mut self.decoding, &mut self.textures, ctx) {
             self.decoding = None;
         }
