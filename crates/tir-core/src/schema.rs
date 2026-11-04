@@ -794,13 +794,13 @@ impl NodeSchema {
             if self.params[..i].iter().any(|q| q.name == p.name) {
                 out.push(format!("{}: duplicate setting name", p.name));
             }
-            if let Some(c) = &p.when {
-                if c.param == p.name || self.param_schema(&c.param).is_none() {
-                    out.push(format!(
-                        "{}: condition on unknown setting {}",
-                        p.name, c.param
-                    ));
-                }
+            if let Some(c) = &p.when
+                && (c.param == p.name || self.param_schema(&c.param).is_none())
+            {
+                out.push(format!(
+                    "{}: condition on unknown setting {}",
+                    p.name, c.param
+                ));
             }
         }
         out.into_iter()
