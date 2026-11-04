@@ -22,12 +22,20 @@ fn hash01(mut x: u32) -> f32 {
     (x >> 8) as f32 / 16_777_216.0
 }
 
+/// Size of the wobble in the layer boundaries, in metres: benches undulate over about this
+/// distance, so it reads the same at every resolution.
+const WOBBLE_SCALE_M: f32 = 90.0;
+
+/// Most layers a Strata node makes. A 9 km range of 2 m layers is about 4500, so this is far
+/// past any real terrain and only stops an infinite or absurd height range from looping.
+const MAX_LAYERS: usize = 65_536;
+
 /// Layer boundaries from `lo` upwards, each layer `thickness` × (1 ± variation).
 fn boundaries(lo: f32, hi: f32, thickness: f32, variation: f32, seed: u32) -> Vec<f32> {
     let mut b = vec![lo];
     let mut z = lo;
     let mut i = 0u32;
-    while z < hi {
+    while z < hi && b.len() < MAX_LAYERS {
         let r = hash01(seed.wrapping_mul(31).wrapping_add(i * 7919));
         z += thickness * (1.0 + (r * 2.0 - 1.0) * variation).max(0.15);
         b.push(z);
@@ -41,7 +49,7 @@ node!(
     NodeSchema::new(
         "strata",
         "Strata",
-        "Shape",
+        "Modify",
         "Rock layers of different hardness. Feed the hardness into Erosion and the hard layers stand out as benches and cliffs while the soft ones crumble."
     )
     .beginner()
@@ -127,7 +135,7 @@ node!(
         let reach = tilt * (ext.size_m[0].max(ext.size_m[1])) + rough * 2.0;
         let b = boundaries(lo - reach, hi + reach, thickness, variation, seed);
         let layer_at = |v: f32| -> usize {
-            match b.binary_search_by(|x| x.partial_cmp(&v).unwrap()) {
+            match b.binary_search_by(|x| x.total_cmp(&v)) {
                 Ok(i) => i,
                 Err(i) => i.saturating_sub(1),
             }
@@ -140,7 +148,7 @@ node!(
                 let (x, y) = (i % w, i / w);
                 let pw = ext.world_at(x, y, w, h);
                 let wob = if rough > 0.0 {
-                    crate::noise::gradient(pw[0] / 90.0, pw[1] / 90.0, seed ^ 0x51ed) * rough
+                    crate::noise::gradient(pw[0] / WOBBLE_SCALE_M, pw[1] / WOBBLE_SCALE_M, seed ^ 0x51ed) * rough
                 } else {
                     0.0
                 };
@@ -157,7 +165,6 @@ node!(
             hard.data[i] = hv;
             layer.data[i] = lv;
         }
-        let _ = ctx;
         Ok(vec![mask(hard), mask(layer)])
     }
 );
@@ -240,7 +247,7 @@ node!(
     NodeSchema::new(
         "plateau",
         "Plateau",
-        "Shapes",
+        "Generate",
         "Raises a mask into a flat-topped plateau: a steep caprock cliff on top of a scree apron that runs down to the plain. The classic mesa and butte profile."
     )
     .beginner()
@@ -326,7 +333,6 @@ node!(
             (top - d, hard)
         };
         let (hs, ks): (Vec<f32>, Vec<f32>) = sd.par_iter().map(|&s| profile(s * mpp)).unzip();
-        let _ = ctx;
         let field = |data| Field {
             w: m.w,
             h: m.h,
@@ -425,6 +431,29 @@ mod tests {
         assert!(b.windows(2).all(|p| p[1] > p[0]));
         // Same seed, same layers.
         assert_eq!(b, boundaries(0.0, 1000.0, 40.0, 0.5, 3));
+    }
+
+    #[test]
+    fn an_endless_or_not_a_number_height_cannot_hang_or_panic_strata() {
+        // An endless range stops at the layer cap.
+        assert!(boundaries(0.0, f32::INFINITY, 2.0, 0.0, 1).len() <= MAX_LAYERS);
+        let cancel = tir_core::CancelToken::new();
+        let extent = tir_core::Extent::square(1000.0);
+        let ctx = CookCtx {
+            w: 8,
+            h: 8,
+            extent,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut src = Field::from_fn(8, 8, extent, |x, y| (x + y) as f32 * 10.0);
+        src.data[9] = f32::NAN;
+        let input = [Some(height(src))];
+        let out = Strata
+            .cook(&ctx, &input, &Strata.schema().default_params())
+            .unwrap();
+        assert_eq!(out.len(), 2);
     }
 
     #[test]

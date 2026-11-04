@@ -1221,7 +1221,7 @@ fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
     );
     let send = b.add(
         "send_to_unreal",
-        &[("resolution", ParamValue::Int(2017))],
+        &[("resolution", ParamValue::Enum("2017".into()))],
         "Send the range to Unreal.",
     );
     b.wire(rivers, 0, send, 0, "");
