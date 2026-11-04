@@ -382,6 +382,18 @@ pub struct DrainageNoise {
 
 impl DrainageNoise {
     pub fn new(w: u32, h: u32, extent: Extent, seed: u32) -> Self {
+        Self::new_at(w, h, extent, seed, None)
+    }
+
+    /// The noise at the points of `jitter` (one per cell, off the cell centres), or at the cell
+    /// centres.
+    pub(crate) fn new_at(
+        w: u32,
+        h: u32,
+        extent: Extent,
+        seed: u32,
+        jitter: Option<&crate::simulate::jitter::Jitter>,
+    ) -> Self {
         let mpp = extent.metres_per_px(w).max(1e-6);
         let fr = |seed| crate::noise::Fractal {
             octaves: 2,
@@ -395,7 +407,11 @@ impl DrainageNoise {
         let amp = MEANDER_M / mpp * 3.0;
         let at = |i: usize| {
             let p = extent.world_at(i as u32 % w, i as u32 / w, w, h);
-            (p[0] / MEANDER_M, p[1] / MEANDER_M)
+            let o = jitter.map_or([0.0; 2], |j| j.offset(i));
+            (
+                (p[0] + o[0] * mpp) / MEANDER_M,
+                (p[1] + o[1] * mpp) / MEANDER_M,
+            )
         };
         let n = (w * h) as usize;
         DrainageNoise {
@@ -459,14 +475,19 @@ const BREACH_RELIEF_SLOPE: f32 = 0.03;
 /// straight lines; it fades out by a ground slope of `BREACH_RELIEF_SLOPE`, so it never sends
 /// water across a real hillside.
 pub fn breached_surface(f: &Field, seed: u32) -> Field {
-    breached_surface_with(f, &DrainageNoise::new(f.w, f.h, f.extent, seed))
+    breached_surface_with(f, &DrainageNoise::new(f.w, f.h, f.extent, seed), None)
 }
 
-/// [`breached_surface`] with the noise built in advance.
-pub fn breached_surface_with(f: &Field, noise: &DrainageNoise) -> Field {
+/// [`breached_surface`] with the noise built in advance. With `jitter`, `f` holds the ground at
+/// its points and the flood measures its steps between them.
+pub fn breached_surface_with(
+    f: &Field,
+    noise: &DrainageNoise,
+    jitter: Option<&crate::simulate::jitter::Jitter>,
+) -> Field {
     let (w, h) = (f.w as usize, f.h as usize);
     let ground = routing_ground(f, noise);
-    let (out, parent, order) = flood(&ground, w, h, &noise.pot, None);
+    let (out, parent, order) = flood(&ground, w, h, &noise.pot, None, jitter);
     carved(f, out, &parent, &order)
 }
 
@@ -479,10 +500,11 @@ pub fn breached_surface_outlets(
     f: &Field,
     noise: &DrainageNoise,
     min_cells: f32,
+    jitter: Option<&crate::simulate::jitter::Jitter>,
 ) -> (Field, Vec<bool>) {
     let (w, h) = (f.w as usize, f.h as usize);
     let ground = routing_ground(f, noise);
-    let (_, parent, order) = flood(&ground, w, h, &noise.pot, None);
+    let (_, parent, order) = flood(&ground, w, h, &noise.pot, None, jitter);
     // Each cell's border cell (parents are flooded before their children) and the catchments.
     let mut root = vec![0u32; w * h];
     let mut cells = vec![0u32; w * h];
@@ -505,7 +527,7 @@ pub fn breached_surface_outlets(
     if largest.1 != usize::MAX {
         outlet[largest.1] = true;
     }
-    let (out, parent, order) = flood(&ground, w, h, &noise.pot, Some(&outlet));
+    let (out, parent, order) = flood(&ground, w, h, &noise.pot, Some(&outlet), jitter);
     (carved(f, out, &parent, &order), outlet)
 }
 
@@ -556,13 +578,15 @@ fn just_below(x: f32) -> f32 {
 /// The Priority-Flood of [`breached_surface`]: the flooded heights (cells below the flood level
 /// keep their own height instead of being raised to it), each cell's parent (the cell that
 /// flooded it; `u32::MAX` where the flood starts) and the order cells were flooded in. The flood
-/// starts at every border cell, or at the cells `seeds` marks.
+/// starts at every border cell, or at the cells `seeds` marks. With `jitter`, a step is the
+/// distance between the two points.
 fn flood(
     ground: &[f32],
     w: usize,
     h: usize,
     pot: &[f32],
     seeds: Option<&[bool]>,
+    jitter: Option<&crate::simulate::jitter::Jitter>,
 ) -> (Vec<f32>, Vec<u32>, Vec<u32>) {
     let n = w * h;
     let mut out = vec![f32::INFINITY; n];
@@ -601,10 +625,10 @@ fn flood(
                     continue;
                 }
                 done[j] = true;
-                let step = if dx != 0 && dy != 0 {
-                    std::f32::consts::SQRT_2
-                } else {
-                    1.0
+                let step = match jitter {
+                    Some(g) => g.len(i, j),
+                    None if dx != 0 && dy != 0 => std::f32::consts::SQRT_2,
+                    None => 1.0,
                 };
                 // Where the noise falls faster than the distance rises, the rise eases smoothly
                 // towards a floor instead of being clipped: a clipped rise is a constant, and a
@@ -975,7 +999,7 @@ pub(crate) mod tests {
             300.0 * fr.fbm(x as f32 / 30.0, y as f32 / 30.0)
         });
         let noise = DrainageNoise::new(f.w, f.h, f.extent, 3);
-        let (surface, outlet) = breached_surface_outlets(&f, &noise, 300.0);
+        let (surface, outlet) = breached_surface_outlets(&f, &noise, 300.0, None);
         let on_border = |i: usize| {
             let (x, y) = (i % n, i / n);
             x == 0 || y == 0 || x == n - 1 || y == n - 1
@@ -997,7 +1021,7 @@ pub(crate) mod tests {
             assert!(lower, "cell {x},{y} holds its water");
         }
         // Same input, same surface.
-        let again = breached_surface_outlets(&f, &noise, 300.0);
+        let again = breached_surface_outlets(&f, &noise, 300.0, None);
         assert_eq!(again.1, outlet);
         assert!(
             again
