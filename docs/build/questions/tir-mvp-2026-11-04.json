@@ -1,0 +1,119 @@
+{
+  "exported": "2026-11-04T20:07:57.638Z",
+  "answers": {
+    "mvp": {
+      "question": "1. What does \"MVP\" mean for Tír?",
+      "choice": "other",
+      "choice_text": "Something else (say in the notes)",
+      "notes": "as recommended but also with A capable terrain tool for artists first (closer to Gaea or World Machine); teaching second, it should have modes that bridge the gaps between each other while also giving an artist the tools they need to do professional work, the quality of the student based system shole get as close as possibe and can switch to the pro setup easily"
+    },
+    "debt": {
+      "question": "2. \"No technical debt ever\": how should the audit's findings be handled?",
+      "choice": "fix_all",
+      "choice_text": "Fix every finding tonight, whatever its size. Anything that needs your decision goes in the morning notes with a recommendation; nothing is written off as \"deferred\"",
+      "notes": null
+    },
+    "order": {
+      "question": "3. Order of work after the research phase",
+      "choice": "as_shown",
+      "choice_text": "As shown; each phase must pass its tests and a fresh review before the next one starts",
+      "notes": null
+    },
+    "landing": {
+      "question": "4. Where should tonight's work land?",
+      "choice": "stack",
+      "choice_text": "A new branch mvp/night-1 on top of it, pushed. The app on this PC is rebuilt from it for the morning. Nothing goes to main until you approve",
+      "notes": null
+    },
+    "morning": {
+      "question": "5. When do you start testing?",
+      "choice": null,
+      "choice_text": null,
+      "notes": "19:00 tomorrow"
+    },
+    "details": {
+      "question": "6. What should the right-hand details panel be?",
+      "choice": "unreal_style",
+      "choice_text": "Docked on the right in every mode, like Unreal's Details panel. It fills the moment you select a node and shows every setting, grouped into folding categories, with a filter box and reset-to-default per setting. Values are typed with units or dragged; \"Advanced\" is just a folded category",
+      "notes": null
+    },
+    "on_node": {
+      "question": "7. The small sliders under each node on the canvas",
+      "choice": "off_default",
+      "choice_text": "Keep them, but off by default (View ▸ Settings on nodes), so the graph stays tidy and the details panel is the one place to edit",
+      "notes": null
+    },
+    "learning_panel": {
+      "question": "8. Learning mode's right panel (the Recipe sliders you saw on Alpine Range)",
+      "choice": "tabs",
+      "choice_text": "Keep the Recipe sliders as the first tab; selecting a node switches to Details, with a clear way back",
+      "notes": null
+    },
+    "play_controls": {
+      "question": "9. Controls. You wrote \"the cursor keys can move around\". Which do you mean?",
+      "choice": "mouse_look_arrows_move",
+      "choice_text": "As shown, and the arrow keys also move (like WASD), as in most games",
+      "notes": null
+    },
+    "play_world": {
+      "question": "10. What does the walker meet?",
+      "choice": "real",
+      "choice_text": "A 1.8 m person at walking pace (about 1.4 m/s, 6 m/s running) who can't climb slopes steeper than about 45°. They wade or swim in water rather than walking on it, and stop at the map edge. Sky, sun, fog, and the terrain's materials and foliage look as in the viewport, at the best resolution the GPU allows",
+      "notes": null
+    },
+    "play_where": {
+      "question": "11. \"Play here\" in the right-click menu: where do you appear?",
+      "choice": "viewport_point",
+      "choice_text": "Right-click the 3D or 2D view and you land at that spot. Right-click a node and you land at the centre of the map, viewing that node's result. There's also a Play button and the F5 key",
+      "notes": null
+    },
+    "foliage_maps": {
+      "question": "12. Foliage maps in Tír",
+      "choice": "layers",
+      "choice_text": "A set of named layers: conifer, broadleaf, shrubs, grass and flowers, plus rocks and debris. Each has sensible rules you can change in the details panel, and you can add your own layers",
+      "notes": null
+    },
+    "foliage_ue": {
+      "question": "13. Getting foliage into Unreal",
+      "choice": "pcg",
+      "choice_text": "PCG: Tír exports the density maps as textures, plus a ready-made PCG graph that scatters meshes from them inside Unreal. Artists can open the graph and change it, and repeat pushes just update the maps",
+      "notes": null
+    },
+    "foliage_assets": {
+      "question": "14. Which tree and flower meshes?",
+      "choice": "placeholders_swap",
+      "choice_text": "Simple placeholder meshes that ship with Tír's Unreal content, set up so you can swap in your own (Fab/Megascans, PVE trees) in one place per layer",
+      "notes": null
+    },
+    "ue_plugin": {
+      "question": "15. A proper Unreal plugin?",
+      "choice": "plugin",
+      "choice_text": "Yes, build a Tír editor plugin for UE 5.8 on Windows, and keep the Python bridge working as a fallback",
+      "notes": null
+    },
+    "foliage_preview": {
+      "question": "16. Show foliage inside Tír too?",
+      "choice": "yes",
+      "choice_text": "Yes, simple instanced trees and plants in the 3D view and in Play here, so you see roughly what Unreal will scatter",
+      "notes": null
+    },
+    "glm": {
+      "question": "17. GLM while you sleep",
+      "choice": null,
+      "choice_text": null,
+      "notes": "as recommended, should we reset the testing as this is an application overhaul and keeping this would be constraining"
+    },
+    "gaea_doc": {
+      "question": "18. The untracked file \"Gaea 2.0 → 3.0 Features, Optimisations & Functionality.md\" in the repo root",
+      "choice": "use_move",
+      "choice_text": "It's yours: use it as research input and move it to docs/research/",
+      "notes": null
+    },
+    "anything_else": {
+      "question": "19. Anything else for tonight?",
+      "choice": null,
+      "choice_text": null,
+      "notes": null
+    }
+  }
+}
