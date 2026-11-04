@@ -10,9 +10,9 @@
 //! failure never leaves half a preset in My Presets.
 
 use crate::TirApp;
+use crate::jobs::{Job, Poll};
 use anyhow::{Context as _, Result};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
 use tir_project::{BasedOn, Project};
 
 /// Size of the picture saved with a preset (the same as the shipped thumbnails).
@@ -73,10 +73,14 @@ pub fn free_preset_dir(root: &Path, name: &str) -> PathBuf {
     if !first.exists() {
         return first;
     }
-    (2..)
-        .map(|n| root.join(format!("{name} {n}.tir")))
-        .find(|p| !p.exists())
-        .expect("a free name")
+    let mut n = 2;
+    loop {
+        let p = root.join(format!("{name} {n}.tir"));
+        if !p.exists() {
+            return p;
+        }
+        n += 1;
+    }
 }
 
 /// Every `*.tir` folder in `root` that holds a project.toml, sorted by name. Loose files,
@@ -150,7 +154,8 @@ pub fn start_from(source: &Source, staging: &Path) -> Result<Project> {
             ("recipe", slug.clone())
         }
         Source::Preset(dir) => {
-            copy_dir(dir, staging, &["cache", THUMB_FILE], true)?;
+            let skip = ["cache", THUMB_FILE, crate::recovery::AUTOSAVE_DIR];
+            copy_dir(dir, staging, &skip, true)?;
             ("preset", crate::recent::display_name(dir))
         }
     };
@@ -189,7 +194,7 @@ fn copy_dir(from: &Path, to: &Path, skip: &[&str], overwrite: bool) -> Result<()
 
 /// Copy `lessons/`, `assets/` and `materials/` (with any folders inside them) from `from` into
 /// the project folder `dir`, without overwriting anything already there.
-fn copy_staged(from: &Path, dir: &Path) -> Result<()> {
+pub(crate) fn copy_staged(from: &Path, dir: &Path) -> Result<()> {
     for sub in ["lessons", "assets", "materials"] {
         if from.join(sub).is_dir() {
             copy_dir(&from.join(sub), &dir.join(sub), &[], false)?;
@@ -289,7 +294,7 @@ pub fn render_thumb(
 
 /// What the Save as My Preset worker sends back: the preset's folder and, when its picture
 /// could not be made, why.
-type PresetJob = Receiver<Result<(PathBuf, Option<String>)>>;
+type PresetJob = Job<Result<(PathBuf, Option<String>)>>;
 
 /// App-side state: the staging folder of an untitled copy, the name dialog, the preset job
 /// and the toast.
@@ -302,7 +307,7 @@ pub struct PresetState {
     /// The name field takes the keyboard on the dialog's first frame only.
     focus_name: bool,
     /// Staging folders made so far, so each "Start from this" builds into a fresh one.
-    starts: u64,
+    pub(crate) starts: u64,
     job: Option<(String, PresetJob)>,
     toast: Option<(String, f64)>,
 }
@@ -323,68 +328,39 @@ impl PresetState {
         self.focus_name = true;
     }
 
-    /// Remove a staging folder that is no longer the open copy's, unless a preset is still
-    /// being copied from it (it is in the temporary folder, so it is cleared later anyway).
-    fn discard_staging(&self, dir: &Path) {
+    /// The open untitled copy's staging folder is `dir` (for project load `load_count`).
+    pub(crate) fn set_staging(&mut self, dir: PathBuf, load_count: u64) {
+        self.staging = Some((dir, load_count));
+    }
+
+    /// Forget the staging folder, whichever copy it was for, and say where it is.
+    pub(crate) fn take_staging(&mut self) -> Option<PathBuf> {
+        self.staging.take().map(|(d, _)| d)
+    }
+
+    /// Remove a staging folder that is no longer the open copy's, on a worker, unless a
+    /// preset is still being copied from it (it is in the temporary folder, so it is cleared
+    /// later anyway).
+    pub(crate) fn discard_staging(&self, dir: &Path) {
         if self.job.is_none() {
-            let _ = std::fs::remove_dir_all(dir);
+            let dir = dir.to_path_buf();
+            let _ = std::thread::Builder::new()
+                .name("tir-staging".into())
+                .spawn(move || std::fs::remove_dir_all(dir));
         }
     }
 }
 
-fn staging_root() -> PathBuf {
+/// Where "Start from this" copies are built until their first save.
+pub(crate) fn staging_root() -> PathBuf {
     std::env::temp_dir().join(format!("tir-start-{}", std::process::id()))
 }
 
 impl TirApp {
-    /// Open a new untitled copy of `source`. It is built in a fresh staging folder; only
-    /// when that works does it replace the open project (and its staging folder).
-    pub(crate) fn start_from_ui(&mut self, source: Source) {
-        self.presets.starts += 1;
-        let staging = staging_root().join(format!("copy-{}.tir", self.presets.starts));
-        match start_from(&source, &staging) {
-            Ok(p) => {
-                let recipe = matches!(source, Source::Recipe(_));
-                if let Some((old, _)) = self.presets.staging.take() {
-                    self.presets.discard_staging(&old);
-                }
-                self.core.load_project(p);
-                // Lessons are read from the staging folder until the first save copies them.
-                self.core.project.dir = Some(staging.clone());
-                self.learn.reload(&self.core.project);
-                self.core.project.dir = None;
-                self.presets.staging = Some((staging, self.core.load_count));
-                self.show_graph = !recipe || self.core.mode != crate::Mode::Learning;
-                self.reveal_started = None;
-                self.apply_project_view();
-                self.core.status = format!(
-                    "A new copy to make your own. Save it ({}S) to give it a name, or use \
-                     File ▸ Save as My Preset.",
-                    crate::platform::CMD
-                );
-            }
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&staging);
-                self.core.status = format!("Could not start a new copy: {e}");
-            }
-        }
-    }
-
-    /// After a successful save to `dir`: bring along an untitled copy's lessons and assets.
-    pub(crate) fn finish_staged_save(&mut self, dir: &Path) {
-        if let Some(staging) = self.presets.staging_dir(self.core.load_count) {
-            if let Err(e) = copy_staged(&staging, dir) {
-                self.core.status = format!("Saved, but the lessons were not copied: {e}");
-            }
-            self.presets.discard_staging(&staging);
-        }
-        self.presets.staging = None;
-    }
-
     /// Save a copy of the open project as a My Preset called `name`, on a worker thread. The
     /// open project keeps its folder (an untitled copy stays untitled): nothing about it is
     /// saved by this, so its unsaved changes still count as unsaved.
-    fn save_preset(&mut self, name: &str, ctx: &egui::Context) {
+    fn save_preset(&mut self, name: &str) {
         // The folder name write_preset gives it (before any " 2" for a clash).
         let label = sanitise_name(&name.split_whitespace().collect::<Vec<_>>().join(" "));
         let from = self
@@ -414,16 +390,12 @@ impl TirApp {
         let project = self.core.project.clone();
         let root = presets_root();
         let name = name.to_string();
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let r = write_preset(&project, from.as_deref(), &root, &name, |p| {
+        let job = Job::spawn("tir-preset", move |_| {
+            write_preset(&project, from.as_deref(), &root, &name, |p| {
                 render_thumb(&tir_cli::make_engine(false), p, &opts)
-            });
-            let _ = tx.send(r);
-            ctx.request_repaint();
+            })
         });
-        self.presets.job = Some((label, rx));
+        self.presets.job = Some((label, job));
     }
 }
 
@@ -455,7 +427,9 @@ fn name_dialog(app: &mut TirApp, ctx: &egui::Context) {
         if std::mem::take(&mut app.presets.focus_name) {
             edit.request_focus();
         }
-        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        // A preset needs a name of its own: an empty one would silently become "My preset".
+        let named = !name.trim().is_empty();
+        if named && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             save = true;
         }
         ui.label(
@@ -465,7 +439,11 @@ fn name_dialog(app: &mut TirApp, ctx: &egui::Context) {
         );
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button("Save").clicked() {
+            if ui
+                .add_enabled(named, egui::Button::new("Save"))
+                .on_disabled_hover_text("Type a name for the preset first")
+                .clicked()
+            {
                 save = true;
             }
             if ui.button("Cancel").clicked() {
@@ -477,7 +455,7 @@ fn name_dialog(app: &mut TirApp, ctx: &egui::Context) {
         cancel = true;
     }
     if save {
-        app.save_preset(&name, ctx);
+        app.save_preset(&name);
     } else if !cancel {
         app.presets.name_dialog = Some(name);
     }
@@ -498,19 +476,20 @@ fn job_outcome(label: &str, r: Result<(PathBuf, Option<String>)>) -> (String, Op
 
 fn toast(app: &mut TirApp, ctx: &egui::Context) {
     let now = ctx.input(|i| i.time);
-    if let Some((label, rx)) = &app.presets.job {
-        match rx.try_recv() {
-            Ok(r) => {
-                let (msg, saved) = job_outcome(label, r);
-                if let Some(dir) = saved {
-                    app.recent = crate::recent::remember(&dir);
-                }
-                app.core.status = msg.clone();
-                app.presets.toast = Some((msg, now + 4.0));
-                app.presets.job = None;
+    if let Some((label, job)) = &app.presets.job {
+        let r = match job.poll() {
+            Poll::Pending => None,
+            Poll::Done(r) => Some(r),
+            Poll::Stopped(e) => Some(Err(anyhow::anyhow!(e))),
+        };
+        if let Some(r) = r {
+            let (msg, saved) = job_outcome(label, r);
+            if let Some(dir) = saved {
+                app.recent = crate::recent::remember(&dir);
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => app.presets.job = None,
+            app.core.status = msg.clone();
+            app.presets.toast = Some((msg, now + 4.0));
+            app.presets.job = None;
         }
     }
     let text = match (&app.presets.job, &app.presets.toast) {
@@ -903,7 +882,7 @@ mod tests {
         assert_eq!((img.width(), img.height()), (THUMB_W, THUMB_H));
     }
 
-    /// The real render on this Mac's GPU; skipped where there is no adapter.
+    /// The real render on this computer's GPU; skipped where there is no adapter.
     #[test]
     fn preset_picture_renders_at_thumbnail_size() {
         let engine = tir_cli::make_engine(false);

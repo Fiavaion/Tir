@@ -12,7 +12,7 @@ The test uses the test build's own Tír folder in the system temp folder, and th
 
 | Run | Length | Warm-up | Limit | When |
 |---|---|---|---|---|
-| `soak::short_soak` | 90 s | 40 s and a full cache (about 50 s) | 300 MB (gross leaks only) | every `cargo test` / `scripts/ci.sh` |
+| `soak::short_soak` | 90 s | 40 s and a full cache (about 50 s) | 300 MB (gross leaks only) | the phase gate (ignored in targeted runs) |
 | `soak::full_soak` | `TIR_SOAK_MINUTES` (default 120) | 5 min and a full cache | 200 MB | by hand, before a release |
 
 One line is printed per sample (RSS, cook cache, egui textures, thumbnails, undo depth, log length, cooks finished and requested, Scene), then a summary.
@@ -31,4 +31,4 @@ $env:TIR_SOAK_MINUTES = "120"
 cargo test -p tir-ui --lib soak::full_soak -- --ignored --nocapture 2>&1 | Tee-Object soak.log
 ```
 
-`pwsh scripts/ci.ps1` already runs the short soak as part of the normal tests. For a quick check, run the short version alone with `cargo test -p tir-ui --lib soak::short_soak -- --nocapture`. The test profile is optimised, so you don't need `--release`. Without a wgpu adapter, both tests print a line and skip.
+The short soak is ignored in normal test runs (it needs 90 s of a real GPU); run it at the phase gate with `cargo test -p tir-ui --lib soak::short_soak -- --ignored --nocapture`. The test profile is optimised, so you don't need `--release`. Without a wgpu adapter, both tests print a line and skip.
