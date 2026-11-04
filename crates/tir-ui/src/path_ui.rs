@@ -796,11 +796,9 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PathState, core: &mut Core,
         });
     }
     ui.label(
-        egui::RichText::new(if let Some(why) = refusal {
-            why
-        } else {
-            "Click the terrain to add a point; drag a point to move it; Alt + click a point to delete it. Alt + drag orbits; Esc cancels a move."
-        })
+        egui::RichText::new(refusal.unwrap_or(
+            "Click the terrain to add a point; drag a point to move it; Alt + click a point to delete it. Alt + drag orbits; Esc cancels a move.",
+        ))
         .small()
         .weak(),
     );

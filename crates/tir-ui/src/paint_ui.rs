@@ -598,11 +598,11 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
         set_brush_settings(core, node, brush);
     }
     ui.label(
-        egui::RichText::new(if let Some(why) = refusal {
-            why
-        } else {
-            "Drag on the terrain to paint. Alt + drag orbits; Esc cancels a stroke."
-        })
+        egui::RichText::new(
+            refusal.unwrap_or(
+                "Drag on the terrain to paint. Alt + drag orbits; Esc cancels a stroke.",
+            ),
+        )
         .small()
         .weak(),
     );
