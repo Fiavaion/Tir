@@ -127,14 +127,20 @@ fn recipe_in_memory(slug: &str) -> Result<(Project, Vec<(String, Lesson)>)> {
         "canyonlands" => canyonlands(&mut b),
         "badlands" => badlands(&mut b),
         "fjord-coast" => fjord_coast(&mut b),
-        _ => unreachable!(),
+        other => anyhow::bail!("recipe `{other}` has no builder"),
     };
+    if let Some(e) = b.error {
+        anyhow::bail!("recipe `{slug}` could not be built: {e}");
+    }
     Ok((b.project, lessons))
 }
 
 struct Builder {
     project: Project,
     cursor: [f32; 2],
+    /// The first action a recipe step could not apply. Later steps are skipped, and
+    /// `recipe_in_memory` reports it, so a broken recipe is an error and never a panic.
+    error: Option<String>,
 }
 
 fn f(v: f32) -> ParamValue {
@@ -165,6 +171,22 @@ impl Builder {
         Builder {
             project,
             cursor: [40.0, 120.0],
+            error: None,
+        }
+    }
+
+    /// Apply one captioned action to the recipe's graph; the first failure is kept for
+    /// `recipe_in_memory`, and nothing is applied after it.
+    fn apply(&mut self, action: Action, caption: &str) {
+        if self.error.is_some() {
+            return;
+        }
+        if let Err(e) =
+            self.project
+                .history
+                .apply_captioned(&mut self.project.graph, action, caption)
+        {
+            self.error = Some(format!("{e}"));
         }
     }
 
@@ -185,10 +207,7 @@ impl Builder {
             frozen: false,
         };
         self.cursor[0] += 240.0;
-        self.project
-            .history
-            .apply_captioned(&mut self.project.graph, Action::AddNode { node }, caption)
-            .unwrap();
+        self.apply(Action::AddNode { node }, caption);
         id
     }
 
@@ -210,25 +229,18 @@ impl Builder {
                 pin: input,
             },
         };
-        self.project
-            .history
-            .apply_captioned(&mut self.project.graph, Action::Connect { wire }, caption)
-            .unwrap();
+        self.apply(Action::Connect { wire }, caption);
     }
 
     fn output(&mut self, node: NodeId, caption: &str) {
         let old = self.project.graph.output;
-        self.project
-            .history
-            .apply_captioned(
-                &mut self.project.graph,
-                Action::SetOutput {
-                    old,
-                    new: Some(node),
-                },
-                caption,
-            )
-            .unwrap();
+        self.apply(
+            Action::SetOutput {
+                old,
+                new: Some(node),
+            },
+            caption,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -265,8 +277,9 @@ impl Builder {
             Unit::None,
             crate::scenes::PATTERN_HELP,
         );
-        let last = self.project.promoted.pop().expect("just promoted");
-        self.project.promoted.insert(0, last);
+        if let Some(last) = self.project.promoted.pop() {
+            self.project.promoted.insert(0, last);
+        }
     }
 }
 
@@ -1829,19 +1842,15 @@ fn highland_moor(b: &mut Builder) -> Vec<(String, Lesson)> {
         -9999.0,
         "Moor colours: olive grass, darker in the wet hollows.",
     );
-    b.project
-        .history
-        .apply_captioned(
-            &mut b.project.graph,
-            Action::SetParam {
-                node: colour,
-                name: "variation".into(),
-                old: None,
-                new: f(1.6),
-            },
-            "More variation breaks the grass into patches of heather and rush.",
-        )
-        .unwrap();
+    b.apply(
+        Action::SetParam {
+            node: colour,
+            name: "variation".into(),
+            old: None,
+            new: f(1.6),
+        },
+        "More variation breaks the grass into patches of heather and rush.",
+    );
     b.output(rivers, "");
     b.promote(
         noise,

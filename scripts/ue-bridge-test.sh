@@ -20,11 +20,12 @@ set -e
 export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UE="/Users/Shared/Epic Games/UE_5.8/Engine/Binaries/Mac/UnrealEditor-Cmd"
-[ -x "$UE" ] || { echo "UE 5.8 not found at $UE (logged, not gating)"; exit 0; }
 SPIKE="$ROOT/docs/spikes/ue-headless"
+. "$ROOT/scripts/ue-lib.sh"
+ue_require "$UE"
 WORK="${TIR_UE_WORK:-$ROOT/ue-test/bridge}"
-rm -rf "$WORK" "$SPIKE/Content"; mkdir -p "$WORK"
-trap 'rm -rf "$SPIKE/Content"' EXIT
+safe_rm "$WORK" "$SPIKE/Content"; mkdir -p "$WORK"
+trap 'safe_rm "$SPIKE/Content"' EXIT
 export TIR_BRIDGE_DIR="$WORK"
 export TIR_SAVE_MAP="/Game/TirScratch/BridgeReload"
 cargo build --release -p tir-cli >/dev/null
@@ -86,7 +87,7 @@ need '"ok": true' "$TIR_BRIDGE/layer-check.json"
 case "$BEFORE" in *"over $REAL_M m"*) ;; *) echo "FAILED: the pull before saving is not $REAL_M m across"; exit 1;; esac
 if [ -n "$TIR_UE_SCALE" ]; then at_real_size "$BEFORE" "sent at" "the pull before saving"; fi
 rm -f "$TIR_BRIDGE/pull-ack.json"
-rm -rf "$TIR_BRIDGE/pull-reopened"
+safe_rm "$TIR_BRIDGE/pull-reopened"
 export TIR_RESCALE="2,2,4"
 perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_reload.py" \
   "$NOCRC" -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue-reload.log" 2>&1 || true
@@ -104,7 +105,7 @@ RESCALED="$("$TIR" pull-show --layer Tir)"
 echo "$RESCALED"
 at_real_size "$RESCALED" "rescaled in Unreal" "the pull after rescaling"
 echo "--- pulled after reopening the saved level (before the rescale), decoded by Tir"
-rm -rf "$TIR_BRIDGE/pull"
+safe_rm "$TIR_BRIDGE/pull"
 mv "$TIR_BRIDGE/pull-reopened" "$TIR_BRIDGE/pull"
 AFTER="$("$TIR" pull-show --layer Tir)" || { echo "FAILED: the pull after reopening could not be decoded"; exit 1; }
 echo "$AFTER"
