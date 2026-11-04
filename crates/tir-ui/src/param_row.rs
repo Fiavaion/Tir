@@ -1,7 +1,9 @@
 //! The control for one node setting, drawn from its schema: a slider with its value and unit
 //! (click the value to type an exact number such as "1.5 km"; Shift drags finely), an on/off
-//! switch, side-by-side buttons for up to four choices, or a drop-down for more. It knows
-//! nothing about the app, so the node panel's rows and a node on the canvas can both draw it.
+//! switch, side-by-side buttons for up to four choices, a drop-down for more, a text box that
+//! commits on Enter, or a file path with Browse. It knows nothing about the app, so the details
+//! panel's rows and a node on the canvas can both draw it; a Browse click is handed back with
+//! [`browse_requested`] for the caller to open the chooser off the UI thread.
 
 use egui::{Id, Ui, WidgetInfo, WidgetType};
 use tir_core::{ParamKind, ParamSchema, ParamValue, Unit};
@@ -89,28 +91,30 @@ fn control(
     let name = ps.label.as_str();
     match (&ps.kind, v) {
         (ParamKind::Float { min, max, log, .. }, ParamValue::Float(f)) => {
-            let log = *log && *min > 0.0;
+            // The slider spans the useful range; a typed value may go to the hard limits.
+            let (lo, hi) = ps.slider_range().unwrap_or((*min, *max));
+            let log = *log && lo > 0.0;
             let slider_w = (width - VALUE_WIDTH - ui.spacing().item_spacing.x).max(40.0);
             let old = *f;
             ui.spacing_mut().slider_width = slider_w;
             let s = ui.add_enabled(
                 enabled,
-                egui::Slider::new(f, *min..=*max)
+                egui::Slider::new(f, lo..=hi)
                     .show_value(false)
-                    .clamping(egui::SliderClamping::Always)
+                    .clamping(egui::SliderClamping::Edits)
                     .logarithmic(log),
             );
             s.widget_info(|| WidgetInfo::slider(enabled, *f as f64, name));
             let mut changed = s.changed();
-            if let Some(t) = fine_drag(ui, id, &s, to_t(old, *min, *max, log)) {
-                *f = from_t(t, *min, *max, log);
+            if let Some(t) = fine_drag(ui, id, &s, to_t(old, lo, hi, log)) {
+                *f = from_t(t, lo, hi, log);
                 changed = *f != old;
             }
             let span = max - min;
             let speed = if log {
-                (f.abs().max(*min) * 0.01) as f64
+                (f.abs().max(lo) * 0.01) as f64
             } else {
-                (span / 400.0) as f64
+                ((hi - lo) / 400.0) as f64
             };
             let unit = ps.unit;
             let d = ui.add_enabled(
@@ -129,20 +133,23 @@ fn control(
             (changed, ended(changed, &[&s, &d]))
         }
         (ParamKind::Int { min, max, .. }, ParamValue::Int(i)) => {
+            let (lo, hi) = ps
+                .slider_range()
+                .map_or((*min, *max), |(a, b)| (a.round() as i32, b.round() as i32));
             let slider_w = (width - VALUE_WIDTH - ui.spacing().item_spacing.x).max(40.0);
             let old = *i;
             ui.spacing_mut().slider_width = slider_w;
             let s = ui.add_enabled(
                 enabled,
-                egui::Slider::new(i, *min..=*max)
+                egui::Slider::new(i, lo..=hi)
                     .show_value(false)
-                    .clamping(egui::SliderClamping::Always),
+                    .clamping(egui::SliderClamping::Edits),
             );
             s.widget_info(|| WidgetInfo::slider(enabled, *i as f64, name));
             let mut changed = s.changed();
-            let span = (*max - *min) as f32;
-            if let Some(t) = fine_drag(ui, id, &s, (old - *min) as f32 / span.max(1.0)) {
-                *i = *min + (t * span).round() as i32;
+            let span = (hi - lo) as f32;
+            if let Some(t) = fine_drag(ui, id, &s, (old - lo) as f32 / span.max(1.0)) {
+                *i = lo + (t * span).round() as i32;
                 changed = *i != old;
             }
             let unit = ps.unit;
@@ -150,7 +157,7 @@ fn control(
                 enabled,
                 egui::DragValue::new(i)
                     .range(*min..=*max)
-                    .speed(((*max - *min) as f64 / 400.0).max(0.05))
+                    .speed(((hi - lo) as f64 / 400.0).max(0.05))
                     .suffix(unit.suffix())
                     .custom_parser(move |t| parse_with_unit(t, unit))
                     .update_while_editing(false),
@@ -168,7 +175,7 @@ fn control(
                 .add_enabled(enabled, egui::Button::new("New seed"))
                 .on_hover_text("Another random pattern with the same character");
             if b.clicked() {
-                *i = (*i).wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
+                *i = next_seed(*i);
                 changed = true;
             }
             (changed, ended(changed, &[&d]))
@@ -182,29 +189,33 @@ fn control(
             (changed, changed)
         }
         (ParamKind::Text { .. }, ParamValue::Text(t)) => {
-            let file = ps.name == "path";
-            let w = if file { width - 32.0 } else { width };
-            let r = ui.add_enabled(
-                enabled,
-                egui::TextEdit::singleline(t).desired_width(w.max(40.0)),
-            );
-            r.widget_info(|| WidgetInfo::text_edit(enabled, "", t.as_str(), name));
-            let mut changed = r.changed();
-            // Typing is one step, finished when the text box is left.
-            let mut ended = r.lost_focus();
-            if file
-                && crate::panels::small_button(ui, enabled, "…", "Choose a file")
-                    .on_hover_text("Choose a file")
-                    .clicked()
-                && let Some(f) = rfd::FileDialog::new()
-                    .add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff"])
-                    .pick_file()
-            {
-                *t = f.display().to_string();
-                changed = true;
-                ended = true;
+            let changed = text_box(ui, id, enabled, t, name, width);
+            (changed, changed)
+        }
+        (ParamKind::File { extensions, .. }, ParamValue::Text(t)) => {
+            let browse_w = 72.0 + ui.spacing().item_spacing.x;
+            let changed = text_box(ui, id, enabled, t, name, width - browse_w);
+            let what = if extensions.is_empty() {
+                "a file".to_string()
+            } else {
+                let list: Vec<String> = extensions.iter().map(|e| e.to_uppercase()).collect();
+                format!("a {} file", list.join(" or "))
+            };
+            let b = ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new("Browse…").min_size(egui::vec2(72.0, 24.0)),
+                )
+                .on_hover_text(format!(
+                    "Choose {what}; one from outside the project is copied into it"
+                ));
+            b.widget_info(|| {
+                WidgetInfo::labeled(WidgetType::Button, enabled, format!("Browse for {name}"))
+            });
+            if b.clicked() {
+                ui.data_mut(|d| d.insert_temp(id.with("browse"), true));
             }
-            (changed, ended)
+            (changed, changed)
         }
         (ParamKind::Strokes, v @ ParamValue::Strokes(_)) => {
             let empty = v.strokes().is_none_or(|l| l.is_empty());
@@ -220,8 +231,56 @@ fn control(
             let changed = clear(ui, enabled && !empty, "Delete every path", v, ps);
             (changed, changed)
         }
-        _ => (false, false),
+        (_, v) => {
+            // A saved value of the wrong kind: say so instead of leaving a blank row.
+            ui.label(egui::RichText::new(format!("Unreadable value: {}", v.describe())).weak())
+                .on_hover_text("This saved value does not fit the setting; reset it to fix it.");
+            (false, false)
+        }
     }
+}
+
+/// The next value of a seed's "New seed" button: another seed in 1..=9999, the range new
+/// sliders use.
+pub(crate) fn next_seed(seed: i32) -> i32 {
+    let x = (seed as u32)
+        .wrapping_mul(1_103_515_245)
+        .wrapping_add(12_345);
+    ((x >> 16) % 9999) as i32 + 1
+}
+
+/// Whether the Browse button of the file setting drawn with `id` was clicked. Asking clears it.
+pub(crate) fn browse_requested(ui: &Ui, id: Id) -> bool {
+    ui.data_mut(|d| d.remove_temp::<bool>(id.with("browse")))
+        .unwrap_or(false)
+}
+
+/// A one-line text box that edits a copy while it has focus and commits it on Enter or when it
+/// is left, so a half-typed value is never cooked; Esc puts the old text back. True when `t`
+/// changed.
+fn text_box(ui: &mut Ui, id: Id, enabled: bool, t: &mut String, name: &str, width: f32) -> bool {
+    let key = id.with("draft");
+    let mut draft = ui
+        .data(|d| d.get_temp::<String>(key))
+        .unwrap_or_else(|| t.clone());
+    let r = ui.add_enabled(
+        enabled,
+        egui::TextEdit::singleline(&mut draft)
+            .id(id.with("text"))
+            .desired_width(width.max(40.0)),
+    );
+    r.widget_info(|| WidgetInfo::text_edit(enabled, "", draft.as_str(), name));
+    if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(key, draft));
+        return false;
+    }
+    ui.data_mut(|d| d.remove_temp::<String>(key));
+    let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if r.lost_focus() && !cancelled && draft != *t {
+        *t = draft;
+        return true;
+    }
+    false
 }
 
 /// A slider or typed value's edit is finished when a drag on any of `parts` is let go, or when
@@ -657,5 +716,33 @@ mod tests {
                 >= 2,
             "slider and value: {names:?}"
         );
+    }
+
+    #[test]
+    fn a_typed_value_beyond_the_slider_span_is_kept() {
+        // The slider spans 0..100; 500 was typed (the hard range goes to 1000).
+        let ps = ParamSchema::float("h", "Height", "", Unit::Metres, 0.0, 1000.0, 50.0)
+            .slider(0.0, 100.0);
+        let mut v = ParamValue::Float(500.0);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let (changed, _, _) = drag_frame(&ctx, &ps, &mut v, vec![], false);
+            assert!(!changed);
+        }
+        assert_eq!(
+            v,
+            ParamValue::Float(500.0),
+            "drawing the slider does not pull it in"
+        );
+    }
+
+    #[test]
+    fn new_seeds_stay_in_the_range_sliders_use() {
+        let mut s = 1;
+        for _ in 0..1000 {
+            s = next_seed(s);
+            assert!((1..=9999).contains(&s), "{s}");
+        }
+        assert_ne!(next_seed(1), next_seed(2));
     }
 }

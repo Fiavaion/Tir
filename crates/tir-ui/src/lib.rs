@@ -1,12 +1,16 @@
 //! Tír desktop shell: Simple view ⇄ node graph, viewport, Learn layer, Replay, Build.
 
+mod actions;
 mod assistant;
 mod canvas;
 mod cook;
+mod details;
+mod file_pick;
 mod groups_ui;
 mod learn;
 mod masks_ui;
 mod materials_ui;
+mod menus;
 mod paint_ui;
 mod palette;
 mod panels;
@@ -19,6 +23,7 @@ mod recent;
 mod sliders;
 #[cfg(test)]
 mod soak;
+mod theme;
 mod tool_ui;
 pub mod unreal;
 mod viewport;
@@ -257,10 +262,11 @@ fn settings_on_nodes_from(table: &toml::Table) -> bool {
     table
         .get(SETTINGS_ON_NODES)
         .and_then(|v| v.as_bool())
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
-/// View ▸ Settings on nodes: each canvas node shows its key settings (default on).
+/// View ▸ Settings on nodes: each canvas node shows its key settings (default off: the
+/// details panel is the one place to edit; a saved choice is kept).
 pub fn load_settings_on_nodes() -> bool {
     settings_on_nodes_from(&read_settings(&settings_path()))
 }
@@ -861,8 +867,9 @@ pub struct TirApp {
     reveal_started: Option<f64>,
     learn: learn::LearnState,
     build: panels::BuildDialog,
-    /// The right panel: its Node and Project tabs, and "More settings" per node type.
-    inspector: panels::Inspector,
+    /// The right panel: its Details and sliders tabs, sections open per node type, the
+    /// search and what was copied.
+    inspector: details::Details,
     gpu_name: String,
     preview_res: u32,
     /// A one-off bigger preview in progress or on show; see [`BigPreview`].
@@ -960,7 +967,7 @@ impl TirApp {
             reveal_started: None,
             learn: learn::LearnState::default(),
             build: panels::BuildDialog::default(),
-            inspector: panels::Inspector::load(),
+            inspector: details::Details::load(),
             gpu_name,
             preview_res: load_preview_res(),
             big_preview: None,
@@ -1666,7 +1673,6 @@ impl eframe::App for TirApp {
                 .default_size(400.0)
                 .show(ui, |ui| {
                     canvas::show(self, ui);
-                    panels::follow_canvas_click(self, ui);
                 });
         } else {
             panels::simple_panel(self, ui);
@@ -2427,11 +2433,11 @@ mod settings_tests {
     }
 
     #[test]
-    fn settings_on_nodes_defaults_on_and_round_trips() {
+    fn settings_on_nodes_defaults_off_and_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.toml");
         std::fs::write(&p, SAMPLE).unwrap();
-        assert!(settings_on_nodes_from(&read_settings(&p)), "missing key");
+        assert!(!settings_on_nodes_from(&read_settings(&p)), "missing key");
         for on in [false, true, false] {
             save_setting_at(&p, SETTINGS_ON_NODES, &on.to_string());
             assert_eq!(settings_on_nodes_from(&read_settings(&p)), on);

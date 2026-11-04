@@ -605,7 +605,7 @@ impl NodeImpl for ImageIn {
                 .beginner()
                 .synonyms(&["load", "import", "picture", "png", "heightmap", "file"])
                 .output(PinSchema::new("height", DataKind::Height))
-                .param(ParamSchema::text("path", "File", "PNG file, relative to the project folder.", "").key())
+                .param(ParamSchema::file("path", "File", "The picture to load (PNG, JPEG or TIFF), kept in the project folder.", &["png", "jpg", "jpeg", "tif", "tiff"]).key())
                 .param(ParamSchema::float("low", "Black height", "Height of the darkest part of the picture.", Unit::Metres, -5000.0, 9000.0, 0.0))
                 .param(ParamSchema::float("high", "White height", "Height of the brightest part of the picture.", Unit::Metres, -5000.0, 9000.0, 1000.0).key())
         })
