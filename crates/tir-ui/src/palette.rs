@@ -138,7 +138,7 @@ pub(crate) struct PaletteState {
 
 /// The palette and its keys are there: Advanced mode, outside Replay.
 pub(crate) fn shown(core: &Core) -> bool {
-    paint_ui::brush_allowed(core.mode) && core.replay.is_none()
+    crate::tool_ui::tools_allowed(core.mode) && core.replay.is_none()
 }
 
 /// The tool in use now.

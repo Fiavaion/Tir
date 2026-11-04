@@ -7,7 +7,8 @@
 //! every edit here is one undoable action and nothing about cooking changes. Standard and
 //! Learning show masks but do not change them.
 
-use crate::groups_ui::{self, CanvasView, GroupOp, Item, Rep};
+use crate::groups_ui::{self, CanvasView, Item, Rep};
+use crate::names::{group_name, node_label};
 use crate::{Core, TirApp};
 use egui::Ui;
 use std::collections::BTreeSet;
@@ -21,7 +22,7 @@ use tir_nodes::paint::PAINT_MASK;
 use tir_nodes::path::PATH;
 
 const LAYER_WITH_MASK: &str = "layer_with_mask";
-pub(crate) const NEEDS_ADVANCED: &str = "Switch to Advanced mode (View menu) to change masks.";
+pub(crate) const NEEDS_ADVANCED: &str = crate::tool_ui::needs_advanced!("change masks");
 
 /// The input pin a masked group shows as its Mask pin.
 pub fn mask_pin(g: &Graph, id: GroupId) -> Option<PinRef> {
@@ -147,25 +148,31 @@ pub fn node_refusal(g: &Graph, reg: &Registry, n: NodeId) -> Option<String> {
     tir_core::groups::mask_node(g, reg, n, None).err()
 }
 
-fn label_of(core: &Core, n: NodeId) -> String {
-    core.graph()
-        .nodes
-        .get(&n)
-        .and_then(|node| core.registry.schema(&node.type_id))
-        .map_or_else(|| "?".into(), |s| s.label.clone())
+/// What a context menu asks whether it can mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Subject {
+    Group(GroupId),
+    Node(NodeId),
 }
 
-fn group_name(g: &Graph, id: GroupId) -> String {
-    g.groups
-        .get(&id)
-        .map(|x| {
-            if x.name.trim().is_empty() {
-                "Group".to_string()
-            } else {
-                x.name.clone()
-            }
-        })
-        .unwrap_or_default()
+/// [`group_refusal`] or [`node_refusal`], worked out once per edit of the project: the check is
+/// a dry run on a copy of the graph, and a menu is redrawn every frame it is open.
+fn cached_refusal(ui: &Ui, core: &Core, subject: Subject) -> Option<String> {
+    type Slot = ((u64, u64, Subject), Option<String>);
+    let slot = egui::Id::new("mask-refusal");
+    let key = (core.load_count, core.revision, subject);
+    if let Some((k, why)) = ui.data(|d| d.get_temp::<Slot>(slot))
+        && k == key
+    {
+        return why;
+    }
+    let (g, reg) = (core.graph(), &core.registry);
+    let why = match subject {
+        Subject::Group(id) => group_refusal(g, reg, id),
+        Subject::Node(n) => node_refusal(g, reg, n),
+    };
+    ui.data_mut(|d| d.insert_temp::<Slot>(slot, (key, why.clone())));
+    why
 }
 
 /// Every mask output in the graph outside `exclude`, to choose a mask from.
@@ -212,7 +219,7 @@ pub(crate) fn mask_group_cmd(
                 "Masked. Wire a mask into the group's Mask pin.".into()
             };
         }
-        Err(e) => core.status = e,
+        Err(e) => groups_ui::report(core, &e),
     }
 }
 
@@ -231,7 +238,7 @@ pub(crate) fn change_mask_cmd(core: &mut Core, id: GroupId, source: Option<PinRe
     };
     match action {
         Ok(a) => core.pending.push(a),
-        Err(e) => core.status = e,
+        Err(e) => groups_ui::report(core, &e),
     }
 }
 
@@ -242,7 +249,7 @@ pub(crate) fn remove_mask_cmd(core: &mut Core, id: GroupId) {
             core.pending.push(a);
             core.status = "Mask removed: the whole group applies again.".into();
         }
-        Err(e) => core.status = e,
+        Err(e) => groups_ui::report(core, &e),
     }
 }
 
@@ -259,7 +266,7 @@ pub(crate) fn mask_node_cmd(core: &mut Core, n: NodeId, source: Option<PinRef>) 
                 "Added a Layer With Mask after this node. Wire a mask into its mask input.".into()
             };
         }
-        Err(e) => core.status = e,
+        Err(e) => groups_ui::report(core, &e),
     }
 }
 
@@ -267,7 +274,7 @@ pub(crate) fn mask_node_cmd(core: &mut Core, n: NodeId, source: Option<PinRef>) 
 pub(crate) fn set_result_cmd(core: &mut Core, id: GroupId, exit: PinRef) {
     match tir_core::groups::set_group_exit(&core.project.graph, id, exit) {
         Ok(a) => core.pending.push(a),
-        Err(e) => core.status = e,
+        Err(e) => groups_ui::report(core, &e),
     }
 }
 
@@ -285,7 +292,7 @@ pub(crate) fn cut_out_cmd(core: &mut Core, cv: &mut CanvasView, id: GroupId, oth
             cv.selected_group = Some(id);
             core.selected = None;
         }
-        Err(e) => core.status = e,
+        Err(e) => groups_ui::report(core, &e),
     }
 }
 
@@ -402,7 +409,7 @@ pub(crate) fn group_menu_items(core: &mut Core, cv: &mut CanvasView, id: GroupId
             ui.close();
         }
     } else {
-        let refusal = group_refusal(g, &core.registry, id);
+        let refusal = cached_refusal(ui, core, Subject::Group(id));
         menu_or_refusal(
             ui,
             "Mask this group…",
@@ -523,7 +530,7 @@ pub(crate) fn node_menu_item(core: &mut Core, n: NodeId, ui: &mut Ui) {
     if !makes_land {
         return;
     }
-    let refusal = node_refusal(core.graph(), &core.registry, n);
+    let refusal = cached_refusal(ui, core, Subject::Node(n));
     let mut pick = None;
     menu_or_refusal(
         ui,
@@ -563,7 +570,10 @@ pub(crate) fn mask_settings(app: &mut TirApp, ui: &mut Ui) {
     match source {
         Some(w) => {
             let (pin, _) = groups_ui::pin_info(&app.core, w.from, false);
-            ui.label(format!("From {} › {pin}", label_of(&app.core, w.from.node)));
+            ui.label(format!(
+                "From {} › {pin}",
+                node_label(&app.core, w.from.node)
+            ));
         }
         None => {
             ui.label(
@@ -572,7 +582,7 @@ pub(crate) fn mask_settings(app: &mut TirApp, ui: &mut Ui) {
             );
         }
     }
-    let advanced = groups_ui::allowed(app.core.mode, GroupOp::Edit);
+    let advanced = app.core.mode.advanced();
     let read_only = app.core.replay.is_some() || !advanced;
     for (param, label) in [
         ("strength", "Strength"),
@@ -775,19 +785,21 @@ pub fn solo_node_of(g: &Graph, id: GroupId) -> Option<NodeId> {
 }
 
 /// Solo `node` in the viewport, or stop when it is soloed already (view state, not saved).
-pub(crate) fn toggle_solo(core: &mut Core, node: NodeId) {
-    core.solo = if core.solo == Some(node) {
-        None
-    } else {
-        Some(node)
-    };
-    core.cook_rev += 1;
+impl Core {
+    pub(crate) fn toggle_solo(&mut self, node: NodeId) {
+        self.solo = if self.solo == Some(node) {
+            None
+        } else {
+            Some(node)
+        };
+        self.cook_rev += 1;
+    }
 }
 
 /// The Outliner's solo on a group: the viewport shows only the group's result.
 pub(crate) fn solo_group(core: &mut Core, id: GroupId) {
     match solo_node_of(core.graph(), id) {
-        Some(n) => toggle_solo(core, n),
+        Some(n) => core.toggle_solo(n),
         None => {
             core.status = "This group has no result to show yet. Right-click it and choose \
                            Set result…"
@@ -850,7 +862,12 @@ pub(crate) fn select_node_and_frame(core: &mut Core, cv: &mut CanvasView, n: Nod
 /// group and node row has show, solo and lock toggles. Under a Path are its named paths, and
 /// under a Paint Mask its painted layer; clicking one selects it, ready to edit.
 pub(crate) fn outliner(app: &mut TirApp, ui: &mut Ui) {
-    if !app.show_outliner || !groups_ui::allowed(app.core.mode, GroupOp::Edit) {
+    if !app.core.mode.advanced() {
+        // Left in another mode, it is not waiting open when Advanced comes back.
+        app.show_outliner = false;
+        return;
+    }
+    if !app.show_outliner {
         return;
     }
     egui::Panel::left("outliner")
@@ -899,8 +916,8 @@ const OUTLINER_SYMBOLS: [&str; 8] = [
     OUTLINER_SHOW,
     OUTLINER_SOLO,
     OUTLINER_LOCK,
-    "+",
-    "−",
+    groups_ui::EXPAND,
+    groups_ui::COLLAPSE,
     "×",
     "Mask",
     "Bypass",
@@ -979,7 +996,7 @@ fn outliner_node_row(app: &mut TirApp, ui: &mut Ui, depth: usize, n: NodeId) {
     let Some(node) = g.nodes.get(&n).cloned() else {
         return;
     };
-    let name = format!("{} {}", label_of(&app.core, n), n.0);
+    let name = format!("{} {}", node_label(&app.core, n), n.0);
     let read_only = app.core.replay.is_some();
     ui.horizontal(|ui| {
         ui.add_space(depth as f32 * 14.0 + 16.0);
@@ -996,7 +1013,7 @@ fn outliner_node_row(app: &mut TirApp, ui: &mut Ui, depth: usize, n: NodeId) {
                 old: node.bypass,
                 new: !node.bypass,
             }),
-            Some(RowToggle::Solo) => toggle_solo(&mut app.core, n),
+            Some(RowToggle::Solo) => app.core.toggle_solo(n),
             Some(RowToggle::Lock) => {
                 if let Some(a) = lock_node_action(app.core.graph(), n, !node.locked) {
                     app.core.pending.push(a);
@@ -1084,9 +1101,9 @@ fn outliner_row(app: &mut TirApp, ui: &mut Ui, depth: usize, id: GroupId) {
             .rect_filled(rect, 2.0, groups_ui::group_colour(&grp));
         swatch.on_hover_text("This group's frame colour");
         let (sym, verb) = if grp.collapsed {
-            ("+", "Expand")
+            (groups_ui::EXPAND, "Expand")
         } else {
-            ("−", "Collapse")
+            (groups_ui::COLLAPSE, "Collapse")
         };
         if crate::panels::small_button(ui, !read_only, sym, &format!("{verb} {name}"))
             .on_hover_text(format!("{verb} this group on the canvas"))

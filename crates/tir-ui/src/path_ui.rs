@@ -28,7 +28,7 @@ pub(crate) fn path_node(core: &Core) -> Option<NodeId> {
     let id = core.selected?;
     let n = core.project.graph.nodes.get(&id)?;
     (n.type_id == PATH
-        && crate::paint_ui::brush_allowed(core.mode)
+        && crate::tool_ui::tools_allowed(core.mode)
         && core.replay.is_none()
         && core.tool_put_away != Some(id))
     .then_some(id)
@@ -36,7 +36,7 @@ pub(crate) fn path_node(core: &Core) -> Option<NodeId> {
 
 /// Shown when a Path is selected in a mode without the editor.
 pub(crate) const PATHS_IN_ADVANCED: &str =
-    "To draw these paths in the viewport, switch to Advanced mode (View > Mode).";
+    crate::tool_ui::needs_advanced!("draw these paths in the viewport");
 
 /// Node `id`'s paths (none when unset).
 pub(crate) fn paths_of(graph: &Graph, id: NodeId) -> PathList {
@@ -429,8 +429,8 @@ impl PathState {
                 && self.drag.is_none()
                 && let Some(at) = press.hit
             {
-                if core.project.graph.is_locked(node) {
-                    core.status = crate::locked_message(core.mode).into();
+                if let Some(why) = crate::tool_ui::refusal(core, node) {
+                    core.status = why.into();
                     press.hit = None;
                 } else {
                     self.drag = Some(Drag {
@@ -640,7 +640,7 @@ pub(crate) fn standard_hint(ui: &mut egui::Ui, core: &Core, rect: Rect) {
         .selected
         .and_then(|id| core.project.graph.nodes.get(&id))
         .is_some_and(|n| n.type_id == PATH);
-    if selected && !crate::paint_ui::brush_allowed(core.mode) && core.replay.is_none() {
+    if selected && !crate::tool_ui::tools_allowed(core.mode) && core.replay.is_none() {
         overlay_panel(ui, rect, |ui| {
             ui.label(PATHS_IN_ADVANCED);
         });
@@ -654,7 +654,8 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PathState, core: &mut Core,
     }
     let list = paths_of(&core.project.graph, node);
     state.clamp_selection(&list);
-    let locked = core.project.graph.is_locked(node);
+    let refusal = crate::tool_ui::refusal(core, node);
+    let locked = refusal.is_some();
     // A number dragged continues its step while the button stays down after its first change;
     // a new press, or a typed value, starts a new one.
     let down = ui.input(|i| i.pointer.primary_down());
@@ -795,8 +796,8 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PathState, core: &mut Core,
         });
     }
     ui.label(
-        egui::RichText::new(if locked {
-            crate::locked_message(core.mode)
+        egui::RichText::new(if let Some(why) = refusal {
+            why
         } else {
             "Click the terrain to add a point; drag a point to move it; Alt + click a point to delete it. Alt + drag orbits; Esc cancels a move."
         })

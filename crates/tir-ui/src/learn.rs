@@ -123,7 +123,7 @@ impl LearnState {
 
 /// Shown on an Advanced lesson outside Advanced mode.
 pub(crate) const ADVANCED_LESSON: &str =
-    "This lesson uses Advanced mode's tools: switch to Advanced (View > Mode) to follow it.";
+    crate::tool_ui::needs_advanced!("follow this lesson, which uses its tools");
 
 /// Whether the lessons panel is shown in `mode`: always in Learning, and in Advanced when the
 /// project has an Advanced lesson (one that needs the Outliner or the tool palette).

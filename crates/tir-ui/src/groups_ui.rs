@@ -6,7 +6,8 @@
 //! Groups are membership only: nodes and wires stay in the flat graph and every edit is one
 //! undoable action from `tir_core::groups` or `Action::SetGroup`.
 
-use crate::{Core, Mode, TirApp};
+use crate::names::{group_display as display_name, node_label};
+use crate::{Core, TirApp};
 use egui::{Color32, Pos2, Rect, Ui, Vec2};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -34,21 +35,14 @@ pub enum Rep {
     Hidden,
 }
 
-/// What each mode may do with groups. Every mode may look inside a group, collapse and
-/// expand it, and edit the nodes in it (Learning as Standard does); changing the groups
-/// themselves is Advanced.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GroupOp {
-    /// Make, ungroup, rename, recolour, change members, set entry, delete, insert as group.
-    Edit,
-}
+/// Every mode may look inside a group, collapse and expand it, and edit the nodes in it;
+/// changing the groups themselves (make, ungroup, rename, recolour, members, entry, delete,
+/// insert as group) is Advanced.
+pub(crate) const GROUPS_NEED_ADVANCED: &str = crate::tool_ui::needs_advanced!("change groups");
 
-/// Advanced edits groups.
-pub fn allowed(mode: Mode, op: GroupOp) -> bool {
-    match op {
-        GroupOp::Edit => mode == Mode::Advanced,
-    }
-}
+/// The collapse and expand symbols on a group (canvas header and Outliner alike).
+pub(crate) const COLLAPSE: &str = "−";
+pub(crate) const EXPAND: &str = "+";
 
 /// `start` and the groups it sits in, innermost first.
 fn chain(g: &Graph, start: Option<GroupId>) -> Vec<GroupId> {
@@ -261,7 +255,10 @@ pub fn membership_change(
             if !clearly_out {
                 continue;
             }
-            let grp = work.entry(h).or_insert_with(|| g.groups[&h].clone());
+            let Some(home) = g.groups.get(&h) else {
+                continue;
+            };
+            let grp = work.entry(h).or_insert_with(|| home.clone());
             if grp.members.len() <= 1 {
                 continue;
             }
@@ -279,9 +276,11 @@ pub fn membership_change(
             }
             lost.insert(h);
         }
-        if let (Some(t), true) = (target, into || sideways) {
+        if let (Some(t), true) = (target, into || sideways)
+            && let Some(dest) = g.groups.get(&t)
+        {
             work.entry(t)
-                .or_insert_with(|| g.groups[&t].clone())
+                .or_insert_with(|| dest.clone())
                 .members
                 .insert(n);
             gained.insert(t);
@@ -323,14 +322,6 @@ pub fn breadcrumb(g: &Graph, view: Option<GroupId>) -> Vec<(Option<GroupId>, Str
             .map(|grp| (Some(id), display_name(grp).to_string()))
     }));
     v
-}
-
-fn display_name(grp: &Group) -> &str {
-    if grp.name.trim().is_empty() {
-        "Group"
-    } else {
-        &grp.name
-    }
 }
 
 /// "Group N" with the smallest N not already used.
@@ -538,15 +529,6 @@ fn named(r: egui::Response, name: &str) -> egui::Response {
     r
 }
 
-fn node_label(core: &Core, n: NodeId) -> String {
-    core.graph()
-        .nodes
-        .get(&n)
-        .and_then(|node| core.registry.schema(&node.type_id))
-        .map(|s| s.label.clone())
-        .unwrap_or_else(|| "?".into())
-}
-
 /// The schema of input `p` (what it accepts, whether it takes a Mask only).
 pub(crate) fn input_schema(core: &Core, p: PinRef) -> Option<tir_core::PinSchema> {
     core.graph()
@@ -627,6 +609,7 @@ pub(crate) fn set_collapsed(core: &mut Core, cv: &CanvasView, id: GroupId, colla
 fn commit_rename(core: &mut Core, id: GroupId, name: &str) {
     let name = name.trim();
     if name.is_empty() {
+        core.status = "A group needs a name; it keeps its old one.".into();
         return;
     }
     if let Some(mut new) = core.project.graph.groups.get(&id).cloned() {
@@ -651,16 +634,16 @@ pub(crate) fn group_header(
     let mode = core.mode;
     if !read_only {
         let (sym, name) = if boxed {
-            ("+", "Expand group")
+            (EXPAND, "Expand group")
         } else {
-            ("-", "Collapse group")
+            (COLLAPSE, "Collapse group")
         };
         let r = named(ui.small_button(sym), name).on_hover_text(name);
         if r.clicked() {
             set_collapsed(core, cv, id, !boxed);
         }
     }
-    let editing = allowed(mode, GroupOp::Edit) && !read_only;
+    let editing = mode.advanced() && !read_only;
     match cv.renaming.as_mut() {
         Some((rid, buf)) if *rid == id && editing => {
             let r = ui.add(
@@ -792,11 +775,8 @@ fn group_slider(core: &mut Core, p: &tir_core::Promoted, ui: &mut Ui) {
             .unwrap_or_else(|| ps.default_value()),
     );
     let locked = core.project.graph.is_locked(p.node);
-    ui.label(&p.label).on_hover_text(if p.help.is_empty() {
-        &ps.help
-    } else {
-        &p.help
-    });
+    ui.label(&p.label)
+        .on_hover_text(if p.help.is_empty() { &ps.help } else { &p.help });
     let width = ui.available_width();
     let result = crate::sliders::unless_locked(ui, locked, core.mode, |ui| {
         crate::sliders::slider_widget(ui, ps, p, &mut v, width)
@@ -831,11 +811,9 @@ pub(crate) fn group_menu(
             ui.close();
         }
     }
-    if !allowed(core.mode, GroupOp::Edit) || read_only {
+    if !core.mode.advanced() || read_only {
         if !read_only {
-            ui.label(
-                egui::RichText::new("Switch to Advanced mode (View menu) to change groups.").weak(),
-            );
+            ui.label(egui::RichText::new(GROUPS_NEED_ADVANCED).weak());
         }
         return;
     }
@@ -850,7 +828,7 @@ pub(crate) fn group_menu(
     ui.menu_button("Colour", |ui| {
         for (name, rgb) in COLOURS {
             let c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-            let mark = if grp.colour == rgb { "⚫ " } else { "■ " };
+            let mark = if grp.colour == rgb { "✔ " } else { "" };
             let r = ui.button(egui::RichText::new(format!("{mark}{name}")).color(c));
             if r.clicked() {
                 let mut new = grp.clone();
@@ -937,6 +915,11 @@ fn entry_menu(core: &mut Core, grp: &Group, ui: &mut Ui) {
     }
 }
 
+/// Tell the student why a group or mask command was refused: one wording for every path.
+pub(crate) fn report(core: &mut Core, err: &str) {
+    core.status = sentence(err);
+}
+
 fn sentence(e: &str) -> String {
     let mut c = e.chars();
     let mut s = match c.next() {
@@ -958,7 +941,7 @@ pub(crate) fn ungroup(core: &mut Core, id: GroupId) {
 
 /// ⌘G and Edit > Group: group the selected nodes under a default name.
 pub(crate) fn group_selection(app: &mut TirApp) {
-    if !allowed(app.core.mode, GroupOp::Edit) || app.core.replay.is_some() {
+    if !app.core.mode.advanced() || app.core.replay.is_some() {
         return;
     }
     let mut ids: Vec<NodeId> = app.canvas.selection.clone();
@@ -989,7 +972,7 @@ pub(crate) fn group_selection(app: &mut TirApp) {
 
 /// ⇧⌘G and Edit > Ungroup: the selected group, or the group of the selected node.
 pub(crate) fn ungroup_selection(app: &mut TirApp) {
-    if !allowed(app.core.mode, GroupOp::Edit) || app.core.replay.is_some() {
+    if !app.core.mode.advanced() || app.core.replay.is_some() {
         return;
     }
     let target = app.canvas.selected_group.or_else(|| {
@@ -1009,7 +992,7 @@ pub(crate) fn ungroup_selection(app: &mut TirApp) {
 /// ⌘G and ⇧⌘G (Advanced). Shift+⌘G is read first so ⌘G does not take it.
 pub(crate) fn shortcuts(app: &mut TirApp, ctx: &egui::Context) {
     use egui::{Key, Modifiers};
-    if !allowed(app.core.mode, GroupOp::Edit) || ctx.egui_wants_keyboard_input() {
+    if !app.core.mode.advanced() || ctx.egui_wants_keyboard_input() {
         return;
     }
     let (ungroup, group) = ctx.input_mut(|i| {
@@ -1030,10 +1013,10 @@ pub(crate) fn ask_delete_group(app: &mut TirApp) -> bool {
     let Some(id) = app.canvas.selected_group else {
         return false;
     };
-    if allowed(app.core.mode, GroupOp::Edit) {
+    if app.core.mode.advanced() {
         app.canvas.confirm_delete = Some(id);
     } else {
-        app.core.status = "Switch to Advanced mode (View menu) to change groups.".into();
+        app.core.status = GROUPS_NEED_ADVANCED.into();
     }
     true
 }
@@ -1285,6 +1268,7 @@ pub(crate) fn add_node_in_view(core: &mut Core, view: Option<GroupId>, type_id: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Mode;
     use tir_core::Params;
 
     fn pin(node: NodeId, pin: u16) -> PinRef {
@@ -1482,14 +1466,6 @@ mod tests {
         assert_eq!(after.group_of(b), Some(g2));
         act.invert().apply(&mut after).unwrap();
         assert_eq!(after, g);
-    }
-
-    #[test]
-    fn mode_rules() {
-        use GroupOp::*;
-        assert!(allowed(Mode::Advanced, Edit));
-        assert!(!allowed(Mode::Standard, Edit));
-        assert!(!allowed(Mode::Learning, Edit));
     }
 
     #[test]

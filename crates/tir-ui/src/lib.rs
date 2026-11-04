@@ -7,6 +7,7 @@ mod groups_ui;
 mod learn;
 mod masks_ui;
 mod materials_ui;
+mod names;
 mod paint_ui;
 mod palette;
 mod panels;

@@ -33,16 +33,10 @@ pub(crate) fn brush_node(core: &Core) -> Option<NodeId> {
     let id = core.selected?;
     let n = core.project.graph.nodes.get(&id)?;
     (n.type_id == PAINT_MASK
-        && brush_allowed(core.mode)
+        && crate::tool_ui::tools_allowed(core.mode)
         && core.replay.is_none()
         && core.tool_put_away != Some(id))
     .then_some(id)
-}
-
-/// Painting in the viewport is an Advanced tool; in the other modes the node can still be
-/// added and wired.
-pub(crate) fn brush_allowed(mode: Mode) -> bool {
-    mode.advanced()
 }
 
 /// The largest brush the toolbar's Radius slider and the `]` key give, metres.
@@ -53,7 +47,7 @@ pub(crate) const MASK_COOKING: &str = "The mask is still cooking: paint again in
 
 /// Shown when a Paint Mask is selected in a mode without the brush.
 pub(crate) const PAINT_IN_ADVANCED: &str =
-    "To paint this mask in the viewport, switch to Advanced mode (View > Mode).";
+    crate::tool_ui::needs_advanced!("paint this mask in the viewport");
 
 /// The colour that tells node `id`'s layer apart: its brush ring and Outliner swatch (0..1).
 pub(crate) fn overlay_colour(graph: &Graph, id: NodeId) -> [f32; 3] {
@@ -374,18 +368,8 @@ impl PaintState {
                 _ => None,
             };
             if start.is_some() {
-                if core.project.graph.is_locked(node) {
-                    core.status = crate::locked_message(core.mode).into();
-                    return out;
-                }
-                if core
-                    .project
-                    .graph
-                    .nodes
-                    .get(&node)
-                    .is_some_and(|n| n.frozen)
-                {
-                    core.status = crate::FROZEN.into();
+                if let Some(why) = crate::tool_ui::refusal(core, node) {
+                    core.status = why.into();
                     return out;
                 }
                 let brush = brush_of(core, node, self.tool);
@@ -544,7 +528,7 @@ pub(crate) fn standard_hint(ui: &mut egui::Ui, core: &Core, rect: Rect) {
         .selected
         .and_then(|id| core.project.graph.nodes.get(&id))
         .is_some_and(|n| n.type_id == PAINT_MASK);
-    if selected && !brush_allowed(core.mode) && core.replay.is_none() {
+    if selected && !crate::tool_ui::tools_allowed(core.mode) && core.replay.is_none() {
         overlay_panel(ui, rect, |ui| {
             ui.label(PAINT_IN_ADVANCED);
         });
@@ -562,7 +546,8 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
         .map_or("", ParamValue::as_str)
         .to_string();
     let colour = overlay_colour(&core.project.graph, node);
-    let locked = core.project.graph.is_locked(node);
+    let refusal = crate::tool_ui::refusal(core, node);
+    let locked = refusal.is_some();
     let mut brush = brush_settings(core, node);
     let before = brush;
     ui.horizontal(|ui| {
@@ -613,8 +598,8 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
         set_brush_settings(core, node, brush);
     }
     ui.label(
-        egui::RichText::new(if locked {
-            crate::locked_message(core.mode)
+        egui::RichText::new(if let Some(why) = refusal {
+            why
         } else {
             "Drag on the terrain to paint. Alt + drag orbits; Esc cancels a stroke."
         })

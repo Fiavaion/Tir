@@ -194,7 +194,9 @@ fn with_range(ps: &ParamSchema, p: &Promoted) -> ParamSchema {
     let mut ps = ps.clone();
     match &mut ps.kind {
         ParamKind::Float { min, max, .. } if p.min < p.max => (*min, *max) = (p.min, p.max),
-        ParamKind::Int { min, max, .. } if p.min < p.max => (*min, *max) = (p.min as i32, p.max as i32),
+        ParamKind::Int { min, max, .. } if p.min < p.max => {
+            (*min, *max) = (p.min as i32, p.max as i32)
+        }
         _ => {}
     }
     ps
@@ -629,13 +631,7 @@ mod tests {
         // Two drags: values arrive while dragging, the release reports the edit finished.
         for drag in [[1000.0, 1100.0], [2000.0, 2100.0]] {
             for (k, v) in drag.iter().enumerate() {
-                commit_slider(
-                    &mut core,
-                    node,
-                    &ps,
-                    ParamValue::Float(*v),
-                    (true, k == 1),
-                );
+                commit_slider(&mut core, node, &ps, ParamValue::Float(*v), (true, k == 1));
             }
         }
         assert_eq!(core.project.history.undo_depth(), start + 2);
