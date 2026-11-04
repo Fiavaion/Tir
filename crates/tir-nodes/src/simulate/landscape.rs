@@ -7,8 +7,9 @@
 //! (`fluvial::fluvial_with`: Braun & Willett, Geomorphology 180–181, 2013, implicit and O(n) per
 //! step, over the breached Priority-Flood routing surface, multiple flow directions on
 //! hillslopes and one receiver in channels) run with a spatial uplift towards steady state,
-//! where incision balances uplift. Closed hollows fill with sediment as lakes do
-//! (`fluvial::fill_hollows`), so the node makes no lakes: those are the graph's choice. On the
+//! where incision balances uplift. Closed hollows fill with sediment as lakes do, as valley
+//! floors graded down towards their outlet, never flat (`fluvial::fill_hollows`), so the node
+//! makes no lakes: those are the graph's choice. On the
 //! coarse grid one-cell channels are 30–60 m wide, as
 //! real valley floors are; laid over the output grid with a cubic B-spline (C², never
 //! overshoots), their centre lines curve instead of stepping from cell to cell.
@@ -16,7 +17,7 @@
 use crate::shapes::node;
 use crate::simulate::flow::ROUTING_DEFAULT_SEED;
 use crate::simulate::fluvial::{
-    CHANNEL_AREA_M2, EdgeMode, FluvialExtra, FluvialParams, FluvialResult, fill_hollows,
+    CHANNEL_AREA_M2, EdgeMode, FluvialExtra, FluvialParams, FluvialResult, HOLLOW_FILL_RISE_M,
     fluvial_with,
 };
 use crate::util::*;
@@ -263,10 +264,20 @@ pub fn landscape_erosion(
         .collect();
     // The coarse land drains everywhere, but laying it over a finer grid does not keep that:
     // the blur raises a narrow gorge where it cuts through a ridge, and the kept detail can
-    // dam a small valley. Those hollows, all finer than a coarse cell, are filled as the
-    // coarse ones were.
+    // dam a small valley. Those hollows, all finer than a coarse cell, are filled level (the
+    // coarse floors they lie in are graded already; grading them again would make the land
+    // depend on the output resolution and could raise a dammed channel over its banks).
     if steps > 0 {
-        fill_hollows(&mut height, src, &mut vec![0.0; src.data.len()]);
+        height = crate::simulate::flow::fill_sinks(
+            &Field {
+                w: src.w,
+                h: src.h,
+                extent: src.extent,
+                data: height,
+            },
+            HOLLOW_FILL_RISE_M,
+        )
+        .data;
     }
     Ok(LandscapeResult {
         height,

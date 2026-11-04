@@ -628,9 +628,10 @@ impl Default for FluvialExtra<'_> {
 /// always has a way out. Larger than f32 resolves at any terrain height up to 8 km.
 pub const HOLLOW_FILL_RISE_M: f32 = 1.0e-3;
 
-/// Fills every closed hollow of `h` (on `like`'s grid) to its spill height, rising
-/// [`HOLLOW_FILL_RISE_M`] a cell away from the spill (Priority-Flood + ε, Barnes, Lehman & Mulla
-/// 2014), and adds what it lays down to `deposit`.
+/// Fills every closed hollow of `h` (on `like`'s grid) with sediment as a graded valley floor
+/// that falls towards its spill point at a real grade (`flow::graded_fill`; swells seeded by
+/// world position and `seed`), adds what it lays down to `deposit` and returns which cells it
+/// buried deeper than the routing's low relief (`flow::RELIEF_M`).
 ///
 /// The solve is detachment-limited: what it removes leaves the map, and the breached routing
 /// leads a hollow's water through it along its lowest course out, so nothing fills the hollow
@@ -638,8 +639,13 @@ pub const HOLLOW_FILL_RISE_M: f32 = 1.0e-3;
 /// uplift guide does not rise at all) a hollow is carried for ever, hundreds of metres deep. A
 /// real lake traps the sediment of its catchment until it is full and its river runs over the
 /// fill; over the hundreds of thousands of years Landscape Erosion runs, it is taken as full.
-pub(crate) fn fill_hollows(h: &mut Vec<f32>, like: &Field, deposit: &mut [f32]) {
-    let filled = crate::simulate::flow::fill_sinks(
+pub(crate) fn fill_hollows(
+    h: &mut Vec<f32>,
+    like: &Field,
+    deposit: &mut [f32],
+    seed: u32,
+) -> Vec<bool> {
+    let (filled, _) = crate::simulate::flow::graded_fill(
         &Field {
             w: like.w,
             h: like.h,
@@ -647,11 +653,20 @@ pub(crate) fn fill_hollows(h: &mut Vec<f32>, like: &Field, deposit: &mut [f32]) 
             data: h.clone(),
         },
         HOLLOW_FILL_RISE_M,
+        seed,
     );
-    for ((d, &before), &after) in deposit.iter_mut().zip(h.iter()).zip(&filled.data) {
+    let mut buried = vec![false; h.len()];
+    for (((d, b), &before), &after) in deposit
+        .iter_mut()
+        .zip(&mut buried)
+        .zip(h.iter())
+        .zip(&filled)
+    {
         *d += after - before;
+        *b = after - before > crate::simulate::flow::RELIEF_M;
     }
-    *h = filled.data;
+    *h = filled;
+    buried
 }
 
 /// What the map edge does while the land erodes.
@@ -714,7 +729,7 @@ pub fn fluvial_with(
     let mut lake = vec![0.0f32; n];
     let mut key = vec![0.0f32; n];
     let mut water = vec![0.0f32; n];
-    let noise = crate::simulate::flow::DrainageNoise::new(
+    let mut noise = crate::simulate::flow::DrainageNoise::new(
         src.w,
         src.h,
         src.extent,
@@ -726,7 +741,8 @@ pub fn fluvial_with(
             // Hollows are filled before the water is routed, so the solve and the routing see
             // the same ground: no cell lies under still water the incision cannot reach.
             if extra.fill_hollows {
-                fill_hollows(&mut h, src, &mut deposit);
+                let floor = fill_hollows(&mut h, src, &mut deposit, p.seed);
+                noise.calm(&floor);
             }
             let ground = Field {
                 w: src.w,
@@ -895,7 +911,7 @@ pub fn fluvial_with(
     }
     // The steps since the last refresh can leave small hollows: filled as on a refresh.
     if extra.fill_hollows && steps > 0 {
-        fill_hollows(&mut h, src, &mut deposit);
+        fill_hollows(&mut h, src, &mut deposit, p.seed);
     }
     Ok(FluvialResult {
         height: h,

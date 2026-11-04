@@ -5,10 +5,11 @@
 //! `cargo run --release -p tir-cli --example river_lines -- [--res 1009] [--cpu] [--all]
 //! <project | scene:slug | recipe:slug>...` (`--all`: every shipped Scene and Recipe)
 //!
-//! Channel cells: a Rivers node's `rivers` mask at full strength, an Erosion node's `flow` mask
-//! at 0.5 or more (the larger streams), thinned to one-cell centrelines. For each centreline
-//! cell the longest unbroken run of centreline cells through it along each of the four grid
-//! lines (east-west, north-south and the two diagonals) is measured. Printed per node:
+//! Channel cells: a Rivers node's `rivers` mask at full strength, an Erosion or Landscape
+//! Erosion node's `flow` mask at 0.5 or more (the larger streams), thinned to one-cell
+//! centrelines. For each centreline cell the longest unbroken run of centreline cells through
+//! it along each of the four grid lines (east-west, north-south and the two diagonals) is
+//! measured. Printed per node:
 //! - line24 / line48: share of centreline cells on such a run of at least 24 / 48 cells,
 //! - low: line24 for centreline cells on low ground (local slope under 5°).
 //!
@@ -217,7 +218,7 @@ fn main() -> Result<()> {
         for id in p.graph.topo_order() {
             let node = &p.graph.nodes[&id];
             let (pin, cut) = match node.type_id.as_str() {
-                "erosion" => (1, 0.5),
+                "erosion" | "landscape_erosion" => (1, 0.5),
                 "rivers" => (2, 0.99),
                 _ => continue,
             };
