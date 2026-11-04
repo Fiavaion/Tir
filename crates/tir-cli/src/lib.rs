@@ -345,11 +345,7 @@ pub fn unreal_node_settings(project: &Project) -> Option<(String, u32)> {
             Some(ParamValue::Text(s)) if !s.is_empty() => s.clone(),
             _ => "Tir".to_string(),
         };
-        let res = match n.params.get("resolution") {
-            Some(ParamValue::Int(r)) => *r as u32,
-            Some(ParamValue::Float(r)) => *r as u32,
-            _ => 1009,
-        };
+        let res = tir_nodes::output::landscape_size(n.params.get("resolution"));
         Some((layer, res))
     })
 }

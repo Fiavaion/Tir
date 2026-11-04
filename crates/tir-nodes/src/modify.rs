@@ -21,7 +21,7 @@ pub fn register(r: &mut Registry) {
 
 node!(
     Remap,
-    NodeSchema::new("remap", "Remap", "Shape", "Reshapes the height profile: raise the floor, lift the peaks, or bend the curve between them.")
+    NodeSchema::new("remap", "Remap", "Modify", "Reshapes the height profile: raise the floor, lift the peaks, or bend the curve between them.")
         .beginner()
         .synonyms(&["curve", "levels", "gamma", "contrast", "stretch", "adjust"])
         .input(PinSchema::new("height", DataKind::Height))
@@ -49,7 +49,7 @@ node!(
     NodeSchema::new(
         "terrace",
         "Terrace",
-        "Shape",
+        "Modify",
         "Cuts the slopes into flat steps, like rice terraces or layered rock."
     )
     .beginner()
@@ -122,7 +122,7 @@ node!(
     NodeSchema::new(
         "clamp",
         "Clamp",
-        "Shape",
+        "Modify",
         "Cuts off anything below or above two heights, flattening it. Good for sea level."
     )
     .synonyms(&[
@@ -173,7 +173,7 @@ node!(
     NodeSchema::new(
         "blur",
         "Blur",
-        "Shape",
+        "Modify",
         "Softens the terrain, smoothing away small bumps."
     )
     .synonyms(&["smooth", "soften", "gaussian", "round"])
@@ -206,7 +206,7 @@ node!(
     NodeSchema::new(
         "sharpen",
         "Sharpen",
-        "Shape",
+        "Modify",
         "Exaggerates small details by subtracting a blurred copy."
     )
     .synonyms(&["detail", "enhance", "crisp", "unsharp"])
@@ -253,7 +253,7 @@ node!(
     NodeSchema::new(
         "erode_min",
         "Erode By Min",
-        "Shape",
+        "Modify",
         "Shrinks peaks by taking the lowest height nearby (or the highest, to widen plateaus)."
     )
     .synonyms(&["morphology", "shrink", "grow", "dilate", "widen"])
@@ -295,7 +295,7 @@ node!(
     NodeSchema::new(
         "transform",
         "Transform",
-        "Shape",
+        "Modify",
         "Moves, rotates and scales the terrain in world space."
     )
     .synonyms(&[
@@ -392,7 +392,7 @@ node!(
     NodeSchema::new(
         "normalize",
         "Normalize To Metres",
-        "Shape",
+        "Modify",
         "Stretches the terrain so its lowest point and highest point sit at exact heights."
     )
     .synonyms(&["fit", "range", "height range", "scale height", "stretch"])
@@ -439,7 +439,7 @@ node!(
     NodeSchema::new(
         "invert",
         "Invert",
-        "Shape",
+        "Modify",
         "Turns a mask inside out: white becomes black."
     )
     .synonyms(&["not", "flip", "negative", "reverse"])

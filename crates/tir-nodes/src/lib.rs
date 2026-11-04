@@ -58,6 +58,9 @@ mod tests {
     use super::*;
     use tir_core::{CancelToken, CookCtx, DataKind, Extent, Field, Value};
 
+    /// Nodes that cook only from a file or an Unreal pull.
+    const FILE_NODES: [&str; 3] = ["image_in", "dem_in", "unreal_landscape_in"];
+
     fn gradient_input(kind: DataKind, w: u32, h: u32, extent: Extent) -> Value {
         let f = Arc::new(Field::from_fn(w, h, extent, |x, y| {
             let fx = x as f32 / w as f32;
@@ -102,6 +105,11 @@ mod tests {
         let extent = Extent::square(2000.0);
         let cancel = CancelToken::new();
         for schema in reg.schemas() {
+            // These read a file or an Unreal pull and ask for one when none is chosen; each
+            // has its own test with a file.
+            if FILE_NODES.contains(&schema.type_id.as_str()) {
+                continue;
+            }
             let imp = reg.get(&schema.type_id).unwrap();
             let inputs: Vec<Option<Value>> = schema
                 .inputs
@@ -196,6 +204,37 @@ mod tests {
                     p.name
                 );
             }
+        }
+    }
+
+    /// The file nodes skipped by the cook test above still have help, synonyms and labelled
+    /// settings, and cook with a clear message (not a silent flat field) when nothing is chosen.
+    #[test]
+    fn file_nodes_are_documented_and_ask_for_their_file() {
+        let reg = registry();
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 8,
+            h: 8,
+            extent: Extent::square(800.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        for ty in ["image_in", "dem_in"] {
+            let s = reg.schema(ty).unwrap();
+            assert!(!s.help.is_empty() && !s.synonyms.is_empty(), "{ty}");
+            assert!(
+                s.params
+                    .iter()
+                    .all(|p| !p.label.is_empty() && !p.help.is_empty())
+            );
+            let err = reg
+                .get(ty)
+                .unwrap()
+                .cook(&ctx, &[], &s.default_params())
+                .unwrap_err();
+            assert!(err.to_string().contains("choose"), "{ty}: {err}");
         }
     }
 
@@ -360,7 +399,7 @@ mod tests {
                     .map(|o| o.kind == DataKind::Height)
                     .unwrap_or(false)
         }) {
-            if schema.type_id == "image_in" {
+            if FILE_NODES.contains(&schema.type_id.as_str()) {
                 continue;
             }
             let imp = reg.get(&schema.type_id).unwrap();
