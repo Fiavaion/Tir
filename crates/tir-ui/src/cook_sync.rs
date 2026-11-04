@@ -1,0 +1,311 @@
+//! Keeping the view in step with the project: what to ask the cook worker for, when, and what
+//! to do with its answers. The UI only sends requests and reads answers; it never waits.
+
+use crate::cook::{self, CookRequest};
+use crate::notices::Level;
+use crate::{BIG_PREVIEW_RES, TirApp, canvas, tool_ui};
+use std::sync::Arc;
+use tir_core::{CookTarget, DataKind, Graph, NodeId, Value};
+
+/// The size of the quick terrain cooks while a brush stroke is painted.
+pub(crate) const LIVE_RES: u32 = 256;
+
+/// The notice key for a cook that failed (or a colour, water, mask or material beside it).
+pub(crate) const COOK_NOTICE: &str = "cook";
+
+/// A one-off high-resolution look at the current graph ("Preview at 8K"), shown until the
+/// graph next changes. The saved preview size is not touched.
+#[derive(Clone, Copy)]
+pub(crate) struct BigPreview {
+    pub(crate) res: u32,
+    /// The `cook_rev` it was asked for; any other revision means the graph changed.
+    pub(crate) rev: u64,
+}
+
+/// The nodes a cook request names, found in one walk of the graph.
+struct Plan {
+    node: NodeId,
+    thumbs: Vec<NodeId>,
+    colour_node: Option<NodeId>,
+    water_node: Option<(NodeId, usize)>,
+}
+
+/// What to cook in `graph`: the solo or result node when it is fully wired, else the last
+/// fully wired height or mask node; the newest colour node and water output; and (for a full
+/// cook) every node with an output for its thumbnail. `None` when nothing can cook.
+fn plan(graph: &Graph, reg: &tir_core::Registry, solo: Option<NodeId>, live: bool) -> Option<Plan> {
+    let schema = |id: &NodeId| reg.schema(&graph.nodes[id].type_id);
+    let wired: Vec<NodeId> = graph.cookable_in_order(|n, pin| {
+        reg.schema(&n.type_id)
+            .and_then(|s| s.inputs.get(pin as usize))
+            .is_some_and(|p| !p.optional)
+    });
+    let preferred = solo
+        .filter(|n| graph.nodes.contains_key(n))
+        .or_else(|| graph.result_node());
+    // Fall back to the last fully wired height-producing node when the preferred one cannot cook.
+    let fallback = wired.iter().rev().copied().find(|id| {
+        schema(id)
+            .and_then(|s| s.outputs.first())
+            .is_some_and(|o| matches!(o.kind, DataKind::Height | DataKind::Mask))
+    });
+    let node = preferred.filter(|n| wired.contains(n)).or(fallback)?;
+    let thumbs = if live {
+        vec![]
+    } else {
+        graph
+            .nodes
+            .keys()
+            .copied()
+            .filter(|id| schema(id).is_some_and(|s| !s.outputs.is_empty()))
+            .collect()
+    };
+    let order = graph.topo_order();
+    let colour_node = order.iter().rev().copied().find(|id| {
+        schema(id).is_some_and(|s| {
+            s.outputs
+                .first()
+                .is_some_and(|o| o.kind == DataKind::Colour)
+        })
+    });
+    let water_node = order.iter().rev().find_map(|id| {
+        schema(id)
+            .and_then(|s| s.outputs.iter().position(|o| o.name == "water"))
+            .map(|pin| (*id, pin))
+    });
+    Some(Plan {
+        node,
+        thumbs,
+        colour_node,
+        water_node,
+    })
+}
+
+impl TirApp {
+    /// The size cooks are asked for: the one-off big preview while it is on, else the saved one.
+    pub(crate) fn cook_res(&self) -> u32 {
+        self.big_preview.map_or(self.preview_res, |b| b.res)
+    }
+
+    /// "Preview at 8K": cook the current graph once at [`BIG_PREVIEW_RES`] and show it until the
+    /// graph next changes. Refuses, in words, when this computer cannot hold it.
+    pub(crate) fn start_big_preview(&mut self) {
+        let graph = self.core.graph();
+        if let Err(msg) = tir_cli::check_build_memory(graph, &self.engine, BIG_PREVIEW_RES, false) {
+            self.core.status = format!("Not enough memory for an 8K preview. {msg}");
+            return;
+        }
+        self.big_preview = Some(BigPreview {
+            res: BIG_PREVIEW_RES,
+            rev: self.core.cook_rev,
+        });
+        self.force_cook = true;
+        self.core.status = "Cooking an 8K preview. Change anything to stop it.".into();
+    }
+
+    /// Stop the 8K preview, or drop it, and go back to the normal preview size.
+    pub(crate) fn end_big_preview(&mut self) {
+        if self.big_preview.take().is_some() {
+            self.force_cook = true;
+        }
+    }
+
+    pub(crate) fn request_cook(&mut self) {
+        self.send_cook(self.core.graph().clone(), false);
+    }
+
+    /// Cook the terrain at low resolution with the brush stroke painted so far, or the path
+    /// point where it is dragged to: the view keeps up while the edit is made, and the full
+    /// cook follows when it is added.
+    pub(crate) fn request_live_cook(&mut self) {
+        let live = self
+            .paint
+            .live_graph(&self.core)
+            .or_else(|| self.paths.live_graph(&self.core));
+        if let Some(g) = live {
+            self.big_preview = None;
+            self.send_cook(g, true);
+        }
+    }
+
+    /// Bring the engine's holds in line with the project: none from a project replaced since
+    /// the last sync, then the freezes, unfreezes, undos and redos since, in order.
+    fn sync_holds(&mut self) {
+        if self.held_load != self.core.load_count {
+            self.engine.clear_holds();
+            self.held_load = self.core.load_count;
+        }
+        let events = std::mem::take(&mut self.core.hold_events);
+        self.engine
+            .sync_frozen_after(&self.core.project.graph, &events);
+    }
+
+    fn send_cook(&mut self, graph: Graph, live: bool) {
+        self.sync_holds();
+        let Some(plan) = plan(&graph, &self.core.registry, self.core.solo, live) else {
+            if !live {
+                self.result = None;
+            }
+            return;
+        };
+        let res = self.cook_res();
+        if !live {
+            self.cook_started = Some(std::time::Instant::now());
+        }
+        self.worker.request(CookRequest {
+            rev: self.core.cook_rev,
+            graph,
+            node: plan.node,
+            target: CookTarget::square(
+                if live { LIVE_RES.min(res) } else { res },
+                self.core.project.meta.extent,
+            ),
+            // An untitled copy reads its assets from the staging folder until it is saved.
+            project_dir: self
+                .core
+                .project
+                .dir
+                .clone()
+                .or_else(|| self.presets.staging_dir(self.core.load_count)),
+            thumbs: plan.thumbs,
+            thumb_res: 64,
+            colour_node: plan.colour_node,
+            water_node: plan.water_node,
+            // The 8K look goes straight to its one pass: the bar then counts a single run.
+            coarse_res: (res > 256 && !live && self.big_preview.is_none()).then_some(256),
+            mask_overlay: self.mask_view.overlay.clone().filter(|_| !live),
+            overlay_rev: self.mask_view.rev,
+            material: self
+                .core
+                .project
+                .materials
+                .clone()
+                .map(|materials| cook::MaterialRequest {
+                    materials,
+                    show: self.materials.shown_request().filter(|_| !live),
+                    textured: self.viewport.settings.textured,
+                }),
+            live,
+        });
+    }
+
+    /// Node `n`'s Paint Mask as cooked for the Mask view at the preview size, when that cook
+    /// is complete and current.
+    pub(crate) fn cooked_paint_mask(&self, n: NodeId) -> Option<Arc<tir_core::Field>> {
+        let current = self.cooked_rev == self.core.cook_rev
+            && !self.cook_partial
+            && self.mask_view.cooked == self.mask_view.rev
+            && self
+                .mask_view
+                .overlay
+                .as_ref()
+                .is_some_and(|o| o.source.node == n && o.source.pin == 0);
+        self.mask_view.mask.clone().filter(|_| current)
+    }
+
+    /// Take the cook worker's newest answer. A failed cook (or a colour, water, mask or
+    /// material beside it) is a notice that stays until a cook succeeds; the status line is
+    /// never touched, so what it says is not wiped by every cook.
+    pub(crate) fn poll_cook(&mut self, ctx: &egui::Context) {
+        let Some(resp) = self.worker.poll() else {
+            return;
+        };
+        if !tool_ui::take_cook_result(
+            &mut self.paint,
+            &mut self.paths,
+            resp.rev,
+            self.cooked_rev,
+            resp.live,
+        ) {
+            return;
+        }
+        self.cooked_rev = resp.rev;
+        if !resp.partial {
+            self.cook_started = None;
+        }
+        self.last_cook_ms = resp.millis;
+        self.last_nodes_cooked = resp.stats.cooked;
+        self.cook_partial = resp.partial;
+        self.mask_view
+            .accept(resp.overlay_rev, &resp.overlay, resp.mask, resp.partial);
+        self.materials
+            .accept(resp.material_show, resp.material_mask, resp.partial);
+        match resp.result {
+            Ok(v) => {
+                self.colour_result = match resp.colour {
+                    Some(Value::Colour(c)) => Some(c),
+                    _ => None,
+                };
+                self.water_result = resp.water.as_ref().and_then(|v| v.field().cloned());
+                self.material_look = resp.material_look;
+                self.result = Some(v);
+                self.viewport.dirty = true;
+                match resp.side_errors.is_empty() {
+                    true => self.core.notices.clear(COOK_NOTICE),
+                    false => self.core.notices.set(
+                        COOK_NOTICE,
+                        Level::Warning,
+                        format!(
+                            "Part of the preview could not be made, so it is left out. {}",
+                            resp.side_errors.join(" ")
+                        ),
+                    ),
+                }
+            }
+            Err(e) => self
+                .core
+                .notices
+                .set(COOK_NOTICE, Level::Error, format!("Cook error: {e}")),
+        }
+        for (id, v) in resp.thumbs {
+            let img = canvas::thumbnail_image(&v);
+            match self.core.thumbs.get_mut(&id) {
+                Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                None => {
+                    let t = ctx.load_texture(
+                        format!("thumb-{}", id.0),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.core.thumbs.insert(id, t);
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Ask for a cook when the view is behind the project (one request per revision), and keep
+    /// frames coming until the answer is in.
+    pub(crate) fn keep_cook_current(&mut self, ctx: &egui::Context) {
+        // Any change to the graph ends the 8K look; the normal preview comes back.
+        if self
+            .big_preview
+            .is_some_and(|b| b.rev != self.core.cook_rev)
+        {
+            self.big_preview = None;
+        }
+        let stale = self.cooked_rev != self.core.cook_rev
+            || self.force_cook
+            || self.mask_view.needs_cook()
+            || self.materials.needs_cook()
+            || self.viewport.textured_requested != self.viewport.textured_rev;
+        if !stale || self.core.graph().nodes.is_empty() {
+            return;
+        }
+        // Only one request per rev: remember the revs we asked for.
+        if self.viewport.requested_rev != self.core.cook_rev
+            || self.mask_view.requested != self.mask_view.rev
+            || self.materials.requested != self.materials.view_rev
+            || self.viewport.textured_requested != self.viewport.textured_rev
+            || self.force_cook
+        {
+            self.force_cook = false;
+            self.viewport.textured_requested = self.viewport.textured_rev;
+            self.viewport.requested_rev = self.core.cook_rev;
+            self.mask_view.requested = self.mask_view.rev;
+            self.materials.requested = self.materials.view_rev;
+            self.request_cook();
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(30));
+    }
+}

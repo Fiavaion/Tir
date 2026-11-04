@@ -957,6 +957,8 @@ mod tests {
         ] {
             picker_frame(&mut app, &ctx, events);
         }
+        // The project is read on a worker; take its answer.
+        app.finish_io();
         assert!(!app.picker.open, "the picker closes");
         assert_eq!(
             app.core.project.meta.name, scene.name,
@@ -974,6 +976,7 @@ mod tests {
         };
         let scene = &tir_learn::all_scenes()[1];
         app.replace_project(Replace::Scene(scene.slug.into()));
+        app.finish_io();
         assert_eq!(
             app.core.project.meta.name, scene.name,
             "{}",
@@ -981,6 +984,7 @@ mod tests {
         );
         let recipe = &tir_learn::all_recipes()[1];
         app.replace_project(Replace::Recipe(recipe.slug.into()));
+        app.finish_io();
         assert_eq!(
             app.core.project.meta.name, recipe.name,
             "{}",
@@ -1006,6 +1010,7 @@ mod tests {
             app.core.set_mode(mode);
             app.show_graph = !graph;
             app.replace_project(r);
+            app.finish_io();
             assert_eq!(app.show_graph, graph, "{mode:?}");
         }
     }
