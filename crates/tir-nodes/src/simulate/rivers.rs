@@ -10,6 +10,7 @@ use crate::simulate::flow::{
 use crate::simulate::fluvial::{receivers, stack};
 use crate::util::*;
 use rayon::prelude::*;
+use tir_core::hash::hash2;
 use tir_core::{
     CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
     Unit, Value,
@@ -286,6 +287,145 @@ pub struct Guide<'a> {
     pub width: f32,
     /// 0..1: 0 is no guide at all.
     pub strength: f32,
+}
+
+/// Mixed into the drainage seed for the per-cell draw of [`wandering_receivers`].
+const WANDER_SALT: u32 = 0x7761_6e64;
+
+/// Downstream neighbours that follow the true way down at any angle instead of ruling straight
+/// lines.
+///
+/// Steepest descent to one of eight neighbours (`rcv`) sends every cell of a smooth slope the
+/// same way, so a course across it is a dead straight line along a grid axis or diagonal that
+/// turns only by 45°. Breached routing breaks that up with its low relief only on ground flatter
+/// than about 2°; on the smooth steeper ground of eroded and glaciated land (aprons, trough
+/// floors, broad valley sides) the courses were ruled lines, and the carved channel shows them.
+/// Here the true direction of steepest descent on `route` (D-infinity, Tarboton, "A new method
+/// for the determination of flow directions and upslope areas in grid digital elevation models",
+/// Water Resources Research 33(2), 1997) picks the two neighbours either side of it, and one is
+/// drawn in proportion to how close it lies (a hash of the cell's world position and `seed`, the
+/// node's drainage seed; the same draw as Erosion's, see `fluvial::receivers_ordered`), so a
+/// course runs at the true angle and bends with the ground. Only a neighbour strictly lower on
+/// `route` is taken (then the other one, then `rcv`): water never climbs the routing surface and
+/// the courses can never loop. Only the rivers (drainage area at least `a0` by `rcv`) and the
+/// cells on their way down do this; the hillsides keep `rcv`, so their water does not gather
+/// into new streams the draw would make on a smooth slope.
+#[allow(clippy::too_many_arguments)]
+fn wandering_receivers(
+    route: &[f32],
+    rcv: &[u32],
+    hollow: &[bool],
+    extent: tir_core::Extent,
+    w: usize,
+    h: usize,
+    a0: f32,
+    seed: u32,
+) -> Vec<u32> {
+    use std::f32::consts::FRAC_PI_4;
+    let mpp = extent.metres_per_px(w as u32).max(1e-6);
+    let seed = seed ^ WANDER_SALT;
+    // World position of cell (0, 0) in cells, so the draw does not depend on the tile.
+    let origin = [
+        (extent.origin_m[0] / mpp).round() as i32,
+        (extent.origin_m[1] / mpp).round() as i32,
+    ];
+    // The eight neighbours by heading, a quarter turn apart.
+    const DIRS: [(i64, i64); 8] = [
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+    ];
+    let step = |i: usize| -> u32 {
+        {
+            if rcv[i] as usize == i || hollow[i] {
+                return rcv[i];
+            }
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            let at = |(dx, dy): (i64, i64)| {
+                let (nx, ny) = (x + dx, y + dy);
+                (nx >= 0 && ny >= 0 && nx < w as i64 && ny < h as i64)
+                    .then(|| ny as usize * w + nx as usize)
+            };
+            let hc = route[i];
+            // Steepest facet: from a cardinal neighbour towards the diagonal beside it.
+            let mut best = (0.0f32, 0.0f32, 0.0f32);
+            for k in (0..8).step_by(2) {
+                for side in [1usize, 7] {
+                    let (c, d) = (DIRS[k], DIRS[(k + side) % 8]);
+                    let (Some(jc), Some(jd)) = (at(c), at(d)) else {
+                        continue;
+                    };
+                    let e1 = (hc - route[jc]) / mpp;
+                    let e2 = (route[jc] - route[jd]) / mpp;
+                    let (r, s) = if e2 <= 0.0 {
+                        (0.0, e1)
+                    } else if e2 >= e1 {
+                        (
+                            FRAC_PI_4,
+                            (hc - route[jd]) / (mpp * std::f32::consts::SQRT_2),
+                        )
+                    } else {
+                        (e2.atan2(e1), e1.hypot(e2))
+                    };
+                    if s > best.0 {
+                        // Perpendicular from the cardinal towards the diagonal.
+                        let (px, py) = ((d.0 - c.0) as f32, (d.1 - c.1) as f32);
+                        let vx = c.0 as f32 * r.cos() + px * r.sin();
+                        let vy = c.1 as f32 * r.cos() + py * r.sin();
+                        best = (s, vx, vy);
+                    }
+                }
+            }
+            if best.0 <= 0.0 {
+                return rcv[i];
+            }
+            let sector = best.2.atan2(best.1) / FRAC_PI_4;
+            let a = sector.floor();
+            let t = sector - a;
+            let a = (a as i64).rem_euclid(8) as usize;
+            // The diagonal is drawn with probability tan(α), α the angle from the cardinal, so
+            // the mean heading of a course is the true one.
+            let next = if a.is_multiple_of(2) {
+                (t * FRAC_PI_4).tan()
+            } else {
+                1.0 - ((1.0 - t) * FRAC_PI_4).tan()
+            };
+            let u = hash2(x as i32 + origin[0], y as i32 + origin[1], seed);
+            let (first, second) = if u < next {
+                ((a + 1) % 8, a)
+            } else {
+                (a, (a + 1) % 8)
+            };
+            [first, second]
+                .into_iter()
+                .filter_map(|k| at(DIRS[k]))
+                .find(|&j| route[j] < hc && !hollow[j])
+                .map_or(rcv[i], |j| j as u32)
+        }
+    };
+    // The river cells by steepest descent, and every cell on the way down from them.
+    let (_, _, river) = drain(rcv, mpp, a0);
+    let mut out = rcv.to_vec();
+    let starts: Vec<usize> = (0..w * h).filter(|&i| river[i]).collect();
+    let first: Vec<u32> = starts.par_iter().map(|&i| step(i)).collect();
+    let mut on = river;
+    for (&i, &r) in starts.iter().zip(&first) {
+        out[i] = r;
+    }
+    for &i in &starts {
+        let mut j = out[i] as usize;
+        while !on[j] {
+            on[j] = true;
+            out[j] = step(j);
+            j = out[j] as usize;
+        }
+    }
+    out
 }
 
 /// The mask counts as the guide itself where it is at least this.
@@ -813,8 +953,30 @@ pub fn rivers(
     // instead of ruling grid lines.
     let filled = fill_sinks(src, 0.0);
     let route = breached_surface(src, drainage);
-    let (mut rcv, _) = receivers(&route.data, w, hh, mpp);
+    let (steepest, _) = receivers(&route.data, w, hh, mpp);
     let a0 = min_area_m2.max(mpp * mpp);
+    // Courses run down smooth ground at its true angle instead of ruling grid lines; where that
+    // would leave a river standing high on a hillside, the steepest way down stands.
+    // Into, across and out of hollows (where lakes lie) the courses stay as the breached routing
+    // leads them, a few cells clear of the hollow too, so lakes keep the inflows and outlet
+    // they are shaped around.
+    let in_hollow: Vec<bool> = (0..n).map(|i| filled.data[i] > src.data[i]).collect();
+    let hollow: Vec<bool> = nearest_to(&in_hollow, w, hh)
+        .0
+        .iter()
+        .map(|&d| d <= 3.0)
+        .collect();
+    let wandered = wandering_receivers(
+        &route.data,
+        &steepest,
+        &hollow,
+        src.extent,
+        w,
+        hh,
+        a0,
+        drainage,
+    );
+    let mut rcv = keep_off_benches(src, &steepest, wandered, mpp, a0);
     if let Some(g) = guide {
         let pull = guide_pull(g.mask, 0.5 * g.width);
         let follow = 1.0 - (1.0 - GUIDE_FOLLOW) * g.strength.min(1.0);
@@ -1142,7 +1304,11 @@ pub fn rivers(
                     return lake_level[pool[c] as usize].max(hmin - 50.0);
                 }
                 let h = height.data[c];
-                if lake[c] != NO_LAKE && h >= lake_level[lake[c] as usize] {
+                // Nor does the rest of its hollow fall below it where a channel was cut through
+                // the shore: the nearest river there may be the outlet, already lower.
+                if lake[c] != NO_LAKE
+                    && (h >= lake_level[lake[c] as usize] || v < lake_level[lake[c] as usize])
+                {
                     return lake_level[lake[c] as usize];
                 }
                 let out = outside[c];
@@ -1794,6 +1960,60 @@ mod tests {
         assert!(chan.iter().filter(|&&c| c).count() > 100, "a river forms");
         let run = crate::simulate::flow::tests::longest_grid_line(&chan, 200, 200);
         assert!(run < 30, "straight run of {run} cells across the flat");
+    }
+
+    #[test]
+    fn a_river_down_a_smooth_slope_is_not_a_ruled_line() {
+        // A smooth slope falling 12% (7°, too steep for the routing relief that breaks up flats)
+        // towards a heading 25° off the x axis, as eroded and glaciated land leaves aprons and
+        // trough floors. Steepest descent sent every cell to its east neighbour, so the river
+        // down it was one dead straight grid line (the ruled channels of Alpine Range).
+        let (w, h) = (160usize, 160usize);
+        let (dx, dy) = (25f32.to_radians().cos(), 25f32.to_radians().sin());
+        let f = Field::from_fn(160, 160, Extent::square(1600.0), |x, y| {
+            500.0 - 1.2 * (x as f32 * dx + y as f32 * dy)
+        });
+        let r = rivers(&f, 1.0e3, 2.0, 8.0, 2.0, 0.0, 0.85, 0.0, 0.0, 1, None);
+        // The course from near the top corner until it reaches the map's edge.
+        let (mut i, mut steps) = (10 * w + 2, vec![]);
+        while r.receiver[i] as usize != i
+            && (1..w - 1).contains(&(i % w))
+            && (1..h - 1).contains(&(i / w))
+        {
+            let j = r.receiver[i] as usize;
+            assert!(f.data[j] < f.data[i], "step uphill at {i}");
+            steps.push((
+                (j % w) as i64 - (i % w) as i64,
+                (j / w) as i64 - (i / w) as i64,
+            ));
+            i = j;
+        }
+        assert!(
+            steps.len() > 100,
+            "a course across the map: {}",
+            steps.len()
+        );
+        assert!(
+            r.course.iter().filter(|&&c| c).count() > 100,
+            "a river forms"
+        );
+        // No long run of identical steps: the course is not ruled along a grid line.
+        let run = steps
+            .chunk_by(|a, b| a == b)
+            .map(|c| c.len())
+            .max()
+            .unwrap_or(0);
+        assert!(run < 20, "straight run of {run} cells down the slope");
+        // And on average it runs straight down the fall line, not along the grid.
+        let (sx, sy) = steps
+            .iter()
+            .fold((0i64, 0i64), |a, s| (a.0 + s.0, a.1 + s.1));
+        let heading = (sy as f32).atan2(sx as f32).to_degrees();
+        assert!((heading - 25.0).abs() < 4.0, "heading {heading}°");
+        assert_eq!(
+            r.receiver,
+            rivers(&f, 1.0e3, 2.0, 8.0, 2.0, 0.0, 0.85, 0.0, 0.0, 1, None).receiver
+        );
     }
 
     /// The tilted valley of `river_runs_down_a_tilted_valley` with a round hollow `pit` metres
