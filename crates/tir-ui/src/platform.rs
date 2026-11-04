@@ -37,34 +37,33 @@ pub(crate) const NO_GPU: &str = if cfg!(target_os = "macos") {
      driver and start Tír again."
 };
 
-/// Where the Claude API key is kept.
-pub(crate) const KEY_STORE: &str = if cfg!(target_os = "macos") {
-    "Keychain"
-} else {
-    "system key store"
-};
+/// How the Claude API key is kept, for the assistant's settings: the plain words.
+pub(crate) const KEY_STORE_NOTE: &str =
+    "The key is saved securely on this computer, never in the settings file.";
 
-/// How the Claude API key is kept, for the assistant's settings.
-pub(crate) const KEY_STORE_NOTE: &str = if cfg!(target_os = "macos") {
-    "The key is kept in your macOS Keychain (item \"Tir Claude API key\"), not in the settings \
-     file."
+/// Where exactly the key is kept, for the tooltip on [`KEY_STORE_NOTE`].
+pub(crate) const KEY_STORE_DETAIL: &str = if cfg!(target_os = "macos") {
+    "In your macOS Keychain, as the item \"Tir Claude API key\"."
+} else if cfg!(windows) {
+    "In a file only your Windows account can read (protected by Windows DPAPI), in \
+     %LOCALAPPDATA%\\Tir. It is not synced by OneDrive."
 } else {
-    "Tír cannot keep the key on this computer yet: set the ANTHROPIC_API_KEY environment \
-     variable instead. The key is never written to the settings file."
+    "This system has no key store Tír can use: set the ANTHROPIC_API_KEY environment variable \
+     instead."
 };
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_start_up_and_key_words_name_this_platform_only() {
+        assert!(!KEY_STORE_NOTE.contains("macOS") && !KEY_STORE_NOTE.contains("Windows"));
         if cfg!(windows) {
             assert!(NO_GPU.contains("DirectX 12") && !NO_GPU.contains("Mac"));
-            assert!(KEY_STORE_NOTE.contains("ANTHROPIC_API_KEY"));
+            assert!(KEY_STORE_DETAIL.contains("DPAPI") && !KEY_STORE_DETAIL.contains("Keychain"));
         }
         if cfg!(target_os = "macos") {
-            assert!(NO_GPU.contains("Metal") && KEY_STORE_NOTE.contains("Keychain"));
+            assert!(NO_GPU.contains("Metal") && KEY_STORE_DETAIL.contains("Keychain"));
         }
     }
 

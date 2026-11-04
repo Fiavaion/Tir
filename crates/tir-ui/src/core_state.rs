@@ -592,7 +592,8 @@ pub(crate) const LOAD_NOTICE: &str = "load";
 /// What the open project's files did not give, in words: each part of the project that could
 /// not be read and was left out or put back to its default.
 pub(crate) fn load_problems(p: &Project) -> Vec<String> {
-    p.materials_error
+    let mut out: Vec<String> = p
+        .materials_error
         .iter()
         .map(|e| {
             format!(
@@ -600,9 +601,16 @@ pub(crate) fn load_problems(p: &Project) -> Vec<String> {
                  materials.toml is left as it is: fix it and reopen the project."
             )
         })
-        .collect()
+        .collect();
+    out.extend(p.promoted_error.iter().map(|e| {
+        format!(
+            "The project's sliders could not be read, so none are shown ({e}). \
+             promoted.toml is left as it is until sliders are added again."
+        )
+    }));
+    out.extend(p.load_warnings.iter().cloned());
+    out
 }
-
 #[cfg(test)]
 mod seed_tests {
     use super::*;
@@ -1096,6 +1104,7 @@ mod dirty_tests {
     fn a_load_problem_is_a_lasting_notice() {
         let mut p = Project::new("t");
         p.materials_error = Some("materials.toml: expected a number".into());
+        p.load_warnings = vec!["A wire to node 99 was left out.".into()];
         let mut core = Core::new(
             Project::new("u"),
             tir_nodes::shared_registry(),
@@ -1104,6 +1113,11 @@ mod dirty_tests {
         core.load_project(p);
         let n = core.notices.get(LOAD_NOTICE).expect("a notice");
         assert!(n.text.contains("could not be read") && n.text.contains("expected a number"));
+        assert!(
+            n.text.contains("node 99"),
+            "load warnings are shown: {}",
+            n.text
+        );
         core.load_project(Project::new("v"));
         assert!(core.notices.get(LOAD_NOTICE).is_none());
     }

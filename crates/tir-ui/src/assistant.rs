@@ -35,7 +35,11 @@ pub struct AssistantState {
 
 impl AssistantState {
     pub fn new() -> Self {
+        #[cfg(not(test))]
         let settings = AiSettings::load(&crate::settings_path());
+        // Tests never read the owner's stored key.
+        #[cfg(test)]
+        let settings = AiSettings::load_with(&crate::settings_path(), &tests::NoKey);
         AssistantState {
             open: crate::dev::overrides().assistant,
             settings,
@@ -611,7 +615,8 @@ fn claude_settings(app: &mut TirApp, ui: &mut Ui) -> bool {
             crate::platform::KEY_STORE_NOTE
         ))
         .weak(),
-    );
+    )
+    .on_hover_text(crate::platform::KEY_STORE_DETAIL);
     if !app.assistant.key_status.is_empty() {
         ui.label(egui::RichText::new(&app.assistant.key_status).weak());
     }
@@ -619,9 +624,9 @@ fn claude_settings(app: &mut TirApp, ui: &mut Ui) -> bool {
         app.assistant.key_status =
             match tir_ai::secrets::Keychain.set(&app.assistant.settings.claude_api_key) {
                 Ok(()) if app.assistant.settings.claude_api_key.trim().is_empty() => {
-                    format!("Key removed from the {}.", crate::platform::KEY_STORE)
+                    "Key removed from this computer.".into()
                 }
-                Ok(()) => format!("Key saved in the {}.", crate::platform::KEY_STORE),
+                Ok(()) => "Key saved securely on this computer.".into(),
                 Err(e) => format!("Could not save the key: {e:#}"),
             };
     }
@@ -685,6 +690,21 @@ pub(crate) fn apply_plan(core: &mut crate::Core, actions: Vec<Action>) {
 mod tests {
     use super::*;
     use tir_core::{Graph, NodeId, ParamValue, Params};
+
+    /// A key store with no key, so no test reads the owner's.
+    pub(super) struct NoKey;
+
+    impl SecretStore for NoKey {
+        fn get(&self) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        fn set(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn delete(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
 
     fn core(mode: Mode) -> (crate::Core, NodeId, NodeId) {
         let mut g = Graph::new();
