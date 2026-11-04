@@ -1,18 +1,9 @@
 // Virtual-pipes hydraulic erosion (Mei et al. 2007), pass 1 of 4.
-// Mirrors tir_nodes::simulate::hydraulic::PipeState::step. Flux order: L, R, T(y-1), B(y+1).
-struct P {
-    w: u32, h: u32, dt: f32, rain: f32,
-    capacity: f32, erosion: f32, deposition: f32, evaporation: f32,
-    min_tilt: f32, has_hardness: u32, _p1: u32, _p0: u32,
-}
-@group(0) @binding(0) var<uniform> p: P;
+// Prefixed by hydraulic_common.wgsl.
 @group(0) @binding(1) var<storage, read> terrain: array<f32>;
 @group(0) @binding(2) var<storage, read> water: array<f32>;
 @group(0) @binding(3) var<storage, read> flux_in: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> flux_out: array<vec4<f32>>;
-
-fn inb(x: i32, y: i32) -> bool { return x >= 0 && y >= 0 && x < i32(p.w) && y < i32(p.h); }
-fn at(x: i32, y: i32) -> u32 { return u32(y) * p.w + u32(x); }
 
 @compute @workgroup_size(16, 16, 1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {

@@ -256,7 +256,7 @@ pub struct PackedWeights {
 impl PackedWeights {
     /// Pack up to eight weight fields of `w × h` (each 0..1; extra layers are dropped).
     pub fn pack(weights: &[&[f32]], w: u32, h: u32) -> Self {
-        let n = (w * h) as usize;
+        let n = w as usize * h as usize;
         let mut data = vec![0u8; n * 8];
         for (k, layer) in weights.iter().take(MAX_LAYERS).enumerate() {
             let (slice, ch) = (k / 4, k % 4);
@@ -267,10 +267,46 @@ impl PackedWeights {
         PackedWeights { w, h, data }
     }
 
+    /// These weights averaged down to fit `budget` (8 bytes a pixel), or `None` when they
+    /// already fit. Cheap to call where they are cooked, so the UI never has to.
+    pub fn fitted(&self, budget: crate::ViewBudget) -> Option<PackedWeights> {
+        let k = budget.factor(self.w, self.h, 8);
+        if k == 1 {
+            return None;
+        }
+        let (w, h) = (self.w.div_ceil(k), self.h.div_ceil(k));
+        let (n_in, n_out) = (self.w as usize * self.h as usize, w as usize * h as usize);
+        let mut data = vec![0u8; n_out * 8];
+        for slice in 0..2 {
+            for y in 0..h {
+                for x in 0..w {
+                    let (x0, y0) = (x * k, y * k);
+                    let (x1, y1) = ((x0 + k).min(self.w), (y0 + k).min(self.h));
+                    let mut sum = [0u32; 4];
+                    for yy in y0..y1 {
+                        for xx in x0..x1 {
+                            let i = slice * n_in * 4
+                                + (yy as usize * self.w as usize + xx as usize) * 4;
+                            for (s, &v) in sum.iter_mut().zip(&self.data[i..i + 4]) {
+                                *s += u32::from(v);
+                            }
+                        }
+                    }
+                    let n = (x1 - x0) * (y1 - y0);
+                    let o = slice * n_out * 4 + (y as usize * w as usize + x as usize) * 4;
+                    for (d, s) in data[o..o + 4].iter_mut().zip(sum) {
+                        *d = ((s + n / 2) / n) as u8;
+                    }
+                }
+            }
+        }
+        Some(PackedWeights { w, h, data })
+    }
+
     /// Layer `k`'s weight at pixel `i`, 0..1.
     #[cfg(test)]
     pub(crate) fn get(&self, k: usize, i: usize) -> f32 {
-        let n = (self.w * self.h) as usize;
+        let n = self.w as usize * self.h as usize;
         f32::from(self.data[(k / 4) * n * 4 + i * 4 + k % 4]) / 255.0
     }
 }
@@ -386,6 +422,31 @@ mod tests {
         for k in 0..8 {
             for i in 0..6 {
                 assert!((p.get(k, i) - k as f32 / 7.0).abs() <= 0.5 / 255.0 + 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn weights_over_the_budget_are_averaged_down_per_layer() {
+        let (w, h) = (6, 4);
+        let a: Vec<f32> = (0..w * h).map(|i| (i % 2) as f32).collect();
+        let b: Vec<f32> = a.iter().map(|v| 1.0 - v).collect();
+        let p = PackedWeights::pack(&[&a, &b, &a, &b, &a], w, h);
+        let roomy = crate::ViewBudget {
+            max_side: 8192,
+            max_bytes: crate::VIEW_BUDGET_BYTES,
+        };
+        assert!(p.fitted(roomy).is_none());
+        let tight = crate::ViewBudget {
+            max_side: 3,
+            max_bytes: crate::VIEW_BUDGET_BYTES,
+        };
+        let f = p.fitted(tight).unwrap();
+        assert_eq!((f.w, f.h), (3, 2));
+        // Columns alternate 0 and 1, so every 2 × 2 block averages to a half, in both slices.
+        for k in 0..5 {
+            for i in 0..6 {
+                assert!((f.get(k, i) - 0.5).abs() < 1.0 / 255.0, "{k} {i}");
             }
         }
     }

@@ -1,0 +1,75 @@
+// Baked terrain data, drawn into textures with a full-screen triangle so the frame's shading
+// reads one filtered texel instead of marching per pixel:
+// - fs_slopes: the height's slope along x and z (m per m, not exaggerated), once per view;
+// - fs_shadow: soft sun shadow (1 = lit), again whenever the sun or exaggeration changes.
+// Prefixed by field.wgsl.
+
+struct Bake {
+    extent: vec4<f32>,  // size x, size y (m), highest height (m), exaggeration
+    sun: vec4<f32>,     // unit direction towards the sun, w = shadows on (0/1)
+};
+@group(0) @binding(0) var<uniform> b: Bake;
+@group(0) @binding(1) var height_tex: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var slope_tex: texture_2d<f32>;
+@group(0) @binding(4) var lsamp: sampler;
+
+struct FullOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_full(@builtin(vertex_index) vi: u32) -> FullOut {
+    var o: FullOut;
+    let x = f32(i32(vi & 1u) * 4 - 1);
+    let y = f32(i32(vi >> 1u) * 4 - 1);
+    o.pos = vec4<f32>(x, y, 0.0, 1.0);
+    // Texture rows run down the screen.
+    o.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+    return o;
+}
+
+// Metres per height texel along x and z.
+fn cell_m() -> vec2<f32> {
+    return b.extent.xy / vec2<f32>(textureDimensions(height_tex));
+}
+
+@fragment
+fn fs_slopes(i: FullOut) -> @location(0) vec4<f32> {
+    let texel = 1.0 / vec2<f32>(textureDimensions(height_tex));
+    let m = cell_m();
+    let hl = height_lin(i.uv - vec2<f32>(texel.x, 0.0));
+    let hr = height_lin(i.uv + vec2<f32>(texel.x, 0.0));
+    let hd = height_lin(i.uv - vec2<f32>(0.0, texel.y));
+    let hu = height_lin(i.uv + vec2<f32>(0.0, texel.y));
+    return vec4<f32>((hr - hl) / (2.0 * m.x), (hu - hd) / (2.0 * m.y), 0.0, 1.0);
+}
+
+// Soft shadow: march towards the sun over the height field (Quilez-style penumbra), in drawn
+// metres, starting half a cell off the surface along its normal.
+@fragment
+fn fs_shadow(i: FullOut) -> @location(0) vec4<f32> {
+    let l = b.sun.xyz;
+    if (b.sun.w < 0.5 || l.y <= 0.02) { return vec4<f32>(1.0); }
+    let ex = b.extent.w;
+    let m = cell_m();
+    let step = min(m.x, m.y);
+    let sl = textureSampleLevel(slope_tex, lsamp, i.uv, 0.0).rg * ex;
+    let n = normalize(vec3<f32>(-sl.x, 1.0, -sl.y));
+    let p = vec3<f32>(i.uv.x * b.extent.x, height_lin(i.uv) * ex, i.uv.y * b.extent.y) + n * step * 0.5;
+    var t = step * 1.5;
+    var s = 1.0;
+    let hmax = b.extent.z * ex;
+    for (var k = 0; k < 64; k++) {
+        let q = p + l * t;
+        if (q.y > hmax) { break; }
+        let uv = vec2<f32>(q.x / b.extent.x, q.z / b.extent.y);
+        if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { break; }
+        let d = q.y - height_lin(uv) * ex;
+        if (d < 0.0) { return vec4<f32>(0.0); }
+        s = min(s, 6.0 * d / t);
+        t += clamp(d * 0.6, step, step * 24.0);
+    }
+    return vec4<f32>(clamp(s, 0.0, 1.0));
+}

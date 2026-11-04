@@ -7,8 +7,6 @@ struct P { w: u32, h: u32, talus: f32, rate: f32, has_hardness: u32, _p0: u32, _
 @group(0) @binding(2) var<storage, read> hardness: array<f32>;
 @group(0) @binding(3) var<storage, read_write> hout: array<f32>;
 
-const DX = array<i32, 8>(1, -1, 0, 0, 1, -1, 1, -1);
-const DY = array<i32, 8>(0, 0, 1, -1, 1, 1, -1, -1);
 const WK = array<f32, 8>(0.2, 0.2, 0.2, 0.2, 0.05, 0.05, 0.05, 0.05);
 
 fn at(x: i32, y: i32) -> f32 {
@@ -62,15 +60,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let si = excess_share(x, y);
     var flux = 0.0;
     for (var k = 0; k < 8; k++) {
-        let nx = x + DX[k];
-        let ny = y + DY[k];
+        let nx = x + D8_DX[k];
+        let ny = y + D8_DY[k];
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) { continue; }
         let j = u32(ny * w + nx);
         let dh = hin[j] - c;
         var give = soft(i);
         if (dh > 0.0) { give = soft(j); }
         var dist = 1.0;
-        if (DX[k] != 0 && DY[k] != 0) { dist = 1.41421354; }
+        if (D8_DX[k] != 0 && D8_DY[k] != 0) { dist = 1.41421354; }
         let s = max(0.5 * (si + excess_share(nx, ny)), edge_share(dh, p.talus * dist));
         flux += WK[k] * s * give * dh;
     }

@@ -14,8 +14,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var gained = 0.0;
     var lost = 0.0;
     for (var k = 0; k < 8; k++) {
-        let nx = x + DX[k];
-        let ny = y + DY[k];
+        let nx = x + D8_DX[k];
+        let ny = y + D8_DY[k];
         if (nx < 0 || ny < 0 || nx >= i32(p.w) || ny >= i32(p.h)) { continue; }
         let j = u32(ny * i32(p.w) + nx);
         let dh = hin[j] - c;
