@@ -344,6 +344,14 @@ pub struct Project {
     /// project opens (and may clear the list once shown); `save` writes the damaged originals
     /// to `<file>.damaged` first, so the repair never destroys what was on disk.
     pub load_warnings: Vec<String>,
+    /// Bookkeeping `load` hands to `save`; not for callers (build with `..Default::default()`).
+    pub keep: LoadKeep,
+}
+
+/// What `Project::load` leaves for `Project::save`. Opaque on purpose, so `Project` can still
+/// be built with `..Default::default()` outside this crate.
+#[derive(Clone, Debug, Default)]
+pub struct LoadKeep {
     /// How long the loaded history already ran, in seconds: new entries are timed from
     /// zero in memory and offset by this when saved, so `t` keeps rising across reopens.
     history_base_t: f64,
@@ -405,10 +413,10 @@ impl Project {
     /// never been closed: `t` counts from when the project was created, but a reopened
     /// history times new entries from zero.
     fn fix_history_times(&mut self) {
-        for e in self.history.log.iter_mut().skip(self.history_t_fixed) {
-            e.t += self.history_base_t;
+        for e in self.history.log.iter_mut().skip(self.keep.history_t_fixed) {
+            e.t += self.keep.history_base_t;
         }
-        self.history_t_fixed = self.history.log.len();
+        self.keep.history_t_fixed = self.history.log.len();
     }
 
     /// Write every file. Creates the folder (and `assets/`, `lessons/`, `.gitignore`) if needed.
@@ -442,13 +450,13 @@ impl Project {
         }
         // What load repaired is kept beside the project before the repair is saved over it.
         if in_place {
-            for (name, bytes) in &self.damaged_originals {
+            for (name, bytes) in &self.keep.damaged_originals {
                 let to = dir.join(format!("{name}.damaged"));
                 if !to.exists() {
                     tir_io::write_atomic(&to, bytes)?;
                 }
             }
-            self.damaged_originals.clear();
+            self.keep.damaged_originals.clear();
         }
         if let Some(m) = &self.materials {
             starter::install(dir, m)?;
@@ -460,9 +468,9 @@ impl Project {
             self.promoted_error = None;
         }
         // Likewise a history.jsonl that could not be read at all.
-        if !(in_place && self.history_unreadable) {
+        if !(in_place && self.keep.history_unreadable) {
             tir_io::write_atomic(&dir.join("history.jsonl"), history.as_bytes())?;
-            self.history_unreadable = false;
+            self.keep.history_unreadable = false;
         }
         tir_io::write_atomic(&dir.join("graph.toml"), graph.as_bytes())?;
         let mat = dir.join("materials.toml");
@@ -580,10 +588,12 @@ impl Project {
             promoted_error,
             history,
             load_warnings,
-            history_base_t,
-            history_t_fixed,
-            damaged_originals,
-            history_unreadable,
+            keep: LoadKeep {
+                history_base_t,
+                history_t_fixed,
+                damaged_originals,
+                history_unreadable,
+            },
         })
     }
 
