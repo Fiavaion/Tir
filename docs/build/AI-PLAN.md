@@ -42,6 +42,7 @@ Preflight run 3 Nov (evening), `large-deepseek` (DeepSeek-V4-Flash, vLLM), one r
 | `response_format` json_object | pass, 4.2 s (`{"ok": true}`) |
 | `response_format` json_schema (guided decoding) | pass, 5.9 s (schema-conforming object) |
 | image input | pass, 9.4 s (described a 1x1 pink PNG correctly). `IMAGE_MODELS` not changed. |
+| recheck 4 Nov, after the reload without speculative decoding | plain 0.6 s; json_object pass 4.2 s; strict json_schema with an enum array and `additionalProperties: false` pass 4.9 s (only enum values, no extra keys). Structured output did not hang, which supports the owner's diagnosis that speculative decoding caused the 3 Nov hang. |
 
 
 ## Decisions (orchestrator, 31 Oct)
