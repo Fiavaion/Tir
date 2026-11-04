@@ -17,7 +17,8 @@ pub mod retrieve;
 pub mod spark;
 
 use tir_core::{
-    Action, DataKind, Graph, Node, NodeId, ParamKind, ParamValue, PinRef, Registry, Wire,
+    Action, DataKind, Graph, Node, NodeId, NodeSchema, ParamKind, ParamValue, PinRef, Registry,
+    Wire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -206,7 +207,7 @@ impl AiSettings {
                     }
                 }
                 Err(e) => eprintln!(
-                    "assistant settings: could not move the Claude key to the Keychain ({e:#}); it stays in {path:?}"
+                    "assistant settings: could not move the Claude key to the protected key store ({e:#}); it stays in {path:?}"
                 ),
             }
             return s;
@@ -227,7 +228,10 @@ impl AiSettings {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, toml::to_string(&table)?)?;
+        // Write beside the file, then rename over it: a crash never leaves half a settings file.
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, toml::to_string(&table)?)?;
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 }
@@ -276,10 +280,15 @@ impl ChatMessage {
 /// The local model server must be on this machine: a settings file shared between students
 /// must not be able to send prompts somewhere else.
 pub fn check_local_url(url: &str) -> Result<()> {
-    let rest = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-        .ok_or_else(|| anyhow!("the Ollama address `{url}` must start with http://"))?;
+    // Ollama on this machine speaks plain http; the HTTP client here is not set up for TLS to a
+    // local server, so https is refused with a clear message instead of failing inside the client.
+    let rest = url.strip_prefix("http://").ok_or_else(|| {
+        if url.starts_with("https://") {
+            anyhow!("the Ollama address `{url}` must start with http:// (a local Ollama server does not use https)")
+        } else {
+            anyhow!("the Ollama address `{url}` must start with http://")
+        }
+    })?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.contains('@') {
         bail!("the Ollama address `{url}` must not contain a user name");
@@ -297,6 +306,15 @@ pub fn check_local_url(url: &str) -> Result<()> {
     }
 }
 
+/// TLS settings for every https call (Claude, Spark): the HTTP client is built with native-tls
+/// only, so the provider is named and the operating system's certificate store is trusted.
+pub(crate) fn https_tls() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build()
+}
+
 /// Storage for the Claude API key, outside the settings file.
 pub mod secrets {
     use anyhow::{Result, bail};
@@ -310,9 +328,24 @@ pub mod secrets {
     const SERVICE: &str = "Tir Claude API key";
     const ACCOUNT: &str = "tir";
 
-    /// The login Keychain, through `/usr/bin/security`. The key goes to the tool on stdin
-    /// (its interactive mode), never on the command line where `ps` could see it.
+    /// The platform's protected store: the login Keychain on macOS (through
+    /// `/usr/bin/security`), a Windows DPAPI-protected file on Windows. Elsewhere it errors and
+    /// the caller keeps the key out of storage. The key goes to the helper on stdin, never on
+    /// the command line where `ps` could see it.
     pub struct Keychain;
+
+    /// API keys are letters, digits, '-' and '_'; anything else is refused before it reaches a
+    /// helper that reads a quoted command line.
+    fn check_key_shape(secret: &str) -> Result<()> {
+        if secret
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            Ok(())
+        } else {
+            bail!("that does not look like an API key (letters, digits, - and _ only)")
+        }
+    }
 
     fn security(args: &[&str], stdin: Option<&str>) -> Result<std::process::Output> {
         use std::io::Write;
@@ -334,8 +367,70 @@ pub mod secrets {
         Ok(child.wait_with_output()?)
     }
 
+    /// Where the Windows key file lives: `TIR_HOME` (when set, for sandboxes), else
+    /// `%LOCALAPPDATA%\Tir`. Local, not the OneDrive-synced Documents folder.
+    pub fn dpapi_file() -> Result<std::path::PathBuf> {
+        let dir = match std::env::var_os("TIR_HOME").filter(|v| !v.is_empty()) {
+            Some(h) => std::path::PathBuf::from(h),
+            None => std::path::PathBuf::from(
+                std::env::var_os("LOCALAPPDATA")
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA is not set"))?,
+            )
+            .join("Tir"),
+        };
+        Ok(dir.join("claude-key.dpapi"))
+    }
+
+    const PS_PROTECT: &str = "Add-Type -AssemblyName System.Security; \
+        $k = [Console]::In.ReadToEnd().Trim(); \
+        $b = [Text.Encoding]::UTF8.GetBytes($k); \
+        $p = [Security.Cryptography.ProtectedData]::Protect($b, $null, 'CurrentUser'); \
+        [IO.File]::WriteAllText($env:TIR_KEYFILE, [Convert]::ToBase64String($p))";
+    const PS_UNPROTECT: &str = "Add-Type -AssemblyName System.Security; \
+        $t = [IO.File]::ReadAllText($env:TIR_KEYFILE).Trim(); \
+        $p = [Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($t), $null, 'CurrentUser'); \
+        [Console]::Out.Write([Text.Encoding]::UTF8.GetString($p))";
+
+    fn powershell(
+        script: &str,
+        file: &std::path::Path,
+        stdin: Option<&str>,
+    ) -> Result<std::process::Output> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        if !cfg!(windows) {
+            bail!("no protected key store on this system; set ANTHROPIC_API_KEY instead");
+        }
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("TIR_KEYFILE", file)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut s) = child.stdin.take()
+            && let Some(input) = stdin
+        {
+            s.write_all(input.as_bytes())?;
+        }
+        Ok(child.wait_with_output()?)
+    }
+
     impl SecretStore for Keychain {
         fn get(&self) -> Result<Option<String>> {
+            if cfg!(windows) {
+                let file = dpapi_file()?;
+                if !file.exists() {
+                    return Ok(None);
+                }
+                let out = powershell(PS_UNPROTECT, &file, None)?;
+                if !out.status.success() {
+                    return Ok(None);
+                }
+                let k = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return Ok((!k.is_empty()).then_some(k));
+            }
             let out = security(
                 &["find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"],
                 None,
@@ -351,13 +446,20 @@ pub mod secrets {
             if secret.is_empty() {
                 return self.delete();
             }
-            // API keys are letters, digits, '-' and '_'; anything else could break out of
-            // the quoted command line `security -i` reads.
-            if !secret
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            {
-                bail!("that does not look like an API key (letters, digits, - and _ only)");
+            check_key_shape(secret)?;
+            if cfg!(windows) {
+                let file = dpapi_file()?;
+                if let Some(dir) = file.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                let out = powershell(PS_PROTECT, &file, Some(secret))?;
+                if !out.status.success() || !out.stderr.is_empty() {
+                    bail!(
+                        "Windows refused to protect the key: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                }
+                return Ok(());
             }
             let cmd = format!(
                 "add-generic-password -U -s \"{SERVICE}\" -a \"{ACCOUNT}\" -w \"{secret}\"\n"
@@ -372,6 +474,15 @@ pub mod secrets {
             Ok(())
         }
         fn delete(&self) -> Result<()> {
+            if cfg!(windows) {
+                // Missing is fine.
+                match std::fs::remove_file(dpapi_file()?) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+                return Ok(());
+            }
             // Missing is fine.
             security(
                 &["delete-generic-password", "-s", SERVICE, "-a", ACCOUNT],
@@ -1229,6 +1340,8 @@ impl Provider for Ollama {
         let resp: serde_json::Value = ureq::post(&url)
             .config()
             .timeout_global(Some(std::time::Duration::from_secs(600)))
+            // A local server must not bounce prompts to another address.
+            .max_redirects(0)
             .build()
             .send_json(&body)
             .with_context(|| format!("talking to Ollama at {url}"))?
@@ -1293,6 +1406,7 @@ pub fn ollama_model_list(url: &str) -> Result<Vec<OllamaModel>> {
     let v: serde_json::Value = ureq::get(&u)
         .config()
         .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .max_redirects(0)
         .build()
         .call()
         .with_context(|| format!("no Ollama at {u}"))?
@@ -1382,12 +1496,7 @@ impl Provider for Claude {
             // ureq is built with native-tls only; without this an https call panics.
             // Its default roots are the bundled WebPKI set, which is not compiled in,
             // so trust the operating system's certificate store instead.
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .provider(ureq::tls::TlsProvider::NativeTls)
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
+            .tls_config(https_tls())
             .http_status_as_error(false)
             .build()
             .send_json(&body)
@@ -1552,6 +1661,9 @@ pub fn parse_reply(text: &str) -> Result<Reply> {
             let end = text
                 .rfind('}')
                 .ok_or_else(|| anyhow!("no JSON in reply: {text}"))?;
+            if end < start {
+                bail!("no JSON object in reply: {text}");
+            }
             serde_json::from_str::<serde_json::Value>(&text[start..=end])
                 .with_context(|| format!("reply was not an edit plan: {text}"))?
         }
@@ -1664,6 +1776,17 @@ fn sanity(plan: &Plan, height_range: Option<(f32, f32)>) -> Result<()> {
     Ok(())
 }
 
+/// The schema of a node in `g`; a missing node or a type the registry lacks is an error, never a panic.
+fn schema_of<'r>(registry: &'r Registry, g: &Graph, id: NodeId) -> Result<&'r NodeSchema> {
+    let n = g
+        .nodes
+        .get(&id)
+        .ok_or_else(|| anyhow!("node {} is not in the graph", id.0))?;
+    registry
+        .schema(&n.type_id)
+        .ok_or_else(|| anyhow!("node {} has unknown type `{}`", id.0, n.type_id))
+}
+
 /// Turn edits into actions against `graph`. Aliases from `add` edits resolve within the plan;
 /// the graph itself is not modified (a scratch copy tracks ids and wires).
 ///
@@ -1685,7 +1808,10 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
             Some((a, b)) if !a.is_empty() && b.chars().all(|c| c.is_ascii_digit()) => a,
             _ => key,
         };
-        if let Some(id) = aliases.get(key) {
+        // An alias counts only while its node is still in the scratch graph (a Remove drops it).
+        if let Some(id) = aliases.get(key)
+            && g.nodes.contains_key(id)
+        {
             return Ok(*id);
         }
         let digits = key.trim_start_matches(not_digit);
@@ -1696,7 +1822,9 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
             // A number that is no node, but one alias of this reply carries it ("13" for "n13").
             let same: Vec<(&String, &NodeId)> = aliases
                 .iter()
-                .filter(|(a, _)| a.trim_start_matches(not_digit) == digits)
+                .filter(|(a, id)| {
+                    a.trim_start_matches(not_digit) == digits && g.nodes.contains_key(id)
+                })
                 .collect();
             if let [(a, id)] = same.as_slice() {
                 ref_notes.borrow_mut().push(format!(
@@ -1708,7 +1836,7 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
         }
         let ci: Vec<(&String, &NodeId)> = aliases
             .iter()
-            .filter(|(a, _)| a.eq_ignore_ascii_case(key))
+            .filter(|(a, id)| a.eq_ignore_ascii_case(key) && g.nodes.contains_key(id))
             .collect();
         if let [(a, id)] = ci.as_slice() {
             ref_notes.borrow_mut().push(format!(
@@ -1725,7 +1853,12 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
                 .map(|id| id.0.to_string())
                 .collect::<Vec<_>>()
                 .join(", "),
-            aliases.keys().cloned().collect::<Vec<_>>().join(", ")
+            aliases
+                .iter()
+                .filter(|(_, id)| g.nodes.contains_key(id))
+                .map(|(a, _)| a.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
         ))
     };
     let mut displaced: Vec<repair::Displaced> = Vec::new();
@@ -1781,8 +1914,8 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
             }
             Edit::Set { node, param, value } => {
                 let nid = resolve(node, &aliases, &g)?;
-                let n = g.nodes.get(&nid).unwrap();
-                let schema = registry.schema(&n.type_id).unwrap();
+                let schema = schema_of(registry, &g, nid)?;
+                let n = &g.nodes[&nid];
                 let Some(ps) = schema.param_schema(param) else {
                     out.warnings
                         .push(format!("{} has no parameter `{param}`; skipped", n.type_id));
@@ -1795,11 +1928,9 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
                 };
                 let val = ps.clamp(val);
                 let old = n.params.get(param).cloned();
-                g.nodes
-                    .get_mut(&nid)
-                    .unwrap()
-                    .params
-                    .insert(param.clone(), val.clone());
+                if let Some(n) = g.nodes.get_mut(&nid) {
+                    n.params.insert(param.clone(), val.clone());
+                }
                 out.actions.push(Action::SetParam {
                     node: nid,
                     name: param.clone(),
@@ -1815,8 +1946,8 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
             } => {
                 let a = resolve(from, &aliases, &g)?;
                 let b = resolve(to, &aliases, &g)?;
-                let sa = registry.schema(&g.nodes[&a].type_id).unwrap();
-                let sb = registry.schema(&g.nodes[&b].type_id).unwrap();
+                let sa = schema_of(registry, &g, a)?;
+                let sb = schema_of(registry, &g, b)?;
                 if sa.outputs.get(*o as usize).is_none() {
                     bail!(
                         "node {} ({}) has no output {o}; its outputs are {}",
@@ -1869,7 +2000,7 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
                     pin: *input,
                 };
                 if let Some(old) = g.wires.iter().find(|w| w.to == pin).cloned() {
-                    if g.nodes[&b].type_id == "blend" && *input < 2 {
+                    if schema_of(registry, &g, b)?.type_id == "blend" && *input < 2 {
                         displaced.push(repair::Displaced {
                             blend: b,
                             source: old.from,
@@ -1881,8 +2012,10 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
             }
             Edit::Remove { node } => {
                 let nid = resolve(node, &aliases, &g)?;
-                let a = Action::remove_node(&g, nid).unwrap();
+                let a = Action::remove_node(&g, nid)
+                    .ok_or_else(|| anyhow!("node {} cannot be removed", nid.0))?;
                 a.apply(&mut g)?;
+                aliases.retain(|_, id| *id != nid);
                 out.actions.push(a);
             }
             Edit::Group {
@@ -1943,7 +2076,9 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
                 let nid = resolve(node, &aliases, &g)?;
                 let old = g.nodes[&nid].bypass;
                 if old != *on {
-                    g.nodes.get_mut(&nid).unwrap().bypass = *on;
+                    if let Some(n) = g.nodes.get_mut(&nid) {
+                        n.bypass = *on;
+                    }
                     out.actions.push(Action::SetBypass {
                         node: nid,
                         old,
@@ -3286,12 +3421,163 @@ mod tests {
     }
 
     #[test]
+    fn parse_reply_never_slices_backwards() {
+        for text in ["}x{", "}{", "} {", "{", "}", "say }x{ please"] {
+            let e = parse_reply(text).unwrap_err().to_string();
+            assert!(e.contains(text), "{text}: {e}");
+        }
+        // A reply with prose around the object still parses.
+        let r = parse_reply(r#"Sure: {"say":"ok","edits":[]} done"#).unwrap();
+        assert_eq!(r.say, "ok");
+    }
+
+    /// Whatever a model sends, `plan` answers with a plan or an error; it never panics.
+    #[test]
+    fn hostile_plans_are_errors_not_panics() {
+        let reg = tir_nodes::shared_registry();
+        let mut g = Graph::new();
+        let existing = g.add_node(
+            "ridged_noise",
+            reg.schema("ridged_noise").unwrap().default_params(),
+            [0.0, 0.0],
+        );
+        let id = existing.0;
+        let add = |a: &str| format!(r#"{{"op":"add","id":"{a}","type":"ridged_noise"}}"#);
+        let plans: Vec<String> = vec![
+            // remove then set / wire / unwire / bypass / output / group the same alias
+            format!(
+                r#"{},{{"op":"remove","node":"a"}},{{"op":"set","node":"a","param":"seed","value":1}}"#,
+                add("a")
+            ),
+            format!(
+                r#"{},{{"op":"remove","node":"a"}},{{"op":"wire","from":"a","to":"{id}"}}"#,
+                add("a")
+            ),
+            format!(
+                r#"{},{{"op":"remove","node":"a"}},{{"op":"unwire","to":"a"}}"#,
+                add("a")
+            ),
+            format!(
+                r#"{},{{"op":"remove","node":"a"}},{{"op":"bypass","node":"a","on":true}}"#,
+                add("a")
+            ),
+            format!(
+                r#"{},{{"op":"remove","node":"a"}},{{"op":"output","node":"a"}}"#,
+                add("a")
+            ),
+            format!(
+                r#"{},{{"op":"remove","node":"a"}},{{"op":"remove","node":"a"}}"#,
+                add("a")
+            ),
+            format!(
+                r#"{},{{"op":"remove","node":"a"}},{{"op":"group","name":"g","nodes":["a"]}}"#,
+                add("a")
+            ),
+            // the same via the number an alias carries
+            r#"{"op":"add","id":"n7","type":"ridged_noise"},{"op":"remove","node":"n7"},{"op":"set","node":"7","param":"seed","value":1}"#.to_string(),
+            // remove an existing node, then touch it
+            format!(
+                r#"{{"op":"remove","node":"{id}"}},{{"op":"set","node":"{id}","param":"seed","value":1}}"#
+            ),
+            format!(r#"{{"op":"remove","node":"{id}"}},{{"op":"remove","node":"{id}"}}"#),
+            // unknown node type, unknown ids, dangling wires, bad pins
+            r#"{"op":"add","id":"a","type":"no_such_node"}"#.to_string(),
+            r#"{"op":"set","node":"999","param":"seed","value":1}"#.to_string(),
+            r#"{"op":"wire","from":"zz","to":"qq"}"#.to_string(),
+            format!(r#"{{"op":"wire","from":"{id}","out":9,"to":"{id}","input":9}}"#),
+            format!(r#"{{"op":"wire","from":"{id}","to":"ghost"}}"#),
+            format!(r#"{{"op":"unwire","to":"{id}","input":65535}}"#),
+            format!(r#"{{"op":"group","name":"","nodes":[],"entry":"x.y","exit":"{id}.zz"}}"#),
+            r#"{"op":"ungroup","group":"none"}"#.to_string(),
+            // duplicate aliases
+            format!(
+                "{},{},{{\"op\":\"set\",\"node\":\"a\",\"param\":\"seed\",\"value\":2}}",
+                add("a"),
+                add("a")
+            ),
+            // a wire to itself
+            format!(r#"{},{{"op":"wire","from":"a","to":"a"}}"#, add("a")),
+        ];
+        for body in plans {
+            let text = format!(r#"{{"say":"","edits":[{body}]}}"#);
+            let Ok(r) = parse_reply(&text) else { continue };
+            // Ok or Err are both fine; the call returning at all is the test.
+            let _ = plan(&r.edits, &g, &reg);
+        }
+        // The headline case is an error that names the alias, not a panic.
+        let text = format!(
+            r#"{{"say":"","edits":[{},{{"op":"remove","node":"a"}},{{"op":"set","node":"a","param":"seed","value":1}}]}}"#,
+            add("a")
+        );
+        let r = parse_reply(&text).unwrap();
+        let err = plan(&r.edits, &g, &reg).unwrap_err().to_string();
+        assert!(err.contains("`a` is not a node"), "{err}");
+        // A graph holding a node of a type the registry lacks is an error, not an unwrap.
+        let mut odd = g.clone();
+        odd.add_node("vanished_type", Default::default(), [0.0, 0.0]);
+        let ghost = odd.nodes.keys().max().unwrap().0;
+        let text = format!(
+            r#"{{"say":"","edits":[{{"op":"set","node":"{ghost}","param":"seed","value":1}}]}}"#
+        );
+        let r = parse_reply(&text).unwrap();
+        let err = plan(&r.edits, &odd, &reg).unwrap_err().to_string();
+        assert!(err.contains("unknown type"), "{err}");
+    }
+
+    /// The Windows key store round-trips a key through DPAPI and never writes it in the clear.
+    #[cfg(windows)]
+    #[test]
+    fn windows_key_store_round_trips_and_is_not_plain_text() {
+        use secrets::SecretStore;
+        let dir = std::env::temp_dir().join(format!("tir-ai-keytest-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Only this test reads or sets TIR_HOME in this crate.
+        unsafe { std::env::set_var("TIR_HOME", &dir) };
+        let store = secrets::Keychain;
+        assert_eq!(store.get().unwrap(), None);
+        store.set("sk-test_FAKE-key-123").unwrap();
+        let raw = std::fs::read_to_string(secrets::dpapi_file().unwrap()).unwrap();
+        assert!(!raw.contains("FAKE"), "key stored in the clear");
+        assert_eq!(
+            store.get().unwrap().as_deref(),
+            Some("sk-test_FAKE-key-123")
+        );
+        assert!(store.set("bad key; rm").is_err());
+        store.delete().unwrap();
+        assert_eq!(store.get().unwrap(), None);
+        unsafe { std::env::remove_var("TIR_HOME") };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_save_is_atomic_and_keeps_other_tables() {
+        let dir = std::env::temp_dir().join(format!("tir-ai-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.toml");
+        std::fs::write(
+            &path,
+            "[other]
+x = 1
+",
+        )
+        .unwrap();
+        let s = AiSettings::default();
+        s.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("[other]") && text.contains("[assistant]"),
+            "{text}"
+        );
+        assert!(!path.with_extension("toml.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ollama_must_be_on_this_machine() {
         for ok in [
             "http://localhost:11434",
             "http://127.0.0.1:11434/",
             "http://[::1]:11434",
-            "https://LOCALHOST",
         ] {
             assert!(check_local_url(ok).is_ok(), "{ok}");
         }
@@ -3303,10 +3589,17 @@ mod tests {
             "http://127.0.0.1.nip.io",
             "ftp://localhost",
             "localhost:11434",
+            "https://LOCALHOST",
+            "https://localhost:11434",
         ] {
             let e = check_local_url(bad).unwrap_err().to_string();
             assert!(!e.is_empty(), "{bad}");
         }
+        // https gets its own message: a local Ollama server does not speak it.
+        let e = check_local_url("https://localhost")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("does not use https"), "{e}");
         // The providers refuse before any request is made.
         let o = Ollama {
             url: "http://10.0.0.5:11434".into(),

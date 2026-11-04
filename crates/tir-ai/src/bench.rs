@@ -100,6 +100,9 @@ struct Norm {
 }
 
 fn norm(f: &Field) -> Result<Norm> {
+    if f.data.is_empty() || f.w == 0 || f.h == 0 {
+        bail!("the cooked height is empty");
+    }
     if f.data.iter().any(|v| !v.is_finite()) {
         bail!("the cooked height has NaN or infinite values");
     }

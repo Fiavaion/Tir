@@ -524,11 +524,7 @@ impl SparkClient {
                 .header("Authorization", &format!("Bearer {}", self.cfg.api_key))
                 .config()
                 .timeout_global(Some(timeout))
-                .tls_config(
-                    ureq::tls::TlsConfig::builder()
-                        .provider(ureq::tls::TlsProvider::NativeTls)
-                        .build(),
-                )
+                .tls_config(crate::https_tls())
                 .http_status_as_error(false)
                 .build()
                 .send_json(body);
@@ -572,11 +568,7 @@ impl SparkClient {
             .header("Authorization", &format!("Bearer {}", self.cfg.api_key))
             .config()
             .timeout_global(Some(Duration::from_secs(15)))
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .provider(ureq::tls::TlsProvider::NativeTls)
-                    .build(),
-            )
+            .tls_config(crate::https_tls())
             .http_status_as_error(false)
             .build()
             .call()
