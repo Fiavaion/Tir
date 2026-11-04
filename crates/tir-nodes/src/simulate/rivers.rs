@@ -866,11 +866,16 @@ pub fn rivers(
                 0.0
             };
             let sf = slope_factor(&src.data, &rcv, i, w, mpp);
-            let wid = (start_width + (mouth_width - start_width) * grow) * sf;
+            let by_area = start_width + (mouth_width - start_width) * grow;
+            let wid = by_area * sf;
             half[i] = 0.5 * wid;
-            // A channel narrower than a pixel carves, and counts in the mask, in proportion.
+            // A channel narrower than a pixel counts in the mask in proportion to its width.
             cover[i] = (wid / mpp).min(1.0);
-            dep[i] = (depth * ratio.powf(0.2)).min(depth * 4.0) * cover[i].max(MIN_CARVE);
+            // It also carves in proportion, but by the width the drainage area gives, not the
+            // slope-scaled one: that only ever grows downstream, so the bed never steps up
+            // where the slope factor jumps (at the edge of a terrace) and water stays continuous.
+            let carve = (by_area / mpp).clamp(MIN_CARVE, 1.0);
+            dep[i] = (depth * ratio.powf(0.2)).min(depth * 4.0) * carve;
             level[i] = if lake[i] != NO_LAKE {
                 surface[lake[i] as usize] - depth * (1.0 - fill)
             } else {
@@ -1105,6 +1110,16 @@ pub fn rivers(
         |h, r, m| if m >= 1.0 { h.min(r) } else { h },
     );
     taper_carving(&mut height.data, &src.data, &rmask.data, &cross, w, hh, mpp);
+    // The blur and the bank limit can pull a course cell beside a terrace riser or a deep
+    // neighbour below the cell downstream of it: the bed would step up along the river. The bed
+    // of a river never rises downstream (water leaving a lake over its sill is left alone), so
+    // each cell is cut down to the lowest bed upstream of it.
+    for &i in order.iter().rev() {
+        let (i, r) = (i as usize, rcv[i as usize] as usize);
+        if r != i && inside[i] && inside[r] && lake[i] == NO_LAKE && lake[r] == NO_LAKE {
+            height.data[r] = height.data[r].min(height.data[i]);
+        }
+    }
     // The level is smoothed before the surface drops away beside the channel: blurring the
     // dropped surface would pull the water at the channel's edges below the level. Smoothing
     // only ever lowers it, so a step down (below a confluence) is not lifted into a sill that
