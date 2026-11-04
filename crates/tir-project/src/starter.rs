@@ -48,7 +48,7 @@ pub fn install(dir: &Path, m: &Materials) -> Result<()> {
                     if let Some(parent) = to.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
-                    std::fs::write(&to, b)?;
+                    tir_io::write_atomic(&to, b)?;
                 }
             }
         }

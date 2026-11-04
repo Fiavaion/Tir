@@ -7,6 +7,7 @@ description = "The *.tir/ text project format: project.toml, graph.toml, promote
 
 [dependencies]
 tir-core.workspace = true
+tir-io.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
