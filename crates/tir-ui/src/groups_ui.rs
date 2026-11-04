@@ -775,15 +775,13 @@ pub(crate) fn group_body(core: &mut Core, cv: &mut CanvasView, id: GroupId, ui: 
 
 /// One promoted slider on a collapsed box.
 fn group_slider(core: &mut Core, p: &tir_core::Promoted, ui: &mut Ui) {
-    use tir_core::{ParamKind, ParamValue};
+    let registry = core.registry.clone();
     let Some(node) = core.project.graph.nodes.get(&p.node) else {
         return;
     };
-    let Some(ps) = core
-        .registry
+    let Some(ps) = registry
         .schema(&node.type_id)
         .and_then(|s| s.param_schema(&p.param))
-        .cloned()
     else {
         return;
     };
@@ -793,48 +791,17 @@ fn group_slider(core: &mut Core, p: &tir_core::Promoted, ui: &mut Ui) {
             .cloned()
             .unwrap_or_else(|| ps.default_value()),
     );
-    let help = if p.help.is_empty() {
-        ps.help.clone()
-    } else {
-        p.help.clone()
-    };
     let locked = core.project.graph.is_locked(p.node);
-    let changed =
-        crate::sliders::unless_locked(ui, locked, core.mode, |ui| match (&ps.kind, &mut v) {
-            (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
-                ui.horizontal(|ui| {
-                    ui.label(&p.label);
-                    ui.add(egui::DragValue::new(i)).changed()
-                })
-                .inner
-            }
-            (ParamKind::Int { .. }, ParamValue::Int(i)) => ui
-                .add(egui::Slider::new(i, p.min as i32..=p.max as i32).text(&p.label))
-                .changed(),
-            (ParamKind::Bool { .. }, ParamValue::Bool(b)) => ui.checkbox(b, &p.label).changed(),
-            (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => crate::panels::enum_combo(
-                ui,
-                egui::Id::new(("group-slider", p.node, &p.param)),
-                &p.label,
-                options,
-                s,
-            ),
-            (_, ParamValue::Float(f)) => {
-                let log = matches!(ps.kind, ParamKind::Float { log: true, .. }) && p.min > 0.0;
-                ui.add(
-                    egui::Slider::new(f, p.min..=p.max)
-                        .logarithmic(log)
-                        .suffix(p.unit.suffix())
-                        .text(&p.label),
-                )
-                .on_hover_text(&help)
-                .changed()
-            }
-            _ => false,
-        });
-    if changed {
-        core.set_param(p.node, &p.param, v);
-    }
+    ui.label(&p.label).on_hover_text(if p.help.is_empty() {
+        &ps.help
+    } else {
+        &p.help
+    });
+    let width = ui.available_width();
+    let result = crate::sliders::unless_locked(ui, locked, core.mode, |ui| {
+        crate::sliders::slider_widget(ui, ps, p, &mut v, width)
+    });
+    crate::sliders::commit_slider(core, p.node, ps, v, result);
 }
 
 /// Right-click menu of a group (box or frame title).
