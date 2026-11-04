@@ -1,9 +1,15 @@
 //! Lessons panel: Predict cards (FR-L5), Modify tasks (FR-L6) and Wire-it-up (FR-L7).
 
-use crate::TirApp;
+use crate::theme;
+use crate::{Core, TirApp};
 use egui::Ui;
-use tir_learn::{Lesson, StepKind};
+use tir_core::Action;
+use tir_learn::{Lesson, Step, StepKind};
 use tir_project::Project;
+
+/// The label of the one undo step a lesson's own change makes (Predict's Commit, Wire's Start),
+/// so the lesson can tell its step from the student's.
+pub(crate) const LESSON_STEP: &str = "Lesson step";
 
 #[derive(Default)]
 pub struct LearnState {
@@ -17,6 +23,12 @@ pub struct LearnState {
     pub wire_reference: Option<std::sync::Arc<tir_core::Field>>,
     pub wire_started: bool,
     pub dismissed: bool,
+    /// The undo depth right after the step's own change (Predict's action, Wire's Start) was
+    /// applied: that change is one undo step tagged [`LESSON_STEP`] sitting at this depth.
+    pub change: Option<usize>,
+    /// Whether the Modify step on screen is satisfied, with the project revision, lesson and
+    /// step it was worked out for (the check walks a copy of the graph, so not every frame).
+    pass_cache: Option<(u64, usize, usize, bool)>,
 }
 
 impl LearnState {
@@ -35,6 +47,77 @@ impl LearnState {
         self.hint_level = 0;
         self.wire_reference = None;
         self.wire_started = false;
+        self.change = None;
+        self.pass_cache = None;
+    }
+
+    /// Apply the step's own edits as one undo step tagged [`LESSON_STEP`] and remember where it
+    /// sits. False (and nothing remembered) when there was nothing to apply or the edit was
+    /// refused (a locked or frozen node).
+    fn apply_change(&mut self, core: &mut Core, actions: Vec<Action>) -> bool {
+        if actions.is_empty() {
+            return false;
+        }
+        let before = core.project.history.undo_depth();
+        core.apply(Action::Group {
+            label: LESSON_STEP.into(),
+            actions,
+        });
+        let depth = core.project.history.undo_depth();
+        self.change = (depth > before).then_some(depth);
+        self.change.is_some()
+    }
+
+    /// The step's change is still the newest undo step, so one undo takes back exactly it.
+    fn change_on_top(&self, core: &Core) -> bool {
+        let h = &core.project.history;
+        self.change == Some(h.undo_depth()) && h.undo_label().as_deref() == Some(LESSON_STEP)
+    }
+
+    /// Take back the step's change. With `through_later_edits` (Wire: the student gives up or
+    /// leaves) everything done since it was applied goes too, so the graph is as it was before
+    /// Start; otherwise only a change that is still the newest step is undone. The step is then
+    /// ready to be done again.
+    fn revert(&mut self, core: &mut Core, through_later_edits: bool) {
+        if let Some(depth) = self.change {
+            if through_later_edits {
+                while core.project.history.undo_depth() >= depth {
+                    core.undo();
+                }
+            } else if self.change_on_top(core) {
+                core.undo();
+            }
+        }
+        self.reset_step();
+    }
+
+    /// Leave the step on screen for another: its change is taken back first, so the graph is
+    /// never left altered and the next visit does not apply it twice.
+    fn leave_step(&mut self, core: &mut Core) {
+        let through = self.wire_started;
+        self.revert(core, through);
+    }
+
+    /// Wire's Start: remove every wire as one undo step tagged [`LESSON_STEP`]. False when there
+    /// is nothing to unwire or the edit was refused, and the step stays unstarted.
+    fn start_wire(
+        &mut self,
+        core: &mut Core,
+        reference: Option<std::sync::Arc<tir_core::Field>>,
+    ) -> bool {
+        let actions = core
+            .project
+            .graph
+            .wires
+            .iter()
+            .map(|&wire| Action::Disconnect { wire })
+            .collect();
+        if !self.apply_change(core, actions) {
+            return false;
+        }
+        self.wire_reference = reference;
+        self.wire_started = true;
+        true
     }
 }
 
@@ -93,206 +176,213 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
         ui.label("This project has no lessons. Open a Recipe to try one.");
         return;
     }
-    let names: Vec<String> = app
-        .learn
-        .lessons
-        .iter()
-        .map(|(_, l)| l.title.clone())
-        .collect();
-    let mut lesson_idx = app.learn.lesson;
+    let mut lesson_idx = app.learn.lesson.min(app.learn.lessons.len() - 1);
     egui::ComboBox::from_id_salt("lesson")
-        .selected_text(&names[lesson_idx])
+        .selected_text(&app.learn.lessons[lesson_idx].1.title)
         .show_ui(ui, |ui| {
-            for (i, n) in names.iter().enumerate() {
-                ui.selectable_value(&mut lesson_idx, i, n);
+            for (i, (_, l)) in app.learn.lessons.iter().enumerate() {
+                ui.selectable_value(&mut lesson_idx, i, &l.title);
             }
         });
     if lesson_idx != app.learn.lesson {
+        app.learn.leave_step(&mut app.core);
         app.learn.lesson = lesson_idx;
         app.learn.step = 0;
-        app.learn.reset_step();
     }
-    let lesson = app.learn.lessons[app.learn.lesson].1.clone();
-    if lesson.steps.is_empty() {
+    let lesson = &app.learn.lessons[app.learn.lesson].1;
+    let (steps, advanced) = (lesson.steps.len(), lesson.advanced);
+    if steps == 0 {
         return;
     }
-    let step_idx = app.learn.step.min(lesson.steps.len() - 1);
+    let step_idx = app.learn.step.min(steps - 1);
     let step = lesson.steps[step_idx].clone();
-    if lesson.advanced && !app.core.mode.advanced() {
+    if advanced && !app.core.mode.advanced() {
         ui.label(egui::RichText::new(ADVANCED_LESSON).weak());
     }
-    ui.label(
-        egui::RichText::new(format!("Step {} of {}", step_idx + 1, lesson.steps.len())).weak(),
-    );
+    ui.label(egui::RichText::new(format!("Step {} of {}", step_idx + 1, steps)).weak());
     ui.label(egui::RichText::new(&step.prompt).strong());
 
     match step.kind {
-        StepKind::Predict => {
-            for (i, o) in step.options.iter().enumerate() {
-                let mut sel = app.learn.answer == Some(i);
-                if ui
-                    .add_enabled(!app.learn.committed, egui::RadioButton::new(sel, o))
-                    .clicked()
-                {
-                    sel = true;
-                }
-                if sel {
-                    app.learn.answer = Some(i);
-                }
-            }
-            if !app.learn.committed {
-                if ui
-                    .add_enabled(
-                        app.learn.answer.is_some(),
-                        egui::Button::new("Commit and see what happens"),
-                    )
-                    .clicked()
-                {
-                    if let Some(a) = &step.action {
-                        app.core.apply(a.clone());
-                    }
-                    app.learn.committed = true;
-                }
-            } else {
-                let right = app.learn.answer == step.answer;
-                ui.label(
-                    egui::RichText::new(if right {
-                        "✔ You predicted it."
-                    } else {
-                        "✖ Not quite. Look at the viewport."
-                    })
-                    .color(if right {
-                        egui::Color32::from_rgb(0, 158, 115)
-                    } else {
-                        egui::Color32::from_rgb(213, 94, 0)
-                    }),
-                );
-                if !step.explain.is_empty() {
-                    ui.label(&step.explain);
-                }
-                if let Some(a) = &step.action
-                    && let tir_core::Action::SetBypass { node, .. } = a
-                {
-                    app.core.highlight = Some(*node);
-                }
-                if ui.button("Undo the change").clicked() {
-                    app.core.undo();
-                }
-            }
+        StepKind::Predict => predict_step(app, ui, &step),
+        StepKind::Modify => modify_step(app, ui, &step, step_idx),
+        StepKind::Wire => wire_step(app, ui, &step),
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(step_idx > 0, egui::Button::new("◀ Back"))
+            .on_hover_text("The previous step. A change this step made is taken back first.")
+            .clicked()
+        {
+            app.learn.leave_step(&mut app.core);
+            app.learn.step = step_idx - 1;
         }
-        StepKind::Modify => {
-            let passes = step.check.as_ref().is_some_and(|c| {
+        if ui
+            .add_enabled(step_idx + 1 < steps, egui::Button::new("Next ▶"))
+            .on_hover_text("The next step. A change this step made is taken back first.")
+            .clicked()
+        {
+            app.learn.leave_step(&mut app.core);
+            app.learn.step = step_idx + 1;
+        }
+    });
+}
+
+fn predict_step(app: &mut TirApp, ui: &mut Ui, step: &Step) {
+    for (i, o) in step.options.iter().enumerate() {
+        let mut sel = app.learn.answer == Some(i);
+        if ui
+            .add_enabled(!app.learn.committed, egui::RadioButton::new(sel, o))
+            .clicked()
+        {
+            sel = true;
+        }
+        if sel {
+            app.learn.answer = Some(i);
+        }
+    }
+    if !app.learn.committed {
+        if ui
+            .add_enabled(
+                app.learn.answer.is_some(),
+                egui::Button::new("Commit and see what happens"),
+            )
+            .clicked()
+        {
+            if let Some(a) = &step.action {
+                app.learn.apply_change(&mut app.core, vec![a.clone()]);
+            }
+            app.learn.committed = true;
+        }
+        return;
+    }
+    let right = app.learn.answer == step.answer;
+    ui.label(
+        egui::RichText::new(if right {
+            "✔ You predicted it."
+        } else {
+            "✖ Not quite. Look at the viewport."
+        })
+        .color(if right {
+            theme::SUCCESS
+        } else {
+            theme::WARNING
+        }),
+    );
+    if !step.explain.is_empty() {
+        ui.label(&step.explain);
+    }
+    if let Some(Action::SetBypass { node, .. }) = &step.action {
+        app.core.highlight = Some(*node);
+    }
+    if step.action.is_some() {
+        let on_top = app.learn.change_on_top(&app.core);
+        let undo = ui.add_enabled(on_top, egui::Button::new("Undo the change"));
+        if on_top {
+            if undo.clicked() {
+                app.learn.revert(&mut app.core, false);
+                app.learn.committed = true;
+            }
+        } else {
+            undo.on_disabled_hover_text(
+                "Already undone, or you have edited since. Use Edit > Undo for your own edits.",
+            );
+        }
+    }
+}
+
+fn modify_step(app: &mut TirApp, ui: &mut Ui, step: &Step, step_idx: usize) {
+    let key = (app.core.revision, app.learn.lesson, step_idx);
+    let passes = match app.learn.pass_cache {
+        Some((rev, l, s, ok)) if (rev, l, s) == key => ok,
+        _ => {
+            let ok = step.check.as_ref().is_some_and(|c| {
                 c.passes(&tir_learn::normalised_graph(
                     &app.core.project.graph,
                     &app.core.registry,
                 ))
             });
-            if passes {
-                ui.label(
-                    egui::RichText::new("✔ Done!").color(egui::Color32::from_rgb(0, 158, 115)),
-                );
-            } else {
-                ui.label("Change the graph or the sliders until this is satisfied.");
-            }
-            if let Some(c) = &step.check
-                && let Some(n) = c.node
-                && ui.small_button("Show me the node").clicked()
-            {
-                app.core.selected = Some(n);
-                app.core.highlight = Some(n);
-            }
-            if app.learn.hint_level < step.hints.len()
-                && ui
-                    .button(format!(
-                        "Hint ({}/{})",
-                        app.learn.hint_level + 1,
-                        step.hints.len()
-                    ))
-                    .clicked()
-            {
-                app.learn.hint_level += 1;
-            }
-            for h in step.hints.iter().take(app.learn.hint_level) {
-                ui.label(egui::RichText::new(h).italics());
-            }
+            app.learn.pass_cache = Some((key.0, key.1, key.2, ok));
+            ok
         }
-        StepKind::Wire => {
-            if !app.learn.wire_started {
-                ui.label("Press Start: the wires are removed and you reconnect them. Your result is compared with the original.");
-                if ui.button("Start").clicked() {
-                    // Keep the reference output (from the current preview) before unwiring.
-                    app.learn.wire_reference = app
-                        .result
-                        .as_ref()
-                        .and_then(|v| v.first())
-                        .and_then(|v| v.field().cloned());
-                    let wires: Vec<_> = app.core.project.graph.wires.iter().copied().collect();
-                    for w in wires {
-                        app.core.apply(tir_core::Action::Disconnect { wire: w });
-                    }
-                    app.learn.wire_started = true;
-                    app.show_graph = true;
-                }
-            } else {
-                let sim = match (
-                    &app.learn.wire_reference,
-                    app.result
-                        .as_ref()
-                        .and_then(|v| v.first())
-                        .and_then(|v| v.field()),
-                ) {
-                    (Some(r), Some(cur)) => tir_learn::lesson::similarity(r, cur),
-                    _ => 0.0,
-                };
-                ui.label(format!("Match with the original: {:.0} %", sim * 100.0));
-                if sim >= 0.95 {
-                    ui.label(
-                        egui::RichText::new(
-                            "✔ That works! (Any wiring with the same result counts.)",
-                        )
-                        .color(egui::Color32::from_rgb(0, 158, 115)),
-                    );
-                }
-                for h in &step.hints {
-                    ui.label(egui::RichText::new(h).weak().small());
-                }
-                if ui.button("Give up: restore the wires").clicked() {
-                    // Undo back through the Disconnect actions that Start applied.
-                    while app.core.project.graph.wires.is_empty()
-                        && app.core.undo_last_is_disconnect()
-                    {
-                        app.core.undo();
-                    }
-                    app.learn.reset_step();
-                }
-            }
-        }
+    };
+    if passes {
+        ui.label(egui::RichText::new("✔ Done!").color(theme::SUCCESS));
+    } else {
+        ui.label("Change the graph or the sliders until this is satisfied.");
     }
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(step_idx > 0, egui::Button::new("◀ Back"))
+    if let Some(c) = &step.check
+        && let Some(n) = c.node
+        && ui.small_button("Show me the node").clicked()
+    {
+        app.core.selected = Some(n);
+        app.core.highlight = Some(n);
+    }
+    if app.learn.hint_level < step.hints.len()
+        && ui
+            .button(format!(
+                "Hint ({}/{})",
+                app.learn.hint_level + 1,
+                step.hints.len()
+            ))
             .clicked()
-        {
-            app.learn.step = step_idx - 1;
-            app.learn.reset_step();
+    {
+        app.learn.hint_level += 1;
+    }
+    for h in step.hints.iter().take(app.learn.hint_level) {
+        ui.label(egui::RichText::new(h).italics());
+    }
+}
+
+fn wire_step(app: &mut TirApp, ui: &mut Ui, step: &Step) {
+    if !app.learn.wire_started {
+        ui.label("Press Start: the wires are removed and you reconnect them. Your result is compared with the original.");
+        if ui.button("Start").clicked() {
+            // Keep the reference output (from the current preview) before unwiring.
+            let reference = app
+                .result
+                .as_ref()
+                .and_then(|v| v.first())
+                .and_then(|v| v.field().cloned());
+            if app.learn.start_wire(&mut app.core, reference) {
+                app.show_graph = true;
+            }
         }
-        if ui
-            .add_enabled(
-                step_idx + 1 < lesson.steps.len(),
-                egui::Button::new("Next ▶"),
-            )
-            .clicked()
-        {
-            app.learn.step = step_idx + 1;
-            app.learn.reset_step();
-        }
-    });
+        return;
+    }
+    let sim = match (
+        &app.learn.wire_reference,
+        app.result
+            .as_ref()
+            .and_then(|v| v.first())
+            .and_then(|v| v.field()),
+    ) {
+        (Some(r), Some(cur)) => tir_learn::lesson::similarity(r, cur),
+        _ => 0.0,
+    };
+    ui.label(format!("Match with the original: {:.0} %", sim * 100.0));
+    if sim >= 0.95 {
+        ui.label(
+            egui::RichText::new("✔ That works! (Any wiring with the same result counts.)")
+                .color(theme::SUCCESS),
+        );
+    }
+    for h in &step.hints {
+        ui.label(egui::RichText::new(h).weak().small());
+    }
+    if ui
+        .button("Give up: restore the wires")
+        .on_hover_text("Back to the graph as it was before Start; your reconnections go too.")
+        .clicked()
+    {
+        app.learn.revert(&mut app.core, true);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Mode;
+    use tir_core::NodeId;
 
     #[test]
     fn advanced_lessons_show_in_advanced_mode_and_others_only_in_learning() {
@@ -331,5 +421,129 @@ mod tests {
         assert!(show_panel(Mode::Learning, &state));
         state.lessons.clear();
         assert!(!show_panel(Mode::Learning, &state), "nothing to show");
+    }
+
+    /// Three nodes wired a -> b -> c, in Learning mode.
+    fn wired_core() -> (Core, [NodeId; 3]) {
+        let mut p = Project::new("t");
+        let ids =
+            [0.0, 200.0, 400.0].map(|x| p.graph.add_node("t", tir_core::Params::new(), [x, 0.0]));
+        for w in ids.windows(2) {
+            p.graph.connect(pin(w[0]), pin(w[1])).unwrap();
+        }
+        let mut core = Core::new(
+            Project::new("t"),
+            tir_nodes::shared_registry(),
+            Mode::Learning,
+        );
+        core.load_project(p);
+        (core, ids)
+    }
+
+    fn pin(node: NodeId) -> tir_core::PinRef {
+        tir_core::PinRef { node, pin: 0 }
+    }
+
+    fn bypass(node: NodeId) -> Action {
+        Action::SetBypass {
+            node,
+            old: false,
+            new: true,
+        }
+    }
+
+    #[test]
+    fn a_predict_change_is_one_tagged_step_and_leaving_takes_it_back() {
+        let (mut core, [id, ..]) = wired_core();
+        let mut st = LearnState::default();
+        let depth = core.project.history.undo_depth();
+        assert!(st.apply_change(&mut core, vec![bypass(id)]));
+        st.committed = true;
+        assert!(core.project.graph.nodes[&id].bypass);
+        assert_eq!(core.project.history.undo_depth(), depth + 1);
+        assert_eq!(
+            core.project.history.undo_label().as_deref(),
+            Some(LESSON_STEP)
+        );
+        assert!(st.change_on_top(&core));
+        // Navigating away takes the change back and clears the step, so Commit cannot stack.
+        st.leave_step(&mut core);
+        assert!(!core.project.graph.nodes[&id].bypass, "graph left altered");
+        assert_eq!(core.project.history.undo_depth(), depth);
+        assert!(!st.committed && st.change.is_none());
+        // Doing it again applies it once.
+        assert!(st.apply_change(&mut core, vec![bypass(id)]));
+        assert_eq!(core.project.history.undo_depth(), depth + 1);
+    }
+
+    #[test]
+    fn undo_the_change_never_takes_the_students_own_later_step() {
+        let (mut core, [a, b, _]) = wired_core();
+        let mut st = LearnState::default();
+        assert!(st.apply_change(&mut core, vec![bypass(a)]));
+        // The student edits afterwards: the lesson's step is no longer the newest.
+        core.apply(bypass(b));
+        let depth = core.project.history.undo_depth();
+        assert!(!st.change_on_top(&core));
+        st.revert(&mut core, false);
+        assert!(core.project.graph.nodes[&a].bypass && core.project.graph.nodes[&b].bypass);
+        assert_eq!(core.project.history.undo_depth(), depth);
+        assert!(st.change.is_none());
+    }
+
+    #[test]
+    fn wire_start_is_one_step_and_give_up_restores_through_later_edits() {
+        let (mut core, [a, b, c]) = wired_core();
+        let wires = core.project.graph.wires.clone();
+        let depth = core.project.history.undo_depth();
+        let mut st = LearnState::default();
+        assert!(st.start_wire(&mut core, None));
+        assert!(core.project.graph.wires.is_empty());
+        assert_eq!(core.project.history.undo_depth(), depth + 1, "one step");
+        assert!(st.wire_started);
+        // The student reconnects one wire and flags a node, then gives up.
+        core.apply(Action::Connect {
+            wire: tir_core::Wire {
+                from: pin(a),
+                to: pin(b),
+            },
+        });
+        core.apply(bypass(c));
+        st.revert(&mut core, true);
+        assert_eq!(core.project.graph.wires, wires, "wires restored");
+        assert_eq!(core.project.history.undo_depth(), depth);
+        assert!(!st.wire_started && st.change.is_none());
+    }
+
+    #[test]
+    fn leaving_a_started_wire_step_restores_the_wires() {
+        let (mut core, _) = wired_core();
+        let wires = core.project.graph.wires.clone();
+        let mut st = LearnState::default();
+        assert!(st.start_wire(&mut core, None));
+        st.leave_step(&mut core);
+        assert_eq!(core.project.graph.wires, wires);
+        assert!(!st.wire_started);
+    }
+
+    #[test]
+    fn a_refused_start_leaves_the_step_unstarted() {
+        let (mut core, [_, b, _]) = wired_core();
+        core.apply(Action::SetLocked {
+            node: b,
+            old: false,
+            new: true,
+        });
+        let mut st = LearnState::default();
+        assert!(!st.start_wire(&mut core, None), "locked node refuses");
+        assert!(!st.wire_started && st.change.is_none());
+        assert!(!core.project.graph.wires.is_empty());
+        // No wires at all: nothing to start.
+        let mut empty = Core::new(
+            Project::new("t"),
+            tir_nodes::shared_registry(),
+            Mode::Learning,
+        );
+        assert!(!st.start_wire(&mut empty, None));
     }
 }

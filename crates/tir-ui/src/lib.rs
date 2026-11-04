@@ -19,6 +19,7 @@ mod recent;
 mod sliders;
 #[cfg(test)]
 mod soak;
+mod theme;
 mod tool_ui;
 pub mod unreal;
 mod viewport;
@@ -622,10 +623,6 @@ impl Core {
     /// See [`cosmetic`].
     fn cosmetic(&self, a: &Action) -> bool {
         cosmetic(a, &self.project.graph, &self.registry)
-    }
-
-    pub fn undo_last_is_disconnect(&self) -> bool {
-        self.project.history.undo_label().as_deref() == Some("Disconnect")
     }
 
     pub fn redo(&mut self) {
