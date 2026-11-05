@@ -1,6 +1,7 @@
 //! Canvas state that is not part of the project.
 
 use super::*;
+use crate::jobs::{Job, Poll};
 
 /// The Outliner's rows as (depth, row).
 pub(crate) type OutlinerRows = Vec<(usize, crate::masks_ui::Row)>;
@@ -12,7 +13,7 @@ const PRESETS_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(3);
 #[derive(Default)]
 pub(crate) struct PresetScan {
     list: Vec<PathBuf>,
-    pending: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    pending: Option<Job<Vec<PathBuf>>>,
     asked: Option<std::time::Instant>,
 }
 
@@ -20,26 +21,24 @@ impl PresetScan {
     /// The list as last scanned; asks a worker for a fresh one when it is older than a few
     /// seconds, and takes a finished scan.
     pub(crate) fn refresh(&mut self, ctx: &egui::Context) -> &[PathBuf] {
-        if let Some(rx) = &self.pending {
-            match rx.try_recv() {
-                Ok(list) => {
+        if let Some(job) = &self.pending {
+            match job.poll() {
+                Poll::Done(list) => {
                     self.list = list;
                     self.pending = None;
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.pending = None,
+                Poll::Pending => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+                // A scan that died leaves the list as it was; the next ask tries again.
+                Poll::Stopped(_) => self.pending = None,
             }
         }
         if self.pending.is_none() && self.asked.is_none_or(|t| t.elapsed() > PRESETS_MAX_AGE) {
-            let (tx, rx) = std::sync::mpsc::channel();
             let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(crate::presets::scan_presets(&crate::presets::presets_root()));
+            self.pending = Some(Job::spawn("tir-preset-scan", move |_| {
+                let list = crate::presets::scan_presets(&crate::presets::presets_root());
                 ctx.request_repaint();
-            });
-            self.pending = Some(rx);
+                list
+            }));
             self.asked = Some(std::time::Instant::now());
         }
         &self.list

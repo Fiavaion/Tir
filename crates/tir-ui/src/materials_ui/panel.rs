@@ -86,6 +86,13 @@ pub(super) fn panel(
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label("Waiting for a texture file…");
+            if ui
+                .small_button("Cancel")
+                .on_hover_text("Forget this choice; a file picked after this is not used")
+                .clicked()
+            {
+                st.pick = None;
+            }
         });
     }
     let masks = if mode.advanced() {

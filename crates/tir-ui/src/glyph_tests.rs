@@ -66,6 +66,31 @@ fn literal_chars(src: &str) -> Vec<(char, usize)> {
     out
 }
 
+/// Every `.rs` file under `dir`, in the module folders too.
+fn rust_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(rust_files(&p));
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The symbols the group, slider and lesson controls draw as button text.
+#[test]
+fn the_check_edit_and_minus_symbols_are_in_the_default_fonts() {
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+    out.textures_delta.clear();
+    for c in ['✔', '✏', '−', '⬆', '⬇', '★', '×', '◀', '▶'] {
+        assert!(drawable(&ctx, c), "{c:?} U+{:04X}", c as u32);
+    }
+}
+
 /// Text the app draws must be in egui's default fonts, or it shows as an empty box.
 #[test]
 fn every_character_in_the_ui_strings_is_in_the_default_fonts() {
@@ -74,11 +99,7 @@ fn every_character_in_the_ui_strings_is_in_the_default_fonts() {
     out.textures_delta.clear();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut missing = vec![];
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-        .collect();
+    let mut files = rust_files(&dir);
     files.sort();
     assert!(files.len() > 10, "found the sources");
     for path in files {

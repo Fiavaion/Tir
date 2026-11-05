@@ -7,6 +7,7 @@ mod panel;
 #[cfg(test)]
 mod tests;
 
+use crate::jobs::{Job, Poll};
 use crate::{Core, TirApp};
 use egui::Context;
 use panel::panel;
@@ -88,7 +89,7 @@ pub struct MaterialsState {
     cooked: u64,
     /// The shown layer's weight, as cooked for it.
     pub mask: Option<std::sync::Arc<tir_core::Field>>,
-    pick: Option<Receiver<PickResult>>,
+    pick: Option<Job<Option<PickResult>>>,
     /// Mean colours (linear) of texture files, by project folder and path.
     swatches: HashMap<TextureKey, [f32; 3]>,
     swatch_pending: HashSet<TextureKey>,
@@ -314,19 +315,15 @@ fn start_pick(app: &mut TirApp, layer: String, slot: Slot) {
             "Save the project first: chosen textures are copied into its folder.".into();
         return;
     };
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
+    app.materials.pick = Some(Job::spawn("tir-texture-pick", move |_| {
         let picked = pollster::block_on(
             rfd::AsyncFileDialog::new()
                 .set_title("Choose a texture")
                 .add_filter("Pictures", &TEXTURE_TYPES)
                 .pick_file(),
-        );
-        if let Some(f) = picked {
-            let _ = tx.send(copy_texture(&dir, f.path()).map(|p| (layer, slot, p)));
-        }
-    });
-    app.materials.pick = Some(rx);
+        )?;
+        Some(copy_texture(&dir, picked.path()).map(|p| (layer, slot, p)))
+    }));
     app.materials.message.clear();
 }
 
@@ -358,22 +355,25 @@ fn poll(app: &mut TirApp, ctx: &Context) {
         app.materials.swatches.insert(key, c);
         ctx.request_repaint();
     }
-    let Some(rx) = &app.materials.pick else {
+    let Some(job) = &app.materials.pick else {
         return;
     };
-    match rx.try_recv() {
-        Ok(Ok((layer, slot, path))) => {
+    match job.poll() {
+        Poll::Done(Some(Ok((layer, slot, path)))) => {
             app.materials.pick = None;
             land_pick(&mut app.core, &mut app.materials, &layer, slot, path);
         }
-        Ok(Err(e)) => {
+        Poll::Done(Some(Err(e))) => {
             app.materials.pick = None;
             app.materials.message = e;
         }
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => app.materials.pick = None,
-        Err(std::sync::mpsc::TryRecvError::Empty) => {
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        // The dialog was closed without a file.
+        Poll::Done(None) => app.materials.pick = None,
+        Poll::Stopped(why) => {
+            app.materials.pick = None;
+            app.materials.message = format!("Choosing the texture failed: {why}");
         }
+        Poll::Pending => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
     }
 }
 

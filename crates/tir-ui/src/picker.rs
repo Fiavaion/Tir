@@ -5,6 +5,7 @@
 //! and compiled in, so the picker works the same from `cargo run` and the packaged app.
 //! They are decoded on a background thread the first time the picker opens.
 
+use crate::jobs::{Job, Poll};
 use crate::platform::{BIN_NAME, FILE_MANAGER};
 use crate::{Replace, TirApp};
 use std::collections::HashMap;
@@ -84,12 +85,12 @@ pub struct PickerState {
     /// My Presets folders, rescanned on a worker each time the picker opens.
     presets: Vec<std::path::PathBuf>,
     /// The scan of My Presets under way on a worker.
-    preset_scan: Option<Receiver<Vec<std::path::PathBuf>>>,
+    preset_scan: Option<Job<Vec<std::path::PathBuf>>>,
     preset_decoding: Option<Decoded>,
     was_open: bool,
     confirm_delete: Option<std::path::PathBuf>,
     /// A preset being moved to the Trash off the UI thread: its folder and the result.
-    trashing: Option<(std::path::PathBuf, Receiver<Result<(), String>>)>,
+    trashing: Option<(std::path::PathBuf, Job<Result<(), String>>)>,
 }
 
 impl PickerState {
@@ -120,18 +121,23 @@ impl PickerState {
         self.start_from = true;
     }
 
-    /// List My Presets again and decode their pictures on a worker thread.
+    /// List My Presets again on a worker; their pictures are decoded once the list is in.
     fn rescan_presets(&mut self, ctx: &egui::Context) {
         self.textures.retain(|k, _| !k.starts_with(PRESET_PREFIX));
-        let (list_tx, list_rx) = channel();
+        self.preset_decoding = None;
+        let ctx = ctx.clone();
+        self.preset_scan = Some(Job::spawn("tir-preset-scan", move |_| {
+            let dirs = crate::presets::scan_presets(&crate::presets::presets_root());
+            ctx.request_repaint();
+            dirs
+        }));
+    }
+
+    /// Decode the pictures of the My Presets in `dirs` on a worker thread.
+    fn decode_presets(&mut self, dirs: Vec<std::path::PathBuf>, ctx: &egui::Context) {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let dirs = crate::presets::scan_presets(&crate::presets::presets_root());
-            if list_tx.send(dirs.clone()).is_err() {
-                return;
-            }
-            ctx.request_repaint();
             for d in dirs {
                 let img = std::fs::read(d.join(crate::presets::THUMB_FILE))
                     .ok()
@@ -145,7 +151,6 @@ impl PickerState {
             ctx.request_repaint();
         });
         self.preset_decoding = Some(rx);
-        self.preset_scan = Some(list_rx);
     }
 
     /// Start decoding every thumbnail on a worker thread (once).
@@ -170,14 +175,15 @@ impl PickerState {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.preset_scan {
-            match rx.try_recv() {
-                Ok(list) => {
-                    self.presets = list;
+        if let Some(job) = &self.preset_scan {
+            match job.poll() {
+                Poll::Done(list) => {
                     self.preset_scan = None;
+                    self.presets = list.clone();
+                    self.decode_presets(list, ctx);
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.preset_scan = None,
+                Poll::Pending => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+                Poll::Stopped(_) => self.preset_scan = None,
             }
         }
         if drain(&mut self.decoding, &mut self.textures, ctx) {
@@ -446,12 +452,12 @@ fn lesson_section(
 
 /// Collect the result of a move to the Trash started by `confirm_delete`.
 fn finish_trashing(app: &mut TirApp, ctx: &egui::Context) {
-    let Some((dir, rx)) = app.picker.trashing.take() else {
+    let Some((dir, job)) = app.picker.trashing.take() else {
         return;
     };
     let name = crate::recent::display_name(&dir);
-    match rx.try_recv() {
-        Ok(Ok(())) => {
+    match job.poll() {
+        Poll::Done(Ok(())) => {
             app.recent = crate::recent::forget(&dir);
             if app.core.project.dir.as_deref() == Some(dir.as_path()) {
                 // The open project was that preset: the next Save asks where to put it.
@@ -461,17 +467,16 @@ fn finish_trashing(app: &mut TirApp, ctx: &egui::Context) {
             app.core.status = format!("Moved {name} to the {BIN_NAME}");
             app.picker.rescan_presets(ctx);
         }
-        Ok(Err(e)) => {
+        Poll::Done(Err(e)) => {
             app.core.status = e;
             app.picker.rescan_presets(ctx);
         }
-        Err(std::sync::mpsc::TryRecvError::Empty) => {
-            app.picker.trashing = Some((dir, rx));
+        Poll::Pending => {
+            app.picker.trashing = Some((dir, job));
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            app.core.status =
-                format!("Could not move the preset to the {BIN_NAME}: the task stopped");
+        Poll::Stopped(why) => {
+            app.core.status = format!("Could not move the preset to the {BIN_NAME}: {why}");
         }
     }
 }
@@ -507,14 +512,12 @@ fn confirm_delete(app: &mut TirApp, ctx: &egui::Context) {
         keep = true;
     }
     if delete && app.picker.trashing.is_none() {
-        let (tx, rx) = channel();
         let target = dir.clone();
-        std::thread::spawn(move || {
-            let result = crate::presets::delete_preset(&crate::presets::presets_root(), &target)
-                .map_err(|e| e.to_string());
-            let _ = tx.send(result);
+        let job = Job::spawn("tir-trash-preset", move |_| {
+            crate::presets::delete_preset(&crate::presets::presets_root(), &target)
+                .map_err(|e| e.to_string())
         });
-        app.picker.trashing = Some((dir, rx));
+        app.picker.trashing = Some((dir, job));
         app.core.status = format!("Moving {name} to the {BIN_NAME}…");
         ctx.request_repaint();
     }
