@@ -116,7 +116,11 @@ def check_placement(bundle, manifest, instances):
             if best is None:
                 continue
             d = math.hypot(best.translation.x - ex, best.translation.y - ey)
-            res["near" if d < 5.0 and abs(best.translation.z - z * 100 * s) < 5.0 else "far"] += 1
+            near = d < 5.0 and abs(best.translation.z - z * 100 * s) < 5.0
+            res["near" if near else "far"] += 1
+            if not near:
+                res.setdefault("far_by_layer", {}).setdefault(name, []).append(
+                    [round(d, 1), round(best.translation.z - z * 100 * s, 1)])
             # Tir's direction (cos, sin) through the same x->X, y->Y map, against the instance's forward axis.
             dx, dy = math.cos(math.radians(yaw)) * nx / (nx - 1), math.sin(math.radians(yaw)) * ny / (ny - 1)
             want = math.degrees(math.atan2(dy, dx))
@@ -264,6 +268,92 @@ def step():
         out["counts_after_repush"] = per
         densities = unreal.EditorAssetLibrary.list_assets("/Game/Tir/Foliage/Density", False, False)
         checks["density maps imported"] = len(densities) == 2
+        # Placeholder meshes carry their tinted materials (trunk and crown for trees).
+        mats = lambda m: [s.get_editor_property("material_interface").get_name() if s.get_editor_property("material_interface") else None
+                          for s in unreal.EditorAssetLibrary.load_asset("/Game/Tir/Foliage/Meshes/" + m).get_editor_property("static_materials")]
+        out["placeholder_materials"] = {m: mats(m) for m in ("SM_TirConifer", "SM_TirRock")}
+        checks["placeholder meshes tinted"] = (out["placeholder_materials"]["SM_TirConifer"] == ["MI_TirFoliage_Bark", "MI_TirFoliage_Conifer"]
+                                               and out["placeholder_materials"]["SM_TirRock"] == ["MI_TirFoliage_Rock"])
+        # The Tir tab's Pull to Tir button.
+        pull = json.loads(lib.pull_now() or "null")
+        out["pull_now"] = pull
+        checks["Pull to Tir button exports the landscape"] = bool(pull and pull.get("ok")) and os.path.isfile(
+            os.path.join(folder, "pull", "landscape.exr"))
+        # The tab's Use Python bridge instead box: the plugin stands down and tir_bridge.py takes the next push.
+        lib.set_use_python_bridge(True)
+        flag = read(os.path.join(root, "tir-plugin.json")) or {}
+        checks["Python toggle: plugin stands down"] = lib.uses_python_bridge() and not lib.is_watching() and flag.get("active") is False
+        signal(3)
+        go("ack3")
+    elif p == "ack3":
+        if not wait(lambda: (read(os.path.join(folder, "ack.json")) or {}).get("seq") == 3, "ack 3 (Python bridge)"):
+            return
+        ack = read(os.path.join(folder, "ack.json"))
+        out["ack3"] = ack
+        # tir_bridge.py's ack: no foliage list, and a warning that only the plugin places foliage.
+        checks["Python toggle: tir_bridge.py imports the push"] = ack.get("ok") is True and "foliage" not in ack and any(
+            "only the Tir Bridge editor plugin" in w for w in ack.get("warnings", []))
+        lib.set_use_python_bridge(False)
+        tb = sys.modules.get("tir_bridge")
+        flag = read(os.path.join(root, "tir-plugin.json")) or {}
+        checks["Python toggle: plugin takes over again"] = (not lib.uses_python_bridge() and lib.is_watching()
+                                                            and flag.get("active") is True and tb.STATE.get("handle") is None)
+        signal(4)
+        go("ack4")
+    elif p == "ack4":
+        if not wait(lambda: (read(os.path.join(folder, "ack.json")) or {}).get("seq") == 4, "ack 4"):
+            return
+        ack = read(os.path.join(folder, "ack.json"))
+        out["ack4"] = ack
+        checks["plugin imports again (not push 3 twice)"] = ack.get("ok") is True and ack.get("foliage") == ["Pines"]
+        go("removed")
+    elif p == "removed":
+        if not wait(lambda: time.time() - st["t"] > 2.0 and not status()["generating"], "push 4's foliage", 300.0):
+            return
+        latest = read(os.path.join(folder, "latest.json"))
+        bundle = os.path.dirname(os.path.join(folder, latest["foliage"]))
+        ok, per, _, _ = counts_match(bundle)
+        out["counts_push4"] = per
+        asset = unreal.EditorAssetLibrary.load_asset("/Game/Tir/Foliage/TirFoliageLayers")
+        kinds = asset.get_editor_property("kinds")
+        checks["layer removed: its volume goes, the mapping stays"] = (
+            ok and volume("TirFoliage Boulders") is None and volume("TirFoliage Pines") is not None and "rocks" in kinds
+            and kinds["conifer"].get_editor_property("meshes")[0].get_editor_property("mesh").get_path_name().startswith(
+                "/Engine/BasicShapes/Cone"))
+        # An artist's material on a placeholder mesh must survive later pushes.
+        rock = unreal.EditorAssetLibrary.load_asset("/Game/Tir/Foliage/Meshes/SM_TirRock")
+        slots = list(rock.get_editor_property("static_materials"))
+        first = slots[0]  # a copy: struct elements come back by value
+        first.set_editor_property("material_interface", unreal.EditorAssetLibrary.load_asset("/Engine/BasicShapes/BasicShapeMaterial"))
+        slots[0] = first
+        rock.set_editor_property("static_materials", slots)
+        unreal.EditorAssetLibrary.save_loaded_asset(rock, False)
+        out["artist_material_set"] = rock.get_editor_property("static_materials")[0].get_editor_property(
+            "material_interface").get_name()
+        signal(5)
+        go("ack5")
+    elif p == "ack5":
+        if not wait(lambda: (read(os.path.join(folder, "ack.json")) or {}).get("seq") == 5, "ack 5"):
+            return
+        out["ack5"] = read(os.path.join(folder, "ack.json"))
+        go("scaled")
+    elif p == "scaled":
+        latest = read(os.path.join(folder, "latest.json"))
+        st["bundle"] = os.path.dirname(os.path.join(folder, latest["foliage"]))
+        if not wait(lambda: not status()["generating"] and counts_match(st["bundle"])[0], "push 5's foliage", 300.0):
+            return
+        ok, per, manifest, instances = counts_match(st["bundle"])
+        out["counts_scaled"] = per
+        place = check_placement(st["bundle"], manifest, instances)
+        out["placement_scaled"] = place
+        out["scaled_ue_scale"] = (manifest.get("ue") or {}).get("scale")
+        checks["Size in Unreal 0.5: counts, positions, ground, yaw"] = (
+            ok and out["scaled_ue_scale"] == 0.5 and place["sampled"] > 0 and place["near"] == place["sampled"]
+            and place["yaw_plus"] == place["near"] and place["ground_median_m"] is not None
+            and place["ground_median_m"] < 10.0 and place["mirror_median_m"] > 2.0 * max(place["ground_median_m"], 1.0))
+        rock = unreal.EditorAssetLibrary.load_asset("/Game/Tir/Foliage/Meshes/SM_TirRock")
+        checks["artist's placeholder material kept"] = rock.get_editor_property("static_materials")[0].get_editor_property(
+            "material_interface").get_name() == "BasicShapeMaterial"
         if save_map:
             import tir_import
             # Saved at the end of the frame when called from a tick; checked by its file in the next phase.

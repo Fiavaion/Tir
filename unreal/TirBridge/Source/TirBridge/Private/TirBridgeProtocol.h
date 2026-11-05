@@ -55,9 +55,9 @@ namespace TirBridge
 
 	/**
 	 * The JSON object in `Path`. Missing file: null with bMissing. Unreadable or not an object: null with OutError
-	 * set to "<file name>: <reason>".
+	 * set to "<file name>: <reason>". With bNumbersAsText each number keeps its text (1 and 1.0 stay apart).
 	 */
-	TSharedPtr<FJsonObject> ReadJsonObject(const FString& Path, bool& bMissing, FString& OutError);
+	TSharedPtr<FJsonObject> ReadJsonObject(const FString& Path, bool& bMissing, FString& OutError, bool bNumbersAsText = false);
 
 	/** Write `Object` (pretty, one-space indent like tir_bridge.py) to `Path` through `<Path>.tmp` and a rename. */
 	bool WriteJsonAtomic(const FString& Path, const TSharedRef<FJsonObject>& Object);

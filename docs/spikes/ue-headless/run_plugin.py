@@ -55,6 +55,38 @@ try:
     pull = json.loads(lib.process_pull(folder, True) or "null")
     log("pull: %s" % json.dumps(pull))
     out["pull"] = pull
+    # Spline names as the T3D import gets them: the C++ port against tir_import.t3d_text, one character at a time over
+    # Latin-1, Extended-A and -B, IPA, Extended Additional, ligatures and fullwidth forms, and some whole names.
+    singles = [chr(c) for r in ((0xA0, 0x2B0), (0x1E00, 0x1F00), (0xFB00, 0xFB07), (0xFF01, 0xFF5F)) for c in range(*r)]
+    names = ["x%sy" % c for c in singles] + ["Đường Hồ Chí Minh", "Ǧǩ Ơ Ạ",
+                                             "Raon na Tíre", "Æsir Øst", "Ｔｉｒ", ""]
+    bad = [n for n in names if lib.spline_t3d_text(n) != tir_import.t3d_text(n)]
+    out["spline_names_checked"] = len(names)
+    out["spline_names_differing"] = [(n, lib.spline_t3d_text(n), tir_import.t3d_text(n)) for n in bad[:10]]
+    out["spline_names_ok"] = not bad
+    # The material version: 1.0 is not the integer 1, as tir_import.parse_material says; the plugin must agree.
+    latest = json.load(open(os.path.join(folder, "latest.json")))
+    sidecar = tir_import.inside(folder, latest["sidecar"])
+    original = open(sidecar, encoding="utf-8").read()
+    versions = {}
+    try:
+        for raw in ("1.0", "2", '"1"', "1e0"):
+            meta = json.loads(original)
+            meta["ue"]["material"] = json.loads('{"version": %s, "layers": []}' % raw)
+            with open(sidecar, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(meta).replace('"version": %s' % json.dumps(json.loads(raw)), '"version": %s' % raw))
+            try:
+                tir_import.parse_material(meta["ue"]["material"], os.path.dirname(sidecar))
+                want = None
+            except ValueError as exc:
+                want = str(exc)
+            got = json.loads(lib.process_push(folder, True) or "null") or {}
+            versions[raw] = {"python": want, "plugin": [w for w in got.get("warnings", []) if "material" in w]}
+    finally:
+        with open(sidecar, "w", encoding="utf-8") as fh:
+            fh.write(original)
+    out["material_versions"] = versions
+    out["material_versions_ok"] = all(v["python"] and any(v["python"] in w for w in v["plugin"]) for v in versions.values())
     if save_map:
         world = tir_import.get_world()
         out["saved_map"] = bool(unreal.EditorLoadingAndSavingUtils.save_map(world, save_map))
@@ -64,7 +96,7 @@ try:
         and out["heights_relief_m"] > 1.0 and out["patch_actor"] and pull and pull.get("ok")
         and str(check.get("material") or "").startswith("/Game/Tir/")
         and any(t.startswith("TirSizeInUnreal=") for t in out["size_tags"])
-        and (not save_map or out.get("saved_map")))
+        and (not save_map or out.get("saved_map")) and out["spline_names_ok"] and out["material_versions_ok"])
 except Exception:
     import traceback
     out["error"] = traceback.format_exc()

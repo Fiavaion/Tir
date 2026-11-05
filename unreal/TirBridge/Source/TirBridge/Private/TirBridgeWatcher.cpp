@@ -79,6 +79,8 @@ void FTirBridgeWatcher::SetUsePythonBridge(bool bUsePython)
 	else
 	{
 		RunPython(TEXT("import tir_plugin_glue; tir_plugin_glue.stop_python_bridge()"));
+		// Pushes the Python bridge acked meanwhile are done: read the last ack again before acting on latest.json.
+		States.Reset();
 		WriteFlag(true);
 		Note(FString::Printf(TEXT("the plugin is watching %s again"), *Root()));
 	}

@@ -39,6 +39,21 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Tir Bridge")
 	static int32 RebuildFoliage();
 
+	/** What the Tír tab's Pull to Tír button does: export the landscape for Tír now; the pull ack as JSON. */
+	UFUNCTION(BlueprintCallable, Category = "Tir Bridge")
+	static FString PullNow();
+
+	/** What the Tír tab's Use Python bridge instead box does (true hands the folder to tir_bridge.py). */
+	UFUNCTION(BlueprintCallable, Category = "Tir Bridge")
+	static void SetUsePythonBridge(bool bUsePython);
+
+	UFUNCTION(BlueprintCallable, Category = "Tir Bridge")
+	static bool UsesPythonBridge();
+
+	/** A spline name as the T3D import gets it (the C++ port of tir_import.t3d_text), for checks. */
+	UFUNCTION(BlueprintCallable, Category = "Tir Bridge")
+	static FString SplineT3dText(const FString& Name);
+
 	/** True while the plugin polls the bridge folder itself. */
 	UFUNCTION(BlueprintCallable, Category = "Tir Bridge")
 	static bool IsWatching();
