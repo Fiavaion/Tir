@@ -8,6 +8,15 @@ Result: 45 rendered, 0 render errors, 0 NaN, 0 spikes, 0 flat, 0 uniform colour.
 
 What changed everywhere: less haze, deeper sea blue, more saturated greens and strata, crisper ridges and shadows, clearer river networks, small ponds where Fill Sinks closes hollows, smooth lake surfaces.
 
-One to look at: `table-mountain`. Its picker view shows an odd tilted slab with a sagging underside. The old render looks the same, so it is not a regression; the saved camera suits it poorly.
+## Update, 5 Nov 2026 (after straight-rivers round 3, `mvp/night-1` at `80aa444`)
 
-Shipped thumbnails (`scenes/thumbs/`) still show the old look. `scripts/scene-thumbs.sh` needs macOS (`sips`), so they were not regenerated on Windows. The new 480x300 renders are ready to re-encode.
+All 45 picker thumbnails in `scenes/thumbs/` were regenerated with `scripts/scene-thumbs.ps1` (`tir thumbs`, 480x300, JPEG quality 72, GPU) and looked through by eye. The "after" column above describes `2b4be8e`; what changed visibly since:
+
+- `table-mountain`: now a single tepui standing in lowlands with its cliffs well inside the tile, and no ripples at the cliff foot (Strata Exposure wired to the Plateau). The odd-slab note above no longer applies.
+- Mountain Scenes and Recipes (`alpine-massif`, `glacial-trough`, `guided-range`, `mountain-lakes`, `recipe-alpine-range`, the `draw-a-range` lesson): sharper ridges and deeper valleys from the new noise gradients and straighter river valleys.
+- `dolomite-towers`, `hoodoo-badlands`, `recipe-badlands`, `recipe-canyonlands`: more defined cliff steps and gullies.
+- Rivers on `river-delta`, `river-gorge`, `rolling-farmland`, `terraced-hills`, `recipe-river-valley`: straighter, graded courses.
+- Flat-form Scenes (dunes, craters, buttes, atoll, tundra lakes): same forms as before.
+
+Nothing looks broken. Slightly odd but acceptable: `recipe-fjord-coast` shows fjord walls running off the tile edge in the near corner.
+
