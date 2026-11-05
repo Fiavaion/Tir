@@ -76,6 +76,14 @@ impl<T> Job<T> {
     }
 }
 
+impl<T> Drop for Job<T> {
+    /// Nobody will read the answer: a task that watches its token stops (a build, a push, a
+    /// foliage scatter) instead of working on for nothing. One that ignores it runs to the end.
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 /// The words of a panic's payload.
 pub(crate) fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
     let what = p
@@ -160,5 +168,20 @@ mod tests {
         j.cancel();
         assert!(j.cancelled());
         assert!(matches!(wait(&j), Poll::Done("stopped")));
+    }
+
+    #[test]
+    fn a_dropped_job_is_cancelled() {
+        let (tx, rx) = channel();
+        let j = Job::spawn("t", move |t: &CancelToken| {
+            let t0 = std::time::Instant::now();
+            while !t.is_cancelled() && t0.elapsed() < std::time::Duration::from_secs(60) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let _ = tx.send(t.is_cancelled());
+        });
+        drop(j);
+        let cancelled = rx.recv_timeout(std::time::Duration::from_secs(30));
+        assert_eq!(cancelled, Ok(true), "the task saw the cancel");
     }
 }

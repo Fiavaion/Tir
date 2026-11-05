@@ -683,9 +683,7 @@ mod tests {
     use tir_core::{CancelToken, Extent};
 
     fn backend() -> Option<Arc<dyn tir_core::node::Backend>> {
-        tir_hal::GpuBackend::new()
-            .ok()
-            .map(|g| Arc::new(g) as Arc<dyn tir_core::node::Backend>)
+        tir_hal::test_support::gpu().map(|g| g as Arc<dyn tir_core::node::Backend>)
     }
 
     fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
@@ -1195,17 +1193,23 @@ mod tests {
     fn erosion_declines_a_device_with_default_limits() {
         // The app once made its device with wgpu's default limits; erosion must hand back None
         // (CPU fallback) rather than buffers no kernel wrote.
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let Ok(adapter) =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        else {
+        // A device of its own, with other limits, made while no other test makes one.
+        let made = tir_hal::test_support::with_device_lock(|| {
+            let instance =
+                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter = pollster::block_on(
+                instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+            )
+            .ok()?;
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_limits: wgpu::Limits::default(),
+                ..Default::default()
+            }))
+            .ok()
+        });
+        let Some((device, queue)) = made else {
             return;
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits::default(),
-            ..Default::default()
-        }))
-        .unwrap();
         assert!(device.limits().max_storage_buffers_per_shader_stage < FLUVIAL_STORAGE_BUFFERS);
         let be: Arc<dyn tir_core::node::Backend> = Arc::new(tir_hal::GpuBackend::from_device(
             device,

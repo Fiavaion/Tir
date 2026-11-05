@@ -1987,7 +1987,7 @@ mod tests {
 
     #[test]
     fn renders_a_non_blank_hillshaded_terrain_headless() {
-        let Ok(gpu) = tir_hal::GpuBackend::new() else {
+        let Some(gpu) = tir_hal::test_support::gpu() else {
             eprintln!("no GPU; skipping");
             return;
         };
@@ -2047,7 +2047,7 @@ mod tests {
     #[test]
     #[ignore]
     fn painting_frame_cost_at_1009() {
-        let Ok(gpu) = tir_hal::GpuBackend::new() else {
+        let Some(gpu) = tir_hal::test_support::gpu() else {
             eprintln!("no GPU; skipping");
             return;
         };
@@ -2171,7 +2171,7 @@ mod tests {
 
     #[test]
     fn textured_preview_matches_mean_colours_for_a_flat_texture_and_falls_back() {
-        let Ok(gpu) = tir_hal::GpuBackend::new() else {
+        let Some(gpu) = tir_hal::test_support::gpu() else {
             eprintln!("no GPU; skipping");
             return;
         };
@@ -2233,7 +2233,7 @@ mod tests {
 
     #[test]
     fn textures_show_and_are_uploaded_once_per_content() {
-        let Ok(gpu) = tir_hal::GpuBackend::new() else {
+        let Some(gpu) = tir_hal::test_support::gpu() else {
             eprintln!("no GPU; skipping");
             return;
         };
@@ -2379,7 +2379,7 @@ mod tests {
 
     #[test]
     fn the_shaders_height_blend_matches_blend_weights() {
-        let Ok(gpu) = tir_hal::GpuBackend::new() else {
+        let Some(gpu) = tir_hal::test_support::gpu() else {
             eprintln!("no GPU; skipping");
             return;
         };
@@ -2504,14 +2504,12 @@ mod tests {
         assert_eq!(shadow_size(1000, 30), (1000, 30));
     }
 
-    fn gpu() -> Option<tir_hal::GpuBackend> {
-        match tir_hal::GpuBackend::new() {
-            Ok(g) => Some(g),
-            Err(_) => {
-                eprintln!("no GPU; skipping");
-                None
-            }
+    fn gpu() -> Option<std::sync::Arc<tir_hal::GpuBackend>> {
+        let g = tir_hal::test_support::gpu();
+        if g.is_none() {
+            eprintln!("no GPU; skipping");
         }
+        g
     }
 
     fn srgb_u8(c: f32) -> f32 {

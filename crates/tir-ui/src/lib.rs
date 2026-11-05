@@ -73,14 +73,13 @@ pub(crate) use test_support::{test_app, test_render_state};
 
 use std::sync::Arc;
 
-/// An engine with a GPU device of its own, for pictures rendered off the UI thread (preset
-/// thumbnails, the assistant's look). In tests it is on the run's one shared device instead:
-/// tests making devices in parallel crash the driver (see `test_support`).
-pub(crate) fn picture_engine() -> tir_core::Engine {
-    #[cfg(test)]
-    return test_support::gpu_engine();
-    #[cfg(not(test))]
-    tir_cli::make_engine(false)
+/// An engine for pictures rendered on a worker (preset thumbnails, the assistant's look), on
+/// the app's own GPU device: a second device made and used beside the window's is not safe on
+/// every driver (on NVIDIA with Vulkan, devices made at the same time hung and crashed). Its
+/// own cache, so the picture never evicts the cook's results. No GPU (lost, or none): no
+/// backend, and the render says so.
+pub(crate) fn picture_engine(app: &TirApp) -> tir_core::Engine {
+    tir_core::Engine::new(app.core.registry.clone()).with_backend(app.engine.backend.clone())
 }
 
 pub fn run() -> anyhow::Result<()> {

@@ -10,6 +10,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
 /// Whether a device is still usable. Set from wgpu's device-lost callback (a driver reset or
 /// TDR, an unplugged GPU); shared so the UI can notice and rebuild.
 #[derive(Clone, Debug, Default)]
@@ -572,7 +575,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     #[test]
     fn runs_a_kernel_when_a_gpu_exists() {
-        let Ok(gpu) = GpuBackend::new() else {
+        let Some(gpu) = test_support::gpu() else {
             eprintln!("no GPU; skipping");
             return;
         };
@@ -594,7 +597,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     #[test]
     fn a_broken_kernel_is_an_error_not_a_log_line() {
-        let Ok(gpu) = GpuBackend::new() else {
+        let Some(gpu) = test_support::gpu() else {
             eprintln!("no GPU; skipping");
             return;
         };
@@ -621,7 +624,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     #[test]
     fn oversized_runs_are_refused_before_touching_the_gpu() {
-        let Ok(gpu) = GpuBackend::new() else {
+        let Some(gpu) = test_support::gpu() else {
             eprintln!("no GPU; skipping");
             return;
         };
@@ -632,7 +635,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     #[test]
     fn a_lost_device_hands_nodes_back_to_the_cpu() {
-        let Ok(gpu) = GpuBackend::new() else {
+        // A device of its own: this test destroys it.
+        let Some(gpu) = test_support::own_gpu() else {
             eprintln!("no GPU; skipping");
             return;
         };

@@ -22,7 +22,7 @@ fn save(name: &str, img: &[u8], w: u32, h: u32) {
 #[test]
 #[ignore]
 fn review_shots() {
-    let Ok(gpu) = tir_hal::GpuBackend::new() else {
+    let Some(gpu) = tir_hal::test_support::gpu() else {
         eprintln!("no GPU; skipping");
         return;
     };

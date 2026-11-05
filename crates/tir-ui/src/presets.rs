@@ -405,9 +405,10 @@ impl TirApp {
         let project = self.core.project.clone();
         let root = presets_root();
         let name = name.to_string();
+        let engine = crate::picture_engine(self);
         let job = Job::spawn("tir-preset", move |_| {
             write_preset(&project, from.as_deref(), &root, &name, |p| {
-                render_thumb(&crate::picture_engine(), p, &opts)
+                render_thumb(&engine, p, &opts)
             })
         });
         self.presets.job = Some((label, job));
@@ -900,7 +901,7 @@ mod tests {
     /// The real render on this computer's GPU; skipped where there is no adapter.
     #[test]
     fn preset_picture_renders_at_thumbnail_size() {
-        let engine = crate::picture_engine();
+        let engine = crate::test_support::gpu_engine();
         if engine.backend.is_none() {
             eprintln!("no GPU adapter; skipping the render");
             return;

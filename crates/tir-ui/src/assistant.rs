@@ -224,6 +224,7 @@ fn send(app: &mut TirApp, ctx: &egui::Context) {
     let range = app.height_range();
     let history = app.assistant.history.clone();
     let ctx2 = ctx.clone();
+    let engine = settings.look.then(|| crate::picture_engine(app));
     app.assistant.busy = true;
     app.assistant.rx = Some(Job::spawn("tir-assistant", move |_| {
         let job = tir_ai::Job {
@@ -233,12 +234,13 @@ fn send(app: &mut TirApp, ctx: &egui::Context) {
             height_range: range,
             teaching,
         };
-        // The look renders with its own GPU device on this thread, never the UI's.
-        let r = if settings.look {
-            let engine = crate::picture_engine();
+        // The look renders on this worker, never the UI thread, on the app's own GPU device:
+        // a second device made beside the window's is not safe on every driver (on NVIDIA
+        // with Vulkan, devices made at the same time hung and crashed the process).
+        let r = if let Some(engine) = &engine {
             let opts = tir_cli::snapshot::SnapshotOptions::assistant();
             let render = |g: &tir_core::Graph| {
-                tir_cli::snapshot::render_png(&engine, g, &meta, dir.as_deref(), &opts)
+                tir_cli::snapshot::render_png(engine, g, &meta, dir.as_deref(), &opts)
             };
             tir_ai::ask(&settings, &job, &history, Some(&render))
         } else {
