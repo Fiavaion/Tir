@@ -5,7 +5,7 @@ export PATH="$HOME/.cargo/bin:$HOME/.rustup/toolchains/stable-aarch64-apple-darw
 cd "$(dirname "$0")/.."
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-if command -v cargo-deny >/dev/null 2>&1; then cargo deny check licenses bans sources; else echo "cargo-deny not installed; skipping"; fi
+if command -v cargo-deny >/dev/null 2>&1; then cargo deny check advisories licenses bans sources; else echo "cargo-deny not installed; skipping"; fi
 # Test results go to stdout and build progress to stderr; summing stdout alone gives a total that a
 # merged `2>&1` log cannot.
 results=$(mktemp)
