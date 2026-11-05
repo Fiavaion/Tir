@@ -1,6 +1,7 @@
 //! Tests of this module.
 
 use super::*;
+use crate::Mode;
 use crate::tool_ui::show_cook_result;
 use tir_core::{CookTarget, Engine};
 use tir_nodes::paint::rasterise;

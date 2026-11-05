@@ -3,6 +3,8 @@
 use super::panel::colour_moved;
 use super::*;
 use crate::{Core, Mode};
+use tir_core::Blend;
+use tir_core::material::{MAX_LAYERS, plain_name};
 use tir_project::Project;
 
 #[test]

@@ -18,10 +18,10 @@ mod state;
 mod tests;
 mod toolbar;
 
+use crate::Core;
 use crate::tool_ui::{
     LiveCooks, StrokeInput, colour32, overlay_panel, screen_point, surface_point, world_of,
 };
-use crate::{Core, Mode};
 use egui::{Pos2, Rect, Response};
 use std::sync::Arc;
 use tir_core::action::STROKES_PARAM;

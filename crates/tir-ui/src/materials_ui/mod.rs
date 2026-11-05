@@ -13,8 +13,7 @@ use panel::panel;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use tir_core::material::{MAX_LAYERS, plain_name};
-use tir_core::{Blend, DataKind, Graph, LayerMask, MaterialLayer, Materials, Registry};
+use tir_core::{DataKind, Graph, LayerMask, MaterialLayer, Materials, Registry};
 
 /// One of a layer's three texture slots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
