@@ -4,9 +4,9 @@
  "extent": 9000,
  "output": "detail",
  "camera": {
-  "pitch": 45,
+  "pitch": 32,
   "yaw": 40,
-  "distance": 1.6
+  "distance": 1.25
  },
  "sun": {
   "altitude": 28,
@@ -18,15 +18,29 @@
    "fractal_noise",
    {
     "scale": 4500,
-    "height": 1000,
+    "height": 800,
     "octaves": 3,
     "seed": 8
+   }
+  ],
+  "massif": [
+   "mountain",
+   {
+    "height": 900,
+    "radius": 2800,
+    "sharpness": 0.2
+   }
+  ],
+  "shape": [
+   "blend",
+   {
+    "mode": "add"
    }
   ],
   "warp": [
    "warp",
    {
-    "strength": 400,
+    "strength": 800,
     "scale": 2600,
     "octaves": 2
    }
@@ -40,7 +54,7 @@
   "mask": [
    "height_select",
    {
-    "min": 500,
+    "min": 600,
     "max": 9000,
     "softness": 60
    }
@@ -133,6 +147,18 @@
  "wires": [
   [
    "blob",
+   0,
+   "shape",
+   0
+  ],
+  [
+   "massif",
+   0,
+   "shape",
+   1
+  ],
+  [
+   "shape",
    0,
    "warp",
    0

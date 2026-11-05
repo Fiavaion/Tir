@@ -13,7 +13,7 @@ explain = "Flat-topped mountains such as Table Mountain and the tepuis of Venezu
 
 [steps.action]
 op = "set_param"
-node = 5
+node = 7
 name = "cliff"
 old = 0.6
 new = 0.1
@@ -26,11 +26,11 @@ hints = [
 ]
 
 [steps.check]
-node = 5
+node = 7
 param = "top"
 min = 2000.0
 
 [steps.solution]
-node = 5
+node = 7
 param = "top"
 value = 2100.0

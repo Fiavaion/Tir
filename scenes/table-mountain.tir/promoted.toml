@@ -8,7 +8,7 @@ unit = "None"
 help = "Try another version of this landscape with the same settings."
 
 [[sliders]]
-node = 5
+node = 7
 param = "top"
 label = "Plateau height"
 min = 700.0
@@ -17,7 +17,7 @@ unit = "Metres"
 help = "Height of the flat top."
 
 [[sliders]]
-node = 5
+node = 7
 param = "apron"
 label = "Scree slope"
 min = 20.0
@@ -26,7 +26,7 @@ unit = "Degrees"
 help = "Angle of the scree slopes below the cliffs."
 
 [[sliders]]
-node = 8
+node = 10
 param = "thickness"
 label = "Rock layer thickness"
 min = 10.0
@@ -35,7 +35,7 @@ unit = "Metres"
 help = "Thickness of the hard and soft rock layers."
 
 [[sliders]]
-node = 10
+node = 12
 param = "age"
 label = "Erosion age"
 min = 50000.0
