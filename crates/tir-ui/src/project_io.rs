@@ -55,6 +55,8 @@ pub(crate) struct Opened {
     staging: Option<PathBuf>,
     /// Unsaved work found for it.
     found: Option<recovery::Offer>,
+    /// A shipped Recipe, Scene or lesson another window has open: the word for it.
+    elsewhere: Option<&'static str>,
 }
 
 /// What a finished save reports back.
@@ -155,6 +157,7 @@ pub(crate) fn save_job(
 /// Read what `r` opens, with the unsaved work from elsewhere that session `me` offers for it;
 /// runs on a worker.
 fn open_job(r: Replace, staging: Option<PathBuf>, me: &recovery::Session) -> Opened {
+    let mut elsewhere = None;
     let (result, gone, kept) = match &r {
         Replace::Path(d) => match Project::load(d) {
             Ok(p) => (Ok(p), false, None),
@@ -178,18 +181,29 @@ fn open_job(r: Replace, staging: Option<PathBuf>, me: &recovery::Session) -> Ope
                 }
             }
         }
-        _ => match open_shipped(&r) {
-            Some((_, Ok((p, kept)))) => (Ok(p), false, kept),
+        _ => match open_shipped(&r, Some(me)) {
+            Some((kind, Ok(o))) => {
+                elsewhere = o.elsewhere.then_some(kind);
+                (Ok(o.project), false, o.kept)
+            }
             Some((kind, Err(e))) => (Err(format!("{kind} failed: {e:#}")), false, None),
             None => (Err("Nothing to open.".into()), false, None),
         },
     };
-    // A copy made from a preset is new: it has no unsaved work of its own yet. A shipped
-    // Recipe, Scene or lesson whose folder held copies was kept aside with them: they are
-    // offered from there.
+    // A copy made from a preset is new: it has no unsaved work of its own yet. Opening a
+    // project offers only its own copies from elsewhere (untitled ones are offered at launch
+    // and from File > Recover Unsaved Work); a shipped Recipe, Scene or lesson whose folder
+    // held copies was kept aside with them, and they are offered from there.
     let found = match (&r, &result) {
         (Replace::Start(_), _) => None,
-        (_, Ok(p)) => recovery::find(&[kept.as_deref(), p.dir.as_deref(), None], me),
+        (_, Ok(p)) => {
+            let dirs: Vec<Option<&Path>> = [kept.as_deref(), p.dir.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(Some)
+                .collect();
+            recovery::find(&dirs, me)
+        }
         _ => None,
     };
     Opened {
@@ -198,6 +212,7 @@ fn open_job(r: Replace, staging: Option<PathBuf>, me: &recovery::Session) -> Ope
         gone,
         staging,
         found,
+        elsewhere,
     }
 }
 
@@ -439,6 +454,7 @@ impl TirApp {
             gone,
             staging,
             found,
+            elsewhere,
         } = o;
         let p = match result {
             Ok(p) => p,
@@ -461,6 +477,11 @@ impl TirApp {
         self.leave_project(self.now, false);
         self.core.notices.clear(OPEN_NOTICE);
         self.core.notices.clear(SAVE_NOTICE);
+        if let Some(kind) = elsewhere {
+            self.core
+                .notices
+                .set(OPEN_NOTICE, Level::Warning, open_elsewhere_notice(kind));
+        }
         match &r {
             Replace::Start(_) => {
                 let staging = staging.unwrap_or_default();
@@ -603,9 +624,20 @@ impl TirApp {
             return;
         };
         let name = offer.found.name();
+        // Copies of more than one project (File > Recover Unsaved Work) say whose they are.
+        let mixed = offer
+            .older
+            .iter()
+            .any(|c| c.belongs != offer.found.copy.belongs);
         let picks: Vec<String> = std::iter::once(&offer.found.copy)
             .chain(&offer.older)
-            .map(|c| recovery::age(c.written))
+            .map(|c| match (&c.belongs, mixed) {
+                (_, false) => recovery::age(c.written),
+                (Some(d), true) => {
+                    format!("{}, {}", recent::display_name(d), recovery::age(c.written))
+                }
+                (None, true) => format!("untitled, {}", recovery::age(c.written)),
+            })
             .collect();
         let mut pick = self.recovery_pick.min(picks.len() - 1);
         let confirming = self.confirm_discard;
@@ -748,6 +780,11 @@ impl TirApp {
     /// The copies stay until the recovered work is saved: the save removes the copy and the
     /// older ones of the same session.
     pub(crate) fn recover(&mut self) {
+        // It replaces the open project: never over unsaved changes.
+        if self.core.is_dirty() {
+            self.core.status = "Save or discard your changes first, then recover.".into();
+            return;
+        }
         let found = match self.picked() {
             None => return,
             Some(Ok(f)) => f,
@@ -769,6 +806,45 @@ impl TirApp {
         } else {
             "Recovered your unsaved changes. Save to keep them.".into()
         };
+    }
+
+    /// File > Recover Unsaved Work: look for unsaved work from elsewhere in every project
+    /// folder in Open Recent (and the open one) and the untitled copies, on a worker; the
+    /// answer is offered as at launch (see [`Self::poll_recovery_scan`]).
+    pub(crate) fn scan_for_recovery(&mut self) {
+        if self.recovery_scan.is_some() {
+            return;
+        }
+        let mut dirs = self.recent.clone();
+        dirs.extend(self.core.project.dir.clone());
+        let me = self.session.clone();
+        self.recovery_scan = Some(Job::spawn("tir-recovery-scan", move |_| {
+            let mut roots: Vec<Option<&Path>> = dirs.iter().map(|d| Some(d.as_path())).collect();
+            roots.push(None);
+            recovery::find(&roots, &me)
+        }));
+    }
+
+    /// Take the answer of File > Recover Unsaved Work, if it has one.
+    pub(crate) fn poll_recovery_scan(&mut self) {
+        let Some(job) = &self.recovery_scan else {
+            return;
+        };
+        match job.poll() {
+            Poll::Pending => {}
+            Poll::Done(Some(o)) => {
+                self.recovery_scan = None;
+                self.offer_recovery(Some(o));
+            }
+            Poll::Done(None) => {
+                self.recovery_scan = None;
+                self.core.status = "No unsaved work from elsewhere was found.".into();
+            }
+            Poll::Stopped(e) => {
+                self.recovery_scan = None;
+                self.core.status = format!("Looking for unsaved work failed: {e}.");
+            }
+        }
     }
 
     /// A small note in the corner while a file operation runs.
@@ -810,12 +886,17 @@ impl TirApp {
 
 /// Rebuild a shipped Recipe or Scene into `dir`. A copy the student has changed (its graph or
 /// project settings differ from a fresh build) is kept beside it as "<slug> (your edits N).tir"
-/// instead of being deleted. Returns where the edits were kept, if anywhere.
+/// instead of being deleted. Returns where the edits were kept, if anywhere. A folder holding a
+/// copy of a running session (another Tír window has it open, see [`recovery::in_use_elsewhere`])
+/// is never rebuilt or moved: it is left as it is.
 pub fn refresh_shipped(
     dir: &Path,
     build: impl FnOnce(&Path) -> anyhow::Result<()>,
 ) -> anyhow::Result<Option<PathBuf>> {
     use anyhow::Context as _;
+    if recovery::in_use_elsewhere(dir, None) {
+        return Ok(None);
+    }
     let parent = dir.parent().context("project folder has no parent")?;
     std::fs::create_dir_all(parent)?;
     let name = dir
@@ -851,18 +932,43 @@ pub fn refresh_shipped(
     Ok(kept)
 }
 
-/// Rebuild the shipped project in `dir` (see [`refresh_shipped`]) and load it; with where the
-/// student's changed copy was kept aside, if it was. That copy stays reachable from File >
-/// Open Recent and the picker.
+/// A shipped Recipe, Scene or lesson opened.
+pub(crate) struct ShippedOpen {
+    pub project: Project,
+    /// Where the student's changed copy was kept aside, if it was.
+    pub kept: Option<PathBuf>,
+    /// Another Tír window has it open: it was opened as it is, not rebuilt.
+    pub elsewhere: bool,
+}
+
+/// A shipped project opened, or why not.
+pub(crate) type Shipped = anyhow::Result<ShippedOpen>;
+
+/// Rebuild the shipped project in `dir` (see [`refresh_shipped`]) and load it, as session
+/// `me` (whose own copies do not count as another window's). A changed copy kept aside stays
+/// reachable from File > Open Recent and the picker. A folder another window has open is
+/// loaded as it is.
 fn open_shipped_in(
     dir: PathBuf,
+    me: Option<&recovery::Session>,
     build: impl FnOnce(&Path) -> anyhow::Result<()>,
-) -> anyhow::Result<(Project, Option<PathBuf>)> {
+) -> Shipped {
+    if recovery::in_use_elsewhere(&dir, me) {
+        return Ok(ShippedOpen {
+            project: Project::load(&dir)?,
+            kept: None,
+            elsewhere: true,
+        });
+    }
     let kept = refresh_shipped(&dir, build)?;
     if let Some(k) = &kept {
         recent::remember(k);
     }
-    Ok((Project::load(&dir)?, kept))
+    Ok(ShippedOpen {
+        project: Project::load(&dir)?,
+        kept,
+        elsewhere: false,
+    })
 }
 
 fn scene_dir(slug: &str) -> PathBuf {
@@ -877,34 +983,35 @@ fn recipe_dir(slug: &str) -> PathBuf {
     tir_home().join("Recipes").join(format!("{slug}.tir"))
 }
 
-/// Write a Scene into ~/Documents/Tir/Scenes/<slug>.tir and load it.
-pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
-    open_shipped_in(scene_dir(slug), |d| {
-        tir_learn::build_scene(slug, d).map(|_| ())
-    })
-    .map(|(p, _)| p)
+fn build_scene(slug: &str) -> impl FnOnce(&Path) -> anyhow::Result<()> + '_ {
+    move |d| tir_learn::build_scene(slug, d).map(|_| ())
 }
 
-/// A shipped project loaded, with where the student's changed copy was kept aside, if it was.
-pub(crate) type Shipped = anyhow::Result<(Project, Option<PathBuf>)>;
+fn build_lesson(slug: &str) -> impl FnOnce(&Path) -> anyhow::Result<()> + '_ {
+    move |d| tir_learn::build_advanced_lesson(slug, d).map(|_| ())
+}
 
-/// Write out and load what `r` opens when it is a shipped Recipe, Scene or Advanced lesson,
-/// with the word for it in a failure message and where the student's changed copy was kept
-/// aside; `None` for every other replacement.
-pub(crate) fn open_shipped(r: &Replace) -> Option<(&'static str, Shipped)> {
+/// Write a Scene into ~/Documents/Tir/Scenes/<slug>.tir and load it.
+pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
+    open_shipped_in(scene_dir(slug), None, build_scene(slug)).map(|o| o.project)
+}
+
+/// Write out and load what `r` opens when it is a shipped Recipe, Scene or Advanced lesson, as
+/// session `me`, with the word for it in a failure message; `None` for every other
+/// replacement.
+pub(crate) fn open_shipped(
+    r: &Replace,
+    me: Option<&recovery::Session>,
+) -> Option<(&'static str, Shipped)> {
     match r {
-        Replace::Recipe(slug) => Some(("Recipe", open_recipe_kept(slug))),
+        Replace::Recipe(slug) => Some(("Recipe", open_recipe_kept(slug, me))),
         Replace::Scene(slug) => Some((
             "Scene",
-            open_shipped_in(scene_dir(slug), |d| {
-                tir_learn::build_scene(slug, d).map(|_| ())
-            }),
+            open_shipped_in(scene_dir(slug), me, build_scene(slug)),
         )),
         Replace::Lesson(slug) => Some((
             "Lesson",
-            open_shipped_in(lesson_dir(slug), |d| {
-                tir_learn::build_advanced_lesson(slug, d).map(|_| ())
-            }),
+            open_shipped_in(lesson_dir(slug), me, build_lesson(slug)),
         )),
         _ => None,
     }
@@ -919,24 +1026,28 @@ pub(crate) fn load_shipped(core: &mut Core, learn: &mut learn::LearnState, p: Pr
 /// Write an Advanced lesson into ~/Documents/Tir/Lessons/<slug>.tir and load it. The shipped
 /// files are compiled in and never written; the student's changed copy is kept as for Scenes.
 pub fn open_advanced_lesson(slug: &str) -> anyhow::Result<Project> {
-    open_shipped_in(lesson_dir(slug), |d| {
-        tir_learn::build_advanced_lesson(slug, d).map(|_| ())
-    })
-    .map(|(p, _)| p)
+    open_shipped_in(lesson_dir(slug), None, build_lesson(slug)).map(|o| o.project)
 }
 
 /// Write a Recipe into ~/Documents/Tir/Recipes/<slug>.tir and load it.
 pub fn open_recipe(slug: &str) -> anyhow::Result<Project> {
-    open_recipe_kept(slug).map(|(p, _)| p)
+    open_recipe_kept(slug, None).map(|o| o.project)
 }
 
-/// [`open_recipe`], with where the student's changed copy was kept aside, if it was.
-pub(crate) fn open_recipe_kept(slug: &str) -> Shipped {
-    open_shipped_in(recipe_dir(slug), |d| {
+/// [`open_recipe`] as session `me`, with what happened to the folder.
+pub(crate) fn open_recipe_kept(slug: &str, me: Option<&recovery::Session>) -> Shipped {
+    open_shipped_in(recipe_dir(slug), me, move |d| {
         tir_learn::build_recipe(slug, d).map(|_| ())
     })
 }
 
+/// The notice for a shipped `kind` opened as it is because another window has it open.
+pub(crate) fn open_elsewhere_notice(kind: &str) -> String {
+    format!(
+        "This {kind} is open in another Tír window, so it was opened as it is. Changes saved in \
+         one window replace the other's."
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1417,5 +1528,172 @@ mod tests {
         assert!(recovery::copies(Some(&kept)).is_empty());
         let _ = std::fs::remove_dir_all(&kept);
         app.recent = recent::forget(&kept);
+    }
+
+    /// Every copy offered, as (folder it belongs to, description), newest first.
+    fn offered_from(o: &recovery::Offer) -> Vec<(Option<PathBuf>, String)> {
+        std::iter::once(&o.found.copy)
+            .chain(&o.older)
+            .map(|c| {
+                (
+                    c.belongs.clone(),
+                    Project::load(&c.path).unwrap().meta.description,
+                )
+            })
+            .collect()
+    }
+
+    /// Opening a project offers only its own copies from elsewhere; untitled ones wait for the
+    /// next launch or File > Recover Unsaved Work.
+    #[test]
+    fn opening_a_project_offers_only_its_own_copies() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("kept.tir");
+        let mut p = Project::new("Kept");
+        p.save(&dir).unwrap();
+        let crashed = recovery::Session::crashed();
+        crash_copy(&crashed, &p, None, "untitled crash");
+        app.replace_project(Replace::Path(dir.clone()));
+        app.finish_io();
+        assert!(app.recovery_offer.is_none(), "nothing of this project's");
+        crash_copy(&crashed, &p, Some(&dir), "project crash");
+        app.replace_project(Replace::Path(dir.clone()));
+        app.finish_io();
+        let o = app.recovery_offer.as_ref().expect("offered");
+        assert_eq!(
+            offered_from(o),
+            [(Some(dir.clone()), "project crash".to_string())]
+        );
+        let c = recovery::copies(None)
+            .into_iter()
+            .find(|c| c.session == crashed.id())
+            .unwrap();
+        recovery::remove_with_older(&c).unwrap();
+    }
+
+    /// File > Recover Unsaved Work finds copies from elsewhere in the recent projects and the
+    /// untitled ones, whatever is open, and offers them; Recover never replaces unsaved changes.
+    #[test]
+    fn recover_unsaved_work_finds_copies_in_recent_projects_and_untitled() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("elsewhere.tir");
+        let mut p = Project::new("Elsewhere");
+        p.save(&dir).unwrap();
+        let crashed = recovery::Session::crashed();
+        crash_copy(&crashed, &p, Some(&dir), "in a recent project");
+        crash_copy(&crashed, &p, None, "untitled");
+        app.recent = vec![dir.clone()];
+        app.scan_for_recovery();
+        let t0 = std::time::Instant::now();
+        while app.recovery_scan.is_some() {
+            assert!(t0.elapsed().as_secs() < 60, "the scan never ended");
+            app.poll_recovery_scan();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let o = app.recovery_offer.as_ref().expect("offered");
+        let all = offered_from(o);
+        for want in [
+            (Some(dir.clone()), "in a recent project".to_string()),
+            (None, "untitled".to_string()),
+        ] {
+            assert!(all.contains(&want), "{want:?} in {all:?}");
+        }
+        // With unsaved changes open, Recover refuses rather than replace them.
+        app.core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        let before = app.core.project.graph.clone();
+        app.recover();
+        assert_eq!(app.core.project.graph, before, "the unsaved changes stay");
+        assert!(app.recovery_offer.is_some(), "still offered");
+        app.core.mark_saved();
+        for d in [Some(dir.as_path()), None] {
+            let c = recovery::copies(d)
+                .into_iter()
+                .find(|c| c.session == crashed.id())
+                .unwrap();
+            recovery::remove_with_older(&c).unwrap();
+        }
+    }
+
+    /// A shipped folder holding a copy of a running session (another window has it open with
+    /// unsaved changes) is never rebuilt or moved aside.
+    #[test]
+    fn a_shipped_folder_open_in_another_window_is_left_as_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("rolling-hills.tir");
+        let build = |d: &Path| tir_learn::build_recipe("rolling-hills", d).map(|_| ());
+        refresh_shipped(&dir, build).unwrap();
+        let mut p = Project::load(&dir).unwrap();
+        p.meta.description = "saved in the other window".into();
+        p.clone().save(&dir).unwrap();
+        let other = recovery::Session::start();
+        let copy = recovery::write(p, Some(&dir), &other, 1).unwrap();
+        assert_eq!(
+            refresh_shipped(&dir, build).unwrap(),
+            None,
+            "not moved aside"
+        );
+        assert!(copy.is_dir(), "the other window's copy is where it was");
+        assert_eq!(
+            Project::load(&dir).unwrap().meta.description,
+            "saved in the other window",
+            "not rebuilt"
+        );
+    }
+
+    /// Choosing a Recipe another window has open opens its folder as it is, and says so.
+    #[test]
+    fn choosing_a_recipe_open_in_another_window_opens_it_as_it_is() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let slug = tir_learn::all_recipes().last().unwrap().slug;
+        app.replace_project(Replace::Recipe(slug.into()));
+        app.finish_io();
+        let dir = app.core.project.dir.clone().expect("written out");
+        let mut p = app.core.project.clone();
+        p.meta.description = "changed in the other window".into();
+        p.clone().save(&dir).unwrap();
+        let other = recovery::Session::start();
+        recovery::write(p, Some(&dir), &other, 1).unwrap();
+        app.replace_project(Replace::Recipe(slug.into()));
+        app.finish_io();
+        assert_eq!(app.core.project.dir.as_deref(), Some(dir.as_path()));
+        assert_eq!(
+            app.core.project.meta.description, "changed in the other window",
+            "opened as it is"
+        );
+        let n = app.core.notices.get(OPEN_NOTICE).expect("a notice");
+        assert!(
+            n.text
+                .starts_with("This Recipe is open in another Tír window"),
+            "{}",
+            n.text
+        );
+        assert!(
+            app.recovery_offer.is_none(),
+            "a live window's copy is not offered"
+        );
+        other.end();
+        let c = recovery::copies(Some(&dir)).remove(0);
+        recovery::remove_with_older(&c).unwrap();
+        // Rebuilt fresh next time (the changed copy kept aside).
+        app.replace_project(Replace::Recipe(slug.into()));
+        app.finish_io();
+        let kept = std::fs::read_dir(dir.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|k| k.to_string_lossy().contains("your edits"))
+            .collect::<Vec<_>>();
+        for k in kept {
+            let _ = std::fs::remove_dir_all(&k);
+            app.recent = recent::forget(&k);
+        }
     }
 }

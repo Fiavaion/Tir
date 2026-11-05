@@ -89,6 +89,8 @@ pub struct TirApp {
     /// The copy from elsewhere the open project was recovered from: it goes (with the older
     /// copies of its session) when the project is saved.
     pub(crate) recovered: Option<recovery::Copy>,
+    /// File > Recover Unsaved Work looking for copies.
+    pub(crate) recovery_scan: Option<crate::jobs::Job<Option<recovery::Offer>>>,
     /// The recovery copy's clock.
     pub(crate) autosave: recovery::Autosave,
     /// Workers tidying recovery copies, waited for before the app exits.
@@ -123,15 +125,19 @@ pub struct TirApp {
 
 /// What a run of the app offers at launch: the unsaved work from elsewhere of the project it
 /// opens (in `dir`) and the untitled copies together, the newest first, whichever folder it
-/// is in.
+/// is in. Only here are untitled copies offered unasked; File > Recover Unsaved Work finds them
+/// at any time.
 pub(crate) fn launch_offer(dir: Option<&Path>, me: &recovery::Session) -> Option<recovery::Offer> {
     recovery::find(&[dir, None], me)
 }
 
 /// The project to open at start: the last one still on disk, else a Recipe (`TIR_RECIPE` or
 /// Alpine Range); with what went wrong on the way, in words, and where a changed copy of the
-/// Recipe was kept aside.
-fn startup_project(recent: &[PathBuf]) -> (Option<Project>, Vec<String>, Option<PathBuf>) {
+/// Recipe was kept aside. `me` is the run starting.
+fn startup_project(
+    recent: &[PathBuf],
+    me: &recovery::Session,
+) -> (Option<Project>, Vec<String>, Option<PathBuf>) {
     let mut problems = vec![];
     let scripted = dev::overrides().recipe.clone();
     if scripted.is_none()
@@ -147,8 +153,13 @@ fn startup_project(recent: &[PathBuf]) -> (Option<Project>, Vec<String>, Option<
         }
     }
     let slug = scripted.unwrap_or_else(|| "alpine-range".into());
-    match crate::project_io::open_recipe_kept(&slug) {
-        Ok((p, kept)) => (Some(p), problems, kept),
+    match crate::project_io::open_recipe_kept(&slug, Some(me)) {
+        Ok(o) => {
+            if o.elsewhere {
+                problems.push(crate::project_io::open_elsewhere_notice("Recipe"));
+            }
+            (Some(o.project), problems, o.kept)
+        }
         Err(e) => {
             problems.push(format!(
                 "The Recipe {slug} could not be opened ({e:#}), so an empty project is open."
@@ -191,7 +202,8 @@ impl TirApp {
         // runs), and the Alpine Range Recipe is the fallback so the app never starts empty.
         let mut recent = recent::load_recent();
         recent.retain(|d| d.join("project.toml").is_file());
-        let (project, problems, kept) = startup_project(&recent);
+        let session = recovery::Session::start();
+        let (project, problems, kept) = startup_project(&recent, &session);
         if let Some(p) = project {
             core.load_project(p);
         }
@@ -202,7 +214,6 @@ impl TirApp {
         let show_graph = opens_on_graph(core.mode, &core.project);
         // Unsaved work left by a run that stopped before saving (or by another window since
         // closed), kept aside with a Recipe too.
-        let session = recovery::Session::start();
         let offer = match &kept {
             Some(k) => recovery::find(&[Some(k), core.project.dir.as_deref(), None], &session),
             None => launch_offer(core.project.dir.as_deref(), &session),
@@ -251,6 +262,7 @@ impl TirApp {
             autosave: recovery::Autosave::new(session.clone()),
             session,
             recovered: None,
+            recovery_scan: None,
             cleanup: vec![],
             close_ok: false,
             close_now: false,
@@ -486,6 +498,7 @@ impl eframe::App for TirApp {
         self.step_replay(&ctx);
         self.poll_cook(&ctx);
         self.poll_io();
+        self.poll_recovery_scan();
         self.tick_autosave();
         unreal::tick(self, &ctx);
         assistant::poll(self, &ctx);

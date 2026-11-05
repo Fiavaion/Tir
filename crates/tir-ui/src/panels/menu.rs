@@ -105,6 +105,22 @@ fn file_menu(app: &mut TirApp, ui: &mut Ui) {
             }
         });
     });
+    let unsaved = app.core.is_dirty();
+    if ui
+        .add_enabled(
+            !unsaved && app.recovery_scan.is_none(),
+            egui::Button::new("Recover Unsaved Work…"),
+        )
+        .on_hover_text(
+            "Find copies of work that was never saved (after a crash, or from a window since \
+             closed) in your recent projects and untitled projects",
+        )
+        .on_disabled_hover_text("Save or discard your changes first")
+        .clicked()
+    {
+        app.scan_for_recovery();
+        ui.close();
+    }
     ui.separator();
     if ui.button(format!("Save   {CMD}S")).clicked() {
         app.save(false);

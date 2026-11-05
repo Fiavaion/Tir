@@ -105,9 +105,9 @@ fn replacing_with_a_lesson_opens_it_with_its_panel() {
             (Mode::Standard, false),
             (Mode::Advanced, true),
         ] {
-            let (kind, opened) = open_shipped(&Replace::Lesson(l.slug.into())).unwrap();
+            let (kind, opened) = open_shipped(&Replace::Lesson(l.slug.into()), None).unwrap();
             assert_eq!(kind, "Lesson");
-            let (p, _) = opened.unwrap();
+            let p = opened.unwrap().project;
             assert!(
                 p.dir
                     .as_ref()
@@ -129,6 +129,6 @@ fn replacing_with_a_lesson_opens_it_with_its_panel() {
             );
         }
     }
-    assert!(open_shipped(&Replace::Empty).is_none());
+    assert!(open_shipped(&Replace::Empty, None).is_none());
     std::fs::remove_dir_all(crate::tir_home().join("Lessons")).unwrap();
 }

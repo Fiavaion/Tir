@@ -17,17 +17,21 @@
 //! - Discard on "unsaved changes?" deletes its own copies of the project left.
 //!
 //! **Copies from elsewhere.** Every copy written by another session (a crash, an earlier run,
-//! an older Tír without `copy.json`) is unsaved work from elsewhere and is ALWAYS offered when
-//! the app starts or a project opens. No file times are compared. The offer covers the
-//! project's copies and the untitled ones together, newest first: the sessions by their newest
-//! copy's UTC time, and each session's copies by sequence number; any of them can be picked.
+//! an older Tír without `copy.json`) is unsaved work from elsewhere and is ALWAYS offered. No
+//! file times are compared. At launch the offer covers the opened project's copies and the
+//! untitled ones together; opening a project offers only that project's copies (and those of
+//! its folder kept aside, for a shipped Recipe, Scene or lesson); File > Recover Unsaved Work
+//! looks in every project folder in Open Recent and the untitled copies at any time. Offers are
+//! newest first: the sessions by their newest copy's UTC time, and each session's copies by
+//! sequence number; any of them can be picked.
 //! Later changes nothing. A copy from elsewhere is deleted only when the student Recovers it and
 //! then saves, or confirms Discard for it; either way it goes together with the older copies
 //! (lower sequence numbers) of the same session in the same folder, and no others.
 //!
 //! **Live sessions.** A running session (another window) holds its heartbeat file
 //! `<Tír folder>/Recovery/.session-<id>.live` locked and refreshes it every [`BEAT_SECONDS`].
-//! Its copies are never offered or deleted by anyone else. A session that ended, however it
+//! Its copies are never offered or deleted by anyone else, and a shipped Recipe, Scene or
+//! lesson folder holding one is opened as it is, never rebuilt or moved aside. A session that ended, however it
 //! ended, no longer holds the lock: its copies are offered at once. Where the file system
 //! cannot lock, a heartbeat refreshed within [`STALE_SECONDS`] counts as live.
 //!
@@ -221,6 +225,17 @@ pub(crate) fn is_live(id: &str) -> bool {
             .and_then(|t| SystemTime::now().duration_since(t).ok())
             .is_some_and(|d| d.as_secs() < STALE_SECONDS),
     }
+}
+
+/// True when the project folder `dir` holds a copy written by a running session other than
+/// `me` (any running session when `None`): another Tír window has it open with unsaved changes.
+pub(crate) fn in_use_elsewhere(dir: &Path, me: Option<&Session>) -> bool {
+    let mut asked = std::collections::HashSet::new();
+    copies(Some(dir)).iter().any(|c| {
+        me.is_none_or(|m| c.session != m.id)
+            && asked.insert(c.session.clone())
+            && is_live(&c.session)
+    })
 }
 
 /// The old single-copy folders of the project in `dir`.
