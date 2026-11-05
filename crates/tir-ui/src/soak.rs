@@ -731,7 +731,10 @@ fn check(plan: &Plan) {
     }
 }
 
+/// Reads the whole process's resident memory, so other tests running alongside it move the
+/// reading; it runs at the phase gate with the soaks (`--ignored`), not in the parallel run.
 #[test]
+#[ignore = "process-wide memory reading; run alone with the soaks at the phase gate"]
 fn resident_memory_is_read_and_follows_an_allocation() {
     let Some(before) = rss_bytes() else {
         return;
