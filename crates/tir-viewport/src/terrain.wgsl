@@ -164,22 +164,69 @@ fn fn_grad(i: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(cos(a), sin(a));
 }
 
-// Zero-mean micro-relief shape (about ±0.8) at world point q, metres. Octaves are rotated
-// against each other so no direction lines up.
-fn micro_shape(q: vec2<f32>) -> f32 {
-    let r1 = vec2<f32>(q.x * 0.8 - q.y * 0.6, q.x * 0.6 + q.y * 0.8);
-    let r2 = vec2<f32>(q.x * 0.28 + q.y * 0.96, -q.x * 0.96 + q.y * 0.28);
-    return gnoise(q * 0.35)
-        + gnoise(r1 * 1.1 + vec2<f32>(3.7, 1.9)) * 0.45
-        + gnoise(r2 * 3.1 + vec2<f32>(9.1, 4.3)) * 0.2;
+// Micro-relief. Only its broad octave (MICRO_GEO_FREQ) moves the ground; it is faded out
+// before the rings' vertices would be too far apart to follow it (the worst ring spacing at a
+// distance is about dist / 32), since an under-sampled octave aliases into long moiré lines
+// along the rings' grids. The finer octaves only tilt the shading normal, each faded by the
+// pixel's footprint for the same reason.
+const MICRO_GEO_FREQ: f32 = 0.35;
+// The finest ring's largest cell, metres (RING0_CELL_M in lib.rs).
+const RING0_CELL_M: f32 = 0.3;
+// Cycles per sample above which an octave is faded out (Nyquist is 0.5).
+const ALIAS_START: f32 = 0.12;
+const ALIAS_END: f32 = 0.25;
+
+// How much of an octave of `freq` (cycles per metre) samples `spacing` metres apart can show.
+fn octave_weight(freq: f32, spacing: f32) -> f32 {
+    return 1.0 - smoothstep(ALIAS_START, ALIAS_END, freq * spacing);
 }
 
-// Micro-relief height scale (drawn metres) at `dist` from the eye on ground of slope `grade`
-// (rise per metre): bumpier on steep ground.
-fn micro_amp(dist: f32, grade: f32) -> f32 {
+// The rings' vertex spacing at `dist` from the eye, at worst (metres).
+fn ring_spacing(dist: f32) -> f32 {
+    return max(RING0_CELL_M, dist / 32.0);
+}
+
+// The micro-relief's height shape (about ±0.7) at world point q, metres, at `dist`.
+fn micro_geo(q: vec2<f32>, dist: f32) -> f32 {
+    return gnoise(q * MICRO_GEO_FREQ) * octave_weight(MICRO_GEO_FREQ, ring_spacing(dist));
+}
+
+// The finer octaves, for the normal only, at a pixel footprint of `fp` metres. Rotated
+// against each other so no direction lines up.
+fn micro_fine(q: vec2<f32>, fp: f32) -> f32 {
+    let r1 = vec2<f32>(q.x * 0.8 - q.y * 0.6, q.x * 0.6 + q.y * 0.8);
+    let r2 = vec2<f32>(q.x * 0.28 + q.y * 0.96, -q.x * 0.96 + q.y * 0.28);
+    return gnoise(r1 * 1.1 + vec2<f32>(3.7, 1.9)) * 0.45 * octave_weight(1.1, fp)
+        + gnoise(r2 * 3.1 + vec2<f32>(9.1, 4.3)) * 0.2 * octave_weight(3.1, fp)
+        + gnoise(q * 7.0) * 0.06 * octave_weight(7.0, fp);
+}
+
+// Half the span the micro-relief reads the ground's slope over, metres.
+const BROAD_SLOPE_M: f32 = 6.0;
+
+// The ground's slope (rise per metre, drawn) at uv, averaged over about 12 m: a one-cell
+// channel or ridge does not change it, so the micro-relief does not switch on and off along
+// every narrow channel (which drew thin lines).
+fn broad_grade(uv: vec2<f32>) -> f32 {
+    let o = vec2<f32>(BROAD_SLOPE_M) / t.extent.xy;
+    var s = vec2<f32>(0.0);
+    for (var k = 0; k < 5; k++) {
+        let d = array<vec2<f32>, 5>(
+            vec2<f32>(0.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
+            vec2<f32>(1.0, -1.0), vec2<f32>(-1.0, -1.0),
+        )[k];
+        s += textureSampleLevel(slope_tex, csamp, uv + d * o, 0.0).rg;
+    }
+    return length(s / 5.0) * t.place.z;
+}
+
+// Micro-relief height scale (drawn metres) at `dist` from the eye, at uv: bumpier where the
+// ground is broadly steep.
+fn micro_amp(dist: f32, uv: vec2<f32>) -> f32 {
     if (t.detail.y < 0.5) { return 0.0; }
     let fade = 1.0 - smoothstep(MICRO_FADE_START_M, MICRO_FADE_END_M, dist);
-    return fade * (0.07 + 0.22 * smoothstep(0.25, 1.0, grade));
+    if (fade <= 0.0) { return 0.0; }
+    return fade * (0.07 + 0.22 * smoothstep(0.25, 1.0, broad_grade(uv)));
 }
 
 fn off_screen() -> VsOut {
@@ -217,10 +264,9 @@ fn vs_ring(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     let ex = t.place.z;
     var y = mesh_height(uv) * ex;
     let world = vec3<f32>(uv.x * t.extent.x, y, uv.y * t.extent.y);
-    let grade = length(textureSampleLevel(slope_tex, csamp, uv, 0.0).rg * ex);
-    let amp = micro_amp(length(world - view.eye.xyz), grade);
+    let amp = micro_amp(length(world - view.eye.xyz), uv);
     if (amp > 0.0) {
-        y += micro_shape(world_pos(world).xz) * amp;
+        y += micro_geo(world_pos(world).xz, length(world - view.eye.xyz)) * amp;
     }
     var o = vertex_out(uv, y);
     o.hole = hole;
@@ -659,24 +705,26 @@ fn shade(i: VsOut) -> vec4<f32> {
     let h = height_lin(i.uv);
     let wp = world_pos(i.world);
     let dist = length(i.rel);
-    // Ground level: the micro-relief's own slope, and finer detail normals that fade out
-    // before they would shimmer.
-    let amp = micro_amp(dist, sqrt(sl.x * sl.x + sl.y * sl.y));
+    // The editor's bumps below grow with the ground's own slope.
+    let g0 = sqrt(dx * dx + dy * dy);
+    // Ground level: the micro-relief's own slope, plus its finer octaves as detail normals,
+    // each faded by the pixel's footprint before it would alias.
+    let ddx_p = dpdx(i.rel);
+    let ddy_p = dpdy(i.rel);
+    let amp = micro_amp(dist, i.uv);
     if (amp > 0.0) {
+        let fp = max(length(ddx_p), length(ddy_p));
         let e = 0.05;
         let q0 = wp.xz;
-        dx += (micro_shape(q0 + vec2<f32>(e, 0.0)) - micro_shape(q0 - vec2<f32>(e, 0.0))) / (2.0 * e) * amp;
-        dy += (micro_shape(q0 + vec2<f32>(0.0, e)) - micro_shape(q0 - vec2<f32>(0.0, e))) / (2.0 * e) * amp;
-        let fine = 1.0 - smoothstep(4.0, 15.0, dist);
-        if (fine > 0.0) {
-            let f = 0.03;
-            dx += (gnoise((q0 + vec2<f32>(f, 0.0)) * 7.0) - gnoise((q0 - vec2<f32>(f, 0.0)) * 7.0)) / (2.0 * f) * 0.012 * fine;
-            dy += (gnoise((q0 + vec2<f32>(0.0, f)) * 7.0) - gnoise((q0 - vec2<f32>(0.0, f)) * 7.0)) / (2.0 * f) * 0.012 * fine;
-        }
+        let mx = micro_geo(q0 + vec2<f32>(e, 0.0), dist) + micro_fine(q0 + vec2<f32>(e, 0.0), fp)
+            - micro_geo(q0 - vec2<f32>(e, 0.0), dist) - micro_fine(q0 - vec2<f32>(e, 0.0), fp);
+        let mz = micro_geo(q0 + vec2<f32>(0.0, e), dist) + micro_fine(q0 + vec2<f32>(0.0, e), fp)
+            - micro_geo(q0 - vec2<f32>(0.0, e), dist) - micro_fine(q0 - vec2<f32>(0.0, e), fp);
+        dx += mx / (2.0 * e) * amp;
+        dy += mz / (2.0 * e) * amp;
     }
     // Micro-relief: procedural bump that grows with slope, so rock faces read as rock at any
     // heightmap resolution while plains stay smooth.
-    let g0 = sqrt(dx * dx + dy * dy);
     let rough = smoothstep(0.25, 1.0, g0) * 0.35 + 0.02;
     let e = 1.5;
     let q = wp.xz;
@@ -697,8 +745,6 @@ fn shade(i: VsOut) -> vec4<f32> {
         let near = near_shadow(i.uv, n);
         shadow = min(shadow, mix(near, 1.0, smoothstep(250.0, 400.0, dist)));
     }
-    let ddx_p = dpdx(i.rel);
-    let ddy_p = dpdy(i.rel);
 
     var albedo: vec3<f32>;
     // Shading normal: the terrain's, tilted by the material's normal maps when textured.
@@ -736,7 +782,7 @@ fn shade(i: VsOut) -> vec4<f32> {
     let sky_amb = atmos.sky_ambient.rgb * (0.5 + 0.5 * ns.y);
     let ground_amb = atmos.ground_ambient.rgb * (0.5 - 0.5 * ns.y);
     let ambient = (sky_amb + ground_amb) * mix(1.0, ao, 0.9) * (0.6 + 1.6 * atmos.sun.w);
-    var col = albedo * (sun_col * ndl_s * shadow + ambient);
+    var col = albedo * (sun_col * ndl_s * shadow + ambient + shade_fill(ns, ao, ndl_s * shadow));
     if (textured) {
         let v = normalize(-i.rel);
         col += sun_col * shadow * sun_specular(ns, v, sun, roughness);

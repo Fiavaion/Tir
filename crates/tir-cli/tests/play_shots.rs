@@ -199,6 +199,41 @@ fn play_here_review_shots() {
             .render_to_image(&gpu.device, &gpu.queue, sw, sh, &cam, &s)
             .unwrap();
         save("play-underwater", &img, sw, sh);
+        // The same view with the editor's shading (no rings, no micro-relief), and how many
+        // cells around it are narrow channels (lower than both neighbours along x, z or a
+        // diagonal by over 0.2 m): lines in both pictures that follow channels are the
+        // terrain's, not the renderer's.
+        let img = r
+            .render_to_image(
+                &gpu.device,
+                &gpu.queue,
+                sw,
+                sh,
+                &cam,
+                &ViewSettings {
+                    ground_level: false,
+                    ..s
+                },
+            )
+            .unwrap();
+        save("play-underwater-editor-shading", &img, sw, sh);
+        let cell = extent.size_m[0] / height.w as f32;
+        let (ci, cj) = ((deep.0 / cell) as i64, (deep.1 / cell) as i64);
+        let (mut n, mut channels) = (0, 0);
+        for j in cj - 15..cj + 15 {
+            for i in ci - 15..ci + 15 {
+                let h = |a: i64, b: i64| height.get_clamped(a, b);
+                let c = h(i, j);
+                let low = [(1, 0), (0, 1), (1, 1), (1, -1)]
+                    .iter()
+                    .any(|&(dx, dy)| h(i - dx, j - dy) - c > 0.2 && h(i + dx, j + dy) - c > 0.2);
+                channels += low as u32;
+                n += 1;
+            }
+        }
+        eprintln!(
+            "sea floor around the dive: {channels} of {n} cells are narrow channels ({cell:.1} m cells)"
+        );
     } else {
         eprintln!("no water deeper than 3 m; no underwater shot");
     }

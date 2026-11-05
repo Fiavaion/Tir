@@ -271,3 +271,174 @@ fn foliage_draws_near_the_walker_and_only_with_show_foliage() {
     // Same instances, same picture.
     assert_eq!(with, shot(&g, &mut r, &cam, &play()));
 }
+
+fn luma(img: &[u8], x: u32, y: u32) -> f32 {
+    let p = px(img, x, y);
+    0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32
+}
+
+/// Share of pixels in `rows` that stand out from both neighbours on one side by more than `t`
+/// (luma, 0..255) in the same direction: thin lines and specks, not edges or gradients.
+fn thin_line_share(img: &[u8], rows: std::ops::Range<u32>, t: f32) -> f32 {
+    let (mut n, mut hits) = (0, 0);
+    for y in rows {
+        for x in 2..W - 2 {
+            let c = luma(img, x, y);
+            let across = |a: f32, b: f32| {
+                (c - a).signum() == (c - b).signum() && (c - a).abs().min((c - b).abs()) > t
+            };
+            if across(luma(img, x - 1, y), luma(img, x + 1, y))
+                || across(luma(img, x, y - 1), luma(img, x, y + 1))
+            {
+                hits += 1;
+            }
+            n += 1;
+        }
+    }
+    hits as f32 / n as f32
+}
+
+/// For eyeballing: target/screenshots/<name>.
+fn save_png(name: &str, img: &[u8]) {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut enc = png::Encoder::new(std::fs::File::create(dir.join(name)).unwrap(), W, H);
+    enc.set_color(png::ColorType::Rgba);
+    enc.write_header().unwrap().write_image_data(img).unwrap();
+}
+
+/// Mean luma (0..255) of the ground in a picture: pixels that differ from the sky alone.
+fn ground_luma(img: &[u8], sky: &[u8]) -> f32 {
+    let (mut s, mut n) = (0.0, 0);
+    for y in 0..H {
+        for x in 0..W {
+            if !close(px(img, x, y), px(sky, x, y), 2) {
+                s += luma(img, x, y);
+                n += 1;
+            }
+        }
+    }
+    assert!(n > (W * H / 4) as usize, "mostly sky");
+    s / n as f32
+}
+
+/// Valleys running north–south, 300 m deep and 800 m apart, lit from the east at 40°: the
+/// west-facing slopes (up to 50°) are in shadow. Seen from the valley floor and from the editor's orbit,
+/// the shadowed slopes read as shaded ground (sky and bounce light), not black; the sunlit
+/// ones look as before.
+#[test]
+fn shadowed_slopes_get_sky_and_bounce_light_not_black() {
+    let Some(g) = gpu() else { return };
+    let valleys = Field::from_fn(512, 512, Extent::square(2048.0), |x, _| {
+        let xm = x as f32 * 4.0;
+        150.0 * (1.0 - (xm / 800.0 * std::f32::consts::TAU).cos())
+    });
+    let mut r = TerrainRenderer::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
+    r.upload(&g.device, &g.queue, &valleys, None, None, None);
+    let s = ViewSettings {
+        sun_azimuth_deg: 0.0,
+        sun_altitude_deg: 40.0,
+        biome: tir_viewport::Biome::Alpine,
+        ..play()
+    };
+    let editor = ViewSettings {
+        ground_level: false,
+        ..s.clone()
+    };
+    // From the valley floor at x = 800 m: east is a shadowed slope, west a sunlit one.
+    let shadowed = WalkCamera::new(Vec3::new(805.0, 2.0, 1000.0), 0.0, 0.0);
+    let sunlit = WalkCamera::new(Vec3::new(795.0, 2.0, 1000.0), std::f32::consts::PI, 0.0);
+    let measure =
+        |r: &mut TerrainRenderer, cam: &dyn tir_viewport::ViewCamera, s: &ViewSettings| {
+            let img = r
+                .render_to_image(&g.device, &g.queue, W, H, cam, s)
+                .unwrap();
+            // The sky alone: the same view with the terrain far below.
+            let mut sky_s = s.clone();
+            sky_s.exaggeration = 1e-6;
+            let sky = r
+                .render_to_image(&g.device, &g.queue, W, H, cam, &sky_s)
+                .unwrap();
+            (ground_luma(&img, &sky), img)
+        };
+    let (dark, img) = measure(&mut r, &shadowed, &s);
+    save_png("play-shadowed-slope.png", &img);
+    let (lit, _) = measure(&mut r, &sunlit, &s);
+    // The editor's orbit, looking east down onto the shadowed slopes.
+    let mut orbit = tir_viewport::Camera::for_terrain(2048.0, 150.0);
+    orbit.target = Vec3::new(1000.0, 150.0, 1000.0);
+    orbit.yaw = std::f32::consts::PI;
+    orbit.pitch = 0.5;
+    orbit.distance = 700.0;
+    let (editor_dark, _) = measure(&mut r, &orbit, &editor);
+    eprintln!("shadowed {dark:.1}, sunlit {lit:.1}, editor shadowed view {editor_dark:.1}");
+    assert!(dark > SHADE_FLOOR, "shadowed slope at eye level: {dark:.1}");
+    assert!(
+        editor_dark > EDITOR_BEFORE + 10.0,
+        "the editor's view of the shadowed slopes is lighter: {editor_dark:.1}"
+    );
+    assert!(
+        lit > dark + 25.0,
+        "sunlit {lit:.1} still well above shaded {dark:.1}"
+    );
+    assert!(
+        lit < SUNLIT_BEFORE * 1.12,
+        "sunlit ground keeps its look: {lit:.1} (was {SUNLIT_BEFORE})"
+    );
+}
+
+/// The least a slope in shadow may average (luma 0..255). Without the sky and bounce fill
+/// this view measured 32.6 (near black); with it, about 54.
+const SHADE_FLOOR: f32 = 50.0;
+/// The sunlit view and the editor's view before the fill, for comparison.
+const SUNLIT_BEFORE: f32 = 101.0;
+const EDITOR_BEFORE: f32 = 74.9;
+
+/// Under water the picture is low in contrast, so anything the renderer adds in lines (ring
+/// seams, creased normals) would stand out: a smooth sea floor must stay smooth.
+#[test]
+fn a_flat_seabed_shows_no_thin_lines() {
+    let Some(g) = gpu() else { return };
+    // A nearly flat floor on 4 m cells, about 51 m high at the eye, 5 m under a lake, cut by
+    // one-cell channels along x, z and a diagonal, as erosion's flow routing leaves them.
+    let floor = Field::from_fn(512, 512, Extent::square(2048.0), |x, y| {
+        let channel = x % 9 == 0 || y % 11 == 0 || (x + y) % 13 == 0;
+        50.0 + 0.004 * x as f32 + 0.3 * ((x as f32 * 0.31).sin() * (y as f32 * 0.27).cos())
+            - if channel { 1.2 } else { 0.0 }
+    });
+    let lake = Field::from_fn(512, 512, floor.extent, |_, _| 56.0);
+    let mut r = TerrainRenderer::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
+    r.upload(&g.device, &g.queue, &floor, None, None, Some(&lake));
+    // Several headings, so ring seams cross the view at different angles.
+    for k in 0..4 {
+        let cam = WalkCamera::new(Vec3::new(1000.0, 53.5, 1000.0), 0.7 + k as f32 * 1.6, -0.35);
+        let s = ViewSettings {
+            underwater: true,
+            ..play()
+        };
+        let img = shot(&g, &mut r, &cam, &s);
+        // The editor's shading of the same view: the channels are really there, so any lines
+        // they make there are the terrain's own.
+        let plain = shot(
+            &g,
+            &mut r,
+            &cam,
+            &ViewSettings {
+                ground_level: false,
+                ..s
+            },
+        );
+        if k == 0 {
+            save_png("play-seabed.png", &img);
+            save_png("play-seabed-editor.png", &plain);
+        }
+        let share = thin_line_share(&img, H / 2..H - 2, 4.0);
+        let own = thin_line_share(&plain, H / 2..H - 2, 4.0);
+        assert!(
+            share < own + 0.002,
+            "heading {k}: {:.2} % of the floor is thin lines ({:.2} % without ground detail)",
+            share * 100.0,
+            own * 100.0
+        );
+    }
+}
