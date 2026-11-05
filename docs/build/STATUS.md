@@ -9,7 +9,8 @@ Read [MORNING-2026-11-05.md](MORNING-2026-11-05.md) first: what changed, what to
   - `cf43a99` since then changes only a test (the paint brush timing test, rewritten and back in the normal run; 5/5 alone, and it passed in the tir-nodes parallel run).
 - **Unreal plugin:** `scripts/ue-plugin-test.ps1` | `2bce9c9` | PASS on a probe project copy.
 - **App for the owner:** `target\app-mvp\Run Tir MVP.cmd`, a release build of `a12f9a3` with a sandboxed `TIR_HOME`.
-- **Blockers:** none.
+- **Memory soak fails** (`soak::full_soak`, 30 min, `bc53e69`): 1009 MB growth against a 200 MB limit, stepping up on each Coastal Dunes cook. Short soak passes. Open, not diagnosed.
+- **Blockers:** none for the owner's test.
 
 ## Built on night 1 (details in the morning notes)
 
@@ -27,9 +28,10 @@ Read [MORNING-2026-11-05.md](MORNING-2026-11-05.md) first: what changed, what to
 ## Open, in order
 
 1. **The owner's 19:00 test**, then their verdicts.
-2. **Next look item** (proposal in the morning notes): detail erosion on the broad planar ramps (Alpine Range and Alpine Massif).
-3. **AI benchmark re-baseline** after the overhaul: DeepSeek, then GLM when the Spark owner loads it.
-4. **The owner's own actions:** install the .NET Framework 4.8 SDK; optionally update the Vulkan SDK; merge to `main` when happy.
+2. **Memory growth in the long soak:** find what the Coastal Dunes cooks keep (a leak, or allocator high-water), fix, and re-run `full_soak` (see [SOAK.md](SOAK.md)).
+3. **Next look item** (proposal in the morning notes): detail erosion on the broad planar ramps (Alpine Range and Alpine Massif).
+4. **AI benchmark re-baseline** after the overhaul: DeepSeek, then GLM when the Spark owner loads it.
+5. **The owner's own actions:** install the .NET Framework 4.8 SDK; optionally update the Vulkan SDK; merge to `main` when happy.
 
 ## Known limits, not defects
 
