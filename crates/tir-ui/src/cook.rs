@@ -441,6 +441,16 @@ impl CookWorker {
         last
     }
 }
+impl Drop for CookWorker {
+    /// Nobody will read the answer: the cook in progress stops, and the thread ends with it
+    /// (its request channel closes), instead of cooking on with the GPU for nothing.
+    fn drop(&mut self) {
+        if let Some(t) = lock(&self.current).as_ref() {
+            t.cancel();
+        }
+    }
+}
+
 /// The answer to show from the ones that arrived together: the last, except that a partial
 /// pass never replaces a complete result of the same revision.
 fn newest(got: impl IntoIterator<Item = CookResponse>) -> Option<CookResponse> {

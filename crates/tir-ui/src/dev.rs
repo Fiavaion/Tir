@@ -106,7 +106,8 @@ mod tests {
         }
     }
 
-    /// Only this file reads the app's TIR_ variables (the soak's own length aside).
+    /// Only this file reads the app's TIR_ variables (the soak's own length and the test
+    /// watchdog's limit aside).
     #[test]
     fn no_other_file_reads_the_variables() {
         let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
@@ -119,7 +120,10 @@ mod tests {
                     continue;
                 }
                 let name = p.file_name().unwrap().to_string_lossy().into_owned();
-                if name == "dev.rs" || name == "soak.rs" || p.extension().is_none_or(|x| x != "rs")
+                if name == "dev.rs"
+                    || name == "soak.rs"
+                    || name == "test_support.rs"
+                    || p.extension().is_none_or(|x| x != "rs")
                 {
                     continue;
                 }

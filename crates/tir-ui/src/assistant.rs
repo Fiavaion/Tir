@@ -235,7 +235,7 @@ fn send(app: &mut TirApp, ctx: &egui::Context) {
         };
         // The look renders with its own GPU device on this thread, never the UI's.
         let r = if settings.look {
-            let engine = tir_cli::make_engine(false);
+            let engine = crate::picture_engine();
             let opts = tir_cli::snapshot::SnapshotOptions::assistant();
             let render = |g: &tir_core::Graph| {
                 tir_cli::snapshot::render_png(&engine, g, &meta, dir.as_deref(), &opts)

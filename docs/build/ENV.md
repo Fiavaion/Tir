@@ -12,4 +12,5 @@ The app reads its own set once, at start-up, in `crates/tir-ui/src/dev.rs`.
 | `TIR_ASSISTANT` | app | Set to anything: open the Assistant panel at launch. |
 | `TIR_BRIDGE_DIR` | `tir-ue` | The Unreal bridge folder, instead of `<Tír folder>/Bridge`. |
 | `TIR_SOAK_MINUTES` | `tir-ui` soak test | Length of the full soak run (default 120); see `SOAK.md`. |
+| `TIR_TEST_WATCHDOG_SECS` | `tir-ui` tests | How long one app or GPU test may run before the test watchdog prints every running test with its step and aborts the run (default 300). |
 | `ANTHROPIC_API_KEY` | `tir-ai` | The Claude API key where no Keychain can hold it (Windows). |
