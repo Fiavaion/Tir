@@ -4,9 +4,9 @@
  "extent": 9000,
  "output": "detail",
  "camera": {
-  "pitch": 24,
+  "pitch": 45,
   "yaw": 40,
-  "distance": 1.3
+  "distance": 1.6
  },
  "sun": {
   "altitude": 28,

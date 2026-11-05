@@ -162,6 +162,16 @@ enum Cmd {
         columns: u32,
         images: Vec<PathBuf>,
     },
+    /// Render the start-up picker thumbnails (480x300 JPEG per Scene, Recipe and Advanced
+    /// lesson, from each project's saved view) into a folder, named as the picker expects.
+    Thumbs {
+        #[arg(long, default_value = "scenes/thumbs")]
+        out: PathBuf,
+        #[arg(long, default_value_t = tir_cli::thumbs::DEFAULT_QUALITY)]
+        quality: u8,
+        /// Only these slugs (Scene, Recipe or lesson); default every one.
+        slugs: Vec<String>,
+    },
     /// Print a project's graph in the assistant's compact form.
     Graph { project: PathBuf },
     /// Write every Scene and Recipe as brief → graph → edit-list examples (JSON lines) for
@@ -847,6 +857,16 @@ fn main() -> Result<()> {
             columns,
             images,
         } => contact_sheet(&out, tile, columns, &images)?,
+        Cmd::Thumbs {
+            out,
+            quality,
+            slugs,
+        } => {
+            let engine = make_engine(false);
+            for (stem, bytes) in tir_cli::thumbs::write_all(&engine, &out, &slugs, quality)? {
+                println!("{stem}: {bytes} bytes");
+            }
+        }
         Cmd::Nodes { full } => {
             let reg = tir_nodes::registry();
             if full {

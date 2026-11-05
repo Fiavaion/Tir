@@ -241,6 +241,25 @@ fn snapshot_draws_the_material_textured_and_deterministically() {
 }
 
 #[test]
+fn thumbs_writes_a_480_by_300_jpeg_named_for_the_picker_and_repeats_byte_for_byte() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut files = Vec::new();
+    for run in ["a", "b"] {
+        let out = tmp.path().join(run);
+        let o = tir()
+            .args(["thumbs", "--out", out.to_str().unwrap(), "rolling-hills"])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        files.push(std::fs::read(out.join("recipe-rolling-hills.jpg")).unwrap());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+    }
+    assert_eq!(files[0], files[1]);
+    let img = image::load_from_memory_with_format(&files[0], image::ImageFormat::Jpeg).unwrap();
+    assert_eq!((img.width(), img.height()), (480, 300));
+}
+
+#[test]
 fn snapshot_draws_without_a_material_it_cannot_preview() {
     let tmp = tempfile::tempdir().unwrap();
     let proj = tmp.path().join("hills.tir");

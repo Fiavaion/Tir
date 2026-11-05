@@ -14,6 +14,7 @@ pub mod layers;
 pub mod materials;
 pub mod memory;
 pub mod snapshot;
+pub mod thumbs;
 pub mod ue_scale;
 pub mod ue_splines;
 pub mod water;
