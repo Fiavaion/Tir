@@ -227,6 +227,11 @@ impl Materials {
             l.tint = l.tint.map(|c| finite_or(c, 1.0).clamp(0.0, 4.0));
             l.roughness_scale = finite_or(l.roughness_scale, 1.0).clamp(0.0, 2.0);
             l.sharpness = finite_or(l.sharpness, 0.5).clamp(0.0, 1.0);
+            for tex in [&mut l.albedo, &mut l.normal, &mut l.roughness] {
+                if tex.as_deref().is_some_and(|p| !is_project_relative(p)) {
+                    *tex = None;
+                }
+            }
             if let LayerMask::Surface { surface } = &mut l.mask {
                 surface.retain(|s| SURFACE_LAYERS.contains(&s.as_str()));
                 surface.dedup();
@@ -263,6 +268,18 @@ impl Materials {
         // A drag that came back to where it started is still the same drag.
         one(b, c).is_some() && (a == b || one(a, b) == one(b, c))
     }
+}
+
+/// True when `p` names a file inside the project folder: not empty, not absolute or rooted on
+/// any platform (`/x`, `\x`, `C:\x`, `C:x`, `\\server\x`), and no `.` or `..` step. Unreal's
+/// push copies texture files from these paths, so a hand-edited materials.toml must never
+/// point it outside the project. Either slash separates steps.
+pub fn is_project_relative(p: &str) -> bool {
+    !p.is_empty()
+        && !p.starts_with(['/', '\\'])
+        && !p.contains(':')
+        && p.split(['/', '\\'])
+            .all(|s| !s.is_empty() && s != "." && s != "..")
 }
 
 fn finite_or(v: f32, d: f32) -> f32 {
@@ -368,6 +385,37 @@ mod tests {
             }
         );
         assert_eq!(Materials::default().sanitised(), None);
+    }
+
+    #[test]
+    fn texture_paths_outside_the_project_are_dropped() {
+        for ok in ["materials/a.png", "a.jpg", r"materials\b.png"] {
+            assert!(is_project_relative(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "/etc/x.png",
+            r"\x.png",
+            r"C:\x.png",
+            "C:x.png",
+            r"\\server\share\x.png",
+            "../x.png",
+            "materials/../../x.png",
+            "./x.png",
+            "a//b.png",
+        ] {
+            assert!(!is_project_relative(bad), "{bad}");
+        }
+        let mut m = Materials::starter();
+        m.layers[0].albedo = Some("../../secret.png".into());
+        m.layers[1].normal = Some("/abs/n.png".into());
+        let s = m.sanitised().unwrap();
+        assert_eq!(s.layers[0].albedo, None);
+        assert_eq!(s.layers[1].normal, None);
+        assert_eq!(
+            s.layers[0].normal.as_deref(),
+            starter_texture("Grass", "normal")
+        );
     }
 
     #[test]

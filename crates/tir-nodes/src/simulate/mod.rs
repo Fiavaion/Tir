@@ -7,6 +7,7 @@
 pub mod flow;
 pub mod fluvial;
 pub mod hydraulic;
+pub mod jitter;
 pub mod landscape;
 pub mod maps;
 pub mod rivers;

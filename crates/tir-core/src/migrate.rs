@@ -3,6 +3,7 @@
 //! both use these, so every reader sees the new names.
 
 use crate::graph::Graph;
+use crate::node::Registry;
 use crate::promoted::Promoted;
 use crate::schema::{ParamValue, Params};
 
@@ -43,40 +44,13 @@ pub fn hydraulic_rain(old: &Params) -> Params {
 /// Millimetres a year of rainfall per unit of Hydraulic Erode's old `rain` strength.
 pub const HYDRAULIC_RAIN_MM: f32 = 1000.0 / 0.3;
 
-/// Migrate every node's saved params and the promoted sliders that name them, in place.
-pub fn project(graph: &mut Graph, promoted: &mut [Promoted]) {
-    let rainy: Vec<_> = graph
-        .nodes
-        .iter()
-        .filter(|(_, n)| n.type_id == "hydraulic_erode" && n.params.contains_key("rain"))
-        .map(|(id, _)| *id)
-        .collect();
-    for id in &rainy {
-        if let Ok(n) = graph.node_mut(*id) {
-            n.params = hydraulic_rain(&n.params);
-        }
-    }
-    for pr in promoted.iter_mut() {
-        let is_hydraulic = graph
-            .nodes
-            .get(&pr.node)
-            .is_some_and(|n| n.type_id == "hydraulic_erode");
-        if is_hydraulic && pr.param == "rain" {
-            pr.param = "rainfall".into();
-            pr.min *= HYDRAULIC_RAIN_MM;
-            pr.max *= HYDRAULIC_RAIN_MM;
-            pr.unit = crate::schema::Unit::MillimetresPerYear;
-        }
-    }
-    let ids: Vec<_> = graph
-        .nodes
-        .iter()
-        .filter(|(_, n)| n.type_id == "rivers" && n.params.contains_key("width"))
-        .map(|(id, _)| *id)
-        .collect();
-    for id in &ids {
-        if let Ok(n) = graph.node_mut(*id) {
-            n.params = rivers_width(&n.params);
+/// Migrate every node's saved params (through its schema's `migrate` hook, so a project opens
+/// showing the same values a cook would use) and the promoted sliders that name them, in place.
+/// Only what a hook changes is touched: defaults are not filled in, so saved files stay small.
+pub fn project(graph: &mut Graph, promoted: &mut [Promoted], registry: &Registry) {
+    for n in graph.nodes.values_mut() {
+        if let Some(schema) = registry.schema(&n.type_id) {
+            n.params = schema.migrate_params(&n.params);
         }
     }
     for pr in promoted.iter_mut() {
@@ -86,6 +60,16 @@ pub fn project(graph: &mut Graph, promoted: &mut [Promoted]) {
             .is_some_and(|n| n.type_id == "rivers");
         if is_rivers && pr.param == "width" {
             pr.param = RIVERS_WIDTH_SLIDER.into();
+        }
+        let is_hydraulic = graph
+            .nodes
+            .get(&pr.node)
+            .is_some_and(|n| n.type_id == "hydraulic_erode");
+        if is_hydraulic && pr.param == "rain" {
+            pr.param = "rainfall".into();
+            pr.min *= HYDRAULIC_RAIN_MM;
+            pr.max *= HYDRAULIC_RAIN_MM;
+            pr.unit = crate::schema::Unit::MillimetresPerYear;
         }
     }
 }
@@ -110,8 +94,10 @@ mod tests {
             help: String::new(),
             section: None,
         }];
-        project(&mut g, &mut sliders);
-        let p = &g.nodes[&id].params;
+        // The params migrate through the node's schema hook (tir-nodes registers it); the
+        // slider is renamed here whatever the registry holds.
+        project(&mut g, &mut sliders, &Registry::new());
+        let p = hydraulic_rain(&g.nodes[&id].params);
         assert!(!p.contains_key("rain"));
         assert!((p["rainfall"].as_f32() - 1000.0).abs() < 1e-2);
         assert_eq!(sliders[0].param, "rainfall");

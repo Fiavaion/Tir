@@ -645,6 +645,24 @@ impl PartialEq for Migration {
     }
 }
 
+/// A function that, when the setting it is told of has just changed, returns other settings to
+/// change with it (a preset filling in its values), or `None` to leave the rest alone. It sees
+/// the params with the new value already in. All hooks compare equal, as [`Migration`]s do.
+#[derive(Clone, Copy)]
+pub struct OnChange(pub fn(&str, &Params) -> Option<Params>);
+
+impl std::fmt::Debug for OnChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnChange")
+    }
+}
+
+impl PartialEq for OnChange {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeSchema {
     /// Stable type id, e.g. "fractal_noise".
@@ -667,6 +685,9 @@ pub struct NodeSchema {
     /// (run by [`NodeSchema::normalise_params`] before defaults are filled in).
     #[serde(skip)]
     pub migrate: Option<Migration>,
+    /// Settings that follow another when it changes (see [`NodeSchema::params_after_change`]).
+    #[serde(skip)]
+    pub on_change: Option<OnChange>,
 }
 
 impl NodeSchema {
@@ -684,11 +705,17 @@ impl NodeSchema {
             fidelity: Fidelity::Exact,
             reach_m: 0.0,
             migrate: None,
+            on_change: None,
         }
     }
     /// Set how params saved by an older version of the node are mapped onto this one's.
     pub fn migrate(mut self, f: fn(&Params) -> Params) -> Self {
         self.migrate = Some(Migration(f));
+        self
+    }
+    /// Set which settings follow another when it changes (see [`OnChange`]).
+    pub fn on_change(mut self, f: fn(&str, &Params) -> Option<Params>) -> Self {
+        self.on_change = Some(OnChange(f));
         self
     }
     pub fn beginner(mut self) -> Self {
@@ -815,16 +842,34 @@ impl NodeSchema {
             .collect()
     }
 
+    /// Params saved by an older version, mapped onto the current names and kinds by the node's
+    /// `migrate` hook; the same params when it has none. Nothing is filled in or clamped.
+    pub fn migrate_params(&self, params: &Params) -> Params {
+        match self.migrate {
+            Some(Migration(f)) => f(params),
+            None => params.clone(),
+        }
+    }
+
+    /// The node's whole params after `changed` was set to the value already in `params`: the
+    /// node's `on_change` hook's settings laid over `params`, each clamped to its schema (names
+    /// the node does not have are dropped). `None` when the node has no hook or the hook leaves
+    /// the rest alone. The caller stores each value that differs from `params` (as one undo step).
+    pub fn params_after_change(&self, changed: &str, params: &Params) -> Option<Params> {
+        let OnChange(f) = self.on_change?;
+        let updates = f(changed, params)?;
+        let mut out = params.clone();
+        for (k, v) in updates {
+            if let Some(p) = self.param_schema(&k) {
+                out.insert(k, p.clamp(v));
+            }
+        }
+        Some(out)
+    }
+
     /// Fill missing params with defaults and clamp present ones.
     pub fn normalise_params(&self, params: &Params) -> Params {
-        let migrated;
-        let params = match self.migrate {
-            Some(Migration(f)) => {
-                migrated = f(params);
-                &migrated
-            }
-            None => params,
-        };
+        let params = &self.migrate_params(params);
         self.params
             .iter()
             .map(|p| {
@@ -875,6 +920,71 @@ impl NodeSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_hook_lays_its_settings_over_the_params_clamped() {
+        fn preset(changed: &str, p: &Params) -> Option<Params> {
+            if changed != "kind" {
+                return None;
+            }
+            let size = if p["kind"].as_str() == "big" {
+                500.0
+            } else {
+                5.0
+            };
+            Some(Params::from([
+                ("size".into(), ParamValue::Float(size)),
+                ("unknown".into(), ParamValue::Float(1.0)),
+            ]))
+        }
+        let s = NodeSchema::new("t", "T", "Test", "A test.")
+            .param(ParamSchema::enumeration(
+                "kind",
+                "Kind",
+                "",
+                &["small", "big"],
+                0,
+            ))
+            .param(ParamSchema::float(
+                "size",
+                "Size",
+                "",
+                Unit::Metres,
+                0.0,
+                100.0,
+                5.0,
+            ))
+            .param(ParamSchema::float(
+                "other",
+                "Other",
+                "",
+                Unit::Metres,
+                0.0,
+                9.0,
+                1.0,
+            ))
+            .on_change(preset);
+        let mut p = s.default_params();
+        p.insert("other".into(), ParamValue::Float(3.0));
+        assert_eq!(s.params_after_change("kind", &p).unwrap(), {
+            let mut q = p.clone();
+            q.insert("size".into(), ParamValue::Float(5.0));
+            q
+        });
+        p.insert("kind".into(), ParamValue::Enum("big".into()));
+        let after = s.params_after_change("kind", &p).unwrap();
+        // Clamped to the setting's range; names the node lacks are dropped; the rest kept.
+        assert_eq!(after["size"], ParamValue::Float(100.0));
+        assert!(!after.contains_key("unknown"));
+        assert_eq!(after["other"], ParamValue::Float(3.0));
+        assert_eq!(after["kind"], ParamValue::Enum("big".into()));
+        // Another setting, or a node without a hook, changes nothing else.
+        assert!(s.params_after_change("other", &p).is_none());
+        let plain = NodeSchema::new("u", "U", "Test", "A test.");
+        assert!(plain.params_after_change("kind", &p).is_none());
+        // The hook is not data: two schemas that differ only in it compare equal.
+        assert_eq!(s.clone().on_change(|_, _| None), s);
+    }
 
     #[test]
     fn clamp_respects_schema() {

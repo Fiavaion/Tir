@@ -206,10 +206,10 @@ fn probe_plan(settings: &AiSettings, model: &str) -> ProbeRow {
             row.plan_seconds = Some(t.elapsed().as_secs_f32());
             row.plan_valid = true;
             row.plan_actions = out.plan.actions.len();
-            let mut g = p.graph.clone();
-            let applied = out.plan.actions.iter().try_for_each(|a| a.apply(&mut g));
-            row.cooks = Some(match (applied, g.output) {
-                (Ok(()), Some(o)) => make_cpu_cook(&g, o, &p),
+            let mut q = p.clone();
+            let applied = crate::apply_assistant_plan(&mut q, out.plan.actions);
+            row.cooks = Some(match (applied, q.graph.output) {
+                (Ok(()), Some(o)) => make_cpu_cook(&q.graph, o, &p),
                 _ => false,
             });
         }

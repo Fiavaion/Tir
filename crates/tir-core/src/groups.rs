@@ -238,10 +238,16 @@ pub fn cut_out_group(
         Action::Group { actions: inner, .. } => actions.extend(inner),
         single => actions.push(single),
     }
+    // The Layer With Mask was just added with its schema's defaults (none without a schema),
+    // so its old value is whatever that gave it, and undo puts exactly that back.
+    let old = actions.iter().find_map(|a| match a {
+        Action::AddNode { node } if node.id == lwm => node.params.get("invert").cloned(),
+        _ => None,
+    });
     actions.push(Action::SetParam {
         node: lwm,
         name: "invert".into(),
-        old: Some(crate::ParamValue::Bool(false)),
+        old,
         new: crate::ParamValue::Bool(true),
     });
     checked(

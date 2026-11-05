@@ -1133,14 +1133,14 @@ node!(
     ).key())
     .param(ParamSchema::boolean(
         "snow",
-        "Snow",
+        "Snow cover",
         "Lay snow above the snow line.",
         false
     ))
     .param(ParamSchema::float(
         "snow_line",
         "Snow line",
-        "Height above which snow lies on gentle slopes. Used while Snow is on.",
+        "Height above which snow lies on gentle slopes. Used while Snow cover is on.",
         Unit::Metres,
         -1000.0,
         9000.0,
@@ -1158,14 +1158,14 @@ node!(
     .param(ParamSchema::seed_with("seed", "Pattern of the colour patches.", 7))
     .param(ParamSchema::boolean(
         "sea",
-        "Sea",
+        "Sandy shore",
         "Give the shore a sandy beach just above the sea level.",
         false
     ))
     .param(ParamSchema::float(
         "sea_level",
         "Sea level",
-        "Height of the sea, for a sandy shore just above it. Used while Sea is on.",
+        "Height of the sea, for a sandy shore just above it. Used while Sandy shore is on.",
         Unit::Metres,
         -5000.0,
         9000.0,
