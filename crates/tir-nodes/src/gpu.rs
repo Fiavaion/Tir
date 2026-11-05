@@ -1195,8 +1195,7 @@ mod tests {
         // (CPU fallback) rather than buffers no kernel wrote.
         // A device of its own, with other limits, made while no other test makes one.
         let made = tir_hal::test_support::with_device_lock(|| {
-            let instance =
-                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let instance = wgpu::Instance::new(tir_hal::instance_descriptor());
             let adapter = pollster::block_on(
                 instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
             )

@@ -35,8 +35,7 @@ pub fn shared_wgpu() -> Option<&'static Wgpu> {
     static GPU: OnceLock<Option<Wgpu>> = OnceLock::new();
     let gpu = GPU.get_or_init(|| {
         with_device_lock(|| {
-            let instance =
-                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let instance = wgpu::Instance::new(crate::instance_descriptor());
             let adapter =
                 pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,

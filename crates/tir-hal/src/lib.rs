@@ -37,6 +37,26 @@ impl DeviceHealth {
     }
 }
 
+/// The flags every wgpu instance Tír makes uses: wgpu's defaults for the build without the
+/// graphics API's own validation layer, unless `WGPU_VALIDATION=1` asks for it (the other
+/// `WGPU_*` flag variables apply as usual).
+///
+/// Why: wgpu turns the layer on in every debug build, and test binaries are debug builds. On a
+/// Windows PC with the Vulkan SDK installed that loads `VkLayer_khronos_validation.dll`, which
+/// crashed parallel `tir-ui` test runs with an access violation inside the layer (same offset
+/// every time, per the Windows event log) while several threads used the one device. wgpu's own
+/// checks still run; release builds never had the layer.
+pub fn instance_flags() -> wgpu::InstanceFlags {
+    (wgpu::InstanceFlags::from_build_config() - wgpu::InstanceFlags::VALIDATION).with_env()
+}
+
+/// A wgpu instance description without a display handle, with [`instance_flags`].
+pub fn instance_descriptor() -> wgpu::InstanceDescriptor {
+    let mut d = wgpu::InstanceDescriptor::new_without_display_handle();
+    d.flags = instance_flags();
+    d
+}
+
 /// A poisoned lock still holds consistent data here (plain maps and strings), so use it.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -71,7 +91,7 @@ impl GpuBackend {
     /// are faster, and GPU parity is only proven on real hardware (Metal on the Mac; Direct3D 12
     /// or Vulkan on an NVIDIA PC).
     pub fn new() -> Result<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = wgpu::Instance::new(instance_descriptor());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
