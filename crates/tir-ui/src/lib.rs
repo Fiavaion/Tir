@@ -32,6 +32,7 @@ mod param_row;
 mod path_ui;
 mod picker;
 mod platform;
+mod play;
 mod presets;
 mod project_io;
 mod recent;

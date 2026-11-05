@@ -61,6 +61,7 @@ impl TirApp {
         // The stroke being painted (or the committed mask) is shown by reference, so
         // the brush can keep writing into it in place.
         let painted = brush.and_then(|n| self.paint.shown(n));
+        let playing = self.playing();
         let resp = self.viewport.show(
             ui,
             height.as_ref(),
@@ -71,6 +72,11 @@ impl TirApp {
             water.as_ref(),
             look.as_ref(),
         );
+        // Playing: the picture and the HUD only; no tools, nothing that takes focus.
+        if playing {
+            self.play_hud(ui, resp.rect);
+            return;
+        }
         match (brush, path) {
             (Some(n), _) => self.brush_frame(ui, n, &resp, cooked),
             (None, Some(n)) => self.path_frame(ui, n, &resp),

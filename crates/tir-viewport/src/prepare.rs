@@ -147,7 +147,13 @@ pub fn prepare(inputs: ViewInputs, budget: ViewBudget) -> PreparedView {
             bytes: TexBytes::Field(height.clone()),
         }
     } else {
-        f32_texels(&average_down(&height, k))
+        // Kept as a field, so the walker can stand on exactly these texels.
+        let a = Arc::new(average_down(&height, k));
+        Texels {
+            w: a.w,
+            h: a.h,
+            bytes: TexBytes::Field(a),
+        }
     };
     let colour = colour.map(|c| colour_texels(&c, budget.factor(c.w, c.h, 4)));
     let mask = mask.map(|m| mask_texels(m, budget));

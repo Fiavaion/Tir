@@ -436,6 +436,8 @@ pub struct TerrainRenderer {
     /// Full-resolution height of the shown view, for the value probe and picking (shared with
     /// whoever cooked it, never copied).
     pub field: Option<Arc<Field>>,
+    /// The height texture's texels as a field (the field itself unless it was averaged down).
+    display: Option<Arc<Field>>,
 }
 
 fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -916,6 +918,7 @@ impl TerrainRenderer {
             has_mask: false,
             format,
             field: None,
+            display: None,
         }
     }
 
@@ -1028,6 +1031,10 @@ impl TerrainRenderer {
             &self.slope_bake_group,
         );
         queue.submit([enc.finish()]);
+        self.display = Some(match &height.bytes {
+            prepare::TexBytes::Field(f) => Arc::clone(f),
+            prepare::TexBytes::Owned(_) => Arc::clone(&field),
+        });
         self.field = Some(field);
     }
 
@@ -1320,6 +1327,18 @@ impl TerrainRenderer {
     /// The foliage instances being drawn, if any.
     pub fn foliage(&self) -> Option<&std::sync::Arc<PlantBins>> {
         self.foliage.as_ref().map(|(b, _)| b)
+    }
+
+    /// The ground as drawn, for the first-person walker: exactly the mesh's triangles at
+    /// `exaggeration`, with `water` levels (metres) and a flat `sea_m` (or `NEG_INFINITY`).
+    pub fn ground(
+        &self,
+        exaggeration: f32,
+        water: Option<Arc<Field>>,
+        sea_m: f32,
+    ) -> Option<walk::Ground> {
+        let d = self.display.as_ref()?;
+        Some(walk::Ground::new(Arc::clone(d), self.grid, exaggeration).with_water(water, sea_m))
     }
 
     /// Texture slices still waiting to be copied.
