@@ -1227,4 +1227,133 @@ mod tests {
         assert_ne!(wide[0].field().unwrap().data, r.height);
         assert!(wide[0].field().unwrap().data.iter().all(|v| v.is_finite()));
     }
+
+    /// Concentric ripples round a centre: the ring-averaged height's rms difference from its
+    /// own smooth trend (a Gaussian over `trend_m` metres), for rings `r0`..`r1` metres out.
+    /// Ribs and gullies that run across the rings average out; bands that follow them do not.
+    fn ring_ripple(f: &Field, r0: f32, r1: f32, trend_m: f32) -> f32 {
+        let c = 0.5 * f.extent.size_m[0];
+        let cell = f.cell_m();
+        const N: usize = 360;
+        let step = 10.0;
+        let rings: Vec<f32> = (0..((r1 - r0) / step) as usize)
+            .map(|k| {
+                let r = r0 + k as f32 * step;
+                (0..N)
+                    .map(|i| {
+                        let a = i as f32 / N as f32 * std::f32::consts::TAU;
+                        let (x, y) = (c + r * a.cos(), c + r * a.sin());
+                        sample_bspline(f, x / cell - 0.5, y / cell - 0.5)
+                    })
+                    .sum::<f32>()
+                    / N as f32
+            })
+            .collect();
+        let sigma = trend_m / step;
+        let trend: Vec<f32> = (0..rings.len())
+            .map(|i| {
+                let (mut s, mut w) = (0.0, 0.0);
+                for (j, v) in rings.iter().enumerate() {
+                    let d = (i as f32 - j as f32) / sigma;
+                    let g = (-0.5 * d * d).exp();
+                    s += g * v;
+                    w += g;
+                }
+                s / w
+            })
+            .collect();
+        // Skip the ends, where the trend has only one side to average.
+        let m = (2.0 * sigma) as usize;
+        let body = &rings[m..rings.len() - m];
+        let sq: f32 = body
+            .iter()
+            .zip(&trend[m..])
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum();
+        (sq / body.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn a_plateaus_scree_apron_shows_no_rock_layers_so_it_has_no_ripples() {
+        // A round mesa 1000 m across on a plain: the Table Mountain scene's profile (cliff 60 %
+        // of a 1000 m rise, 30° scree apron), layered with 50 m strata and eroded for 300 000
+        // years. Horizontal layers outcrop as bands that follow the contours: on bare cliffs
+        // that is right, but on a scree apron they cut ledges in a loose slope, ripples round
+        // the foot of the cliff. With the plateau's hardness wired in as the strata's
+        // exposure the layers show on the caprock and cliff only.
+        let n = 300u32;
+        let size = 5000.0;
+        let e = Extent::square(size);
+        let mask = Field::from_fn(n, n, e, |x, y| {
+            let p = e.world_at(x, y, n, n);
+            let r = (p[0] - 0.5 * size).hypot(p[1] - 0.5 * size);
+            1.0 - smoothstep(1000.0, 1100.0, r)
+        });
+        let plateau = cook(
+            &crate::geology::Plateau,
+            n,
+            e,
+            &[Some(Value::Mask(mask.into()))],
+            &[
+                ("top", 1250.0),
+                ("floor", 250.0),
+                ("cliff", 0.6),
+                ("apron", 30.0),
+            ],
+        );
+        let ground = plateau[0].field().unwrap().clone();
+        let eroded_with = |exposure: Option<Value>, contrast: f32| {
+            let strata = cook(
+                &crate::geology::Strata,
+                n,
+                e,
+                &[Some(Value::Height(ground.clone())), exposure],
+                &[
+                    ("thickness", 50.0),
+                    ("variation", 0.4),
+                    ("contrast", contrast),
+                    ("roughness", 0.2),
+                    ("seed", 7.0),
+                ],
+            );
+            let p = LandscapeParams {
+                cell_m: 30.0,
+                years: 300_000.0,
+                strength: 0.5,
+                concavity: 0.45,
+                diffusion: 0.1 * 0.05,
+                talus_deg: 40.0,
+                keep_detail: 0.9,
+                seed: ROUTING_DEFAULT_SEED,
+                edge: EdgeMode::Outlets,
+            };
+            let r = landscape_erosion(
+                &ground,
+                None,
+                strata[0].field().map(|h| &**h),
+                &p,
+                || Ok(()),
+            )
+            .unwrap();
+            Field {
+                data: r.height,
+                ..(*ground).clone()
+            }
+        };
+        let plain = ring_ripple(&eroded_with(None, 0.0), 1250.0, 2100.0, 150.0);
+        let bare = ring_ripple(&eroded_with(None, 0.8), 1250.0, 2100.0, 150.0);
+        let covered = ring_ripple(
+            &eroded_with(Some(Value::Mask(plateau[1].field().unwrap().clone())), 0.8),
+            1250.0,
+            2100.0,
+            150.0,
+        );
+        eprintln!(
+            "ripples: no layers {plain:.3} m, layers everywhere {bare:.3} m, exposure from the plateau {covered:.3} m"
+        );
+        // Layers everywhere add ripples (about 9 m rms) to what the apron's own profile has;
+        // with the plateau's exposure they add under a metre.
+        assert!(bare > plain + 3.0, "layers add {} m", bare - plain);
+        assert!(covered < plain + 1.0, "layers add {} m", covered - plain);
+    }
 }

@@ -237,6 +237,14 @@ pin = 0
 [[wires]]
 [wires.from]
 node = 7
+pin = 1
+[wires.to]
+node = 10
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 7
 pin = 0
 [wires.to]
 node = 11
