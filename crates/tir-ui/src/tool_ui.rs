@@ -2,8 +2,43 @@
 //! the pointer into points on the terrain and back, pacing the quick low-resolution cooks
 //! while something is dragged, and the panel they draw their tools in.
 
+use crate::{Core, Mode};
 use egui::{Pos2, Rect};
+use tir_core::NodeId;
 use tir_viewport::{Camera, Surface, glam::Vec3};
+
+/// The one wording of "this needs Advanced mode": `needs_advanced!("change groups")` is
+/// "Switch to Advanced mode (View > Mode) to change groups." (a `&'static str`).
+macro_rules! needs_advanced {
+    ($what:literal) => {
+        concat!("Switch to Advanced mode (View > Mode) to ", $what, ".")
+    };
+}
+pub(crate) use needs_advanced;
+
+/// The viewport tools (brush, Path editor, tool palette, their keys) are Advanced; in the other
+/// modes the nodes can still be added and wired.
+pub(crate) fn tools_allowed(mode: Mode) -> bool {
+    mode.advanced()
+}
+
+/// Why a tool cannot change node `node` right now: it is locked or frozen. The brush and the
+/// Path editor both ask this before a stroke or a drag starts and when they draw their controls.
+pub(crate) fn refusal(core: &Core, node: NodeId) -> Option<&'static str> {
+    if core.project.graph.is_locked(node) {
+        Some(crate::locked_message(core.mode))
+    } else if core
+        .project
+        .graph
+        .nodes
+        .get(&node)
+        .is_some_and(|n| n.frozen)
+    {
+        Some(crate::FROZEN)
+    } else {
+        None
+    }
+}
 
 /// The point on the surface under screen position `pos` in the viewport `rect`, in the
 /// viewport's frame (x, z across the extent from 0; y up).

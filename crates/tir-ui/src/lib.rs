@@ -20,6 +20,7 @@ mod learn;
 mod masks_ui;
 mod materials_ui;
 mod mode;
+mod names;
 mod notices;
 mod paint_ui;
 mod palette;
@@ -39,6 +40,7 @@ mod sliders;
 mod soak;
 #[cfg(test)]
 mod test_support;
+mod theme;
 mod tool_ui;
 pub mod unreal;
 mod viewport;

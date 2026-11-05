@@ -59,12 +59,23 @@ pub(crate) fn new_slider(node: NodeId, schema: &NodeSchema, ps: &ParamSchema) ->
     }
 }
 
+/// What the sliders panel says when it has none. Learning has no ⬆ button on a setting, so it
+/// says where one can be made instead.
+fn no_sliders_text(mode: crate::Mode) -> &'static str {
+    if mode == crate::Mode::Learning {
+        "No sliders yet. Switch to Standard mode (View > Mode) to make your own from any \
+         setting with its ⬆ button."
+    } else {
+        "No sliders yet. Promote a parameter from the node panel with the ⬆ button."
+    }
+}
+
 /// The promoted sliders: Pattern on top, then the Shape, Erosion, Water and Surface sections
 /// (empty ones hidden). Returns the node under the pointer, for the canvas highlight.
 pub(crate) fn promoted_sliders(app: &mut TirApp, ui: &mut Ui) -> Option<NodeId> {
     let promoted = app.core.project.promoted.clone();
     if promoted.is_empty() {
-        ui.label("No sliders yet. Promote a parameter from the node panel with the ⬆ button.");
+        ui.label(no_sliders_text(app.core.mode));
         return None;
     }
     let sections = sections_of(&promoted, &app.core.project.graph, &app.core.registry);
@@ -100,13 +111,14 @@ fn slider_row(
     highlight: &mut Option<NodeId>,
 ) {
     let p = &promoted[i];
+    // The registry is shared, so holding it lets the schema be borrowed while `app` changes.
+    let registry = app.core.registry.clone();
     let Some(node) = app.core.project.graph.nodes.get(&p.node) else {
         return;
     };
-    let schema = app.core.registry.schema(&node.type_id).cloned();
-    let Some(ps) = schema
-        .as_ref()
-        .and_then(|s| s.param_schema(&p.param).cloned())
+    let Some(ps) = registry
+        .schema(&node.type_id)
+        .and_then(|s| s.param_schema(&p.param))
     else {
         return;
     };
@@ -119,18 +131,22 @@ fn slider_row(
             .unwrap_or_else(|| ps.default_value()),
     );
     let help = if p.help.is_empty() {
-        ps.help.clone()
+        ps.help.as_str()
     } else {
-        p.help.clone()
+        p.help.as_str()
     };
-    let mut changed = false;
     let locked = app.core.project.graph.is_locked(p.node);
     let mode = app.core.mode;
+    let edit_button = mode.advanced() && app.core.replay.is_none();
+    ui.label(&p.label);
+    let mut result = (false, false);
     ui.horizontal(|ui| {
-        changed = unless_locked(ui, locked, mode, |ui| {
-            slider_widget(ui, &ps.kind, p, &mut v)
+        let tool_w = if edit_button { 28.0 } else { 0.0 };
+        let width = ui.available_width() - tool_w;
+        result = unless_locked(ui, locked, mode, |ui| {
+            slider_widget(ui, ps, p, &mut v, width)
         });
-        if app.core.mode.advanced() && app.core.replay.is_none() {
+        if edit_button {
             let r = crate::panels::small_button(ui, true, "✏", &format!("Edit slider {}", p.label))
                 .on_hover_text("Edit this slider: its name, range, section and place in the list");
             slider_editor(
@@ -147,70 +163,75 @@ fn slider_row(
     if r.hovered() || ui.rect_contains_pointer(r.rect.expand2(egui::vec2(0.0, 24.0))) {
         *highlight = Some(p.node);
     }
+    commit_slider(&mut app.core, p.node, ps, v, result);
+}
+
+/// A value a slider reported becomes an undo step, and a finished drag, typed value or click
+/// ends the step, so two separate drags of one slider are two undo steps (one path for the
+/// Simple view, the Project tab and the sliders on a collapsed box).
+pub(crate) fn commit_slider(
+    core: &mut crate::Core,
+    node: NodeId,
+    ps: &ParamSchema,
+    v: ParamValue,
+    (changed, ended): (bool, bool),
+) {
     if changed {
-        app.core.set_param(p.node, &p.param, v);
+        crate::panels::commit_param(core, node, ps, v);
+    }
+    if ended {
+        core.project.history.seal();
     }
 }
 
 /// Draw `add` greyed out, with a tooltip saying why, when its node is `locked`: so dragging
-/// a locked slider changes nothing and asks for nothing. True when `add` reported a change.
+/// a locked slider changes nothing and asks for nothing. Reports `add`'s (changed, ended).
 pub(crate) fn unless_locked(
     ui: &mut Ui,
     locked: bool,
     mode: crate::Mode,
-    add: impl FnOnce(&mut Ui) -> bool,
-) -> bool {
+    add: impl FnOnce(&mut Ui) -> (bool, bool),
+) -> (bool, bool) {
     let r = ui.add_enabled_ui(!locked, add);
     if locked {
         r.response
             .on_disabled_hover_text(crate::locked_message(mode));
     }
-    r.inner && !locked
+    if locked { (false, false) } else { r.inner }
 }
 
-/// The widget for one promoted slider; true when the student changed the value. A value
-/// outside the slider's range (after the range was narrowed) is shown at the end and left as
-/// it is until the student moves it: clamping it here would rewrite the parameter every frame.
-fn slider_widget(ui: &mut Ui, kind: &ParamKind, p: &Promoted, v: &mut ParamValue) -> bool {
-    match (kind, v) {
-        (ParamKind::Seed { .. }, ParamValue::Int(i)) => {
-            ui.label(&p.label);
-            let c = ui.add(egui::DragValue::new(i)).changed();
-            if ui.button("New seed").clicked() {
-                *i = (*i).wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
-                true
-            } else {
-                c
-            }
+/// The setting's schema with the promoted slider's own range, when that range is usable.
+fn with_range(ps: &ParamSchema, p: &Promoted) -> ParamSchema {
+    let mut ps = ps.clone();
+    match &mut ps.kind {
+        ParamKind::Float { min, max, .. } if p.min < p.max => (*min, *max) = (p.min, p.max),
+        ParamKind::Int { min, max, .. } if p.min < p.max => {
+            (*min, *max) = (p.min as i32, p.max as i32)
         }
-        (ParamKind::Int { .. }, ParamValue::Int(i)) => ui
-            .add(
-                egui::Slider::new(i, p.min as i32..=p.max as i32)
-                    .clamping(egui::SliderClamping::Edits)
-                    .text(&p.label),
-            )
-            .changed(),
-        (ParamKind::Bool { .. }, ParamValue::Bool(b)) => ui.checkbox(b, &p.label).changed(),
-        (ParamKind::Enum { options, .. }, ParamValue::Enum(s)) => crate::panels::enum_combo(
-            ui,
-            egui::Id::new(("slider", p.node, &p.param)),
-            &p.label,
-            options,
-            s,
-        ),
-        (_, ParamValue::Float(f)) => {
-            let log = matches!(kind, ParamKind::Float { log: true, .. }) && p.min > 0.0;
-            ui.add(
-                egui::Slider::new(f, p.min..=p.max)
-                    .clamping(egui::SliderClamping::Edits)
-                    .logarithmic(log)
-                    .suffix(p.unit.suffix())
-                    .text(&p.label),
-            )
-            .changed()
-        }
-        _ => false,
+        _ => {}
     }
+    ps
+}
+
+/// The widget for one promoted slider, the node panel's own control with the slider's range:
+/// typed units, Shift-fine drag, a seed button. Returns (changed, the edit is finished).
+pub(crate) fn slider_widget(
+    ui: &mut Ui,
+    ps: &ParamSchema,
+    p: &Promoted,
+    v: &mut ParamValue,
+    width: f32,
+) -> (bool, bool) {
+    let id = egui::Id::new(("slider", p.node, &p.param));
+    let ranged = with_range(ps, p);
+    let before = v.clone();
+    let changed = crate::param_row::param_control(ui, id, &ranged, v, true, width);
+    let ended = crate::param_row::edit_ended(ui, id);
+    if !changed {
+        // A value outside a narrowed range is drawn at the end but left as it is until moved.
+        *v = before;
+    }
+    (changed, ended)
 }
 
 /// The draft a slider editor works on while it is open.
@@ -337,7 +358,7 @@ pub(crate) fn slider_editor(
                 && (ranged.is_none() || draft.slider.min < draft.slider.max);
             if !valid {
                 ui.colored_label(
-                    egui::Color32::from_rgb(220, 90, 70),
+                    crate::theme::ERROR,
                     "Give the slider a name, and make Lowest smaller than Highest.",
                 );
             }
@@ -441,13 +462,29 @@ mod tests {
         }
     }
 
+    fn ps_of(kind: ParamKind) -> ParamSchema {
+        ParamSchema {
+            name: "amount".into(),
+            label: "Amount".into(),
+            help: String::new(),
+            unit: Unit::None,
+            kind,
+            display_only: false,
+            key: false,
+            advanced: false,
+            group: None,
+            slider: None,
+            when: None,
+        }
+    }
+
     /// Draw `slider_widget` for `v` in a headless frame; returns (changed, value afterwards).
-    fn draw(kind: &ParamKind, p: &Promoted, mut v: ParamValue) -> (bool, ParamValue) {
+    fn draw(ps: &ParamSchema, p: &Promoted, mut v: ParamValue) -> (bool, ParamValue) {
         let ctx = egui::Context::default();
         let mut changed = false;
         for _ in 0..3 {
             let mut out = ctx.run_ui(Default::default(), |ui| {
-                changed |= slider_widget(ui, kind, p, &mut v);
+                changed |= slider_widget(ui, ps, p, &mut v, 240.0).0;
             });
             out.textures_delta.clear();
         }
@@ -481,10 +518,11 @@ mod tests {
                     ..Default::default()
                 };
                 let mut out = ctx.run_ui(input, |ui| {
-                    let r = ui.scope(|ui| {
+                    let r = ui.horizontal(|ui| {
                         changed |= unless_locked(ui, locked, crate::Mode::Advanced, |ui| {
-                            slider_widget(ui, &kind, &p, &mut v)
-                        });
+                            slider_widget(ui, &ps_of(kind.clone()), &p, &mut v, 240.0)
+                        })
+                        .0;
                     });
                     rect = r.response.rect;
                 });
@@ -537,7 +575,7 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 let r = ui.scope(|ui| {
                     unless_locked(ui, true, crate::Mode::Standard, |ui| {
-                        slider_widget(ui, &kind, &p, &mut v)
+                        slider_widget(ui, &ps_of(kind.clone()), &p, &mut v, 240.0)
                     });
                 });
                 rect = r.response.rect;
@@ -568,7 +606,7 @@ mod tests {
         let mut p = slider("age");
         (p.min, p.max) = (1000.0, 2000.0);
         for v in [5000.0, 10.0] {
-            let (changed, after) = draw(&ps.kind, &p, ParamValue::Float(v));
+            let (changed, after) = draw(&ps, &p, ParamValue::Float(v));
             assert!(!changed, "{v}: drawing alone must not change it");
             assert_eq!(after, ParamValue::Float(v));
         }
@@ -578,9 +616,57 @@ mod tests {
             default: 5,
         };
         (p.min, p.max) = (10.0, 20.0);
-        let (changed, after) = draw(&int, &p, ParamValue::Int(50));
+        let (changed, after) = draw(&ps_of(int), &p, ParamValue::Int(50));
         assert!(!changed);
         assert_eq!(after, ParamValue::Int(50));
+    }
+
+    #[test]
+    fn two_drags_of_one_slider_are_two_undo_steps() {
+        let reg = tir_nodes::shared_registry();
+        let ps = reg
+            .schema("erosion")
+            .unwrap()
+            .param_schema("age")
+            .unwrap()
+            .clone();
+        let mut project = tir_project::Project::new("t");
+        let node = project.graph.add_node(
+            "erosion",
+            reg.schema("erosion").unwrap().default_params(),
+            [0.0, 0.0],
+        );
+        let mut core = crate::Core::new(
+            tir_project::Project::new("t"),
+            reg.clone(),
+            crate::Mode::Standard,
+        );
+        core.load_project(project);
+        let start = core.project.history.undo_depth();
+        // Two drags: values arrive while dragging, the release reports the edit finished.
+        for drag in [[1000.0, 1100.0], [2000.0, 2100.0]] {
+            for (k, v) in drag.iter().enumerate() {
+                commit_slider(&mut core, node, &ps, ParamValue::Float(*v), (true, k == 1));
+            }
+        }
+        assert_eq!(core.project.history.undo_depth(), start + 2);
+        core.undo();
+        assert_eq!(
+            core.project.graph.nodes[&node].params["age"],
+            ParamValue::Float(1100.0),
+            "undo goes back one drag, not both"
+        );
+    }
+
+    #[test]
+    fn the_empty_sliders_panel_never_points_at_a_button_the_mode_hides() {
+        use crate::Mode;
+        // Learning has no ⬆ on a setting: it is told where to get one.
+        assert!(no_sliders_text(Mode::Learning).contains("Standard mode"));
+        for m in [Mode::Standard, Mode::Advanced] {
+            assert!(no_sliders_text(m).contains("⬆ button"), "{m:?}");
+            assert!(!no_sliders_text(m).contains("Switch to"), "{m:?}");
+        }
     }
 
     #[test]

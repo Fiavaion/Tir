@@ -2,7 +2,7 @@
 //! from it whenever the structure (or the group level shown) changes, and edits made on the
 //! canvas are queued as actions. Groups are drawn as frames or collapsed boxes (groups_ui).
 
-use crate::groups_ui::{self, CanvasView, GroupOp, Item, Rep};
+use crate::groups_ui::{self, CanvasView, Item, Rep};
 use crate::{Core, TirApp};
 use egui::{Color32, Ui};
 use egui_snarl::ui::{PinInfo, SnarlStyle, SnarlViewer, SnarlWidget};
@@ -357,8 +357,7 @@ impl Viewer<'_> {
     /// True (and says why in the status bar) when `p` on `item` is a group's Mask pin and
     /// this mode may not change masks: wiring into it or unwiring it are both refused.
     fn mask_pin_locked(&mut self, item: Item, p: PinRef) -> bool {
-        let locked =
-            self.is_group_mask_pin(item, p) && !groups_ui::allowed(self.core.mode, GroupOp::Edit);
+        let locked = self.is_group_mask_pin(item, p) && !self.core.mode.advanced();
         if locked {
             self.core.status = crate::masks_ui::NEEDS_ADVANCED.into();
         }
@@ -377,12 +376,7 @@ impl Viewer<'_> {
 
     /// Show node `id` in the viewport for now, or stop (the View flag; not saved).
     fn toggle_view(&mut self, id: NodeId) {
-        self.core.solo = if self.core.solo == Some(id) {
-            None
-        } else {
-            Some(id)
-        };
-        self.core.cook_rev += 1;
+        self.core.toggle_solo(id);
     }
 
     /// The flag strip at the start of node `id`'s header. Learning shows View and Bypass, and
@@ -872,7 +866,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
             .collect();
         // A group's Mask pin is a wire into its masking node; outside Advanced it stays.
         let g = self.core.graph();
-        let locked = !groups_ui::allowed(self.core.mode, GroupOp::Edit);
+        let locked = !self.core.mode.advanced();
         let mask_pins: BTreeSet<PinRef> = if locked {
             g.groups
                 .keys()
@@ -924,7 +918,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
                     }
                 }
             });
-        if groups_ui::allowed(self.core.mode, GroupOp::Edit) {
+        if self.core.mode.advanced() {
             ui.separator();
             groups_ui::insert_menu(self.core, self.cv, pos, ui);
         }
@@ -975,7 +969,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
             });
             ui.close();
         }
-        if groups_ui::allowed(self.core.mode, GroupOp::Edit) {
+        if self.core.mode.advanced() {
             crate::masks_ui::node_menu_item(self.core, id, ui);
         }
         if ui.button("Set as output").clicked() {
@@ -1354,7 +1348,7 @@ fn drag_action(
     }
     let mut label = "Move".to_string();
     let mut note = None;
-    if groups_ui::allowed(core.mode, GroupOp::Edit) && !nodes.is_empty() {
+    if core.mode.advanced() && !nodes.is_empty() {
         let mut moved_graph = g.clone();
         for a in &actions {
             let _ = a.apply(&mut moved_graph);

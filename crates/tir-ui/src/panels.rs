@@ -764,30 +764,6 @@ pub(crate) fn small_button(ui: &mut Ui, enabled: bool, text: &str, name: &str) -
     r
 }
 
-/// A labelled drop-down; `id` keeps combos with the same label apart.
-pub(crate) fn enum_combo(
-    ui: &mut Ui,
-    id: egui::Id,
-    label: &str,
-    options: &[String],
-    s: &mut String,
-) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label(label);
-        egui::ComboBox::from_id_salt(id)
-            .selected_text(s.clone())
-            .show_ui(ui, |ui| {
-                for o in options {
-                    if ui.selectable_value(s, o.clone(), o).changed() {
-                        changed = true;
-                    }
-                }
-            });
-    });
-    changed
-}
-
 /// Schema-driven parameter panel for the selected node (FR-G3): its name and help, its key
 /// settings, then the rest behind "More settings" (open or closed per node type).
 fn params_panel(app: &mut TirApp, ui: &mut Ui) {
@@ -844,7 +820,7 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
     }
     if node.type_id == tir_nodes::paint::PAINT_MASK {
         ui.label(
-            egui::RichText::new(if crate::paint_ui::brush_allowed(app.core.mode) {
+            egui::RichText::new(if crate::tool_ui::tools_allowed(app.core.mode) {
                 "Paint, erase and smooth it on the terrain in the viewport."
             } else {
                 crate::paint_ui::PAINT_IN_ADVANCED
@@ -854,7 +830,7 @@ fn params_panel(app: &mut TirApp, ui: &mut Ui) {
     }
     if node.type_id == tir_nodes::path::PATH {
         ui.label(
-            egui::RichText::new(if crate::paint_ui::brush_allowed(app.core.mode) {
+            egui::RichText::new(if crate::tool_ui::tools_allowed(app.core.mode) {
                 "Click points on the terrain in the viewport to draw its paths."
             } else {
                 crate::path_ui::PATHS_IN_ADVANCED
