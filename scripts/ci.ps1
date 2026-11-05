@@ -28,7 +28,7 @@ if (-not $TestsOnly) {
     cargo clippy --workspace --all-targets '--' -D warnings
     Assert-Ok 'cargo clippy'
     if (Get-Command cargo-deny -ErrorAction SilentlyContinue) {
-        cargo deny check licenses bans sources
+        cargo deny check advisories licenses bans sources
         Assert-Ok 'cargo deny'
     } else {
         Write-Host 'cargo-deny not installed; skipping'

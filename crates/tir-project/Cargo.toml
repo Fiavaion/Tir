@@ -8,6 +8,7 @@ description = "The *.tir/ text project format: project.toml, graph.toml, promote
 [dependencies]
 tir-core.workspace = true
 tir-io.workspace = true
+# The node schemas a loaded graph's wires are checked against and migrated by.
 tir-nodes.workspace = true
 serde.workspace = true
 serde_json.workspace = true
