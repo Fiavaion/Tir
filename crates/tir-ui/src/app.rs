@@ -542,9 +542,13 @@ impl eframe::App for TirApp {
         if self.show_graph {
             masks_ui::outliner(self, ui);
             panels::right_panel(self, ui);
+            // At most this share of the window's height: the viewport above keeps the rest.
+            let (min, max) = panels::limits(ui.ctx().content_rect().height(), 160.0, 0.5);
             egui::Panel::bottom("canvas")
                 .resizable(true)
                 .default_size(400.0)
+                .min_size(min)
+                .max_size(max)
                 .show(ui, |ui| {
                     canvas::show(self, ui);
                 });

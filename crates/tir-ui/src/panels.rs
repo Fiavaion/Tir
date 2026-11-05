@@ -42,11 +42,12 @@ pub fn right_panel(app: &mut TirApp, ui: &mut Ui) {
     app.inspector
         .follow_selection(app.core.selected, app.canvas.selected_group);
     crate::details::poll_browse(app, ui.ctx());
+    let (min, max) = side_limits(ui, 300.0, RIGHT_SHARE);
     egui::Panel::right("inspector")
         .resizable(true)
         .default_size(380.0)
-        .min_size(300.0)
-        .max_size(720.0)
+        .min_size(min)
+        .max_size(max)
         .show(ui, |ui| {
             // Replay drives the whole graph while it runs, so it stays above both tabs.
             if app.core.replay.is_some() {
@@ -84,20 +85,24 @@ pub fn right_panel(app: &mut TirApp, ui: &mut Ui) {
                 }
             });
             ui.separator();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                // A lesson's "Show me the node" (`highlight`) stays when nothing is hovered.
-                app.core.hovered = match shown {
-                    Tab::Details => {
-                        crate::details::details_tab(app, ui);
-                        None
+            // The scroll area fills the panel: content wider than the panel scrolls sideways (a vertical-only area would grow to fit it) or
+            // wraps, it never stretches the panel (and so never undoes the student's drag).
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // A lesson's "Show me the node" (`highlight`) stays when nothing is hovered.
+                    app.core.hovered = match shown {
+                        Tab::Details => {
+                            crate::details::details_tab(app, ui);
+                            None
+                        }
+                        Tab::Sliders => project_tab(app, ui),
+                    };
+                    if crate::learn::show_panel(app.core.mode, &app.learn) {
+                        ui.separator();
+                        crate::learn::panel(app, ui);
                     }
-                    Tab::Sliders => project_tab(app, ui),
-                };
-                if crate::learn::show_panel(app.core.mode, &app.learn) {
-                    ui.separator();
-                    crate::learn::panel(app, ui);
-                }
-            });
+                });
         });
 }
 
@@ -149,69 +154,93 @@ fn project_tab(app: &mut TirApp, ui: &mut Ui) -> Option<tir_core::NodeId> {
 }
 
 pub fn simple_panel(app: &mut TirApp, ui: &mut Ui) {
+    let (min, max) = side_limits(ui, 300.0, RIGHT_SHARE);
     egui::Panel::right("simple")
         .resizable(true)
         .default_size(360.0)
+        .min_size(min)
+        .max_size(max)
         .show(ui, |ui| {
-            ui.heading(&app.core.project.meta.name);
-            if !app.core.project.meta.description.is_empty() {
-                ui.label(&app.core.project.meta.description);
-            }
-            ui.add_space(8.0);
-            app.core.hovered = crate::sliders::promoted_sliders(app, ui);
-            ui.add_space(16.0);
-            if ui
-                .add(egui::Button::new(
-                    egui::RichText::new("How is this made?").size(16.0),
-                ))
-                .clicked()
-            {
-                app.show_graph = true;
-                app.reveal_started = Some(ui.input(|i| i.time));
-            }
-            ui.label("Reveals the node graph behind these sliders.");
-            ui.add_space(8.0);
-            let is_scene = app.core.project.meta.grade == "scene";
-            if can_replay(app) {
-                if ui.button("Replay how it was built").clicked() {
-                    start_replay(app, ui.input(|i| i.time));
-                }
-                ui.add_space(8.0);
-            }
-            ui.separator();
-            let open_recipe = tir_learn::all_recipes()
-                .into_iter()
-                .find(|r| {
-                    r.grade == app.core.project.meta.grade && r.name == app.core.project.meta.name
-                })
-                .map(|r| r.slug);
-            ui.label(if is_scene {
-                "Recipes to learn from"
-            } else if open_recipe.is_some() {
-                "Other Recipes"
-            } else {
-                "Recipes"
-            });
-            if ui
-                .small_button("Browse all scenes…")
-                .on_hover_text("Open the picker with every Recipe and Scene")
-                .clicked()
-            {
-                app.picker.open = true;
-            }
-            for r in tir_learn::all_recipes() {
-                if Some(r.slug) == open_recipe {
-                    continue;
-                }
-                if ui
-                    .small_button(r.name)
-                    .on_hover_text(r.description)
-                    .clicked()
-                {
-                    app.replace_project(Replace::Recipe(r.slug.into()));
-                }
-            }
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.heading(&app.core.project.meta.name);
+                    if !app.core.project.meta.description.is_empty() {
+                        ui.label(&app.core.project.meta.description);
+                    }
+                    ui.add_space(8.0);
+                    app.core.hovered = crate::sliders::promoted_sliders(app, ui);
+                    ui.add_space(16.0);
+                    if ui
+                        .add(egui::Button::new(
+                            egui::RichText::new("How is this made?").size(16.0),
+                        ))
+                        .clicked()
+                    {
+                        app.show_graph = true;
+                        app.reveal_started = Some(ui.input(|i| i.time));
+                    }
+                    ui.label("Reveals the node graph behind these sliders.");
+                    ui.add_space(8.0);
+                    let is_scene = app.core.project.meta.grade == "scene";
+                    if can_replay(app) {
+                        if ui.button("Replay how it was built").clicked() {
+                            start_replay(app, ui.input(|i| i.time));
+                        }
+                        ui.add_space(8.0);
+                    }
+                    ui.separator();
+                    let open_recipe = tir_learn::all_recipes()
+                        .into_iter()
+                        .find(|r| {
+                            r.grade == app.core.project.meta.grade
+                                && r.name == app.core.project.meta.name
+                        })
+                        .map(|r| r.slug);
+                    ui.label(if is_scene {
+                        "Recipes to learn from"
+                    } else if open_recipe.is_some() {
+                        "Other Recipes"
+                    } else {
+                        "Recipes"
+                    });
+                    if ui
+                        .small_button("Browse all scenes…")
+                        .on_hover_text("Open the picker with every Recipe and Scene")
+                        .clicked()
+                    {
+                        app.picker.open = true;
+                    }
+                    for r in tir_learn::all_recipes() {
+                        if Some(r.slug) == open_recipe {
+                            continue;
+                        }
+                        if ui
+                            .small_button(r.name)
+                            .on_hover_text(r.description)
+                            .clicked()
+                        {
+                            app.replace_project(Replace::Recipe(r.slug.into()));
+                        }
+                    }
+                });
         });
+}
+
+/// The most of the window width the right panel may take, so the viewport keeps the rest.
+pub(crate) const RIGHT_SHARE: f32 = 0.4;
+
+/// The (smallest, largest) width in points of a side panel that wants at least `min` and at
+/// most `share` of the window: on a small window the share wins, so no panel can push the
+/// viewport out.
+pub(crate) fn side_limits(ui: &Ui, min: f32, share: f32) -> (f32, f32) {
+    limits(ui.ctx().content_rect().width(), min, share)
+}
+
+/// [`side_limits`] for a window `total` points across (or tall, for a bottom panel).
+pub(crate) fn limits(total: f32, min: f32, share: f32) -> (f32, f32) {
+    let max = (total * share).floor().max(120.0);
+    (min.min((max * 0.75).floor()), max)
 }
 
 /// A small button with a target at least 24 points square, and `name` as the name a screen

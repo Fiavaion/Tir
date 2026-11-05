@@ -6,6 +6,10 @@ use crate::{TirApp, masks_ui, paint_ui, palette, path_ui, tool_ui};
 use std::sync::Arc;
 use tir_core::{NodeId, Value};
 
+/// Test hook: where the viewport was drawn this frame (the layout tests read it).
+#[cfg(test)]
+pub(crate) const VIEWPORT_RECT: &str = "tir-viewport-rect";
+
 impl TirApp {
     /// The central panel: the viewport with whichever tool the selection brings.
     pub(crate) fn viewport_panel(&mut self, ui: &mut egui::Ui) {
@@ -72,6 +76,9 @@ impl TirApp {
             water.as_ref(),
             look.as_ref(),
         );
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new(VIEWPORT_RECT), resp.rect));
         // Playing: the picture and the HUD only; no tools, nothing that takes focus.
         if playing {
             self.play_hud(ui, resp.rect);

@@ -261,9 +261,12 @@ pub(crate) fn outliner(app: &mut TirApp, ui: &mut Ui) {
     if !app.show_outliner {
         return;
     }
+    let (min, max) = crate::panels::side_limits(ui, 160.0, 0.18);
     egui::Panel::left("outliner")
         .resizable(true)
         .default_size(240.0)
+        .min_size(min)
+        .max_size(max)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Outliner");
