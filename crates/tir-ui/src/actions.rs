@@ -379,17 +379,10 @@ pub(crate) fn set_value_alone(core: &mut crate::Core, n: NodeId, ps: &ParamSchem
     core.project.history.seal();
 }
 
-/// Apply a whole step built above as its own undo step.
-/// The step is checked against the node schemas first, so no menu or panel edit can write a
-/// setting the node lacks or a value it does not take.
+/// Apply a whole step built above as its own undo step. [`crate::Core::apply`] checks it
+/// against the node schemas, so no menu or panel edit can write a setting the node lacks or a
+/// value it does not take.
 pub(crate) fn apply_alone(core: &mut crate::Core, a: Action) {
-    let a = match a.validated(core.graph(), &core.registry) {
-        Ok(a) => a,
-        Err(e) => {
-            core.status = e.to_string();
-            return;
-        }
-    };
     core.project.history.seal();
     core.apply(a);
     core.project.history.seal();

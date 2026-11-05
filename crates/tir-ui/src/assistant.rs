@@ -708,8 +708,8 @@ mod tests {
 
     fn core(mode: Mode) -> (crate::Core, NodeId, NodeId) {
         let mut g = Graph::new();
-        let a = g.add_node("t", Params::new(), [0.0; 2]);
-        let b = g.add_node("t", Params::new(), [0.0; 2]);
+        let a = g.add_node("fractal_noise", Params::new(), [0.0; 2]);
+        let b = g.add_node("fractal_noise", Params::new(), [0.0; 2]);
         g.node_mut(b).unwrap().locked = true;
         let mut p = tir_project::Project::new("t");
         p.graph = g;
@@ -723,9 +723,9 @@ mod tests {
     fn set(node: NodeId) -> Action {
         Action::SetParam {
             node,
-            name: "v".into(),
+            name: "height".into(),
             old: None,
-            new: ParamValue::Float(1.0),
+            new: ParamValue::Float(300.0),
         }
     }
 
@@ -743,7 +743,7 @@ mod tests {
             assert_eq!(core.status, msg);
             // A plan that leaves locked nodes alone goes through.
             apply_plan(&mut core, vec![set(a)]);
-            assert!(core.graph().nodes[&a].params.contains_key("v"));
+            assert!(core.graph().nodes[&a].params.contains_key("height"));
             assert!(core.status.starts_with("Assistant changes applied"));
         }
     }
@@ -758,7 +758,8 @@ mod tests {
         assert_eq!(core.project.graph, before, "nothing applied");
         assert!(!core.project.history.can_undo());
         assert!(
-            core.status.contains(&format!("t {}", b.0)) && core.status.contains("frozen"),
+            core.status.contains(&crate::palette::node_name(&core, b))
+                && core.status.contains("frozen"),
             "{}",
             core.status
         );
@@ -769,7 +770,7 @@ mod tests {
             new: false,
         };
         apply_plan(&mut core, vec![unfreeze, set(b)]);
-        assert!(core.graph().nodes[&b].params.contains_key("v"));
+        assert!(core.graph().nodes[&b].params.contains_key("height"));
         assert!(core.status.starts_with("Assistant changes applied"));
     }
 }

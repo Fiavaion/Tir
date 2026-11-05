@@ -265,8 +265,9 @@ impl Core {
         self.saved_edits = self.edits;
     }
 
-    /// Apply one edit as one undo step. An edit to a locked node or group is refused with a
-    /// status message, and the canvas is rebuilt so anything dragged goes back.
+    /// Apply one edit as one undo step, checked against the node schemas. An edit to a locked
+    /// node or group, or one that does not fit the schemas, is refused with a status message,
+    /// and the canvas is rebuilt so anything dragged goes back.
     pub fn apply(&mut self, action: Action) {
         if action.edits_locked(&self.project.graph) {
             self.status = locked_message(self.mode).into();
@@ -277,6 +278,16 @@ impl Core {
             self.status = FROZEN.into();
             return;
         }
+        // Checked against the node schemas: a setting the node does not have, a value of the
+        // wrong kind or a wire that does not fit is never written; numbers are kept in range.
+        let action = match action.validated(&self.project.graph, &self.registry) {
+            Ok(a) => a,
+            Err(e) => {
+                self.status = format!("That change was not made: {e}.");
+                self.structure_rev += 1;
+                return;
+            }
+        };
         let structural = !edits_in_place(&action);
         let cosmetic = self.cosmetic(&action);
         let p = &mut self.project;
@@ -1076,6 +1087,41 @@ mod dirty_tests {
         assert_eq!(core.project.graph, before, "one undo brings all three back");
     }
 
+    /// An edit that does not fit the node schemas is never written: a setting the node does
+    /// not have or a value of the wrong kind is refused in words, and nothing is unsaved.
+    #[test]
+    fn edits_that_do_not_fit_the_schemas_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = gorge(dir.path());
+        let before = core.project.graph.clone();
+        let id = *before.nodes.keys().next().unwrap();
+        core.apply(Action::SetParam {
+            node: id,
+            name: "no_such_setting".into(),
+            old: None,
+            new: ParamValue::Float(1.0),
+        });
+        assert_eq!(core.project.graph, before);
+        assert!(!core.is_dirty() && !core.project.history.can_undo());
+        assert!(
+            core.status.starts_with("That change was not made")
+                && core.status.contains("no_such_setting"),
+            "{}",
+            core.status
+        );
+        // A known setting given a value of another kind is refused too.
+        let p = core.project.promoted[1].clone();
+        core.apply(Action::SetParam {
+            node: p.node,
+            name: p.param.clone(),
+            old: None,
+            new: ParamValue::Enum("tall".into()),
+        });
+        assert_eq!(core.project.graph, before);
+        // A fitting edit still goes through.
+        core.set_param(p.node, &p.param, ParamValue::Float(p.min));
+        assert!(core.is_dirty());
+    }
     /// The Unreal auto-push follows `terrain_rev`: terrain edits move it, view-only changes
     /// (which bump `cook_rev` directly) and cosmetic edits do not.
     #[test]
