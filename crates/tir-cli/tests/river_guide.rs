@@ -178,7 +178,9 @@ fn drawn_river() -> (tir_project::Project, tempfile::TempDir) {
 fn river_line(g: &Graph) -> Vec<CurveSample> {
     let line = &g.nodes[&node_of(g, "path")];
     let path = &line.params[PATHS_PARAM].paths().unwrap().0[0];
-    tir_nodes::path::Style::from_params(&line.params).curve(path)
+    // Through the schema, as the cook reads it: a scene saved before a Path setting existed
+    // (its `falloff_m`) gets that setting's default, not a missing value.
+    tir_nodes::path::Style::from_params(&tir_cli::node_params(tir_cli::library(), line)).curve(path)
 }
 
 /// How well a guided river keeps to the Path's line, at `res`: (share of the line with a river
