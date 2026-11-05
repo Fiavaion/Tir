@@ -85,6 +85,34 @@ def find_landscapes():
     return out
 
 
+def landscape_label(land):
+    try:
+        return str(land.get_actor_label())
+    except Exception:
+        return str(land.get_name())
+
+
+def select_landscape(name=None):
+    """(landscape, warnings) for a push or pull. `name` is the manifest's `landscape` (actor name or label); without
+    one the level's only landscape, or, with several, the first plus a warning that says so. Raises ValueError
+    with a message for the ack when there is no landscape or none by that name."""
+    lands = [l for l in step("find landscapes", find_landscapes, []) if isinstance(l, unreal.Landscape)]
+    if not lands:
+        raise ValueError("no Landscape actor in the level; create one first (Landscape mode > Manage > New)")
+    if name:
+        for land in lands:
+            if name in (str(land.get_name()), landscape_label(land)):
+                return land, []
+        raise ValueError("no Landscape named %r in the level (it has: %s)" % (
+            name, ", ".join(sorted(str(l.get_name()) for l in lands))))
+    if len(lands) > 1:
+        return lands[0], [
+            "the level has %d landscapes (%s) and the push named none, so %s was used; name one in Tir "
+            "(push --landscape NAME) to choose" % (
+                len(lands), ", ".join(sorted(str(l.get_name()) for l in lands)), lands[0].get_name())]
+    return lands[0], []
+
+
 def layer_names(landscape):
     names = []
     for layer in landscape.get_edit_layers_bp() or []:
@@ -1307,10 +1335,11 @@ def verify(land, world):
     step("verify export", sample)
 
 
-def do_import(sidecar, log_path, fit=False):
-    """Import one sidecar+png (and its weightmaps and drawn paths). Returns {ok, message, warnings, layers,
-    paint_layers, splines}."""
-    info = {"ok": False, "message": "", "warnings": [], "layers": [], "paint_layers": [], "splines": []}
+def do_import(sidecar, log_path, fit=False, landscape=None):
+    """Import one sidecar+png (and its weightmaps and drawn paths) onto the named landscape (see select_landscape).
+    Returns {ok, message, warnings, layers, paint_layers, splines, landscape}."""
+    info = {"ok": False, "message": "", "warnings": [], "layers": [], "paint_layers": [], "splines": [],
+            "landscape": None}
     with open(sidecar) as fh:
         meta = json.load(fh)
     try:
@@ -1329,12 +1358,14 @@ def do_import(sidecar, log_path, fit=False):
         info["message"] = "png not found: %s" % png
         log("FAILED: " + info["message"])
         return info
-    lands = [l for l in step("find landscapes", find_landscapes, []) if isinstance(l, unreal.Landscape)]
-    if not lands:
-        info["message"] = "no Landscape actor in the level; create one first (Landscape mode > Manage > New)"
+    try:
+        land, pick_warnings = select_landscape(landscape)
+    except ValueError as exc:
+        info["message"] = str(exc)
         log("FAILED: " + info["message"])
         return info
-    land = lands[0]
+    info["warnings"] += pick_warnings
+    info["landscape"] = str(land.get_name())
     log("using landscape %s" % land.get_name())
     if fit:
         info["warnings"] += step("fit landscape", lambda: fit_landscape(land, meta), []) or []

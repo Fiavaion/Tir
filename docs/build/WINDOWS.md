@@ -88,14 +88,13 @@ Pull before working on either machine and push when done; `main` is the shared b
    - Tolerances and byte-identical results were only ever proven on Metal; fused multiply-add can differ.
    - Check `required_limits: adapter.limits()` on the NVIDIA card against the app GPU limits bug noted in the water notes.
    - Determinism is per backend: the same graph, inputs and backend give identical bytes.
-3. **PowerShell twins of the Unreal scripts:** `ue-bridge-test.sh`, `ue-spline-test.sh`, `ue-material-e2e.sh`, `ue-viewer-project.sh`.
+3. **PowerShell twins of the Unreal scripts:** `scripts/ue-bridge-test.ps1` (with `ue-lib.ps1`) is done; `ue-spline-test.sh`, `ue-material-e2e.sh` and `ue-viewer-project.sh` still need twins. A missing editor now prints SKIPPED (`TIR_UE_REQUIRED=1` makes it fail).
    - They must keep the same safety rules: probe projects only; pass `-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False`; fail on `Assertion failed|Fatal error|Caught signal`; save only `/Game`.
    - Then smoke-test push and pull through `Documents\Tir\Bridge`, including with a OneDrive-redirected Documents.
 4. **Path strings in test assertions:** a few tests compare `display()` strings against `/` paths, e.g. the expected preset key in `crates/tir-ui/src/recent.rs`. Fix any that the first run trips on.
 5. **Claude API key storage:**
-   - `crates/tir-ai/src/lib.rs` `secrets::Keychain` is macOS-only.
-   - On Windows it currently says "set ANTHROPIC_API_KEY instead".
-   - Add a Windows Credential Manager store (e.g. the `keyring` crate, after checking its licence against `deny.toml`).
+   - `secrets::Keychain` in `crates/tir-ai/src/lib.rs` is the platform store (macOS Keychain, Windows DPAPI).
+   - Done: on Windows the key is kept in a DPAPI-protected file (`%LOCALAPPDATA%\Tir\claude-key.dpapi`, or `TIR_HOME`); the UI text still says "macOS Keychain".
 6. **Packaging:**
    - only `packaging/macos` exists;
    - Windows needs an `.ico` and a version resource, an installer (MSI via WiX, or a zip), and code signing if the school requires it;

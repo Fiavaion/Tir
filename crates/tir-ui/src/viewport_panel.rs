@@ -1,0 +1,219 @@
+//! The viewport in the middle of the window: the terrain, the Paint Mask brush and the Path
+//! editor on it, the tool palette, and which mask the Mask view shows.
+
+use crate::{TirApp, masks_ui, paint_ui, palette, path_ui, tool_ui};
+use std::sync::Arc;
+use tir_core::{NodeId, Value};
+
+impl TirApp {
+    /// The central panel: the viewport with whichever tool the selection brings.
+    pub(crate) fn viewport_panel(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.viewport_contents(ui));
+    }
+
+    fn viewport_contents(&mut self, ui: &mut egui::Ui) {
+        let height = self
+            .result
+            .as_ref()
+            .and_then(|v| v.first())
+            .and_then(|v| v.field().cloned());
+        // The selected Paint Mask's brush: its ring is drawn in the layer colour. The selected
+        // Path's editor: its paths are drawn in the path colour.
+        let brush = paint_ui::brush_node(&self.core);
+        let path = path_ui::path_node(&self.core);
+        if tool_ui::stop_unselected(
+            &mut self.paint,
+            &mut self.paths,
+            brush.is_some(),
+            path.is_some(),
+        ) {
+            self.force_cook = true;
+        }
+        let painting = brush.is_some() || path.is_some();
+        if self.viewport.painting != painting {
+            self.viewport.painting = painting;
+            self.viewport.dirty = true;
+        }
+        let extent = self.core.project.meta.extent;
+        let cooked = brush.and_then(|n| self.cooked_paint_mask(n));
+        if let Some(n) = brush {
+            self.paint
+                .sync(&self.core, n, self.cook_res(), extent, cooked.clone());
+        }
+        // A material layer shown on the terrain, else the selected group's mask when it
+        // has one, else the result's own.
+        let mask = match &self.mask_view.overlay {
+            _ if brush.is_some() || path.is_some() => self.mask_view.mask.clone(),
+            _ if self.materials.shown_layer().is_some() => self.materials.mask.clone(),
+            Some(_) => self.mask_view.mask.clone(),
+            None => self
+                .result
+                .as_ref()
+                .and_then(|v| v.iter().find(|x| matches!(x, Value::Mask(_))))
+                .and_then(|v| v.field().cloned()),
+        };
+        let colour = self.colour_result.clone();
+        let water = self.water_result.clone();
+        let look = self.material_look.clone();
+        // The stroke being painted (or the committed mask) is shown by reference, so
+        // the brush can keep writing into it in place.
+        let painted = brush.and_then(|n| self.paint.shown(n));
+        let resp = self.viewport.show(
+            ui,
+            height.as_deref(),
+            colour.as_deref(),
+            painted.or(mask.as_deref()),
+            water.as_deref(),
+            look.as_ref(),
+        );
+        match (brush, path) {
+            (Some(n), _) => self.brush_frame(ui, n, &resp, cooked),
+            (None, Some(n)) => self.path_frame(ui, n, &resp),
+            (None, None) => {
+                paint_ui::standard_hint(ui, &self.core, resp.rect);
+                path_ui::standard_hint(ui, &self.core, resp.rect);
+            }
+        }
+        palette::show(
+            ui,
+            resp.rect,
+            &mut self.core,
+            &mut self.paint,
+            &mut self.palette,
+        );
+    }
+
+    /// One frame of the Paint Mask brush on the viewport's response: paint, draw the cursor
+    /// and the brush's toolbar, and ask for the quick cook while a stroke is drawn.
+    pub(crate) fn brush_frame(
+        &mut self,
+        ui: &mut egui::Ui,
+        node: NodeId,
+        resp: &egui::Response,
+        cooked: Option<Arc<tir_core::Field>>,
+    ) {
+        let view = paint_ui::BrushView {
+            surface: self.viewport.surface(),
+            camera: &self.viewport.camera,
+            rect: resp.rect,
+            res: self.cook_res(),
+            extent: self.core.project.meta.extent,
+            cooked,
+            now: ui.input(|i| i.time),
+        };
+        let out = self.paint.input(&mut self.core, node, resp, &view);
+        let alt = ui.input(|i| i.modifiers.alt);
+        if let Some(centre) = self.paint.hover.filter(|_| !alt) {
+            let brush = paint_ui::brush_of(&self.core, node, self.paint.tool);
+            let colour = paint_ui::overlay_colour(&self.core.project.graph, node);
+            paint_ui::draw_cursor(&ui.painter_at(resp.rect), &view, centre, &brush, colour);
+        }
+        drop(view);
+        let (reload, live) =
+            paint_ui::note_outcome(&out, &mut self.viewport.mask_patch, &mut self.force_cook);
+        if reload {
+            self.viewport.reload_mask();
+        }
+        if live {
+            self.request_live_cook();
+        }
+        if self.paint.painting() || out.ended {
+            ui.ctx().request_repaint();
+        }
+        paint_ui::toolbar_overlay(ui, &mut self.paint, &mut self.core, node, resp.rect);
+    }
+
+    /// One frame of the Path editor on the viewport's response: edit, draw the paths and the
+    /// editor's toolbar, and ask for the quick cook while a point is dragged.
+    pub(crate) fn path_frame(&mut self, ui: &mut egui::Ui, node: NodeId, resp: &egui::Response) {
+        let out = {
+            let view = path_ui::PathView {
+                surface: self.viewport.surface(),
+                camera: &self.viewport.camera,
+                rect: resp.rect,
+                extent: self.core.project.meta.extent,
+                now: ui.input(|i| i.time),
+            };
+            let out = self.paths.input(&mut self.core, node, resp, &view);
+            let shown = self.paths.shown(&self.core, node);
+            let colour = path_ui::overlay_colour(&self.core.project.graph, node);
+            path_ui::draw(
+                &ui.painter_at(resp.rect),
+                &view,
+                &shown,
+                &self.paths,
+                colour,
+            );
+            out
+        };
+        if out.full_cook {
+            self.force_cook = true;
+        }
+        if out.live_cook {
+            self.request_live_cook();
+        }
+        if self.paths.dragging() || out.ended {
+            ui.ctx().request_repaint();
+        }
+        path_ui::toolbar_overlay(ui, &mut self.paths, &mut self.core, node, resp.rect);
+    }
+
+    /// Show the selected mask node's mask, whatever overlay is chosen, or in the Mask view the
+    /// selected group's mask: when that changes (another node or group, or its mask settings),
+    /// ask the cook worker for it with the next cook. This is not a terrain change, so
+    /// `cook_rev` stays as it is, and the UI never waits for the mask.
+    ///
+    /// The Mask view shows one thing: whichever was chosen last of a material layer ("Show on
+    /// terrain" in the Material panel) and a mask node's or group's mask (selecting it, or
+    /// changing its mask). Choosing a mask unticks the material layer; ticking a material layer
+    /// hides the mask until another node, group or mask is chosen.
+    pub(crate) fn follow_mask_overlay(&mut self) {
+        // The selected Paint Mask while its brush is active, or Path while it is edited.
+        let tool = paint_ui::brush_node(&self.core)
+            .map(|n| (n, 0))
+            .or_else(|| path_ui::path_node(&self.core).map(|n| (n, path_ui::MASK_PIN)));
+        if let Some((n, pin)) = tool {
+            let want = masks_ui::MaskOverlay {
+                source: tir_core::PinRef { node: n, pin },
+                invert: false,
+                strength: 1.0,
+                soften_m: 0.0,
+            };
+            self.viewport.show_mask = false;
+            if self.mask_view.follow(Some(want)) {
+                self.viewport.dirty = true;
+            }
+            return;
+        }
+        let (g, reg) = (self.core.graph(), &self.core.registry);
+        let node = masks_ui::node_mask_overlay(g, reg, self.core.selected);
+        let group = self
+            .canvas
+            .selected_group
+            .filter(|_| node.is_none())
+            .and_then(|id| masks_ui::overlay_for(g, reg, id));
+        let chosen = node.clone().or(group.clone());
+        let newly_chosen = chosen.is_some() && chosen != self.last_chosen_overlay;
+        self.last_chosen_overlay = chosen;
+        if newly_chosen && self.materials.shown_layer().is_some() {
+            self.materials.show(None);
+        }
+        let material = self.materials.shown_layer().is_some();
+        let mask_view = self.viewport.settings.overlay == tir_viewport::Overlay::Mask;
+        let show_node = node.is_some() && !material;
+        let want = if show_node {
+            node
+        } else {
+            group.filter(|_| mask_view && !material)
+        };
+        if self.viewport.show_mask != show_node {
+            self.viewport.show_mask = show_node;
+            self.viewport.dirty = true;
+        }
+        if self.mask_view.follow(want) {
+            self.viewport.dirty = true;
+        }
+    }
+}

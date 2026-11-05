@@ -372,7 +372,7 @@ node!(
     NodeSchema::new(
         PATH,
         "Path",
-        "Shapes",
+        "Generate",
         "Lines you draw on the terrain that become a ridge, valley, plateau or channel, with a mask along them: select this node, then click points in the viewport."
     )
     .synonyms(&[

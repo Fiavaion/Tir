@@ -5,14 +5,27 @@
 //! from the editor tick, imports a new sequence number onto the Tír edit layer through a
 //! `LandscapeTexturePatch`, and answers with `<bridge>/ack.json`. Nothing is compiled and
 //! nothing but files crosses between the two programs.
+//!
+//! The wire format (every field, who writes it, how it is versioned) is in
+//! `docs/ue/bridge-protocol.md`; any other reader of these files (a C++ plugin, say) follows that
+//! document. [`PROTOCOL_VERSION`] changes only when a field is added, removed or changes meaning.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Version of the manifest and ack files. 1 is the original, unversioned format (no `version`
+/// field); 2 added `version` and the optional `landscape` target. A reader accepts any version
+/// it knows and refuses a newer one with a message, so an old editor script never half-reads a
+/// new push.
+pub const PROTOCOL_VERSION: u32 = 2;
+
 /// What Tír wrote last. The UE side acts when `seq` changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PushManifest {
+    /// [`PROTOCOL_VERSION`] when written; 0 when read from a manifest older than versioning.
+    #[serde(default)]
+    pub version: u32,
     pub seq: u64,
     /// Folder of this push, relative to the bridge folder.
     pub dir: String,
@@ -28,6 +41,10 @@ pub struct PushManifest {
     /// Paint layers sent with this push (their files are listed in the sidecar).
     #[serde(default)]
     pub paint_layers: Vec<String>,
+    /// The Landscape actor to write to, by actor name or label. Absent: the editor uses the one
+    /// landscape in the level, and with several it uses the first and warns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landscape: Option<String>,
 }
 
 /// What Unreal answered.
@@ -47,6 +64,9 @@ pub struct Ack {
     /// Drawn paths the editor made as Landscape Splines (their names).
     #[serde(default)]
     pub splines: Vec<String>,
+    /// Name of the Landscape actor the push went to (and the next pull reads from).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landscape: Option<String>,
     #[serde(default)]
     pub time: u64,
 }
@@ -215,8 +235,37 @@ pub fn read_latest(dir: &Path) -> Option<PushManifest> {
     serde_json::from_str(&s).ok()
 }
 
+/// The next push number: one past the highest of `latest.json`, the `push-<n>` folders and the
+/// last ack, so a missing or unreadable `latest.json` never reuses a number the editor has
+/// already acked.
 pub fn next_seq(dir: &Path) -> u64 {
-    read_latest(dir).map(|m| m.seq + 1).unwrap_or(1)
+    let latest = read_latest(dir).map(|m| m.seq).unwrap_or(0);
+    let folders = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .strip_prefix("push-")?
+                .parse::<u64>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0);
+    let acked = read_ack(dir).map(|a| a.seq).unwrap_or(0);
+    latest.max(folders).max(acked).saturating_add(1)
+}
+
+/// A path inside the bridge folder as the manifest writes it: relative, with `/` separators on
+/// every system, so the editor side (and a plugin) read one form.
+pub fn manifest_path(dir: &Path, p: &Path) -> String {
+    p.strip_prefix(dir)
+        .unwrap_or(p)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Replace `latest.json` in one step so the watcher never sees a half-written file.
@@ -281,6 +330,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(next_seq(&d), 1);
         let m = PushManifest {
+            version: PROTOCOL_VERSION,
             seq: 1,
             dir: "push-1".into(),
             png: "push-1/terrain.png".into(),
@@ -290,6 +340,7 @@ mod tests {
             project: "x".into(),
             time: 0,
             paint_layers: vec!["Grass".into()],
+            landscape: Some("Landscape_2".into()),
         };
         write_latest(&d, &m).unwrap();
         assert_eq!(read_latest(&d).unwrap(), m);
@@ -311,6 +362,48 @@ mod tests {
         assert_eq!(a.paint_layers, vec!["Grass", "Rock"]);
         assert_eq!(a.splines, vec!["Tír road"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A manifest from before versioning and landscape targets still reads.
+    #[test]
+    fn old_manifests_and_acks_still_read() {
+        let d = std::env::temp_dir().join(format!("tir-bridge-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("latest.json"),
+            r#"{"seq": 5, "dir": "push-5", "png": "push-5/terrain.png", "sidecar": "push-5/terrain.json", "layer": "Tir", "fit": true, "project": "p", "time": 9}"#,
+        )
+        .unwrap();
+        let m = read_latest(&d).unwrap();
+        assert_eq!((m.version, m.landscape.clone(), m.seq), (0, None, 5));
+        std::fs::write(d.join("ack.json"), r#"{"seq": 5, "ok": true}"#).unwrap();
+        assert_eq!(read_ack(&d).unwrap().landscape, None);
+        // A missing target is not written.
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(!json.contains("landscape"), "{json}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An unreadable `latest.json` must not reset the sequence to 1.
+    #[test]
+    fn next_seq_survives_a_damaged_latest() {
+        let d = std::env::temp_dir().join(format!("tir-bridge-seq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("push-7")).unwrap();
+        std::fs::create_dir_all(d.join("push-9")).unwrap();
+        std::fs::write(d.join("latest.json"), "{ not json").unwrap();
+        assert_eq!(next_seq(&d), 10);
+        std::fs::write(d.join("ack.json"), r#"{"seq": 12, "ok": true}"#).unwrap();
+        assert_eq!(next_seq(&d), 13);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn manifest_paths_use_forward_slashes() {
+        let dir = Path::new("bridge").join("Tir");
+        let p = dir.join("push-3").join("terrain.png");
+        assert_eq!(manifest_path(&dir, &p), "push-3/terrain.png");
     }
 
     #[test]

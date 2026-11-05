@@ -134,10 +134,14 @@ fn a_broken_material_file_is_reported_when_the_project_opens() {
     p.materials_error = Some("materials.toml: expected a number".into());
     let mut core = standard_core(None);
     core.load_project(p);
+    let n = &core
+        .notices
+        .get(crate::core_state::LOAD_NOTICE)
+        .unwrap()
+        .text;
     assert!(
-        core.status.contains("could not be read") && core.status.contains("expected a number"),
-        "{}",
-        core.status
+        n.contains("could not be read") && n.contains("expected a number"),
+        "{n}"
     );
 }
 

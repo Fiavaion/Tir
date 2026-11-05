@@ -1276,7 +1276,8 @@ mod tests {
             )
             .unwrap()
         };
-        let lib = src("lib.rs");
+        // The frame is in app.rs; the viewport it draws is in viewport_panel.rs.
+        let lib = src("app.rs") + &src("viewport_panel.rs");
         let frame = &lib[lib
             .find("impl eframe::App for TirApp")
             .expect("the app's frame")..];

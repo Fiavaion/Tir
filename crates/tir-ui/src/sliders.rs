@@ -471,6 +471,10 @@ mod tests {
             kind,
             display_only: false,
             key: false,
+            advanced: false,
+            group: None,
+            slider: None,
+            when: None,
         }
     }
 

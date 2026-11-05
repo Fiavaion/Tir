@@ -1,8 +1,9 @@
 //! Picking the terrain under the pointer: a ray from the camera marched against the cooked
 //! height field on the CPU, in the viewport's frame (x and z across the extent from 0, y up,
 //! heights times the view's exaggeration). The brush and the path tools both start here.
+//! World coordinates are the frame's plus the extent's origin ([`Surface::world_xz`]).
 
-use crate::Camera;
+use crate::{SceneBounds, ViewCamera};
 use glam::Vec3;
 use tir_core::Field;
 
@@ -30,6 +31,18 @@ impl<'a> Surface<'a> {
         let px = x / f.extent.size_m[0] * f.w as f32;
         let pz = z / f.extent.size_m[1] * f.h as f32;
         f.sample(px, pz) * self.exaggeration
+    }
+
+    /// The drawn heights the surface spans.
+    pub fn bounds(&self) -> SceneBounds {
+        let e = self.exaggeration;
+        SceneBounds::new(self.range.0 * e, self.range.1 * e)
+    }
+
+    /// World position (metres) of a point in the viewport's frame.
+    pub fn world_xz(&self, p: Vec3) -> [f32; 2] {
+        let o = self.field.extent.origin_m;
+        [p.x + o[0], p.z + o[1]]
     }
 
     /// The first point where the ray `origin + t·dir` (t ≥ 0) meets the surface inside the
@@ -100,8 +113,8 @@ impl<'a> Surface<'a> {
     }
 
     /// The surface under a screen point (`ndc` −1..1, y up) seen through `camera`.
-    pub fn pick(&self, camera: &Camera, ndc: [f32; 2], aspect: f32) -> Option<Vec3> {
-        let (origin, dir) = camera.ray(ndc, aspect);
+    pub fn pick(&self, camera: &dyn ViewCamera, ndc: [f32; 2], aspect: f32) -> Option<Vec3> {
+        let (origin, dir) = camera.frame(aspect, self.bounds()).ray(ndc);
         self.hit(origin, dir)
     }
 }
@@ -109,6 +122,7 @@ impl<'a> Surface<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Camera;
     use tir_core::Extent;
 
     fn ramp() -> Field {
@@ -151,6 +165,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn world_positions_add_the_extents_origin() {
+        let f = Field::new(
+            4,
+            4,
+            Extent {
+                origin_m: [1000.0, -500.0],
+                size_m: [40.0, 40.0],
+            },
+        );
+        let s = Surface::new(&f, 1.0);
+        assert_eq!(s.world_xz(Vec3::new(10.0, 3.0, 20.0)), [1010.0, -480.0]);
     }
 
     #[test]
