@@ -20,8 +20,9 @@
 //! - deepest cut: how far below the ground the Rivers node was given the drawn ground lies on
 //!   a course (a gorge through a rim),
 //! - perched: course cells more than [`PERCHED_M`] above the lowest drawn ground within
-//!   [`FLOOR_REACH_M`] across the course, the river's own course further down left out (a
-//!   river running along a valley side, not its floor),
+//!   [`FLOOR_REACH_M`] across the course and lower than the river's own bed comes within
+//!   twice that downstream, the river's own course further down left out (a river running
+//!   along a valley side, not its floor),
 //! - sea above level: when the drawn water is a Sea's, wet cells standing above the Sea's level
 //!   that are neither river water nor a pool cut off beside a river (`sea_holes`): the sea
 //!   lifted off its own level.
@@ -277,14 +278,23 @@ fn courses(
         // The river's own course further down, and the cells beside it, are not a floor
         // beside it: a bend that turns back within reach runs lower by its own fall (a cell
         // above a hairpin read 30 m perched over its own course 11 steps on).
+        // And the lowest bed the river itself reaches within twice the reach downstream.
         let mut own = std::collections::HashSet::new();
-        let mut c = i;
+        let (mut c, mut along, mut bed_ahead) = (i, 0.0f32, ground.data[i]);
         for _ in 0..4 * reach {
             own.insert(c);
+            if along <= 2.0 * reach as f32 {
+                bed_ahead = bed_ahead.min(ground.data[c]);
+            }
             let next = r.receiver[c] as usize;
             if next == c {
                 break;
             }
+            let (ddx, ddy) = (
+                (next % w) as f32 - (c % w) as f32,
+                (next / w) as f32 - (c / w) as f32,
+            );
+            along += ddx.hypot(ddy);
             c = next;
         }
         let beside_own = |sx: u32, sy: u32| {
@@ -310,7 +320,14 @@ fn courses(
                 }
             }
         }
-        if ground.data[i] - floor > PERCHED_M {
+        // Perched: the ground beside lies well below the river and below anything the river
+        // reaches on its own way down within twice the reach. A stream crossing a steep slope
+        // obliquely, or dropping down a valley side towards the floor, falls to that level
+        // soon and is not held up on the side; one running along a valley side at a gentle
+        // grade stays above it. (On a 60 % slope a river 17° off the fall line saw the ground
+        // 150 m across fall 27 m; a side stream 25 m over the main river fell to its level
+        // within 250 m.)
+        if ground.data[i] - floor > PERCHED_M && floor < bed_ahead {
             rep.perched += 1;
             rep.perched_cells.push(i);
         }

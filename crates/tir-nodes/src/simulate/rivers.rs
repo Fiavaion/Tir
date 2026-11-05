@@ -807,6 +807,9 @@ fn settle_downstream(level: &mut [f32], inside: &[bool], rcv: &[u32], order: &[u
 
 /// Deepest dent in a river's water that [`settle_dents`] fills (metres).
 const DENT_M: f32 = 1.0;
+
+/// Least water (m) over the bed of a course cell outside the lakes.
+const COURSE_FILM_M: f32 = 0.1;
 /// Deepest hole beside a river that the sea may leave below the river's water (metres).
 const SEA_DENT_M: f32 = 5.0;
 
@@ -1327,6 +1330,16 @@ pub fn rivers(
             .collect(),
         ..water
     };
+    // Every cell of a course outside the lakes holds at least a film of water. Where a
+    // headwater a small part of a cell wide zig-zags across a valley's axis, the smoothed level
+    // can sit a few centimetres under the bed of one cell, a dry gap in the stream. The bed
+    // never rises downstream, so the film never makes water climb.
+    let mut water = water;
+    for c in 0..n {
+        if inside[c] && lake[c] == NO_LAKE && pool[c] == NO_LAKE {
+            water.data[c] = water.data[c].max(height.data[c] + COURSE_FILM_M);
+        }
+    }
     let in_pool: Vec<bool> = pool.iter().map(|&p| p != NO_LAKE).collect();
     let water = settle_dents(water, &height, &in_pool, None, DENT_M);
     let depth = zip(&water, &height, |w, h| (w - h).max(0.0));
