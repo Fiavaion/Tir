@@ -20,6 +20,7 @@ use tir_core::{
     Unit, Value,
 };
 
+/// The eight neighbours: the four cardinal (0..4), then the four diagonal (4..8).
 pub(crate) const NB: [(i64, i64); 8] = [
     (1, 0),
     (-1, 0),
@@ -112,6 +113,55 @@ const FACETS: [(usize, usize); 8] = [
     (3, 7),
 ];
 
+/// The steepest of the eight triangular facets around a cell of height `hc` and the
+/// neighbour drawn from it (Tarboton, "A new method for the determination of flow directions
+/// and upslope areas in grid digital elevation models", Water Resources Research 33(2), 1997),
+/// as indices into [`NB`]: the drawn one and the facet's other one. `height(k)` is the height
+/// of neighbour `NB[k]`, `None` off the map; `u` in [0, 1) is the cell's draw. `None` where no
+/// facet falls.
+///
+/// The true direction of steepest descent over a facet lies between its cardinal and its
+/// diagonal neighbour at tan(α) = d2 / d1 from the cardinal (d1 the drop to the cardinal, d2
+/// the drop on from it to the diagonal); the diagonal is drawn with probability tan(α), so a
+/// path's mean heading is the true one at any angle. Where the steepest way down runs along
+/// an edge of the facet, that edge's neighbour is taken. Facets are compared by squared drop
+/// per cell, without square roots, so the GPU (fluvial_rcv's `steepest_facet`) makes the same
+/// choice to the bit. Shared by Erosion's receivers ([`receivers_ordered`]) and the Rivers
+/// node's wandering courses; Landscape Erosion's points off the grid use the same rule over
+/// their true triangles ([`receivers_jittered`]).
+pub(crate) fn steepest_facet(
+    hc: f32,
+    height: impl Fn(usize) -> Option<f32>,
+    u: f32,
+) -> Option<(usize, usize)> {
+    let mut drawn = None;
+    let mut best_s2 = 0.0f32;
+    for (k1, k2) in FACETS {
+        let (Some(h1), Some(h2)) = (height(k1), height(k2)) else {
+            continue;
+        };
+        // Drop to the cardinal neighbour, then on across the facet to the diagonal.
+        let d1 = hc - h1;
+        let d2 = h1 - h2;
+        let (s2, pick) = if d2 <= 0.0 {
+            // Steepest along the cardinal edge.
+            (if d1 > 0.0 { d1 * d1 } else { 0.0 }, k1)
+        } else if d2 >= d1 {
+            // Steepest along the diagonal edge.
+            let dd = hc - h2;
+            (if dd > 0.0 { 0.5 * dd * dd } else { 0.0 }, k2)
+        } else {
+            // Inside the facet at tan(α) = d2 / d1 from the cardinal.
+            (d1 * d1 + d2 * d2, if u * d1 < d2 { k2 } else { k1 })
+        };
+        if s2 > best_s2 {
+            best_s2 = s2;
+            drawn = Some((pick, if pick == k1 { k2 } else { k1 }));
+        }
+    }
+    drawn
+}
+
 /// Receiver of every cell for a simulation that routes over a surface refreshed only every
 /// few steps, over `routed` (the current ground plus the routing offset from the last refresh)
 /// among the neighbours that came before the cell on the refreshed surface `key` (lower, ties
@@ -168,31 +218,7 @@ pub(crate) fn receivers_ordered(
                     y as i32 + scatter.origin[1],
                     scatter.seed,
                 );
-                let mut drawn = None;
-                let mut best_s2 = 0.0f32;
-                for (k1, k2) in FACETS {
-                    let (Some(j1), Some(j2)) = (at(k1), at(k2)) else {
-                        continue;
-                    };
-                    // Drop to the cardinal neighbour, then on across the facet to the diagonal.
-                    let d1 = hc - routed[j1];
-                    let d2 = routed[j1] - routed[j2];
-                    let (s2, pick) = if d2 <= 0.0 {
-                        // Steepest along the cardinal edge.
-                        (if d1 > 0.0 { d1 * d1 } else { 0.0 }, k1)
-                    } else if d2 >= d1 {
-                        // Steepest along the diagonal edge.
-                        let dd = hc - routed[j2];
-                        (if dd > 0.0 { 0.5 * dd * dd } else { 0.0 }, k2)
-                    } else {
-                        // Inside the facet at tan(α) = d2 / d1 from the cardinal.
-                        (d1 * d1 + d2 * d2, if u * d1 < d2 { k2 } else { k1 })
-                    };
-                    if s2 > best_s2 {
-                        best_s2 = s2;
-                        drawn = Some(pick);
-                    }
-                }
+                let drawn = steepest_facet(hc, |k| at(k).map(|j| routed[j]), u).map(|(k, _)| k);
                 let mut best = i;
                 let mut best_d = mpp;
                 if let Some(k) = drawn {

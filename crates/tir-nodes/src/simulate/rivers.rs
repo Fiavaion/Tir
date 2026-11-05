@@ -309,7 +309,7 @@ const WANDER_SALT: u32 = 0x7761_6e64;
 /// for the determination of flow directions and upslope areas in grid digital elevation models",
 /// Water Resources Research 33(2), 1997) picks the two neighbours either side of it, and one is
 /// drawn in proportion to how close it lies (a hash of the cell's world position and `seed`, the
-/// node's drainage seed; the same draw as Erosion's, see `fluvial::receivers_ordered`), so a
+/// node's drainage seed; Erosion's own facet draw, `fluvial::steepest_facet`), so a
 /// course runs at the true angle and bends with the ground. Only a neighbour strictly lower on
 /// `route` is taken (then the other one, then `rcv`): water never climbs the routing surface and
 /// the courses can never loop. Only the rivers (drainage area at least `a0` by `rcv`) and the
@@ -326,7 +326,7 @@ fn wandering_receivers(
     a0: f32,
     seed: u32,
 ) -> Vec<u32> {
-    use std::f32::consts::FRAC_PI_4;
+    use crate::simulate::fluvial::{NB, steepest_facet};
     let mpp = extent.cell_m(w as u32);
     let seed = seed ^ WANDER_SALT;
     // World position of cell (0, 0) in cells, so the draw does not depend on the tile.
@@ -334,84 +334,27 @@ fn wandering_receivers(
         (extent.origin_m[0] / mpp).round() as i32,
         (extent.origin_m[1] / mpp).round() as i32,
     ];
-    // The eight neighbours by heading, a quarter turn apart.
-    const DIRS: [(i64, i64); 8] = [
-        (1, 0),
-        (1, 1),
-        (0, 1),
-        (-1, 1),
-        (-1, 0),
-        (-1, -1),
-        (0, -1),
-        (1, -1),
-    ];
     let step = |i: usize| -> u32 {
-        {
-            if rcv[i] as usize == i || hollow[i] {
-                return rcv[i];
-            }
-            let (x, y) = ((i % w) as i64, (i / w) as i64);
-            let at = |(dx, dy): (i64, i64)| {
-                let (nx, ny) = (x + dx, y + dy);
-                (nx >= 0 && ny >= 0 && nx < w as i64 && ny < h as i64)
-                    .then(|| ny as usize * w + nx as usize)
-            };
-            let hc = route[i];
-            // Steepest facet: from a cardinal neighbour towards the diagonal beside it.
-            let mut best = (0.0f32, 0.0f32, 0.0f32);
-            for k in (0..8).step_by(2) {
-                for side in [1usize, 7] {
-                    let (c, d) = (DIRS[k], DIRS[(k + side) % 8]);
-                    let (Some(jc), Some(jd)) = (at(c), at(d)) else {
-                        continue;
-                    };
-                    let e1 = (hc - route[jc]) / mpp;
-                    let e2 = (route[jc] - route[jd]) / mpp;
-                    let (r, s) = if e2 <= 0.0 {
-                        (0.0, e1)
-                    } else if e2 >= e1 {
-                        (
-                            FRAC_PI_4,
-                            (hc - route[jd]) / (mpp * std::f32::consts::SQRT_2),
-                        )
-                    } else {
-                        (e2.atan2(e1), e1.hypot(e2))
-                    };
-                    if s > best.0 {
-                        // Perpendicular from the cardinal towards the diagonal.
-                        let (px, py) = ((d.0 - c.0) as f32, (d.1 - c.1) as f32);
-                        let vx = c.0 as f32 * r.cos() + px * r.sin();
-                        let vy = c.1 as f32 * r.cos() + py * r.sin();
-                        best = (s, vx, vy);
-                    }
-                }
-            }
-            if best.0 <= 0.0 {
-                return rcv[i];
-            }
-            let sector = best.2.atan2(best.1) / FRAC_PI_4;
-            let a = sector.floor();
-            let t = sector - a;
-            let a = (a as i64).rem_euclid(8) as usize;
-            // The diagonal is drawn with probability tan(α), α the angle from the cardinal, so
-            // the mean heading of a course is the true one.
-            let next = if a.is_multiple_of(2) {
-                (t * FRAC_PI_4).tan()
-            } else {
-                1.0 - ((1.0 - t) * FRAC_PI_4).tan()
-            };
-            let u = hash2(x as i32 + origin[0], y as i32 + origin[1], seed);
-            let (first, second) = if u < next {
-                ((a + 1) % 8, a)
-            } else {
-                (a, (a + 1) % 8)
-            };
-            [first, second]
-                .into_iter()
-                .filter_map(|k| at(DIRS[k]))
-                .find(|&j| route[j] < hc && !hollow[j])
-                .map_or(rcv[i], |j| j as u32)
+        if rcv[i] as usize == i || hollow[i] {
+            return rcv[i];
         }
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        let at = |k: usize| {
+            let (nx, ny) = (x + NB[k].0, y + NB[k].1);
+            (nx >= 0 && ny >= 0 && nx < w as i64 && ny < h as i64)
+                .then(|| ny as usize * w + nx as usize)
+        };
+        let hc = route[i];
+        let u = hash2(x as i32 + origin[0], y as i32 + origin[1], seed);
+        // The neighbour drawn from the steepest facet, then the facet's other one, then `rcv`.
+        let Some((first, second)) = steepest_facet(hc, |k| at(k).map(|j| route[j]), u) else {
+            return rcv[i];
+        };
+        [first, second]
+            .into_iter()
+            .filter_map(at)
+            .find(|&j| route[j] < hc && !hollow[j])
+            .map_or(rcv[i], |j| j as u32)
     };
     // The river cells by steepest descent, and every cell on the way down from them.
     let (_, _, river) = drain(rcv, mpp, a0);
