@@ -766,39 +766,76 @@ mod tests {
         }
     }
 
+    /// The points the timing tests paint with brush radius `r`, spaced as the brush records
+    /// them: a fifth of the radius apart.
+    fn timing_points(r: f32) -> Vec<[f32; 2]> {
+        (0..60)
+            .map(|i| {
+                let t = i as f32 * r * 0.2;
+                [500.0 + t % 3000.0, 2000.0 + (t * 0.01).sin() * 800.0]
+            })
+            .collect()
+    }
+
     /// Milliseconds to start a stroke over `base` and, on average, to add each point.
     fn point_cost(base: &Arc<Field>, mode: StrokeMode, r: f32) -> (f64, f64) {
         let t0 = std::time::Instant::now();
         let mut s = StrokeSession::new(base.clone(), brush(mode, r, &[]));
         let start = t0.elapsed().as_secs_f64() * 1e3;
-        let n = 60;
+        let pts = timing_points(r);
         let t0 = std::time::Instant::now();
-        for i in 0..n {
-            // Points spaced as the brush records them: a fifth of the radius apart.
-            let t = i as f32 * r * 0.2;
-            s.push([500.0 + t % 3000.0, 2000.0 + (t * 0.01).sin() * 800.0]);
+        for &p in &pts {
+            s.push(p);
         }
-        (start, t0.elapsed().as_secs_f64() * 1e3 / n as f64)
+        (start, t0.elapsed().as_secs_f64() * 1e3 / pts.len() as f64)
     }
 
-    /// The largest brush, Smooth, at the 1009² preview, costs a point not much more than a
-    /// quarter-size one: a blur that grows with the radius again (about 100 times the cost)
-    /// fails. Both are timed in the same run, each the best of three, so a busy machine slows
-    /// both and the ratio holds (measured about 1.7). Under heavy parallel load the two timings
-    /// are not slowed evenly and it fails, so it runs alone at the phase gate (`--ignored`).
+    /// Pixels `StrokeSession::push` looks at, on average, for each of the timing points: the
+    /// bounds of each new segment. A wider brush looks at more of them (about 15 times as many
+    /// for r 2000 m as for r 500 m at 1009²), so its points cost more by that much.
+    fn scanned_px(f: &Field, r: f32) -> f64 {
+        let pts = timing_points(r);
+        let total: usize = (0..pts.len())
+            .filter_map(|i| rect_for(f, segment_bounds(pts[i.saturating_sub(1)], pts[i], r)))
+            .map(|b| b.area())
+            .sum();
+        total as f64 / pts.len() as f64
+    }
+
+    /// The largest Smooth brush at the 1009² preview costs no more than a quarter-size one for
+    /// the work it has to do: its start (the one blur of the whole mask) costs about the same,
+    /// and so does each pixel its points look at. A blur whose cost grows with the radius again
+    /// (about 100 times the cost at r 2000 m) fails the first; per-point work that grows with
+    /// the radius beyond the pixels covered fails the second. Each is the best of five after a
+    /// warm-up, both radii timed in the same run, and the bound is three times a ratio measured
+    /// at about 1 (start) and 0.5 to 0.9 (per pixel), so a busy machine does not fail it.
     #[test]
-    #[ignore = "timing ratio; run alone at the phase gate"]
     fn the_largest_smooth_brush_costs_about_what_a_small_one_does() {
         let e = Extent::square(4096.0);
         let base = Arc::new(rasterise(&s_curve(), 1009, 1009, e));
         let best = |r: f32| {
-            (0..3)
-                .map(|_| point_cost(&base, StrokeMode::Smooth, r).1)
-                .fold(f64::INFINITY, f64::min)
+            point_cost(&base, StrokeMode::Smooth, r);
+            (0..5)
+                .map(|_| point_cost(&base, StrokeMode::Smooth, r))
+                .fold((f64::INFINITY, f64::INFINITY), |(s, p), (s1, p1)| {
+                    (s.min(s1), p.min(p1))
+                })
         };
-        let (small, large) = (best(500.0), best(2000.0));
-        eprintln!("Smooth per point at 1009²: r 500 m {small:.3} ms, r 2000 m {large:.3} ms");
-        assert!(large < 3.0 * small, "{large} ms against {small} ms a point");
+        let ((s_start, s_point), (l_start, l_point)) = (best(500.0), best(2000.0));
+        // Nanoseconds per pixel looked at.
+        let (s_px, l_px) = (
+            s_point * 1e6 / scanned_px(&base, 500.0),
+            l_point * 1e6 / scanned_px(&base, 2000.0),
+        );
+        eprintln!(
+            "Smooth at 1009², r 500 m against r 2000 m: start {s_start:.2} / {l_start:.2} ms, \
+             per point {s_point:.3} / {l_point:.3} ms, per pixel {s_px:.2} / {l_px:.2} ns"
+        );
+        assert!(
+            l_start < 3.0 * s_start,
+            "start {l_start} ms against {s_start} ms"
+        );
+        assert!(l_px < 3.0 * s_px, "{l_px} ns against {s_px} ns a pixel");
     }
 
     /// The largest brush, Smooth, at the 1009² preview: under 10 ms a point in an optimised
