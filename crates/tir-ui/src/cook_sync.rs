@@ -33,6 +33,18 @@ struct Plan {
     water_node: Option<(NodeId, usize)>,
 }
 
+/// The node whose result the viewport shows for viewed node `n`: `n` itself, except that a
+/// Foliage Scatter shows the terrain its plants stand on (its height input), with the plants
+/// on it, rather than its preview mask as if it were ground.
+fn scatter_ground(graph: &Graph, n: NodeId) -> NodeId {
+    if graph.nodes.get(&n).map(|x| x.type_id.as_str()) == Some(tir_nodes::foliage::FOLIAGE_SCATTER)
+        && let Some(w) = graph.input_wire(tir_core::PinRef { node: n, pin: 0 })
+    {
+        return w.from.node;
+    }
+    n
+}
+
 /// What to cook in `graph`: the solo or result node when it is fully wired, else the last
 /// fully wired height or mask node; the newest colour node and water output; and (for a full
 /// cook) every node with an output for its thumbnail. `None` when nothing can cook.
@@ -45,7 +57,8 @@ fn plan(graph: &Graph, reg: &tir_core::Registry, solo: Option<NodeId>, live: boo
     });
     let preferred = solo
         .filter(|n| graph.nodes.contains_key(n))
-        .or_else(|| graph.result_node());
+        .or_else(|| graph.result_node())
+        .map(|n| scatter_ground(graph, n));
     // Fall back to the last fully wired height-producing node when the preferred one cannot cook.
     let fallback = wired.iter().rev().copied().find(|id| {
         schema(id)
@@ -403,5 +416,34 @@ mod tests {
         app.core.load_project(tir_project::Project::new("Untitled"));
         assert!(app.core.node_warnings.is_empty());
         assert!(app.core.notices.get(WARN_NOTICE).is_none());
+    }
+
+    /// Viewing a Foliage Scatter shows the terrain under it (its height input), not its preview
+    /// mask; any other node shows itself.
+    #[test]
+    fn a_viewed_foliage_scatter_shows_the_terrain_it_stands_on() {
+        let reg = tir_nodes::registry();
+        let mut g = Graph::new();
+        let add = |g: &mut Graph, t: &str| {
+            g.add_node(t, reg.schema(t).unwrap().default_params(), [0.0, 0.0])
+        };
+        let hills = add(&mut g, "mountain");
+        let scatter = add(&mut g, tir_nodes::foliage::FOLIAGE_SCATTER);
+        g.connect(
+            PinRef {
+                node: hills,
+                pin: 0,
+            },
+            PinRef {
+                node: scatter,
+                pin: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(plan(&g, &reg, Some(scatter), true).unwrap().node, hills);
+        assert_eq!(plan(&g, &reg, Some(hills), true).unwrap().node, hills);
+        // A scatter with no height wired in stays itself.
+        let lone = add(&mut g, tir_nodes::foliage::FOLIAGE_SCATTER);
+        assert_eq!(scatter_ground(&g, lone), lone);
     }
 }

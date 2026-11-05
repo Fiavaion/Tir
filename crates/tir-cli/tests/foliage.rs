@@ -100,6 +100,25 @@ fn export(engine: &Engine, g: &Graph, out: &std::path::Path) -> tir_cli::foliage
     .unwrap()
 }
 
+/// Each slot's kind comes from the Foliage Layer wired into it, through the Mix.
+#[test]
+fn slot_kinds_follow_the_wired_layers() {
+    use tir_nodes::foliage::FoliageKind;
+    let engine = tir_cli::make_engine(true);
+    let (g, _, scatter) = chain(&engine);
+    assert_eq!(
+        tir_cli::foliage::slot_kinds(&g, scatter),
+        vec![
+            Some(FoliageKind::Conifer),
+            Some(FoliageKind::Broadleaf),
+            Some(FoliageKind::Rocks),
+            None,
+            None,
+            None
+        ]
+    );
+}
+
 #[test]
 fn the_foliage_bundle_reads_back_to_what_the_nodes_cooked() {
     let engine = tir_cli::make_engine(true);
