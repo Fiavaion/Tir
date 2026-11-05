@@ -624,6 +624,65 @@ pub struct History {
     cancelled: bool,
 }
 
+/// How the step that sets a setting and the settings its change fills in (see
+/// `NodeSchema::params_after_change`) ends its label; only such steps merge while dragged.
+const FOLLOW_UPS: &str = " and what it fills in";
+
+/// The label of the step setting `setting` (its label) and what its change fills in.
+pub fn follow_ups_label(setting: &str) -> String {
+    format!("Set {setting}{FOLLOW_UPS}")
+}
+
+/// The settings of one node a follow-ups step (see [`follow_ups_label`]) changes, led by the
+/// setting edited (the first); `None` for any other step.
+fn setting_group(a: &Action) -> Option<(&str, NodeId, &str, &[Action])> {
+    let Action::Group { label, actions } = a else {
+        return None;
+    };
+    if !label.ends_with(FOLLOW_UPS) {
+        return None;
+    }
+    let Some(Action::SetParam { node, name, .. }) = actions.first() else {
+        return None;
+    };
+    actions
+        .iter()
+        .all(|x| matches!(x, Action::SetParam { node: n, .. } if n == node))
+        .then_some((label.as_str(), *node, name.as_str(), actions.as_slice()))
+}
+
+/// Merge `next` into `last` when both set one node's settings led by the same setting (the
+/// frames of one drag of a setting with follow-ups): each setting keeps its first `old` and
+/// takes `next`'s `new`. False, changing nothing, for any other pair.
+fn merge_setting_group(last: &mut Action, next: &Action) -> bool {
+    let (Some(a), Some((label, node, name, more))) = (setting_group(last), setting_group(next))
+    else {
+        return false;
+    };
+    if (a.0, a.1, a.2) != (label, node, name) {
+        return false;
+    }
+    let Action::Group { actions, .. } = last else {
+        return false;
+    };
+    for m in more {
+        let Action::SetParam {
+            name: n2, new: v2, ..
+        } = m
+        else {
+            continue;
+        };
+        match actions
+            .iter_mut()
+            .find(|x| matches!(x, Action::SetParam { name, .. } if name == n2))
+        {
+            Some(Action::SetParam { new, .. }) => *new = v2.clone(),
+            _ => actions.push(m.clone()),
+        }
+    }
+    true
+}
+
 impl History {
     /// End the current drag: the next action is its own undo step.
     pub fn seal(&mut self) {
@@ -744,6 +803,13 @@ impl History {
                     *b = c.clone();
                     true
                 }
+                // Dragging a setting whose change also sets others (see
+                // `NodeSchema::params_after_change`) is one step too.
+                (Some(last @ Action::Group { .. }), next @ Action::Group { .. })
+                    if self.redo.is_empty() =>
+                {
+                    merge_setting_group(last, next)
+                }
                 _ => false,
             };
         // A merged step that ends where it started (hide then show, a slider dragged back)
@@ -772,6 +838,9 @@ impl History {
                 (Action::SetMaterials { new, .. }, Action::SetMaterials { new: m2, .. }) => {
                     *new = m2.clone();
                     true
+                }
+                (last @ Action::Group { .. }, next @ Action::Group { .. }) => {
+                    merge_setting_group(last, next)
                 }
                 _ => false,
             };
