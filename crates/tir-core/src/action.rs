@@ -622,6 +622,9 @@ pub struct History {
     /// The last `apply` cancelled out the step it merged into.
     #[serde(skip)]
     cancelled: bool,
+    /// Undo steps ever started; never goes back (see [`Self::steps_started`]).
+    #[serde(skip)]
+    steps_started: u64,
 }
 
 impl History {
@@ -660,6 +663,7 @@ impl History {
 
     /// Push a step on the undo stack, letting the oldest go past [`MAX_UNDO_STEPS`].
     fn push_undo(&mut self, a: Action) {
+        self.steps_started += 1;
         self.undo.push(a);
         if self.undo.len() > MAX_UNDO_STEPS {
             let over = self.undo.len() - MAX_UNDO_STEPS;
@@ -800,6 +804,12 @@ impl History {
     /// that step is gone.
     pub fn last_cancelled(&self) -> bool {
         self.cancelled
+    }
+
+    /// How many undo steps have ever been started. It only grows (unlike [`Self::undo_depth`],
+    /// which stops at [`MAX_UNDO_STEPS`]), so a caller can tell a new step from a merge.
+    pub fn steps_started(&self) -> u64 {
+        self.steps_started
     }
 
     /// How many steps undo can take.
@@ -1406,6 +1416,20 @@ mod tests {
         }
         assert_eq!(h.undo_depth(), MAX_UNDO_STEPS);
         assert_eq!(h.log.len(), MAX_UNDO_STEPS + 20);
+        // Past the cap the depth stands still, but every new step is still counted.
+        assert_eq!(h.steps_started(), (MAX_UNDO_STEPS + 20) as u64);
+        let move_to = |x: f32| Action::MoveNode {
+            node: n,
+            old: [0.0; 2],
+            new: [x, 0.0],
+        };
+        h.apply(&mut g, move_to(1.0)).unwrap();
+        h.apply(&mut g, move_to(2.0)).unwrap();
+        assert_eq!(
+            h.steps_started(),
+            (MAX_UNDO_STEPS + 21) as u64,
+            "a merge is not a new step"
+        );
     }
 
     #[test]
