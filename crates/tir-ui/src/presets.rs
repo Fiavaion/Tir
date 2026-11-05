@@ -315,8 +315,6 @@ pub struct PresetState {
     name_dialog: Option<String>,
     /// The name field takes the keyboard on the dialog's first frame only.
     focus_name: bool,
-    /// Staging folders made so far, so each "Start from this" builds into a fresh one.
-    pub(crate) starts: u64,
     job: Option<(String, PresetJob)>,
     toast: Option<(String, f64)>,
 }
@@ -360,9 +358,30 @@ impl PresetState {
     }
 }
 
-/// Where "Start from this" copies are built until their first save.
+/// Where "Start from this" copies are built until their first save: one folder for every Tír
+/// running (in tests, one per test app, inside its own Tír folder).
 pub(crate) fn staging_root() -> PathBuf {
-    std::env::temp_dir().join(format!("tir-start-{}", std::process::id()))
+    #[cfg(test)]
+    return crate::tir_home().join(".staging");
+    #[cfg(not(test))]
+    std::env::temp_dir().join("tir-start")
+}
+
+/// A new, empty staging folder of session `me`: `copy-<session>-<n>.tir` under
+/// [`staging_root`], the first `n` no folder has. Made with one atomic `create_dir`, so two
+/// windows (or two starts) never get the same one even at the same moment.
+pub(crate) fn new_staging(me: &crate::recovery::Session) -> std::io::Result<PathBuf> {
+    let root = staging_root();
+    std::fs::create_dir_all(&root)?;
+    for n in 1u64.. {
+        let p = root.join(format!("copy-{}-{n}.tir", me.id()));
+        match std::fs::create_dir(&p) {
+            Ok(()) => return Ok(p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("a staging folder name is always found")
 }
 
 impl TirApp {
@@ -536,6 +555,43 @@ fn toast(app: &mut TirApp, ctx: &egui::Context) {
 mod tests {
     use super::*;
 
+    /// Two windows (sessions) starting copies at the same moment, several at once each, never
+    /// get the same staging folder: each is new, empty and named for its session.
+    #[test]
+    fn two_sessions_staging_at_once_never_collide() {
+        use crate::recovery::Session;
+        let sessions = [Session::start(), Session::start()];
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let me = sessions[i % 2].clone();
+                let barrier = barrier.clone();
+                let enter = crate::settings::same_home(|| ());
+                std::thread::spawn(move || {
+                    enter();
+                    barrier.wait();
+                    (0..10)
+                        .map(|_| (me.id().to_string(), new_staging(&me).unwrap()))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let all: Vec<(String, PathBuf)> = threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect();
+        let unique: std::collections::HashSet<&PathBuf> = all.iter().map(|(_, p)| p).collect();
+        assert_eq!(unique.len(), all.len(), "no two starts share a folder");
+        for (id, p) in &all {
+            assert!(
+                p.is_dir() && std::fs::read_dir(p).unwrap().next().is_none(),
+                "{p:?}"
+            );
+            let name = p.file_name().unwrap().to_string_lossy();
+            assert!(name.contains(id.as_str()), "named for its session: {name}");
+            let _ = std::fs::remove_dir(p);
+        }
+    }
     #[test]
     fn names_are_made_safe() {
         assert_eq!(sanitise_name("River Gorge"), "River Gorge");

@@ -246,8 +246,11 @@ pub(crate) fn start_push(app: &mut TirApp) {
         app.unreal.layers,
     );
     let job = Job::spawn("tir-unreal-push", move |token| {
-        tir_cli::push(&project, &engine, res, &layer, fit, layers, None, token)
-            .map_err(|e| format!("{e:#}"))
+        let foliage = tir_cli::send_foliage(&project);
+        tir_cli::push(
+            &project, &engine, res, &layer, fit, layers, None, foliage, token,
+        )
+        .map_err(|e| format!("{e:#}"))
     });
     app.unreal.running = Some((job, app.core.terrain_rev));
     app.unreal.settled_at = None;

@@ -14,6 +14,7 @@
 #include "PCGVolume.h"
 #include "TirEditorUtil.h"
 #include "TirFoliageImporter.h"
+#include "TirSplines.h"
 
 static FString ToText(const TSharedPtr<FJsonObject>& Object)
 {
@@ -87,4 +88,23 @@ int32 UTirBridgeLibrary::RebuildFoliage()
 {
 	TirBridge::FRunLog Log;
 	return FTirPcgFoliageImporter::RebuildAll(Log);
+}
+FString UTirBridgeLibrary::PullNow()
+{
+	return ToText(FTirBridgeModule::Get().Watcher().PullNow());
+}
+
+void UTirBridgeLibrary::SetUsePythonBridge(bool bUsePython)
+{
+	FTirBridgeModule::Get().Watcher().SetUsePythonBridge(bUsePython);
+}
+
+bool UTirBridgeLibrary::UsesPythonBridge()
+{
+	return FTirBridgeModule::Get().Watcher().UsesPythonBridge();
+}
+
+FString UTirBridgeLibrary::SplineT3dText(const FString& Name)
+{
+	return TirBridge::SplineT3dText(Name);
 }

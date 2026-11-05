@@ -8,6 +8,7 @@
 
 #include <cmath>
 
+#include "Algo/BinarySearch.h"
 #include "AssetImportTask.h"
 #include "AssetToolsModule.h"
 #include "Components/SplineMeshComponent.h"
@@ -125,10 +126,21 @@ namespace TirBridge
 			|| C == 0xE0001 || (C >= 0xE0020 && C <= 0xE007F) || C >= 0xF0000;
 	}
 
+	struct FNfkdAscii
+	{
+		uint32 CodePoint;
+		const TCHAR* Ascii;
+	};
+
+	/** Every BMP character above ASCII that keeps something under NFKD + ASCII (scripts/gen-nfkd-table.py). */
+	static const FNfkdAscii NfkdAsciiTable[] = {
+#include "TirNfkdAscii.inl"
+	};
+
 	/**
-	 * What Python's unicodedata.normalize("NFKD", ...).encode("ascii", "ignore") keeps of one character: Latin-1
-	 * and Latin Extended-A letters lose their accents, ligatures and fullwidth forms become ASCII, combining marks
-	 * and letters with no decomposition (AE, O-slash, sharp s, eth, thorn, stroke letters) vanish.
+	 * What Python's unicodedata.normalize("NFKD", ...).encode("ascii", "ignore") keeps of one character: accented
+	 * letters (Latin-1, Extended-A and -B, Extended Additional, ...) lose their accents, ligatures and fullwidth forms
+	 * become ASCII, and characters with no ASCII decomposition (AE, O-slash, D-stroke, CJK, ...) vanish.
 	 */
 	static void AppendAsciiOfNfkd(uint32 C, FString& Out)
 	{
@@ -137,56 +149,10 @@ namespace TirBridge
 			Out.AppendChar(static_cast<TCHAR>(C));
 			return;
 		}
-		// '.' marks "no ASCII left".
-		static const TCHAR* Latin1Upper = TEXT("AAAAAA.CEEEEIIII.NOOOOO..UUUUY..");
-		static const TCHAR* Latin1Lower = TEXT("aaaaaa.ceeeeiiii.nooooo..uuuuy.y");
-		static const TCHAR* LatinExtA = TEXT("AaAaAaCcCcCcCcDd..EeEeEeEeEeGgGgGgGgHh..IiIiIiIiI.IiJjKk.LlLlLlLl..NnNnNnn..OoOoOo..RrRrRrSsSsSsSsTtTt..UuUuUuUuUuUuWwYyYZzZzZzs");
-		TCHAR Mapped = '.';
-		if (C >= 0xC0 && C <= 0xDF)
+		const int32 Index = Algo::BinarySearchBy(NfkdAsciiTable, C, &FNfkdAscii::CodePoint);
+		if (Index != INDEX_NONE)
 		{
-			Mapped = Latin1Upper[C - 0xC0];
-		}
-		else if (C >= 0xE0 && C <= 0xFF)
-		{
-			Mapped = Latin1Lower[C - 0xE0];
-		}
-		else if (C == 0x132 || C == 0x133)
-		{
-			Out += (C == 0x132) ? TEXT("IJ") : TEXT("ij");
-			return;
-		}
-		else if (C >= 0x100 && C <= 0x17F)
-		{
-			Mapped = LatinExtA[C - 0x100];
-		}
-		else if (C == 0xB2 || C == 0xB3)
-		{
-			Mapped = (C == 0xB2) ? '2' : '3';
-		}
-		else if (C == 0xB9)
-		{
-			Mapped = '1';
-		}
-		else if (C == 0xAA)
-		{
-			Mapped = 'a';
-		}
-		else if (C == 0xBA)
-		{
-			Mapped = 'o';
-		}
-		else if (C >= 0xFF01 && C <= 0xFF5E)
-		{
-			Mapped = static_cast<TCHAR>(C - 0xFEE0);
-		}
-		else if (C == 0xFB00 || C == 0xFB01 || C == 0xFB02)
-		{
-			Out += (C == 0xFB00) ? TEXT("ff") : (C == 0xFB01) ? TEXT("fi") : TEXT("fl");
-			return;
-		}
-		if (Mapped != '.')
-		{
-			Out.AppendChar(Mapped);
+			Out += NfkdAsciiTable[Index].Ascii;
 		}
 	}
 
@@ -820,5 +786,10 @@ namespace TirBridge
 			*FString::Join(Names, TEXT(", "))));
 		OutWarnings.Append(Warnings);
 		return Names;
+	}
+
+	FString SplineT3dText(const FString& Name)
+	{
+		return T3dText(Name);
 	}
 }

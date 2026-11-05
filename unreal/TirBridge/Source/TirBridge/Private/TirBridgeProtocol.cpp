@@ -155,7 +155,7 @@ namespace TirBridge
 		return FDateTime::UtcNow().ToUnixTimestamp();
 	}
 
-	TSharedPtr<FJsonObject> ReadJsonObject(const FString& Path, bool& bMissing, FString& OutError)
+	TSharedPtr<FJsonObject> ReadJsonObject(const FString& Path, bool& bMissing, FString& OutError, bool bNumbersAsText)
 	{
 		bMissing = false;
 		OutError.Reset();
@@ -178,7 +178,7 @@ namespace TirBridge
 		}
 		TSharedPtr<FJsonValue> Value;
 		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
-		if (!FJsonSerializer::Deserialize(Reader, Value) || !Value.IsValid())
+		if (!FJsonSerializer::Deserialize(Reader, Value, bNumbersAsText ? FJsonSerializer::EFlags::StoreNumbersAsStrings : FJsonSerializer::EFlags::None) || !Value.IsValid())
 		{
 			OutError = FString::Printf(TEXT("%s: %s"), *Name, *Reader->GetErrorMessage());
 			return nullptr;

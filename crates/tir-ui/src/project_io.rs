@@ -156,8 +156,9 @@ pub(crate) fn save_job(
 
 /// Read what `r` opens, with the unsaved work from elsewhere that session `me` offers for it;
 /// runs on a worker.
-fn open_job(r: Replace, staging: Option<PathBuf>, me: &recovery::Session) -> Opened {
+fn open_job(r: Replace, me: &recovery::Session) -> Opened {
     let mut elsewhere = None;
+    let mut staging = None;
     let (result, gone, kept) = match &r {
         Replace::Path(d) => match Project::load(d) {
             Ok(p) => (Ok(p), false, None),
@@ -168,11 +169,18 @@ fn open_job(r: Replace, staging: Option<PathBuf>, me: &recovery::Session) -> Ope
             ),
         },
         Replace::Start(source) => {
-            let to = staging.clone().unwrap_or_default();
-            match presets::start_from(source, &to) {
+            let started = presets::new_staging(me)
+                .map_err(anyhow::Error::from)
+                .and_then(|to| {
+                    staging = Some(to.clone());
+                    presets::start_from(source, &to)
+                });
+            match started {
                 Ok(p) => (Ok(p), false, None),
                 Err(e) => {
-                    let _ = std::fs::remove_dir_all(&to);
+                    if let Some(to) = staging.take() {
+                        let _ = std::fs::remove_dir_all(&to);
+                    }
                     (
                         Err(format!("Could not start a new copy: {e:#}")),
                         false,
@@ -286,20 +294,14 @@ impl TirApp {
             Replace::Browse => {
                 self.io = Some(Io::AskOpen(jobs::pick_folder("Open a .tir project folder")))
             }
-            Replace::Start(_) => {
-                self.presets.starts += 1;
-                let staging =
-                    presets::staging_root().join(format!("copy-{}.tir", self.presets.starts));
-                self.start_open(r, Some(staging));
-            }
-            r => self.start_open(r, None),
+            r => self.start_open(r),
         }
     }
 
-    fn start_open(&mut self, r: Replace, staging: Option<PathBuf>) {
+    fn start_open(&mut self, r: Replace) {
         let me = self.session.clone();
         self.io = Some(Io::Opening(Job::spawn("tir-open", move |_| {
-            open_job(r, staging, &me)
+            open_job(r, &me)
         })));
     }
 
@@ -379,7 +381,7 @@ impl TirApp {
             },
             Io::AskOpen(job) => match job.poll() {
                 Poll::Pending => self.io = Some(Io::AskOpen(job)),
-                Poll::Done(Some(d)) => self.start_open(Replace::Path(d), None),
+                Poll::Done(Some(d)) => self.start_open(Replace::Path(d)),
                 Poll::Done(None) => {}
                 Poll::Stopped(e) => self.core.notices.set(
                     OPEN_NOTICE,
@@ -613,16 +615,30 @@ impl TirApp {
             cancel = true;
         }
         if save {
-            self.confirm = None;
-            // A cancelled folder dialog or a failed save asks again.
-            self.save_then(false, Then::Go(pending));
+            self.save_and_go(pending);
         } else if discard {
-            self.confirm = None;
-            self.leave_project(self.now, true);
-            self.go(pending);
+            self.discard_and_go(pending);
         } else if cancel {
             self.confirm = None;
         }
+    }
+
+    /// Save on "unsaved changes?": the lesson's own change is taken back first (it is never
+    /// saved into the project), then the project is saved and `pending` goes ahead. A
+    /// cancelled folder dialog or a failed save asks again.
+    pub(crate) fn save_and_go(&mut self, pending: Pending) {
+        self.confirm = None;
+        self.learn.leave_project(&mut self.core);
+        self.save_then(false, Then::Go(pending));
+    }
+
+    /// Discard on "unsaved changes?": the lesson's change is taken back, this session's copies
+    /// of the project go, and `pending` goes ahead.
+    pub(crate) fn discard_and_go(&mut self, pending: Pending) {
+        self.confirm = None;
+        self.learn.leave_project(&mut self.core);
+        self.leave_project(self.now, true);
+        self.go(pending);
     }
 
     /// "Recover unsaved changes?" for unsaved work from elsewhere (see [`crate::recovery`]):
@@ -632,7 +648,8 @@ impl TirApp {
         let Some(offer) = &self.recovery_offer else {
             return;
         };
-        let name = offer.found.name();
+        let heading = offer_heading(offer);
+        let superseded = offer.found.copy.superseded;
         // Copies of more than one project (File > Recover Unsaved Work) say whose they are.
         let mixed = offer
             .older
@@ -640,12 +657,21 @@ impl TirApp {
             .any(|c| c.belongs != offer.found.copy.belongs);
         let picks: Vec<String> = std::iter::once(&offer.found.copy)
             .chain(&offer.older)
-            .map(|c| match (&c.belongs, mixed) {
-                (_, false) => recovery::age(c.written),
-                (Some(d), true) => {
-                    format!("{}, {}", recent::display_name(d), recovery::age(c.written))
+            .map(|c| {
+                let mut s = match (&c.belongs, mixed) {
+                    (_, false) => recovery::age(c.written),
+                    (Some(d), true) => {
+                        format!("{}, {}", recent::display_name(d), recovery::age(c.written))
+                    }
+                    (None, true) => format!("untitled, {}", recovery::age(c.written)),
+                };
+                if let Some(h) = c.other_host() {
+                    s.push_str(&format!(", from {h}"));
                 }
-                (None, true) => format!("untitled, {}", recovery::age(c.written)),
+                if c.superseded {
+                    s.push_str(" (older copy, from before a save)");
+                }
+                s
             })
             .collect();
         let mut pick = self.recovery_pick.min(picks.len() - 1);
@@ -656,27 +682,48 @@ impl TirApp {
             offer
                 .older
                 .iter()
-                .filter(|c| c.belongs == p.belongs && c.session == p.session && c.seq < p.seq)
+                .filter(|c| {
+                    c.belongs == p.belongs
+                        && c.session == p.session
+                        && (c.seq, &c.stamp) < (p.seq, &p.stamp)
+                })
                 .count()
         });
+        let other_host = offer
+            .copy(pick)
+            .and_then(|c| c.other_host())
+            .map(String::from);
         let (mut recover, mut discard, mut later, mut back) = (false, false, false, false);
         let modal = egui::Modal::new(egui::Id::new("recover-changes")).show(ctx, |ui| {
             ui.set_width(420.0);
             if confirming {
                 ui.heading("Delete these copies?");
-                ui.label(format!(
-                    "The copy from {} and the {} older one(s) kept with it will be deleted, \
-                     and the unsaved changes in them are lost. This cannot be undone.",
-                    picks[pick], goes_with
-                ));
+                ui.label(match other_host {
+                    Some(h) => format!(
+                        "The copy from {} was made on {h}. Copies made on another computer are \
+                         only deleted there; this one is kept.",
+                        picks[pick]
+                    ),
+                    None => format!(
+                        "The copy from {} and the {} older one(s) kept with it will be \
+                         deleted, and the unsaved changes in them are lost. This cannot be \
+                         undone.",
+                        picks[pick], goes_with
+                    ),
+                });
                 ui.horizontal(|ui| {
                     discard = ui.button("Delete the copies").clicked();
                     back = ui.button("Back").clicked();
                 });
                 return;
             }
-            ui.heading(format!("Recover unsaved changes to {name}?"));
+            ui.heading(&heading);
             ui.label(match older {
+                0 if superseded => format!(
+                    "Tír kept a copy made before this project was last saved ({}). The save \
+                     may hold everything in it.",
+                    picks[0]
+                ),
                 0 => format!(
                     "Tír kept a copy of changes that were not saved ({}).",
                     picks[0]
@@ -831,7 +878,7 @@ impl TirApp {
         self.recovery_scan = Some(Job::spawn("tir-recovery-scan", move |_| {
             let mut roots: Vec<Option<&Path>> = dirs.iter().map(|d| Some(d.as_path())).collect();
             roots.push(None);
-            recovery::find(&roots, &me)
+            recovery::find_all(&roots, &me)
         }));
     }
 
@@ -891,6 +938,17 @@ impl TirApp {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
+    }
+}
+
+/// The Recover dialog's heading for `o`, saying what its newest copy is: unsaved changes, or
+/// an older copy from before a save (File > Recover Unsaved Work).
+pub(crate) fn offer_heading(o: &recovery::Offer) -> String {
+    let name = o.found.name();
+    if o.found.copy.superseded {
+        format!("Recover an older copy of {name}, from before a save?")
+    } else {
+        format!("Recover unsaved changes to {name}?")
     }
 }
 
@@ -1806,5 +1864,37 @@ mod tests {
             !recovery::in_use_elsewhere(&moved, Some(&other)),
             "a new project"
         );
+    }
+
+    /// Review: Replay stopped autosave, though it never touches the project: unsaved changes
+    /// were not copied while it was on. And an idle window is told when to wake for the copy.
+    #[test]
+    fn unsaved_changes_are_copied_during_replay_too() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        app.core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        app.core.replay = Some(crate::ReplayState {
+            pos: 0,
+            playing: false,
+            speed: 1.0,
+            last_tick: 0.0,
+            graph: tir_core::Graph::new(),
+        });
+        app.now = 1.0e6;
+        assert!(
+            app.tick_autosave().is_some(),
+            "a copy being written needs frames"
+        );
+        assert_eq!(app.autosave.wait(), None);
+        assert!(
+            recovery::copies(None)
+                .iter()
+                .any(|c| c.session == app.session.id()),
+            "copied during Replay"
+        );
+        assert_eq!(app.tick_autosave(), None, "written: nothing due");
+        app.core.replay = None;
+        recovery::remove_own(None, &app.session).unwrap();
     }
 }
