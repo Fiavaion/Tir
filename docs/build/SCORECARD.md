@@ -66,3 +66,36 @@
 | Final merge + CI (1 Nov) | self | | low | merged to main; totals in STATUS.md | |
 
 **Debrief.** Lead kept the crash diagnosis, the AI plan and the grid fix; implement agents built each slice and verify reviewed each. Verify kept finding real defects, including one the agent's own fix introduced (wrong grid size), so keep a mutant check on coordinate fixes. Never trust an agent's summed test count; re-read the log. No Fable calls.
+
+## 4–5 Nov 2026 MVP night 1 (CEM, Opus 5.5 high lead)
+
+| task | handled_by | why | effort | outcome | notes |
+|---|---|---|---|---|---|
+| Questions form, plan, decisions | self | judgement | med | done | 19 questions; owner answered before bed |
+| Research (5 personas) | delegated-research, Sonnet, med ×5 | reading-heavy, parallel | — | done | one earlier research agent answered from memory; lead re-ran web searches |
+| Audit (7 areas + UI pass 2) | delegated-scan-sonnet ×7 | rubric scans | — | done | Sonnet passes were shallow (skipped files); pass 2 needed for UI |
+| Schema metadata (sections, levels, soft range, conditions, File kind) | self | shapes the details panel | med | passed; 1 clippy fix | |
+| Audit fixes ×9 slices | delegated-implement, Opus/Sonnet | disjoint files, parallel worktrees | — | all merged | lead routed cross-slice follow-ups; merges mostly clean |
+| Details panel + menus | delegated-implement, Opus | big UI slice, spec by lead | — | passed; 3 follow-ups | label-text merge marker rejected → explicit field |
+| Play here | delegated-implement, Opus | bounded, research-backed | — | passed; 1 follow-up round | 3.7–4.2 ms frame at 1080p |
+| Foliage nodes + export | delegated-implement, Opus | new module | — | passed; 1 follow-up | yaw sign corrected by the UE live test |
+| UE plugin (3 slices) | delegated-implement, Opus | needed UE runs, probe projects only | — | passed | owner's editor never touched |
+| Straight rivers (graded floors, mesh routing, round 3) | delegated-implement, Opus | long simulation work | — | passed; river_guide 25 → 0 failing | |
+| Phase-gate reviews | delegated-verify, Opus high ×7 | fresh eyes on data safety | — | 5 FAIL → fixed; final PASS WITH FIXES → fixed | recovery needed a redesign (ownership model) after 4 patch rounds |
+| Parallel test hang | delegated-implement, Opus | debugging | — | root cause: NVIDIA driver vs concurrent devices; shared device + watchdog | second cause: wgpu `std` feature |
+| Scene re-baseline + Table Mountain + Strata ripples | delegated-implement, Sonnet | rendering/inspection | — | done | thumbnail tool made cross-platform |
+
+**Debrief.**
+1. **Self vs delegated:** about 10% self (schema, all routing and merges, decisions, notes), 90% delegated. That was right for throughput: up to 10 parallel worktrees. In hindsight, the lead should have prescribed the recovery ownership model on the first failed review, not after four patch rounds.
+2. **Hardest parts:** the recovery data-safety design (now confident: ownership + liveness locks, reviewed); merging about 20 branches without breakage (confident: workspace check plus targeted tests after each); deciding which "owner questions" were really engineering calls (moderate).
+3. **Corrections:**
+   - Recovery: 6 review rounds.
+   - Lesson take-back: 3 rounds.
+   - Details-panel merge marker: label text → field.
+   - One commit pushed with a clippy error, fixed straight away (pipe masked the exit code).
+4. **Friction:**
+   - The owner's own UE editor loaded the CPU all night, so timings were inflated.
+   - The missing .NET SDK.
+   - Python on Windows wrote CRLF.
+   - Bash heredocs with apostrophes failed in the tool.
+5. **Routing flag:** none above the ceiling; verify on Opus high, others on Opus/Sonnet medium.
