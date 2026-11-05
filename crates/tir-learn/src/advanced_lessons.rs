@@ -157,9 +157,14 @@ mod tests {
             let p = build_advanced_lesson(l.slug, dir.path()).unwrap();
             assert_eq!(p.meta.name, l.name, "{}", l.slug);
             let lessons = crate::load_lessons(&p).unwrap();
-            assert_eq!(lessons.len(), 1, "{}", l.slug);
-            assert!(lessons[0].1.advanced, "{}", l.slug);
-            crate::check_lesson(&p, &lessons[0].1, &reg).unwrap();
+            assert!(!lessons.is_empty(), "{}: no lesson", l.slug);
+            // Every lesson of the project, not only the first: each must be advanced and every
+            // one of its steps completable.
+            for (name, lesson) in &lessons {
+                assert!(lesson.advanced, "{}: {name}", l.slug);
+                crate::check_lesson(&p, lesson, &reg)
+                    .unwrap_or_else(|e| panic!("{}: {name}: {e:#}", l.slug));
+            }
         }
     }
 }

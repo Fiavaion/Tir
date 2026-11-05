@@ -69,6 +69,7 @@ impl Embedder for OllamaEmbedder {
         let v: serde_json::Value = ureq::post(&url)
             .config()
             .timeout_global(Some(std::time::Duration::from_secs(120)))
+            .max_redirects(0)
             .build()
             .send_json(&body)
             .with_context(|| format!("no embeddings from Ollama at {url}"))?

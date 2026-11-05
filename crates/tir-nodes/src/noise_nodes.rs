@@ -82,6 +82,11 @@ fn generate(
     }))])
 }
 
+/// The most detail layers a noise node adds; a graph edited by hand cannot ask for more.
+const MAX_FRACTAL_OCTAVES: i32 = 12;
+/// The most layers of finer swirls a Warp adds.
+const MAX_WARP_OCTAVES: i32 = 8;
+
 fn fractal_params(s: NodeSchema) -> NodeSchema {
     s.param(
         ParamSchema::float(
@@ -113,7 +118,7 @@ fn fractal_params(s: NodeSchema) -> NodeSchema {
         "Detail",
         "How many layers of finer detail are added.",
         1,
-        12,
+        MAX_FRACTAL_OCTAVES,
         7,
     ))
     .param(
@@ -143,7 +148,7 @@ fn fractal_params(s: NodeSchema) -> NodeSchema {
 
 fn fractal(p: &Params) -> Fractal {
     Fractal {
-        octaves: p_i32(p, "octaves").max(1) as u32,
+        octaves: p_i32(p, "octaves").clamp(1, MAX_FRACTAL_OCTAVES) as u32,
         lacunarity: p_f32(p, "lacunarity"),
         gain: p_f32(p, "roughness"),
         seed: p_seed(p, "seed"),
@@ -367,7 +372,7 @@ node!(
         "Detail",
         "How many layers of finer swirls.",
         1,
-        8,
+        MAX_WARP_OCTAVES,
         3
     ))
     .param(ParamSchema::seed("seed"))
@@ -389,7 +394,7 @@ node!(
             p_seed(p, "seed"),
         );
         let f = Fractal {
-            octaves: p_i32(p, "octaves").max(1) as u32,
+            octaves: p_i32(p, "octaves").clamp(1, MAX_WARP_OCTAVES) as u32,
             lacunarity: 2.0,
             gain: 0.5,
             seed,
@@ -456,6 +461,30 @@ mod tests {
             lo >= 0.0 && hi <= 800.0 && hi - lo > 200.0,
             "range {lo}..{hi}"
         );
+    }
+
+    #[test]
+    fn a_hand_edited_huge_octave_count_is_held_to_the_schema_maximum() {
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 16,
+            h: 16,
+            extent: Extent::square(5000.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let cook = |octaves: i32| {
+            let mut p = FractalNoise.schema().default_params();
+            p.insert("octaves".into(), tir_core::ParamValue::Int(octaves));
+            FractalNoise.cook(&ctx, &[], &p).unwrap()[0]
+                .field()
+                .unwrap()
+                .data
+                .clone()
+        };
+        assert_eq!(cook(i32::MAX), cook(MAX_FRACTAL_OCTAVES));
+        assert_eq!(cook(-5), cook(1));
     }
 
     use crate::direction::testing::{anisotropy, turning, uniform, worst_step};

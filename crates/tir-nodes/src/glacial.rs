@@ -532,7 +532,7 @@ node!(
     NodeSchema::new(
         GLACIAL_CARVE,
         "Glacial Carve",
-        "Simulate",
+        "Modify",
         "Carves the U-shaped troughs glaciers leave: along paths you give it, or, with none, down the valleys above a chosen height."
     )
     .synonyms(&[
@@ -616,7 +616,7 @@ node!(
     .param(ParamSchema::boolean(
         "hanging",
         "Hanging valleys",
-        "Side valleys are cut shallower than the main trough, so they end high on its wall.",
+        "Side valleys are cut shallower than the main trough, so they end high on its wall. Only for valleys found on their own: with centre lines drawn, every line is cut full depth.",
         true
     ))
     .param(ParamSchema::seed_with("seed", "Where the floor basins lie and how valleys drain across flats.", 1)),

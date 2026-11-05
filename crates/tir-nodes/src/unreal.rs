@@ -59,14 +59,14 @@ node!(
     NodeSchema::new(
         "unreal_landscape_in",
         "Unreal Landscape In",
-        "Shapes",
+        "Input",
         "The landscape as it is in Unreal right now (after Pull in the Send to Unreal window), stretched over this project's extent, in metres. Sculpt there, erode here, send it back on its own layer."
     )
     .synonyms(&["unreal", "ue", "landscape", "pull", "import", "read back", "sculpt"])
     .output(PinSchema::new("height", DataKind::Height))
     .param(ParamSchema::text(
         "layer",
-        "Bridge",
+        "Edit layer",
         "Which bridge folder to read (the edit layer name used when sending).",
         "Tir"
     ).key()),
@@ -74,7 +74,10 @@ node!(
         let layer = p_str(p, "layer");
         let dir = tir_ue::bridge_dir(if layer.is_empty() { "Tir" } else { layer });
         if !dir.join("pull").join("landscape.json").exists() {
-            return Ok(vec![height(Field::new(ctx.w, ctx.h, ctx.extent))]);
+            return Err(CookError::Node(format!(
+                "Unreal Landscape In: Pull from Unreal first. Open Send to Unreal and press Pull, then this node reads the landscape (edit layer `{}`).",
+                if layer.is_empty() { "Tir" } else { layer }
+            )));
         }
         let src = decode_pull(&dir)
             .map_err(|e| CookError::Node(format!("Unreal Landscape In: {e}")))?;
@@ -92,7 +95,7 @@ mod tests {
     use tir_core::{CancelToken, Extent};
 
     #[test]
-    fn without_a_pull_the_node_is_flat_and_registered() {
+    fn without_a_pull_the_node_asks_for_one_and_is_registered() {
         let dir = std::env::temp_dir().join(format!("tir-no-pull-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // SAFETY: tests in this module are the only readers of this variable.
@@ -106,11 +109,10 @@ mod tests {
             backend: None,
             project_dir: None,
         };
-        let out = UnrealLandscapeIn
+        let err = UnrealLandscapeIn
             .cook(&ctx, &[], &UnrealLandscapeIn.schema().default_params())
-            .unwrap();
-        let f = out[0].field().unwrap();
-        assert!(f.data.iter().all(|&v| v == 0.0));
+            .unwrap_err();
+        assert!(err.to_string().contains("Pull from Unreal first"), "{err}");
         let reg = crate::registry();
         let s = reg.schema("unreal_landscape_in").expect("registered");
         assert!(!s.help.is_empty() && !s.synonyms.is_empty());

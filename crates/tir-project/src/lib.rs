@@ -225,40 +225,83 @@ impl From<&Graph> for GraphDoc {
     }
 }
 
-/// Parse a `graph.toml` string into a graph (used for the compiled-in Scenes).
+/// Parse a `graph.toml` string into a graph (used for the compiled-in Scenes, which are
+/// trusted). Anything dropped on the way is ignored; see [`graph_from_toml_with_warnings`].
 pub fn graph_from_toml(text: &str) -> Result<Graph> {
-    let doc: GraphDoc = toml::from_str(text).context("graph.toml")?;
-    Ok(doc.into())
+    Ok(graph_from_toml_with_warnings(text)?.0)
 }
 
-impl From<GraphDoc> for Graph {
-    fn from(d: GraphDoc) -> Self {
-        let mut g = Graph {
-            next_id: d.next_id.max(1),
-            output: d.output,
-            ..Default::default()
-        };
-        for n in d.nodes {
-            g.insert_node(n);
+/// Parse a `graph.toml` string, with a plain-language line for everything that was dropped or
+/// replaced to make the graph valid (a wire to a missing node, a node id used twice, ...).
+pub fn graph_from_toml_with_warnings(text: &str) -> Result<(Graph, Vec<String>)> {
+    let doc: GraphDoc = toml::from_str(text).context("graph.toml")?;
+    Ok(graph_from_doc(doc))
+}
+
+/// Build the graph from its file form, repairing what cannot be kept. Every repair is returned
+/// as a warning so a damaged file never loses work silently.
+fn graph_from_doc(d: GraphDoc) -> (Graph, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut g = Graph {
+        next_id: d.next_id.max(1),
+        output: d.output,
+        ..Default::default()
+    };
+    for n in d.nodes {
+        let id = n.id;
+        if g.nodes.contains_key(&id) {
+            warnings.push(format!(
+                "graph.toml: node {} appears more than once; the last copy was kept",
+                id.0
+            ));
         }
-        for w in d.wires {
-            // Drop wires that reference missing nodes, double-connect an input or form a cycle.
-            let _ = g.connect(w.from, w.to);
-        }
-        // Drop references to missing nodes or groups, and members already in another group.
-        let ids: std::collections::BTreeSet<_> = d.groups.iter().map(|gr| gr.id).collect();
-        let mut claimed = std::collections::BTreeSet::new();
-        for mut gr in d.groups {
-            gr.members
-                .retain(|n| g.nodes.contains_key(n) && claimed.insert(*n));
-            gr.parent = gr.parent.filter(|p| ids.contains(p) && *p != gr.id);
-            for pin in [&mut gr.entry, &mut gr.exit] {
-                *pin = pin.filter(|p| g.nodes.contains_key(&p.node));
-            }
-            g.groups.insert(gr.id, gr);
-        }
-        g
+        g.insert_node(n);
     }
+    for w in d.wires {
+        // Drop wires that reference missing nodes, double-connect an input or form a cycle.
+        if let Err(e) = g.connect(w.from, w.to) {
+            warnings.push(format!(
+                "graph.toml: the wire from node {} to node {} (input {}) was dropped: {e}",
+                w.from.node.0, w.to.node.0, w.to.pin
+            ));
+        }
+    }
+    if let Some(out) = g.output
+        && !g.nodes.contains_key(&out)
+    {
+        warnings.push(format!(
+            "graph.toml: the output node {} does not exist",
+            out.0
+        ));
+    }
+    // Drop references to missing nodes or groups, and members already in another group.
+    let ids: std::collections::BTreeSet<_> = d.groups.iter().map(|gr| gr.id).collect();
+    let mut claimed = std::collections::BTreeSet::new();
+    for mut gr in d.groups {
+        let before = gr.members.len();
+        gr.members
+            .retain(|n| g.nodes.contains_key(n) && claimed.insert(*n));
+        if gr.members.len() != before {
+            warnings.push(format!(
+                "graph.toml: group {} lost {} member(s) that are missing or already in another group",
+                gr.id.0,
+                before - gr.members.len()
+            ));
+        }
+        let parent = gr.parent;
+        gr.parent = gr.parent.filter(|p| ids.contains(p) && *p != gr.id);
+        if gr.parent != parent {
+            warnings.push(format!(
+                "graph.toml: group {} was inside a group that does not exist, so it was moved out",
+                gr.id.0
+            ));
+        }
+        for pin in [&mut gr.entry, &mut gr.exit] {
+            *pin = pin.filter(|p| g.nodes.contains_key(&p.node));
+        }
+        g.groups.insert(gr.id, gr);
+    }
+    (g, warnings)
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -291,7 +334,34 @@ pub struct Project {
     /// Why `materials.toml` could not be read at load. The project opens without a material,
     /// and saving leaves the file alone until a new material replaces it.
     pub materials_error: Option<String>,
+    /// Why `promoted.toml` could not be read at load. The project opens without sliders, and
+    /// saving leaves the file alone until sliders are added again.
+    pub promoted_error: Option<String>,
     pub history: History,
+    /// Plain-language notes about what `load` had to repair or leave out: wires dropped from
+    /// a damaged `graph.toml`, a node id used twice, `history.jsonl` lines that could not be
+    /// read. Empty for a healthy project and for one made in memory. The UI shows these when a
+    /// project opens (and may clear the list once shown); `save` writes the damaged originals
+    /// to `<file>.damaged` first, so the repair never destroys what was on disk.
+    pub load_warnings: Vec<String>,
+    /// Bookkeeping `load` hands to `save`; not for callers (build with `..Default::default()`).
+    pub keep: LoadKeep,
+}
+
+/// What `Project::load` leaves for `Project::save`. Opaque on purpose, so `Project` can still
+/// be built with `..Default::default()` outside this crate.
+#[derive(Clone, Debug, Default)]
+pub struct LoadKeep {
+    /// How long the loaded history already ran, in seconds: new entries are timed from
+    /// zero in memory and offset by this when saved, so `t` keeps rising across reopens.
+    history_base_t: f64,
+    /// Log entries below this index already carry their final `t`.
+    history_t_fixed: usize,
+    /// Originals of files `load` repaired, as `(file name, bytes)`; written beside the project
+    /// as `<name>.damaged` by the next save in place.
+    damaged_originals: Vec<(&'static str, Vec<u8>)>,
+    /// `history.jsonl` could not be read at all; saving leaves the file alone.
+    history_unreadable: bool,
 }
 
 /// Parse a `materials.toml` string; a file with no layers reads as no material.
@@ -339,38 +409,83 @@ impl Project {
         Ok(s)
     }
 
-    /// Write every file. Creates the folder (and `assets/`, `lessons/`, `.gitignore`) if needed.
-    pub fn save(&mut self, dir: &Path) -> Result<()> {
-        std::fs::create_dir_all(dir.join("assets"))?;
-        std::fs::create_dir_all(dir.join("lessons"))?;
-        std::fs::create_dir_all(dir.join("cache"))?;
-        let gi = dir.join(".gitignore");
-        if !gi.exists() {
-            std::fs::write(&gi, "cache/\n")?;
+    /// Give log entries added since the last save the time they would have had had the project
+    /// never been closed: `t` counts from when the project was created, but a reopened
+    /// history times new entries from zero.
+    fn fix_history_times(&mut self) {
+        for e in self.history.log.iter_mut().skip(self.keep.history_t_fixed) {
+            e.t += self.keep.history_base_t;
         }
+        self.keep.history_t_fixed = self.history.log.len();
+    }
+
+    /// Write every file. Creates the folder (and `assets/`, `lessons/`, `.gitignore`) if needed.
+    ///
+    /// Every text is serialised before the first byte is written, and each file is written
+    /// to a temporary name in the same folder, flushed and renamed over the old one
+    /// ([`tir_io::write_atomic`]), so a failure at any point leaves each file either entirely
+    /// old or entirely new. `project.toml` goes last: it is the file that marks a folder as a
+    /// project.
+    pub fn save(&mut self, dir: &Path) -> Result<()> {
         self.meta.format = FORMAT_VERSION;
         // Brushes of nodes since removed (an undo that brings one back gives it a new brush).
         let nodes = &self.graph.nodes;
         self.meta
             .brushes
             .retain(|k, _| k.parse().is_ok_and(|id| nodes.contains_key(&NodeId(id))));
-        std::fs::write(dir.join("project.toml"), self.project_toml()?)?;
-        std::fs::write(dir.join("graph.toml"), self.graph_toml()?)?;
-        std::fs::write(dir.join("promoted.toml"), self.promoted_toml()?)?;
-        std::fs::write(dir.join("history.jsonl"), self.history_jsonl()?)?;
+        self.fix_history_times();
+        let in_place = self.dir.as_deref() == Some(dir);
+        let project = self.project_toml()?;
+        let graph = self.graph_toml()?;
+        let promoted = self.promoted_toml()?;
+        let history = self.history_jsonl()?;
+        let materials = self.materials.as_ref().map(materials_to_toml).transpose()?;
+
+        std::fs::create_dir_all(dir.join("assets"))?;
+        std::fs::create_dir_all(dir.join("lessons"))?;
+        std::fs::create_dir_all(dir.join("cache"))?;
+        let gi = dir.join(".gitignore");
+        if !gi.exists() {
+            tir_io::write_atomic(&gi, b"cache/\n")?;
+        }
+        // What load repaired is kept beside the project before the repair is saved over it.
+        if in_place {
+            for (name, bytes) in &self.keep.damaged_originals {
+                let to = dir.join(format!("{name}.damaged"));
+                if !to.exists() {
+                    tir_io::write_atomic(&to, bytes)?;
+                }
+            }
+            self.keep.damaged_originals.clear();
+        }
+        if let Some(m) = &self.materials {
+            starter::install(dir, m)?;
+        }
+        // A promoted.toml that could not be read is kept for the student to fix, until
+        // sliders are added again.
+        if !(in_place && self.promoted_error.is_some() && self.promoted.is_empty()) {
+            tir_io::write_atomic(&dir.join("promoted.toml"), promoted.as_bytes())?;
+            self.promoted_error = None;
+        }
+        // Likewise a history.jsonl that could not be read at all.
+        if !(in_place && self.keep.history_unreadable) {
+            tir_io::write_atomic(&dir.join("history.jsonl"), history.as_bytes())?;
+            self.keep.history_unreadable = false;
+        }
+        tir_io::write_atomic(&dir.join("graph.toml"), graph.as_bytes())?;
         let mat = dir.join("materials.toml");
-        match &self.materials {
-            Some(m) => {
-                std::fs::write(&mat, materials_to_toml(m)?)?;
-                starter::install(dir, m)?;
+        match &materials {
+            Some(text) => {
+                tir_io::write_atomic(&mat, text.as_bytes())?;
                 self.materials_error = None;
             }
             // A file that could not be read is kept for the student to fix.
-            None if self.materials_error.is_some() && self.dir.as_deref() == Some(dir) => {}
+            None if self.materials_error.is_some() && in_place => {}
             // Removing the material removes its file; the textures stay in materials/.
             None if mat.exists() => std::fs::remove_file(&mat)?,
             None => {}
         }
+        tir_io::write_atomic(&dir.join("project.toml"), project.as_bytes())?;
         self.dir = Some(dir.to_path_buf());
         Ok(())
     }
@@ -380,13 +495,31 @@ impl Project {
             .with_context(|| format!("reading {}", dir.join("project.toml").display()))?;
         let mut meta: ProjectMeta = toml::from_str(&meta_s).context("project.toml")?;
         migrate(&mut meta)?;
-        let graph: GraphDoc =
-            toml::from_str(&std::fs::read_to_string(dir.join("graph.toml")).context("graph.toml")?)
-                .context("graph.toml")?;
-        let promoted: PromotedDoc = match std::fs::read_to_string(dir.join("promoted.toml")) {
-            Ok(s) => toml::from_str(&s).context("promoted.toml")?,
-            Err(_) => PromotedDoc::default(),
+        let graph_s = std::fs::read_to_string(dir.join("graph.toml")).context("graph.toml")?;
+        let graph: GraphDoc = toml::from_str(&graph_s).context("graph.toml")?;
+        let mut load_warnings = Vec::new();
+        let mut damaged_originals: Vec<(&'static str, Vec<u8>)> = Vec::new();
+        // A broken promoted.toml must not lock the student out of their terrain either: the
+        // project opens without sliders and the file stays as it is.
+        let (promoted, promoted_error) = match std::fs::read_to_string(dir.join("promoted.toml")) {
+            Ok(s) => match toml::from_str::<PromotedDoc>(&s) {
+                Ok(doc) => (doc, None),
+                Err(e) => (
+                    PromotedDoc::default(),
+                    Some(format!(
+                        "{:#}",
+                        anyhow::Error::new(e).context("promoted.toml")
+                    )),
+                ),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (PromotedDoc::default(), None),
+            Err(e) => (PromotedDoc::default(), Some(format!("promoted.toml: {e}"))),
         };
+        if let Some(e) = &promoted_error {
+            load_warnings.push(format!(
+                "The sliders could not be read, so the project opened without them (the file is kept): {e}"
+            ));
+        }
         // A broken material must not lock the student out of their terrain.
         let (materials, materials_error) = match std::fs::read_to_string(dir.join("materials.toml"))
             .map(|s| materials_from_toml(&s))
@@ -398,18 +531,53 @@ impl Project {
         };
         // Params saved by an older Tír take their current names here, so the panel, sliders,
         // lessons and undo all see them (cooking migrates too, for graphs built in memory).
-        let mut graph: Graph = graph.into();
+        let (mut graph, graph_warnings) = graph_from_doc(graph);
+        if !graph_warnings.is_empty() {
+            damaged_originals.push(("graph.toml", graph_s.into_bytes()));
+            load_warnings.extend(graph_warnings);
+        }
         let mut promoted = promoted.sliders;
         tir_core::migrate::project(&mut graph, &mut promoted);
         let mut history = History::new();
-        if let Ok(s) = std::fs::read_to_string(dir.join("history.jsonl")) {
-            // A torn or hand-edited line must not lock the student out of their project.
-            for line in s.lines().filter(|l| !l.trim().is_empty()) {
-                if let Ok(e) = serde_json::from_str::<LogEntry>(line) {
-                    history.log.push(e);
+        let mut history_base_t = 0.0f64;
+        let mut history_unreadable = false;
+        match std::fs::read(dir.join("history.jsonl")) {
+            Ok(bytes) => {
+                // A torn or hand-edited line must not lock the student out of their project.
+                // The log is a sequence of steps, so only the lines before the first bad one
+                // are kept: a log with a hole replays to a different graph.
+                let text = String::from_utf8_lossy(&bytes);
+                let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+                for (i, line) in lines.iter().enumerate() {
+                    match serde_json::from_str::<LogEntry>(line) {
+                        Ok(e) => history.log.push(e),
+                        Err(e) => {
+                            load_warnings.push(format!(
+                                "history.jsonl: line {} could not be read ({e}), so it and the {} line(s) after it were left out of the history",
+                                i + 1,
+                                lines.len() - i - 1
+                            ));
+                            damaged_originals.push(("history.jsonl", bytes.clone()));
+                            break;
+                        }
+                    }
                 }
+                history_base_t = history
+                    .log
+                    .iter()
+                    .map(|e| e.t)
+                    .filter(|t| t.is_finite())
+                    .fold(0.0, f64::max);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                history_unreadable = true;
+                load_warnings.push(format!(
+                    "history.jsonl could not be read, so the history starts empty (the file is kept): {e}"
+                ));
             }
         }
+        let history_t_fixed = history.log.len();
         Ok(Project {
             dir: Some(dir.to_path_buf()),
             meta,
@@ -417,7 +585,15 @@ impl Project {
             promoted,
             materials,
             materials_error,
+            promoted_error,
             history,
+            load_warnings,
+            keep: LoadKeep {
+                history_base_t,
+                history_t_fixed,
+                damaged_originals,
+                history_unreadable,
+            },
         })
     }
 
@@ -921,20 +1097,235 @@ points = "5,5"
     }
 
     #[test]
-    fn bad_history_lines_are_skipped() {
+    fn history_keeps_the_lines_before_the_first_bad_one_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = sample();
         p.save(dir.path()).unwrap();
+        assert!(p.load_warnings.is_empty());
         let good = std::fs::read_to_string(dir.path().join("history.jsonl")).unwrap();
         let n = p.history.log.len();
-        assert!(n > 0);
-        std::fs::write(
-            dir.path().join("history.jsonl"),
-            format!("{{not json\n{good}\n{{\"half\": \n"),
-        )
-        .unwrap();
+        assert!(n >= 2);
+        // A torn last line: everything before it is kept.
+        let torn = format!("{good}{{\"half\": \n");
+        std::fs::write(dir.path().join("history.jsonl"), &torn).unwrap();
         let q = Project::load(dir.path()).unwrap();
         assert_eq!(q.history.log.len(), n);
+        assert_eq!(q.load_warnings.len(), 1, "{:?}", q.load_warnings);
+        assert!(q.load_warnings[0].contains("history.jsonl"));
+        // A hole in the middle: the log stops there, as a replay of a log with a hole would
+        // build a different graph.
+        let mut lines: Vec<&str> = good.lines().collect();
+        lines.insert(1, "{not json");
+        std::fs::write(dir.path().join("history.jsonl"), lines.join("\n")).unwrap();
+        let mut q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.history.log.len(), 1);
+        assert!(
+            q.load_warnings[0].contains("line 2"),
+            "{:?}",
+            q.load_warnings
+        );
+        assert!(History::replay(&q.history.log, None).is_ok());
+        // Saving keeps the damaged original beside the project, once.
+        q.save(dir.path()).unwrap();
+        let kept = std::fs::read_to_string(dir.path().join("history.jsonl.damaged")).unwrap();
+        assert!(kept.contains("{not json"));
+        let healthy = Project::load(dir.path()).unwrap();
+        assert!(healthy.load_warnings.is_empty());
+        assert_eq!(healthy.history.log.len(), 1);
+    }
+
+    #[test]
+    fn history_time_keeps_rising_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        // An earlier session ran for an hour.
+        for (i, e) in p.history.log.iter_mut().enumerate() {
+            e.t = 3600.0 + i as f64;
+        }
+        let before = p.history.log.len();
+        let last_t = p.history.log.last().unwrap().t;
+        p.save(dir.path()).unwrap();
+        let mut q = Project::load(dir.path()).unwrap();
+        for _ in 0..2 {
+            // Two saves: entries are offset once, not once per save.
+            let n = q.graph.next_id;
+            let node = Node {
+                id: NodeId(n),
+                type_id: "fractal_noise".into(),
+                params: Params::new(),
+                pos: [0.0, 0.0],
+                bypass: false,
+                note: String::new(),
+                locked: false,
+                frozen: false,
+            };
+            q.graph.next_id = n + 1;
+            q.history
+                .apply(&mut q.graph, Action::AddNode { node })
+                .unwrap();
+            q.save(dir.path()).unwrap();
+        }
+        let r = Project::load(dir.path()).unwrap();
+        assert_eq!(r.history.log.len(), before + 2);
+        assert!(
+            r.history.log.windows(2).all(|w| w[0].t <= w[1].t),
+            "{:?}",
+            r.history.log.iter().map(|e| e.t).collect::<Vec<_>>()
+        );
+        assert!(r.history.log[before].t >= last_t);
+        assert!(r.history.log[before + 1].t < last_t + 60.0);
+    }
+
+    #[test]
+    fn an_unreadable_history_file_is_kept_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.save(dir.path()).unwrap();
+        // A folder where the file should be: reading fails with something other than NotFound.
+        std::fs::remove_file(dir.path().join("history.jsonl")).unwrap();
+        std::fs::create_dir(dir.path().join("history.jsonl")).unwrap();
+        let mut q = Project::load(dir.path()).unwrap();
+        assert!(q.history.log.is_empty());
+        assert!(q.load_warnings[0].contains("history.jsonl"));
+        q.save(dir.path()).unwrap();
+        assert!(dir.path().join("history.jsonl").is_dir());
+    }
+
+    #[test]
+    fn a_broken_promoted_file_does_not_stop_the_project_or_get_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.promoted.push(Promoted {
+            node: NodeId(1),
+            param: "height".into(),
+            label: "Height".into(),
+            min: 0.0,
+            max: 1000.0,
+            unit: Unit::Metres,
+            help: String::new(),
+            section: None,
+        });
+        p.save(dir.path()).unwrap();
+        std::fs::write(dir.path().join("promoted.toml"), "sliders = [ {{{ nope").unwrap();
+        let mut q = Project::load(dir.path()).unwrap();
+        assert!(q.promoted.is_empty());
+        let err = q.promoted_error.clone().unwrap();
+        assert!(err.contains("promoted.toml"), "{err}");
+        assert!(q.load_warnings.iter().any(|w| w.contains("sliders")));
+        q.save(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("promoted.toml")).unwrap(),
+            "sliders = [ {{{ nope"
+        );
+        // Adding sliders again replaces the broken file and clears the error.
+        q.promoted = p.promoted.clone();
+        q.save(dir.path()).unwrap();
+        assert!(q.promoted_error.is_none());
+        let r = Project::load(dir.path()).unwrap();
+        assert_eq!(r.promoted, p.promoted);
+        assert!(r.promoted_error.is_none() && r.load_warnings.is_empty());
+        // A missing file is simply no sliders, with no error.
+        std::fs::remove_file(dir.path().join("promoted.toml")).unwrap();
+        let s = Project::load(dir.path()).unwrap();
+        assert!(s.promoted.is_empty() && s.promoted_error.is_none());
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_old_files_whole_and_no_temporaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.save(dir.path()).unwrap();
+        let before = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        let project_before = std::fs::read_to_string(dir.path().join("project.toml")).unwrap();
+        // The student adds a node, but the disk refuses the history file.
+        std::fs::remove_file(dir.path().join("history.jsonl")).unwrap();
+        std::fs::create_dir(dir.path().join("history.jsonl")).unwrap();
+        std::fs::create_dir(dir.path().join("history.jsonl").join("x")).unwrap();
+        p.meta.name = "Renamed".into();
+        let n = p.graph.alloc_id();
+        p.history
+            .apply(
+                &mut p.graph,
+                Action::AddNode {
+                    node: Node {
+                        id: n,
+                        type_id: "terrace".into(),
+                        params: Params::new(),
+                        pos: [0.0, 0.0],
+                        bypass: false,
+                        note: String::new(),
+                        locked: false,
+                        frozen: false,
+                    },
+                },
+            )
+            .unwrap();
+        // history_unreadable is false here (it is a fresh in-memory project), so the write is
+        // attempted and fails.
+        assert!(p.save(dir.path()).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("project.toml")).unwrap(),
+            project_before
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("graph.toml")).unwrap(),
+            before
+        );
+        let stray: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(stray.is_empty(), "{stray:?}");
+    }
+
+    #[test]
+    fn a_damaged_graph_opens_with_warnings_and_keeps_its_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.save(dir.path()).unwrap();
+        let g = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        // A wire to a node that is not there, and node 2 written twice.
+        let node2 = g
+            .split("[[nodes]]")
+            .nth(2)
+            .unwrap()
+            .split("[[wires]]")
+            .next();
+        let g = g.replacen(
+            "[[wires]]",
+            &format!(
+                "[[nodes]]{}[[wires]]\nfrom = {{ node = 99, pin = 0 }}\nto = {{ node = 2, pin = 0 }}\n\n[[wires]]",
+                node2.unwrap()
+            ),
+            1,
+        );
+        std::fs::write(dir.path().join("graph.toml"), &g).unwrap();
+        let mut q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.load_warnings.len(), 2, "{:?}", q.load_warnings);
+        assert!(q.load_warnings.iter().any(|w| w.contains("node 2 appears")));
+        assert!(q.load_warnings.iter().any(|w| w.contains("node 99")));
+        // The repair is not saved over the only copy of the damaged file.
+        q.save(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("graph.toml.damaged")).unwrap(),
+            g
+        );
+        let r = Project::load(dir.path()).unwrap();
+        assert!(r.load_warnings.is_empty());
+        // A healthy project has no warnings and no .damaged files.
+        let healthy = tempfile::tempdir().unwrap();
+        sample().save(healthy.path()).unwrap();
+        assert!(
+            Project::load(healthy.path())
+                .unwrap()
+                .load_warnings
+                .is_empty()
+        );
+        assert!(!healthy.path().join("graph.toml.damaged").exists());
+        // The text parser reports the same repairs.
+        let (_, w) = graph_from_toml_with_warnings(&g).unwrap();
+        assert_eq!(w.len(), 2);
     }
 
     #[test]

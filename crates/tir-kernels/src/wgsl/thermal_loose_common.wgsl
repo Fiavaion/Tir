@@ -4,8 +4,6 @@ struct P { w: u32, h: u32, talus: f32, rate: f32, cliff: f32, _p0: u32, _p1: u32
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> hin: array<f32>;
 
-const DX = array<i32, 8>(1, -1, 0, 0, 1, -1, 1, -1);
-const DY = array<i32, 8>(0, 0, 1, -1, 1, 1, -1, -1);
 const WK = array<f32, 8>(0.2, 0.2, 0.2, 0.2, 0.05, 0.05, 0.05, 0.05);
 
 fn at(x: i32, y: i32) -> f32 {
@@ -33,7 +31,7 @@ fn excess_share(x: i32, y: i32) -> f32 {
 }
 
 fn edge_dist(k: i32) -> f32 {
-    if (DX[k] != 0 && DY[k] != 0) { return 1.41421354; }
+    if (D8_DX[k] != 0 && D8_DY[k] != 0) { return 1.41421354; }
     return 1.0;
 }
 

@@ -1,12 +1,5 @@
 // Virtual-pipes hydraulic erosion (Mei et al. 2007), pass 3 of 4: erosion and deposition.
-// Mirrors tir_nodes::simulate::hydraulic::PipeState::step. Metres and seconds.
-struct P {
-    w: u32, h: u32, dt: f32, rain: f32,
-    capacity: f32, erosion: f32, deposition: f32, evaporation: f32,
-    min_tilt: f32, has_hardness: u32, cell: f32, pipe: f32,
-    v_max: f32, dry: f32, max_conc: f32, _p1: u32,
-}
-@group(0) @binding(0) var<uniform> p: P;
+// Prefixed by hydraulic_common.wgsl.
 @group(0) @binding(1) var<storage, read> terrain: array<f32>;
 @group(0) @binding(2) var<storage, read> sediment: array<f32>;
 @group(0) @binding(3) var<storage, read> vel: array<vec2<f32>>;
@@ -14,9 +7,6 @@ struct P {
 @group(0) @binding(5) var<storage, read_write> terrain_out: array<f32>;
 @group(0) @binding(6) var<storage, read_write> sediment_out: array<f32>;
 @group(0) @binding(7) var<storage, read> water: array<f32>;
-
-fn inb(x: i32, y: i32) -> bool { return x >= 0 && y >= 0 && x < i32(p.w) && y < i32(p.h); }
-fn at(x: i32, y: i32) -> u32 { return u32(y) * p.w + u32(x); }
 
 @compute @workgroup_size(16, 16, 1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {

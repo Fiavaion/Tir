@@ -207,7 +207,7 @@ node!(
 
 node!(
     SplatMixer,
-    NodeSchema::new("splat_mixer", "Splat Mixer", "Colour", "Mixes up to four masks into paint layers for a game engine, each with its own colour for preview.")
+    NodeSchema::new("splat_mixer", "Splat Mixer", "Colour", "Mixes up to four masks (grass, rock, snow, sand) into paint layers for a game engine, coloured as Surface Colour paints them. Where no mask is set the grass layer fills.")
         .synonyms(&["weightmap", "paint layers", "material", "layers", "unreal"])
         .input(PinSchema::new("height", DataKind::Height))
         .input(PinSchema::optional("grass", DataKind::Mask))
@@ -221,7 +221,7 @@ node!(
         .output(PinSchema::new("sand", DataKind::Mask)),
     |ctx, inputs, p| {
         let base = input_field(inputs, 0, "height")?;
-        let colours = [[0.25, 0.45, 0.18], [0.45, 0.42, 0.40], [0.95, 0.96, 1.0], [0.85, 0.75, 0.50]];
+        let colours = [GRASS_SRGB, ROCK_SRGB, SNOW_SRGB, SAND_SRGB].map(lin);
         let masks: Vec<tir_core::Field> = (1..=4)
             .map(|i| opt_field(inputs, i).map(|f| (**f).clone()).unwrap_or_else(|| tir_core::Field::new(ctx.w, ctx.h, ctx.extent)))
             .collect();
@@ -398,6 +398,162 @@ mod tests {
         assert!(part <= 3 * 64, "{part} part-covered pixels");
     }
 
+    fn cook(
+        node: &dyn NodeImpl,
+        w: u32,
+        e: tir_core::Extent,
+        inputs: &[Option<Value>],
+        p: &Params,
+    ) -> Vec<Value> {
+        let cancel = tir_core::CancelToken::new();
+        let ctx = CookCtx {
+            w,
+            h: w,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        node.cook(&ctx, inputs, p).unwrap()
+    }
+
+    #[test]
+    fn gradient_map_runs_from_the_first_to_the_last_colour_and_carries_the_mask() {
+        let e = tir_core::Extent::square(100.0);
+        let h = Value::Height(Arc::new(tir_core::Field::from_fn(9, 9, e, |x, _| {
+            x as f32 * 100.0
+        })));
+        let mut p = GradientMap.schema().default_params();
+        p.insert(
+            "palette".into(),
+            tir_core::ParamValue::Enum("greyscale".into()),
+        );
+        p.insert("low".into(), tir_core::ParamValue::Float(0.0));
+        p.insert("high".into(), tir_core::ParamValue::Float(800.0));
+        let out = cook(&GradientMap, 9, e, &[Some(h.clone()), None], &p);
+        let Value::Colour(c) = &out[0] else {
+            panic!("colour")
+        };
+        assert_eq!(c.data[0], [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(c.data[8], [1.0, 1.0, 1.0, 1.0]);
+        assert!((c.data[4][0] - 0.5).abs() < 1e-5);
+        // A wired mask becomes the alpha.
+        let m = Value::Mask(Arc::new(tir_core::Field::from_fn(9, 9, e, |_, _| 0.25)));
+        let out = cook(&GradientMap, 9, e, &[Some(h), Some(m)], &p);
+        let Value::Colour(c) = &out[0] else {
+            panic!("colour")
+        };
+        assert!(c.data.iter().all(|px| px[3] == 0.25));
+    }
+
+    #[test]
+    fn hillshade_is_brighter_facing_the_sun_than_away_from_it() {
+        let e = tir_core::Extent::square(1000.0);
+        // Rises towards +x: the slope faces west (away from an eastern sun).
+        let h = Value::Height(Arc::new(tir_core::Field::from_fn(17, 17, e, |x, _| {
+            x as f32 * 30.0
+        })));
+        let mut p = Hillshade.schema().default_params();
+        p.insert("azimuth".into(), tir_core::ParamValue::Float(0.0));
+        let east = cook(
+            &Hillshade,
+            17,
+            e,
+            std::slice::from_ref(&Some(h.clone())),
+            &p,
+        );
+        p.insert("azimuth".into(), tir_core::ParamValue::Float(180.0));
+        let west = cook(&Hillshade, 17, e, &[Some(h)], &p);
+        let at = |v: &[Value]| v[0].field().unwrap().get(8, 8);
+        // The slope rises to the east, so it faces west: a western sun lights it.
+        assert!(
+            at(&west) > at(&east) + 0.2,
+            "{} vs {}",
+            at(&west),
+            at(&east)
+        );
+        assert!(at(&east) >= 0.0 && at(&west) <= 1.0);
+    }
+
+    #[test]
+    fn splat_mixer_weights_sum_to_one_and_use_the_surface_layer_colours() {
+        let e = tir_core::Extent::square(100.0);
+        let n = 8;
+        let field =
+            |v: f32| Value::Mask(Arc::new(tir_core::Field::from_fn(n, n, e, move |_, _| v)));
+        let base = Value::Height(Arc::new(tir_core::Field::new(n, n, e)));
+        // Rock and snow both fully on: each takes half; grass and sand are empty.
+        let out = cook(
+            &SplatMixer,
+            n,
+            e,
+            &[
+                Some(base.clone()),
+                None,
+                Some(field(1.0)),
+                Some(field(1.0)),
+                None,
+            ],
+            &Params::new(),
+        );
+        let w = |i: usize| out[i].field().unwrap().data[0];
+        assert_eq!((w(1), w(2), w(3), w(4)), (0.0, 0.5, 0.5, 0.0));
+        let Value::Colour(c) = &out[0] else {
+            panic!("colour")
+        };
+        let (rock, snow) = (lin(ROCK_SRGB), lin(SNOW_SRGB));
+        for k in 0..3 {
+            assert!((c.data[0][k] - 0.5 * (rock[k] + snow[k])).abs() < 1e-5);
+        }
+        // With no masks the first layer (grass) fills.
+        let out = cook(
+            &SplatMixer,
+            n,
+            e,
+            &[Some(base), None, None, None, None],
+            &Params::new(),
+        );
+        assert_eq!(out[1].field().unwrap().data[0], 1.0);
+        // The output names are the surface model's layers, lower case.
+        let names: Vec<&str> = SplatMixer.schema().outputs[1..]
+            .iter()
+            .map(|o| o.name.as_str())
+            .collect();
+        let layers: Vec<String> = [GRASS, ROCK, SNOW, SAND]
+            .iter()
+            .map(|&i| SURFACE_LAYERS[i].to_lowercase())
+            .collect();
+        assert_eq!(names, layers);
+    }
+
+    #[test]
+    fn old_projects_keep_their_snow_and_sea_through_the_new_switches() {
+        use tir_core::ParamValue::Float;
+        let s = SurfaceColour.schema();
+        let mut old = Params::new();
+        old.insert("snow_line".into(), Float(9000.0));
+        old.insert("sea_level".into(), Float(-9999.0));
+        let n = s.normalise_params(&old);
+        assert!(!n["snow"].as_bool() && !n["sea"].as_bool());
+        let mut old = Params::new();
+        old.insert("snow_line".into(), Float(2200.0));
+        old.insert("sea_level".into(), Float(40.0));
+        let n = s.normalise_params(&old);
+        assert!(n["snow"].as_bool() && n["sea"].as_bool());
+        assert_eq!(
+            (n["snow_line"].as_f32(), n["sea_level"].as_f32()),
+            (2200.0, 40.0)
+        );
+        // Switches saved in the new form win over the levels.
+        let mut new = Params::new();
+        new.insert("snow".into(), tir_core::ParamValue::Bool(false));
+        new.insert("snow_line".into(), Float(100.0));
+        assert!(!s.normalise_params(&new)["snow"].as_bool());
+        // A new node has neither.
+        let d = s.default_params();
+        assert!(!d["snow"].as_bool() && !d["sea"].as_bool());
+    }
+
     #[test]
     fn ramp_interpolates() {
         let s = palette("greyscale");
@@ -477,10 +633,10 @@ fn biome_palette(name: &str) -> Palette {
             0.15,
         ),
         _ => (
-            [0.22, 0.36, 0.12],
+            GRASS_SRGB,
             [0.40, 0.41, 0.19],
             [0.47, 0.44, 0.38],
-            [0.34, 0.31, 0.28],
+            ROCK_SRGB,
             [0.19, 0.18, 0.17],
             [0.18, 0.22, 0.14],
             2.0,
@@ -533,6 +689,12 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 /// weights over these layers sum to 1.
 pub const SURFACE_LAYERS: [&str; 7] =
     ["Grass", "Soil", "Scree", "Rock", "Riverbed", "Snow", "Sand"];
+/// Preview colours (sRGB) of the four layers Surface Colour and Splat Mixer both paint, so the
+/// two nodes show the same grass, rock, snow and sand.
+const GRASS_SRGB: [f32; 3] = [0.22, 0.36, 0.12];
+const ROCK_SRGB: [f32; 3] = [0.34, 0.31, 0.28];
+const SNOW_SRGB: [f32; 3] = [0.85, 0.87, 0.92];
+const SAND_SRGB: [f32; 3] = [0.80, 0.72, 0.56];
 const GRASS: usize = 0;
 const SOIL: usize = 1;
 const SCREE: usize = 2;
@@ -632,9 +794,9 @@ impl<'a> SurfaceModel<'a> {
         SurfaceModel {
             height,
             pal,
-            sand: lin([0.80, 0.72, 0.56]),
+            sand: lin(SAND_SRGB),
             wet_sand: lin([0.52, 0.44, 0.33]),
-            snow: lin([0.85, 0.87, 0.92]),
+            snow: lin(SNOW_SRGB),
             span,
             lo,
             snow_line,
@@ -875,21 +1037,51 @@ pub fn surface_layers(
 
 /// `surface_colour` node settings: (biome, snow line, seed, variation, sea level).
 fn surface_settings(p: &Params) -> (&str, Option<f32>, u32, f32, Option<f32>) {
-    let snow = p_f32(p, "snow_line");
-    // 9000 means no snow at all (the biome default only applies to the viewport's look).
-    let snow = if snow >= 8999.0 {
-        Some(1.0e9)
+    // With Snow off the line sits out of reach (the biome default only applies to the
+    // viewport's look).
+    let snow = Some(if p_bool(p, "snow") {
+        p_f32(p, "snow_line")
     } else {
-        Some(snow)
-    };
+        1.0e9
+    });
     (
         p_str(p, "biome"),
         snow,
         p_seed(p, "seed"),
         p_f32(p, "variation"),
-        Some(p_f32(p, "sea_level")).filter(|v| *v > -9998.0),
+        p_bool(p, "sea").then(|| p_f32(p, "sea_level")),
     )
 }
+
+/// Surface Colour once had no Snow and Sea switches: a snow line of 9000 meant no snow and a
+/// sea level of -9999 meant no sea. Params saved that way get the switches that say the same,
+/// and a real line or level turns its switch on.
+fn migrate_surface_colour(old: &Params) -> Params {
+    use tir_core::ParamValue::{Bool, Float};
+    let mut p = old.clone();
+    if !p.contains_key("snow")
+        && let Some(line) = p.get("snow_line").map(|v| v.as_f32())
+    {
+        let none = line >= 8999.0;
+        p.insert("snow".into(), Bool(!none));
+        if none {
+            p.insert("snow_line".into(), Float(SNOW_LINE_DEFAULT_M));
+        }
+    }
+    if !p.contains_key("sea")
+        && let Some(level) = p.get("sea_level").map(|v| v.as_f32())
+    {
+        let none = level <= -9998.0;
+        p.insert("sea".into(), Bool(!none));
+        if none {
+            p.insert("sea_level".into(), Float(0.0));
+        }
+    }
+    p
+}
+
+/// The snow line a Surface Colour node starts with (used once Snow is switched on).
+const SNOW_LINE_DEFAULT_M: f32 = 3000.0;
 
 /// Paint layers for a `surface_colour` node with these parameters and inputs (the node's
 /// optional masks in pin order: flow, deposit, wear, sand).
@@ -931,6 +1123,7 @@ node!(
     .input(PinSchema::optional("wear", DataKind::Mask))
     .input(PinSchema::optional("sand", DataKind::Mask))
     .output(PinSchema::new("colour", DataKind::Colour))
+    .migrate(migrate_surface_colour)
     .param(ParamSchema::enumeration(
         "biome",
         "Biome",
@@ -938,14 +1131,20 @@ node!(
         &["temperate", "alpine", "desert", "volcanic", "arctic", "barren"],
         0
     ).key())
+    .param(ParamSchema::boolean(
+        "snow",
+        "Snow",
+        "Lay snow above the snow line.",
+        false
+    ))
     .param(ParamSchema::float(
         "snow_line",
         "Snow line",
-        "Height above which snow lies on gentle slopes. 9000 means no snow.",
+        "Height above which snow lies on gentle slopes. Used while Snow is on.",
         Unit::Metres,
         -1000.0,
         9000.0,
-        9000.0
+        SNOW_LINE_DEFAULT_M
     ).key())
     .param(ParamSchema::float(
         "variation",
@@ -957,14 +1156,20 @@ node!(
         1.0
     ).key())
     .param(ParamSchema::seed_with("seed", "Pattern of the colour patches.", 7))
+    .param(ParamSchema::boolean(
+        "sea",
+        "Sea",
+        "Give the shore a sandy beach just above the sea level.",
+        false
+    ))
     .param(ParamSchema::float(
         "sea_level",
         "Sea level",
-        "Height of the sea, for a sandy shore just above it. -9999 means no sea.",
+        "Height of the sea, for a sandy shore just above it. Used while Sea is on.",
         Unit::Metres,
-        -9999.0,
+        -5000.0,
         9000.0,
-        -9999.0
+        0.0
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;

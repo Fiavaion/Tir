@@ -1,5 +1,10 @@
 // Shared helpers. Mirrors tir_core::hash and tir_nodes::noise exactly.
 
+// The eight neighbours: the four cardinal (0..4), then the four diagonal (4..8). The order is
+// part of every kernel's summation order, so it never changes.
+const D8_DX = array<i32, 8>(1, -1, 0, 0, 1, -1, 1, -1);
+const D8_DY = array<i32, 8>(0, 0, 1, -1, 1, 1, -1, -1);
+
 fn hash_u32(v: u32) -> u32 {
     var x = v;
     x ^= x >> 16u;

@@ -18,17 +18,15 @@
 @group(0) @binding(11) var<storage, read> key: array<f32>;
 @group(0) @binding(12) var<storage, read> water: array<f32>;
 
-const NBX = array<i32, 8>(1, -1, 0, 0, 1, -1, 1, -1);
-const NBY = array<i32, 8>(0, 0, 1, -1, 1, 1, -1, -1);
 
-// fluvial::FACETS: (cardinal, diagonal) pairs as indices into NBX/NBY.
+// fluvial::FACETS: (cardinal, diagonal) pairs as indices into D8_DX/D8_DY.
 const FC = array<i32, 8>(0, 0, 1, 1, 2, 2, 3, 3);
 const FD = array<i32, 8>(4, 6, 5, 7, 4, 5, 6, 7);
 
 // Index of neighbour k of (x, y), or -1 off the map.
 fn nb_at(x: u32, y: u32, k: i32) -> i32 {
-    let nx = i32(x) + NBX[k];
-    let ny = i32(y) + NBY[k];
+    let nx = i32(x) + D8_DX[k];
+    let ny = i32(y) + D8_DY[k];
     if (nx < 0 || ny < 0 || nx >= i32(p.w) || ny >= i32(p.h)) { return -1; }
     return ny * i32(p.w) + nx;
 }

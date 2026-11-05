@@ -50,11 +50,13 @@ pub const EVAPORATION_PER_S: f32 = 0.177;
 pub const V_MAX_M_S: f32 = 28.0;
 /// Water shallower than this (m) is a wet film with no velocity.
 pub const DRY_DEPTH_M: f32 = 1.0e-3;
-/// Most sediment water can carry, as a share of its depth (a mudflow carries about half its
-/// volume in solids). Transport mixes water and sediment in step, so this also bounds what
-/// collects where water converges: without it a hollow fed by many cells piles up sediment it
-/// cannot set down and drops it as a spike when the run ends.
-pub const MAX_CONCENTRATION: f32 = 0.5;
+/// Most sediment water can carry, in metres per metre of water depth. The simulated water is a
+/// compressed stand-in for many storms' runoff ([`RUNOFF_SHARE`]), so it carries several times
+/// its own depth (one storm's mudflow carries about half its volume); 5 keeps valleys carving
+/// visibly at the default Rainfall. Transport mixes water and sediment in step, so this also
+/// bounds what collects where water converges: without it a hollow fed by many cells piles up
+/// sediment it cannot set down and drops it as a spike when the run ends.
+pub const MAX_CONCENTRATION: f32 = 5.0;
 /// Sine of the gentlest slope the capacity sees (about 2.9°): water crossing a flat floor
 /// still carries some sediment instead of dropping all of it (Mei et al.).
 pub const MIN_TILT: f32 = 0.05;
@@ -357,11 +359,11 @@ fn mean_over(acc: &mut [f32], steps: u32) {
 }
 
 /// Deposits: 1 at this many metres of ground laid down.
-pub const DEPOSIT_FULL_M: f32 = 5.0;
+pub const DEPOSIT_FULL_M: f32 = 20.0;
 /// Wear: 1 at this many metres of ground worn away.
-pub const WEAR_FULL_M: f32 = 2.0;
+pub const WEAR_FULL_M: f32 = 10.0;
 /// Sediment: 1 where the water carried this many metres of sediment on average.
-pub const SEDIMENT_FULL_M: f32 = 0.5;
+pub const SEDIMENT_FULL_M: f32 = 5.0;
 /// Flow: the time-mean unit discharge (m²/s, water depth × speed) on a log scale, 0 at a
 /// trickle of this much ...
 pub const FLOW_ZERO_M2_S: f32 = 0.1;
@@ -374,7 +376,7 @@ node!(
         "hydraulic_erode",
         "Hydraulic Erode",
         "Simulate",
-        "Lets rain and rivers carve valleys and lay down sediment in the lowlands. Its maps are in fixed units: Deposits is 1 at 5 m of ground laid down, Wear 1 at 2 m worn away, Sediment 1 where the water carried half a metre of sediment on average, and Flow runs from a trickle (0.1 m² of water a second per metre across) to a torrent (100)."
+        "Lets rain and rivers carve valleys and lay down sediment in the lowlands. Its maps are in fixed units: Deposits is 1 at 20 m of ground laid down, Wear 1 at 10 m worn away, Sediment 1 where the water carried 5 m of sediment on average, and Flow runs from a trickle (0.1 m² of water a second per metre across) to a torrent (100)."
     )
     .migrate(tir_core::migrate::hydraulic_rain)
     .synonyms(&[

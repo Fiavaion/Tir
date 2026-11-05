@@ -34,11 +34,21 @@ pub const THERMAL_GIVE: &str = thermal_loose!("thermal_give.wgsl");
 pub const THERMAL_MOVE: &str = thermal_loose!("thermal_move.wgsl");
 pub const THERMAL_ENVELOPE: &str = thermal_loose!("thermal_envelope.wgsl");
 pub const THERMAL_COLLAPSE: &str = thermal_loose!("thermal_collapse.wgsl");
+macro_rules! hydraulic {
+    ($file:literal) => {
+        concat!(
+            include_str!("wgsl/hydraulic_common.wgsl"),
+            include_str!(concat!("wgsl/", $file))
+        )
+    };
+}
+/// The four passes of virtual-pipes hydraulic erosion (mirroring
+/// `tir_nodes::simulate::hydraulic`), each prefixed with the shared header.
 pub const HYDRAULIC: [&str; 4] = [
-    include_str!("wgsl/hydraulic_0.wgsl"),
-    include_str!("wgsl/hydraulic_1.wgsl"),
-    include_str!("wgsl/hydraulic_2.wgsl"),
-    include_str!("wgsl/hydraulic_3.wgsl"),
+    hydraulic!("hydraulic_0.wgsl"),
+    hydraulic!("hydraulic_1.wgsl"),
+    hydraulic!("hydraulic_2.wgsl"),
+    hydraulic!("hydraulic_3.wgsl"),
 ];
 
 macro_rules! fluvial {
@@ -60,3 +70,49 @@ pub const FLUVIAL_APPLY: &str = fluvial!("fluvial_apply.wgsl");
 pub const FLUVIAL_SPREAD: &str = fluvial!("fluvial_spread.wgsl");
 pub const FLUVIAL_DIFFUSE: &str = fluvial!("fluvial_diffuse.wgsl");
 pub const FLUVIAL_ACCOUNT: &str = fluvial!("fluvial_account.wgsl");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every kernel, as the HAL builds it.
+    fn all() -> Vec<String> {
+        let mut k = vec![NOISE_GEN, NOISE_GEN_DIR, THERMAL];
+        k.extend([
+            THERMAL_SHARE,
+            THERMAL_GIVE,
+            THERMAL_MOVE,
+            THERMAL_ENVELOPE,
+            THERMAL_COLLAPSE,
+        ]);
+        k.extend(HYDRAULIC);
+        k.extend([
+            FLUVIAL_RCV,
+            FLUVIAL_AREA,
+            FLUVIAL_HILL,
+            FLUVIAL_COEF,
+            FLUVIAL_JUMP,
+            FLUVIAL_APPLY,
+            FLUVIAL_SPREAD,
+            FLUVIAL_DIFFUSE,
+            FLUVIAL_ACCOUNT,
+        ]);
+        k.into_iter().map(with_common).collect()
+    }
+
+    #[test]
+    fn shared_tables_and_headers_are_declared_once() {
+        for src in all() {
+            for decl in [
+                "const D8_DX",
+                "struct P ",
+                "struct FP ",
+                "fn inb(",
+                "fn at(",
+            ] {
+                assert!(src.matches(decl).count() <= 1, "{decl} twice in:\n{src}");
+            }
+            assert!(!src.contains("const DX") && !src.contains("const NBX"));
+        }
+    }
+}

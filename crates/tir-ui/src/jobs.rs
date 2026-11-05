@@ -1,0 +1,141 @@
+//! Work the UI thread hands off: one helper for every background task (saving, opening,
+//! pushing to Unreal, asking the assistant, writing a preset) and for the system file dialogs.
+//!
+//! A [`Job`] runs a closure on its own named thread with a cancel token. The UI polls it each
+//! frame and never waits. A task that panics, or whose thread could not start, comes back as
+//! [`Poll::Stopped`] with the reason, so nothing ever stays "busy" for ever.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use tir_core::CancelToken;
+
+/// A task running on its own thread.
+pub(crate) struct Job<T> {
+    rx: Receiver<Result<T, String>>,
+    cancel: CancelToken,
+}
+
+/// What a [`Job`] has to say this frame.
+#[derive(Debug)]
+pub(crate) enum Poll<T> {
+    /// Still running.
+    Pending,
+    Done(T),
+    /// The task ended without an answer: it panicked, or its thread could not start.
+    Stopped(String),
+}
+
+impl<T: Send + 'static> Job<T> {
+    /// Run `f` on a thread called `name`. `f` gets the job's cancel token.
+    pub(crate) fn spawn(name: &str, f: impl FnOnce(&CancelToken) -> T + Send + 'static) -> Self {
+        let (tx, rx) = channel();
+        let cancel = CancelToken::new();
+        let token = cancel.clone();
+        let started = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&token)))
+                    .map_err(|p| panic_text(p.as_ref()));
+                let _ = tx.send(r);
+            });
+        if let Err(e) = started {
+            let (tx, rx) = channel();
+            let _ = tx.send(Err(format!("it could not start ({e})")));
+            return Job { rx, cancel };
+        }
+        Job { rx, cancel }
+    }
+}
+
+impl<T> Job<T> {
+    pub(crate) fn poll(&self) -> Poll<T> {
+        match self.rx.try_recv() {
+            Ok(Ok(v)) => Poll::Done(v),
+            Ok(Err(e)) => Poll::Stopped(e),
+            Err(TryRecvError::Empty) => Poll::Pending,
+            Err(TryRecvError::Disconnected) => Poll::Stopped("it ended without an answer".into()),
+        }
+    }
+
+    /// Ask the task to stop; it answers (usually with a "cancelled" error) when it does.
+    pub(crate) fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+}
+
+/// The words of a panic's payload.
+pub(crate) fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    let what = p
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "an unknown error".into());
+    format!("it stopped unexpectedly: {what}")
+}
+
+/// Ask for a folder to open, off the UI thread. `None` when the dialog was cancelled.
+pub(crate) fn pick_folder(title: &str) -> Job<Option<PathBuf>> {
+    let title = title.to_string();
+    Job::spawn("tir-dialog", move |_| {
+        pollster::block_on(rfd::AsyncFileDialog::new().set_title(title).pick_folder())
+            .map(|h| h.path().to_path_buf())
+    })
+}
+
+/// Ask where to save, off the UI thread. `None` when the dialog was cancelled.
+pub(crate) fn save_file(title: &str) -> Job<Option<PathBuf>> {
+    let title = title.to_string();
+    Job::spawn("tir-dialog", move |_| {
+        pollster::block_on(rfd::AsyncFileDialog::new().set_title(title).save_file())
+            .map(|h| h.path().to_path_buf())
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn wait<T>(job: &Job<T>) -> Poll<T> {
+    let t0 = std::time::Instant::now();
+    loop {
+        match job.poll() {
+            Poll::Pending if t0.elapsed() < std::time::Duration::from_secs(120) => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+            p => return p,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_answers_once_and_a_panic_is_reported_not_lost() {
+        let j = Job::spawn("t", |_| 7);
+        assert!(matches!(wait(&j), Poll::Done(7)));
+        let j: Job<()> = Job::spawn("t", |_| panic!("boom"));
+        match wait(&j) {
+            Poll::Stopped(e) => assert!(e.contains("boom"), "{e}"),
+            p => panic!("{p:?}"),
+        }
+        // After the answer, the channel is closed: the job says it stopped, never hangs.
+        assert!(matches!(j.poll(), Poll::Stopped(_)));
+    }
+
+    #[test]
+    fn cancel_reaches_the_task() {
+        let j = Job::spawn("t", |t: &CancelToken| {
+            while !t.is_cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            "stopped"
+        });
+        assert!(matches!(j.poll(), Poll::Pending));
+        j.cancel();
+        assert!(j.cancelled());
+        assert!(matches!(wait(&j), Poll::Done("stopped")));
+    }
+}

@@ -11,12 +11,18 @@ use std::path::{Path, PathBuf};
 pub const MAX_RECENT: usize = 5;
 
 /// Read the list out of the settings file's text. Anything unreadable gives an empty list.
-pub fn parse_recent(settings: &str) -> Vec<PathBuf> {
-    let Ok(table) = settings.parse::<toml::Table>() else {
-        return vec![];
-    };
+#[cfg(test)]
+fn parse_recent(settings: &str) -> Vec<PathBuf> {
+    settings
+        .parse::<toml::Table>()
+        .map(|t| recent_from(&t))
+        .unwrap_or_default()
+}
+
+/// The list in the settings table.
+fn recent_from(table: &toml::Table) -> Vec<PathBuf> {
     table
-        .get("recent")
+        .get(crate::settings::keys::RECENT)
         .and_then(|v| v.as_array())
         .map(|a| {
             a.iter()
@@ -29,13 +35,18 @@ pub fn parse_recent(settings: &str) -> Vec<PathBuf> {
 }
 
 /// The TOML value to store under `recent`.
-pub fn render_recent(list: &[PathBuf]) -> String {
+fn recent_value(list: &[PathBuf]) -> toml::Value {
     toml::Value::Array(
         list.iter()
             .map(|p| toml::Value::String(p.to_string_lossy().into_owned()))
             .collect(),
     )
-    .to_string()
+}
+
+/// The TOML text of the value stored under `recent`.
+#[cfg(test)]
+fn render_recent(list: &[PathBuf]) -> String {
+    recent_value(list).to_string()
 }
 
 /// `dir` moved (or added) to the front, duplicates dropped, capped at [`MAX_RECENT`].
@@ -51,23 +62,22 @@ pub fn first_existing(list: &[PathBuf]) -> Option<&PathBuf> {
     list.iter().find(|p| p.join("project.toml").is_file())
 }
 
+/// The list as the settings file holds it (read through the app's one settings reader).
 pub fn load_recent() -> Vec<PathBuf> {
-    std::fs::read_to_string(crate::settings_path())
-        .map(|s| parse_recent(&s))
-        .unwrap_or_default()
+    recent_from(&crate::settings::read_settings(&crate::settings_path()))
 }
 
 /// Remember `dir` as the most recent project.
 pub fn remember(dir: &Path) -> Vec<PathBuf> {
     let list = with_front(&load_recent(), dir);
-    crate::save_setting("recent", &render_recent(&list));
+    crate::settings::set_value(crate::settings::keys::RECENT, recent_value(&list));
     list
 }
 
 /// Forget a folder that no longer exists.
 pub fn forget(dir: &Path) -> Vec<PathBuf> {
     let list: Vec<PathBuf> = load_recent().into_iter().filter(|p| p != dir).collect();
-    crate::save_setting("recent", &render_recent(&list));
+    crate::settings::set_value(crate::settings::keys::RECENT, recent_value(&list));
     list
 }
 

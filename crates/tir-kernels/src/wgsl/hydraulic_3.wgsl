@@ -1,15 +1,8 @@
 // Virtual-pipes hydraulic erosion (Mei et al. 2007), pass 4 of 4: sediment transport in flux
+// Prefixed by hydraulic_common.wgsl.
 // form (each pipe carries the share of its cell's sediment that it carries of the cell's
 // water, so what leaves one cell arrives in the next), the flow and sediment sums, and
 // evaporation. Mirrors tir_nodes::simulate::hydraulic::PipeState::step and out_shares.
-// Flux order: L, R, T(y-1), B(y+1).
-struct P {
-    w: u32, h: u32, dt: f32, rain: f32,
-    capacity: f32, erosion: f32, deposition: f32, evaporation: f32,
-    min_tilt: f32, has_hardness: u32, cell: f32, pipe: f32,
-    v_max: f32, dry: f32, max_conc: f32, _p1: u32,
-}
-@group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> sediment: array<f32>;
 @group(0) @binding(2) var<storage, read> flux: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> water_before: array<f32>;
@@ -17,9 +10,6 @@ struct P {
 @group(0) @binding(5) var<storage, read_write> water_out: array<f32>;
 @group(0) @binding(6) var<storage, read_write> sediment_out: array<f32>;
 @group(0) @binding(7) var<storage, read_write> acc: array<vec2<f32>>;
-
-fn inb(x: i32, y: i32) -> bool { return x >= 0 && y >= 0 && x < i32(p.w) && y < i32(p.h); }
-fn at(x: i32, y: i32) -> u32 { return u32(y) * p.w + u32(x); }
 
 // Share of cell j's water each of its pipes carries out this step.
 fn shares(j: u32) -> vec4<f32> {
