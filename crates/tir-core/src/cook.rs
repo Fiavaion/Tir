@@ -75,10 +75,14 @@ pub struct EngineStats {
     pub cache_hits: usize,
     /// Per-node cook time for the last request, in cook order.
     pub timings: Vec<(NodeId, Duration)>,
+    /// What nodes warned while cooking (see `CancelToken::warn`), per node, in cook order.
+    /// A node answered from the cache reports the warnings it had when it was cooked.
+    pub warnings: Vec<(NodeId, Vec<String>)>,
 }
 
 struct CacheEntry {
     values: Vec<Value>,
+    warnings: Vec<String>,
     bytes: usize,
     last_used: u64,
 }
@@ -91,17 +95,24 @@ struct Cache {
 }
 
 impl Cache {
-    fn get(&mut self, key: u64) -> Option<Vec<Value>> {
+    fn get(&mut self, key: u64) -> Option<(Vec<Value>, Vec<String>)> {
         self.tick += 1;
         let tick = self.tick;
         self.entries.get_mut(&key).map(|e| {
             e.last_used = tick;
-            e.values.clone()
+            (e.values.clone(), e.warnings.clone())
         })
     }
     /// Insert, then evict the least recently used entries while over `budget`, never `key` or
     /// a `pinned` one (a frozen node's result), so pinned entries may hold the cache over budget.
-    fn insert(&mut self, key: u64, values: Vec<Value>, budget: usize, pinned: &HashSet<u64>) {
+    fn insert(
+        &mut self,
+        key: u64,
+        values: Vec<Value>,
+        warnings: Vec<String>,
+        budget: usize,
+        pinned: &HashSet<u64>,
+    ) {
         let bytes: usize = values.iter().map(Value::bytes).sum();
         self.tick += 1;
         self.bytes += bytes;
@@ -109,6 +120,7 @@ impl Cache {
             key,
             CacheEntry {
                 values,
+                warnings,
                 bytes,
                 last_used: self.tick,
             },
@@ -602,9 +614,15 @@ impl Engine {
             let key = keys[&id];
             let held = scope.hold(id);
             let wires = inputs(&ins, id);
-            if let Some(v) = lock(&self.cache).get(key) {
+            if let Some((v, warns)) = lock(&self.cache).get(key) {
                 stats.cache_hits += 1;
                 cancel.add_done();
+                for w in &warns {
+                    cancel.warn(w.clone());
+                }
+                if !warns.is_empty() {
+                    stats.warnings.push((id, warns));
+                }
                 results.insert(id, v);
                 if held.is_none() {
                     release_inputs(wires, nodes, &mut readers, &mut results);
@@ -624,6 +642,7 @@ impl Engine {
                 stats.cooked += st.cooked;
                 stats.cache_hits += st.cache_hits;
                 stats.timings.extend(st.timings);
+                stats.warnings.extend(st.warnings);
                 results.insert(id, out.remove(&id).unwrap_or_default());
                 continue;
             }
@@ -669,6 +688,7 @@ impl Engine {
             let inputs = &inputs[..schema.own_inputs()];
             let bypassed = graph.is_bypassed(id);
             let t0 = Instant::now();
+            let (node_cancel, raised) = cancel.collecting();
             let values = if bypassed {
                 bypass(schema, inputs, target)
             } else {
@@ -677,7 +697,7 @@ impl Engine {
                     w: target.w,
                     h: target.h,
                     extent: target.extent,
-                    cancel,
+                    cancel: &node_cancel,
                     backend: self.backend.as_ref(),
                     project_dir,
                 };
@@ -690,7 +710,11 @@ impl Engine {
             stats.timings.push((id, t0.elapsed()));
             stats.cooked += 1;
             let pinned = self.pinned();
-            lock(&self.cache).insert(key, values.clone(), self.budget_bytes, &pinned);
+            let warns = std::mem::take(&mut *lock(&raised));
+            if !warns.is_empty() {
+                stats.warnings.push((id, warns.clone()));
+            }
+            lock(&self.cache).insert(key, values.clone(), warns, self.budget_bytes, &pinned);
             results.insert(id, values);
             cancel.add_done();
             release_inputs(wires, nodes, &mut readers, &mut results);
@@ -1415,6 +1439,64 @@ mod tests {
         let mut g = Graph::new();
         let n = g.add_node(&type_id, params, [0.0; 2]);
         (Engine::new(Arc::new(reg)), g, n)
+    }
+
+    /// Warns when its `v` setting is above 5.
+    struct Warns;
+    static WARNS: std::sync::LazyLock<NodeSchema> = std::sync::LazyLock::new(|| {
+        NodeSchema::new("warns", "Warns", "Test", "")
+            .output(PinSchema::new("out", DataKind::Height))
+            .param(ParamSchema::float(
+                "v",
+                "v",
+                "",
+                Unit::Metres,
+                0.0,
+                9.0,
+                1.0,
+            ))
+    });
+    impl NodeImpl for Warns {
+        fn schema(&self) -> &NodeSchema {
+            &WARNS
+        }
+        fn cook(
+            &self,
+            ctx: &CookCtx,
+            _: &[Option<Value>],
+            p: &Params,
+        ) -> Result<Vec<Value>, CookError> {
+            let v = p["v"].as_f32();
+            if v > 5.0 {
+                ctx.cancel.warn("v is too big");
+            }
+            Ok(vec![Value::Height(Arc::new(Field::from_fn(
+                ctx.w,
+                ctx.h,
+                ctx.extent,
+                |_, _| v,
+            )))])
+        }
+    }
+
+    #[test]
+    fn a_nodes_warnings_come_with_its_result_and_again_from_the_cache() {
+        let (engine, mut g, n) = one_node_engine(Warns, Params::new());
+        let t = CookTarget::square(4, Extent::square(4.0));
+        set_v(&mut g, n, 7.0);
+        let said = vec![(n, vec!["v is too big".to_string()])];
+        let tok = CancelToken::new();
+        let (_, st) = engine.cook(&g, n, &t, &tok, None).unwrap();
+        assert_eq!((st.cooked, st.warnings), (1, said.clone()));
+        // The recook is a cache hit and says it again, to the stats and the token.
+        let tok = CancelToken::new();
+        let (_, st) = engine.cook(&g, n, &t, &tok, None).unwrap();
+        assert_eq!((st.cooked, st.cache_hits, st.warnings), (0, 1, said));
+        assert_eq!(tok.warnings(), vec!["v is too big".to_string()]);
+        // Fixing the cause cooks again, and says nothing.
+        set_v(&mut g, n, 2.0);
+        let (_, st) = engine.cook(&g, n, &t, &CancelToken::new(), None).unwrap();
+        assert!(st.warnings.is_empty());
     }
 
     #[test]

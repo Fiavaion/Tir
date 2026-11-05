@@ -126,7 +126,7 @@ fn control(
                     .speed(speed)
                     .max_decimals(decimals(span, unit))
                     .suffix(unit.suffix())
-                    .custom_parser(move |t| parse_with_unit(t, unit))
+                    .custom_parser(typed_value(ui.ctx().clone(), id, unit))
                     .update_while_editing(false),
             );
             d.widget_info(|| value_info(enabled, *f as f64, name));
@@ -163,7 +163,7 @@ fn control(
                     .clamp_existing_to_range(false)
                     .speed(((hi - lo) as f64 / 400.0).max(0.05))
                     .suffix(unit.suffix())
-                    .custom_parser(move |t| parse_with_unit(t, unit))
+                    .custom_parser(typed_value(ui.ctx().clone(), id, unit))
                     .update_while_editing(false),
             );
             d.widget_info(|| value_info(enabled, *i as f64, name));
@@ -334,30 +334,121 @@ fn from_t(t: f32, min: f32, max: f32, log: bool) -> f32 {
 }
 
 /// Read a typed value in the setting's unit: "1500", "1500 m", "1.5 km", "35°", "35 deg",
-/// "2000 years", "2 kyr", "50 %", and "50%" for a 0..1 strength (0.5). A comma before one or
-/// two digits is a decimal point ("1,5 km"); otherwise commas separate thousands ("1,500 m").
-/// `None` for anything else, so the value stays as it was.
-pub(crate) fn parse_with_unit(text: &str, unit: Unit) -> Option<f64> {
+/// "2000 years", "2 kyr", "50 %", and "50%" for a 0..1 strength (0.5); rates and times convert
+/// across their own units ("1000 mm/yr" for a setting in m/yr, "36 km/h" for m/s, "2 min" for
+/// seconds). A comma before one or two digits is a decimal point ("1,5 km"); otherwise commas
+/// separate thousands ("1,500 m"). Anything else is refused with the reason in words, and the
+/// value stays as it was.
+pub(crate) fn parse_with_reason(text: &str, unit: Unit) -> Result<f64, String> {
     let t = decimal_comma(&text.trim().to_lowercase().replace('_', ""));
     let split = t
         .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))
         .unwrap_or(t.len());
     let (number, rest) = t.split_at(split);
-    let number: f64 = number.trim().parse().ok()?;
-    let factor = match (unit, rest.trim()) {
-        (_, "") => 1.0,
-        (Unit::Metres, "m" | "metre" | "metres" | "meter" | "meters") => 1.0,
-        (Unit::Metres, "km") => 1000.0,
-        (Unit::Degrees, "°" | "deg" | "degree" | "degrees") => 1.0,
-        (Unit::Years, "y" | "yr" | "yrs" | "year" | "years") => 1.0,
-        (Unit::Years, "k" | "kyr" | "ka" | "thousand years") => 1000.0,
-        (Unit::Years, "myr" | "ma" | "million years") => 1e6,
-        (Unit::Percent, "%") => 1.0,
-        (Unit::Ratio, "%") => 0.01,
-        _ => return None,
+    let Ok(number) = number.trim().parse::<f64>() else {
+        return Err(format!("“{}” is not a number.", text.trim()));
+    };
+    let rest = rest.trim();
+    let Some(factor) = unit_factor(unit, rest) else {
+        let name = unit.suffix().trim();
+        return Err(format!(
+            "“{rest}” is not a unit this setting takes. {}",
+            if name.is_empty() {
+                "It is a plain number.".to_string()
+            } else {
+                format!("It is in {name}; you can type {}.", accepted_units(unit))
+            }
+        ));
     };
     let v = number * factor;
-    v.is_finite().then_some(v)
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(format!("“{}” is too large.", text.trim()))
+    }
+}
+
+/// What to multiply a number written with `word` by, to have it in `unit`.
+fn unit_factor(unit: Unit, word: &str) -> Option<f64> {
+    if word.is_empty() {
+        return Some(1.0);
+    }
+    // Rates read "<length>/<time>": spaces around the slash do not matter.
+    let compact: String = word.split_whitespace().collect();
+    let metres = |w: &str| match w {
+        "m" | "metre" | "metres" | "meter" | "meters" => Some(1.0),
+        "km" => Some(1000.0),
+        "cm" => Some(0.01),
+        "mm" => Some(0.001),
+        _ => None,
+    };
+    let seconds = |w: &str| match w {
+        "s" | "sec" | "secs" | "second" | "seconds" => Some(1.0),
+        "ms" => Some(0.001),
+        "min" | "mins" | "minute" | "minutes" => Some(60.0),
+        "h" | "hr" | "hrs" | "hour" | "hours" => Some(3600.0),
+        _ => None,
+    };
+    let years = |w: &str| match w {
+        "y" | "yr" | "yrs" | "year" | "years" | "a" => Some(1.0),
+        _ => None,
+    };
+    let rate = |per: &dyn Fn(&str) -> Option<f64>| {
+        let (len, time) = compact.split_once('/')?;
+        Some(metres(len)? / per(time)?)
+    };
+    match unit {
+        Unit::Metres => metres(word),
+        Unit::Degrees => matches!(word, "°" | "deg" | "degree" | "degrees").then_some(1.0),
+        Unit::Years => match word {
+            "k" | "kyr" | "ka" | "thousand years" => Some(1000.0),
+            "myr" | "ma" | "million years" => Some(1e6),
+            "y" | "yr" | "yrs" | "year" | "years" => Some(1.0),
+            _ => None,
+        },
+        Unit::Percent => (word == "%").then_some(1.0),
+        Unit::Ratio => (word == "%").then_some(0.01),
+        Unit::MetresPerYear => rate(&years),
+        Unit::MillimetresPerYear => rate(&years).map(|m| m * 1000.0),
+        Unit::MetresPerSecond => rate(&seconds),
+        Unit::Seconds => seconds(word),
+        Unit::None | Unit::Count => None,
+    }
+}
+
+/// The units a setting in `unit` takes, for the message that refuses another.
+fn accepted_units(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Metres => "m, km, cm or mm",
+        Unit::Degrees => "° or deg",
+        Unit::Years => "yr, kyr or Myr",
+        Unit::Percent | Unit::Ratio => "%",
+        Unit::MetresPerYear | Unit::MillimetresPerYear => "mm/yr, cm/yr or m/yr",
+        Unit::MetresPerSecond => "m/s, cm/s, mm/s or km/h",
+        Unit::Seconds => "s, ms, min or h",
+        Unit::None | Unit::Count => "",
+    }
+}
+
+/// The parser for a typed value: the number in `unit`, or `None` with the reason kept for
+/// [`refusal`] (and forgotten again by the next value that is accepted).
+fn typed_value(ctx: egui::Context, id: Id, unit: Unit) -> impl Fn(&str) -> Option<f64> {
+    move |text| match parse_with_reason(text, unit) {
+        Ok(v) => {
+            ctx.data_mut(|d| d.remove_temp::<String>(id.with("refused")));
+            Some(v)
+        }
+        Err(why) => {
+            ctx.data_mut(|d| d.insert_temp(id.with("refused"), why));
+            None
+        }
+    }
+}
+
+/// Why the last value typed into the control drawn with `id` was refused, until a value is
+/// accepted.
+pub(crate) fn refusal(ui: &Ui, id: Id) -> Option<String> {
+    ui.data(|d| d.get_temp::<String>(id.with("refused")))
 }
 
 /// `t` with its commas read: a single comma followed by one or two digits, with no dot in the
@@ -509,6 +600,93 @@ mod tests {
         assert_eq!(parse_with_unit("5 %", Unit::Ratio), Some(0.05));
         // A setting already in percent keeps the number.
         assert_eq!(parse_with_unit("50%", Unit::Percent), Some(50.0));
+    }
+
+    fn parse_with_unit(text: &str, unit: Unit) -> Option<f64> {
+        parse_with_reason(text, unit).ok()
+    }
+
+    fn close(a: Option<f64>, b: f64) -> bool {
+        a.is_some_and(|a| (a - b).abs() <= 1e-9 * b.abs().max(1.0))
+    }
+
+    #[test]
+    fn metres_take_length_units() {
+        assert!(close(parse_with_unit("250 cm", Unit::Metres), 2.5));
+        assert!(close(parse_with_unit("1500 mm", Unit::Metres), 1.5));
+        assert!(close(parse_with_unit("2 km", Unit::Metres), 2000.0));
+    }
+
+    #[test]
+    fn a_rise_rate_takes_length_per_year() {
+        let u = Unit::MetresPerYear;
+        assert!(close(parse_with_unit("2 m/yr", u), 2.0));
+        assert!(close(parse_with_unit("1000 mm/yr", u), 1.0));
+        assert!(close(parse_with_unit("50 cm / year", u), 0.5));
+        assert!(close(parse_with_unit("3 m/y", u), 3.0));
+        assert!(close(parse_with_unit("0.5", u), 0.5));
+    }
+
+    #[test]
+    fn rain_takes_length_per_year() {
+        let u = Unit::MillimetresPerYear;
+        assert!(close(parse_with_unit("1000 mm/yr", u), 1000.0));
+        assert!(close(parse_with_unit("2 m/yr", u), 2000.0));
+        assert!(close(parse_with_unit("30 cm/yr", u), 300.0));
+    }
+
+    #[test]
+    fn a_speed_takes_length_per_time() {
+        let u = Unit::MetresPerSecond;
+        assert!(close(parse_with_unit("3 m/s", u), 3.0));
+        assert!(close(parse_with_unit("36 km/h", u), 10.0));
+        assert!(close(parse_with_unit("50 cm/s", u), 0.5));
+        assert!(close(parse_with_unit("120 m/min", u), 2.0));
+    }
+
+    #[test]
+    fn a_duration_takes_time_units() {
+        let u = Unit::Seconds;
+        assert!(close(parse_with_unit("40 s", u), 40.0));
+        assert!(close(parse_with_unit("40 sec", u), 40.0));
+        assert!(close(parse_with_unit("500 ms", u), 0.5));
+        assert!(close(parse_with_unit("2 min", u), 120.0));
+        assert!(close(parse_with_unit("1.5 h", u), 5400.0));
+    }
+
+    #[test]
+    fn degrees_and_years_keep_their_units() {
+        assert!(close(parse_with_unit("35°", Unit::Degrees), 35.0));
+        assert!(close(parse_with_unit("1.5 kyr", Unit::Years), 1500.0));
+        assert!(close(parse_with_unit("2 Myr", Unit::Years), 2e6));
+    }
+
+    #[test]
+    fn a_unit_of_the_wrong_kind_is_refused_with_a_reason() {
+        for (text, unit) in [
+            ("3 m/s", Unit::MetresPerYear),
+            ("3 km", Unit::MetresPerYear),
+            ("1000 mm/yr", Unit::MetresPerSecond),
+            ("40 m", Unit::Seconds),
+            ("40 s", Unit::Metres),
+            ("2 s", Unit::Degrees),
+            ("35°", Unit::MillimetresPerYear),
+            ("5 yr", Unit::Seconds),
+            ("3 m/s", Unit::Count),
+            ("3 m", Unit::None),
+            ("2 m/foo", Unit::MetresPerYear),
+        ] {
+            assert_eq!(parse_with_unit(text, unit), None, "{text} for {unit:?}");
+            let why = parse_with_reason(text, unit).unwrap_err();
+            assert!(why.contains("is not a unit this setting takes"), "{why}");
+        }
+        let why = parse_with_reason("3 m/s", Unit::MetresPerYear).unwrap_err();
+        assert!(why.contains("It is in m/yr"), "{why}");
+        assert!(
+            parse_with_reason("tall", Unit::Metres)
+                .unwrap_err()
+                .contains("not a number")
+        );
     }
 
     /// One headless frame of `param_control` for `ps` editing `v`, Shift held when `shift`.

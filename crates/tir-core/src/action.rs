@@ -909,6 +909,12 @@ impl History {
         self.undo.last().map(Action::describe)
     }
 
+    /// How many undos take back the newest step that `is` picks out (1: it is the newest), if
+    /// one is still within undo's reach.
+    pub fn undos_back_to(&self, is: impl Fn(&Action) -> bool) -> Option<usize> {
+        self.undo.iter().rev().position(is).map(|i| i + 1)
+    }
+
     pub fn undo(&mut self, g: &mut Graph) -> Result<bool, GraphError> {
         self.undo_in(g, &mut Vec::new(), &mut None)
     }
