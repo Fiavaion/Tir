@@ -17,6 +17,7 @@ mod camera;
 mod material;
 mod pick;
 mod prepare;
+pub mod walk;
 
 pub use atmosphere::{
     AMBIENT, Atmosphere, BACKGROUND_2D, CLEAR_TURBIDITY, FOG_SCALE_HEIGHT_M, sun_direction,
