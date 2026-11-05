@@ -521,7 +521,7 @@ impl Project {
             load_warnings.extend(graph_warnings);
         }
         let mut promoted = promoted.sliders;
-        tir_core::migrate::project(&mut graph, &mut promoted);
+        tir_core::migrate::project(&mut graph, &mut promoted, &tir_nodes::registry());
         let mut log: Vec<LogEntry> = Vec::new();
         let mut history_unreadable = false;
         match std::fs::read(dir.join("history.jsonl")) {
