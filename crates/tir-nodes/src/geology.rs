@@ -50,11 +50,12 @@ node!(
         "strata",
         "Strata",
         "Modify",
-        "Rock layers of different hardness. Feed the hardness into Erosion and the hard layers stand out as benches and cliffs while the soft ones crumble."
+        "Rock layers of different hardness. Feed the hardness into Erosion and the hard layers stand out as benches and cliffs while the soft ones crumble. Wire an Exposure mask to show the layers only where the rock is bare: a scree apron or soil hides them."
     )
     .beginner()
     .synonyms(&["layers", "geology", "sediment", "bedding", "hardness", "stratify", "rock"])
     .input(PinSchema::new("height", DataKind::Height))
+    .input(PinSchema::optional("exposure", DataKind::Mask))
     .output(PinSchema::new("hardness", DataKind::Mask))
     .output(PinSchema::new("layer", DataKind::Mask))
     .param(
@@ -117,6 +118,8 @@ node!(
     .param(ParamSchema::seed_with("seed", "Which layers are hard.", 3)),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
+        // Where the rock shows: 1 bare layers, 0 buried (scree, soil) and one rock throughout.
+        let exposure = opt_field(inputs, 1).map(|m| fit(ctx, m));
         let thickness = p_f32(p, "thickness").max(1.0);
         let variation = p_f32(p, "variation");
         let contrast = p_f32(p, "contrast");
@@ -157,7 +160,8 @@ node!(
                 let r = hash01(seed.wrapping_mul(977).wrapping_add(li.wrapping_mul(2654435761)));
                 // Most layers middling; a few very hard (caprock) and a few very soft.
                 let bias = (r - 0.5) * 2.0;
-                let hv = 0.5 + 0.5 * bias.signum() * bias.abs().powf(0.6) * contrast;
+                let shown = exposure.as_ref().map_or(1.0, |m| m.data[i as usize].clamp(0.0, 1.0));
+                let hv = 0.5 + 0.5 * bias.signum() * bias.abs().powf(0.6) * contrast * shown;
                 (hv.clamp(0.0, 1.0), hash01(li.wrapping_mul(7).wrapping_add(seed)))
             })
             .collect();
