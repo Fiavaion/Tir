@@ -867,7 +867,7 @@ fn clear_is_its_own_step_after_a_width_edit() {
         .param_schema(PATHS_PARAM)
         .unwrap()
         .clone();
-    crate::panels::commit_param(&mut core, node, &ps, ParamValue::Paths(PathList::default()));
+    crate::details::commit_param(&mut core, node, &ps, ParamValue::Paths(PathList::default()));
     assert!(paths_of(&core.project.graph, node).is_empty());
     core.undo();
     assert_eq!(

@@ -177,7 +177,7 @@ pub(crate) fn commit_slider(
     (changed, ended): (bool, bool),
 ) {
     if changed {
-        crate::panels::commit_param(core, node, ps, v);
+        crate::details::commit_param(core, node, ps, v);
     }
     if ended {
         core.project.history.seal();

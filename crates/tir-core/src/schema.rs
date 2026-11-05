@@ -525,6 +525,15 @@ impl ParamValue {
 /// A node's parameter values, keyed by schema name. Ordered for deterministic serialisation.
 pub type Params = BTreeMap<String, ParamValue>;
 
+/// The seed a "New seed" button gives after `seed`: another in 1..=9999, the range new
+/// sliders use, so a student's seeds stay short numbers.
+pub fn next_seed(seed: i32) -> i32 {
+    let x = (seed as u32)
+        .wrapping_mul(1_103_515_245)
+        .wrapping_add(12_345);
+    ((x >> 16) % 9999) as i32 + 1
+}
+
 pub const SECTION_MAIN: &str = "Main";
 pub const SECTION_SETTINGS: &str = "Settings";
 pub const SECTION_PATTERN: &str = "Pattern";
@@ -920,6 +929,16 @@ impl NodeSchema {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_seeds_stay_short_and_change() {
+        let mut s = 1;
+        for _ in 0..1000 {
+            s = next_seed(s);
+            assert!((1..=9999).contains(&s), "{s}");
+        }
+        assert_ne!(next_seed(1), next_seed(2));
+    }
 
     #[test]
     fn a_change_hook_lays_its_settings_over_the_params_clamped() {

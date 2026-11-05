@@ -12,6 +12,7 @@ use std::time::Instant;
 use tir_core::{
     CancelToken, CookError, CookTarget, Engine, EngineStats, Field, Graph, NodeId, Value,
 };
+use tir_viewport::ViewBudget;
 
 pub struct CookRequest {
     pub rev: u64,
@@ -148,6 +149,7 @@ fn cook_pass(
     req: &CookRequest,
     token: &CancelToken,
     target: &CookTarget,
+    budget: ViewBudget,
 ) -> Option<Pass> {
     let dir = req.project_dir.as_deref();
     let cook = |n: NodeId| engine.cook(&req.graph, n, target, token, dir);
@@ -205,7 +207,9 @@ fn cook_pass(
             Ok(pv) => {
                 colour = Some(Value::Colour(pv.colour));
                 material_mask = mr.show.and_then(|(i, _)| pv.weights.get(i).cloned());
-                material_look = Some((pv.look, pv.packed));
+                // Weights too big for the viewport are averaged down here, not on the UI.
+                let packed = pv.packed.fitted(budget).map(Arc::new).unwrap_or(pv.packed);
+                material_look = Some((pv.look, packed));
             }
             Err(_) if token.is_cancelled() => {}
             Err(e) => side_errors.push(format!("Material: {e:#}")),
@@ -230,17 +234,18 @@ fn cook_request(
     req: &CookRequest,
     token: &CancelToken,
     tx: &Sender<CookResponse>,
+    budget: ViewBudget,
 ) {
     let t0 = Instant::now();
     let ms = || t0.elapsed().as_secs_f64() * 1000.0;
     if let Some(c) = req.coarse_res.filter(|&c| c < req.target.w) {
         let coarse = CookTarget::square(c, req.target.extent);
-        let Some(pass) = cook_pass(engine, req, token, &coarse) else {
+        let Some(pass) = cook_pass(engine, req, token, &coarse, budget) else {
             return;
         };
         let _ = tx.send(CookResponse::from_pass(req, pass, ms(), true));
     }
-    let Some(pass) = cook_pass(engine, req, token, &req.target) else {
+    let Some(pass) = cook_pass(engine, req, token, &req.target, budget) else {
         return;
     };
     let millis = ms();
@@ -271,6 +276,7 @@ fn lock(c: &Current) -> MutexGuard<'_, Option<CancelToken>> {
 fn spawn_thread(
     engine: Arc<Engine>,
     current: Current,
+    budget: ViewBudget,
 ) -> std::io::Result<(Sender<CookRequest>, Receiver<CookResponse>)> {
     let (tx, req_rx) = channel::<CookRequest>();
     let (resp_tx, rx) = channel::<CookResponse>();
@@ -285,7 +291,7 @@ fn spawn_thread(
                 let token = CancelToken::new();
                 *lock(&current) = Some(token.clone());
                 let run = std::panic::AssertUnwindSafe(|| {
-                    cook_request(&engine, &req, &token, &resp_tx);
+                    cook_request(&engine, &req, &token, &resp_tx, budget);
                 });
                 if let Err(p) = std::panic::catch_unwind(run) {
                     let why = format!("the cook {}", crate::jobs::panic_text(p.as_ref()));
@@ -298,6 +304,8 @@ fn spawn_thread(
 
 pub struct CookWorker {
     engine: Arc<Engine>,
+    /// How big the viewport's textures may be; material weights are fitted to it here.
+    budget: ViewBudget,
     /// The worker's channels; `None` while it could not be started. Inside a cell so that
     /// asking and polling need only `&self`, as they always have.
     chan: RefCell<Option<(Sender<CookRequest>, Receiver<CookResponse>)>>,
@@ -309,11 +317,19 @@ pub struct CookWorker {
 }
 
 impl CookWorker {
+    /// A worker whose material weights fit wgpu's default limits (tests).
+    #[cfg(test)]
     pub fn spawn(engine: Arc<Engine>) -> Self {
+        Self::spawn_for(engine, ViewBudget::for_limits(&wgpu::Limits::default()))
+    }
+
+    /// A worker that fits material weights to `budget` (the viewport device's).
+    pub fn spawn_for(engine: Arc<Engine>, budget: ViewBudget) -> Self {
         let current: Current = Arc::new(Mutex::new(None));
-        let chan = spawn_thread(engine.clone(), current.clone()).ok();
+        let chan = spawn_thread(engine.clone(), current.clone(), budget).ok();
         CookWorker {
             engine,
+            budget,
             chan: RefCell::new(chan),
             current,
             waiting: Cell::new(None),
@@ -346,7 +362,7 @@ impl CookWorker {
             },
             None => req,
         };
-        let (tx, rx) = spawn_thread(self.engine.clone(), self.current.clone())
+        let (tx, rx) = spawn_thread(self.engine.clone(), self.current.clone(), self.budget)
             .map_err(|e| format!("the cook could not start ({e})"))?;
         let sent = tx
             .send(req)
@@ -355,6 +371,11 @@ impl CookWorker {
         sent?;
         self.waiting.set(Some(id));
         Ok(())
+    }
+
+    /// How big the viewport's textures may be, as this worker fits material weights.
+    pub fn budget(&self) -> ViewBudget {
+        self.budget
     }
 
     /// `(nodes done, nodes to cook)` of the request being cooked now; `None` when the newest
@@ -551,5 +572,42 @@ mod tests {
         assert_eq!(pick(vec![mk(1, true), mk(1, false)]), Some((1, false)));
         assert_eq!(pick(vec![mk(1, false), mk(2, true)]), Some((2, true)));
         assert_eq!(pick(vec![]), None);
+    }
+
+    /// Material weights bigger than the viewport may hold are shrunk on the cook worker, so
+    /// the UI thread never averages them down.
+    #[test]
+    fn material_weights_arrive_fitted_to_the_view_budget() {
+        let engine = Arc::new(Engine::new(tir_nodes::shared_registry()));
+        let mut g = Graph::new();
+        let n = g.add_node(
+            "fractal_noise",
+            tir_nodes::shared_registry()
+                .schema("fractal_noise")
+                .unwrap()
+                .default_params(),
+            [0.0; 2],
+        );
+        let budget = ViewBudget {
+            max_side: 16,
+            max_bytes: 1 << 30,
+        };
+        let w = CookWorker::spawn_for(engine, budget);
+        let mut req = request(&g, n, 1);
+        req.target = CookTarget::square(64, Extent::default());
+        req.material = Some(MaterialRequest {
+            materials: tir_core::Materials::starter(),
+            show: None,
+            textured: false,
+        });
+        w.request(req);
+        let r = answer(&w);
+        let (_, packed) = r.material_look.expect("a material look");
+        assert!(
+            packed.w <= 16 && packed.h <= 16,
+            "{}x{}",
+            packed.w,
+            packed.h
+        );
     }
 }

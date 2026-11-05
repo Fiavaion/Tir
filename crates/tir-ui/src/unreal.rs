@@ -325,8 +325,9 @@ pub fn tick(app: &mut TirApp, ctx: &Context) {
         {
             app.unreal.pull_seen = pa.seq;
             app.engine.clear_cache();
+            // Shown again, but not a change made in Tír: auto-push never sends Unreal's own
+            // landscape back to it (that could loop, or overwrite work done there).
             app.core.cook_rev += 1;
-            app.core.terrain_rev += 1;
             app.core.status = pulled_status(pa);
         }
         if app.unreal.open {
@@ -673,6 +674,7 @@ mod tests {
         app.unreal.open = true;
         app.unreal.pull_seq = 1;
         app.unreal.ack_checked = -10.0;
+        let terrain_rev = app.core.terrain_rev;
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut labels = Vec::new();
@@ -697,6 +699,11 @@ mod tests {
                 .unwrap_or_default();
         }
         let _ = std::fs::remove_dir_all(&dir);
+        // A pull is shown again but never counts as a change to push back to Unreal.
+        assert_eq!(
+            app.core.terrain_rev, terrain_rev,
+            "a pull must not trigger auto-push"
+        );
         assert!(
             app.core.status.contains(warning),
             "status: {}",
