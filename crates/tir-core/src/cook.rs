@@ -855,7 +855,9 @@ fn effect_blend(
 }
 
 /// Bypass passes the first input of each output's kind straight through; outputs with no
-/// matching input become flat fields.
+/// matching input become flat fields. A Height passed through as the first output, a Mask, is
+/// scaled to 0..1 over its own range, as it was before project format 2 (a bypassed Slope Mask
+/// shows the land, lowest black and highest white), not clamped as a wire does.
 fn bypass(
     schema: &crate::schema::NodeSchema,
     inputs: &[Option<Value>],
@@ -875,7 +877,12 @@ fn bypass(
                         || (i == 0 && out.kind == DataKind::Mask && v.kind() == DataKind::Height)
                 })
                 .cloned()
-                .and_then(|v| v.coerce(out.kind))
+                .and_then(|v| match v {
+                    Value::Height(f) if out.kind == DataKind::Mask => {
+                        Some(Value::Mask(Arc::new(f.normalised())))
+                    }
+                    v => v.coerce(out.kind),
+                })
                 .unwrap_or_else(|| match out.kind {
                     DataKind::Height => {
                         Value::Height(Arc::new(Field::new(target.w, target.h, target.extent)))
@@ -1092,6 +1099,21 @@ mod tests {
         let (v, _) = engine.cook(&g, s, &t, &CancelToken::new(), None).unwrap();
         assert_eq!(v[0].field().unwrap().get(0, 0), 2.0);
         let _ = a;
+    }
+
+    #[test]
+    fn a_bypassed_height_to_mask_node_passes_the_height_scaled_to_its_range() {
+        let schema = NodeSchema::new("slope", "Slope", "Test", "")
+            .input(PinSchema::new("height", DataKind::Height))
+            .output(PinSchema::new("mask", DataKind::Mask));
+        let t = CookTarget::square(4, Extent::square(4.0));
+        // Heights in metres: 100 m … 400 m.
+        let land = Field::from_fn(4, 4, t.extent, |x, _| 100.0 * (x + 1) as f32);
+        let out = bypass(&schema, &[Some(Value::Height(Arc::new(land.clone())))], &t);
+        assert_eq!(out[0].kind(), DataKind::Mask);
+        assert_eq!(out[0].field().unwrap().data, land.normalised().data);
+        let row: Vec<f32> = (0..4).map(|x| out[0].field().unwrap().get(x, 0)).collect();
+        assert_eq!(row, vec![0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]);
     }
 
     #[test]
