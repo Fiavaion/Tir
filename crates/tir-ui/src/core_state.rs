@@ -269,6 +269,17 @@ impl Core {
     /// node or group, or one that does not fit the schemas, is refused with a status message,
     /// and the canvas is rebuilt so anything dragged goes back.
     pub fn apply(&mut self, action: Action) {
+        self.apply_step(action, None);
+    }
+
+    /// [`Self::apply`] of a step setting a setting and what its change fills in, made for
+    /// `follow_up_of`: the frames of one drag of it merge into one undo step until sealed (see
+    /// [`tir_core::History::apply_follow_up`]).
+    pub(crate) fn apply_follow_up(&mut self, action: Action, follow_up_of: tir_core::FollowUpOf) {
+        self.apply_step(action, Some(follow_up_of));
+    }
+
+    fn apply_step(&mut self, action: Action, follow_up_of: Option<tir_core::FollowUpOf>) {
         if action.edits_locked(&self.project.graph) {
             self.status = locked_message(self.mode).into();
             self.structure_rev += 1;
@@ -292,13 +303,23 @@ impl Core {
         let cosmetic = self.cosmetic(&action);
         let p = &mut self.project;
         let depth = p.history.undo_depth();
-        match p.history.apply_in(
-            &mut p.graph,
-            &mut p.promoted,
-            &mut p.materials,
-            action.clone(),
-            "",
-        ) {
+        let applied = match follow_up_of {
+            Some(f) => p.history.apply_follow_up(
+                &mut p.graph,
+                &mut p.promoted,
+                &mut p.materials,
+                action.clone(),
+                f,
+            ),
+            None => p.history.apply_in(
+                &mut p.graph,
+                &mut p.promoted,
+                &mut p.materials,
+                action.clone(),
+                "",
+            ),
+        };
+        match applied {
             Ok(()) => {
                 self.hold_events.push(tir_core::HoldEvent::RedoCleared);
                 let edit = tir_core::HoldStep::Edit;
