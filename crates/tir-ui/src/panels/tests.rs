@@ -22,7 +22,7 @@ pub(crate) type Draw = fn(&mut TirApp, &mut Ui);
 /// this test run's settings file).
 pub(crate) fn app() -> Option<(std::sync::MutexGuard<'static, ()>, TirApp)> {
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = crate::test_support::one_at_a_time(&ONE_AT_A_TIME, "panels::tests::app");
     let Some(mut app) = crate::test_app() else {
         eprintln!("no wgpu adapter: skipping the panel wiring test");
         return None;

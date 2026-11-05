@@ -13,6 +13,9 @@ pub(crate) const LIVE_RES: u32 = 256;
 /// The notice key for a cook that failed (or a colour, water, mask or material beside it).
 pub(crate) const COOK_NOTICE: &str = "cook";
 
+/// The notice key for what nodes warned while cooking; it stands while the warnings do.
+pub(crate) const WARN_NOTICE: &str = "cook-warnings";
+
 /// A one-off high-resolution look at the current graph ("Preview at 8K"), shown until the
 /// graph next changes. The saved preview size is not touched.
 #[derive(Clone, Copy)]
@@ -30,6 +33,18 @@ struct Plan {
     water_node: Option<(NodeId, usize)>,
 }
 
+/// The node whose result the viewport shows for viewed node `n`: `n` itself, except that a
+/// Foliage Scatter shows the terrain its plants stand on (its height input), with the plants
+/// on it, rather than its preview mask as if it were ground.
+fn scatter_ground(graph: &Graph, n: NodeId) -> NodeId {
+    if graph.nodes.get(&n).map(|x| x.type_id.as_str()) == Some(tir_nodes::foliage::FOLIAGE_SCATTER)
+        && let Some(w) = graph.input_wire(tir_core::PinRef { node: n, pin: 0 })
+    {
+        return w.from.node;
+    }
+    n
+}
+
 /// What to cook in `graph`: the solo or result node when it is fully wired, else the last
 /// fully wired height or mask node; the newest colour node and water output; and (for a full
 /// cook) every node with an output for its thumbnail. `None` when nothing can cook.
@@ -42,7 +57,8 @@ fn plan(graph: &Graph, reg: &tir_core::Registry, solo: Option<NodeId>, live: boo
     });
     let preferred = solo
         .filter(|n| graph.nodes.contains_key(n))
-        .or_else(|| graph.result_node());
+        .or_else(|| graph.result_node())
+        .map(|n| scatter_ground(graph, n));
     // Fall back to the last fully wired height-producing node when the preferred one cannot cook.
     let fallback = wired.iter().rev().copied().find(|id| {
         schema(id)
@@ -230,6 +246,9 @@ impl TirApp {
             .accept(resp.overlay_rev, &resp.overlay, resp.mask, resp.partial);
         self.materials
             .accept(resp.material_show, resp.material_mask, resp.partial);
+        if !resp.partial && !resp.live {
+            self.take_warnings(&resp.stats.warnings);
+        }
         match resp.result {
             Ok(v) => {
                 self.colour_result = match resp.colour {
@@ -274,6 +293,25 @@ impl TirApp {
         ctx.request_repaint();
     }
 
+    /// Show what nodes warned in a complete cook: a badge on each, and one notice that stands
+    /// until a cook has none.
+    pub(crate) fn take_warnings(&mut self, warnings: &[(NodeId, Vec<String>)]) {
+        self.core.node_warnings = warnings.iter().cloned().collect();
+        let text: Vec<&str> = warnings
+            .iter()
+            .flat_map(|(_, w)| w.iter().map(String::as_str))
+            .collect();
+        if text.is_empty() {
+            self.core.notices.clear(WARN_NOTICE);
+        } else {
+            self.core.notices.set(
+                WARN_NOTICE,
+                Level::Warning,
+                format!("The result is not what you asked for. {}", text.join(" ")),
+            );
+        }
+    }
+
     /// Ask for a cook when the view is behind the project (one request per revision), and keep
     /// frames coming until the answer is in.
     pub(crate) fn keep_cook_current(&mut self, ctx: &egui::Context) {
@@ -307,5 +345,105 @@ impl TirApp {
             self.request_cook();
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(30));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::tests::app;
+    use tir_core::{CancelToken, Engine, Extent, ParamValue, PinRef};
+
+    /// A Mountain into a Thermal Erode; on a 1 m patch a long Age needs far more steps than
+    /// the cap allows.
+    fn erosion(age: f32) -> (Graph, NodeId) {
+        let mut g = Graph::new();
+        let m = g.add_node("mountain", Default::default(), [0.0, 0.0]);
+        let mut params = tir_core::Params::new();
+        params.insert("age".into(), ParamValue::Float(age));
+        let t = g.add_node("thermal_erode", params, [1.0, 0.0]);
+        g.connect(PinRef { node: m, pin: 0 }, PinRef { node: t, pin: 0 })
+            .unwrap();
+        (g, t)
+    }
+
+    fn cook(engine: &Engine, g: &Graph, n: NodeId) -> Vec<(NodeId, Vec<String>)> {
+        let target = CookTarget::square(8, Extent::square(1.0));
+        engine
+            .cook(g, n, &target, &CancelToken::new(), None)
+            .unwrap()
+            .1
+            .warnings
+    }
+
+    #[test]
+    fn a_cook_that_warns_shows_it_again_from_the_cache_until_the_cause_is_fixed() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let (g, t) = erosion(20000.0);
+        let engine = Engine::new(app.core.registry.clone());
+
+        let warnings = cook(&engine, &g, t);
+        assert_eq!(warnings.len(), 1, "the cap warns: {warnings:?}");
+        app.take_warnings(&warnings);
+        assert!(app.core.node_warnings[&t][0].starts_with("Thermal Erode: "));
+        let notice = app.core.notices.get(WARN_NOTICE).expect("a notice stands");
+        assert_eq!(notice.level, Level::Warning);
+        assert!(notice.text.contains("Thermal Erode: "), "{}", notice.text);
+
+        // The same cook again is answered from the cache and still says it.
+        let again = cook(&engine, &g, t);
+        assert_eq!(again, warnings);
+        app.take_warnings(&again);
+        assert!(app.core.node_warnings.contains_key(&t));
+
+        // Fixing the cause clears the badge and the notice.
+        let (fixed_graph, t) = erosion(1.0);
+        let fixed = cook(&engine, &fixed_graph, t);
+        assert!(fixed.is_empty());
+        app.take_warnings(&fixed);
+        assert!(app.core.node_warnings.is_empty());
+        assert!(app.core.notices.get(WARN_NOTICE).is_none());
+    }
+
+    #[test]
+    fn a_new_project_has_no_warnings_left_over() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        app.take_warnings(&[(NodeId(1), vec!["Thermal Erode: too many steps.".into()])]);
+        app.core.load_project(tir_project::Project::new("Untitled"));
+        assert!(app.core.node_warnings.is_empty());
+        assert!(app.core.notices.get(WARN_NOTICE).is_none());
+    }
+
+    /// Viewing a Foliage Scatter shows the terrain under it (its height input), not its preview
+    /// mask; any other node shows itself.
+    #[test]
+    fn a_viewed_foliage_scatter_shows_the_terrain_it_stands_on() {
+        let reg = tir_nodes::registry();
+        let mut g = Graph::new();
+        let add = |g: &mut Graph, t: &str| {
+            g.add_node(t, reg.schema(t).unwrap().default_params(), [0.0, 0.0])
+        };
+        let hills = add(&mut g, "mountain");
+        let scatter = add(&mut g, tir_nodes::foliage::FOLIAGE_SCATTER);
+        g.connect(
+            PinRef {
+                node: hills,
+                pin: 0,
+            },
+            PinRef {
+                node: scatter,
+                pin: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(plan(&g, &reg, Some(scatter), true).unwrap().node, hills);
+        assert_eq!(plan(&g, &reg, Some(hills), true).unwrap().node, hills);
+        // A scatter with no height wired in stays itself.
+        let lone = add(&mut g, tir_nodes::foliage::FOLIAGE_SCATTER);
+        assert_eq!(scatter_ground(&g, lone), lone);
     }
 }

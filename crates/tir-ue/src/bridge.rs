@@ -45,6 +45,11 @@ pub struct PushManifest {
     /// landscape in the level, and with several it uses the first and warns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landscape: Option<String>,
+    /// The push's foliage bundle (`foliage.json`, `docs/foliage/format.md`), relative to the
+    /// bridge folder like `sidecar`. Absent: the project has no Foliage Scatter. Optional, so
+    /// readers that do not know it (`tir_bridge.py`) ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foliage: Option<String>,
 }
 
 /// What Unreal answered.
@@ -64,6 +69,9 @@ pub struct Ack {
     /// Drawn paths the editor made as Landscape Splines (their names).
     #[serde(default)]
     pub splines: Vec<String>,
+    /// Foliage layers the editor placed (absent from editors that do not import foliage).
+    #[serde(default)]
+    pub foliage: Vec<String>,
     /// Name of the Landscape actor the push went to (and the next pull reads from).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landscape: Option<String>,
@@ -341,6 +349,7 @@ mod tests {
             time: 0,
             paint_layers: vec!["Grass".into()],
             landscape: Some("Landscape_2".into()),
+            foliage: Some("push-1/foliage/foliage.json".into()),
         };
         write_latest(&d, &m).unwrap();
         assert_eq!(read_latest(&d).unwrap(), m);

@@ -79,6 +79,7 @@ namespace TirBridge
 		TArray<FString> Layers;
 		TArray<FString> PaintLayers;
 		TArray<FString> Splines;
+		TArray<FString> Foliage;
 		bool bWriteSplines = true;
 		FString Landscape;
 

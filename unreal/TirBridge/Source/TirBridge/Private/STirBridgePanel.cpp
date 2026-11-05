@@ -7,6 +7,7 @@
 #include "Styling/AppStyle.h"
 #include "TirBridgeProtocol.h"
 #include "TirBridgeWatcher.h"
+#include "TirFoliageImporter.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Layout/SBorder.h"
@@ -104,6 +105,18 @@ void STirBridgePanel::Construct(const FArguments&, FTirBridgeWatcher& InWatcher)
 					.OnClicked_Lambda([this]()
 					{
 						Watcher->PullNow();
+						return FReply::Handled();
+					})
+				]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
+				[
+					SNew(SButton)
+					.Text(LOCTEXT("RebuildFoliage", "Rebuild foliage"))
+					.ToolTipText(LOCTEXT("RebuildFoliageTip", "Apply the meshes chosen in /Game/Tir/Foliage/TirFoliageLayers to Tír's foliage and generate it again."))
+					.OnClicked_Lambda([]()
+					{
+						TirBridge::FRunLog Log;
+						FTirPcgFoliageImporter::RebuildAll(Log);
 						return FReply::Handled();
 					})
 				]

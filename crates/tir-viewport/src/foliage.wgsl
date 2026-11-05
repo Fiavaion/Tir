@@ -48,9 +48,8 @@ fn vs_plant(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     let base0 = vec3<f32>(d.x, y, d.y);
     let dist = length(base0 - view.eye.xyz);
     if (dist > lp.x) { return plant_off(); }
-    let grade = length(textureSampleLevel(slope_tex, csamp, uv, 0.0).rg * ex);
-    let amp = micro_amp(dist, grade);
-    if (amp > 0.0) { y += micro_shape(world_pos(base0).xz) * amp; }
+    let amp = micro_amp(dist, uv);
+    if (amp > 0.0) { y += micro_geo(world_pos(base0).xz, dist) * amp; }
     let base = vec3<f32>(d.x, y, d.y);
     let seed = hash2(world_pos(base).xz * 0.731);
     var o: PlantOut;
@@ -194,7 +193,7 @@ fn fs_plant(i: PlantOut, @builtin(front_facing) front: bool) -> @location(0) vec
     let sky_amb = atmos.sky_ambient.rgb * (0.5 + 0.5 * n.y);
     let ground_amb = atmos.ground_ambient.rgb * (0.5 - 0.5 * n.y);
     let ambient = (sky_amb + ground_amb) * (0.6 + 1.6 * atmos.sun.w);
-    var col = albedo * (atmos.sun_colour.rgb * ndl * shadow + ambient);
+    var col = albedo * (atmos.sun_colour.rgb * ndl * shadow + ambient + shade_fill(n, 1.0, ndl * shadow));
     col = apply_fog(col, i.rel);
     return vec4<f32>(to_output(col), 1.0);
 }

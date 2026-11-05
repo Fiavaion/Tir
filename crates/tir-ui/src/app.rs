@@ -6,11 +6,11 @@ use crate::notices::{self, Level, StatusClock};
 use crate::project_io::{Io, OPEN_NOTICE, Pending, opens_on_graph};
 use crate::{
     Core, Mode, ReplayState, assistant, canvas, dev, groups_ui, learn, load_mode, load_preview_res,
-    load_settings_on_nodes, masks_ui, materials_ui, open_recipe, paint_ui, palette, panels,
-    path_ui, picker, presets, recent, recovery, replay_step, settings, unreal, viewport,
+    load_settings_on_nodes, masks_ui, materials_ui, paint_ui, palette, panels, path_ui, picker,
+    presets, recent, recovery, replay_step, settings, unreal, viewport,
 };
 use egui_snarl::Snarl;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tir_core::{Engine, Graph, Value};
 use tir_project::Project;
@@ -79,9 +79,22 @@ pub struct TirApp {
     /// The save or open in progress.
     pub(crate) io: Option<Io>,
     /// Unsaved work found for the project that just opened, offered until answered.
-    pub(crate) recovery_offer: Option<recovery::Found>,
+    pub(crate) recovery_offer: Option<recovery::Offer>,
+    /// The copy picked in the offer (0: the newest).
+    pub(crate) recovery_pick: usize,
+    /// Discard was pressed in the offer: asking whether to delete the copies.
+    pub(crate) confirm_discard: bool,
+    /// This run of the app: the owner of the recovery copies it writes.
+    pub(crate) session: Arc<recovery::Session>,
+    /// The copy from elsewhere the open project was recovered from: it goes (with the older
+    /// copies of its session) when the project is saved.
+    pub(crate) recovered: Option<recovery::Copy>,
+    /// File > Recover Unsaved Work looking for copies.
+    pub(crate) recovery_scan: Option<crate::jobs::Job<Option<recovery::Offer>>>,
     /// The recovery copy's clock.
     pub(crate) autosave: recovery::Autosave,
+    /// Workers tidying recovery copies, waited for before the app exits.
+    pub(crate) cleanup: Vec<std::thread::JoinHandle<()>>,
     /// The window may close now (the unsaved changes were saved or discarded).
     pub(crate) close_ok: bool,
     /// Close the window on the next frame (after "Save" in the close question).
@@ -110,16 +123,28 @@ pub struct TirApp {
     pub(crate) foliage: crate::play::FoliageFeed,
 }
 
+/// What a run of the app offers at launch: the unsaved work from elsewhere of the project it
+/// opens (in `dir`) and the untitled copies together, the newest first, whichever folder it
+/// is in. Only here are untitled copies offered unasked; File > Recover Unsaved Work finds them
+/// at any time.
+pub(crate) fn launch_offer(dir: Option<&Path>, me: &recovery::Session) -> Option<recovery::Offer> {
+    recovery::find(&[dir, None], me)
+}
+
 /// The project to open at start: the last one still on disk, else a Recipe (`TIR_RECIPE` or
-/// Alpine Range); with what went wrong on the way, in words.
-fn startup_project(recent: &[PathBuf]) -> (Option<Project>, Vec<String>) {
+/// Alpine Range); with what went wrong on the way, in words, and where a changed copy of the
+/// Recipe was kept aside. `me` is the run starting.
+fn startup_project(
+    recent: &[PathBuf],
+    me: &recovery::Session,
+) -> (Option<Project>, Vec<String>, Option<PathBuf>) {
     let mut problems = vec![];
     let scripted = dev::overrides().recipe.clone();
     if scripted.is_none()
         && let Some(d) = recent::first_existing(recent)
     {
         match Project::load(d) {
-            Ok(p) => return (Some(p), problems),
+            Ok(p) => return (Some(p), problems, None),
             Err(e) => problems.push(format!(
                 "Your last project, {}, could not be opened ({e:#}). It is still in File \
                  \u{25b8} Open Recent.",
@@ -128,13 +153,18 @@ fn startup_project(recent: &[PathBuf]) -> (Option<Project>, Vec<String>) {
         }
     }
     let slug = scripted.unwrap_or_else(|| "alpine-range".into());
-    match open_recipe(&slug) {
-        Ok(p) => (Some(p), problems),
+    match crate::project_io::open_recipe_kept(&slug, Some(me)) {
+        Ok(o) => {
+            if o.elsewhere {
+                problems.push(crate::project_io::open_elsewhere_notice("Recipe"));
+            }
+            (Some(o.project), problems, o.kept)
+        }
         Err(e) => {
             problems.push(format!(
                 "The Recipe {slug} could not be opened ({e:#}), so an empty project is open."
             ));
-            (None, problems)
+            (None, problems, None)
         }
     }
 }
@@ -172,7 +202,8 @@ impl TirApp {
         // runs), and the Alpine Range Recipe is the fallback so the app never starts empty.
         let mut recent = recent::load_recent();
         recent.retain(|d| d.join("project.toml").is_file());
-        let (project, problems) = startup_project(&recent);
+        let session = recovery::Session::start();
+        let (project, problems, kept) = startup_project(&recent, &session);
         if let Some(p) = project {
             core.load_project(p);
         }
@@ -181,9 +212,12 @@ impl TirApp {
                 .set(OPEN_NOTICE, Level::Warning, problems.join(" "));
         }
         let show_graph = opens_on_graph(core.mode, &core.project);
-        // Unsaved work left by a run that stopped before saving.
-        let recovery_offer =
-            recovery::find(core.project.dir.as_deref()).or_else(|| recovery::find(None));
+        // Unsaved work left by a run that stopped before saving (or by another window since
+        // closed), kept aside with a Recipe too.
+        let offer = match &kept {
+            Some(k) => recovery::find(&[Some(k), core.project.dir.as_deref(), None], &session),
+            None => launch_offer(core.project.dir.as_deref(), &session),
+        };
         let mut app = TirApp {
             core,
             engine,
@@ -222,8 +256,14 @@ impl TirApp {
             held_load: 0,
             confirm: None,
             io: None,
-            recovery_offer,
-            autosave: recovery::Autosave::default(),
+            recovery_offer: None,
+            recovery_pick: 0,
+            confirm_discard: false,
+            autosave: recovery::Autosave::new(session.clone()),
+            session,
+            recovered: None,
+            recovery_scan: None,
+            cleanup: vec![],
             close_ok: false,
             close_now: false,
             now: 0.0,
@@ -239,6 +279,8 @@ impl TirApp {
             foliage: Default::default(),
         };
         app.learn.reload(&app.core.project);
+        app.note_open();
+        app.offer_recovery(offer);
         app.apply_project_view();
         // Unattended smoke tests: TIR_START=graph|replay|lessons opens that view at launch.
         match dev::overrides().start {
@@ -354,7 +396,7 @@ impl TirApp {
     }
 
     /// Write the recovery copy now and then while there are unsaved changes.
-    fn tick_autosave(&mut self) {
+    pub(crate) fn tick_autosave(&mut self) {
         if self.io.is_some() {
             return;
         }
@@ -363,12 +405,17 @@ impl TirApp {
         let said = self.autosave.tick(self.now, unsaved, core.revision, || {
             (core.project.clone(), core.project.dir.clone())
         });
-        if let Some(e) = said {
-            self.core.notices.set(
+        match said {
+            Some(recovery::Said::Failing { tries, error }) => self.core.notices.set(
                 AUTOSAVE_NOTICE,
                 Level::Warning,
-                format!("The recovery copy of your unsaved changes could not be written: {e}."),
-            );
+                format!(
+                    "The recovery copy of your unsaved changes could not be written ({tries} \
+                     tries): {error}. Tír keeps trying; save your work to keep it safe."
+                ),
+            ),
+            Some(recovery::Said::Working) => self.core.notices.clear(AUTOSAVE_NOTICE),
+            None => {}
         }
     }
 
@@ -428,11 +475,20 @@ impl TirApp {
     }
 }
 
+/// How long the app waits at exit for recovery copies to be tidied.
+pub(crate) const EXIT_CLEANUP: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl eframe::App for TirApp {
+    fn on_exit(&mut self) {
+        self.finish_cleanup(EXIT_CLEANUP);
+        self.session.end();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.now = ctx.input(|i| i.time);
         self.check_device();
+        self.session.beat();
         self.handle_close(&ctx);
         // Play first: while walking, every key is its own (no shortcuts, no typing).
         self.play_frame(&ctx);
@@ -443,6 +499,7 @@ impl eframe::App for TirApp {
         self.step_replay(&ctx);
         self.poll_cook(&ctx);
         self.poll_io();
+        self.poll_recovery_scan();
         self.tick_autosave();
         unreal::tick(self, &ctx);
         assistant::poll(self, &ctx);

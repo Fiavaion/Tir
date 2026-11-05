@@ -10,6 +10,13 @@
 #    It imports the push through the plugin, checks the paint layers against the weightmaps, the ground heights
 #    before and after, the patch actor, the size tags and a pull, and saves the level under /Game/TirScratch.
 # 5. `tir pull-show` must decode the plugin's pull at the project's real size with some relief.
+# 6. The Python bridge's own spline and material end-to-end checks (ue-spline-test.ps1, ue-material-e2e.ps1), run
+#    through the plugin's C++ ports on the copy (TIR_VIA_PLUGIN=1).
+# 7. Live: the watcher ON in a ticking editor (run_plugin_live.py). The flag heartbeat and tir_bridge.py standing
+#    aside; Rolling Hills pushed while it runs, then the same terrain with foliage (make_foliage_project.py):
+#    ISM instances per layer == instances.bin, placement and yaw sign against the format, an artist's mesh choice
+#    surviving Rebuild foliage and a re-push, density maps, the level saved under /Game/TirScratch.
+# TIR_PLUGIN_STAGES=splines,material,live picks the stages after 5 (default all).
 # Missing UE prints SKIPPED (exit 0; TIR_UE_REQUIRED=1 makes it exit 1). Exit 0 with "plugin test: PASS" only when
 # the build, every check and the ack agree and no editor run asserted or crashed. TIR_PLUGIN_SKIP_BUILD=1 reuses
 # the last build in ue-test\plugin\TirBridgePkg.
@@ -109,6 +116,70 @@ if ($show -match 'heights (-?[0-9.]+)\.\.(-?[0-9.]+) m') {
 } else { Fail 'pull-show printed no heights' }
 if (-not (Test-Path "$probe\Content\TirScratch\PluginTest.umap")) { Fail 'the level was not saved under /Game/TirScratch' }
 if (Test-Crash @("$work\ue.log")) { Fail 'the editor asserted or crashed (log above)' }
+
+# The Python bridge's own end-to-end checks, run through the plugin's C++ material and spline ports
+# (TIR_VIA_PLUGIN: docs/spikes/ue-headless/plugin_shim.py), on the plugin's probe copy.
+function Invoke-Twin([string]$Name, [hashtable]$Env) {
+    Remove-Safe "$probe\Content"
+    $saved = @{}
+    $Env['TIR_VIA_PLUGIN'] = '1'
+    $Env['TIR_UE_PROJECT'] = "$probe\TirProbe.uproject"
+    $Env['TIR_UE_EXTRA'] = '-TirBridgeNoWatch'
+    foreach ($k in $Env.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $Env[$k]) }
+    try {
+        pwsh -NoProfile -File (Join-Path $PSScriptRoot $Name) *> "$work\$Name.txt"
+        $code = $LASTEXITCODE
+    } finally {
+        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    }
+    Get-Content "$work\$Name.txt" | Select-String -Pattern 'run \d|spline check|^\s+(ok|FAIL) |FAILED|TIRPLUGIN|exit' | Select-Object -Unique -First 40 |
+        ForEach-Object { Write-Host "  $($_.Line)" }
+    if ($code -ne 0) { Fail "$Name through the plugin (log: $work\$Name.txt)" } else { Write-Host "$Name through the plugin: PASS" }
+}
+$stages = if ($env:TIR_PLUGIN_STAGES) { $env:TIR_PLUGIN_STAGES -split ',' } else { @('splines', 'material', 'live') }
+if ($stages -contains 'splines') { Invoke-Twin 'ue-spline-test.ps1' @{ TIR_UE_WORK = (Join-Path $work 'splines') } }
+if ($stages -contains 'material') { Invoke-Twin 'ue-material-e2e.ps1' @{ TIR_E2E_OUT = (Join-Path $work 'material-e2e') } }
+
+# Live: the watcher ON in a ticking editor; pushes are dropped into the bridge folder while it runs
+# (docs/spikes/ue-headless/run_plugin_live.py drives the stages and quits the editor).
+if ($stages -contains 'live') {
+    Remove-Safe "$probe\Content", (Join-Path $work 'live')
+    $live = Join-Path $work 'live'
+    New-Item -ItemType Directory -Force $live | Out-Null
+    $fol = Join-Path $work 'foliage.tir'
+    Remove-Safe $fol
+    & $tir new $fol --recipe rolling-hills | Out-Null
+    python "$Spike\make_foliage_project.py" $fol
+    $env:TIR_BRIDGE_DIR = $live
+    $env:TIR_BRIDGE_SRC = Join-Path $Root 'crates\tir-ue\src'
+    $env:TIR_SAVE_MAP = '/Game/TirScratch/LiveTest'
+    $p = Invoke-Ue 'run_plugin_live.py' "$work\ue-live.log" -Project "$probe\TirProbe.uproject" -Ticking -NoWait
+    $deadline = (Get-Date).AddMinutes(25)
+    $pushed = 0
+    while (-not $p.HasExited -and (Get-Date) -lt $deadline -and $pushed -lt 2) {
+        $ready = $null
+        try { $ready = (Get-Content -Raw "$live\live-ready.json" -ErrorAction Stop | ConvertFrom-Json).stage } catch { }
+        if ($ready -eq 1 -and $pushed -eq 0) { & $tir push $proj --res 505 --layer Tir --fit | Out-Null; $pushed = 1; Write-Host 'live: pushed Rolling Hills' }
+        elseif ($ready -eq 2 -and $pushed -eq 1) { & $tir push $fol --res 505 --layer Tir --fit | Select-String 'foliage' | ForEach-Object { Write-Host "live: $($_.Line)" }; $pushed = 2 }
+        else { Start-Sleep -Seconds 2 }
+    }
+    Stop-UeRun $p 'run_plugin_live.py' ([int][Math]::Max(1000, ($deadline - (Get-Date)).TotalMilliseconds))
+    Select-String -Path "$work\ue-live.log" -Pattern 'TIRLIVE (phase|check|failed|ready)' | ForEach-Object { $l = $_.Line -replace '^.*?TIRLIVE', 'TIRLIVE'; $l.Substring(0, [Math]::Min(500, $l.Length)) } |
+        ForEach-Object { Write-Host $_ }
+    if (Test-Path "$live\live-check.json") {
+        $c = Get-Content -Raw "$live\live-check.json" | ConvertFrom-Json
+        foreach ($k in $c.checks.PSObject.Properties) { Write-Host ('  {0,-4} {1}' -f $(if ($k.Value) { 'ok' } else { 'FAIL' }), $k.Name) }
+        foreach ($k in $c.counts.PSObject.Properties) { Write-Host "  $($k.Name): instances.bin $($k.Value.instances_bin), ISM $($k.Value.ism)" }
+        if ($c.placement) { Write-Host "  placement: $($c.placement | ConvertTo-Json -Compress)" }
+        if ($c.error) { Write-Host $c.error }
+    }
+    if (-not (Test-JsonOk "$live\live-check.json")) { Fail "the live watcher and foliage check (log: $work\ue-live.log)" }
+    if (Select-String -Path "$work\ue-live.log" -Pattern 'LogPCG: Error' -Quiet) {
+        Select-String -Path "$work\ue-live.log" -Pattern 'LogPCG: Error' | Select-Object -First 5 | ForEach-Object { Write-Host $_.Line }
+        Fail 'PCG reported errors during the foliage generation'
+    }
+    if (Test-Crash @("$work\ue-live.log")) { Fail 'the live editor run asserted or crashed (log above)' }
+}
 
 if ($failed) { Write-Host 'plugin test: FAIL'; exit 1 }
 Write-Host 'plugin test: PASS'

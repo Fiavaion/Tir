@@ -50,7 +50,7 @@ fn shipped_lessons() -> Vec<(std::path::PathBuf, Vec<u8>)> {
 
 #[test]
 fn an_advanced_lesson_opens_as_a_copy_in_lessons_and_saves_never_reach_the_shipped_files() {
-    let _one_at_a_time = LESSONS.lock().unwrap_or_else(|e| e.into_inner());
+    let _one_at_a_time = crate::test_support::one_at_a_time(&LESSONS, "refresh_tests::LESSONS");
     let before = shipped_lessons();
     assert!(before.len() >= 6, "both lessons are in the repository");
     for l in tir_learn::all_advanced_lessons() {
@@ -97,7 +97,7 @@ fn an_advanced_lesson_opens_as_a_copy_in_lessons_and_saves_never_reach_the_shipp
 #[test]
 fn replacing_with_a_lesson_opens_it_with_its_panel() {
     use crate::{Core, Mode, Replace, learn, load_shipped, open_shipped};
-    let _one_at_a_time = LESSONS.lock().unwrap_or_else(|e| e.into_inner());
+    let _one_at_a_time = crate::test_support::one_at_a_time(&LESSONS, "refresh_tests::LESSONS");
     let reg = tir_nodes::shared_registry();
     for l in tir_learn::all_advanced_lessons() {
         for (mode, panel) in [
@@ -105,9 +105,9 @@ fn replacing_with_a_lesson_opens_it_with_its_panel() {
             (Mode::Standard, false),
             (Mode::Advanced, true),
         ] {
-            let (kind, opened) = open_shipped(&Replace::Lesson(l.slug.into())).unwrap();
+            let (kind, opened) = open_shipped(&Replace::Lesson(l.slug.into()), None).unwrap();
             assert_eq!(kind, "Lesson");
-            let p = opened.unwrap();
+            let p = opened.unwrap().project;
             assert!(
                 p.dir
                     .as_ref()
@@ -129,6 +129,6 @@ fn replacing_with_a_lesson_opens_it_with_its_panel() {
             );
         }
     }
-    assert!(open_shipped(&Replace::Empty).is_none());
+    assert!(open_shipped(&Replace::Empty, None).is_none());
     std::fs::remove_dir_all(crate::tir_home().join("Lessons")).unwrap();
 }

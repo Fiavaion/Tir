@@ -4,8 +4,8 @@
 // One push onto a landscape, and one pull from it: the C++ port of tir_import.do_import and
 // tir_bridge.export_landscape. The height goes onto a LandscapeTexturePatch on its own edit layer, the paint
 // layers become weight patches on the same patch, and the assets live under /Game/Tir exactly where the Python
-// bridge puts them. The landscape material and drawn paths are made by Tír's own tir_import.py through
-// tir_plugin_glue.py, so their assets are the ones the Python bridge makes.
+// bridge puts them. The landscape material (TirMaterials) and drawn paths (TirSplines) are C++ ports of
+// tir_import.py with the same assets and names; foliage goes through PCG (TirFoliageImporter).
 #pragma once
 
 #include "CoreMinimal.h"
@@ -25,6 +25,8 @@ namespace TirBridge
 		TArray<FString> Layers;
 		TArray<FString> PaintLayers;
 		TArray<FString> Splines;
+		/** Foliage layers placed (empty without a foliage bundle). */
+		TArray<FString> Foliage;
 		FString Landscape;
 		/** The push's "Size in Unreal" (1 at real size), for the landscape's size tags. */
 		double SizeInUnreal = 1.0;
@@ -39,6 +41,8 @@ namespace TirBridge
 		/** The manifest's `landscape`, or empty. */
 		FString LandscapeName;
 		bool bSaveAssets = true;
+		/** The push's foliage.json (already checked to be inside the layer folder), or empty. */
+		FString FoliageManifest;
 	};
 
 	FImportResult ImportPush(const FImportOptions& Options, FRunLog& Log);

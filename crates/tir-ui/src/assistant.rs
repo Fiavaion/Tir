@@ -25,6 +25,8 @@ pub struct AssistantState {
     pub models: Vec<String>,
     pub show_settings: bool,
     key_status: String,
+    /// The Claude key as last loaded or saved: Esc in the key box puts this back.
+    saved_key: String,
     /// The answer to "Test connection" being fetched off the UI thread.
     test_rx: Option<Job<String>>,
     test_result: String,
@@ -40,6 +42,7 @@ impl AssistantState {
         // Tests never read the owner's stored key.
         #[cfg(test)]
         let settings = AiSettings::load_with(&crate::settings_path(), &tests::NoKey);
+        let saved_key = settings.claude_api_key.clone();
         AssistantState {
             open: crate::dev::overrides().assistant,
             settings,
@@ -53,6 +56,7 @@ impl AssistantState {
             models: vec![],
             show_settings: false,
             key_status: String::new(),
+            saved_key,
             test_rx: None,
             test_result: String::new(),
             rx: None,
@@ -231,7 +235,7 @@ fn send(app: &mut TirApp, ctx: &egui::Context) {
         };
         // The look renders with its own GPU device on this thread, never the UI's.
         let r = if settings.look {
-            let engine = tir_cli::make_engine(false);
+            let engine = crate::picture_engine();
             let opts = tir_cli::snapshot::SnapshotOptions::assistant();
             let render = |g: &tir_core::Graph| {
                 tir_cli::snapshot::render_png(&engine, g, &meta, dir.as_deref(), &opts)
@@ -605,8 +609,15 @@ fn claude_settings(app: &mut TirApp, ui: &mut Ui) -> bool {
         changed |= ui.text_edit_singleline(&mut s.claude_model).changed();
         ui.label("API key");
         let r = ui.add(egui::TextEdit::singleline(&mut s.claude_api_key).password(true));
-        // Esc drops focus too (egui does that first): it never saves the key.
-        save_key |= r.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape));
+        // Esc drops focus too (egui does that first): it puts the saved key back, so a key
+        // typed and then cancelled is never used.
+        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if esc && (r.has_focus() || r.lost_focus()) {
+            s.claude_api_key = app.assistant.saved_key.clone();
+        } else {
+            // Leaving the box saves a key that differs from the saved one, nothing else.
+            save_key |= r.lost_focus() && s.claude_api_key != app.assistant.saved_key;
+        }
         save_key |= ui.small_button("Save key").clicked();
     });
     ui.label(
@@ -622,16 +633,32 @@ fn claude_settings(app: &mut TirApp, ui: &mut Ui) -> bool {
         ui.label(egui::RichText::new(&app.assistant.key_status).weak());
     }
     if save_key {
-        app.assistant.key_status =
-            match tir_ai::secrets::Keychain.set(&app.assistant.settings.claude_api_key) {
-                Ok(()) if app.assistant.settings.claude_api_key.trim().is_empty() => {
+        let key = app.assistant.settings.claude_api_key.clone();
+        app.assistant.key_status = match key_store().set(&key) {
+            Ok(()) => {
+                app.assistant.saved_key = key.clone();
+                if key.trim().is_empty() {
                     "Key removed from this computer.".into()
+                } else {
+                    "Key saved securely on this computer.".into()
                 }
-                Ok(()) => "Key saved securely on this computer.".into(),
-                Err(e) => format!("Could not save the key: {e:#}"),
-            };
+            }
+            Err(e) => format!("Could not save the key: {e:#}"),
+        };
     }
     changed
+}
+
+/// Where the Claude key is kept: the system's store, never in tests (they must not touch the
+/// owner's key).
+#[cfg(not(test))]
+fn key_store() -> &'static dyn SecretStore {
+    &tir_ai::secrets::Keychain
+}
+
+#[cfg(test)]
+fn key_store() -> &'static dyn SecretStore {
+    &tests::NoKey
 }
 
 /// One Spark feature's model: a drop-down of the allowed names; empty means the default.
@@ -773,5 +800,85 @@ mod tests {
         apply_plan(&mut core, vec![unfreeze, set(b)]);
         assert!(core.graph().nodes[&b].params.contains_key("height"));
         assert!(core.status.starts_with("Assistant changes applied"));
+    }
+
+    /// Reviewer's probe: a key typed into the API key box and then cancelled with Esc stayed
+    /// in the box and was used for requests this session. Esc puts the saved key back.
+    #[test]
+    fn esc_in_the_key_box_puts_the_saved_key_back() {
+        let Some(mut app) = crate::test_app() else {
+            eprintln!("no wgpu adapter: skipping the key box test");
+            return;
+        };
+        let saved = app.assistant.settings.claude_api_key.clone();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |app: &mut TirApp, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    claude_settings(app, ui);
+                },
+            );
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .map(|u| {
+                    u.nodes
+                        .iter()
+                        .filter(|(_, n)| {
+                            n.role() == egui::accesskit::Role::PasswordInput
+                                || n.role() == egui::accesskit::Role::TextInput
+                        })
+                        .filter_map(|(_, n)| n.bounds())
+                        .map(|b| {
+                            egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        let mut boxes = vec![];
+        for _ in 0..3 {
+            let b = frame(&mut app, vec![]);
+            if !b.is_empty() {
+                boxes = b;
+            }
+        }
+        // The key box is the right-hand one of the two on its row.
+        let at = *boxes
+            .iter()
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .expect("the key box");
+        let press = |down| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: down,
+            modifiers: Default::default(),
+        };
+        let esc = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(at), press(true)]);
+        frame(&mut app, vec![press(false)]);
+        frame(&mut app, vec![egui::Event::Text("sk-typed".into())]);
+        assert!(
+            app.assistant.settings.claude_api_key.ends_with("sk-typed"),
+            "typed"
+        );
+        frame(&mut app, vec![esc]);
+        frame(&mut app, vec![]);
+        assert_eq!(
+            app.assistant.settings.claude_api_key, saved,
+            "Esc puts it back"
+        );
+        assert!(app.assistant.key_status.is_empty(), "nothing was saved");
     }
 }

@@ -8,7 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use thiserror::Error;
 
 #[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>, Arc<CookProgress>);
+pub struct CancelToken(
+    Arc<AtomicBool>,
+    Arc<CookProgress>,
+    /// When set, [`CancelToken::warn`] also records here: the engine's per-node collector.
+    Option<Arc<std::sync::Mutex<Vec<String>>>>,
+);
 
 /// Nodes the engine has finished (done) and nodes it has been asked to cook (total) under one
 /// token, so the UI can show a progress bar for a long cook.
@@ -41,10 +46,26 @@ impl CancelToken {
     /// plain-language sentence for the UI or CLI to show. Repeats are kept once, in order.
     pub fn warn(&self, msg: impl Into<String>) {
         let msg = msg.into();
+        if let Some(own) = &self.2 {
+            let mut o = own.lock().unwrap_or_else(|e| e.into_inner());
+            if !o.contains(&msg) {
+                o.push(msg.clone());
+            }
+        }
         let mut w = self.1.warnings.lock().unwrap_or_else(|e| e.into_inner());
         if !w.contains(&msg) {
             w.push(msg);
         }
+    }
+    /// A token that shares this one's cancel flag, progress and warnings, and also collects
+    /// the warnings raised through it (returned alongside), so the engine can tell which node
+    /// raised what.
+    pub fn collecting(&self) -> (CancelToken, Arc<std::sync::Mutex<Vec<String>>>) {
+        let own = Arc::new(std::sync::Mutex::new(Vec::new()));
+        (
+            CancelToken(self.0.clone(), self.1.clone(), Some(own.clone())),
+            own,
+        )
     }
     /// The warnings raised under this token so far, in the order they were first raised.
     pub fn warnings(&self) -> Vec<String> {

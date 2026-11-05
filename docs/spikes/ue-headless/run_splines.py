@@ -21,6 +21,8 @@ unreal.log("TIRSPL load_level -> %s" % les.load_level("/PCG/SampleContent/Simple
 sys.path.insert(0, os.path.join(root, "A"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tir_bridge  # noqa: E402
+import plugin_shim  # noqa: E402
+plugin_shim.install(tir_bridge)
 import tir_import  # noqa: E402
 import spline_check  # noqa: E402
 

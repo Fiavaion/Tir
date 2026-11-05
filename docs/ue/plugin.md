@@ -12,7 +12,7 @@ it watches Tír's bridge folder, imports each push onto the landscape, answers p
 2. Copy the built plugin folder (it holds `TirBridge.uplugin`, `Binaries/`, `Content/`, `Source/`) to
    `<YourProject>/Plugins/TirBridge/`.
 3. Open the project. The plugin is enabled by default; it also turns on the engine plugins it needs (Landscape
-   Patch, Python Editor Script Plugin, Editor Scripting Utilities).
+   Patch, PCG, Python Editor Script Plugin (for the fallback switch), Editor Scripting Utilities).
 
 A Blueprint-only project needs nothing else: the binaries are already built. In a C++ project you can instead put
 the source folder (`unreal/TirBridge`) in `Plugins/` and let the project build it.
@@ -69,12 +69,17 @@ the Python bridge freely:
 - Records "Size in Unreal" on the landscape (`TirSizeInUnreal=`, `TirScaleAtPush=` tags) for pulls.
 - Writes `ack.json` and `tir_import.log` in the layer folder.
 
-Two steps still run in Tír's own `tir_import.py` (the copy Tír writes next to each push), called from C++ through
-`Content/Python/tir_plugin_glue.py`: the **landscape material** (the simple colour material `M_TirLayers`, or the
-textured `M_TirLandscape_<sig>` with the landscape's instance `MI_Tir_<label>_<hash>`, keeping the student's
-tweaks) and **drawn paths as Landscape Splines** (a T3D import). Their assets are therefore exactly the Python
-bridge's. With the Python plugin off, the landscape keeps its material and the ack says so; heights and paint
-layers still arrive.
+- Landscape material (C++ port of `tir_import.choose_material`): the student's own material is kept (with a
+  warning); without a material in the push, the simple colour material `/Game/Tir/M_TirLayers`; with one, the
+  textured base `/Game/Tir/Materials/M_TirLandscape_<sig>` and the landscape's instance `MI_Tir_<label>_<hash>`,
+  keeping the student's tweaks (`TirSent.*` metadata tags). Textures `/Game/Tir/Materials/Textures/T_<name>_<C|N|R>`.
+- Drawn paths as Landscape Splines (C++ port of `tir_import.apply_splines`): one T3D level import, actors tagged
+  `TirPath`, `TirPathId:<id>`, `TirPathActor:<name>` and labelled `TirPath <name>`; a student's splines stay.
+- Foliage, when the push carries a bundle (below).
+
+Python is not needed for any of this; `Content/Python/tir_plugin_glue.py` only starts and stops the Python bridge
+for the fallback switch. The existing end-to-end checks of the Python bridge (`run_splines.py`,
+`run_material_e2e.py`) run unchanged against the plugin in `scripts/ue-plugin-test.ps1` (`TIR_VIA_PLUGIN=1`).
 
 Not ported: the Python bridge's render-target fallback for when the texture patch fails (the plugin reports the
 failure in the ack instead), and resolving symbolic links when checking that manifest paths stay inside the bridge
@@ -96,15 +101,32 @@ Without the plugin, the console line Tír shows still starts the Python bridge a
 `get_bridge_root()`, `is_watching()`. Start the editor with `-TirBridgeNoWatch` to keep the watcher off and drive
 these yourself (the headless test does); commandlets never watch.
 
-## Next: foliage through PCG
+`foliage_status()` (instances per Tír foliage volume) and `rebuild_foliage()` are there for checks too.
 
-`Public/TirFoliageImporter.h` is the extension point: `ITirFoliageImporter::Import(FTirFoliageRequest)` with
-`FTirPcgFoliageImporter` compiled but not called. Its input is Tír's foliage bundle, format version 1
-(`docs/foliage/format.md`): `foliage.json`, per-layer 16-bit linear density PNGs (row 0 = south edge) and
-`instances.bin` (`TIRFOL01`, u64 count, 24-byte records x, y, z, yaw, scale as f32 plus layer u32, world metres);
-the record and layer structs are in the header. The decided plan: place Tír's exact instances from `instances.bin`
-as PCG point data feeding one template graph per layer, with a placeholder mesh per layer swappable in one place,
-so Unreal matches Tír; import the density maps too (linear, no mips) for artists who want their own PCG scatter.
-Positions use the splines' texel-centre remap and the push's Size in Unreal; the yaw sign (`Yaw = -yaw_deg`) is to
-be confirmed in the first test. The bridge protocol has no foliage block yet; adding one is a version bump
-(docs/research/unreal-foliage-pcg.md has the background).
+## Foliage (PCG)
+
+When the project has a Foliage Scatter node, `tir push` (and Send to Unreal) adds the foliage bundle of
+`tir foliage` to the push, cooked at the push's size (`docs/foliage/format.md`), and names it in `latest.json`
+(`foliage`). For each foliage layer the plugin:
+
+- turns Tír's exact instances (`instances.bin`) into PCG point data, `/Game/Tir/Foliage/Points/PCGD_<layer>`,
+  placed on the landscape the same way as the heightmap and the splines (texel-centre remap, Size in Unreal), with
+  Tír's yaw and scale (Unreal Yaw = +Tír yaw: both turn from +x towards +y, and x, y map to X, Y unmirrored);
+- makes a PCG graph once, `/Game/Tir/Foliage/Graphs/PCG_<layer>` (Load PCG Data Asset, then Static Mesh Spawner),
+  on a PCG Volume over the terrain labelled `TirFoliage <layer>`, and generates it;
+- imports the layer's density map as `/Game/Tir/Foliage/Density/T_Density_<layer>` (linear, no mips, grayscale
+  uncompressed) for artists who build their own PCG scatter (a re-scatter is close to Tír's, not exact).
+
+A later push replaces the points and maps and generates again. Volumes of layers the push no longer has are
+removed (their assets stay). The graphs read points only, never the landscape's paint layers, so 5.8's PCG issue
+with landscape layer weights on the GPU does not apply.
+
+### Swapping the meshes
+
+Open `/Game/Tir/Foliage/TirFoliageLayers` (a data asset). **Kinds** maps a layer kind (conifer, broadleaf, shrubs,
+grass, flowers, rocks, custom) to a list of meshes with weights; **Layers** maps a Tír layer name to a list and wins
+over its kind. Change the meshes there, then press **Rebuild foliage** in the Tír tab (or push again). The plugin
+only adds kinds it has not seen, with placeholder meshes it makes under `/Game/Tir/Foliage/Meshes` (a cone tree, a
+round-crowned tree, a shrub, a crossed-card plant, a rock, a marker box, all with the default material); it never
+changes an entry that exists, so your choices survive every push. Edit meshes in the data asset, not in the graphs:
+the spawner's mesh list is rewritten from the data asset on every push and rebuild.

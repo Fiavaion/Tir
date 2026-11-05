@@ -87,11 +87,16 @@ fn f5_starts_a_walk_and_esc_brings_back_the_editing_camera() {
     };
     app.viewport.camera.yaw = 1.1;
     app.viewport.camera.distance = 777.0;
+    app.viewport.settings.exaggeration = 2.0;
     let before = app.viewport.camera.clone();
     h.frame(&mut app, vec![key(Key::F5, true)]);
     h.frame(&mut app, vec![key(Key::F5, false)]);
     assert!(app.playing(), "F5 starts Play");
     assert!(app.viewport.walk.is_some());
+    assert_eq!(
+        app.viewport.settings.exaggeration, 1.0,
+        "walking at real heights"
+    );
     // The walker stands where the editing camera looked, on the ground.
     let st = app.play.as_ref().unwrap();
     let ground = app.viewport.ground(None).unwrap();
@@ -116,6 +121,105 @@ fn f5_starts_a_walk_and_esc_brings_back_the_editing_camera() {
         (after.yaw, after.pitch, after.distance, after.target),
         (before.yaw, before.pitch, before.distance, before.target)
     );
+    assert_eq!(
+        app.viewport.settings.exaggeration, 2.0,
+        "the exaggeration is back"
+    );
+}
+
+#[test]
+fn a_slot_draws_its_layers_kind_or_its_own_default() {
+    use tir_nodes::foliage::FoliageKind as K;
+    assert_eq!(plant_shape(Some(K::Rocks), 0), 5);
+    assert_eq!(plant_shape(Some(K::Conifer), 3), 0);
+    assert_eq!(plant_shape(Some(K::Grass), 0), 3);
+    assert_eq!(plant_shape(Some(K::Custom), 2), 2);
+    assert_eq!(plant_shape(None, 4), 4);
+    assert_eq!(
+        plant_shape(Some(K::Custom), 9),
+        5,
+        "later slots use the last shape"
+    );
+}
+
+/// Wait for the foliage job, running the feed each frame.
+fn settle_foliage(app: &mut TirApp, ctx: &egui::Context) {
+    let t0 = std::time::Instant::now();
+    loop {
+        app.foliage_frame(ctx);
+        if app.foliage.bins.is_some() && !app.foliage_busy() {
+            return;
+        }
+        assert!(t0.elapsed().as_secs() < 120, "no foliage");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Plants by kind, and scattered again only when something they come from changes.
+#[test]
+fn foliage_follows_its_inputs_not_every_edit() {
+    let Some((_g, mut app)) = app() else {
+        return;
+    };
+    use tir_core::{Action, ParamValue, PinRef, Wire};
+    use tir_nodes::foliage::{FOLIAGE_LAYER, preset_params};
+    app.core.project.meta.extent = Extent::square(1024.0);
+    let hills = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+    let other = app.core.add_node("fractal_noise", [0.0, 300.0]).unwrap();
+    let layer = app.core.add_node(FOLIAGE_LAYER, [200.0, 0.0]).unwrap();
+    let scatter = app.core.add_node(FOLIAGE_SCATTER, [400.0, 0.0]).unwrap();
+    let set = |app: &mut TirApp, node, name: &str, new: ParamValue| {
+        let old = app.core.graph().nodes[&node].params.get(name).cloned();
+        app.core.apply(Action::SetParam {
+            node,
+            name: name.into(),
+            old,
+            new,
+        });
+    };
+    for (name, v) in preset_params("conifer").unwrap() {
+        set(&mut app, layer, name, v);
+    }
+    set(&mut app, layer, "kind", ParamValue::Enum("conifer".into()));
+    let wire = |app: &mut TirApp, from, to, pin| {
+        app.core.apply(Action::Connect {
+            wire: Wire {
+                from: PinRef { node: from, pin: 0 },
+                to: PinRef { node: to, pin },
+            },
+        });
+    };
+    wire(&mut app, hills, layer, 0);
+    wire(&mut app, hills, scatter, 0);
+    // The conifers go in slot 3, whose default shape is grass: they must draw as conifers.
+    wire(&mut app, layer, scatter, 3);
+    app.core.solo = Some(hills);
+    let ctx = egui::Context::default();
+    settle_foliage(&mut app, &ctx);
+    assert_eq!(app.foliage.runs, 1);
+    let bins = app.foliage.bins.clone().unwrap();
+    assert!(!bins.is_empty());
+    assert!(
+        bins.gpu.iter().all(|g| (g[2] / 8.0).floor() == 0.0),
+        "conifer shapes"
+    );
+    // An edit to an unrelated node: same plants, nothing scattered again.
+    set(&mut app, other, "seed", ParamValue::Int(77));
+    for _ in 0..3 {
+        app.foliage_frame(&ctx);
+    }
+    assert_eq!(app.foliage.runs, 1, "an unrelated edit does not rescatter");
+    assert!(Arc::ptr_eq(app.foliage.bins.as_ref().unwrap(), &bins));
+    // An edit upstream of the scatter: scattered again, the old plants shown meanwhile.
+    set(&mut app, hills, "height", ParamValue::Float(900.0));
+    app.foliage_frame(&ctx);
+    assert_eq!(app.foliage.runs, 2);
+    assert!(
+        app.foliage.bins.is_some(),
+        "the old plants stay up meanwhile"
+    );
+    settle_foliage(&mut app, &ctx);
+    assert!(!Arc::ptr_eq(app.foliage.bins.as_ref().unwrap(), &bins));
 }
 
 #[test]

@@ -62,6 +62,21 @@ fn sky_colour(dir: vec3<f32>) -> vec3<f32> {
     return c;
 }
 
+// Fill light for a surface facing `n` (unit) with ambient occlusion `ao` (1 = open), given
+// how much direct sun it gets (`direct`, Lambert × shadow, 0..1): the sky dome's own colour
+// seen from that facing, plus sunlight bounced off the ground around it. Mostly where the sun
+// does not reach, so slopes in shadow read as shaded ground, not black, while sunlit ground
+// keeps its look.
+const SKY_FILL: f32 = 0.7;
+const BOUNCE_ALBEDO: f32 = 0.25;
+fn shade_fill(n: vec3<f32>, ao: f32, direct: f32) -> vec3<f32> {
+    let up = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+    let sky = mix(atmos.horizon.rgb, atmos.zenith.rgb, up) * up * SKY_FILL;
+    // The lit ground a tilted face sees: more the steeper it is.
+    let bounce = atmos.sun_colour.rgb * max(atmos.sun.y, 0.0) * BOUNCE_ALBEDO * (1.0 - up) * 2.0;
+    return (sky * mix(1.0, ao, 0.4) + bounce) * (1.0 - 0.8 * clamp(direct, 0.0, 1.0));
+}
+
 // What fog fades to looking along `dir`: the sky just above the horizon there.
 fn fog_colour(dir: vec3<f32>) -> vec3<f32> {
     let d = vec3<f32>(dir.x, max(dir.y, 0.0), dir.z);
