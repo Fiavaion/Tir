@@ -79,6 +79,8 @@ pub(crate) enum Io {
         /// `Core::edit_count` when the save began.
         edits: u64,
         then: Then,
+        /// A lesson's change taken back for this save on the way out, put back if it fails.
+        held: Option<Box<learn::Held>>,
     },
     AskOpen(Job<Option<PathBuf>>),
     Opening(Job<Opened>),
@@ -260,6 +262,14 @@ impl TirApp {
         if dir.extension().is_none_or(|e| e != "tir") {
             dir.set_extension("tir");
         }
+        // Saved on the way out: the lesson's own change is not saved with it.
+        let held = match then {
+            Then::Go(_) => self
+                .learn
+                .take_back_for_leaving(&mut self.core)
+                .map(Box::new),
+            Then::Nothing => None,
+        };
         let snapshot = self.core.project.clone();
         let staging = self.presets.staging_dir(self.core.load_count);
         let autosave = self.autosave.take_running();
@@ -272,6 +282,7 @@ impl TirApp {
             dir,
             edits: self.core.begin_save(),
             then,
+            held,
         });
     }
 
@@ -358,6 +369,7 @@ impl TirApp {
                 dir,
                 edits,
                 then,
+                held,
             } => match job.poll() {
                 Poll::Pending => {
                     self.io = Some(Io::Saving {
@@ -365,10 +377,15 @@ impl TirApp {
                         dir,
                         edits,
                         then,
+                        held,
                     })
                 }
                 Poll::Done(Ok(saved)) => self.saved(dir, edits, saved, then),
                 Poll::Done(Err(e)) | Poll::Stopped(e) => {
+                    // The student stays: the lesson's change is put back.
+                    if let Some(h) = held {
+                        self.learn.put_back(&mut self.core, *h);
+                    }
                     self.core.notices.set(
                         SAVE_NOTICE,
                         Level::Error,
@@ -623,20 +640,19 @@ impl TirApp {
         }
     }
 
-    /// Save on "unsaved changes?": the lesson's own change is taken back first (it is never
-    /// saved into the project), then the project is saved and `pending` goes ahead. A
-    /// cancelled folder dialog or a failed save asks again.
+    /// Save on "unsaved changes?": the project is saved and `pending` goes ahead. The lesson's
+    /// own change is taken back only once the folder is known and the save starts (see
+    /// [`Self::start_save`]), and put back if the save fails; a cancelled folder dialog or a
+    /// failed save asks again, everything as it was.
     pub(crate) fn save_and_go(&mut self, pending: Pending) {
         self.confirm = None;
-        self.learn.leave_project(&mut self.core);
         self.save_then(false, Then::Go(pending));
     }
 
-    /// Discard on "unsaved changes?": the lesson's change is taken back, this session's copies
-    /// of the project go, and `pending` goes ahead.
+    /// Discard on "unsaved changes?": this session's copies of the project go, and `pending`
+    /// goes ahead. Nothing is saved, so the lesson's change needs no taking back.
     pub(crate) fn discard_and_go(&mut self, pending: Pending) {
         self.confirm = None;
-        self.learn.leave_project(&mut self.core);
         self.leave_project(self.now, true);
         self.go(pending);
     }
@@ -852,7 +868,28 @@ impl TirApp {
         self.put_off_recovery();
         let p = found.project;
         let untitled = p.dir.is_none();
-        load_shipped(&mut self.core, &mut self.learn, p);
+        // A "Start from this" copy's lessons and assets are in its staging folder until its
+        // first save: the folder comes back with it.
+        let staging = found
+            .copy
+            .staging
+            .clone()
+            .filter(|s| untitled && s.is_dir());
+        self.core.load_project(p);
+        match staging {
+            Some(s) => {
+                self.core.project.dir = Some(s.clone());
+                self.learn.reload(&self.core.project);
+                self.core.project.dir = None;
+                if let Some(old) = self.presets.take_staging()
+                    && old != s
+                {
+                    self.presets.discard_staging(&old);
+                }
+                self.presets.set_staging(s, self.core.load_count);
+            }
+            None => self.learn.reload(&self.core.project),
+        }
         self.recovered = Some(found.copy);
         self.note_open();
         self.core.mark_changed();
@@ -1896,5 +1933,29 @@ mod tests {
         assert_eq!(app.tick_autosave(), None, "written: nothing due");
         app.core.replay = None;
         recovery::remove_own(None, &app.session).unwrap();
+    }
+
+    /// A recovered "Start from this" copy gets its staging folder back (its lessons and
+    /// assets, copied in by the first save).
+    #[test]
+    fn a_recovered_start_from_this_copy_gets_its_staging_folder_back() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let crashed = recovery::Session::crashed();
+        let staging = presets::new_staging(&crashed).unwrap();
+        let mut p = Project::new("Untitled");
+        p.meta.description = "started from a Recipe".into();
+        recovery::write_staged(p, None, &crashed, 1, Some(&staging)).unwrap();
+        app.offer_recovery(recovery::find(&[None], &app.session));
+        let o = app.recovery_offer.as_ref().expect("offered");
+        assert_eq!(o.found.copy.staging.as_deref(), Some(staging.as_path()));
+        app.recover();
+        assert_eq!(app.core.project.meta.description, "started from a Recipe");
+        assert_eq!(
+            app.presets.staging_dir(app.core.load_count).as_deref(),
+            Some(staging.as_path()),
+            "its first save copies the lessons from there"
+        );
     }
 }

@@ -276,8 +276,6 @@ fn replay_bar(app: &mut TirApp, ui: &mut Ui) {
         ui.label(c);
     }
     if ui.button("Exit replay").clicked() {
-        app.core.replay = None;
-        app.core.structure_rev += 1;
-        app.core.cook_rev += 1;
+        app.core.exit_replay();
     }
 }

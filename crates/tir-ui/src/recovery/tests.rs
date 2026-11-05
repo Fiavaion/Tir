@@ -132,6 +132,9 @@ fn older_copies_thin_out_to_one_an_hour_for_a_day() {
         stamp: String::new(),
         written: now - Duration::from_secs(secs),
         host: None,
+        host_name: None,
+        seq_known: true,
+        staging: None,
         superseded: false,
     };
     let mut all: Vec<Copy> = (0..KEEP as u64).map(|i| copy(i * 60, 0)).collect();
@@ -387,6 +390,9 @@ fn the_untitled_copy_is_offered_as_untitled() {
         stamp: String::new(),
         written: SystemTime::now(),
         host: None,
+        host_name: None,
+        seq_known: true,
+        staging: None,
         superseded: false,
     };
     let found = Found {
@@ -677,6 +683,9 @@ fn copies_a_save_superseded_are_never_offered_as_unsaved() {
 /// half-written copies) once old, and never a running session's.
 #[test]
 fn startup_tidies_what_ended_sessions_left() {
+    // Its own Tír folder: start-up tidying in other tests running alongside never reaches
+    // into this one's (nor this one's into theirs).
+    crate::settings::set_test_home();
     let tmp = tempfile::tempdir().unwrap();
     let (dir, _) = saved(tmp.path(), "p");
     let (dead, live) = (Session::crashed(), Session::start());
@@ -777,6 +786,9 @@ fn the_recover_heading_matches_what_is_offered() {
 /// it once old, beside the heartbeats and in a copies folder.
 #[test]
 fn startup_removes_old_temporary_files_of_cut_short_writes() {
+    // Its own Tír folder: start-up tidying in other tests running alongside never reaches
+    // into this one's (nor this one's into theirs).
+    crate::settings::set_test_home();
     let tmp = tempfile::tempdir().unwrap();
     let (dir, _) = saved(tmp.path(), "p");
     let long_ago = SystemTime::now() - Duration::from_secs(LEFTOVER_SECONDS + 60);
@@ -795,4 +807,135 @@ fn startup_removes_old_temporary_files_of_cut_short_writes() {
     tidy_leftovers(&[Some(&dir)]);
     assert!(!in_home.exists() && !in_root.exists(), "old ones go");
     assert!(fresh.exists(), "a write may still be under way");
+}
+
+/// Final review: discarding a copy made on another computer kept it but left no mark, so it
+/// was offered again for ever. It is kept, marked as superseded: offered only as an older copy.
+#[test]
+fn a_discarded_copy_from_another_computer_is_kept_but_not_offered_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, p) = saved(tmp.path(), "p");
+    let other = Session::start_on_host("OTHER-PC-DISCARD");
+    let copy = write(described(&p, "there"), Some(&dir), &other, 1).unwrap();
+    other.crash();
+    let old = SystemTime::now() - Duration::from_secs(OTHER_HOST_SECONDS + 60);
+    set_time(&open_record(&recovery_home(), other.id()), old);
+    let me = Session::start();
+    let o = find(&[Some(&dir)], &me).expect("offered");
+    remove_with_older(&o.found.copy).unwrap();
+    assert!(copy.exists(), "kept: only its own computer deletes it");
+    assert!(
+        find(&[Some(&dir)], &me).is_none(),
+        "not offered again as unsaved"
+    );
+    let all = find_all(&[Some(&dir)], &me).expect("still listed in the menu");
+    assert!(all.found.copy.superseded, "as an older copy");
+}
+
+/// Final review: a save's mark compared sequence numbers worked out from the listing, so for
+/// an older Tír's copies (numbered by name) a mark left behind came to cover a newer copy once
+/// the older ones were gone. Such copies are compared by their UTC time.
+#[test]
+fn a_mark_left_behind_never_hides_a_newer_copy_of_an_older_tir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, p) = saved(tmp.path(), "p");
+    let root = copies_root(Some(&dir));
+    let (a, b) = ("2026-01-01T00-00-00.000Z", "2026-01-02T00-00-00.000Z");
+    described(&p, "a").save(&root.join(a)).unwrap();
+    described(&p, "b").save(&root.join(b)).unwrap();
+    // A save took copy a; its clean-up deleted a, then stopped before removing the mark.
+    let c_a = copies(Some(&dir))
+        .into_iter()
+        .find(|c| c.stamp == a)
+        .unwrap();
+    assert!(!c_a.seq_known);
+    write_atomic(
+        &marker(Some(&dir), LEGACY),
+        &serde_json::json!({ "seq": c_a.seq, "newest": a }).to_string(),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(root.join(a)).unwrap();
+    let o = find(&[Some(&dir)], &Session::start()).expect("b is unsaved work");
+    assert_eq!(o.found.project.meta.description, "b");
+}
+
+/// Final review: a save's mark is removed at start-up once old and its copies are gone; one
+/// whose copies are still there stays.
+#[test]
+fn startup_removes_old_marks_whose_copies_are_gone() {
+    // Its own Tír folder: start-up tidying in other tests running alongside never reaches
+    // into this one's (nor this one's into theirs).
+    crate::settings::set_test_home();
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, p) = saved(tmp.path(), "p");
+    let (gone, kept) = (Session::crashed(), Session::crashed());
+    write(described(&p, "kept"), Some(&dir), &kept, 1).unwrap();
+    let long_ago = SystemTime::now() - Duration::from_secs(LEFTOVER_SECONDS + 60);
+    let mark = |s: &Session| {
+        let m = marker(Some(&dir), s.id());
+        write_atomic(
+            &m,
+            &serde_json::json!({ "seq": 0, "newest": "" }).to_string(),
+        )
+        .unwrap();
+        m
+    };
+    let (m_gone, m_kept) = (mark(&gone), mark(&kept));
+    set_time(&m_gone, long_ago);
+    set_time(&m_kept, long_ago);
+    let fresh = Session::crashed();
+    let m_fresh = mark(&fresh);
+    tidy_leftovers(&[Some(&dir)]);
+    assert!(!m_gone.exists(), "old, its copies gone");
+    assert!(m_kept.exists(), "its copies are still there");
+    assert!(m_fresh.exists(), "too new to be sure");
+}
+
+/// This computer's id is made once and kept outside the Tír folder, so a rename or a new
+/// address never changes it; copies recorded with its name still count as this computer's.
+#[test]
+fn this_computers_id_is_kept_and_its_name_still_counts() {
+    let m = machine();
+    let kept = std::fs::read_to_string(machine_id_file().unwrap()).unwrap();
+    assert_eq!(kept.trim(), m.id, "the id is kept on disk");
+    assert_ne!(m.id, m.name);
+    assert!(is_this_machine(&m.id) && is_this_machine(&m.name));
+    assert!(!is_this_machine("SOME-OTHER-PC"));
+}
+
+/// A "Start from this" copy's untitled copies record its staging folder, and start-up keeps
+/// that folder while such a copy needs it; staging folders of ended sessions nothing needs go.
+#[test]
+fn staging_folders_of_ended_sessions_go_unless_a_copy_needs_them() {
+    // Its own Tír folder: start-up tidying in other tests running alongside never reaches
+    // into this one's (nor this one's into theirs).
+    crate::settings::set_test_home();
+    let p = Project::new("Untitled");
+    let (needed_by, unneeded, live) = (Session::crashed(), Session::crashed(), Session::start());
+    let staging = |s: &Session| {
+        let d = crate::presets::new_staging(s).unwrap();
+        std::fs::write(d.join("lesson.toml"), "x").unwrap();
+        set_dir_time(
+            &d,
+            SystemTime::now() - Duration::from_secs(LEFTOVER_SECONDS + 60),
+        );
+        d
+    };
+    let (s_needed, s_unneeded, s_live) = (staging(&needed_by), staging(&unneeded), staging(&live));
+    write_staged(p, None, &needed_by, 1, Some(&s_needed)).unwrap();
+    let c = copies(None)
+        .into_iter()
+        .find(|c| c.session == needed_by.id())
+        .unwrap();
+    assert_eq!(c.staging.as_deref(), Some(s_needed.as_path()), "recorded");
+    tidy_leftovers(&[None]);
+    assert!(s_needed.exists(), "an untitled copy needs it");
+    assert!(
+        !s_unneeded.exists(),
+        "an ended session's, needed by nothing"
+    );
+    assert!(s_live.exists(), "a running session's");
+    remove_with_older(&c).unwrap();
+    let _ = std::fs::remove_dir_all(&s_needed);
+    let _ = std::fs::remove_dir_all(&s_live);
 }

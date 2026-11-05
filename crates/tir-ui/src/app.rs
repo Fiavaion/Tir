@@ -409,6 +409,7 @@ impl TirApp {
         if self.io.is_some() {
             return None;
         }
+        self.autosave.staging = self.presets.staging_dir(self.core.load_count);
         let core = &self.core;
         let unsaved = core.is_dirty();
         let said = self.autosave.tick(self.now, unsaved, core.revision, || {

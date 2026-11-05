@@ -40,20 +40,33 @@
 //! cannot lock, a heartbeat refreshed within [`STALE_SECONDS`] counts as live.
 //!
 //! **Another computer.** When the Tír folder is synced between computers (OneDrive), a lock
-//! taken on one cannot be seen on the other. The open-project record also names the computer
-//! ([`host`]) and is rewritten with every heartbeat; a session of another computer counts as
-//! running while that record is younger than [`OTHER_HOST_SECONDS`]. Copies record their
-//! computer too: a copy made on another computer is never deleted here (not by Discard, not
-//! after a save), only offered, saying where it comes from.
+//! taken on one cannot be seen on the other. A computer is known by a random id made once and
+//! kept in the system's local application data, outside the (synced) Tír folder, so renaming
+//! it or a new network address never changes it ([`machine`]); its name is kept beside, for
+//! saying where a copy comes from. The open-project record names the computer and is rewritten
+//! with every heartbeat; a session of another computer counts as running while that record is
+//! younger than [`OTHER_HOST_SECONDS`]. Copies record their computer too: a copy made on
+//! another computer is never deleted here. Discarding it, or saving the work recovered from
+//! it, marks it as superseded instead (see below): it stays, offered only as an older copy.
 //!
 //! **Cut short.** `copy.json` is flushed to the disk before the copy is renamed into place;
 //! if it still cannot be read, the copy's session is read from its folder name. A save that
-//! supersedes copies first writes a marker (`.saved-<session>.json`) naming the newest it
-//! supersedes, then deletes them (each renamed to a hidden `.deleting-*` name first, finished
-//! by the next listing if cut short), then the marker. Copies a marker names are never offered
-//! as unsaved work; File > Recover Unsaved Work lists them after it, as older copies. At
-//! start-up, heartbeats, records and half-written copies of sessions no longer running,
-//! older than [`LEFTOVER_SECONDS`], are removed.
+//! supersedes copies first writes a marker (`.saved-<session>.json`) naming the newest
+//! sequence number and the newest UTC time it supersedes, then deletes them (each renamed to a
+//! hidden `.deleting-*` name first, finished by the next listing if cut short), then the
+//! marker. A copy whose sequence number copy.json recorded is compared by it; one whose number
+//! is only worked out (an older Tír's, or an unreadable copy.json) by its UTC time, so a
+//! marker left behind never covers a newer copy. Copies a marker covers are never offered as
+//! unsaved work; File > Recover Unsaved Work lists them after it, as older copies. At
+//! start-up, these are removed once older than [`LEFTOVER_SECONDS`]: heartbeats, records and
+//! half-written copies of sessions no longer running, markers whose copies are all gone, and
+//! temporary files of cut-short writes.
+//!
+//! **"Start from this".** Such a copy is untitled until its first save, so its copies are the
+//! untitled ones, offered at launch like any other. Its lessons and assets wait in a staging
+//! folder (`copy-<session>-<n>.tir`); its copies record that folder, and recovering one brings
+//! the folder back for the first save to copy them from. At start-up, staging folders of
+//! sessions no longer running that no untitled copy records are removed once old.
 //!
 //! An idle window draws no frames: the app asks for one when the next copy, retry or
 //! heartbeat is due. A failed autosave is not counted as written: it is tried again sooner (a
@@ -101,23 +114,106 @@ pub(crate) const OTHER_HOST_SECONDS: u64 = 180;
 /// at start-up.
 pub(crate) const LEFTOVER_SECONDS: u64 = 300;
 
-/// This computer's name, as sessions and copies record it.
-pub(crate) fn host() -> &'static str {
-    static H: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    H.get_or_init(|| {
-        ["COMPUTERNAME", "HOSTNAME"]
-            .iter()
-            .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
-            .or_else(|| {
-                std::process::Command::new("hostname")
-                    .output()
+/// This computer, as sessions and copies record it.
+pub(crate) struct Machine {
+    /// A random id made once and kept outside the Tír folder (which may be synced to other
+    /// computers), so renaming the computer or a new network address never changes it.
+    pub id: String,
+    /// Its name, for saying where a copy comes from.
+    pub name: String,
+}
+
+/// This computer ([`Machine`]).
+pub(crate) fn machine() -> &'static Machine {
+    static M: std::sync::OnceLock<Machine> = std::sync::OnceLock::new();
+    M.get_or_init(|| {
+        let name = machine_name();
+        let id = machine_id_file()
+            .and_then(|f| {
+                let kept = std::fs::read_to_string(&f)
                     .ok()
-                    .and_then(|o| String::from_utf8(o.stdout).ok())
                     .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| s.len() >= 16);
+                kept.or_else(|| {
+                    let id = new_id();
+                    std::fs::create_dir_all(f.parent()?).ok()?;
+                    write_atomic(&f, &id).ok()?;
+                    Some(id)
+                })
             })
-            .unwrap_or_else(|| "this computer".into())
+            // Nowhere to keep an id: the name is the best there is.
+            .unwrap_or_else(|| format!("name:{name}"));
+        Machine { id, name }
     })
+}
+
+/// This computer's id ([`Machine::id`]).
+pub(crate) fn host() -> &'static str {
+    &machine().id
+}
+
+/// Whether a recorded computer `h` is this one: its id, or (copies of an earlier build of
+/// this change recorded the name) its name.
+fn is_this_machine(h: &str) -> bool {
+    let m = machine();
+    h == m.id || h == m.name
+}
+
+/// Where this computer's id is kept: the system's local (never synced) application data, not
+/// the Tír folder. In tests, the test run's own temporary folder.
+fn machine_id_file() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        Some(
+            std::env::temp_dir()
+                .join(format!("tir-ui-tests-{}", std::process::id()))
+                .join("machine-id"),
+        )
+    }
+    #[cfg(all(not(test), windows))]
+    {
+        std::env::var_os("LOCALAPPDATA").map(|b| PathBuf::from(b).join("Tir").join("machine-id"))
+    }
+    #[cfg(all(not(test), target_os = "macos"))]
+    {
+        std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join("Library/Application Support/Tir")
+                .join("machine-id")
+        })
+    }
+    #[cfg(all(not(test), not(windows), not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .map(|b| b.join("Tir").join("machine-id"))
+    }
+}
+
+/// This computer's name: COMPUTERNAME on Windows, the local host name on macOS
+/// (`scutil --get LocalHostName`), else HOSTNAME or `hostname`.
+fn machine_name() -> String {
+    let run = |cmd: &str, args: &[&str]| {
+        std::process::Command::new(cmd)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let name = if cfg!(windows) {
+        env("COMPUTERNAME")
+    } else if cfg!(target_os = "macos") {
+        run("scutil", &["--get", "LocalHostName"])
+    } else {
+        env("HOSTNAME")
+    };
+    name.or_else(|| run("hostname", &[]))
+        .unwrap_or_else(|| "this computer".into())
 }
 
 /// Whether `name` is the temporary file of a [`write_atomic`] (left behind if it was cut short).
@@ -172,8 +268,9 @@ fn open_record(home: &Path, id: &str) -> PathBuf {
 /// One run of the app: the owner of the copies it writes.
 pub(crate) struct Session {
     id: String,
-    /// The computer it runs on ([`host`]).
+    /// The computer it runs on ([`host`]), and its name.
     host: String,
+    host_name: String,
     /// The `Recovery` folder its heartbeat and open-project record are in.
     home: PathBuf,
     /// The last sequence number given to a copy.
@@ -205,17 +302,19 @@ fn new_id() -> String {
 impl Session {
     /// A new session, its heartbeat held from now on.
     pub(crate) fn start() -> Arc<Session> {
-        Self::start_on(host())
+        Self::start_on(host(), &machine().name)
     }
 
-    /// A session as if run on the computer `host` (tests of a Tír folder synced between two).
-    fn start_on(host: &str) -> Arc<Session> {
+    /// A session as if run on the computer `host` called `host_name` (tests of a Tír folder
+    /// synced between two).
+    fn start_on(host: &str, host_name: &str) -> Arc<Session> {
         let id = new_id();
         let home = recovery_home();
         let live = Self::hold(&home, &id);
         let s = Arc::new(Session {
             id,
             host: host.into(),
+            host_name: host_name.into(),
             home,
             seq: AtomicU64::new(0),
             live: Mutex::new(live),
@@ -228,7 +327,7 @@ impl Session {
 
     #[cfg(test)]
     pub(crate) fn start_on_host(host: &str) -> Arc<Session> {
-        Self::start_on(host)
+        Self::start_on(host, host)
     }
 
     /// Record that the project in `dir` (`None`: untitled) is the one open now, for other
@@ -250,6 +349,7 @@ impl Session {
         let text = serde_json::json!({
             "project": dir.map(|d| d.to_string_lossy().into_owned()),
             "host": self.host,
+            "host_name": self.host_name,
         })
         .to_string();
         std::fs::create_dir_all(&self.home)?;
@@ -352,7 +452,7 @@ pub(crate) fn is_live(id: &str) -> bool {
     }
     let home = recovery_home();
     if let Some((h, t)) = session_host(&home, id)
-        && h != host()
+        && !is_this_machine(&h)
     {
         // A time in the future (clocks apart) counts as fresh: such a session's copies are
         // only ever kept, never deleted, so erring towards "running" loses nothing.
@@ -454,8 +554,16 @@ pub(crate) struct Copy {
     pub stamp: String,
     /// When it was written, for "3 minutes ago" and the hourly trim of a session's own copies.
     pub written: SystemTime,
-    /// The computer it was written on, when recorded.
+    /// The computer it was written on (its [`Machine::id`]) and that computer's name, when
+    /// recorded.
     pub host: Option<String>,
+    pub host_name: Option<String>,
+    /// Whether `seq` is the one its copy.json recorded. Otherwise (an older Tír's copy, or an
+    /// unreadable copy.json) it is worked out from the listing, and only its UTC time is sure.
+    pub seq_known: bool,
+    /// The "Start from this" staging folder its project read its lessons and assets from, for
+    /// an untitled copy of one.
+    pub staging: Option<PathBuf>,
     /// Its project was saved after it (a save whose clean-up was cut short): not unsaved work,
     /// only an older copy (see [`supersede`]).
     pub superseded: bool,
@@ -470,7 +578,8 @@ impl Copy {
     /// The other computer it was written on, if not this one. Such a copy is never deleted
     /// here.
     pub(crate) fn other_host(&self) -> Option<&str> {
-        self.host.as_deref().filter(|h| *h != host())
+        let h = self.host.as_deref().filter(|h| !is_this_machine(h))?;
+        Some(self.host_name.as_deref().unwrap_or(h))
     }
 }
 
@@ -551,6 +660,8 @@ struct Meta {
     utc: String,
     ms: u64,
     host: Option<String>,
+    host_name: Option<String>,
+    staging: Option<PathBuf>,
 }
 
 fn read_meta(path: &Path) -> Option<Meta> {
@@ -562,6 +673,11 @@ fn read_meta(path: &Path) -> Option<Meta> {
         utc: v.get("utc")?.as_str()?.to_string(),
         ms: v.get("utc_ms")?.as_u64()?,
         host: v.get("host").and_then(|h| h.as_str()).map(String::from),
+        host_name: v
+            .get("host_name")
+            .and_then(|h| h.as_str())
+            .map(String::from),
+        staging: v.get("staging").and_then(|h| h.as_str()).map(PathBuf::from),
     })
 }
 
@@ -584,8 +700,44 @@ fn marker(dir: Option<&Path>, session: &str) -> PathBuf {
     copies_root(dir).join(format!(".saved-{s}.json"))
 }
 
-/// The newest (sequence number, UTC time) a save superseded, per session, in `root`.
-fn markers(root: &Path) -> std::collections::HashMap<String, (u64, String)> {
+/// What a save superseded of one session: its copies up to sequence number `seq` (of those
+/// whose copy.json recorded one) and, for copies whose number is only worked out, up to the
+/// UTC time `newest`.
+#[derive(Clone, Debug)]
+struct Mark {
+    seq: u64,
+    newest: String,
+}
+
+impl Mark {
+    /// The mark covering `which` (copies of one session).
+    fn of(which: &[Copy]) -> Mark {
+        Mark {
+            seq: which
+                .iter()
+                .filter(|c| c.seq_known)
+                .map(|c| c.seq)
+                .max()
+                .unwrap_or(0),
+            newest: which
+                .iter()
+                .map(|c| c.stamp.clone())
+                .max()
+                .unwrap_or_default(),
+        }
+    }
+
+    fn covers(&self, c: &Copy) -> bool {
+        if c.seq_known {
+            c.seq <= self.seq
+        } else {
+            c.stamp <= self.newest
+        }
+    }
+}
+
+/// The marks a save left, per session, in `root`.
+fn markers(root: &Path) -> std::collections::HashMap<String, Mark> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Default::default();
     };
@@ -597,8 +749,18 @@ fn markers(root: &Path) -> std::collections::HashMap<String, (u64, String)> {
             let session = if s == "legacy" { LEGACY } else { s }.to_string();
             let v: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?;
-            let upto = (v.get("seq")?.as_u64()?, v.get("utc")?.as_str()?.to_string());
-            Some((session, upto))
+            let newest = v
+                .get("newest")
+                .or_else(|| v.get("utc"))?
+                .as_str()?
+                .to_string();
+            Some((
+                session,
+                Mark {
+                    seq: v.get("seq")?.as_u64()?,
+                    newest,
+                },
+            ))
         })
         .collect()
 }
@@ -635,27 +797,35 @@ pub(crate) fn copies(dir: Option<&Path>) -> Vec<Copy> {
                 .or_else(|| modified(&path))
                 .unwrap_or(std::time::UNIX_EPOCH)
         };
-        let copy = |session: String, seq, stamp, written, host| Copy {
+        let copy = |session: String, seq, stamp, written| Copy {
             path: path.clone(),
             belongs: belongs.clone(),
             session,
             seq,
             stamp,
             written,
-            host,
+            host: None,
+            host_name: None,
+            seq_known: false,
+            staging: None,
             superseded: false,
         };
         match (read_meta(&path), parse_name(&name)) {
-            (Some(m), _) => v.push(copy(
-                m.session,
-                m.seq,
-                m.utc,
-                std::time::UNIX_EPOCH + Duration::from_millis(m.ms),
-                m.host,
-            )),
+            (Some(m), _) => v.push(Copy {
+                host: m.host,
+                host_name: m.host_name,
+                seq_known: true,
+                staging: m.staging,
+                ..copy(
+                    m.session,
+                    m.seq,
+                    m.utc,
+                    std::time::UNIX_EPOCH + Duration::from_millis(m.ms),
+                )
+            }),
             // Its copy.json is unreadable: whose it is still shows in its name.
-            (None, Some((utc, id))) => named.push(copy(id, 0, utc, fallback(), None)),
-            (None, None) => legacy.push(copy(LEGACY.into(), 0, name, fallback(), None)),
+            (None, Some((utc, id))) => named.push(copy(id, 0, utc, fallback())),
+            (None, None) => legacy.push(copy(LEGACY.into(), 0, name, fallback())),
         }
     }
     // Placed among its session's copies by its UTC time: after the ones written before it.
@@ -676,9 +846,7 @@ pub(crate) fn copies(dir: Option<&Path>) -> Vec<Copy> {
     v.extend(legacy);
     let saved = markers(&root);
     for c in &mut v {
-        c.superseded = saved
-            .get(&c.session)
-            .is_some_and(|(seq, utc)| c.order() <= (*seq, utc.as_str()));
+        c.superseded = saved.get(&c.session).is_some_and(|m| m.covers(c));
     }
     newest_first(v)
 }
@@ -706,11 +874,24 @@ fn newest_first(mut v: Vec<Copy>) -> Vec<Copy> {
 
 /// Write `project` (a copy of the open one, whose folder is `dir`, at `revision`) as a new
 /// recovery copy of session `me`, then trim `me`'s copies of it. The new copy's folder.
+#[cfg(test)]
 pub(crate) fn write(
+    project: Project,
+    dir: Option<&Path>,
+    me: &Session,
+    revision: u64,
+) -> anyhow::Result<PathBuf> {
+    write_staged(project, dir, me, revision, None)
+}
+
+/// [`write`] of an untitled "Start from this" copy, whose lessons and assets are still in the
+/// staging folder `staging`: the copy records it, so recovering it brings the folder back.
+pub(crate) fn write_staged(
     mut project: Project,
     dir: Option<&Path>,
     me: &Session,
     revision: u64,
+    staging: Option<&Path>,
 ) -> anyhow::Result<PathBuf> {
     let root = copies_root(dir);
     std::fs::create_dir_all(&root)?;
@@ -723,6 +904,8 @@ pub(crate) fn write(
     let meta = serde_json::json!({
         "session": me.id,
         "host": me.host,
+        "host_name": me.host_name,
+        "staging": staging.map(|s| s.to_string_lossy().into_owned()),
         "project": dir.map(|d| d.to_string_lossy().into_owned()),
         "revision": revision,
         "seq": seq,
@@ -815,25 +998,44 @@ fn remove(dir: Option<&Path>, which: Vec<Copy>) -> std::io::Result<()> {
 /// are superseded by a save: a marker saying so is written first, then they are deleted, then
 /// the marker. A clean-up cut short leaves the marker, and the copies it names are never again
 /// offered as unsaved work, only as older copies.
+///
+/// The marker records the newest sequence number superseded and the newest UTC time, so it
+/// holds for copies whose number is only worked out ([`Copy::seq_known`]). Copies written on
+/// another computer are never deleted here: they stay, and the marker with them, so they are
+/// offered only as older copies, on every computer.
 pub(crate) fn supersede(
     dir: Option<&Path>,
     session: &str,
     upto: (u64, &str),
 ) -> std::io::Result<()> {
-    let which: Vec<Copy> = copies(dir)
-        .into_iter()
+    let all = copies(dir);
+    let which: Vec<Copy> = all
+        .iter()
         .filter(|c| c.session == session && c.order() <= upto)
+        .cloned()
         .collect();
     if which.is_empty() {
         return Ok(());
     }
     let mark = marker(dir, session);
+    let mut m = Mark::of(&which);
+    if let Some(had) = markers(&copies_root(dir)).remove(session) {
+        m.seq = m.seq.max(had.seq);
+        m.newest = m.newest.max(had.newest);
+    }
     write_atomic(
         &mark,
-        &serde_json::json!({ "seq": upto.0, "utc": upto.1 }).to_string(),
+        &serde_json::json!({ "seq": m.seq, "newest": m.newest }).to_string(),
     )?;
+    let kept_elsewhere = which.iter().any(|c| c.other_host().is_some());
     remove(dir, which)?;
-    std::fs::remove_file(&mark)?;
+    if kept_elsewhere {
+        return Ok(());
+    }
+    match std::fs::remove_file(&mark) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let _ = std::fs::remove_dir(copies_root(dir));
     Ok(())
 }
@@ -846,19 +1048,18 @@ pub(crate) fn remove_own(dir: Option<&Path>, me: &Session) -> std::io::Result<()
 }
 
 /// Copy `c` (from elsewhere: recovered and saved, or Discard confirmed) goes with the older
-/// copies of the same session in the same folder. No other copy is touched, and a copy written
-/// on another computer is kept.
+/// copies of the same session in the same folder. No other copy is touched. A copy written on
+/// another computer is kept, marked as superseded (see [`supersede`]).
 pub(crate) fn remove_with_older(c: &Copy) -> std::io::Result<()> {
-    if c.other_host().is_some() {
-        return Ok(());
-    }
     supersede(c.belongs.as_deref(), &c.session, c.order())
 }
 
-/// Remove what ended sessions left: heartbeats and open-project records of sessions not
-/// running, and half-written copies (`.writing-*`) of sessions not running, in the copies of
-/// the project folders `dirs` (`None`: untitled), older than [`LEFTOVER_SECONDS`]; and finish
-/// deletions cut short. Run at start-up, on a worker.
+/// Remove what ended sessions left, older than [`LEFTOVER_SECONDS`]: heartbeats and
+/// open-project records of sessions not running; in the copies of the project folders `dirs`
+/// (`None`: untitled), half-written copies (`.writing-*`) of sessions not running and save
+/// markers whose copies are all gone; temporary files of cut-short writes; and "Start from
+/// this" staging folders of sessions not running that no untitled copy needs. Deletions cut
+/// short are finished. Run at start-up, on a worker.
 pub(crate) fn tidy_leftovers(dirs: &[Option<&Path>]) {
     let old = |p: &Path| {
         modified(p)
@@ -899,6 +1100,16 @@ pub(crate) fn tidy_leftovers(dirs: &[Option<&Path>]) {
                 }
                 continue;
             }
+            if let Some(s) = name
+                .strip_prefix(".saved-")
+                .and_then(|n| n.strip_suffix(".json"))
+            {
+                let session = if s == "legacy" { LEGACY } else { s };
+                if old(&e.path()) && !copies(*d).iter().any(|c| c.session == session) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+                continue;
+            }
             let Some((id, _)) = name
                 .strip_prefix(".writing-")
                 .and_then(|n| n.rsplit_once('-'))
@@ -908,6 +1119,34 @@ pub(crate) fn tidy_leftovers(dirs: &[Option<&Path>]) {
             if old(&e.path()) && !is_live(id) {
                 let _ = std::fs::remove_dir_all(e.path());
             }
+        }
+    }
+    tidy_staging();
+}
+
+/// Remove "Start from this" staging folders (`copy-<session>-<n>.tir`) of sessions not
+/// running, older than [`LEFTOVER_SECONDS`], that no untitled copy was made from (such a copy
+/// brings its staging folder back when it is recovered).
+fn tidy_staging() {
+    let Ok(entries) = std::fs::read_dir(crate::presets::staging_root()) else {
+        return;
+    };
+    let needed: Vec<PathBuf> = copies(None).into_iter().filter_map(|c| c.staging).collect();
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(id) = name
+            .strip_prefix("copy-")
+            .and_then(|n| n.split('-').next())
+            .filter(|id| id.len() == 16)
+        else {
+            continue;
+        };
+        let p = e.path();
+        let old = modified(&p)
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|d| d.as_secs() > LEFTOVER_SECONDS);
+        if old && !is_live(id) && !needed.contains(&p) {
+            let _ = std::fs::remove_dir_all(&p);
         }
     }
 }
@@ -1081,6 +1320,9 @@ pub(crate) struct Autosave {
     written_rev: Option<u64>,
     /// Writes failed in a row.
     failures: u32,
+    /// The open project's "Start from this" staging folder, if it has one (see
+    /// [`write_staged`]).
+    pub(crate) staging: Option<PathBuf>,
 }
 
 impl Autosave {
@@ -1092,6 +1334,7 @@ impl Autosave {
             last: 0.0,
             written_rev: None,
             failures: 0,
+            staging: None,
         }
     }
 
@@ -1149,9 +1392,9 @@ impl Autosave {
             self.last = now;
             self.writing_rev = Some(revision);
             let (project, dir) = copy();
-            let me = self.session.clone();
+            let (me, staging) = (self.session.clone(), self.staging.clone());
             self.job = Some(Job::spawn("tir-autosave", move |_| {
-                write(project, dir.as_deref(), &me, revision)
+                write_staged(project, dir.as_deref(), &me, revision, staging.as_deref())
             }));
         }
         said

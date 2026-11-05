@@ -389,6 +389,24 @@ impl Core {
             .then_some("Undo and redo are off while Replay is on. Exit Replay first.")
     }
 
+    /// Leave Replay (the "Exit replay" button, and anything that must leave it): the live
+    /// graph shows and cooks again.
+    pub(crate) fn exit_replay(&mut self) -> Option<ReplayState> {
+        let r = self.replay.take();
+        if r.is_some() {
+            self.structure_rev += 1;
+            self.cook_rev += 1;
+        }
+        r
+    }
+
+    /// Go back into the Replay `r` left by [`Self::exit_replay`].
+    pub(crate) fn resume_replay(&mut self, r: ReplayState) {
+        self.replay = Some(r);
+        self.structure_rev += 1;
+        self.cook_rev += 1;
+    }
+
     pub fn undo(&mut self) {
         if let Some(why) = self.history_refusal() {
             self.status = why.into();

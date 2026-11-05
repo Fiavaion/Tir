@@ -215,6 +215,21 @@ fn take_back_parts(core: &mut Core, a: &Action) -> Vec<String> {
     refused
 }
 
+/// A lesson's change taken back for a save on the way out ([`LearnState::take_back_for_leaving`]),
+/// with what it takes to put it back.
+pub(crate) struct Held {
+    answer: Option<usize>,
+    committed: bool,
+    hint_level: usize,
+    wire_reference: Option<std::sync::Arc<tir_core::Field>>,
+    wire_started: bool,
+    change: Option<Change>,
+    /// Taken back by one undo (else by new steps, from `started` on).
+    undone: bool,
+    started: u64,
+    replay: Option<crate::ReplayState>,
+}
+
 #[derive(Default)]
 pub struct LearnState {
     pub visible: bool,
@@ -344,12 +359,51 @@ impl LearnState {
         self.revert(core)
     }
 
-    /// The project is being left (another opens, or the window closes): the step's own change
-    /// is taken back first (see [`Self::revert`]), Replay ended if it was on, so a lesson's
-    /// change (a Wire step's removed wires, say) is never saved into the project.
-    pub(crate) fn leave_project(&mut self, core: &mut Core) {
-        core.replay = None;
+    /// A save on the way out of the project (Save on "unsaved changes?", the folder chosen):
+    /// the step's own change is taken back first (see [`Self::revert`]; Replay is left for
+    /// it), so a lesson's change (a Wire step's removed wires, say) is never saved into the
+    /// project. What was done, to [`Self::put_back`] if the save fails and the student stays;
+    /// `None` when there was no change to take back.
+    pub(crate) fn take_back_for_leaving(&mut self, core: &mut Core) -> Option<Held> {
+        self.change.as_ref()?;
+        let replay = core.exit_replay();
+        let undone = self.change_on_top(core);
+        let started = core.project.history.steps_started();
+        let held = Held {
+            answer: self.answer,
+            committed: self.committed,
+            hint_level: self.hint_level,
+            wire_reference: self.wire_reference.clone(),
+            wire_started: self.wire_started,
+            change: self.change.clone(),
+            undone,
+            started,
+            replay,
+        };
         let _ = self.revert(core);
+        Some(held)
+    }
+
+    /// The leave did not happen (the save failed): the lesson's change and the step are as
+    /// they were, Replay too.
+    pub(crate) fn put_back(&mut self, core: &mut Core, h: Held) {
+        if h.undone {
+            core.redo();
+        } else {
+            for _ in h.started..core.project.history.steps_started() {
+                core.undo();
+            }
+        }
+        self.answer = h.answer;
+        self.committed = h.committed;
+        self.hint_level = h.hint_level;
+        self.wire_reference = h.wire_reference;
+        self.wire_started = h.wire_started;
+        self.change = h.change;
+        self.pass_cache = None;
+        if let Some(r) = h.replay {
+            core.resume_replay(r);
+        }
     }
 
     /// Wire's Start: remove every wire as one undo step tagged [`LESSON_STEP`]. False when there
@@ -1045,5 +1099,66 @@ mod tests {
             "saved with the wires as before the lesson's Start"
         );
         assert!(app.learn.change.is_none() && !app.learn.wire_started);
+    }
+
+    /// Final review: the lesson's change was taken back (and Replay ended) before the leave
+    /// was certain. Now only once the save starts, and a failed save puts both back.
+    #[test]
+    fn a_failed_save_on_the_way_out_puts_the_lesson_and_replay_back() {
+        let Some(mut app) = crate::test_app() else {
+            return;
+        };
+        let (core, _) = wired_core();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("wired.tir");
+        core.project.clone().save(&dir).unwrap();
+        app.core.load_project(Project::load(&dir).unwrap());
+        assert!(app.learn.start_wire(&mut app.core, None));
+        replaying(&mut app.core);
+        let rev = app.core.structure_rev;
+        // A file where the folder should go: the save fails.
+        let bad = tmp.path().join("taken.tir");
+        std::fs::write(&bad, "not a folder").unwrap();
+        app.start_save(
+            bad,
+            crate::project_io::Then::Go(crate::project_io::Pending::Close),
+        );
+        assert!(
+            app.core.replay.is_none() && app.core.structure_rev > rev,
+            "Replay left"
+        );
+        app.finish_io();
+        assert!(
+            app.core.project.graph.wires.is_empty(),
+            "the lesson's change is back"
+        );
+        assert!(
+            app.learn.wire_started && app.learn.change.is_some(),
+            "the step too"
+        );
+        assert!(app.core.replay.is_some(), "and Replay");
+        assert!(
+            app.learn.change_on_top(&app.core),
+            "as the newest undo step again"
+        );
+    }
+
+    /// Leaving Replay (the button, and a save on the way out) shows and cooks the live graph
+    /// again; going back into it does the same.
+    #[test]
+    fn leaving_and_resuming_replay_rebuild_and_cook() {
+        let (mut core, _) = wired_core();
+        assert!(
+            core.exit_replay().is_none(),
+            "not in Replay: nothing to leave"
+        );
+        replaying(&mut core);
+        let (s, c) = (core.structure_rev, core.cook_rev);
+        let r = core.exit_replay().expect("left");
+        assert!(core.replay.is_none());
+        assert_eq!((core.structure_rev, core.cook_rev), (s + 1, c + 1));
+        core.resume_replay(r);
+        assert!(core.replay.is_some());
+        assert_eq!((core.structure_rev, core.cook_rev), (s + 2, c + 2));
     }
 }
