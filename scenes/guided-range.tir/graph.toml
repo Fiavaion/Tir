@@ -150,6 +150,7 @@ pos = [1080.0, 320.0]
 
 [nodes.params]
 biome = "alpine"
+snow = true
 snow_line = 1750
 variation = 1.0
 

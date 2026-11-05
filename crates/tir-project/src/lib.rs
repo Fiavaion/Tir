@@ -8,7 +8,7 @@
 //!   promoted.toml   Simple-view sliders
 //!   materials.toml  optional landscape material for Unreal (absent: none)
 //!   materials/      texture files the material uses
-//!   history.jsonl   construction log (append-only; compactable)
+//!   history.jsonl   construction log (one JSON entry per line, rewritten whole on save)
 //!   lessons/*.toml  optional lesson scripts (read by tir-learn)
 //!   assets/         imported images
 //!   cache/          binary caches; git-ignored
@@ -18,7 +18,10 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tir_core::{BrushSettings, Extent, Graph, Group, History, LogEntry, Node, NodeId, Wire};
+use tir_core::{
+    BrushSettings, Extent, Graph, Group, History, LogEntry, Node, NodeId, ParamValue, Registry,
+    Wire,
+};
 pub use tir_core::{Materials, Promoted, Section};
 
 pub mod starter;
@@ -235,12 +238,63 @@ pub fn graph_from_toml(text: &str) -> Result<Graph> {
 /// replaced to make the graph valid (a wire to a missing node, a node id used twice, ...).
 pub fn graph_from_toml_with_warnings(text: &str) -> Result<(Graph, Vec<String>)> {
     let doc: GraphDoc = toml::from_str(text).context("graph.toml")?;
-    Ok(graph_from_doc(doc))
+    let mut warnings = unreadable_list_entries(text, &doc.nodes);
+    let (g, repairs) = graph_from_doc(doc, None);
+    warnings.extend(repairs);
+    Ok((g, warnings))
+}
+
+/// Painted strokes and drawn paths that cannot be read are left out by their lists' own
+/// readers in tir-core, which have no way to tell the project. Counting each list's entries in
+/// the file's text against what was read turns every such loss into a warning. `nodes` are
+/// the nodes as read from `text`, in file order.
+fn unreadable_list_entries(text: &str, nodes: &[Node]) -> Vec<String> {
+    let Ok(raw) = text.parse::<toml::Table>() else {
+        return vec![];
+    };
+    let Some(raw_nodes) = raw.get("nodes").and_then(toml::Value::as_array) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for (n, raw) in nodes.iter().zip(raw_nodes) {
+        let Some(params) = raw.get("params").and_then(toml::Value::as_table) else {
+            continue;
+        };
+        for (name, v) in &n.params {
+            let saved = params.get(name);
+            let (written, read, what) = match v {
+                ParamValue::Strokes(l) => (
+                    saved.and_then(toml::Value::as_array).map_or(0, Vec::len),
+                    l.len(),
+                    "painted stroke(s)",
+                ),
+                ParamValue::Paths(l) => (
+                    saved
+                        .and_then(|t| t.get("path"))
+                        .and_then(toml::Value::as_array)
+                        .map_or(0, Vec::len),
+                    l.len(),
+                    "drawn path(s)",
+                ),
+                _ => continue,
+            };
+            if written > read {
+                out.push(format!(
+                    "graph.toml: {} {what} in node {}'s {name} could not be read and were left out",
+                    written - read,
+                    n.id.0
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// Build the graph from its file form, repairing what cannot be kept. Every repair is returned
-/// as a warning so a damaged file never loses work silently.
-fn graph_from_doc(d: GraphDoc) -> (Graph, Vec<String>) {
+/// as a warning so a damaged file never loses work silently. With a `registry`, wires are also
+/// checked against the node schemas ([`tir_core::wire_problem`]): one from an output or into
+/// an input the node does not have, or carrying data the input cannot take, is dropped.
+fn graph_from_doc(d: GraphDoc, registry: Option<&Registry>) -> (Graph, Vec<String>) {
     let mut warnings = Vec::new();
     let mut g = Graph {
         next_id: d.next_id.max(1),
@@ -249,21 +303,27 @@ fn graph_from_doc(d: GraphDoc) -> (Graph, Vec<String>) {
     };
     for n in d.nodes {
         let id = n.id;
-        if g.nodes.contains_key(&id) {
+        if g.try_insert_node(n).is_err() {
             warnings.push(format!(
-                "graph.toml: node {} appears more than once; the last copy was kept",
+                "graph.toml: node {} appears more than once; the first copy was kept",
                 id.0
             ));
         }
-        g.insert_node(n);
     }
     for w in d.wires {
+        let dropped = |why: &dyn std::fmt::Display| {
+            format!(
+                "graph.toml: the wire from node {} to node {} (input {}) was dropped: {why}",
+                w.from.node.0, w.to.node.0, w.to.pin
+            )
+        };
+        if let Some(why) = registry.and_then(|r| tir_core::wire_problem(&g, r, &w)) {
+            warnings.push(dropped(&why));
+            continue;
+        }
         // Drop wires that reference missing nodes, double-connect an input or form a cycle.
         if let Err(e) = g.connect(w.from, w.to) {
-            warnings.push(format!(
-                "graph.toml: the wire from node {} to node {} (input {}) was dropped: {e}",
-                w.from.node.0, w.to.node.0, w.to.pin
-            ));
+            warnings.push(dropped(&e));
         }
     }
     if let Some(out) = g.output
@@ -352,11 +412,6 @@ pub struct Project {
 /// be built with `..Default::default()` outside this crate.
 #[derive(Clone, Debug, Default)]
 pub struct LoadKeep {
-    /// How long the loaded history already ran, in seconds: new entries are timed from
-    /// zero in memory and offset by this when saved, so `t` keeps rising across reopens.
-    history_base_t: f64,
-    /// Log entries below this index already carry their final `t`.
-    history_t_fixed: usize,
     /// Originals of files `load` repaired, as `(file name, bytes)`; written beside the project
     /// as `<name>.damaged` by the next save in place.
     damaged_originals: Vec<(&'static str, Vec<u8>)>,
@@ -409,16 +464,6 @@ impl Project {
         Ok(s)
     }
 
-    /// Give log entries added since the last save the time they would have had had the project
-    /// never been closed: `t` counts from when the project was created, but a reopened
-    /// history times new entries from zero.
-    fn fix_history_times(&mut self) {
-        for e in self.history.log.iter_mut().skip(self.keep.history_t_fixed) {
-            e.t += self.keep.history_base_t;
-        }
-        self.keep.history_t_fixed = self.history.log.len();
-    }
-
     /// Write every file. Creates the folder (and `assets/`, `lessons/`, `.gitignore`) if needed.
     ///
     /// Every text is serialised before the first byte is written, and each file is written
@@ -433,7 +478,6 @@ impl Project {
         self.meta
             .brushes
             .retain(|k, _| k.parse().is_ok_and(|id| nodes.contains_key(&NodeId(id))));
-        self.fix_history_times();
         let in_place = self.dir.as_deref() == Some(dir);
         let project = self.project_toml()?;
         let graph = self.graph_toml()?;
@@ -467,7 +511,11 @@ impl Project {
             tir_io::write_atomic(&dir.join("promoted.toml"), promoted.as_bytes())?;
             self.promoted_error = None;
         }
-        // Likewise a history.jsonl that could not be read at all.
+        // Likewise a history.jsonl that could not be read at all. The log is written whole
+        // and atomically rather than appended to: an append torn by a crash or a full disk
+        // leaves a half line that cuts the log short at the next open, while a whole write
+        // leaves either the old file or the new one. The log grows only with the student's
+        // own edits (undo is capped, the log is not), so rewriting it stays cheap.
         if !(in_place && self.keep.history_unreadable) {
             tir_io::write_atomic(&dir.join("history.jsonl"), history.as_bytes())?;
             self.keep.history_unreadable = false;
@@ -490,7 +538,14 @@ impl Project {
         Ok(())
     }
 
+    /// Open the project in `dir`, checking its wires against the full node library. What had
+    /// to be repaired or left out is in [`Self::load_warnings`].
     pub fn load(dir: &Path) -> Result<Self> {
+        Self::load_with(dir, &tir_nodes::registry())
+    }
+
+    /// [`Self::load`] with the wires checked against `registry`'s node schemas.
+    pub fn load_with(dir: &Path, registry: &Registry) -> Result<Self> {
         let meta_s = std::fs::read_to_string(dir.join("project.toml"))
             .with_context(|| format!("reading {}", dir.join("project.toml").display()))?;
         let mut meta: ProjectMeta = toml::from_str(&meta_s).context("project.toml")?;
@@ -531,15 +586,16 @@ impl Project {
         };
         // Params saved by an older Tír take their current names here, so the panel, sliders,
         // lessons and undo all see them (cooking migrates too, for graphs built in memory).
-        let (mut graph, graph_warnings) = graph_from_doc(graph);
+        let mut graph_warnings = unreadable_list_entries(&graph_s, &graph.nodes);
+        let (mut graph, repairs) = graph_from_doc(graph, Some(registry));
+        graph_warnings.extend(repairs);
         if !graph_warnings.is_empty() {
             damaged_originals.push(("graph.toml", graph_s.into_bytes()));
             load_warnings.extend(graph_warnings);
         }
         let mut promoted = promoted.sliders;
-        tir_core::migrate::project(&mut graph, &mut promoted);
-        let mut history = History::new();
-        let mut history_base_t = 0.0f64;
+        tir_core::migrate::project(&mut graph, &mut promoted, &tir_nodes::registry());
+        let mut log: Vec<LogEntry> = Vec::new();
         let mut history_unreadable = false;
         match std::fs::read(dir.join("history.jsonl")) {
             Ok(bytes) => {
@@ -550,7 +606,7 @@ impl Project {
                 let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
                 for (i, line) in lines.iter().enumerate() {
                     match serde_json::from_str::<LogEntry>(line) {
-                        Ok(e) => history.log.push(e),
+                        Ok(e) => log.push(e),
                         Err(e) => {
                             load_warnings.push(format!(
                                 "history.jsonl: line {} could not be read ({e}), so it and the {} line(s) after it were left out of the history",
@@ -562,12 +618,6 @@ impl Project {
                         }
                     }
                 }
-                history_base_t = history
-                    .log
-                    .iter()
-                    .map(|e| e.t)
-                    .filter(|t| t.is_finite())
-                    .fold(0.0, f64::max);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
@@ -577,7 +627,8 @@ impl Project {
                 ));
             }
         }
-        let history_t_fixed = history.log.len();
+        // New entries are timed on from the last loaded one, so `t` keeps rising across reopens.
+        let history = History::resume(log);
         Ok(Project {
             dir: Some(dir.to_path_buf()),
             meta,
@@ -589,8 +640,6 @@ impl Project {
             history,
             load_warnings,
             keep: LoadKeep {
-                history_base_t,
-                history_t_fixed,
                 damaged_originals,
                 history_unreadable,
             },
@@ -1163,6 +1212,8 @@ points = "5,5"
             q.history
                 .apply(&mut q.graph, Action::AddNode { node })
                 .unwrap();
+            // Timed on from the loaded log in memory already, not only once saved.
+            assert!(q.history.log.last().unwrap().t >= last_t);
             q.save(dir.path()).unwrap();
         }
         let r = Project::load(dir.path()).unwrap();
@@ -1303,7 +1354,11 @@ points = "5,5"
         std::fs::write(dir.path().join("graph.toml"), &g).unwrap();
         let mut q = Project::load(dir.path()).unwrap();
         assert_eq!(q.load_warnings.len(), 2, "{:?}", q.load_warnings);
-        assert!(q.load_warnings.iter().any(|w| w.contains("node 2 appears")));
+        assert!(
+            q.load_warnings
+                .iter()
+                .any(|w| w.contains("node 2 appears") && w.contains("first copy"))
+        );
         assert!(q.load_warnings.iter().any(|w| w.contains("node 99")));
         // The repair is not saved over the only copy of the damaged file.
         q.save(dir.path()).unwrap();
@@ -1359,6 +1414,92 @@ points = "5,5"
                 .all(|w| q.graph.nodes.contains_key(&w.from.node))
         );
         assert_eq!(q.graph.wires.len(), 1);
+    }
+
+    #[test]
+    fn wires_that_do_not_fit_the_node_schemas_are_dropped_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.save(dir.path()).unwrap();
+        let g = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        // From an output Fractal Noise does not have, and into an input Terrace does not have.
+        let g = g.replacen(
+            "[[wires]]",
+            "[[wires]]\nfrom = { node = 1, pin = 7 }\nto = { node = 2, pin = 0 }\n\n\
+             [[wires]]\nfrom = { node = 1, pin = 0 }\nto = { node = 2, pin = 9 }\n\n[[wires]]",
+            1,
+        );
+        std::fs::write(dir.path().join("graph.toml"), &g).unwrap();
+        let mut q = Project::load(dir.path()).unwrap();
+        assert_eq!(q.load_warnings.len(), 2, "{:?}", q.load_warnings);
+        assert!(q.load_warnings.iter().any(|w| w.contains("no output 8")));
+        assert!(q.load_warnings.iter().any(|w| w.contains("no input 10")));
+        assert_eq!(q.graph.wires, p.graph.wires, "the good wire is kept");
+        q.save(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("graph.toml.damaged")).unwrap(),
+            g
+        );
+    }
+
+    #[test]
+    fn unreadable_strokes_and_paths_are_counted_in_the_warnings() {
+        use tir_core::{Falloff, Path, PathList, PathPoint, Stroke, StrokeList, StrokeMode};
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        let stroke = Stroke {
+            mode: StrokeMode::default(),
+            radius_m: 50.0,
+            strength: 1.0,
+            hardness: 0.2,
+            falloff: Falloff::default(),
+            points: vec![[10.0, 20.0]],
+            breaks: vec![],
+        };
+        let path = Path {
+            name: "Road".into(),
+            points: vec![PathPoint::new([0.0, 0.0], 30.0, 2.0)],
+        };
+        let paint = p.graph.add_node(
+            "paint_mask",
+            Params::from([(
+                "strokes".into(),
+                ParamValue::Strokes(StrokeList::new(vec![stroke.clone(), stroke])),
+            )]),
+            [0.0; 2],
+        );
+        let road = p.graph.add_node(
+            "path",
+            Params::from([("paths".into(), ParamValue::Paths(PathList::new(vec![path])))]),
+            [0.0; 2],
+        );
+        p.save(dir.path()).unwrap();
+        assert!(Project::load(dir.path()).unwrap().load_warnings.is_empty());
+        // Damage one stroke and add a path that is not one.
+        let mut raw: toml::Table = std::fs::read_to_string(dir.path().join("graph.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        for n in raw["nodes"].as_array_mut().unwrap() {
+            let id = n["id"].as_integer().unwrap() as u64;
+            let params = &mut n["params"];
+            if id == paint.0 {
+                params["strokes"].as_array_mut().unwrap()[1] = "smudge".into();
+            } else if id == road.0 {
+                let list = params["paths"]["path"].as_array_mut().unwrap();
+                list.push(toml::Value::Integer(5));
+            }
+        }
+        let text = toml::to_string(&raw).unwrap();
+        std::fs::write(dir.path().join("graph.toml"), &text).unwrap();
+        let q = Project::load(dir.path()).unwrap();
+        let w = &q.load_warnings;
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w.iter().any(|w| w.contains("1 painted stroke(s)")), "{w:?}");
+        assert!(w.iter().any(|w| w.contains("1 drawn path(s)")), "{w:?}");
+        let strokes = q.graph.nodes[&paint].params["strokes"].strokes().unwrap();
+        assert_eq!(strokes.len(), 1, "the readable stroke is kept");
+        assert_eq!(graph_from_toml_with_warnings(&text).unwrap().1.len(), 2);
     }
 
     #[test]

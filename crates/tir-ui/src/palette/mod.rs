@@ -1,0 +1,191 @@
+//! The viewport's tool palette and its keys (ADVANCED-PLAN phase 6): Select, Paint, Erase,
+//! Smooth and Path, in Advanced mode outside Replay, the same gating as the tools themselves.
+//!
+//! The tools still belong to the selected node: Paint, Erase and Smooth are the brush of the
+//! selected Paint Mask, Path is the editor of the selected Path. Choosing one with no such node
+//! selected selects the one used last (else the first in the graph), or offers to add one.
+//! Select puts the selected node's tool away, so the left button turns the view again, until
+//! another tool is chosen or another node is selected.
+//!
+//! `[` and `]` make the brush smaller and larger. The brush is kept with the project's view
+//! settings, so that is no undo step, but it is unsaved until the project is saved.
+
+mod actions;
+mod input;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use crate::paint_ui::{self, PaintState};
+use crate::path_ui;
+use crate::tool_ui::{Panel, overlay};
+use crate::{Core, locked_message};
+use egui::{Key, Modifiers, Rect};
+use tir_core::{NodeId, ParamValue, StrokeMode};
+use tir_nodes::paint::PAINT_MASK;
+use tir_nodes::path::PATH;
+
+/// A tool in the palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tool {
+    Select,
+    Paint,
+    Erase,
+    Smooth,
+    Path,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 5] = [
+        Tool::Select,
+        Tool::Paint,
+        Tool::Erase,
+        Tool::Smooth,
+        Tool::Path,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Select => "Select",
+            Tool::Paint => "Paint",
+            Tool::Erase => "Erase",
+            Tool::Smooth => "Smooth",
+            Tool::Path => "Path",
+        }
+    }
+
+    /// The key that chooses it, with no modifier. None of these is taken: the app's other keys
+    /// are ⌘Z, ⇧⌘Z, ⌘S, ⌘G, ⇧⌘G, Delete, Backspace, Esc, Enter and Tab.
+    pub fn key(self) -> Key {
+        match self {
+            Tool::Select => Key::V,
+            Tool::Paint => Key::B,
+            Tool::Erase => Key::E,
+            Tool::Smooth => Key::S,
+            Tool::Path => Key::P,
+        }
+    }
+
+    /// Its key as written on the button and in the tooltip ("V"), read from [`Self::key`].
+    fn key_name(self) -> &'static str {
+        self.key().name()
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Tool::Select => {
+                "Select: the left button turns the view, and nothing is painted or drawn."
+            }
+            Tool::Paint => "Paint: drag on the terrain to paint the selected Paint Mask white.",
+            Tool::Erase => "Erase: drag on the terrain to take paint away.",
+            Tool::Smooth => "Smooth: drag on the terrain to soften the mask's edges.",
+            Tool::Path => {
+                "Path: click the terrain to add points to the selected Path; drag a point to move it."
+            }
+        }
+    }
+
+    /// Its tooltip, with its key.
+    pub fn tooltip(self) -> String {
+        let size = match self.stroke_mode() {
+            Some(_) => " [ and ] make the brush smaller and larger.",
+            None => "",
+        };
+        format!("{}{size} Key: {}", self.help(), self.key_name())
+    }
+
+    /// What screen readers call its button.
+    pub fn access_name(self) -> String {
+        format!("{} tool, key {}", self.label(), self.key_name())
+    }
+
+    fn stroke_mode(self) -> Option<StrokeMode> {
+        match self {
+            Tool::Paint => Some(StrokeMode::Paint),
+            Tool::Erase => Some(StrokeMode::Erase),
+            Tool::Smooth => Some(StrokeMode::Smooth),
+            Tool::Select | Tool::Path => None,
+        }
+    }
+}
+
+/// `]` makes the brush larger, `[` smaller, by this factor, in whole metres.
+pub(crate) const RADIUS_STEP: f32 = 1.25;
+pub(crate) const BIGGER: Key = Key::CloseBracket;
+pub(crate) const SMALLER: Key = Key::OpenBracket;
+
+pub(crate) const NO_PAINT_MASK: &str = "There is no Paint Mask to paint on yet. Add one from the tool palette, or from the node palette.";
+pub(crate) const NO_PATH: &str =
+    "There is no Path to draw yet. Add one from the tool palette, or from the node palette.";
+pub(crate) const SIZE_NEEDS_BRUSH: &str =
+    "[ and ] size the brush: choose Paint, Erase or Smooth first (B, E or S).";
+
+/// Something the palette offers to add, because the chosen tool has nothing to work on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Offer {
+    PaintMask(StrokeMode),
+    Path,
+}
+
+#[derive(Default)]
+pub(crate) struct PaletteState {
+    /// The Paint Mask and the Path whose tools were active last.
+    last_paint: Option<NodeId>,
+    last_path: Option<NodeId>,
+    pub offer: Option<Offer>,
+    /// The project load this state belongs to (`Core::load_count`).
+    load: u64,
+}
+
+/// The palette and its keys are there: Advanced mode, outside Replay.
+pub(crate) fn shown(core: &Core) -> bool {
+    crate::tool_ui::tools_allowed(core.mode) && core.replay.is_none()
+}
+
+/// The tool in use now.
+pub(crate) fn active_tool(core: &Core, paint: &PaintState) -> Tool {
+    if paint_ui::brush_node(core).is_some() {
+        match paint.tool {
+            StrokeMode::Paint => Tool::Paint,
+            StrokeMode::Erase => Tool::Erase,
+            StrokeMode::Smooth => Tool::Smooth,
+        }
+    } else if path_ui::path_node(core).is_some() {
+        Tool::Path
+    } else {
+        Tool::Select
+    }
+}
+
+/// Once a frame: remember the Paint Mask and Path whose tools are active, let Select's
+/// putting away last only while that node stays selected, and forget an offer that no longer
+/// applies.
+pub(crate) fn follow(core: &mut Core, state: &mut PaletteState) {
+    if state.load != core.load_count {
+        *state = PaletteState {
+            load: core.load_count,
+            ..Default::default()
+        };
+    }
+    if core.tool_put_away.is_some() && core.tool_put_away != core.selected {
+        core.tool_put_away = None;
+    }
+    if let Some(n) = paint_ui::brush_node(core) {
+        state.last_paint = Some(n);
+    }
+    if let Some(n) = path_ui::path_node(core) {
+        state.last_path = Some(n);
+    }
+    let wanted = match state.offer {
+        Some(Offer::PaintMask(_)) => PAINT_MASK,
+        Some(Offer::Path) => PATH,
+        None => return,
+    };
+    if !shown(core) || nodes_of(core, wanted).next().is_some() {
+        state.offer = None;
+    }
+}
+
+pub(crate) use actions::*;
+pub(crate) use input::*;
+pub(crate) use view::*;

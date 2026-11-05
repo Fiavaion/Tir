@@ -6,6 +6,7 @@ pub mod colour;
 pub mod combine;
 pub mod dem;
 pub mod direction;
+pub mod foliage;
 pub mod geology;
 pub mod glacial;
 pub mod gpu;
@@ -46,6 +47,8 @@ pub fn registry() -> Registry {
     glacial::register(&mut r);
     // Layered erosion (Phase 1c): Uplift, Landscape Erosion, Surface Erosion.
     simulate::landscape::register(&mut r);
+    // Phase 5 foliage: Foliage Layer, Foliage Mix, Foliage Scatter.
+    foliage::register(&mut r);
     r
 }
 

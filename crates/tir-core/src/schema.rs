@@ -815,16 +815,18 @@ impl NodeSchema {
             .collect()
     }
 
+    /// Params saved by an older version, mapped onto the current names and kinds by the node's
+    /// `migrate` hook; the same params when it has none. Nothing is filled in or clamped.
+    pub fn migrate_params(&self, params: &Params) -> Params {
+        match self.migrate {
+            Some(Migration(f)) => f(params),
+            None => params.clone(),
+        }
+    }
+
     /// Fill missing params with defaults and clamp present ones.
     pub fn normalise_params(&self, params: &Params) -> Params {
-        let migrated;
-        let params = match self.migrate {
-            Some(Migration(f)) => {
-                migrated = f(params);
-                &migrated
-            }
-            None => params,
-        };
+        let params = &self.migrate_params(params);
         self.params
             .iter()
             .map(|p| {

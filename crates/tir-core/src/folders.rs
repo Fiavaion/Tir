@@ -68,7 +68,9 @@ const RESERVED: [&str; 30] = [
 /// `name` made usable as a file or folder name on Windows as well as here, so a file made on one
 /// computer opens on the other: trailing dots and spaces go, and a device name such as `CON`,
 /// `nul.txt`, `Com1` or `CONIN$` gets a `_` after its first part (`CON_`, `nul_.txt`, `Com1_`).
-/// Path separators and other forbidden characters are the caller's job.
+/// Path separators and other forbidden characters are the caller's job, and so is a name left
+/// empty (it was blank, or only dots and spaces): the result is then empty, and each caller
+/// puts its own name in its place ("terrain" for a build, "My preset" for a preset).
 pub fn windows_safe_name(name: &str) -> String {
     let name = name.trim_end_matches(['.', ' ']);
     let (base, rest) = name.split_at(name.find('.').unwrap_or(name.len()));
@@ -116,6 +118,8 @@ mod tests {
             ("CONTOUR.tir", "CONTOUR.tir"),
             ("lake. ", "lake"),
             ("", ""),
+            ("...", ""),
+            (" . ", ""),
         ] {
             assert_eq!(windows_safe_name(from), to, "{from}");
         }

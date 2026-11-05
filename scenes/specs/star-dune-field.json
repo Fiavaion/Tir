@@ -78,7 +78,7 @@
    "surface_colour",
    {
     "biome": "desert",
-    "snow_line": 9000,
+    "snow": false,
     "variation": 0.5
    }
   ]
