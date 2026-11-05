@@ -854,7 +854,10 @@ fn effect_blend(
         .collect()
 }
 
-/// Bypass passes the first input of each output's kind straight through; outputs with no
+/// Bypass passes the first input of each output's kind straight through, to every output; a
+/// Mask output also takes a Height, scaled to 0..1 over its own range as it was before project
+/// format 2 (a bypassed Slope Mask shows the land, lowest black and highest white; a bypassed
+/// Normalize's Mask output is its input as a mask), not clamped as a wire does. Outputs with no
 /// matching input become flat fields.
 fn bypass(
     schema: &crate::schema::NodeSchema,
@@ -865,17 +868,21 @@ fn bypass(
     schema
         .outputs
         .iter()
-        .enumerate()
-        .map(|(i, out)| {
+        .map(|out| {
             inputs
                 .iter()
                 .flatten()
                 .find(|v| {
                     v.kind() == out.kind
-                        || (i == 0 && out.kind == DataKind::Mask && v.kind() == DataKind::Height)
+                        || (out.kind == DataKind::Mask && v.kind() == DataKind::Height)
                 })
                 .cloned()
-                .and_then(|v| v.coerce(out.kind))
+                .and_then(|v| match v {
+                    Value::Height(f) if out.kind == DataKind::Mask => {
+                        Some(Value::Mask(Arc::new(f.normalised())))
+                    }
+                    v => v.coerce(out.kind),
+                })
                 .unwrap_or_else(|| match out.kind {
                     DataKind::Height => {
                         Value::Height(Arc::new(Field::new(target.w, target.h, target.extent)))
@@ -1092,6 +1099,49 @@ mod tests {
         let (v, _) = engine.cook(&g, s, &t, &CancelToken::new(), None).unwrap();
         assert_eq!(v[0].field().unwrap().get(0, 0), 2.0);
         let _ = a;
+    }
+
+    #[test]
+    fn a_bypassed_height_to_mask_node_passes_the_height_scaled_to_its_range() {
+        let schema = NodeSchema::new("slope", "Slope", "Test", "")
+            .input(PinSchema::new("height", DataKind::Height))
+            .output(PinSchema::new("mask", DataKind::Mask));
+        let t = CookTarget::square(4, Extent::square(4.0));
+        // Heights in metres: 100 m … 400 m.
+        let land = Field::from_fn(4, 4, t.extent, |x, _| 100.0 * (x + 1) as f32);
+        let out = bypass(&schema, &[Some(Value::Height(Arc::new(land.clone())))], &t);
+        assert_eq!(out[0].kind(), DataKind::Mask);
+        assert_eq!(out[0].field().unwrap().data, land.normalised().data);
+        let row: Vec<f32> = (0..4).map(|x| out[0].field().unwrap().get(x, 0)).collect();
+        assert_eq!(row, vec![0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]);
+    }
+
+    #[test]
+    fn a_bypassed_node_passes_its_height_to_every_output() {
+        let t = CookTarget::square(4, Extent::square(4.0));
+        let land = Field::from_fn(4, 4, t.extent, |x, _| 100.0 * (x + 1) as f32);
+        let input = [Some(Value::Height(Arc::new(land.clone())))];
+        // Normalize's shape: the height as it is, then the height as a mask.
+        let normalize = NodeSchema::new("normalize", "Normalize", "Test", "")
+            .input(PinSchema::new("height", DataKind::Height))
+            .output(PinSchema::new("height", DataKind::Height))
+            .output(PinSchema::new("mask", DataKind::Mask));
+        let out = bypass(&normalize, &input, &t);
+        assert_eq!(out[0].kind(), DataKind::Height);
+        assert_eq!(out[0].field().unwrap().data, land.data);
+        assert_eq!(out[1].kind(), DataKind::Mask);
+        assert_eq!(out[1].field().unwrap().data, land.normalised().data);
+        // Two Mask outputs: both filled, neither flat.
+        let two = NodeSchema::new("two", "Two", "Test", "")
+            .input(PinSchema::new("height", DataKind::Height))
+            .output(PinSchema::new("a", DataKind::Mask))
+            .output(PinSchema::new("b", DataKind::Mask));
+        let out = bypass(&two, &input, &t);
+        assert_eq!(out.len(), 2);
+        for v in &out {
+            assert_eq!(v.kind(), DataKind::Mask);
+            assert_eq!(v.field().unwrap().data, land.normalised().data);
+        }
     }
 
     #[test]

@@ -490,6 +490,7 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
     out.actions.append(&mut rep.actions);
     out.warnings
         .extend(rep.notes.iter().map(|n| format!("{}{n}", repair::NOTE)));
+    drop_unused_normalizes(graph, &mut g, registry, &mut out)?;
     explicit_height_masks(graph, &mut g, registry, &mut out)?;
     check_structure(&g, registry, &more.dropped)?;
     // Whatever the edits and repairs above let through, the plan never carries a setting a
@@ -505,6 +506,47 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
             .filter(|w| !before.contains(w)),
     );
     Ok(out)
+}
+
+/// A Normalize that fed something in `before` and feeds nothing once the plan's edits are
+/// done (the plan unwired the mask input it was put in for, or removed that node) goes too,
+/// as the nodes a plan adds that feed nothing do: one note each.
+fn drop_unused_normalizes(
+    before: &Graph,
+    g: &mut Graph,
+    registry: &Registry,
+    out: &mut Plan,
+) -> Result<()> {
+    use tir_core::height_mask::{NORMALIZE, node_name};
+    let unused: Vec<NodeId> = g
+        .nodes
+        .values()
+        .filter(|n| {
+            n.type_id == NORMALIZE
+                && g.output != Some(n.id)
+                && g.outputs_of(n.id).next().is_none()
+                && before.nodes.contains_key(&n.id)
+                && before.outputs_of(n.id).next().is_some()
+        })
+        .map(|n| n.id)
+        .collect();
+    for id in unused {
+        let source = g
+            .input_wire(PinRef { node: id, pin: 0 })
+            .map(|w| node_name(g, registry, w.from.node));
+        let Some(a) = Action::remove_node(g, id) else {
+            continue;
+        };
+        a.apply(g)?;
+        out.actions.push(a);
+        out.warnings.push(match source {
+            Some(s) => {
+                format!("Removed the Normalize that made {s} into a mask: nothing uses it now.")
+            }
+            None => "Removed a Normalize that nothing uses now.".into(),
+        });
+    }
+    Ok(())
 }
 
 /// A Height the plan wires into a Mask input goes through a Normalize, as it does when wired

@@ -263,6 +263,43 @@ fn a_plan_that_wires_a_height_into_a_mask_input_gets_a_normalize() {
     )));
 }
 
+#[test]
+fn a_plan_that_unwires_a_normalized_mask_input_takes_the_normalize_away_too() {
+    let reg = tir_nodes::shared_registry();
+    let first = parse_reply(
+        r#"{"say":"","edits":[{"op":"add","id":"h","type":"fractal_noise","params":{}},{"op":"add","id":"p","type":"plateau","params":{}},{"op":"wire","from":"h","out":0,"to":"p","input":0},{"op":"output","node":"p"}]}"#,
+    )
+    .unwrap();
+    let g = apply(
+        &Graph::new(),
+        &plan(&first.edits, &Graph::new(), &reg).unwrap(),
+    );
+    let id = |g: &Graph, t: &str| g.nodes.values().find(|n| n.type_id == t).map(|n| n.id);
+    let (norm, plateau) = (id(&g, "normalize").unwrap(), id(&g, "plateau").unwrap());
+    // The next plan wires a new mountain into the plateau's mask in its place.
+    let second = parse_reply(&format!(
+        r#"{{"say":"","edits":[{{"op":"unwire","to":"{p}","input":0}},{{"op":"add","id":"m","type":"mountain","params":{{}}}},{{"op":"wire","from":"m","out":0,"to":"{p}","input":0}}]}}"#,
+        p = plateau.0
+    ))
+    .unwrap();
+    let p = plan(&second.edits, &g, &reg).unwrap();
+    let after = apply(&g, &p);
+    assert!(
+        !after.nodes.contains_key(&norm),
+        "the old Normalize is gone: {:?}",
+        p.warnings
+    );
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.starts_with("Removed the Normalize that made Fractal Noise into a mask"))
+    );
+    // The new height gets its own Normalize; nothing is left feeding nothing.
+    let new_norm = id(&after, "normalize").unwrap();
+    assert_ne!(new_norm, norm);
+    assert!(after.outputs_of(new_norm).next().is_some());
+}
+
 fn apply(g: &Graph, p: &Plan) -> Graph {
     let mut g = g.clone();
     for a in &p.actions {
