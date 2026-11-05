@@ -5,9 +5,14 @@
 //! 4/20, diagonal 1/20). Each edge carries one flux, computed identically from both ends, so
 //! mass is conserved. Each edge also responds to its own drop, so one-cell spikes and
 //! checkerboards (zero central difference) relax too; gather formulation, deterministic and parallel.
+//!
+//! Over-steep ground relaxes like non-linear hillslope diffusion, so a step stands for a time
+//! that goes with the cell area ([`years_per_step`]): a cook at twice the resolution runs four
+//! times the steps for the same Age and settles to the same land.
 
 use crate::shapes::node;
-use crate::simulate::steps_for_age;
+use crate::simulate::maps::{MapScale, data_map};
+use crate::simulate::sim_steps;
 use crate::util::*;
 use rayon::prelude::*;
 use tir_core::{
@@ -124,13 +129,44 @@ fn edge_coef(share_i: f32, share_j: f32, dh: f32, talus: f32, dx: i64, dy: i64) 
 /// Default height (m) above which a hard cliff gives way.
 pub const DEFAULT_CLIFF_M: f32 = 60.0;
 
-/// Steps between cliff-collapse checks in [`thermal_run`].
-pub const COLLAPSE_EVERY: u32 = 8;
+/// How fast over-steep ground settles: its diffusivity in m²/yr. A step relaxes the excess over
+/// one cell, so it stands for cell² / diffusivity years (Rate scales how much of the excess
+/// moves in it, i.e. the diffusivity itself); 12.5 m²/yr
+/// keeps the settling the node was tuned to on the Scenes' 8 m preview cells. (Real soil creep
+/// is far slower; Age here is the compressed time all erosion nodes share.)
+pub const DIFFUSIVITY_M2_YR: f32 = 12.5;
+
+/// Years one thermal step stands for on cells `cell` metres across.
+pub fn years_per_step(cell: f32) -> f32 {
+    cell * cell / DIFFUSIVITY_M2_YR
+}
+
+/// Years between cliff-collapse checks: cliffs fail in episodes, this often whatever the cell
+/// size (every 8 steps on 8 m cells).
+pub const COLLAPSE_YEARS: f32 = 40.0;
+
+/// Steps between cliff-collapse checks in [`thermal_run`] on cells `cell` metres across.
+pub fn collapse_every(cell: f32) -> u32 {
+    (COLLAPSE_YEARS / years_per_step(cell)).round().max(1.0) as u32
+}
+
+/// Most relaxation sweeps of the talus envelope per collapse check (each is a pass over the
+/// land; see [`envelope_sweeps`]).
+pub const MAX_ENVELOPE_SWEEPS: u32 = 2048;
 
 /// Relaxation sweeps of the talus envelope: far enough to reach the foot of a cliff `cliff` m
-/// high whose debris rests at `talus` m per cell.
+/// high whose debris rests at `talus` m per cell, at most [`MAX_ENVELOPE_SWEEPS`].
 pub fn envelope_sweeps(talus: f32, cliff: f32) -> u32 {
-    ((cliff / talus.max(1e-3)).ceil() + 2.0).clamp(1.0, 64.0) as u32
+    envelope_reach(talus, cliff).clamp(1.0, MAX_ENVELOPE_SWEEPS as f32) as u32
+}
+
+/// Whether [`envelope_sweeps`] falls short of the foot of such a cliff.
+pub fn envelope_capped(talus: f32, cliff: f32) -> bool {
+    envelope_reach(talus, cliff) > MAX_ENVELOPE_SWEEPS as f32
+}
+
+fn envelope_reach(talus: f32, cliff: f32) -> f32 {
+    (cliff / talus.max(1e-6)).ceil() + 2.0
 }
 
 /// One thermal step over rock that carries loose debris. Hardness protects bedrock only: what a
@@ -256,7 +292,8 @@ pub fn collapse(h: &Field, loose: &mut [f32], talus: f32, cliff: f32) {
 }
 
 /// The CPU reference of Thermal Erode over hard rock: `steps` of [`thermal_step_loose`], with a
-/// [`collapse`] check before every [`COLLAPSE_EVERY`]th.
+/// [`collapse`] check before every `collapse_every`th.
+#[allow(clippy::too_many_arguments)]
 pub fn thermal_run(
     src: &Field,
     talus: f32,
@@ -264,13 +301,14 @@ pub fn thermal_run(
     steps: u32,
     hardness: &Field,
     cliff: f32,
+    collapse_every: u32,
     cancel: &tir_core::CancelToken,
 ) -> Result<Field, CookError> {
     let mut h = src.clone();
     let mut loose = vec![0.0f32; h.data.len()];
     for step in 0..steps {
         cancel.check()?;
-        if step % COLLAPSE_EVERY == 0 {
+        if step % collapse_every.max(1) == 0 {
             collapse(&h, &mut loose, talus, cliff);
         }
         h = thermal_step_loose(&h, &mut loose, talus, rate, hardness);
@@ -278,23 +316,29 @@ pub fn thermal_run(
     Ok(h)
 }
 
+/// Scree: 1 at this many metres of debris laid down.
+pub const SCREE_FULL_M: f32 = 5.0;
+/// Wear: 1 at this many metres of ground lost from a slope.
+pub const WEAR_FULL_M: f32 = 5.0;
+
 node!(
     ThermalErode,
     NodeSchema::new(
         "thermal_erode",
         "Thermal Erode",
         "Simulate",
-        "Loose rock slides down steep slopes until they settle at a natural angle, forming scree."
+        "Loose rock slides down steep slopes until they settle at a natural angle, forming scree. Its maps are in fixed units: Scree is 1 at 5 m of debris laid down, Wear 1 at 5 m of ground lost."
     )
     .beginner()
     .synonyms(&[
-        "talus", "scree", "slide", "slope", "crumble", "weather", "cliff"
+        "talus", "scree", "slide", "slope", "crumble", "weather", "cliff", "wear", "rockfall"
     ])
     .input(PinSchema::new("height", DataKind::Height))
     .input(PinSchema::optional("hardness", DataKind::Mask))
     .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("scree", DataKind::Mask).change())
+    .output(PinSchema::new("wear", DataKind::Mask).change())
     .param(
         ParamSchema::float(
             "angle",
@@ -323,7 +367,7 @@ node!(
     .param(ParamSchema::float(
         "rate",
         "Rate",
-        "How readily material moves each step.",
+        "How readily loose material moves.",
         Unit::Ratio,
         0.05,
         1.0,
@@ -343,47 +387,52 @@ node!(
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let hardness = opt_field(inputs, 1).map(|v| &**v);
-        let talus = p_f32(p, "angle").to_radians().tan() * ctx.metres_per_px();
-        let steps = steps_for_age(p_f32(p, "age"), 10.0, ctx.w);
+        let cell = ctx.cell_m();
+        let talus = p_f32(p, "angle").to_radians().tan() * cell;
+        let age = p_f32(p, "age") as f64;
+        let steps = sim_steps(ctx, "Thermal Erode", age, years_per_step(cell) as f64);
         let rate = p_f32(p, "rate");
-        // Projects saved before the param existed take the default.
-        let cliff = p
-            .get("cliff")
-            .map(|v| v.as_f32())
-            .unwrap_or(DEFAULT_CLIFF_M);
+        let cliff = p_f32(p, "cliff");
+        let every = collapse_every(cell);
+        if hardness.is_some() && steps > 0 && envelope_capped(talus, cliff) {
+            ctx.cancel.warn(
+                "Thermal Erode: the Cliff height is too tall to check at this resolution; \
+                 cliffs give way less than asked. Lower the Cliff height or the resolution.",
+            );
+        }
         let gpu = match hardness {
-            Some(hd) => crate::gpu::thermal_loose(ctx, src, talus, rate, steps, hd, cliff),
-            None => crate::gpu::thermal(ctx, src, talus, rate, steps, None),
+            Some(hd) => {
+                crate::gpu::thermal_loose(ctx, src, talus, rate, steps, hd, cliff, every)?
+            }
+            None => crate::gpu::thermal(ctx, src, talus, rate, steps, None)?,
         };
         let h = match gpu {
             Some(g) => g,
-            None => {
-                // No GPU, GPU refused (e.g. buffer too large) or cancelled: CPU reference.
-                ctx.cancel.check()?;
-                match hardness {
-                    Some(hd) => thermal_run(src, talus, rate, steps, hd, cliff, ctx.cancel)?,
-                    None => {
-                        let mut h = (**src).clone();
-                        for _ in 0..steps {
-                            ctx.cancel.check()?;
-                            h = thermal_step(&h, talus, rate, None);
-                        }
-                        h
+            // No GPU, or the GPU refused the job (e.g. buffer too large): CPU reference.
+            None => match hardness {
+                Some(hd) => thermal_run(src, talus, rate, steps, hd, cliff, every, ctx.cancel)?,
+                None => {
+                    let mut h = (**src).clone();
+                    for _ in 0..steps {
+                        ctx.cancel.check()?;
+                        h = thermal_step(&h, talus, rate, None);
                     }
+                    h
                 }
-            }
+            },
         };
         ctx.cancel.check()?;
-        let deposits = zip(&h, src, |a, b| (a - b).max(0.0));
-        let (_, mx) = deposits.min_max();
-        let scree = deposits.map(move |v| {
-            if mx > 0.0 {
-                (v / mx).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        });
-        Ok(vec![height(h), mask(scree)])
+        let change: Vec<f32> = h.data.iter().zip(&src.data).map(|(a, b)| a - b).collect();
+        let laid: Vec<f32> = change.iter().map(|d| d.max(0.0)).collect();
+        let lost: Vec<f32> = change.iter().map(|d| (-d).max(0.0)).collect();
+        let map = |v: &[f32], full: f32| {
+            mask(data_map(ctx.w, ctx.h, ctx.extent, v, MapScale::Linear { full }))
+        };
+        Ok(vec![
+            height(h),
+            map(&laid, SCREE_FULL_M),
+            map(&lost, WEAR_FULL_M),
+        ])
     }
 );
 
@@ -391,6 +440,97 @@ node!(
 mod tests {
     use super::*;
     use tir_core::Extent;
+
+    /// Steep hills with a scarp, in metres.
+    fn scarp(x: f32, y: f32) -> f32 {
+        (x / 160.0).sin() * 60.0 + (y / 130.0).cos() * 45.0 + if x > 1000.0 { 120.0 } else { 0.0 }
+    }
+
+    fn cook(n: u32, size: f32) -> (Field, Vec<Field>) {
+        let cancel = tir_core::CancelToken::new();
+        let ctx = CookCtx {
+            w: n,
+            h: n,
+            extent: Extent::square(size),
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let src = from_world(&ctx, scarp);
+        let p = ThermalErode.schema().default_params();
+        let out = ThermalErode
+            .cook(&ctx, &[Some(height(src.clone())), None], &p)
+            .unwrap()
+            .into_iter()
+            .map(|v| (**v.field().unwrap()).clone())
+            .collect();
+        (src, out)
+    }
+
+    fn halve(f: &Field) -> Vec<f32> {
+        let w = f.w / 2;
+        (0..w * w)
+            .map(|i| {
+                let (x, y) = (2 * (i % w), 2 * (i / w));
+                (f.get(x, y) + f.get(x + 1, y) + f.get(x, y + 1) + f.get(x + 1, y + 1)) / 4.0
+            })
+            .collect()
+    }
+
+    fn mean(v: &[f32]) -> f64 {
+        v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64
+    }
+
+    #[test]
+    fn the_same_land_settles_alike_at_256_and_512() {
+        // The same 2 km at 8 m and 4 m cells: the finer cook runs four times the steps (a step
+        // stands for a quarter of the time), so scree and wear agree block for block.
+        let (sc, c) = cook(256, 2048.0);
+        let (sf, f) = cook(512, 2048.0);
+        let change = |o: &Field, s: &Field| -> Vec<f32> {
+            o.data.iter().zip(&s.data).map(|(a, b)| a - b).collect()
+        };
+        let dc = change(&c[0], &sc);
+        let df = halve(&Field {
+            data: change(&f[0], &sf),
+            ..sf.clone()
+        });
+        let moved = |v: &[f32]| mean(&v.iter().map(|d| d.abs()).collect::<Vec<_>>());
+        let (mc, mf) = (moved(&dc), moved(&df));
+        assert!(mc > 0.05, "too little moved to compare ({mc} m)");
+        assert!(
+            (mc - mf).abs() / mc < 0.15,
+            "mean |change| {mc:.4} m at 8 m cells, {mf:.4} m at 4 m"
+        );
+        let worst = dc
+            .iter()
+            .zip(&df)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        let relief = dc.iter().map(|d| d.abs()).fold(0.0f32, f32::max);
+        assert!(
+            worst < 0.35 * relief,
+            "a block differs by {worst:.2} m of {relief:.2} m moved"
+        );
+        for (k, name) in [(1, "scree"), (2, "wear")] {
+            let (a, b) = (mean(&c[k].data), mean(&halve(&f[k])));
+            assert!(
+                (a - b).abs() <= 0.15 * a.max(b) + 1e-4,
+                "{name}: mean {a:.4} at 256, {b:.4} at 512"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_stands_for_less_time_on_finer_cells() {
+        assert!((years_per_step(8.0) - 64.0 / DIFFUSIVITY_M2_YR).abs() < 1e-6);
+        assert_eq!(years_per_step(4.0) * 4.0, years_per_step(8.0));
+        assert_eq!(collapse_every(8.0), 8);
+        assert!(collapse_every(1.0) > collapse_every(8.0));
+        assert!(!envelope_capped(1.0, 60.0));
+        assert!(envelope_capped(0.01, 2000.0));
+        assert_eq!(envelope_sweeps(0.01, 2000.0), MAX_ENVELOPE_SWEEPS);
+    }
 
     #[test]
     fn thermal_conserves_mass_and_flattens_a_spike() {
@@ -683,7 +823,7 @@ mod tests {
         }
     }
 
-    /// The node's reference over hard rock, talus 1 m per cell.
+    /// The node's reference over hard rock, talus 1 m per cell, collapse every 8 steps.
     fn run_hard(f: &Field, steps: u32, hard: &Field, cliff: f32) -> Field {
         thermal_run(
             f,
@@ -692,6 +832,7 @@ mod tests {
             steps,
             hard,
             cliff,
+            8,
             &tir_core::CancelToken::new(),
         )
         .unwrap()

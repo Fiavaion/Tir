@@ -23,6 +23,9 @@ const THUMB_RES: u32 = 505;
 pub const THUMB_FILE: &str = "thumb.jpg";
 const MAX_NAME: usize = 60;
 
+/// Why Save as My Preset is refused without a name.
+pub const NAME_NEEDED: &str = "Type a name for the preset first.";
+
 pub const START_HELP: &str =
     "Make a new copy to change and save under your own name. The original stays as it is.";
 
@@ -361,6 +364,12 @@ impl TirApp {
     /// open project keeps its folder (an untitled copy stays untitled): nothing about it is
     /// saved by this, so its unsaved changes still count as unsaved.
     fn save_preset(&mut self, name: &str) {
+        // Every way here passes through the name dialog, which only offers Save once a name
+        // is typed; a blank name is refused here as well, never saved as "My preset".
+        if name.trim().is_empty() {
+            self.core.status = NAME_NEEDED.into();
+            return;
+        }
         // The folder name write_preset gives it (before any " 2" for a clash).
         let label = sanitise_name(&name.split_whitespace().collect::<Vec<_>>().join(" "));
         let from = self
@@ -441,7 +450,7 @@ fn name_dialog(app: &mut TirApp, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(named, egui::Button::new("Save"))
-                .on_disabled_hover_text("Type a name for the preset first")
+                .on_disabled_hover_text(NAME_NEEDED)
                 .clicked()
             {
                 save = true;
@@ -901,5 +910,37 @@ mod tests {
         let jpg = render_thumb(&engine, &p, &opts).unwrap();
         let img = image::load_from_memory_with_format(&jpg, image::ImageFormat::Jpeg).unwrap();
         assert_eq!((img.width(), img.height()), (THUMB_W, THUMB_H));
+    }
+
+    /// File ▸ Save as My Preset with no name: Save is offered disabled with the reason, Enter
+    /// does nothing, and nothing is written.
+    #[test]
+    fn a_preset_needs_a_name() {
+        let Some(mut app) = crate::test_app() else {
+            eprintln!("no wgpu adapter: skipping the preset name test");
+            return;
+        };
+        app.presets.ask_name("Untitled");
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut save_disabled = None;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                name_dialog(&mut app, &ui.ctx().clone())
+            });
+            out.textures_delta.clear();
+            if let Some(u) = out.platform_output.accesskit_update {
+                for (_, n) in &u.nodes {
+                    if n.label() == Some("Save") {
+                        save_disabled = Some(n.is_disabled());
+                    }
+                }
+            }
+        }
+        assert_eq!(save_disabled, Some(true), "Save is offered, disabled");
+        assert!(app.presets.name_dialog.is_some(), "the dialog stays open");
+        app.save_preset("   ");
+        assert!(app.presets.job.is_none(), "nothing is written");
+        assert_eq!(app.core.status, NAME_NEEDED);
     }
 }

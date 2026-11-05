@@ -5,12 +5,14 @@
 //! background cook), [`viewport_panel`], [`shortcuts`], [`settings`], [`notices`], [`jobs`]
 //! (background work) and [`recovery`] (autosave).
 
+mod actions;
 mod app;
 mod assistant;
 mod canvas;
 mod cook;
 mod cook_sync;
 mod core_state;
+mod details;
 mod dev;
 #[cfg(test)]
 pub(crate) mod glyph_tests;
@@ -19,6 +21,7 @@ mod jobs;
 mod learn;
 mod masks_ui;
 mod materials_ui;
+mod menus;
 mod mode;
 mod names;
 mod notices;
@@ -29,6 +32,7 @@ mod param_row;
 mod path_ui;
 mod picker;
 mod platform;
+mod play;
 mod presets;
 mod project_io;
 mod recent;

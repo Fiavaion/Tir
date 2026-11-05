@@ -1,6 +1,7 @@
 //! The viewport in the middle of the window: the terrain, the Paint Mask brush and the Path
 //! editor on it, the tool palette, and which mask the Mask view shows.
 
+use crate::viewport::ShownMask;
 use crate::{TirApp, masks_ui, paint_ui, palette, path_ui, tool_ui};
 use std::sync::Arc;
 use tir_core::{NodeId, Value};
@@ -60,14 +61,22 @@ impl TirApp {
         // The stroke being painted (or the committed mask) is shown by reference, so
         // the brush can keep writing into it in place.
         let painted = brush.and_then(|n| self.paint.shown(n));
+        let playing = self.playing();
         let resp = self.viewport.show(
             ui,
-            height.as_deref(),
-            colour.as_deref(),
-            painted.or(mask.as_deref()),
-            water.as_deref(),
+            height.as_ref(),
+            colour.as_ref(),
+            painted
+                .map(ShownMask::Painted)
+                .or(mask.as_ref().map(ShownMask::Shared)),
+            water.as_ref(),
             look.as_ref(),
         );
+        // Playing: the picture and the HUD only; no tools, nothing that takes focus.
+        if playing {
+            self.play_hud(ui, resp.rect);
+            return;
+        }
         match (brush, path) {
             (Some(n), _) => self.brush_frame(ui, n, &resp, cooked),
             (None, Some(n)) => self.path_frame(ui, n, &resp),

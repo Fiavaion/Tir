@@ -19,6 +19,8 @@ use tir_project::Project;
 const SETTINGS_NOTICE: &str = "settings";
 /// The notice key for a recovery copy that could not be written.
 const AUTOSAVE_NOTICE: &str = "autosave";
+/// The notice key for a lost graphics device.
+pub(crate) const GPU_NOTICE: &str = "gpu";
 
 pub struct TirApp {
     pub core: Core,
@@ -52,8 +54,10 @@ pub struct TirApp {
     pub(crate) learn: learn::LearnState,
     pub(crate) build: panels::BuildDialog,
     /// The right panel: its Node and Project tabs, and "More settings" per node type.
-    pub(crate) inspector: panels::Inspector,
+    pub(crate) inspector: crate::details::Details,
     pub(crate) gpu_name: String,
+    /// Whether the cook's GPU device still works; `None` once its loss has been handled.
+    pub(crate) gpu_health: Option<tir_hal::DeviceHealth>,
     pub(crate) preview_res: u32,
     /// A one-off bigger preview in progress or on show; see [`BigPreview`].
     pub(crate) big_preview: Option<BigPreview>,
@@ -99,6 +103,11 @@ pub struct TirApp {
     /// Cook again at full size although nothing changed: a stroke's or a dragged point's quick
     /// low-resolution look is showing and the edit was cancelled.
     pub(crate) force_cook: bool,
+    /// Play here: the walk in progress, and a walk asked for (started next frame).
+    pub(crate) play: Option<crate::play::PlayState>,
+    pub(crate) play_request: Option<crate::play::PlayRequest>,
+    /// Foliage Scatter's plants for the viewport, scattered off the UI thread.
+    pub(crate) foliage: crate::play::FoliageFeed,
 }
 
 /// The project to open at start: the last one still on disk, else a Recipe (`TIR_RECIPE` or
@@ -150,8 +159,12 @@ impl TirApp {
             rs.adapter.get_info().name,
         );
         let gpu_name = gpu.adapter_name.clone();
+        let gpu_health = Some(gpu.health().clone());
         let engine = Arc::new(Engine::new(registry.clone()).with_backend(Some(Arc::new(gpu))));
-        let worker = CookWorker::spawn(engine.clone());
+        let worker = CookWorker::spawn_for(
+            engine.clone(),
+            tir_viewport::ViewBudget::for_device(&rs.device),
+        );
         let viewport = viewport::ViewportWidget::new(rs);
         let mut core = Core::new(Project::new("Untitled"), registry, Mode::Learning);
         core.set_mode(load_mode());
@@ -194,8 +207,9 @@ impl TirApp {
             reveal_started: None,
             learn: learn::LearnState::default(),
             build: panels::BuildDialog::default(),
-            inspector: panels::Inspector::load(),
+            inspector: crate::details::Details::load(),
             gpu_name,
+            gpu_health,
             preview_res: load_preview_res(),
             big_preview: None,
             cook_started: None,
@@ -220,6 +234,9 @@ impl TirApp {
             paths: path_ui::PathState::default(),
             palette: palette::PaletteState::default(),
             force_cook: false,
+            play: None,
+            play_request: None,
+            foliage: Default::default(),
         };
         app.learn.reload(&app.core.project);
         app.apply_project_view();
@@ -370,6 +387,40 @@ impl TirApp {
         }
     }
 
+    /// Notice a lost GPU device (driver reset, card removed) once, and carry on without it.
+    fn check_device(&mut self) {
+        if let Some(h) = &self.gpu_health
+            && h.is_lost()
+        {
+            let why = h.reason().unwrap_or_else(|| "no reason given".into());
+            self.gpu_health = None;
+            self.device_lost(&why);
+        }
+    }
+
+    /// The graphics device is gone: cooking moves to a new engine on the processor (its nodes
+    /// already fall back there), the viewport stops drawing with the dead device, and the
+    /// notice says what to do. The window itself needs the device too, so the 3D view comes
+    /// back only with a restart.
+    pub(crate) fn device_lost(&mut self, why: &str) {
+        let engine = Arc::new(Engine::new(self.core.registry.clone()));
+        self.worker = CookWorker::spawn_for(engine.clone(), self.worker.budget());
+        self.engine = engine;
+        // The new engine holds nothing yet: frozen results are made again on it.
+        self.held_load = u64::MAX;
+        self.viewport.device_lost = true;
+        self.gpu_name = format!("{} (stopped; cooking on the processor)", self.gpu_name);
+        self.force_cook = true;
+        self.core.notices.set(
+            GPU_NOTICE,
+            Level::Error,
+            format!(
+                "The graphics device stopped ({why}). Cooking carries on on the processor, more \
+                 slowly. Save your work, then restart Tír to see the terrain again."
+            ),
+        );
+    }
+
     fn notice_action(&mut self, a: notices::Action) {
         match a {
             notices::Action::RetryPush => unreal::retry(self),
@@ -381,8 +432,13 @@ impl eframe::App for TirApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.now = ctx.input(|i| i.time);
+        self.check_device();
         self.handle_close(&ctx);
-        self.handle_shortcuts(&ctx);
+        // Play first: while walking, every key is its own (no shortcuts, no typing).
+        self.play_frame(&ctx);
+        if !self.playing() {
+            self.handle_shortcuts(&ctx);
+        }
         palette::begin_frame(&ctx, &mut self.core, &mut self.paint, &mut self.palette);
         self.step_replay(&ctx);
         self.poll_cook(&ctx);
@@ -411,7 +467,6 @@ impl eframe::App for TirApp {
                 .default_size(400.0)
                 .show(ui, |ui| {
                     canvas::show(self, ui);
-                    panels::follow_canvas_click(self, ui);
                 });
         } else {
             panels::simple_panel(self, ui);
@@ -433,9 +488,43 @@ impl eframe::App for TirApp {
         }
         self.sync_snarl();
         self.follow_mask_overlay();
+        self.foliage_frame(&ctx);
         self.keep_cook_current(&ctx);
         if let Some(left) = self.status_clock.tick(&mut self.core.status, self.now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_lost_device_moves_cooking_to_the_processor_and_says_so() {
+        let Some(mut app) = crate::test_app() else {
+            eprintln!("no wgpu adapter: skipping the device loss test");
+            return;
+        };
+        assert!(app.engine.backend.is_some());
+        app.device_lost("the driver was reset");
+        assert!(app.engine.backend.is_none(), "a new engine without the GPU");
+        assert!(app.viewport.device_lost);
+        let n = &app.core.notices.get(super::GPU_NOTICE).unwrap().text;
+        assert!(
+            n.contains("the driver was reset") && n.contains("restart"),
+            "{n}"
+        );
+        // The new worker cooks.
+        app.core.load_project(tir_project::Project::new("Untitled"));
+        app.core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        app.request_cook();
+        let t0 = std::time::Instant::now();
+        let r = loop {
+            if let Some(r) = app.worker.poll() {
+                break r;
+            }
+            assert!(t0.elapsed().as_secs() < 120, "no answer from the CPU cook");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(r.result.is_ok(), "{:?}", r.result.err());
     }
 }

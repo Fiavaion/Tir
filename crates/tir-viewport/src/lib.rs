@@ -14,9 +14,11 @@
 
 mod atmosphere;
 mod camera;
+mod foliage;
 mod material;
 mod pick;
 mod prepare;
+pub mod walk;
 
 pub use atmosphere::{
     AMBIENT, Atmosphere, BACKGROUND_2D, CLEAR_TURBIDITY, FOG_SCALE_HEIGHT_M, sun_direction,
@@ -24,6 +26,9 @@ pub use atmosphere::{
 pub use camera::{
     Camera, CameraFrame, DISTANCE_MAX_M, DISTANCE_MIN_M, FOV_Y_DEG, NEAR_M, ORBIT_RAD_PER_PX,
     PAN_PER_PX, PITCH_MAX, PITCH_MIN, Projection, SceneBounds, ViewCamera,
+};
+pub use foliage::{
+    MAX_PLANTS, PLANT_LAYERS, PLANT_SHAPES, PlantBins, PlantInstance, TILE_M, vertices_per_plant,
 };
 pub use material::{
     FAR_END_M, FAR_START_M, FAR_TILING_FACTOR, LayerLook, LayerTexture, MACRO_SIZE_M,
@@ -53,6 +58,13 @@ const TERRAIN_WGSL: &str = concat!(
     include_str!("field.wgsl"),
     include_str!("terrain.wgsl")
 );
+/// Instanced foliage (groups 0–2 as the terrain, 3 = instances).
+const FOLIAGE_WGSL: &str = concat!(
+    include_str!("atmosphere.wgsl"),
+    include_str!("field.wgsl"),
+    include_str!("terrain.wgsl"),
+    include_str!("foliage.wgsl")
+);
 /// The slope and shadow bakes.
 const BAKE_WGSL: &str = concat!(include_str!("field.wgsl"), include_str!("bake.wgsl"));
 
@@ -77,6 +89,77 @@ struct TerrainU {
     grid: [f32; 4],
     params: [f32; 4],
     look: [f32; 4],
+    /// Ring count, ground detail on (0/1).
+    detail: [f32; 4],
+    base_hole: [f32; 4],
+    rings: [[f32; 4]; MAX_RINGS],
+    holes: [[f32; 4]; MAX_RINGS],
+}
+
+/// Most near-eye rings at ground level.
+pub const MAX_RINGS: usize = 8;
+/// Cells per side of one ring (4 × 4 patches), as `RING_CELLS` in terrain.wgsl.
+pub const RING_CELLS: u32 = 128;
+const RING_PATCHES: u32 = 16;
+/// The finest ring's cells are no larger than this, metres.
+pub const RING0_CELL_M: f32 = 0.3;
+/// A uv rect that holds nothing (`NO_HOLE` in terrain.wgsl).
+const NO_HOLE: [f32; 4] = [2.0, 2.0, -1.0, -1.0];
+
+/// Where the near-eye rings sit for one frame: see "ground level" in terrain.wgsl.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rings {
+    pub count: u32,
+    /// Per ring: origin in its own cells (x, z), its cells per mesh cell.
+    pub rings: [[f32; 4]; MAX_RINGS],
+    /// Per ring: the uv rect the next finer ring draws instead.
+    pub holes: [[f32; 4]; MAX_RINGS],
+    /// The uv rect the rings draw instead of the whole-map mesh.
+    pub base_hole: [f32; 4],
+}
+
+impl Rings {
+    /// Rings around `eye` (viewport frame) on a mesh of `grid` cells over `extent_m`: enough
+    /// halvings of the mesh cell to reach [`RING0_CELL_M`], each ring snapped to every other
+    /// cell of its grid so it lines up with the next coarser one.
+    pub fn around(grid: (u32, u32), extent_m: [f32; 2], eye: Vec3) -> Rings {
+        let n = [grid.0.max(1) as f32, grid.1.max(1) as f32];
+        let cell = (extent_m[0] / n[0]).max(extent_m[1] / n[1]);
+        let count = if cell > RING0_CELL_M {
+            ((cell / RING0_CELL_M).log2().ceil() as u32).min(MAX_RINGS as u32)
+        } else {
+            0
+        };
+        let eg = [eye.x / extent_m[0] * n[0], eye.z / extent_m[1] * n[1]];
+        let mut r = Rings {
+            count,
+            rings: [[0.0; 4]; MAX_RINGS],
+            holes: [NO_HOLE; MAX_RINGS],
+            base_hole: NO_HOLE,
+        };
+        let half = (RING_CELLS / 2) as f32;
+        let footprint = |o: [f32; 2], sub: f32| {
+            [
+                (o[0] + 2.0) / (n[0] * sub),
+                (o[1] + 2.0) / (n[1] * sub),
+                (o[0] + RING_CELLS as f32 - 2.0) / (n[0] * sub),
+                (o[1] + RING_CELLS as f32 - 2.0) / (n[1] * sub),
+            ]
+        };
+        for k in 0..count as usize {
+            let sub = (1u32 << (count as usize - k)) as f32;
+            let snap = |g: f32| (g * sub * 0.5).floor() * 2.0 - half;
+            let o = [snap(eg[0]), snap(eg[1])];
+            r.rings[k] = [o[0], o[1], sub, 0.0];
+            let inner = footprint(o, sub);
+            if k + 1 < count as usize {
+                r.holes[k + 1] = inner;
+            } else {
+                r.base_hole = inner;
+            }
+        }
+        r
+    }
 }
 
 /// `Bake` in bake.wgsl.
@@ -222,6 +305,13 @@ pub struct ViewSettings {
     pub turbidity: f32,
     /// Show the material's real tiled textures; off shows each layer's mean colour.
     pub textured: bool,
+    /// Ground level (Play here): fine rings and micro-relief near the eye, and sharper near
+    /// shadows.
+    pub ground_level: bool,
+    /// The eye is under water: the picture fades to murky water instead of air.
+    pub underwater: bool,
+    /// Draw foliage instances given with [`TerrainRenderer::set_foliage`].
+    pub show_foliage: bool,
 }
 
 impl Default for ViewSettings {
@@ -243,6 +333,9 @@ impl Default for ViewSettings {
             fog_base_m: None,
             turbidity: CLEAR_TURBIDITY,
             textured: true,
+            ground_level: false,
+            underwater: false,
+            show_foliage: true,
         }
     }
 }
@@ -291,7 +384,15 @@ struct Fields {
 
 pub struct TerrainRenderer {
     pipeline: wgpu::RenderPipeline,
+    /// Ground level: the near-eye rings, and the whole-map mesh with the rings' hole.
+    ring_pipeline: wgpu::RenderPipeline,
+    base_clip_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
+    foliage_pipeline: wgpu::RenderPipeline,
+    foliage_layout: wgpu::BindGroupLayout,
+    foliage_buf: wgpu::Buffer,
+    /// The binned instances and their GPU copy (none until [`Self::set_foliage`]).
+    foliage: Option<(std::sync::Arc<PlantBins>, wgpu::BindGroup)>,
     water_pipeline: wgpu::RenderPipeline,
     slope_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
@@ -335,6 +436,8 @@ pub struct TerrainRenderer {
     /// Full-resolution height of the shown view, for the value probe and picking (shared with
     /// whoever cooked it, never copied).
     pub field: Option<Arc<Field>>,
+    /// The height texture's texels as a field (the field itself unless it was averaged down).
+    display: Option<Arc<Field>>,
 }
 
 fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -502,10 +605,10 @@ impl TerrainRenderer {
                 texture_entry(2, S::FRAGMENT, true),
                 texture_entry(3, S::FRAGMENT, false),
                 sampler_entry(4, vf, false),
-                sampler_entry(5, S::FRAGMENT, true),
+                sampler_entry(5, vf, true),
                 texture_entry(6, S::FRAGMENT, true),
                 texture_entry(7, vf, false),
-                texture_entry(8, S::FRAGMENT, true),
+                texture_entry(8, vf, true),
                 texture_entry(9, S::FRAGMENT, true),
             ],
         );
@@ -548,6 +651,31 @@ impl TerrainRenderer {
             &[&frame_layout, &terrain_layout, &material_layout],
         );
         let bake_pl = pipeline_layout("bake", &[&bake_layout]);
+        let foliage_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("foliage"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: S::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                uniform_entry(1, S::VERTEX),
+            ],
+        });
+        let foliage_pl = pipeline_layout(
+            "foliage",
+            &[
+                &frame_layout,
+                &terrain_layout,
+                &material_layout,
+                &foliage_layout,
+            ],
+        );
         let module = |label: &str, src: &str| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
@@ -557,6 +685,28 @@ impl TerrainRenderer {
         let sky_module = module("sky", ATMOSPHERE_WGSL);
         let terrain_module = module("terrain", TERRAIN_WGSL);
         let bake_module = module("bake", BAKE_WGSL);
+        let foliage_module = module("foliage", FOLIAGE_WGSL);
+        let foliage_pipeline = make_pipeline(
+            device,
+            PipelineSpec {
+                label: "foliage",
+                module: &foliage_module,
+                layout: &foliage_pl,
+                vs: "vs_plant",
+                fs: "fs_plant",
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                depth: Some((true, wgpu::CompareFunction::Greater)),
+            },
+        );
+        let foliage_buf = {
+            use wgpu::util::DeviceExt;
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("foliage-u"),
+                contents: bytemuck::bytes_of(&foliage::FoliageU::new()),
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+        };
         let sky_pipeline = make_pipeline(
             device,
             PipelineSpec {
@@ -583,6 +733,23 @@ impl TerrainRenderer {
                 depth: Some((true, wgpu::CompareFunction::Greater)),
             },
         );
+        let clipped = |label: &str, vs: &str| {
+            make_pipeline(
+                device,
+                PipelineSpec {
+                    label,
+                    module: &terrain_module,
+                    layout: &terrain_pl,
+                    vs,
+                    fs: "fs_clip",
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    depth: Some((true, wgpu::CompareFunction::Greater)),
+                },
+            )
+        };
+        let ring_pipeline = clipped("terrain-rings", "vs_ring");
+        let base_clip_pipeline = clipped("terrain-base", "vs_base");
         let water_pipeline = make_pipeline(
             device,
             PipelineSpec {
@@ -708,7 +875,13 @@ impl TerrainRenderer {
         };
         TerrainRenderer {
             pipeline,
+            ring_pipeline,
+            base_clip_pipeline,
             sky_pipeline,
+            foliage_pipeline,
+            foliage_layout,
+            foliage_buf,
+            foliage: None,
             water_pipeline,
             slope_pipeline,
             shadow_pipeline,
@@ -745,6 +918,7 @@ impl TerrainRenderer {
             has_mask: false,
             format,
             field: None,
+            display: None,
         }
     }
 
@@ -857,6 +1031,10 @@ impl TerrainRenderer {
             &self.slope_bake_group,
         );
         queue.submit([enc.finish()]);
+        self.display = Some(match &height.bytes {
+            prepare::TexBytes::Field(f) => Arc::clone(f),
+            prepare::TexBytes::Owned(_) => Arc::clone(&field),
+        });
         self.field = Some(field);
     }
 
@@ -1112,6 +1290,57 @@ impl TerrainRenderer {
         self.rebind_material(device);
     }
 
+    /// Draw these instances as foliage (or none). Bin them off the UI thread first
+    /// ([`PlantBins::new`]); this only copies their bytes.
+    pub fn set_foliage(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bins: Option<std::sync::Arc<PlantBins>>,
+    ) {
+        self.foliage = bins.filter(|b| !b.is_empty()).map(|b| {
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("plants"),
+                size: b.bytes().len() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buf, 0, b.bytes());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("foliage"),
+                layout: &self.foliage_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.foliage_buf.as_entire_binding(),
+                    },
+                ],
+            });
+            (b, group)
+        });
+    }
+
+    /// The foliage instances being drawn, if any.
+    pub fn foliage(&self) -> Option<&std::sync::Arc<PlantBins>> {
+        self.foliage.as_ref().map(|(b, _)| b)
+    }
+
+    /// The ground as drawn, for the first-person walker: exactly the mesh's triangles at
+    /// `exaggeration`, with `water` levels (metres) and a flat `sea_m` (or `NEG_INFINITY`).
+    pub fn ground(
+        &self,
+        exaggeration: f32,
+        water: Option<Arc<Field>>,
+        sea_m: f32,
+    ) -> Option<walk::Ground> {
+        let d = self.display.as_ref()?;
+        Some(walk::Ground::new(Arc::clone(d), self.grid, exaggeration).with_water(water, sea_m))
+    }
+
     /// Texture slices still waiting to be copied.
     pub fn textures_pending(&self) -> usize {
         self.material.pending.len()
@@ -1258,7 +1487,12 @@ impl TerrainRenderer {
             forward: v4(frame.forward, srgb as u32 as f32),
             ray_x: v4(ray_x, 0.0),
             ray_y: v4(ray_y, 0.0),
-            background: [bg[0], bg[1], bg[2], 0.0],
+            background: [
+                bg[0],
+                bg[1],
+                bg[2],
+                (settings.underwater && !top_down) as u32 as f32,
+            ],
         };
         queue.write_buffer(&self.view_buf, 0, bytemuck::bytes_of(&view));
         queue.write_buffer(
@@ -1268,6 +1502,12 @@ impl TerrainRenderer {
         );
         let (nx, ny) = self.grid;
         let patches = (nx.div_ceil(PATCH_CELLS), ny.div_ceil(PATCH_CELLS));
+        let ground_level = settings.ground_level && !top_down;
+        let rings = if ground_level {
+            Rings::around(self.grid, self.extent_m, eye)
+        } else {
+            Rings::around((1, 1), [1.0, 1.0], Vec3::ZERO)
+        };
         let snow = if settings.snow_line_m.is_finite() {
             settings.snow_line_m
         } else {
@@ -1303,6 +1543,10 @@ impl TerrainRenderer {
                 self.has_mask as u32 as f32,
                 settings.ambient_occlusion as u32 as f32,
             ],
+            detail: [rings.count as f32, ground_level as u32 as f32, 0.0, 0.0],
+            base_hole: rings.base_hole,
+            rings: rings.rings,
+            holes: rings.holes,
         };
         queue.write_buffer(&self.terrain_buf, 0, bytemuck::bytes_of(&terrain));
         self.bake_shadows(queue, encoder, atmos.sun_dir, settings);
@@ -1360,8 +1604,24 @@ impl TerrainRenderer {
         pass.set_bind_group(2, &self.material_group, &[]);
         pass.set_index_buffer(self.patch_indices.slice(..), wgpu::IndexFormat::Uint16);
         let instances = patches.0 * patches.1;
-        pass.set_pipeline(&self.pipeline);
+        if ground_level && rings.count > 0 {
+            pass.set_pipeline(&self.ring_pipeline);
+            pass.draw_indexed(0..PATCH_INDICES, 0, 0..rings.count * RING_PATCHES);
+            pass.set_pipeline(&self.base_clip_pipeline);
+        } else {
+            pass.set_pipeline(&self.pipeline);
+        }
         pass.draw_indexed(0..PATCH_INDICES, 0, 0..instances);
+        if settings.show_foliage
+            && !top_down
+            && let Some((bins, group)) = &self.foliage
+        {
+            pass.set_pipeline(&self.foliage_pipeline);
+            pass.set_bind_group(3, group, &[]);
+            for (layer, range) in bins.draws(eye) {
+                pass.draw(0..vertices_per_plant(layer), range);
+            }
+        }
         // The Mask view shows the mask alone: no water surface over lakes and rivers.
         let mask_view = settings.overlay == Overlay::Mask && self.has_mask;
         if !mask_view && (settings.water_level_m.is_finite() || self.has_water) {

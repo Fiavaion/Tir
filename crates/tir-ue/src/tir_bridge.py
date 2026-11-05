@@ -327,11 +327,39 @@ def process_pull(folder=None, force=False):
     return ack
 
 
+# The Tir Bridge editor plugin (unreal/TirBridge) keeps this file at the bridge root while it watches the folder,
+# rewriting its time every few seconds; the polling below stands aside while it is fresh, so a push is never imported
+# twice. A stale file (the editor that wrote it is gone) is ignored. --once runs (tests) always act.
+PLUGIN_FLAG = "tir-plugin.json"
+PLUGIN_FLAG_FRESH_S = 15
+
+
+def plugin_active(folder=None):
+    """True when the plugin says it is watching `folder` (the flag sits in it or its parent, the bridge root)."""
+    folder = folder or STATE["dir"]
+    for d in (folder, os.path.dirname(os.path.abspath(folder))):
+        flag = read_json(os.path.join(d, PLUGIN_FLAG))
+        if flag and flag.get("active") is True:
+            try:
+                if abs(time.time() - float(flag.get("time", 0))) <= PLUGIN_FLAG_FRESH_S:
+                    return True
+            except (TypeError, ValueError):
+                pass
+    return False
+
+
 def _tick(delta_seconds):
     now = time.time()
     if STATE["busy"] or now - STATE["last_poll"] < 0.5:
         return
     STATE["last_poll"] = now
+    if plugin_active():
+        if not STATE.get("plugin_noted"):
+            STATE["plugin_noted"] = True
+            log("the Tir Bridge plugin is watching %s; this script stands aside (tick 'Use Python bridge "
+                "instead' in the plugin's Tir tab to hand the folder to this script)" % STATE["dir"])
+        return
+    STATE["plugin_noted"] = False
     STATE["busy"] = True
     try:
         process_once()

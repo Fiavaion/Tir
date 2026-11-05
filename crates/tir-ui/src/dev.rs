@@ -41,6 +41,13 @@ impl Overrides {
     }
 }
 
+impl Overrides {
+    /// An unattended run that asked for a view or a Recipe: the start-up picker stays shut.
+    pub(crate) fn scripted(&self) -> bool {
+        self.start.is_some() || self.recipe.is_some()
+    }
+}
+
 /// The process's overrides, read once.
 pub(crate) fn overrides() -> &'static Overrides {
     static O: OnceLock<Overrides> = OnceLock::new();
@@ -72,6 +79,9 @@ mod tests {
         assert_eq!(o.recipe.as_deref(), Some("rolling-hills"));
         assert_eq!(o.start, Some(Start::Replay));
         assert!(o.assistant);
+        assert!(o.scripted());
+        assert!(!Overrides::from(env(&[("TIR_MODE", "advanced")])).scripted());
+        assert!(Overrides::from(env(&[("TIR_RECIPE", "x")])).scripted());
         assert_eq!(
             Overrides::from(env(&[("TIR_START", "everything")])).start,
             None
@@ -94,5 +104,33 @@ mod tests {
         ] {
             assert!(doc.contains(v), "{v} is not in docs/build/ENV.md");
         }
+    }
+
+    /// Only this file reads the app's TIR_ variables (the soak's own length aside).
+    #[test]
+    fn no_other_file_reads_the_variables() {
+        let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut found = vec![];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                if name == "dev.rs" || name == "soak.rs" || p.extension().is_none_or(|x| x != "rs")
+                {
+                    continue;
+                }
+                let src = std::fs::read_to_string(&p).unwrap();
+                for (n, line) in src.lines().enumerate() {
+                    if line.contains("env::var") && line.contains("\"TIR_") {
+                        found.push(format!("{name}:{}", n + 1));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "read through dev::overrides(): {found:?}");
     }
 }

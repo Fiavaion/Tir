@@ -3,9 +3,10 @@
 //! implemented from the papers.
 
 use crate::shapes::node;
+use crate::simulate::maps::{MapScale, data_map};
 use crate::util::*;
 use rayon::prelude::*;
-use std::cmp::{Ordering, Reverse};
+use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use tir_core::{
     CookCtx, CookError, DataKind, Extent, Field, NodeImpl, NodeSchema, ParamSchema, Params,
@@ -201,7 +202,7 @@ pub(crate) fn graded_fill(f: &Field, epsilon: f32, seed: u32) -> (Vec<f32>, Vec<
 fn grade_floors(cur: &mut Field, level: &[f32], raised: &[bool], wander: &crate::noise::Fractal) {
     let (w, h) = (cur.w as usize, cur.h as usize);
     let n = w * h;
-    let mpp = cur.extent.metres_per_px(cur.w).max(1e-6);
+    let mpp = cur.cell_m();
     let at = |x: i64, y: i64| -> Option<usize> {
         (x >= 0 && y >= 0 && x < w as i64 && y < h as i64).then(|| y as usize * w + x as usize)
     };
@@ -369,11 +370,16 @@ pub fn drainage_seed(seed: u32) -> u32 {
     tir_core::hash::derive_seed(DRAINAGE_SEED, seed, ROUTING_DEFAULT_SEED)
 }
 
-/// Wavelength of the meanders water takes across flats (metres).
+/// Wavelength of the meanders water takes across flats (metres): about the meander length of
+/// a lowland river a few tens of metres wide (Leopold & Wolman: 10-14 channel widths).
 const MEANDER_M: f32 = 500.0;
-/// Height of the low relief laid over the ground for routing (metres).
+/// Height of the low relief laid over the ground for routing (metres): the swells of a real
+/// flood plain, enough to steer water on gentle ground and far below any valley side.
 pub(crate) const RELIEF_M: f32 = 6.0;
-/// Rise of a drained flat per cell of distance from its outlet (metres).
+/// Rise of a drained flat per cell of distance from its outlet (metres). Per cell on purpose:
+/// it only orders the routing key (the breached surface is never output ground), and it must
+/// stay well above f32's resolution at 9 km (about 1 mm) on any grid, which a grade in metres
+/// per metre would not on fine cells.
 const FLAT_RISE: f32 = 0.02;
 
 /// The world-position noise [`breached_surface`] lays over a grid. It depends only on the grid,
@@ -397,7 +403,7 @@ impl DrainageNoise {
         seed: u32,
         jitter: Option<&crate::simulate::jitter::Jitter>,
     ) -> Self {
-        let mpp = extent.metres_per_px(w).max(1e-6);
+        let mpp = extent.cell_m(w);
         let fr = |seed| crate::noise::Fractal {
             octaves: 2,
             lacunarity: 2.0,
@@ -569,7 +575,7 @@ pub fn breached_surface_outlets(
 /// The ground breached routing floods: `f` with the low relief of `noise` on gentle slopes.
 fn routing_ground(f: &Field, noise: &DrainageNoise) -> Vec<f32> {
     let (w, h) = (f.w as usize, f.h as usize);
-    let mpp = f.extent.metres_per_px(f.w).max(1e-6);
+    let mpp = f.cell_m();
     let at = |x: usize, y: usize| f.data[y.min(h - 1) * w + x.min(w - 1)];
     (0..w * h)
         .into_par_iter()
@@ -694,74 +700,79 @@ fn flood(
 }
 
 /// Contributing area in cells (each cell contributes 1 plus everything upstream), routed over
-/// the [`breached_surface`] as Erosion and Rivers route: down the real ground, and out of
-/// hollows along their carved course. `drainage` seeds the routing noise ([`drainage_seed`]).
+/// the [`breached_surface`] with Erosion's routing (`fluvial`): `multi` spreads hillslope water
+/// over every lower neighbour until it gathers into a channel at
+/// [`crate::simulate::fluvial::CHANNEL_AREA_M2`], as Erosion does; without it every cell runs
+/// to its steepest lower neighbour. `drainage` seeds the routing noise ([`drainage_seed`]).
 pub fn flow_accumulation(f: &Field, multi: bool, drainage: u32) -> Field {
-    let filled = breached_surface(f, drainage);
-    let (w, h) = (filled.w as usize, filled.h as usize);
-    let n = w * h;
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| {
-        filled.data[b]
-            .partial_cmp(&filled.data[a])
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| a.cmp(&b))
-    });
-    let mut acc = vec![1.0f32; n];
-    for &i in &order {
-        let (x, y) = ((i % w) as i64, (i / w) as i64);
-        let hc = filled.data[i];
-        let mut slopes = [0.0f32; 8];
-        let mut targets = [usize::MAX; 8];
-        let mut total = 0.0;
-        let mut best = 0usize;
-        let mut k = 0;
-        for dy in -1..=1i64 {
-            for dx in -1..=1i64 {
-                if dx == 0 && dy == 0 {
-                    continue;
-                }
-                let (nx, ny) = (x + dx, y + dy);
-                if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
-                    k += 1;
-                    continue;
-                }
-                let j = ny as usize * w + nx as usize;
-                let dist = if dx != 0 && dy != 0 {
-                    std::f32::consts::SQRT_2
-                } else {
-                    1.0
-                };
-                let s = (hc - filled.data[j]) / dist;
-                if s > 0.0 {
-                    slopes[k] = s;
-                    targets[k] = j;
-                    total += s;
-                    if s > slopes[best] || targets[best] == usize::MAX {
-                        best = k;
-                    }
-                }
-                k += 1;
-            }
-        }
-        if total <= 0.0 {
-            continue;
-        }
-        if multi {
-            for k in 0..8 {
-                if targets[k] != usize::MAX {
-                    acc[targets[k]] += acc[i] * slopes[k] / total;
-                }
-            }
-        } else {
-            acc[targets[best]] += acc[i];
-        }
-    }
+    use crate::simulate::fluvial::{
+        CHANNEL_AREA_M2, area_from_water, hillslope_water_with, receivers, stack,
+    };
+    let route = breached_surface(f, drainage);
+    let (w, h) = (f.w as usize, f.h as usize);
+    let mpp = f.cell_m();
+    let channel = if multi { CHANNEL_AREA_M2 } else { 0.0 };
+    let water = hillslope_water_with(&route.data, w, h, mpp, channel, None);
+    let (rcv, _) = receivers(&route.data, w, h, mpp);
+    let mut area = vec![0.0f32; w * h];
+    area_from_water(&water, &rcv, &stack(&rcv), &mut area);
+    let cell = mpp * mpp;
     Field {
         w: f.w,
         h: f.h,
         extent: f.extent,
-        data: acc,
+        data: area.iter().map(|a| a / cell).collect(),
+    }
+}
+
+/// Fill Sinks' Lakes map: 1 at this many metres of fill.
+pub const LAKE_FULL_M: f32 = 100.0;
+
+/// `filled` where the hollow a cell lies in (the cells raised above `src`, 8-connected) is at
+/// most `max_depth` deep at its deepest, `src` elsewhere: a hollow is filled whole or left whole.
+pub fn fill_shallow_hollows(src: &Field, filled: &Field, max_depth: f32) -> Field {
+    let (w, h) = (src.w as usize, src.h as usize);
+    let n = w * h;
+    let raised: Vec<bool> = (0..n).map(|i| filled.data[i] > src.data[i]).collect();
+    let mut keep = vec![true; n];
+    let mut seen = vec![false; n];
+    let mut todo = Vec::new();
+    let mut members = Vec::new();
+    for start in 0..n {
+        if !raised[start] || seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        todo.push(start);
+        members.clear();
+        let mut deepest = 0.0f32;
+        while let Some(i) = todo.pop() {
+            members.push(i);
+            deepest = deepest.max(filled.data[i] - src.data[i]);
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            for (dx, dy) in crate::simulate::fluvial::NB {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                    continue;
+                }
+                let j = ny as usize * w + nx as usize;
+                if raised[j] && !seen[j] {
+                    seen[j] = true;
+                    todo.push(j);
+                }
+            }
+        }
+        if deepest > max_depth {
+            for &i in &members {
+                keep[i] = false;
+            }
+        }
+    }
+    Field {
+        data: (0..n)
+            .map(|i| if keep[i] { filled.data[i] } else { src.data[i] })
+            .collect(),
+        ..src.clone()
     }
 }
 
@@ -771,7 +782,7 @@ node!(
         "fill_sinks",
         "Fill Sinks",
         "Simulate",
-        "Fills hollows that would trap water, so lakes become flat and rivers can flow out."
+        "Fills hollows that would trap water, so lakes become flat and rivers can flow out. Its Lakes map is the depth filled, in fixed units: 1 at 100 m."
     )
     .synonyms(&[
         "lakes",
@@ -789,7 +800,7 @@ node!(
         ParamSchema::float(
             "max_depth",
             "Maximum fill",
-            "Hollows deeper than this are left as lakes rather than filled.",
+            "Hollows deeper than this at their deepest are left as they are, open pits, rather than filled. The default fills every hollow.",
             Unit::Metres,
             0.0,
             9000.0,
@@ -801,17 +812,15 @@ node!(
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let filled = fill_sinks(src, 0.0);
-        let maxd = p_f32(p, "max_depth");
-        let out = zip(&filled, src, |f, s| if f - s > maxd { s } else { f });
-        let lakes = zip(&filled, src, |f, s| f - s);
-        let (_, mx) = lakes.min_max();
-        let lakes = lakes.map(move |v| {
-            if mx > 0.0 {
-                (v / mx).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        });
+        let out = fill_shallow_hollows(src, &filled, p_f32(p, "max_depth"));
+        let depth: Vec<f32> = out.data.iter().zip(&src.data).map(|(o, s)| o - s).collect();
+        let lakes = data_map(
+            ctx.w,
+            ctx.h,
+            ctx.extent,
+            &depth,
+            MapScale::Linear { full: LAKE_FULL_M },
+        );
         Ok(vec![height(out), mask(lakes)])
     }
 );
@@ -820,6 +829,40 @@ node!(
 pub(crate) mod tests {
     use super::*;
     use tir_core::Extent;
+
+    #[test]
+    fn a_hollow_too_deep_is_left_whole_not_filled_round_its_rim() {
+        // One hollow 30 m deep at its centre, shallow at its rim: with a 10 m limit it is left
+        // as it is everywhere, not filled in a ring round the rim.
+        let e = Extent::square(32.0);
+        let f = Field::from_fn(32, 32, e, |x, y| {
+            let r = (x as f32 - 16.0).hypot(y as f32 - 16.0);
+            if r < 10.0 { 70.0 + 3.0 * r } else { 100.0 }
+        });
+        let filled = fill_sinks(&f, 0.0);
+        let out = fill_shallow_hollows(&f, &filled, 10.0);
+        assert_eq!(out.data, f.data);
+        let all = fill_shallow_hollows(&f, &filled, 40.0);
+        assert_eq!(all.data, filled.data);
+    }
+
+    #[test]
+    fn flow_accumulation_counts_every_cell_once_down_the_shared_routing() {
+        // A plane tilted towards the corner (0, 0), its one lowest cell: every cell's water
+        // reaches it exactly once, however it spreads on the way.
+        let f = Field::from_fn(16, 8, Extent::square(160.0), |x, y| {
+            x as f32 * 2.0 + y as f32 * 0.1
+        });
+        for multi in [false, true] {
+            let acc = flow_accumulation(&f, multi, DRAINAGE_SEED);
+            assert!(acc.data.iter().all(|&a| a >= 1.0 - 1e-3), "{multi}");
+            let out = acc.get(0, 0);
+            assert!(
+                (out - 128.0).abs() < 1e-2,
+                "{multi}: {out} cells reach the outlet"
+            );
+        }
+    }
 
     #[test]
     fn fill_sinks_raises_a_pit_to_its_spill_height() {

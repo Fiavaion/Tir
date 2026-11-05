@@ -103,12 +103,17 @@ pub(crate) fn opens_on_graph(mode: Mode, p: &Project) -> bool {
 }
 
 /// Write `snapshot` into `dir` with the files it reads from its old folder or staging folder,
-/// and drop its recovery copy.
-fn save_job(
+/// and drop its recovery copy, after any recovery copy still being written (`autosave`) is
+/// done, so none lands after the save.
+pub(crate) fn save_job(
     mut snapshot: Project,
     dir: PathBuf,
     staging: Option<PathBuf>,
+    autosave: Option<Job<anyhow::Result<()>>>,
 ) -> Result<Saved, String> {
+    if let Some(a) = autosave {
+        let _ = a.join();
+    }
     let old = snapshot.dir.clone();
     snapshot.save(&dir).map_err(|e| format!("{e:#}"))?;
     let mut warnings = vec![];
@@ -212,11 +217,14 @@ impl TirApp {
         }
         let snapshot = self.core.project.clone();
         let staging = self.presets.staging_dir(self.core.load_count);
+        let autosave = self.autosave.take_running();
         let d = dir.clone();
         self.io = Some(Io::Saving {
-            job: Job::spawn("tir-save", move |_| save_job(snapshot, d, staging)),
+            job: Job::spawn("tir-save", move |_| {
+                save_job(snapshot, d, staging, autosave)
+            }),
             dir,
-            edits: self.core.edit_count(),
+            edits: self.core.begin_save(),
             then,
         });
     }
@@ -522,7 +530,7 @@ impl TirApp {
         let Some(found) = &self.recovery_offer else {
             return;
         };
-        let name = self.core.project.meta.name.clone();
+        let name = found.name();
         let when = recovery::age(found.written);
         let (mut recover, mut discard) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("recover-changes")).show(ctx, |ui| {
@@ -541,8 +549,15 @@ impl TirApp {
         if recover {
             self.recover();
         } else if discard || modal.should_close() {
-            self.recovery_offer = None;
-            recovery::clear_later(self.core.project.dir.clone());
+            self.discard_recovery();
+        }
+    }
+
+    /// "Discard them": remove the recovery copy that was offered (the untitled one, or the
+    /// project's), whichever project is open.
+    pub(crate) fn discard_recovery(&mut self) {
+        if let Some(found) = self.recovery_offer.take() {
+            recovery::clear_later(found.belongs);
         }
     }
 
@@ -831,5 +846,34 @@ mod tests {
         assert!(opens_on_graph(Mode::Standard, &recipe));
         assert!(opens_on_graph(Mode::Learning, &scene));
         assert!(opens_on_graph(Mode::Learning, &Project::new("Untitled")));
+    }
+
+    /// Reviewer's probe: "Discard them" on an offered copy removes that copy (here the one of
+    /// another folder than the open project's), so it is not offered again on every launch.
+    #[test]
+    fn discarding_an_offer_removes_the_copy_that_was_offered() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("other.tir");
+        Project::new("Other").save(&dir).unwrap();
+        recovery::write(Project::new("Other"), Some(&dir)).unwrap();
+        assert_ne!(app.core.project.dir.as_deref(), Some(dir.as_path()));
+        app.recovery_offer = Some(recovery::Found {
+            project: Project::new("Other"),
+            written: std::time::SystemTime::now(),
+            belongs: Some(dir.clone()),
+        });
+        app.discard_recovery();
+        let t0 = std::time::Instant::now();
+        while recovery::recovery_dir(Some(&dir)).exists() {
+            assert!(
+                t0.elapsed().as_secs() < 30,
+                "the offered copy was not removed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(app.recovery_offer.is_none());
     }
 }

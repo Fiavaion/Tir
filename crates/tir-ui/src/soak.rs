@@ -1,7 +1,7 @@
 //! Soak test (PRD M6: "a 2-hour session of continuous slider edits with no leak above
 //! 200 MB"). The whole app runs headless on its own wgpu device, frame by frame, as eframe
 //! drives it: shipped Scenes open in turn, and parameters change through the node panel's own
-//! entry point ([`crate::panels::commit_param`]) as slider drags, enum picks, new seeds and
+//! entry point ([`crate::details::commit_param`]) as slider drags, enum picks, new seeds and
 //! bypass toggles, with undo and redo mixed in. The background cook runs as it does in the app:
 //! each new edit cancels the cook before it, and some edits are left to finish.
 //!
@@ -470,7 +470,7 @@ impl Driver {
     }
 
     fn commit(&mut self, id: NodeId, ps: &ParamSchema, v: ParamValue) {
-        crate::panels::commit_param(&mut self.app.core, id, ps, v);
+        crate::details::commit_param(&mut self.app.core, id, ps, v);
         self.report.edits += 1;
     }
 
@@ -731,7 +731,10 @@ fn check(plan: &Plan) {
     }
 }
 
+/// Reads the whole process's resident memory, so other tests running alongside it move the
+/// reading; it runs at the phase gate with the soaks (`--ignored`), not in the parallel run.
 #[test]
+#[ignore = "process-wide memory reading; run alone with the soaks at the phase gate"]
 fn resident_memory_is_read_and_follows_an_allocation() {
     let Some(before) = rss_bytes() else {
         return;

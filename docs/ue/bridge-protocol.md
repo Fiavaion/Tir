@@ -1,7 +1,8 @@
 # Tír to Unreal file bridge: protocol
 
-Version 2 (`tir_ue::PROTOCOL_VERSION`, `PROTOCOL_VERSION` in `tir_bridge.py`). Code: `crates/tir-ue/src/bridge.rs`.
-Any other reader or writer (the planned C++ plugin) follows this document. A field is added, removed or changes
+Version 2 (`tir_ue::PROTOCOL_VERSION`, `PROTOCOL_VERSION` in `tir_bridge.py`, `TirBridge::ProtocolVersion` in the
+editor plugin). Code: `crates/tir-ue/src/bridge.rs`. Any other reader or writer (the C++ editor plugin in
+`unreal/TirBridge`) follows this document. A field is added, removed or changes
 meaning only with a version bump; readers accept every version they know and refuse a newer one with a message.
 
 Version 1 is the original format: no `version` field, no `landscape`. Version 2 manifests still carry every version 1
@@ -49,6 +50,23 @@ Tír writes `pull.json` `{seq, res, time}`. The editor clamps `res` to 2..8161 (
 named in the last `ack.json` (else the default rule above), and writes `pull/landscape.exr` (RG16 height),
 `pull/landscape.json` `{width, height, extent{origin_m, size_m}, z_cm, scale_z, xy_scale, landscape, seq, layers,
 size_in_unreal, size_in_unreal_axes, pushed_size_in_unreal}` and `pull-ack.json` `{seq, ok, message, res, warnings[], time}`.
+
+## Plugin flag (tir-plugin.json, written by the Tír Bridge editor plugin)
+
+Two readers can watch the same folder: the editor plugin (`unreal/TirBridge`, `docs/ue/plugin.md`) and
+`tir_bridge.py`. While the plugin watches, it keeps `<bridge root>/tir-plugin.json` (tmp + rename) fresh every 5 s:
+
+| field | type | notes |
+|---|---|---|
+| `plugin` | text | `TirBridge`. |
+| `version` | integer | The protocol version the plugin reads. |
+| `active` | bool | true while the plugin imports pushes; false after "Use Python bridge instead". |
+| `pid` | integer | The editor process; the plugin deletes only its own flag on shutdown. |
+| `time` | integer | Unix seconds of the last refresh. |
+
+`tir_bridge.py`'s tick polling stands aside while the flag in its folder or the folder's parent says `active` and
+`time` is within 15 s, so a push is never imported twice; a stale flag (the editor is gone) is ignored. `--once`
+runs (headless tests) always act. Tír itself does not read or write this file.
 
 ## Editor state
 

@@ -20,6 +20,13 @@ struct Terrain {
     grid: vec4<f32>,    // mesh cells along x and z, cells per patch side, patches along x
     params: vec4<f32>,  // overlay, contour interval (m, 0 = none), sea level (m, −1e9 = none), use colour (0/1)
     look: vec4<f32>,    // biome, snow line (m, ≤ −1e8 = the biome's), mask present (0/1), ao (0/1)
+    // Ground level (Play here): ring count, ground detail on (0/1), base mesh hole (uv rect).
+    detail: vec4<f32>,
+    base_hole: vec4<f32>,
+    // Per ring: origin in ring cells (x, z), ring cells per mesh cell, unused; and the uv rect
+    // the next finer ring draws instead (no hole for ring 0).
+    rings: array<vec4<f32>, 8>,
+    holes: array<vec4<f32>, 8>,
 };
 @group(1) @binding(0) var<uniform> t: Terrain;
 @group(1) @binding(1) var height_tex: texture_2d<f32>;
@@ -67,7 +74,11 @@ struct VsOut {
     // Position relative to the camera, interpolated from small numbers so texture
     // coordinates near the camera stay precise on large maps.
     @location(2) rel: vec3<f32>,
+    // The uv rect a finer piece of ground draws instead (fs_clip discards inside it).
+    @location(3) @interpolate(flat) hole: vec4<f32>,
 };
+
+const NO_HOLE: vec4<f32> = vec4<f32>(2.0, 2.0, -1.0, -1.0);
 
 // World position of a point in the viewport's frame (x and z offset by the extent's origin).
 fn world_pos(p: vec3<f32>) -> vec3<f32> {
@@ -93,7 +104,164 @@ fn vertex_out(uv: vec2<f32>, y: f32) -> VsOut {
     o.pos = view.view_proj_rel * vec4<f32>(o.rel, 1.0);
     o.uv = uv;
     o.world = world;
+    o.hole = NO_HOLE;
     return o;
+}
+
+// ---------- ground level (Play here) ----------
+//
+// Near the eye the mesh is refined by camera-centred rings (a geometry clipmap): ring k has
+// 128 × 128 cells of 2^(k − rings) mesh cells, drawn as 4 × 4 patches, snapped to every
+// other cell of its own grid so the rings never swim. Each ring reproduces the mesh's own
+// triangles exactly (`mesh_height`, the same split as the patches), so rings, mesh and the
+// walker's ground (walk/ground.rs) agree; the only addition is a small world-anchored
+// micro-relief within MICRO_FADE_END_M of the eye. In each ring's outer cells the odd
+// vertices slide onto the even ones (geomorphing), so a ring's edge is exactly the next
+// ring's triangles: no cracks. Each coarser piece discards what a finer ring covers.
+
+const RING_CELLS: f32 = 128.0;
+const RING_PATCH_SIDE: u32 = 4u;
+// Morphing: complete within MORPH_FULL cells of a ring's edge, none from MORPH_START in.
+const MORPH_FULL: f32 = 2.0;
+const MORPH_START: f32 = 24.0;
+// Micro-relief: full to MICRO_FADE_START_M from the eye, gone by MICRO_FADE_END_M.
+const MICRO_FADE_START_M: f32 = 20.0;
+const MICRO_FADE_END_M: f32 = 60.0;
+
+// The mesh's surface at uv (metres, not exaggerated): its vertices' bilinear heights,
+// interpolated over the patch triangles (a, b, c) and (b, d, c).
+fn mesh_height(uv_in: vec2<f32>) -> f32 {
+    let n = t.grid.xy;
+    let gp = clamp(uv_in, vec2<f32>(0.0), vec2<f32>(1.0)) * n;
+    let i = min(floor(gp), n - 1.0);
+    let f = gp - i;
+    let b = height_lin((i + vec2<f32>(1.0, 0.0)) / n);
+    let c = height_lin((i + vec2<f32>(0.0, 1.0)) / n);
+    if (f.x + f.y <= 1.0) {
+        let a = height_lin(i / n);
+        return a + (b - a) * f.x + (c - a) * f.y;
+    }
+    let d = height_lin((i + vec2<f32>(1.0)) / n);
+    return d + (c - d) * (1.0 - f.x) + (b - d) * (1.0 - f.y);
+}
+
+// 2-D gradient noise (about −0.7..0.7), quintic fade. Unlike value noise its slope does not
+// vanish along the lattice lines, so normals made from it show no grid.
+fn gnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let g = fn_grad(i);
+    let a = dot(g, f);
+    let b = dot(fn_grad(i + vec2<f32>(1.0, 0.0)), f - vec2<f32>(1.0, 0.0));
+    let c = dot(fn_grad(i + vec2<f32>(0.0, 1.0)), f - vec2<f32>(0.0, 1.0));
+    let d = dot(fn_grad(i + vec2<f32>(1.0, 1.0)), f - vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn fn_grad(i: vec2<f32>) -> vec2<f32> {
+    let a = hash2(i) * 6.2831853;
+    return vec2<f32>(cos(a), sin(a));
+}
+
+// Zero-mean micro-relief shape (about ±0.8) at world point q, metres. Octaves are rotated
+// against each other so no direction lines up.
+fn micro_shape(q: vec2<f32>) -> f32 {
+    let r1 = vec2<f32>(q.x * 0.8 - q.y * 0.6, q.x * 0.6 + q.y * 0.8);
+    let r2 = vec2<f32>(q.x * 0.28 + q.y * 0.96, -q.x * 0.96 + q.y * 0.28);
+    return gnoise(q * 0.35)
+        + gnoise(r1 * 1.1 + vec2<f32>(3.7, 1.9)) * 0.45
+        + gnoise(r2 * 3.1 + vec2<f32>(9.1, 4.3)) * 0.2;
+}
+
+// Micro-relief height scale (drawn metres) at `dist` from the eye on ground of slope `grade`
+// (rise per metre): bumpier on steep ground.
+fn micro_amp(dist: f32, grade: f32) -> f32 {
+    if (t.detail.y < 0.5) { return 0.0; }
+    let fade = 1.0 - smoothstep(MICRO_FADE_START_M, MICRO_FADE_END_M, dist);
+    return fade * (0.07 + 0.22 * smoothstep(0.25, 1.0, grade));
+}
+
+fn off_screen() -> VsOut {
+    var o: VsOut;
+    o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    o.uv = vec2<f32>(0.0);
+    o.world = vec3<f32>(0.0);
+    o.rel = vec3<f32>(0.0);
+    o.hole = NO_HOLE;
+    return o;
+}
+
+fn inside(a0: vec2<f32>, a1: vec2<f32>, hole: vec4<f32>) -> bool {
+    return all(a0 >= hole.xy) && all(a1 <= hole.zw);
+}
+
+@vertex
+fn vs_ring(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
+    let k = ii / (RING_PATCH_SIDE * RING_PATCH_SIDE);
+    let p = ii % (RING_PATCH_SIDE * RING_PATCH_SIDE);
+    let r = t.rings[k];
+    let pc = u32(t.grid.z);
+    let n = t.grid.xy * r.z;
+    let tile = vec2<u32>(p % RING_PATCH_SIDE, p / RING_PATCH_SIDE);
+    let hole = t.holes[k];
+    // A patch the finer ring covers entirely is not drawn.
+    let p0 = (r.xy + vec2<f32>(tile * pc)) / n;
+    let p1 = (r.xy + vec2<f32>(tile * pc + pc)) / n;
+    if (inside(p0, p1, hole)) { return off_screen(); }
+    var c = vec2<f32>(tile * pc + vec2<u32>(vi % (pc + 1u), vi / (pc + 1u)));
+    let edge = min(min(c.x, c.y), min(RING_CELLS - c.x, RING_CELLS - c.y));
+    let m = clamp((MORPH_START - edge) / (MORPH_START - MORPH_FULL), 0.0, 1.0);
+    c = c - (c - 2.0 * floor(c * 0.5)) * m;
+    let uv = clamp((r.xy + c) / n, vec2<f32>(0.0), vec2<f32>(1.0));
+    let ex = t.place.z;
+    var y = mesh_height(uv) * ex;
+    let world = vec3<f32>(uv.x * t.extent.x, y, uv.y * t.extent.y);
+    let grade = length(textureSampleLevel(slope_tex, csamp, uv, 0.0).rg * ex);
+    let amp = micro_amp(length(world - view.eye.xyz), grade);
+    if (amp > 0.0) {
+        y += micro_shape(world_pos(world).xz) * amp;
+    }
+    var o = vertex_out(uv, y);
+    o.hole = hole;
+    return o;
+}
+
+// The whole-map mesh at ground level: the rings draw near the eye instead.
+@vertex
+fn vs_base(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
+    let pc = u32(t.grid.z);
+    let px = u32(t.grid.w);
+    let tile = vec2<u32>(ii % px, ii / px);
+    let n = t.grid.xy;
+    let p0 = vec2<f32>(tile * pc) / n;
+    let p1 = vec2<f32>(tile * pc + pc) / n;
+    if (inside(p0, min(p1, vec2<f32>(1.0)), t.base_hole)) { return off_screen(); }
+    let uv = grid_uv(vi, ii);
+    var o = vertex_out(uv, height_lin(uv) * t.place.z);
+    o.hole = t.base_hole;
+    return o;
+}
+
+// Ground the sun cannot see near the eye: a short march towards the sun over the height
+// field (sharper than the baked shadow up close). 1 = lit.
+fn near_shadow(uv: vec2<f32>, ns: vec3<f32>) -> f32 {
+    let l = sun_dir();
+    if (l.y <= 0.02) { return 1.0; }
+    let ex = t.place.z;
+    let start = vec3<f32>(uv.x * t.extent.x, height_lin(uv) * ex, uv.y * t.extent.y) + ns * 0.2;
+    var s = 1.0;
+    var d = 0.5;
+    for (var k = 0; k < 20; k++) {
+        let q = start + l * d;
+        let quv = vec2<f32>(q.x / t.extent.x, q.z / t.extent.y);
+        if (any(quv < vec2<f32>(0.0)) || any(quv > vec2<f32>(1.0)) || q.y > t.extent.w * ex) { break; }
+        let gap = q.y - height_lin(quv) * ex;
+        if (gap < 0.0) { return 0.0; }
+        s = min(s, 8.0 * gap / d);
+        d *= 1.45;
+    }
+    return clamp(s, 0.0, 1.0);
 }
 
 // Water surface height (bilinear over the wet texels only, so a dry neighbour never drags the
@@ -471,13 +639,41 @@ fn sun_specular(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32) -> f32
 
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
+    return shade(i);
+}
+
+// The terrain where no finer ring draws instead.
+@fragment
+fn fs_clip(i: VsOut) -> @location(0) vec4<f32> {
+    if (all(i.uv > i.hole.xy) && all(i.uv < i.hole.zw)) { discard; }
+    return shade(i);
+}
+
+fn shade(i: VsOut) -> vec4<f32> {
     let ex = t.place.z;
-    // Drawn slopes along x and z, from the baked slope texture (each axis at its own cell size).
+    // Drawn slopes along x and z, from the baked slope texture: central differences of the
+    // bilinear height, filtered, so the shading is smooth across the mesh's facets.
     let sl = textureSample(slope_tex, csamp, i.uv).rg * ex;
     var dx = sl.x;
     var dy = sl.y;
     let h = height_lin(i.uv);
     let wp = world_pos(i.world);
+    let dist = length(i.rel);
+    // Ground level: the micro-relief's own slope, and finer detail normals that fade out
+    // before they would shimmer.
+    let amp = micro_amp(dist, sqrt(sl.x * sl.x + sl.y * sl.y));
+    if (amp > 0.0) {
+        let e = 0.05;
+        let q0 = wp.xz;
+        dx += (micro_shape(q0 + vec2<f32>(e, 0.0)) - micro_shape(q0 - vec2<f32>(e, 0.0))) / (2.0 * e) * amp;
+        dy += (micro_shape(q0 + vec2<f32>(0.0, e)) - micro_shape(q0 - vec2<f32>(0.0, e))) / (2.0 * e) * amp;
+        let fine = 1.0 - smoothstep(4.0, 15.0, dist);
+        if (fine > 0.0) {
+            let f = 0.03;
+            dx += (gnoise((q0 + vec2<f32>(f, 0.0)) * 7.0) - gnoise((q0 - vec2<f32>(f, 0.0)) * 7.0)) / (2.0 * f) * 0.012 * fine;
+            dy += (gnoise((q0 + vec2<f32>(0.0, f)) * 7.0) - gnoise((q0 - vec2<f32>(0.0, f)) * 7.0)) / (2.0 * f) * 0.012 * fine;
+        }
+    }
     // Micro-relief: procedural bump that grows with slope, so rock faces read as rock at any
     // heightmap resolution while plains stay smooth.
     let g0 = sqrt(dx * dx + dy * dy);
@@ -495,7 +691,12 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     let ao_h = textureSample(ao_tex, csamp, i.uv);
     let ao = select(1.0, ao_h.r, t.look.w > 0.5);
     let hollow = (ao_h.g * 2.0 - 1.0) * HOLLOW_RANGE_M;
-    let shadow = textureSample(shadow_tex, csamp, i.uv).r;
+    var shadow = textureSample(shadow_tex, csamp, i.uv).r;
+    // Ground level, near the eye: a sharper shadow marched per pixel.
+    if (t.detail.y > 0.5 && dist < 400.0 && shadow > 0.0) {
+        let near = near_shadow(i.uv, n);
+        shadow = min(shadow, mix(near, 1.0, smoothstep(250.0, 400.0, dist)));
+    }
     let ddx_p = dpdx(i.rel);
     let ddy_p = dpdy(i.rel);
 

@@ -57,6 +57,15 @@ impl<T> Job<T> {
         }
     }
 
+    /// Wait for the task to end. For a worker waiting on another task, never the UI thread.
+    pub(crate) fn join(self) -> Poll<T> {
+        match self.rx.recv() {
+            Ok(Ok(v)) => Poll::Done(v),
+            Ok(Err(e)) => Poll::Stopped(e),
+            Err(_) => Poll::Stopped("it ended without an answer".into()),
+        }
+    }
+
     /// Ask the task to stop; it answers (usually with a "cancelled" error) when it does.
     pub(crate) fn cancel(&self) {
         self.cancel.cancel();
@@ -83,6 +92,20 @@ pub(crate) fn pick_folder(title: &str) -> Job<Option<PathBuf>> {
     Job::spawn("tir-dialog", move |_| {
         pollster::block_on(rfd::AsyncFileDialog::new().set_title(title).pick_folder())
             .map(|h| h.path().to_path_buf())
+    })
+}
+
+/// Ask for a file with one of `extensions` (lower case, no dot; none means any file), off the
+/// UI thread. `None` when the dialog was cancelled.
+pub(crate) fn pick_file(title: &str, extensions: &[String]) -> Job<Option<PathBuf>> {
+    let title = title.to_string();
+    let extensions = extensions.to_vec();
+    Job::spawn("tir-dialog", move |_| {
+        let mut d = rfd::AsyncFileDialog::new().set_title(title);
+        if !extensions.is_empty() {
+            d = d.add_filter("Files", &extensions);
+        }
+        pollster::block_on(d.pick_file()).map(|h| h.path().to_path_buf())
     })
 }
 

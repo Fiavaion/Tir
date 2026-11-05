@@ -54,6 +54,19 @@ pub(crate) struct Found {
     pub project: Project,
     /// When the copy was written.
     pub written: SystemTime,
+    /// The folder of the project the copy belongs to (`None`: the untitled copy), whose
+    /// recovery copy "Discard them" removes.
+    pub belongs: Option<PathBuf>,
+}
+
+impl Found {
+    /// The project's name as the offer says it.
+    pub(crate) fn name(&self) -> String {
+        match &self.belongs {
+            Some(_) => self.project.meta.name.clone(),
+            None => "an untitled project".into(),
+        }
+    }
 }
 
 fn modified(p: &Path) -> Option<SystemTime> {
@@ -72,7 +85,25 @@ pub(crate) fn find(dir: Option<&Path>) -> Option<Found> {
     }
     let mut project = Project::load(&from).ok()?;
     project.dir = dir.map(Path::to_path_buf);
-    Some(Found { project, written })
+    match dir {
+        // What the project's own files could not give stays as it was: a broken
+        // materials.toml or promoted.toml is kept by the next save, and the damaged
+        // originals it keeps are still written beside them.
+        Some(d) => {
+            if let Ok(own) = Project::load(d) {
+                project.materials_error = own.materials_error;
+                project.promoted_error = own.promoted_error;
+                project.keep = own.keep;
+                project.load_warnings = own.load_warnings;
+            }
+        }
+        None => project.meta.name = "Untitled".into(),
+    }
+    Some(Found {
+        project,
+        written,
+        belongs: dir.map(Path::to_path_buf),
+    })
 }
 
 /// "3 minutes ago" for a recovery copy written at `t`.
@@ -130,6 +161,12 @@ impl Autosave {
             }));
         }
         said
+    }
+
+    /// The recovery copy being written, if one is: a save waits for it on its worker before
+    /// removing the copy, so the copy cannot land after the save.
+    pub(crate) fn take_running(&mut self) -> Option<Job<anyhow::Result<()>>> {
+        self.job.take()
     }
 
     /// The project was saved, replaced or discarded: start the clock again for the next one.
@@ -207,5 +244,71 @@ mod tests {
         assert_eq!(ago(600), "10 minutes ago");
         assert_eq!(ago(3 * 3600), "3 hours ago");
         assert_eq!(ago(3 * 86400), "3 days ago");
+    }
+
+    /// Reviewer's probe: a project whose materials.toml and promoted.toml cannot be read is
+    /// recovered and saved. The broken files must stay for the student to fix, not be deleted
+    /// or emptied.
+    #[test]
+    fn recover_then_save_keeps_files_that_could_not_be_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("broken.tir");
+        let mut p = Project::new("Broken");
+        p.materials = Some(tir_core::Materials::starter());
+        p.save(&dir).unwrap();
+        std::fs::write(dir.join("materials.toml"), "layers = [oops").unwrap();
+        std::fs::write(dir.join("promoted.toml"), "sliders = [oops").unwrap();
+        let own = Project::load(&dir).unwrap();
+        assert!(own.materials_error.is_some() && own.promoted_error.is_some());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut changed = own.clone();
+        changed.meta.description = "unsaved".into();
+        write(changed, Some(&dir)).unwrap();
+        let mut found = find(Some(&dir)).expect("offered");
+        assert!(found.project.materials_error.is_some(), "carried over");
+        assert!(found.project.promoted_error.is_some(), "carried over");
+        found.project.save(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("materials.toml")).unwrap(),
+            "layers = [oops"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("promoted.toml")).unwrap(),
+            "sliders = [oops"
+        );
+    }
+
+    /// The untitled copy is offered as an untitled project, never under an open project's name.
+    #[test]
+    fn the_untitled_copy_is_offered_as_untitled() {
+        let found = Found {
+            project: Project::new("River Gorge"),
+            written: SystemTime::now(),
+            belongs: None,
+        };
+        assert_eq!(found.name(), "an untitled project");
+        let saved = Found {
+            belongs: Some(PathBuf::from("/x/River Gorge.tir")),
+            ..found
+        };
+        assert_eq!(saved.name(), "River Gorge");
+    }
+
+    /// Reviewer's probe: an autosave still being written when a save starts must not land after
+    /// the save removed the recovery copy (it would be offered again next time).
+    #[test]
+    fn a_save_waits_for_a_running_autosave_before_removing_the_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p.tir");
+        let mut p = Project::new("P");
+        p.save(&dir).unwrap();
+        let copy = p.clone();
+        let d = dir.clone();
+        let slow = Job::spawn("t-autosave", move |_| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            write(copy, Some(&d))
+        });
+        crate::project_io::save_job(p, dir.clone(), None, Some(slow)).unwrap();
+        assert!(!recovery_dir(Some(&dir)).exists(), "no copy after the save");
     }
 }

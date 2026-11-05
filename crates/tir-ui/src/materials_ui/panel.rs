@@ -234,8 +234,11 @@ fn header_line(
                 st.naming = Some((i, typed));
             }
             if r.lost_focus() {
+                // Esc ends the edit with focus already gone (egui drops it first): cancel.
+                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if let Some((j, s)) = st.naming.take()
                     && j == i
+                    && !esc
                 {
                     let name = plain_name(&s);
                     if !name.is_empty() && name != l.name {

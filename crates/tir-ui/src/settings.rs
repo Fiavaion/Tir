@@ -18,6 +18,11 @@ pub(crate) mod keys {
     pub const PREVIEW_RES: &str = "preview_res";
     pub const TEXTURED_PREVIEW: &str = "textured_preview";
     pub const SETTINGS_ON_NODES: &str = "settings_on_nodes";
+    /// The details panel's sections open or closed per node type.
+    pub const DETAILS_SECTIONS: &str = "details_sections";
+    /// The old single "More settings" fold per node type, read once to migrate it.
+    pub const MORE_SETTINGS: &str = "more_settings";
+    pub const SHOW_SCENE_PICKER: &str = "show_scene_picker";
     pub const RECENT: &str = "recent";
     /// The `[assistant]` table (written whole from `tir_ai::AiSettings`).
     pub const ASSISTANT: &str = "assistant";
@@ -241,10 +246,11 @@ pub(crate) fn settings_on_nodes_from(table: &toml::Table) -> bool {
     table
         .get(SETTINGS_ON_NODES)
         .and_then(|v| v.as_bool())
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
-/// View ▸ Settings on nodes: each canvas node shows its key settings (default on).
+/// View ▸ Settings on nodes: each canvas node shows its key settings (default off: the
+/// details panel is the one place to edit; a saved choice is kept).
 pub fn load_settings_on_nodes() -> bool {
     settings_on_nodes_from(&read_settings(&settings_path()))
 }
@@ -382,11 +388,11 @@ mod tests {
     }
 
     #[test]
-    fn settings_on_nodes_defaults_on_and_round_trips() {
+    fn settings_on_nodes_defaults_off_and_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.toml");
         std::fs::write(&p, SAMPLE).unwrap();
-        assert!(settings_on_nodes_from(&read_settings(&p)), "missing key");
+        assert!(!settings_on_nodes_from(&read_settings(&p)), "missing key");
         for on in [false, true, false] {
             save_setting_at(&p, SETTINGS_ON_NODES, &on.to_string());
             assert_eq!(settings_on_nodes_from(&read_settings(&p)), on);
