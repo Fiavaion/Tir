@@ -9,6 +9,7 @@ use tir_project::Project;
 
 pub mod ai;
 pub mod ai_bench;
+pub mod foliage;
 pub mod layers;
 pub mod materials;
 pub mod memory;

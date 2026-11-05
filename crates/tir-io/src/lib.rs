@@ -11,6 +11,8 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use tir_core::{ColourField, Extent, Field};
 
+pub mod foliage;
+
 /// Metadata written next to an exported image.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sidecar {
