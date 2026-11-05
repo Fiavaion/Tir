@@ -276,13 +276,13 @@ fn the_mix_lets_higher_layers_win() {
     let half = constant(0.5);
     let out = mix(
         &[Some(full.clone()), Some(half.clone())],
-        &[("understory", 0.2)],
+        &[("shade_2", 0.2)],
     );
-    // Layer 1 keeps everything; layer 2 keeps only the understory share under full cover.
+    // Layer 1 keeps everything; layer 2 keeps only its shade-tolerant share under full cover.
     assert_eq!(mean(&out[0]), 1.0);
     assert!((mean(&out[1]) - 0.5 * 0.2).abs() < 1e-4);
     // Swap the order: now the half layer is untouched and the full one gives way.
-    let out = mix(&[Some(half), Some(full)], &[("understory", 0.2)]);
+    let out = mix(&[Some(half), Some(full)], &[("shade_2", 0.2)]);
     assert!((mean(&out[0]) - 0.5).abs() < 1e-6);
     assert!((mean(&out[1]) - (1.0 - 0.5 * 0.8)).abs() < 1e-4);
     // A layer that casts no shade (crown 0) leaves the ones below alone; unwired slots are 0.
@@ -302,11 +302,68 @@ fn a_crown_shades_around_its_trunk() {
     });
     let out = mix(
         &[Some(patch), Some(constant(1.0))],
-        &[("crown_1", 20.0), ("understory", 0.0)],
+        &[("crown_1", 20.0), ("shade_2", 0.0)],
     );
     // 10 m past the patch edge is shaded; 200 m past it is not.
     assert!(out[1].get(32, 32) < 0.9);
     assert!(out[1].get(52, 32) > 0.99);
+}
+
+#[test]
+fn each_layer_tolerates_its_own_share_of_shade() {
+    // Under full cover from layer 1, layers 2..6 keep exactly their shade tolerance; rocks
+    // (slot 6, default 1) ignore the shade entirely.
+    let full = || Some(constant(1.0));
+    let out = mix(
+        &[full(), full(), full(), full(), full(), full()],
+        &[
+            ("crown_2", 0.0),
+            ("crown_3", 0.0),
+            ("shade_2", 0.0),
+            ("shade_3", 0.7),
+        ],
+    );
+    assert!(mean(&out[1]).abs() < 1e-4);
+    assert!((mean(&out[2]) - 0.7).abs() < 1e-4);
+    assert!((mean(&out[5]) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_mix_saved_with_one_understory_gives_it_to_every_layer() {
+    let s = crate::registry().schema(FOLIAGE_MIX).unwrap().clone();
+    let old = Params::from([
+        ("understory".into(), ParamValue::Float(0.25)),
+        ("crown_1".into(), ParamValue::Float(6.0)),
+    ]);
+    let p = s.normalise_params(&old);
+    for i in 1..=6 {
+        assert_eq!(p[&format!("shade_{i}")], ParamValue::Float(0.25));
+    }
+    assert_eq!(p["crown_1"], ParamValue::Float(6.0));
+    assert!(!p.contains_key("understory"));
+    // A Mix saved after the change keeps its own shades.
+    let new = Params::from([("shade_6".into(), ParamValue::Float(1.0))]);
+    assert_eq!(s.normalise_params(&new)["shade_6"], ParamValue::Float(1.0));
+    assert_eq!(s.normalise_params(&new)["shade_1"], ParamValue::Float(0.3));
+}
+
+#[test]
+fn choosing_a_kind_fills_in_its_rules_and_custom_keeps_them() {
+    let s = crate::registry().schema(FOLIAGE_LAYER).unwrap().clone();
+    let mut p = s.default_params();
+    p.insert("treeline_m".into(), ParamValue::Float(2222.0));
+    p.insert("name".into(), ParamValue::Text("Oaks".into()));
+    p.insert("kind".into(), ParamValue::Enum("broadleaf".into()));
+    let after = s.params_after_change("kind", &p).unwrap();
+    for (k, v) in preset_params("broadleaf").unwrap() {
+        assert_eq!(after[k], v, "{k}");
+    }
+    assert_eq!(after["name"], ParamValue::Text("Oaks".into()));
+    assert_eq!(after["kind"], ParamValue::Enum("broadleaf".into()));
+    // Custom, or a change to any other setting, leaves the rules as they are.
+    p.insert("kind".into(), ParamValue::Enum("custom".into()));
+    assert!(s.params_after_change("kind", &p).is_none());
+    assert!(s.params_after_change("treeline_m", &p).is_none());
 }
 
 fn settings() -> ScatterSettings {

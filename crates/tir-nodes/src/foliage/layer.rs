@@ -110,8 +110,8 @@ const PRESETS: [[f32; RULE_COUNT]; 6] = [
     [0.5, -1000.0, 0.0, 9000.0, 0.0, 270.0, 0.0, 0.0, 30.0, 0.0, 0.0, 0.0, 0.0, -0.5, -0.5, 0.8, 1.0, 1.0],       // rocks: denser the steeper
 ];
 
-/// The rule settings a kind fills in when chosen, for the details panel to apply when the Kind
-/// dropdown changes. `None` for Custom (and unknown ids): the rules stay as they are.
+/// The rule settings a kind fills in when chosen (applied through the node's `on_change` hook,
+/// [`NodeSchema::params_after_change`]). `None` for Custom (and unknown ids): the rules stay.
 pub fn preset_params(kind: &str) -> Option<Vec<(&'static str, ParamValue)>> {
     let p = FoliageKind::parse(kind).preset()?;
     Some(RULES.iter().zip(p).map(|(n, v)| (*n, float(*v))).collect())
@@ -197,6 +197,7 @@ fn schema() -> NodeSchema {
             0.0,
             2000.0,
         )
+        .slider(0.0, 500.0)
         .group("Height"),
     )
     .param(
@@ -220,6 +221,7 @@ fn schema() -> NodeSchema {
             0.0,
             2000.0,
         )
+        .slider(0.0, 800.0)
         .group("Height"),
     )
     .param(
@@ -370,6 +372,21 @@ fn schema() -> NodeSchema {
         .advanced(),
     )
     .reach(500.0)
+    .on_change(kind_changed)
+}
+
+/// Choosing a Kind fills the rules with its preset (Custom keeps them as they are).
+fn kind_changed(changed: &str, p: &Params) -> Option<Params> {
+    if changed != "kind" {
+        return None;
+    }
+    let kind = p.get("kind")?.as_str();
+    Some(
+        preset_params(kind)?
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
 }
 
 /// The rules read from a node's params.

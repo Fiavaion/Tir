@@ -30,8 +30,8 @@ pub use node::{CancelToken, CookCtx, CookError, NodeImpl, Registry};
 pub use paths::{CurveSample, PATHS_PARAM, Path, PathList, PathPoint, Wander};
 pub use promoted::{Promoted, Section};
 pub use schema::{
-    EFFECT_MASK_HELP, EFFECT_MASK_PIN, NodeSchema, ParamKind, ParamSchema, ParamValue, Params,
-    PinSchema, Unit,
+    EFFECT_MASK_HELP, EFFECT_MASK_PIN, NodeSchema, OnChange, ParamKind, ParamSchema, ParamValue,
+    Params, PinSchema, Unit,
 };
 pub use strokes::{BrushSettings, Falloff, Stroke, StrokeList, StrokeMode};
 pub use validate::{Invalid, wire_problem};

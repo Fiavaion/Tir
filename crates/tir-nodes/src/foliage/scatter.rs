@@ -173,6 +173,7 @@ fn schema() -> NodeSchema {
                 2_000_000,
             )
         }
+        .slider(10_000.0, 10_000_000.0)
         .key(),
     )
     .param(ParamSchema::seed("seed"))
