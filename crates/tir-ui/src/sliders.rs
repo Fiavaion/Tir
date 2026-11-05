@@ -59,12 +59,23 @@ pub(crate) fn new_slider(node: NodeId, schema: &NodeSchema, ps: &ParamSchema) ->
     }
 }
 
+/// What the sliders panel says when it has none. Learning has no ⬆ button on a setting, so it
+/// says where one can be made instead.
+fn no_sliders_text(mode: crate::Mode) -> &'static str {
+    if mode == crate::Mode::Learning {
+        "No sliders yet. Switch to Standard mode (View > Mode) to make your own from any \
+         setting with its ⬆ button."
+    } else {
+        "No sliders yet. Promote a parameter from the node panel with the ⬆ button."
+    }
+}
+
 /// The promoted sliders: Pattern on top, then the Shape, Erosion, Water and Surface sections
 /// (empty ones hidden). Returns the node under the pointer, for the canvas highlight.
 pub(crate) fn promoted_sliders(app: &mut TirApp, ui: &mut Ui) -> Option<NodeId> {
     let promoted = app.core.project.promoted.clone();
     if promoted.is_empty() {
-        ui.label("No sliders yet. Promote a parameter from the node panel with the ⬆ button.");
+        ui.label(no_sliders_text(app.core.mode));
         return None;
     }
     let sections = sections_of(&promoted, &app.core.project.graph, &app.core.registry);
@@ -641,6 +652,17 @@ mod tests {
             ParamValue::Float(1100.0),
             "undo goes back one drag, not both"
         );
+    }
+
+    #[test]
+    fn the_empty_sliders_panel_never_points_at_a_button_the_mode_hides() {
+        use crate::Mode;
+        // Learning has no ⬆ on a setting: it is told where to get one.
+        assert!(no_sliders_text(Mode::Learning).contains("Standard mode"));
+        for m in [Mode::Standard, Mode::Advanced] {
+            assert!(no_sliders_text(m).contains("⬆ button"), "{m:?}");
+            assert!(!no_sliders_text(m).contains("Switch to"), "{m:?}");
+        }
     }
 
     #[test]

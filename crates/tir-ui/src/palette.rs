@@ -60,14 +60,9 @@ impl Tool {
         }
     }
 
+    /// Its key as written on the button and in the tooltip ("V"), read from [`Self::key`].
     fn key_name(self) -> &'static str {
-        match self {
-            Tool::Select => "V",
-            Tool::Paint => "B",
-            Tool::Erase => "E",
-            Tool::Smooth => "S",
-            Tool::Path => "P",
-        }
+        self.key().name()
     }
 
     fn help(self) -> &'static str {
