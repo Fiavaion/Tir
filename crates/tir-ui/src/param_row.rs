@@ -117,7 +117,8 @@ fn control(
                 ((hi - lo) / 400.0) as f64
             };
             let unit = ps.unit;
-            let d = ui.add_enabled(
+            let d = drag_value(
+                ui,
                 enabled,
                 egui::DragValue::new(f)
                     .range(*min..=*max)
@@ -155,7 +156,8 @@ fn control(
                 changed = *i != old;
             }
             let unit = ps.unit;
-            let d = ui.add_enabled(
+            let d = drag_value(
+                ui,
                 enabled,
                 egui::DragValue::new(i)
                     .range(*min..=*max)
@@ -242,6 +244,20 @@ fn control(
             (false, false)
         }
     }
+}
+
+/// The typed value next to a slider, exactly [`VALUE_WIDTH`] wide whatever it says, so the
+/// slider's share of the row (`width - VALUE_WIDTH`) is the whole of what is left and the row
+/// never grows past the width it was given.
+fn drag_value(ui: &mut Ui, enabled: bool, dv: egui::DragValue<'_>) -> egui::Response {
+    let size = egui::vec2(VALUE_WIDTH, ui.spacing().interact_size.y);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    // A child of its own, clipped to the box: a long number is cut, it does not widen the row.
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+    ));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    child.add_enabled(enabled, dv)
 }
 
 /// Whether the Browse button of the file setting drawn with `id` was clicked. Asking clears it.
@@ -907,5 +923,142 @@ mod tests {
             ParamValue::Float(500.0),
             "drawing the slider does not pull it in"
         );
+    }
+
+    /// A row never uses more than the width it is given, whatever the setting is, so no
+    /// panel needs a sideways scrollbar and none is stretched by its content.
+    #[test]
+    fn a_row_never_uses_more_than_the_width_it_is_given() {
+        use tir_core::Unit;
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let cases: Vec<(ParamKind, ParamValue, Unit)> = vec![
+            (
+                ParamKind::Float {
+                    min: 0.0,
+                    max: 100_000.0,
+                    default: 1500.0,
+                    log: false,
+                },
+                ParamValue::Float(87_654.3),
+                Unit::MetresPerYear,
+            ),
+            (
+                ParamKind::Float {
+                    min: -9_999.0,
+                    max: 9_999.0,
+                    default: 0.0,
+                    log: true,
+                },
+                ParamValue::Float(-1234.5678),
+                Unit::MillimetresPerYear,
+            ),
+            (
+                ParamKind::Float {
+                    min: 0.0,
+                    max: 360.0,
+                    default: 90.0,
+                    log: false,
+                },
+                ParamValue::Float(359.99),
+                Unit::Degrees,
+            ),
+            (
+                ParamKind::Int {
+                    min: -1_000_000,
+                    max: 1_000_000,
+                    default: 0,
+                },
+                ParamValue::Int(-999_999),
+                Unit::None,
+            ),
+            (
+                ParamKind::Seed { default: 1 },
+                ParamValue::Int(2_000_000_000),
+                Unit::None,
+            ),
+            (
+                ParamKind::Bool { default: true },
+                ParamValue::Bool(true),
+                Unit::None,
+            ),
+            (
+                ParamKind::Enum {
+                    options: strs(&["Soft", "Hard", "Both"]),
+                    default: 0,
+                },
+                ParamValue::Enum("Soft".into()),
+                Unit::None,
+            ),
+            (
+                ParamKind::Enum {
+                    options: strs(&[
+                        "One",
+                        "Two",
+                        "Three",
+                        "Four",
+                        "Five",
+                        "A rather long choice",
+                    ]),
+                    default: 5,
+                },
+                ParamValue::Enum("A rather long choice".into()),
+                Unit::None,
+            ),
+            (
+                ParamKind::Text {
+                    default: String::new(),
+                },
+                ParamValue::Text("a long note ".repeat(20)),
+                Unit::None,
+            ),
+            (
+                ParamKind::File {
+                    default: String::new(),
+                    extensions: strs(&["png", "tif"]),
+                },
+                ParamValue::Text("textures/some/long/folder/name/of/a/file.png".into()),
+                Unit::None,
+            ),
+        ];
+        let ctx = egui::Context::default();
+        for (kind, mut v, unit) in cases {
+            let ps = ParamSchema {
+                name: "x".into(),
+                label: "X".into(),
+                help: String::new(),
+                unit,
+                kind,
+                display_only: false,
+                key: false,
+                advanced: false,
+                group: None,
+                slider: None,
+                when: None,
+            };
+            for width in [260.0f32, 300.0, 380.0, 520.0] {
+                let mut used = 0.0;
+                for _ in 0..3 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 600.0),
+                        )),
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        let r = ui.horizontal(|ui| {
+                            param_control(ui, Id::new("row"), &ps, &mut v, true, width);
+                        });
+                        used = r.response.rect.width();
+                    });
+                    out.textures_delta.clear();
+                }
+                assert!(
+                    used <= width + 0.5,
+                    "{:?} at {width}: the row used {used}",
+                    ps.kind
+                );
+            }
+        }
     }
 }

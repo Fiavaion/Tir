@@ -85,9 +85,10 @@ pub fn right_panel(app: &mut TirApp, ui: &mut Ui) {
                 }
             });
             ui.separator();
-            // The scroll area fills the panel: content wider than the panel scrolls sideways (a vertical-only area would grow to fit it) or
-            // wraps, it never stretches the panel (and so never undoes the student's drag).
-            egui::ScrollArea::both()
+            // The scroll area fills the panel, so the panel keeps the width the student
+            // dragged it to. A row must fit the width it is given (see the param_row tests):
+            // a vertical-only area grows to fit anything wider.
+            egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     // A lesson's "Show me the node" (`highlight`) stays when nothing is hovered.
@@ -161,7 +162,7 @@ pub fn simple_panel(app: &mut TirApp, ui: &mut Ui) {
         .min_size(min)
         .max_size(max)
         .show(ui, |ui| {
-            egui::ScrollArea::both()
+            egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.heading(&app.core.project.meta.name);
