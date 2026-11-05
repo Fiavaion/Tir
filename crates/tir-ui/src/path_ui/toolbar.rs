@@ -211,7 +211,10 @@ pub(super) fn name_row(
         if r.changed() {
             state.name_edit = Some(name);
         }
-        let cancelled = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        // egui drops the box's focus on Esc before this frame's widgets run, so the box
+        // reports "lost focus" with Esc down: that is a cancel, never a commit.
+        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let cancelled = esc && (r.has_focus() || r.lost_focus());
         if cancelled {
             state.name_edit = None;
             r.surrender_focus();

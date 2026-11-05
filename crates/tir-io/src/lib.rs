@@ -338,9 +338,21 @@ pub fn import_r16(
     Ok(field)
 }
 
+/// Refuse an EXR whose header says it is bigger than Tír imports, before any pixel is
+/// decoded (a crafted or huge file would otherwise be read whole into memory first).
+fn check_exr_header(path: &Path) -> Result<()> {
+    let meta = exr::meta::MetaData::read_from_file(path, false)
+        .with_context(|| format!("reading {}", path.display()))?;
+    for h in &meta.headers {
+        check_import_size(h.layer_size.width() as u32, h.layer_size.height() as u32)?;
+    }
+    Ok(())
+}
+
 /// Reads the first channel of the first layer as f32.
 pub fn import_exr(path: &Path, extent: Extent) -> Result<Field> {
     use exr::prelude::*;
+    check_exr_header(path)?;
     let image = read_first_flat_layer_from_file(path)
         .with_context(|| format!("reading {}", path.display()))?;
     let layer = image.layer_data;
@@ -362,6 +374,7 @@ pub type ExrChannels = Vec<(String, Vec<f32>)>;
 /// Every channel of the first flat layer of an EXR, by name, with the image size.
 pub fn import_exr_channels(path: &Path) -> Result<(u32, u32, ExrChannels)> {
     use exr::prelude::*;
+    check_exr_header(path)?;
     let image = read_first_flat_layer_from_file(path)
         .with_context(|| format!("reading {}", path.display()))?;
     let layer = image.layer_data;
@@ -484,6 +497,34 @@ mod tests {
         let g = import_exr(&p, f.extent).unwrap();
         assert_eq!((g.w, g.h), (16, 8));
         assert_eq!(f.data, g.data);
+    }
+
+    /// An EXR whose header claims a huge image is refused from the header, before decoding.
+    #[test]
+    fn an_exr_claiming_a_huge_size_is_refused_before_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("big.exr");
+        export_exr(&ramp(), &p).unwrap();
+        // dataWindow and displayWindow are box2i: name, type, size 16, then xMin yMin xMax yMax.
+        let mut b = std::fs::read(&p).unwrap();
+        for name in [&b"dataWindow\0box2i\0"[..], &b"displayWindow\0box2i\0"[..]] {
+            let at = b
+                .windows(name.len())
+                .position(|w| w == name)
+                .expect("the window attribute")
+                + name.len()
+                + 4;
+            for (i, v) in [0i32, 0, 39_999, 39_999].iter().enumerate() {
+                b[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        std::fs::write(&p, &b).unwrap();
+        for e in [
+            import_exr(&p, Extent::default()).unwrap_err(),
+            import_exr_channels(&p).unwrap_err(),
+        ] {
+            assert!(format!("{e:#}").contains("larger than"), "{e:#}");
+        }
     }
 
     #[test]

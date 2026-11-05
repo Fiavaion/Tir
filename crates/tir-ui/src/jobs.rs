@@ -57,6 +57,15 @@ impl<T> Job<T> {
         }
     }
 
+    /// Wait for the task to end. For a worker waiting on another task, never the UI thread.
+    pub(crate) fn join(self) -> Poll<T> {
+        match self.rx.recv() {
+            Ok(Ok(v)) => Poll::Done(v),
+            Ok(Err(e)) => Poll::Stopped(e),
+            Err(_) => Poll::Stopped("it ended without an answer".into()),
+        }
+    }
+
     /// Ask the task to stop; it answers (usually with a "cancelled" error) when it does.
     pub(crate) fn cancel(&self) {
         self.cancel.cancel();

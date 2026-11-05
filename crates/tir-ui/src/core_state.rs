@@ -43,15 +43,19 @@ pub struct Core {
     pub replay: Option<ReplayState>,
     /// Bumps when a project is loaded, so the canvas view state starts fresh.
     pub load_count: u64,
-    /// Bumps on every change to the project (edits, undo, redo, a remembered view); compared
-    /// with `saved_edits` to tell whether there is anything unsaved.
-    edits: u64,
-    saved_edits: u64,
-    /// Bumps on every change to the project and never goes back (unlike `edits`, which a
-    /// cancelled step winds back), for caches keyed on the project's state.
+    /// Which version of the project is open. Every change (edit, undo, redo, a remembered
+    /// view) gives it a fresh number from `revision`, so two different versions never share
+    /// one; a step that cancels out (hide then show) puts back the number from before it.
+    /// Compared with `saved_state` to tell whether there is anything unsaved.
+    state: u64,
+    saved_state: u64,
+    /// Bumps on every change to the project and never goes back, for caches keyed on the
+    /// project's state and as the source of `state` numbers.
     pub(crate) revision: u64,
-    /// `edits` as it was before the newest undo step began, while that step can still merge.
-    step_start: Option<u64>,
+    /// The open undo step, while it can still merge: the history's step count when it began
+    /// ([`tir_core::History::steps_started`], which keeps counting past the undo cap) and
+    /// `state` before it.
+    step_base: Option<(u64, u64)>,
     /// Freezes and unfreezes made by edits, undo and redo since the engine last synced its
     /// holds, in order (see [`tir_core::Engine::sync_frozen_after`]).
     pub(crate) hold_events: Vec<tir_core::HoldEvent>,
@@ -238,10 +242,10 @@ impl Core {
             search: String::new(),
             replay: None,
             load_count: 0,
-            edits: 0,
-            saved_edits: 0,
+            state: 0,
+            saved_state: 0,
             revision: 0,
-            step_start: None,
+            step_base: None,
             hold_events: vec![],
         }
     }
@@ -249,20 +253,25 @@ impl Core {
     /// The open project has changes that are not saved: edits since it was loaded or last
     /// saved, including in an untitled copy.
     pub fn is_dirty(&self) -> bool {
-        self.edits != self.saved_edits
+        self.state != self.saved_state
+    }
+
+    /// A fresh `state` number for a change.
+    fn changed(&mut self) {
+        self.revision += 1;
+        self.state = self.revision;
     }
 
     /// Something outside the history (such as the remembered light and camera) changed.
     pub fn mark_changed(&mut self) {
-        self.edits += 1;
-        self.revision += 1;
+        self.changed();
         // A step cancelled after this must not wind back over this change.
-        self.step_start = None;
+        self.step_base = None;
     }
 
     /// The project was just saved where it lives.
     pub fn mark_saved(&mut self) {
-        self.saved_edits = self.edits;
+        self.saved_state = self.state;
     }
 
     /// Apply one edit as one undo step, checked against the node schemas. An edit to a locked
@@ -302,7 +311,7 @@ impl Core {
         let structural = !edits_in_place(&action);
         let cosmetic = self.cosmetic(&action);
         let p = &mut self.project;
-        let depth = p.history.undo_depth();
+        let steps = p.history.steps_started();
         let applied = match follow_up_of {
             Some(f) => p.history.apply_follow_up(
                 &mut p.graph,
@@ -324,15 +333,20 @@ impl Core {
                 self.hold_events.push(tir_core::HoldEvent::RedoCleared);
                 let edit = tir_core::HoldStep::Edit;
                 tir_core::HoldEvent::of(&action, edit, &p.graph, &mut self.hold_events);
-                self.revision += 1;
-                if p.history.undo_depth() > depth {
-                    self.step_start = Some(self.edits);
+                let now = p.history.steps_started();
+                let cancelled = p.history.last_cancelled();
+                if now != steps {
+                    self.step_base = Some((now, self.state));
                 }
                 // A step that cancelled out (hide then show) leaves the project as it was
-                // when that step began, saved or not.
-                match (p.history.last_cancelled(), self.step_start) {
-                    (true, Some(start)) => self.edits = start,
-                    _ => self.edits += 1,
+                // when that step began: the version from before it, saved or not.
+                match self.step_base {
+                    Some((step, before)) if cancelled && step == now => {
+                        self.revision += 1;
+                        self.state = before;
+                        self.step_base = None;
+                    }
+                    _ => self.changed(),
                 }
                 if structural {
                     self.structure_rev += 1;
@@ -346,15 +360,19 @@ impl Core {
         }
     }
 
-    /// The number the unsaved-changes count is at now; see [`Self::mark_saved_as_of`].
-    pub(crate) fn edit_count(&self) -> u64 {
-        self.edits
+    /// A save is starting: the open undo step ends here (an edit after the save never merges
+    /// into one from before it), and the version being saved is returned for
+    /// [`Self::mark_saved_as_of`].
+    pub(crate) fn begin_save(&mut self) -> u64 {
+        self.project.history.seal();
+        self.step_base = None;
+        self.state
     }
 
-    /// A save that started when the count was `edits` has finished: changes made while it
-    /// was being written still count as unsaved.
-    pub(crate) fn mark_saved_as_of(&mut self, edits: u64) {
-        self.saved_edits = edits;
+    /// A save of version `state` has finished: changes made while it was being written still
+    /// count as unsaved.
+    pub(crate) fn mark_saved_as_of(&mut self, state: u64) {
+        self.saved_state = state;
     }
 
     /// Why undo and redo do nothing now, if they do not: during Replay the canvas shows the
@@ -370,7 +388,7 @@ impl Core {
             self.status = why.into();
             return;
         }
-        self.step_start = None;
+        self.step_base = None;
         let p = &mut self.project;
         match p
             .history
@@ -385,8 +403,7 @@ impl Core {
     /// Rebuild and recook only for what the step just undone or redone (the last log entry)
     /// changed: a slider edit does neither, a parameter change only recooks.
     fn after_undo_or_redo(&mut self, step: tir_core::HoldStep) {
-        self.revision += 1;
-        self.edits += 1;
+        self.changed();
         let Some(a) = self.project.history.log.last().map(|e| &e.action) else {
             return;
         };
@@ -415,7 +432,7 @@ impl Core {
             self.status = why.into();
             return;
         }
-        self.step_start = None;
+        self.step_base = None;
         let p = &mut self.project;
         match p
             .history
@@ -599,8 +616,8 @@ impl Core {
         self.solo = None;
         self.highlight = None;
         self.hovered = None;
-        self.saved_edits = self.edits;
-        self.step_start = None;
+        self.saved_state = self.state;
+        self.step_base = None;
         self.hold_events.clear();
         self.thumbs.clear();
         self.replay = None;
@@ -1142,6 +1159,90 @@ mod dirty_tests {
         // A fitting edit still goes through.
         core.set_param(p.node, &p.param, ParamValue::Float(p.min));
         assert!(core.is_dirty());
+    }
+    /// A group of one node made in `core`, and a step that hides or shows it.
+    fn hide_toggle(core: &mut Core) -> impl Fn(&Core, bool) -> Action + use<> {
+        let n = *core.project.graph.nodes.keys().next().unwrap();
+        let g = tir_core::Group::new(tir_core::GroupId(901), "Toggled", [n]);
+        core.apply(Action::CreateGroup { group: g });
+        move |core: &Core, hidden: bool| {
+            let old = core.project.graph.groups[&tir_core::GroupId(901)].clone();
+            let mut new = old.clone();
+            new.hidden = hidden;
+            Action::SetGroup { old, new }
+        }
+    }
+
+    /// A save the way the app makes one: the version saved is the one when it began.
+    fn save(core: &mut Core) {
+        let v = core.begin_save();
+        core.mark_saved_as_of(v);
+    }
+
+    /// Reviewer's probe: hide a group, save, show it again (a step that cancels out), then
+    /// move a node. The project differs from what is on disk, so it must be unsaved.
+    #[test]
+    fn a_step_that_cancels_out_after_a_save_still_leaves_later_edits_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = gorge(dir.path());
+        let toggle = hide_toggle(&mut core);
+        let hide = toggle(&core, true);
+        core.apply(hide);
+        save(&mut core);
+        assert!(!core.is_dirty());
+        let show = toggle(&core, false);
+        core.apply(show);
+        assert!(core.is_dirty(), "shown again: not what was saved (hidden)");
+        let n = *core.project.graph.nodes.keys().nth(1).unwrap();
+        let pos = core.project.graph.nodes[&n].pos;
+        core.apply(Action::MoveNode {
+            node: n,
+            old: pos,
+            new: [pos[0] + 40.0, pos[1]],
+        });
+        assert!(core.is_dirty(), "a move after it is unsaved too");
+        // Without a save in between, hide then show is still no change at all.
+        save(&mut core);
+        let hide = toggle(&core, true);
+        core.apply(hide);
+        let show = toggle(&core, false);
+        core.apply(show);
+        assert!(!core.is_dirty(), "hide then show changes nothing");
+    }
+
+    /// Reviewer's probe: past the 500-step undo cap the undo depth stops changing; a save, a
+    /// hide and show, and more edits must still be unsaved.
+    #[test]
+    fn edits_past_the_undo_cap_are_still_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = gorge(dir.path());
+        let toggle = hide_toggle(&mut core);
+        let n = *core.project.graph.nodes.keys().nth(1).unwrap();
+        let note = |core: &mut Core, i: usize| {
+            let old = core.project.graph.nodes[&n].note.clone();
+            core.apply(Action::SetNote {
+                node: n,
+                old,
+                new: format!("note {i}"),
+            });
+        };
+        for i in 0..600 {
+            note(&mut core, i);
+        }
+        assert_eq!(
+            core.project.history.undo_depth(),
+            tir_core::action::MAX_UNDO_STEPS,
+            "at the cap"
+        );
+        save(&mut core);
+        let hide = toggle(&core, true);
+        core.apply(hide);
+        let show = toggle(&core, false);
+        core.apply(show);
+        for i in 0..103 {
+            note(&mut core, 1000 + i);
+            assert!(core.is_dirty(), "edit {i} after the cap is unsaved");
+        }
     }
     /// The Unreal auto-push follows `terrain_rev`: terrain edits move it, view-only changes
     /// (which bump `cook_rev` directly) and cosmetic edits do not.

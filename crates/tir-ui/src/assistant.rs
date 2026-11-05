@@ -605,7 +605,8 @@ fn claude_settings(app: &mut TirApp, ui: &mut Ui) -> bool {
         changed |= ui.text_edit_singleline(&mut s.claude_model).changed();
         ui.label("API key");
         let r = ui.add(egui::TextEdit::singleline(&mut s.claude_api_key).password(true));
-        save_key |= r.lost_focus();
+        // Esc drops focus too (egui does that first): it never saves the key.
+        save_key |= r.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape));
         save_key |= ui.small_button("Save key").clicked();
     });
     ui.label(

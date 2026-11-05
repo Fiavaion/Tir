@@ -97,8 +97,7 @@ impl PickerState {
     pub fn new() -> Self {
         let show_at_startup = load_show_at_startup();
         // Unattended runs (TIR_START / TIR_RECIPE) go straight to what they asked for.
-        let scripted =
-            std::env::var_os("TIR_START").is_some() || std::env::var_os("TIR_RECIPE").is_some();
+        let scripted = crate::dev::overrides().scripted();
         PickerState {
             open: show_at_startup && !scripted,
             show_at_startup,

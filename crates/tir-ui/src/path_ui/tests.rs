@@ -1002,3 +1002,77 @@ fn the_editor_is_an_advanced_tool() {
         core.selected = Some(node);
     }
 }
+
+/// Reviewer's probe: egui drops a text box's focus when Esc is pressed, at the start of the
+/// frame, so the box reports "lost focus" with Esc down. Esc in the path-name box must cancel
+/// the rename, not commit it; Enter commits it.
+#[test]
+fn esc_in_the_path_name_box_cancels_the_rename() {
+    let (mut core, node, _, _) = setup(Mode::Advanced);
+    let (l, _) = with_path_added(&paths_of(&core.project.graph, node));
+    assert!(commit(&mut core, node, "Add path", l));
+    let mut st = PathState::default();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let frame = |core: &mut Core, st: &mut PathState, events: Vec<egui::Event>| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| super::toolbar::toolbar(ui, st, core, node),
+        );
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.and_then(|u| {
+            u.nodes.iter().find_map(|(_, n)| {
+                (n.role() == egui::accesskit::Role::TextInput).then(|| {
+                    let b = n.bounds().unwrap();
+                    egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+                })
+            })
+        })
+    };
+    let key = |k: egui::Key| egui::Event::Key {
+        key: k,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    let mut at = None;
+    for _ in 0..3 {
+        at = frame(&mut core, &mut st, vec![]).or(at);
+    }
+    let at = at.expect("the name box");
+    let press = |down| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: down,
+        modifiers: Default::default(),
+    };
+    let rename = |core: &mut Core, st: &mut PathState, end: egui::Key| {
+        frame(core, st, vec![egui::Event::PointerMoved(at), press(true)]);
+        frame(core, st, vec![press(false)]);
+        frame(
+            core,
+            st,
+            vec![key(egui::Key::End), egui::Event::Text(" renamed".into())],
+        );
+        frame(core, st, vec![key(end)]);
+        frame(core, st, vec![]);
+    };
+    let depth = core.project.history.undo_depth();
+    rename(&mut core, &mut st, egui::Key::Escape);
+    assert_eq!(
+        paths_of(&core.project.graph, node).0[0].name,
+        "Path 1",
+        "Esc cancels"
+    );
+    assert_eq!(core.project.history.undo_depth(), depth);
+    rename(&mut core, &mut st, egui::Key::Enter);
+    assert_eq!(
+        paths_of(&core.project.graph, node).0[0].name,
+        "Path 1 renamed",
+        "Enter commits"
+    );
+}
