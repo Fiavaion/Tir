@@ -28,9 +28,13 @@ public class TirBridge : ModuleRules
 			"InputCore",
 			"Landscape",
 			"LandscapePatch",
+			"MaterialEditor",
+			"MeshDescription",
+			"PCG",
 			"Projects",
 			"Slate",
 			"SlateCore",
+			"StaticMeshDescription",
 			"ToolMenus",
 			"UnrealEd",
 		});

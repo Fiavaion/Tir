@@ -171,6 +171,9 @@ def process_once(folder=None, force=False):
         ack["splines"] = info.get("splines", [])
         if info.get("landscape"):
             ack["landscape"] = info["landscape"]
+        if latest.get("foliage"):
+            ack["warnings"].append("this push carries foliage, which only the Tir Bridge editor plugin places "
+                                   "(docs/ue/plugin.md); the height and paint layers were imported")
         if ack["ok"]:
             # The same landscape do_import used.
             s = push_size_in_unreal(sidecar)

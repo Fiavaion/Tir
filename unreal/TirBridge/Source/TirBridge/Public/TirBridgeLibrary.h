@@ -28,6 +28,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Tir Bridge")
 	static FString GetBridgeRoot();
 
+	/**
+	 * Tír's foliage in the level, for checks: {"generating": bool, "layers": {"<volume label>": {"instances": n,
+	 * "components": n, "generating": bool}}}, counting instanced static mesh instances on each TirFoliage volume.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Tir Bridge")
+	static FString FoliageStatus();
+
+	/** Apply the meshes in /Game/Tir/Foliage/TirFoliageLayers to Tír's foliage and generate it again; layers rebuilt. */
+	UFUNCTION(BlueprintCallable, Category = "Tir Bridge")
+	static int32 RebuildFoliage();
+
 	/** True while the plugin polls the bridge folder itself. */
 	UFUNCTION(BlueprintCallable, Category = "Tir Bridge")
 	static bool IsWatching();

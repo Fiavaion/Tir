@@ -296,15 +296,26 @@ TSharedPtr<FJsonObject> FTirBridgeWatcher::ProcessPush(const FString& Folder, bo
 			Options.LandscapeName = LandscapeValue->AsString();
 		}
 		Options.bSaveAssets = GetDefault<UTirBridgeSettings>()->bSaveAssets;
+		FString FoliageRel;
+		if (Latest->TryGetStringField(TEXT("foliage"), FoliageRel) && !FoliageRel.IsEmpty())
+		{
+			FString FoliageError;
+			if (!ResolveInside(Folder, FoliageRel, Options.FoliageManifest, FoliageError))
+			{
+				Options.FoliageManifest.Reset();
+				Ack.Warnings.Add(TEXT("foliage was not placed: ") + FoliageError);
+			}
+		}
 		Log.Add(FString::Printf(TEXT("bridge: push %s: %s (fit=%s, landscape=%s)"), *SeqText(Seq), *Sidecar,
 			Options.bFit ? TEXT("True") : TEXT("False"), Options.LandscapeName.IsEmpty() ? TEXT("default") : *Options.LandscapeName));
 		FImportResult Result = ImportPush(Options, Log);
 		Ack.bOk = Result.bOk;
 		Ack.Message = Result.Message;
-		Ack.Warnings = Result.Warnings;
+		Ack.Warnings.Append(Result.Warnings);
 		Ack.Layers = Result.Layers;
 		Ack.PaintLayers = Result.PaintLayers;
 		Ack.Splines = Result.Splines;
+		Ack.Foliage = Result.Foliage;
 		Ack.Landscape = Result.Landscape;
 		if (Ack.bOk)
 		{

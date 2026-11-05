@@ -17,6 +17,8 @@ os.makedirs(out_dir, exist_ok=True)
 sys.path.insert(0, folder)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tir_bridge
+import plugin_shim  # noqa: E402
+plugin_shim.install(tir_bridge)
 import tir_import
 import layer_check
 
