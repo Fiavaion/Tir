@@ -157,7 +157,12 @@ pub fn start_from(source: &Source, staging: &Path) -> Result<Project> {
             ("recipe", slug.clone())
         }
         Source::Preset(dir) => {
-            let skip = ["cache", THUMB_FILE, crate::recovery::AUTOSAVE_DIR];
+            let skip = [
+                "cache",
+                THUMB_FILE,
+                crate::recovery::AUTOSAVE_DIR,
+                crate::recovery::DEFERRED_DIR,
+            ];
             copy_dir(dir, staging, &skip, true)?;
             ("preset", crate::recent::display_name(dir))
         }

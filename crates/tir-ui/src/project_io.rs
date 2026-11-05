@@ -267,7 +267,8 @@ impl TirApp {
     /// The unsaved work of the project being left behind is not wanted: drop its copy.
     fn leave_project(&mut self, now: f64) {
         let running = self.autosave.take_running();
-        let _ = recovery::clear_later(self.core.project.dir.clone(), running);
+        let h = recovery::clear_later(self.core.project.dir.clone(), running);
+        self.keep_cleanup(h);
         self.autosave.reset(now);
     }
 
@@ -482,7 +483,8 @@ impl TirApp {
             // Nothing unsaved: any recovery copy is out of date.
             _ => {
                 let running = self.autosave.take_running();
-                let _ = recovery::clear_later(self.core.project.dir.clone(), running);
+                let h = recovery::clear_later(self.core.project.dir.clone(), running);
+                self.keep_cleanup(h);
             }
         }
     }
@@ -555,18 +557,44 @@ impl TirApp {
         } else if discard {
             self.discard_recovery();
         } else if modal.should_close() {
-            // Esc or a click beside the question: ask again next time, keep the copy.
-            self.recovery_offer = None;
+            self.defer_recovery();
+        }
+    }
+
+    /// Esc or a click beside the question: "ask me later". The copy is set aside, so new
+    /// autosaves and a clean close leave it alone, and it is offered again on the next open.
+    pub(crate) fn defer_recovery(&mut self) {
+        if let Some(found) = self.recovery_offer.take() {
+            let running = self.autosave.take_running();
+            self.keep_cleanup(recovery::defer_later(&found, running));
         }
     }
 
     /// "Discard them": remove the recovery copy that was offered (the untitled one, or the
-    /// project's), whichever project is open.
+    /// project's, or one put off before), whichever project is open.
     pub(crate) fn discard_recovery(&mut self) {
         if let Some(found) = self.recovery_offer.take() {
             // A copy of the open project may still be being written: wait for it first.
             let running = self.autosave.take_running();
-            let _ = recovery::clear_later(found.belongs, running);
+            self.keep_cleanup(recovery::settle_later(&found, running));
+        }
+    }
+
+    /// A worker that tidies recovery copies: waited for (a little) before the app exits.
+    pub(crate) fn keep_cleanup(&mut self, h: Option<std::thread::JoinHandle<()>>) {
+        self.cleanup.retain(|h| !h.is_finished());
+        self.cleanup.extend(h);
+    }
+
+    /// Wait up to `limit` for the recovery tidying workers, so none is cut off by the exit
+    /// and no stale copy survives it.
+    pub(crate) fn finish_cleanup(&mut self, limit: std::time::Duration) {
+        let t0 = std::time::Instant::now();
+        while self.cleanup.iter().any(|h| !h.is_finished()) && t0.elapsed() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for h in self.cleanup.drain(..).filter(|h| h.is_finished()) {
+            let _ = h.join();
         }
     }
 
@@ -575,6 +603,9 @@ impl TirApp {
         let Some(found) = self.recovery_offer.take() else {
             return;
         };
+        // The copy is in the open project now: the one it was read from goes.
+        let running = self.autosave.take_running();
+        self.keep_cleanup(recovery::settle_later(&found, running));
         let p = found.project;
         let untitled = p.dir.is_none();
         load_shipped(&mut self.core, &mut self.learn, p);
@@ -873,6 +904,7 @@ mod tests {
             project: Project::new("Other"),
             written: std::time::SystemTime::now(),
             belongs: Some(dir.clone()),
+            source: recovery::recovery_dir(Some(&dir)),
         });
         app.discard_recovery();
         let t0 = std::time::Instant::now();
@@ -886,22 +918,37 @@ mod tests {
         assert!(app.recovery_offer.is_none());
     }
 
-    /// Reviewer's probe: Esc (or a click beside it) on "Recover unsaved changes?" used to
-    /// delete the copy for good. Dismissing it means "ask me later": the copy stays.
+    /// One frame of the recovery question with `events`.
+    fn recovery_frame(app: &mut TirApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| app.recovery_modal(&ui.ctx().clone()),
+        );
+        out.textures_delta.clear();
+    }
+
+    /// Reviewer's probe: dismiss the offer (Esc), edit, let an autosave run, close with
+    /// nothing unsaved, open again: the offer must still be the ORIGINAL copy, not removed by
+    /// the clean close nor overwritten by the new autosave.
     #[test]
-    fn dismissing_the_recovery_offer_keeps_the_copy() {
+    fn a_put_off_offer_survives_autosave_and_a_clean_close() {
         let Some((_one, mut app)) = app() else {
             return;
         };
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("kept.tir");
-        Project::new("Kept").save(&dir).unwrap();
-        recovery::write(Project::new("Kept"), Some(&dir)).unwrap();
-        app.recovery_offer = Some(recovery::Found {
-            project: Project::new("Kept"),
-            written: std::time::SystemTime::now(),
-            belongs: Some(dir.clone()),
-        });
+        let mut p = Project::new("Kept");
+        p.save(&dir).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut original = p.clone();
+        original.meta.description = "the original unsaved work".into();
+        recovery::write(original, Some(&dir)).unwrap();
+        app.replace_project(Replace::Path(dir.clone()));
+        app.finish_io();
+        assert!(app.recovery_offer.is_some(), "offered on open");
         let ctx = egui::Context::default();
         let esc = egui::Event::Key {
             key: egui::Key::Escape,
@@ -911,22 +958,60 @@ mod tests {
             modifiers: Default::default(),
         };
         for events in [vec![], vec![esc], vec![]] {
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| app.recovery_modal(&ui.ctx().clone()),
-            );
-            out.textures_delta.clear();
+            recovery_frame(&mut app, &ctx, events);
         }
         assert!(app.recovery_offer.is_none(), "the question is put away");
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        app.finish_cleanup(std::time::Duration::from_secs(10));
+        // An edit, and the autosave it brings, writes a new copy of its own.
+        app.core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        app.now = 1.0e6;
+        app.tick_autosave();
+        assert_eq!(app.autosave.wait(), None);
+        // Saved and closed with nothing unsaved: the new copy goes, the put-off one stays.
+        app.core.mark_saved();
+        let mut input = egui::RawInput::default();
+        input.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                events: vec![egui::ViewportEvent::Close],
+                ..Default::default()
+            },
+        );
+        let mut out = ctx.run_ui(input, |ui| app.handle_close(&ui.ctx().clone()));
+        out.textures_delta.clear();
+        app.finish_cleanup(crate::app::EXIT_CLEANUP);
         assert!(
-            recovery::recovery_dir(Some(&dir))
-                .join("project.toml")
-                .is_file(),
-            "the copy is kept to offer next time"
+            !recovery::recovery_dir(Some(&dir)).exists(),
+            "the new copy is gone"
+        );
+        let again = recovery::find(Some(&dir)).expect("offered again on the next open");
+        assert_eq!(again.project.meta.description, "the original unsaved work");
+    }
+
+    /// At exit the app waits (a little) for the worker removing a stale copy, so it is gone
+    /// when the process ends even while an autosave was still being written.
+    #[test]
+    fn closing_waits_for_the_recovery_copy_to_be_removed() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p.tir");
+        let p = Project::new("P");
+        let mut q = p.clone();
+        q.save(&dir).unwrap();
+        recovery::write(p.clone(), Some(&dir)).unwrap();
+        let d = dir.clone();
+        let slow = Job::spawn("t-autosave", move |_| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            recovery::write(p, Some(&d))
+        });
+        let h = recovery::clear_later(Some(dir.clone()), Some(slow));
+        app.keep_cleanup(h);
+        app.finish_cleanup(crate::app::EXIT_CLEANUP);
+        assert!(
+            !recovery::recovery_dir(Some(&dir)).exists(),
+            "removed before the app exits"
         );
     }
 }
