@@ -279,6 +279,7 @@ impl TirApp {
             foliage: Default::default(),
         };
         app.learn.reload(&app.core.project);
+        app.note_open();
         app.offer_recovery(offer);
         app.apply_project_view();
         // Unattended smoke tests: TIR_START=graph|replay|lessons opens that view at launch.
