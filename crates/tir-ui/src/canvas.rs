@@ -1700,8 +1700,13 @@ mod tests {
         cv.cv.enter(core.graph(), Some(banks));
         cv.frame(&mut core, None, false);
         assert!(cv.cv.sids.contains_key(&Item::Node(c)));
-        core.set_param(c, "v", tir_core::ParamValue::Float(3.0));
-        assert!(core.graph().nodes[&c].params.contains_key("v"));
+        // (A note: the test nodes have no schema, so their settings are refused as unknown.)
+        core.apply(tir_core::Action::SetNote {
+            node: c,
+            old: String::new(),
+            new: "edited".into(),
+        });
+        assert_eq!(core.graph().nodes[&c].note, "edited");
         cv.cv.enter(core.graph(), None);
         groups_ui::set_collapsed(&mut core, &cv.cv, banks, true);
         cv.frame(&mut core, None, false);

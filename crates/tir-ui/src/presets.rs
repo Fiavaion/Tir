@@ -931,7 +931,7 @@ mod tests {
             out.textures_delta.clear();
             if let Some(u) = out.platform_output.accesskit_update {
                 for (_, n) in &u.nodes {
-                    if n.label().as_deref() == Some("Save") {
+                    if n.label() == Some("Save") {
                         save_disabled = Some(n.is_disabled());
                     }
                 }
