@@ -52,9 +52,18 @@ impl Rename {
 
 /// A file being chosen for a setting, then brought into the project, on worker threads.
 struct Browse {
-    node: NodeId,
+    node: Target,
     param: String,
     stage: Stage,
+}
+
+/// The node a file is brought in for.
+enum Target {
+    /// A node already in the graph: the file is set as its own undo step.
+    Node(NodeId),
+    /// A node added once the file is in (a dropped picture): adding it with the file already
+    /// set is one undo step, and nothing is added when the copy fails.
+    New { type_id: String, pos: [f32; 2] },
 }
 
 enum Stage {
@@ -362,12 +371,36 @@ fn header(app: &mut TirApp, ui: &mut Ui, s: &Shown, schema: &NodeSchema) {
     if s.frozen {
         ui.label(RichText::new(crate::FROZEN).weak());
     }
-    // Outside Advanced the viewport itself says where the brush and path tools are.
+    // Painting starts here in every mode (it switches to Advanced, where the brush is).
+    let paint = match schema.type_id.as_str() {
+        tir_nodes::paint::PAINT_MASK => Some((
+            "Paint",
+            "Paint, erase and smooth this mask on the terrain in the viewport (Esc stops).",
+            Command::Paint(s.id),
+            !s.locked && !s.frozen,
+        )),
+        "image_in" => Some((
+            "Paint over",
+            "Add a Paint Mask on top of this picture's mask and paint on it in the viewport.",
+            Command::PaintOver(s.id),
+            true,
+        )),
+        _ => None,
+    };
+    if let Some((text, tip, cmd, can)) = paint
+        && ui
+            .add_enabled(
+                editing && can,
+                egui::Button::new(text).min_size(egui::vec2(TOOL, TOOL)),
+            )
+            .on_hover_text(tip)
+            .clicked()
+    {
+        actions::run(app, cmd);
+    }
+    // Outside Advanced the viewport itself says where the path tools are.
     if app.core.mode.advanced() {
         let what = match schema.type_id.as_str() {
-            tir_nodes::paint::PAINT_MASK => {
-                Some("Paint, erase and smooth it on the terrain in the viewport.")
-            }
             tir_nodes::path::PATH => {
                 Some("Click points on the terrain in the viewport to draw its paths.")
             }
@@ -929,20 +962,14 @@ pub(crate) fn start_browse(app: &mut TirApp, node: NodeId, param: &str) {
     else {
         return;
     };
-    let Some(dir) = app
-        .core
-        .project
-        .dir
-        .clone()
-        .or_else(|| app.presets.staging_dir(app.core.load_count))
-    else {
+    let Some(dir) = project_dir(app) else {
         app.core.status = "Save the project first: a chosen file is copied into its folder.".into();
         return;
     };
     let job = (app.inspector.picker)(&format!("Choose {label}"), extensions);
     app.core.notices.clear(BROWSE_NOTICE);
     app.inspector.browse = Some(Browse {
-        node,
+        node: Target::Node(node),
         param: param.to_string(),
         stage: Stage::Choosing {
             job,
@@ -950,6 +977,103 @@ pub(crate) fn start_browse(app: &mut TirApp, node: NodeId, param: &str) {
             extensions: extensions.clone(),
         },
     });
+}
+
+/// Bring file `picked` (dropped on the window) in for file setting `param` of a new
+/// `type_id` node at canvas point `pos`: the file is copied into the project on a worker, then
+/// [`poll_browse`] adds the node with it set, as one undo step. False, with the reason in the
+/// status line, when it cannot start.
+pub(crate) fn start_copy_new(
+    app: &mut TirApp,
+    type_id: &str,
+    pos: [f32; 2],
+    param: &str,
+    picked: PathBuf,
+) -> bool {
+    if app.inspector.browse.is_some() {
+        app.core.status =
+            "A file is still being brought in: drop this one again in a moment.".into();
+        return false;
+    }
+    let extensions = match app
+        .core
+        .registry
+        .schema(type_id)
+        .and_then(|s| s.param_schema(param))
+    {
+        Some(ParamSchema {
+            kind: ParamKind::File { extensions, .. },
+            ..
+        }) => extensions.clone(),
+        _ => return false,
+    };
+    let Some(dir) = project_dir(app) else {
+        app.core.status = "Save the project first: a chosen file is copied into its folder.".into();
+        return false;
+    };
+    app.core.notices.clear(BROWSE_NOTICE);
+    app.inspector.browse = Some(Browse {
+        node: Target::New {
+            type_id: type_id.to_string(),
+            pos,
+        },
+        param: param.to_string(),
+        stage: Stage::Copying(Job::spawn("tir-copy-file", move |_| {
+            files::project_relative(&dir, &picked, &extensions)
+        })),
+    });
+    true
+}
+
+/// Add a `type_id` node at `pos` with file setting `param` set to `rel`, as one undo step, and
+/// select it. Refused in Replay (the copy may finish after Replay began).
+fn add_with_file(app: &mut TirApp, type_id: &str, pos: [f32; 2], param: &str, rel: String) {
+    if app.core.replay.is_some() {
+        app.core.status = "Replay is showing; exit it and drop the picture again.".into();
+        return;
+    }
+    let Some(schema) = app.core.registry.schema(type_id).cloned() else {
+        return;
+    };
+    let g = app.core.graph();
+    let id = NodeId(g.next_id);
+    let mut params = schema.default_params();
+    params.insert(param.to_string(), ParamValue::Text(rel.clone()));
+    let node = tir_core::Node {
+        id,
+        type_id: type_id.to_string(),
+        params,
+        pos,
+        bypass: false,
+        note: String::new(),
+        locked: false,
+        frozen: false,
+    };
+    let add = tir_core::Action::AddNode { node };
+    match crate::groups_ui::place_in_view(g, add, app.canvas.view) {
+        Ok(a) => {
+            actions::apply_alone(&mut app.core, a);
+            if app.core.graph().nodes.contains_key(&id) {
+                app.core.selected = Some(id);
+                app.canvas.selected_group = None;
+                app.core.status = format!(
+                    "Added {} for {rel}. Wire its Height or Mask into the graph.",
+                    schema.label
+                );
+            }
+        }
+        Err(e) => app.core.status = e,
+    }
+}
+
+/// The folder a chosen or dropped file is copied into: the project's, or the staging folder
+/// of a project not saved yet.
+pub(crate) fn project_dir(app: &TirApp) -> Option<PathBuf> {
+    app.core
+        .project
+        .dir
+        .clone()
+        .or_else(|| app.presets.staging_dir(app.core.load_count))
 }
 
 /// The notice a file that could not be brought in leaves.
@@ -992,22 +1116,25 @@ pub(crate) fn poll_browse(app: &mut TirApp, ctx: &egui::Context) {
         return;
     };
     match answer {
-        Ok(Some(rel)) => {
-            let ps = app
-                .core
-                .graph()
-                .nodes
-                .get(&b.node)
-                .and_then(|n| app.core.registry.schema(&n.type_id))
-                .and_then(|s| s.param_schema(&b.param))
-                .cloned();
-            match ps {
-                Some(ps) => {
-                    actions::set_value_alone(&mut app.core, b.node, &ps, ParamValue::Text(rel))
+        Ok(Some(rel)) => match b.node {
+            Target::Node(node) => {
+                let ps = app
+                    .core
+                    .graph()
+                    .nodes
+                    .get(&node)
+                    .and_then(|n| app.core.registry.schema(&n.type_id))
+                    .and_then(|s| s.param_schema(&b.param))
+                    .cloned();
+                match ps {
+                    Some(ps) => {
+                        actions::set_value_alone(&mut app.core, node, &ps, ParamValue::Text(rel))
+                    }
+                    None => app.core.status = "The node the file was for is gone.".into(),
                 }
-                None => app.core.status = "The node the file was for is gone.".into(),
             }
-        }
+            Target::New { type_id, pos } => add_with_file(app, &type_id, pos, &b.param, rel),
+        },
         Ok(None) => {}
         Err(e) => app.core.notices.set(BROWSE_NOTICE, Level::Error, e),
     }

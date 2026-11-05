@@ -98,22 +98,7 @@ pub(crate) fn add_offered(core: &mut Core, paint: &mut PaintState, state: &mut P
     let Some(offer) = state.offer.take() else {
         return;
     };
-    let g = &core.project.graph;
-    let right = g
-        .nodes
-        .values()
-        .map(|n| n.pos[0])
-        .fold(f32::NEG_INFINITY, f32::max);
-    let top = g
-        .nodes
-        .values()
-        .map(|n| n.pos[1])
-        .fold(f32::INFINITY, f32::min);
-    let pos = if right.is_finite() {
-        [right + 260.0, top]
-    } else {
-        [0.0, 0.0]
-    };
+    let pos = crate::drop_image::beside_graph(&core.project.graph);
     let (type_id, done) = match offer {
         Offer::PaintMask(m) => {
             paint.tool = m;

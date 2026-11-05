@@ -10,6 +10,7 @@ pub mod foliage;
 pub mod geology;
 pub mod glacial;
 pub mod gpu;
+pub mod image_in;
 pub mod masks;
 pub mod modify;
 pub mod noise;

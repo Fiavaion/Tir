@@ -78,6 +78,8 @@ pub(crate) struct PaintState {
     pub(super) swallow: bool,
     /// The project load this state belongs to (`Core::load_count`).
     pub(super) load: u64,
+    /// The toolbar's Clear was pressed once: it asks before wiping the layer.
+    pub confirm_clear: bool,
 }
 
 impl Default for PaintState {
@@ -91,6 +93,7 @@ impl Default for PaintState {
             hover: None,
             swallow: false,
             load: 0,
+            confirm_clear: false,
         }
     }
 }
@@ -98,6 +101,15 @@ impl Default for PaintState {
 impl PaintState {
     pub fn painting(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// The tool a stroke started now would use: holding Shift turns Paint into Erase.
+    pub fn tool_now(&self, shift: bool) -> StrokeMode {
+        if shift && self.tool == StrokeMode::Paint {
+            StrokeMode::Erase
+        } else {
+            self.tool
+        }
     }
 
     /// The graph with the stroke so far added, for the low-resolution cook.
@@ -123,10 +135,19 @@ impl PaintState {
         cooked: Option<Arc<Field>>,
     ) {
         let strokes = strokes_of(&core.project.graph, node);
+        // Over a wired Base the mask also changes with what comes in, so a current cook that
+        // is not the kept mask replaces it (between strokes).
+        let base_changed = |c: &Committed| {
+            self.session.is_none()
+                && has_base(&core.project.graph, node)
+                && cooked.as_ref().is_some_and(|f| {
+                    f.w == res && f.h == res && f.extent == extent && !Arc::ptr_eq(f, &c.field)
+                })
+        };
         if self
             .committed
             .as_ref()
-            .is_some_and(|c| c.matches(node, &strokes, res, extent))
+            .is_some_and(|c| c.matches(node, &strokes, res, extent) && !base_changed(c))
         {
             if let Some(c) = &mut self.committed {
                 c.strokes = strokes;
@@ -155,8 +176,8 @@ impl PaintState {
     }
 
     /// The mask before the next stroke: the one kept from the last stroke or cooked since, or
-    /// black for a node with no strokes. `None` while it is still cooking (after an undo, say):
-    /// rasterising every stroke here would hold up the UI thread.
+    /// black for a node with no strokes and nothing wired into Base. `None` while it is still
+    /// cooking (after an undo, say): rasterising every stroke here would hold up the UI thread.
     pub(super) fn base(
         &mut self,
         core: &Core,
@@ -168,7 +189,7 @@ impl PaintState {
             return Some(c.field.clone());
         }
         let strokes = strokes_of(&core.project.graph, node);
-        if !strokes.is_empty() {
+        if !strokes.is_empty() || has_base(&core.project.graph, node) {
             return None;
         }
         let field = Arc::new(Field::new(view.res, view.res, view.extent));
@@ -202,11 +223,12 @@ impl PaintState {
     ) -> BrushOutcome {
         let mut out = BrushOutcome::default();
         self.sync_with(core, node, &mut out);
-        let (pointer, primary_down, alt, escape) = resp.ctx.input(|i| {
+        let (pointer, primary_down, alt, shift, escape) = resp.ctx.input(|i| {
             (
                 i.pointer.latest_pos(),
                 i.pointer.primary_down(),
                 i.modifiers.alt,
+                i.modifiers.shift,
                 i.key_pressed(egui::Key::Escape),
             )
         });
@@ -223,6 +245,13 @@ impl PaintState {
             self.swallow = primary_down;
             return out;
         }
+        // Esc with no stroke under way puts the brush away (choose Paint again to carry on).
+        if escape && !self.swallow && !resp.ctx.text_edit_focused() {
+            core.tool_put_away = Some(node);
+            self.confirm_clear = false;
+            core.status = STOPPED_PAINTING.into();
+            return out;
+        }
         // After Esc, the press that was cancelled paints nothing more.
         if self.swallow {
             self.swallow = primary_down;
@@ -236,7 +265,7 @@ impl PaintState {
             && !alt
             && !press.is_some_and(|p| crate::tool_ui::on_panel(&resp.ctx, p))
         {
-            self.begin(core, node, view, press, &mut out);
+            self.begin(core, node, view, press, shift, &mut out);
         }
         if self.session.is_none() {
             return out;
@@ -280,6 +309,7 @@ impl PaintState {
         node: NodeId,
         view: &BrushView,
         press: Option<Pos2>,
+        shift: bool,
         out: &mut BrushOutcome,
     ) {
         let start = match (&view.surface, press) {
@@ -293,7 +323,7 @@ impl PaintState {
             core.status = why.into();
             return;
         }
-        let brush = brush_of(core, node, self.tool);
+        let brush = brush_of(core, node, self.tool_now(shift));
         let Some(base) = self.base(core, node, view) else {
             core.status = MASK_COOKING.into();
             return;

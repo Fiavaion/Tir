@@ -15,7 +15,7 @@ pub fn register(r: &mut Registry) {
     r.register(SlopeRamp);
     r.register(IslandFalloff);
     r.register(Dunes);
-    r.register(ImageIn);
+    r.register(crate::image_in::ImageIn);
 }
 
 fn world_centre(ctx: &CookCtx) -> (f32, f32) {
@@ -616,95 +616,6 @@ node!(
     }
 );
 
-/// The largest picture Image In will decode: 16384 samples a side and 1 GiB of working
-/// memory. Past that, a small crafted file could ask for far more than the machine has.
-fn image_limits() -> image::Limits {
-    let mut l = image::Limits::default();
-    l.max_image_width = Some(16384);
-    l.max_image_height = Some(16384);
-    l.max_alloc = Some(1 << 30);
-    l
-}
-
-/// Decode a picture to grey samples 0..1. The picture's top row stays field row 0, which is
-/// how Export Height writes a picture, so an exported height reads back the way it went out
-/// (DEM In differs: geographic files start at the north edge and are flipped).
-fn decode_grey(path: &std::path::Path) -> anyhow::Result<Field> {
-    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
-    reader.limits(image_limits());
-    let img = reader.decode()?;
-    let (w, h) = (img.width(), img.height());
-    let data: Vec<f32> = match img {
-        image::DynamicImage::ImageLuma16(b) => {
-            b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
-        }
-        image::DynamicImage::ImageLumaA16(b) => {
-            b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
-        }
-        image::DynamicImage::ImageRgb16(b) => {
-            b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
-        }
-        image::DynamicImage::ImageRgba16(b) => {
-            b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
-        }
-        other => other
-            .to_luma8()
-            .pixels()
-            .map(|px| px.0[0] as f32 / 255.0)
-            .collect(),
-    };
-    Ok(Field {
-        w,
-        h,
-        extent: tir_core::Extent::square(1.0),
-        data,
-    })
-}
-
-/// The last picture decoded, so a cook after a slider change does not decode it again.
-static IMAGE_CACHE: FileCache<Field> = FileCache::new();
-
-/// Image In: a PNG (8 or 16 bit) read as height. The path is relative to the project.
-pub struct ImageIn;
-impl NodeImpl for ImageIn {
-    fn schema(&self) -> &NodeSchema {
-        static S: std::sync::OnceLock<NodeSchema> = std::sync::OnceLock::new();
-        S.get_or_init(|| {
-            NodeSchema::new("image_in", "Image In", "Input", "Loads a picture as height, dark to light between two heights you choose. The picture's top is where Export Height puts it. 8-bit images give stepped terraces; use 16-bit for smooth height.")
-                .beginner()
-                .synonyms(&["load", "import", "picture", "png", "heightmap", "file"])
-                .output(PinSchema::new("height", DataKind::Height))
-                .param(ParamSchema::file("path", "File", "The picture to load (PNG, JPEG or TIFF), kept in the project folder.", &["png", "jpg", "jpeg", "tif", "tiff"]).key())
-                .param(ParamSchema::float("low", "Black height", "Height of the darkest part of the picture.", Unit::Metres, -5000.0, 9000.0, 0.0))
-                .param(ParamSchema::float("high", "White height", "Height of the brightest part of the picture.", Unit::Metres, -5000.0, 9000.0, 1000.0).key())
-        })
-    }
-    fn cook(
-        &self,
-        ctx: &CookCtx,
-        _: &[Option<Value>],
-        p: &Params,
-    ) -> Result<Vec<Value>, CookError> {
-        let path = p_str(p, "path");
-        let (lo, hi) = (p_f32(p, "low"), p_f32(p, "high"));
-        if path.is_empty() {
-            return Err(CookError::Node(
-                "Image In: choose a picture (PNG) in the project folder".into(),
-            ));
-        }
-        let full = crate::util::resolve_project_path(ctx.project_dir, path, "Image In")?;
-        let img = IMAGE_CACHE
-            .get_or_load(&full, |_| decode_grey(&full))
-            .map_err(|e| CookError::Node(format!("Image In: {e}")))?;
-        let src = Field {
-            extent: ctx.extent,
-            ..(*img).clone()
-        };
-        let out = fit(ctx, &src).map(|v| lo + (hi - lo) * v);
-        Ok(vec![height(out)])
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -812,100 +723,6 @@ mod tests {
             half > reach(round, 0.0) * 1.2 && half < reach(round, 0.0) * 2.5,
             "{half}"
         );
-    }
-
-    #[test]
-    fn image_in_reads_png16_with_project_relative_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("h.png");
-        let mut buf = Vec::new();
-        {
-            let mut enc = png::Encoder::new(&mut buf, 4, 4);
-            enc.set_color(png::ColorType::Grayscale);
-            enc.set_depth(png::BitDepth::Sixteen);
-            let mut w = enc.write_header().unwrap();
-            let px: Vec<u8> = (0..16u16).flat_map(|i| (i * 4369).to_be_bytes()).collect();
-            w.write_image_data(&px).unwrap();
-        }
-        std::fs::write(&path, buf).unwrap();
-        let cancel = CancelToken::new();
-        let ctx = CookCtx {
-            w: 4,
-            h: 4,
-            extent: Extent::square(4.0),
-            cancel: &cancel,
-            backend: None,
-            project_dir: Some(dir.path()),
-        };
-        let mut p = ImageIn.schema().default_params();
-        p.insert("path".into(), tir_core::ParamValue::Text("h.png".into()));
-        let out = ImageIn.cook(&ctx, &[], &p).unwrap();
-        let f = out[0].field().unwrap();
-        assert!((f.get(0, 0) - 0.0).abs() < 1e-3);
-        assert!((f.get(3, 3) - 1000.0).abs() < 1.0);
-    }
-
-    fn png16_bytes(w: u32, h: u32, px: &[u16]) -> Vec<u8> {
-        let mut buf = Vec::new();
-        {
-            let mut enc = png::Encoder::new(&mut buf, w, h);
-            enc.set_color(png::ColorType::Grayscale);
-            enc.set_depth(png::BitDepth::Sixteen);
-            let mut wr = enc.write_header().unwrap();
-            let bytes: Vec<u8> = px.iter().flat_map(|v| v.to_be_bytes()).collect();
-            wr.write_image_data(&bytes).unwrap();
-        }
-        buf
-    }
-
-    #[test]
-    fn image_in_keeps_the_top_row_as_row_zero_like_export_height() {
-        let dir = tempfile::tempdir().unwrap();
-        // Top row black, bottom row white.
-        std::fs::write(
-            dir.path().join("o.png"),
-            png16_bytes(2, 2, &[0, 0, 65535, 65535]),
-        )
-        .unwrap();
-        let cancel = CancelToken::new();
-        let ctx = CookCtx {
-            w: 2,
-            h: 2,
-            extent: Extent::square(2.0),
-            cancel: &cancel,
-            backend: None,
-            project_dir: Some(dir.path()),
-        };
-        let mut p = ImageIn.schema().default_params();
-        p.insert("path".into(), tir_core::ParamValue::Text("o.png".into()));
-        let out = ImageIn.cook(&ctx, &[], &p).unwrap();
-        let f = out[0].field().unwrap();
-        assert_eq!((f.get(0, 0), f.get(0, 1)), (0.0, 1000.0));
-    }
-
-    #[test]
-    fn image_in_asks_for_a_file_and_refuses_a_huge_picture() {
-        let dir = tempfile::tempdir().unwrap();
-        // 20000 samples wide: over the limit, small on disk.
-        std::fs::write(
-            dir.path().join("wide.png"),
-            png16_bytes(20000, 1, &vec![0; 20000]),
-        )
-        .unwrap();
-        let cancel = CancelToken::new();
-        let ctx = CookCtx {
-            w: 2,
-            h: 2,
-            extent: Extent::square(2.0),
-            cancel: &cancel,
-            backend: None,
-            project_dir: Some(dir.path()),
-        };
-        let mut p = ImageIn.schema().default_params();
-        let e = ImageIn.cook(&ctx, &[], &p).unwrap_err().to_string();
-        assert!(e.contains("choose a picture"), "{e}");
-        p.insert("path".into(), tir_core::ParamValue::Text("wide.png".into()));
-        assert!(ImageIn.cook(&ctx, &[], &p).is_err());
     }
 
     use tir_core::ParamValue;

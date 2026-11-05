@@ -230,9 +230,11 @@ impl ViewportWidget {
         );
 
         // Input: left-drag orbits, right/middle-drag or shift-drag pans, scroll zooms. While a
-        // brush is active the left button paints, and Alt + left-drag orbits. In first person
-        // the play code moves the camera instead.
+        // brush is active the left button paints (Shift + left-drag erases, so it does not
+        // pan), and Alt + left-drag orbits. In first person the play code moves the camera
+        // instead.
         let alt = ui.input(|i| i.modifiers.alt);
+        let tool_drag = self.painting && !alt && resp.dragged_by(egui::PointerButton::Primary);
         let orbit = (!self.painting || alt) && self.walk.is_none();
         let free = self.walk.is_none();
         if orbit
@@ -249,7 +251,7 @@ impl ViewportWidget {
         } else if free
             && (resp.dragged_by(egui::PointerButton::Secondary)
                 || resp.dragged_by(egui::PointerButton::Middle)
-                || (resp.dragged() && ui.input(|i| i.modifiers.shift)))
+                || (resp.dragged() && !tool_drag && ui.input(|i| i.modifiers.shift)))
         {
             let d = resp.drag_delta();
             self.camera.pan(d.x, d.y);

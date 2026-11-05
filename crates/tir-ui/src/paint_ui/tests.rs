@@ -745,17 +745,26 @@ fn a_frozen_paint_mask_refuses_a_stroke_as_it_starts() {
 }
 
 #[test]
-fn the_brush_is_an_advanced_tool() {
-    for (mode, on) in [
+fn selecting_takes_up_the_brush_in_advanced_and_an_explicit_paint_entry_in_every_mode() {
+    for (mode, on_select) in [
         (Mode::Learning, false),
         (Mode::Standard, false),
         (Mode::Advanced, true),
     ] {
         let (mut core, node, _, _) = setup(mode);
-        assert_eq!(brush_node(&core).is_some(), on, "{mode:?}");
+        assert_eq!(brush_node(&core).is_some(), on_select, "{mode:?}");
+        // Paint this… works in every mode and leaves the mode alone.
+        start(&mut core, &mut PaintState::default(), node);
+        assert_eq!(brush_node(&core), Some(node), "{mode:?}");
+        assert_eq!(core.mode, mode);
         core.selected = None;
         assert_eq!(brush_node(&core), None, "only while it is selected");
+        // Selecting something else ends the entry; coming back needs Paint again outside
+        // Advanced.
+        let mut palette = crate::palette::PaletteState::default();
+        crate::palette::follow(&mut core, &mut palette);
         core.selected = Some(node);
+        assert_eq!(brush_node(&core).is_some(), on_select, "{mode:?}");
     }
 }
 
@@ -841,4 +850,169 @@ fn the_brush_is_saved_with_the_view_but_is_no_undo_step() {
     );
     core.undo();
     assert_eq!(core.cook_rev, cook_rev, "nor does undoing one");
+}
+
+#[test]
+fn holding_shift_while_painting_erases_as_its_own_undo_step() {
+    let (mut core, node, height, cam) = setup(Mode::Advanced);
+    let mut state = PaintState::default();
+    let depth = core.project.history.undo_depth();
+    for m in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+        drag(
+            &mut core,
+            &mut state,
+            node,
+            &height,
+            &cam,
+            [0.2, 0.5],
+            [0.8, 0.5],
+            m,
+            None,
+        );
+    }
+    let strokes = strokes_of(&core.project.graph, node);
+    let modes: Vec<StrokeMode> = strokes.0.iter().map(|s| s.mode).collect();
+    assert_eq!(modes, [StrokeMode::Paint, StrokeMode::Erase]);
+    assert_eq!(core.project.history.undo_depth(), depth + 2, "a step each");
+    // Shift only turns Paint into Erase; the chosen tool stays Paint.
+    assert_eq!(state.tool, StrokeMode::Paint);
+    assert_eq!(state.tool_now(true), StrokeMode::Erase);
+    state.tool = StrokeMode::Smooth;
+    assert_eq!(state.tool_now(true), StrokeMode::Smooth);
+    // Undo takes back the erase alone.
+    core.undo();
+    assert_eq!(strokes_of(&core.project.graph, node).len(), 1);
+}
+
+#[test]
+fn esc_with_no_stroke_under_way_puts_the_brush_away() {
+    let (mut core, node, height, cam) = setup(Mode::Advanced);
+    let mut state = PaintState::default();
+    let ctx = egui::Context::default();
+    run_screen(
+        &ctx,
+        &mut core,
+        &mut state,
+        node,
+        &height,
+        &cam,
+        vec![vec![], vec![esc()], vec![]],
+    );
+    assert_eq!(core.tool_put_away, Some(node));
+    assert_eq!(brush_node(&core), None);
+    assert_eq!(core.status, STOPPED_PAINTING);
+    assert!(!core.is_dirty());
+    // Paint this… takes it up again.
+    start(&mut core, &mut state, node);
+    assert_eq!(brush_node(&core), Some(node));
+}
+
+#[test]
+fn paint_this_selects_the_mask_and_takes_up_the_brush_in_every_mode() {
+    for mode in [Mode::Learning, Mode::Standard, Mode::Advanced] {
+        let (mut core, node, _, _) = setup(mode);
+        core.selected = None;
+        let mut state = PaintState {
+            tool: StrokeMode::Smooth,
+            ..Default::default()
+        };
+        start(&mut core, &mut state, node);
+        assert_eq!(core.mode, mode, "the mode is left alone");
+        assert_eq!(brush_node(&core), Some(node), "{mode:?}");
+        assert_eq!(state.tool, StrokeMode::Paint);
+        assert!(core.status.starts_with("Painting"), "{}", core.status);
+        assert!(!core.is_dirty(), "no undo step, nothing unsaved");
+        // Another kind of node is left alone.
+        let plane = *core.project.graph.nodes.keys().next().unwrap();
+        core.selected = None;
+        start(&mut core, &mut state, plane);
+        assert_eq!(core.selected, None);
+    }
+}
+
+#[test]
+fn clear_wipes_the_layer_as_one_undo_step_and_respects_a_lock() {
+    let (mut core, node, height, cam) = setup(Mode::Advanced);
+    let mut state = PaintState::default();
+    clear_strokes(&mut core, node);
+    assert_eq!(core.status, "There is nothing painted to clear.");
+    for (from, to) in [([0.2, 0.5], [0.8, 0.5]), ([0.5, 0.2], [0.5, 0.8])] {
+        drag(
+            &mut core,
+            &mut state,
+            node,
+            &height,
+            &cam,
+            from,
+            to,
+            egui::Modifiers::NONE,
+            None,
+        );
+    }
+    let before = strokes_of(&core.project.graph, node).len();
+    assert_eq!(before, 2);
+    core.apply(tir_core::Action::SetLocked {
+        node,
+        old: false,
+        new: true,
+    });
+    clear_strokes(&mut core, node);
+    assert_eq!(
+        strokes_of(&core.project.graph, node).len(),
+        before,
+        "locked"
+    );
+    core.undo();
+    let depth = core.project.history.undo_depth();
+    clear_strokes(&mut core, node);
+    assert!(strokes_of(&core.project.graph, node).is_empty());
+    assert_eq!(core.project.history.undo_depth(), depth + 1, "one step");
+    core.undo();
+    assert_eq!(strokes_of(&core.project.graph, node).len(), before);
+}
+
+#[test]
+fn over_a_wired_base_a_stroke_waits_for_the_cook_and_starts_from_it() {
+    let (mut core, node, height, cam) = setup(Mode::Advanced);
+    let plane = *core.project.graph.nodes.keys().next().unwrap();
+    core.apply(tir_core::Action::Connect {
+        wire: tir_core::Wire {
+            from: tir_core::PinRef {
+                node: plane,
+                pin: 0,
+            },
+            to: tir_core::PinRef { node, pin: 0 },
+        },
+    });
+    assert!(has_base(&core.project.graph, node));
+    let mut state = PaintState::default();
+    let across = |core: &mut Core, state: &mut PaintState, cooked: Option<Arc<Field>>| {
+        drag(
+            core,
+            state,
+            node,
+            &height,
+            &cam,
+            [0.2, 0.5],
+            [0.8, 0.5],
+            egui::Modifiers::NONE,
+            cooked,
+        );
+    };
+    // Nothing cooked yet: no stroke, and the student is told why.
+    across(&mut core, &mut state, None);
+    assert!(strokes_of(&core.project.graph, node).is_empty());
+    assert_eq!(core.status, MASK_COOKING);
+    // With the node's cooked mask (half grey from its Base), the stroke paints over it.
+    let extent = core.project.meta.extent;
+    let grey = Arc::new(Field::from_fn(101, 101, extent, |_, _| 0.5));
+    across(&mut core, &mut state, Some(grey));
+    assert_eq!(strokes_of(&core.project.graph, node).len(), 1);
+    let shown = state.shown(node).expect("the mask after the stroke");
+    assert_eq!(shown.sample_world(1000.0, 1000.0), 1.0, "painted");
+    assert_eq!(shown.sample_world(1000.0, 30.0), 0.5, "the base, untouched");
+    // A newer cook of the node (its Base changed) replaces the kept mask between strokes.
+    let newer = Arc::new(Field::from_fn(101, 101, extent, |_, _| 0.25));
+    state.sync(&core, node, 101, extent, Some(newer.clone()));
+    assert!(std::ptr::eq(state.shown(node).unwrap(), &*newer));
 }
