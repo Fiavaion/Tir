@@ -50,6 +50,71 @@ pub(crate) const SLIDER_MAX_RADIUS_M: f32 = 2000.0;
 /// A stroke started before the node's mask has cooked (just after an undo).
 pub(crate) const MASK_COOKING: &str = "The mask is still cooking: paint again in a moment.";
 
+/// Take up Paint Mask `id`'s brush: select it, bring the brush back if it was put away, and
+/// start on Paint. The brush is an Advanced tool, so another mode switches to Advanced (and
+/// the status line says so). Nothing happens for another kind of node or in Replay.
+pub(crate) fn start(core: &mut Core, paint: &mut PaintState, id: NodeId) {
+    let is_mask = core
+        .project
+        .graph
+        .nodes
+        .get(&id)
+        .is_some_and(|n| n.type_id == PAINT_MASK);
+    if !is_mask || core.replay.is_some() {
+        return;
+    }
+    let switched = !crate::tool_ui::tools_allowed(core.mode);
+    if switched {
+        core.set_mode(crate::Mode::Advanced);
+    }
+    core.selected = Some(id);
+    core.tool_put_away = None;
+    paint.tool = StrokeMode::Paint;
+    paint.confirm_clear = false;
+    let name = crate::palette::node_name(core, id);
+    core.status = format!(
+        "{}Painting {name}: drag on the terrain. Hold Shift to erase, [ and ] change the size, Esc stops.",
+        if switched {
+            "Switched to Advanced mode, where the brush is. "
+        } else {
+            ""
+        }
+    );
+}
+
+/// Esc with no stroke under way.
+pub(crate) const STOPPED_PAINTING: &str =
+    "Stopped painting. Right-click the Paint Mask and choose Paint to carry on.";
+
+/// True when something is wired into Paint Mask `id`'s Base: its strokes are painted over it.
+pub(crate) fn has_base(graph: &Graph, id: NodeId) -> bool {
+    graph.wires.iter().any(|w| w.to.node == id)
+}
+
+/// Wipe every stroke of Paint Mask `id` as one undo step (Undo brings them back). Refused,
+/// with the reason in the status line, when the node is locked or frozen.
+pub(crate) fn clear_strokes(core: &mut Core, id: NodeId) {
+    if let Some(why) = crate::tool_ui::refusal(core, id) {
+        core.status = why.into();
+        return;
+    }
+    let Some(node) = core.project.graph.nodes.get(&id) else {
+        return;
+    };
+    if strokes_of(&core.project.graph, id).is_empty() {
+        core.status = "There is nothing painted to clear.".into();
+        return;
+    }
+    let old = node.params.get(STROKES_PARAM).cloned();
+    core.apply(Action::SetParam {
+        node: id,
+        name: STROKES_PARAM.into(),
+        old,
+        new: ParamValue::Strokes(StrokeList::default()),
+    });
+    core.status = "Cleared the painted layer. Undo brings it back.".into();
+}
+
 /// Shown when a Paint Mask is selected in a mode without the brush.
 pub(crate) const PAINT_IN_ADVANCED: &str =
     crate::tool_ui::needs_advanced!("paint this mask in the viewport");

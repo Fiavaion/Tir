@@ -14,6 +14,7 @@ mod cook_sync;
 mod core_state;
 mod details;
 mod dev;
+mod drop_image;
 #[cfg(test)]
 pub(crate) mod glyph_tests;
 mod groups_ui;

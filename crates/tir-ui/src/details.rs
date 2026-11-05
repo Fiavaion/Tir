@@ -362,12 +362,36 @@ fn header(app: &mut TirApp, ui: &mut Ui, s: &Shown, schema: &NodeSchema) {
     if s.frozen {
         ui.label(RichText::new(crate::FROZEN).weak());
     }
-    // Outside Advanced the viewport itself says where the brush and path tools are.
+    // Painting starts here in every mode (it switches to Advanced, where the brush is).
+    let paint = match schema.type_id.as_str() {
+        tir_nodes::paint::PAINT_MASK => Some((
+            "Paint",
+            "Paint, erase and smooth this mask on the terrain in the viewport (Esc stops).",
+            Command::Paint(s.id),
+            !s.locked && !s.frozen,
+        )),
+        "image_in" => Some((
+            "Paint over",
+            "Add a Paint Mask on top of this picture's mask and paint on it in the viewport.",
+            Command::PaintOver(s.id),
+            true,
+        )),
+        _ => None,
+    };
+    if let Some((text, tip, cmd, can)) = paint
+        && ui
+            .add_enabled(
+                editing && can,
+                egui::Button::new(text).min_size(egui::vec2(TOOL, TOOL)),
+            )
+            .on_hover_text(tip)
+            .clicked()
+    {
+        actions::run(app, cmd);
+    }
+    // Outside Advanced the viewport itself says where the path tools are.
     if app.core.mode.advanced() {
         let what = match schema.type_id.as_str() {
-            tir_nodes::paint::PAINT_MASK => {
-                Some("Paint, erase and smooth it on the terrain in the viewport.")
-            }
             tir_nodes::path::PATH => {
                 Some("Click points on the terrain in the viewport to draw its paths.")
             }
@@ -929,13 +953,7 @@ pub(crate) fn start_browse(app: &mut TirApp, node: NodeId, param: &str) {
     else {
         return;
     };
-    let Some(dir) = app
-        .core
-        .project
-        .dir
-        .clone()
-        .or_else(|| app.presets.staging_dir(app.core.load_count))
-    else {
+    let Some(dir) = project_dir(app) else {
         app.core.status = "Save the project first: a chosen file is copied into its folder.".into();
         return;
     };
@@ -950,6 +968,54 @@ pub(crate) fn start_browse(app: &mut TirApp, node: NodeId, param: &str) {
             extensions: extensions.clone(),
         },
     });
+}
+
+/// Bring file `picked` (dropped on the window) in for file setting `param` of `node`: copied
+/// into the project on a worker, then set as its own undo step by [`poll_browse`]. False, with
+/// the reason in the status line, when it cannot start.
+pub(crate) fn start_copy(app: &mut TirApp, node: NodeId, param: &str, picked: PathBuf) -> bool {
+    if app.inspector.browse.is_some() {
+        app.core.status =
+            "A file is still being brought in: drop this one again in a moment.".into();
+        return false;
+    }
+    let extensions = match app
+        .core
+        .graph()
+        .nodes
+        .get(&node)
+        .and_then(|n| app.core.registry.schema(&n.type_id))
+        .and_then(|s| s.param_schema(param))
+    {
+        Some(ParamSchema {
+            kind: ParamKind::File { extensions, .. },
+            ..
+        }) => extensions.clone(),
+        _ => return false,
+    };
+    let Some(dir) = project_dir(app) else {
+        app.core.status = "Save the project first: a chosen file is copied into its folder.".into();
+        return false;
+    };
+    app.core.notices.clear(BROWSE_NOTICE);
+    app.inspector.browse = Some(Browse {
+        node,
+        param: param.to_string(),
+        stage: Stage::Copying(Job::spawn("tir-copy-file", move |_| {
+            files::project_relative(&dir, &picked, &extensions)
+        })),
+    });
+    true
+}
+
+/// The folder a chosen or dropped file is copied into: the project's, or the staging folder
+/// of a project not saved yet.
+pub(crate) fn project_dir(app: &TirApp) -> Option<PathBuf> {
+    app.core
+        .project
+        .dir
+        .clone()
+        .or_else(|| app.presets.staging_dir(app.core.load_count))
 }
 
 /// The notice a file that could not be brought in leaves.

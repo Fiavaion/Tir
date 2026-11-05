@@ -33,6 +33,25 @@ pub(crate) fn draw_cursor(
         egui::Stroke::new(3.0, egui::Color32::from_black_alpha(160)),
     ));
     painter.add(egui::Shape::line(outer, egui::Stroke::new(1.5, c)));
+    // Erase and Smooth say so at the centre, so Shift's erasing is seen before the press.
+    if brush.mode != StrokeMode::Paint
+        && let Some(p) = screen_point(
+            view.camera,
+            view.rect,
+            Vec3::new(centre.x, surface.height_at(centre.x, centre.z), centre.z),
+        )
+    {
+        let font = egui::FontId::proportional(13.0);
+        let text = brush.mode.label();
+        painter.text(
+            p + egui::vec2(1.0, 1.0),
+            egui::Align2::CENTER_CENTER,
+            text,
+            font.clone(),
+            egui::Color32::from_black_alpha(200),
+        );
+        painter.text(p, egui::Align2::CENTER_CENTER, text, font, c);
+    }
     if brush.hardness > 0.05 {
         painter.add(egui::Shape::dashed_line(
             &ring(brush.radius_m * brush.hardness),
@@ -67,6 +86,9 @@ pub(crate) fn standard_hint(ui: &mut egui::Ui, core: &Core, rect: Rect) {
     }
 }
 
+/// What the brush's help line says when nothing refuses it.
+pub(crate) const BRUSH_HELP: &str = "Drag on the terrain to paint. Hold Shift to erase, [ and ] change the size, Alt + drag turns the view, Esc stops painting.";
+
 /// The brush's tools and settings, drawn over the viewport while a Paint Mask is selected.
 pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core, node: NodeId) {
     let Some(n) = core.project.graph.nodes.get(&node) else {
@@ -80,6 +102,9 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
     let colour = overlay_colour(&core.project.graph, node);
     let refusal = crate::tool_ui::refusal(core, node);
     let locked = refusal.is_some();
+    let painted = !strokes_of(&core.project.graph, node).is_empty();
+    let shift = ui.input(|i| i.modifiers.shift);
+    let now = state.tool_now(shift);
     let mut brush = brush_settings(core, node);
     let before = brush;
     ui.horizontal(|ui| {
@@ -89,16 +114,30 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
         ui.separator();
         for m in StrokeMode::ALL {
             if ui
-                .selectable_label(state.tool == m, m.label())
+                .selectable_label(now == m, m.label())
                 .on_hover_text(match m {
-                    StrokeMode::Paint => "Paint the mask white where you drag.",
-                    StrokeMode::Erase => "Take paint away where you drag.",
-                    StrokeMode::Smooth => "Soften the mask's edges where you drag.",
+                    StrokeMode::Paint => "Paint the mask white where you drag. Key: B",
+                    StrokeMode::Erase => {
+                        "Take paint away where you drag (or hold Shift while painting). Key: E"
+                    }
+                    StrokeMode::Smooth => "Soften the mask's edges where you drag. Key: S",
                 })
                 .clicked()
             {
                 state.tool = m;
             }
+        }
+        ui.separator();
+        if ui
+            .button("Done")
+            .on_hover_text(
+                "Stop painting (Esc). Right-click the node and choose Paint to carry on.",
+            )
+            .clicked()
+        {
+            core.tool_put_away = Some(node);
+            state.confirm_clear = false;
+            core.status = STOPPED_PAINTING.into();
         }
     });
     ui.horizontal(|ui| {
@@ -110,15 +149,23 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
                 )
                 .logarithmic(true)
                 .suffix(" m")
-                .text("Radius"),
+                .text("Size"),
             )
-            .on_hover_text("How wide the brush is.");
+            .on_hover_text("The brush's radius on the ground. Keys: [ smaller, ] larger.");
             ui.add(egui::Slider::new(&mut brush.strength, 0.0..=1.0).text("Strength"))
                 .on_hover_text("How much one stroke paints, erases or smooths.");
-            ui.add(egui::Slider::new(&mut brush.hardness, 0.0..=0.99).text("Hardness"))
-                .on_hover_text("How much of the brush is solid before its edge starts to fade.");
+            // Softness is the share of the radius that fades out: the brush's hardness turned
+            // round, written back only when the slider moves.
+            let mut soft = 1.0 - brush.hardness;
+            if ui
+                .add(egui::Slider::new(&mut soft, 0.01..=1.0).text("Softness"))
+                .on_hover_text("How gently the brush's edge fades: 0 is a sharp edge, 1 fades from the centre.")
+                .changed()
+            {
+                brush.hardness = (1.0 - soft).clamp(0.0, 0.99);
+            }
             egui::ComboBox::from_id_salt(("brush-edge", node))
-                .selected_text(format!("Edge: {}", brush.falloff.label()))
+                .selected_text(format!("Fade: {}", brush.falloff.label()))
                 .show_ui(ui, |ui| {
                     for f in Falloff::ALL {
                         ui.selectable_value(&mut brush.falloff, f, f.label());
@@ -129,13 +176,30 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
     if brush != before {
         set_brush_settings(core, node, brush);
     }
+    ui.horizontal(|ui| {
+        if state.confirm_clear {
+            ui.label("Wipe everything painted on this layer?");
+            if ui.button("Clear").clicked() {
+                state.confirm_clear = false;
+                clear_strokes(core, node);
+            }
+            if ui.button("Keep").clicked() {
+                state.confirm_clear = false;
+            }
+        } else if ui
+            .add_enabled(!locked && painted, egui::Button::new("Clear…"))
+            .on_hover_text(
+                "Wipe everything painted on this layer (asks first; Undo brings it back).",
+            )
+            .on_disabled_hover_text(refusal.unwrap_or("Nothing is painted yet."))
+            .clicked()
+        {
+            state.confirm_clear = true;
+        }
+    });
     ui.label(
-        egui::RichText::new(
-            refusal.unwrap_or(
-                "Drag on the terrain to paint. Alt + drag orbits; Esc cancels a stroke.",
-            ),
-        )
-        .small()
-        .weak(),
+        egui::RichText::new(refusal.unwrap_or(BRUSH_HELP))
+            .small()
+            .weak(),
     );
 }

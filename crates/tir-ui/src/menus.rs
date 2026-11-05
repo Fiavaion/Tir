@@ -74,6 +74,8 @@ pub(crate) fn node_menu(
     let changed = schema.map_or(0, |s| actions::changed_count(node, s));
     let fits = clip.settings_fit(&node.type_id);
     let mask_view = crate::masks_ui::node_mask_overlay(g, &core.registry, Some(id)).is_some();
+    let paint_mask = node.type_id == tir_nodes::paint::PAINT_MASK;
+    let paints_over = actions::mask_output(g, &core.registry, id).is_some();
     let mode = core.mode;
     let solo = core.solo == Some(id);
     let mut out = None;
@@ -116,6 +118,18 @@ pub(crate) fn node_menu(
     }
     if mask_view {
         entry(ui, o, true, "Show mask", "", Command::ShowMask(id));
+    }
+    if paint_mask {
+        entry(ui, o, editing, "Paint this…", replay, Command::Paint(id));
+    } else if paints_over {
+        entry(
+            ui,
+            o,
+            editing,
+            "Paint over this…",
+            replay,
+            Command::PaintOver(id),
+        );
     }
     if let Some(c) = play_here_entry(ui, id) {
         *o = Some(c);

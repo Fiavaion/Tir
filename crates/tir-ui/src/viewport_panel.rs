@@ -77,6 +77,9 @@ impl TirApp {
             self.play_hud(ui, resp.rect);
             return;
         }
+        // A picture dropped anywhere on the window becomes an Image In node.
+        self.take_dropped_pictures(ui.ctx());
+        self.drop_hint(ui, resp.rect);
         match (brush, path) {
             (Some(n), _) => self.brush_frame(ui, n, &resp, cooked),
             (None, Some(n)) => self.path_frame(ui, n, &resp),
@@ -113,9 +116,9 @@ impl TirApp {
             now: ui.input(|i| i.time),
         };
         let out = self.paint.input(&mut self.core, node, resp, &view);
-        let alt = ui.input(|i| i.modifiers.alt);
+        let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
         if let Some(centre) = self.paint.hover.filter(|_| !alt) {
-            let brush = paint_ui::brush_of(&self.core, node, self.paint.tool);
+            let brush = paint_ui::brush_of(&self.core, node, self.paint.tool_now(shift));
             let colour = paint_ui::overlay_colour(&self.core.project.graph, node);
             paint_ui::draw_cursor(&ui.painter_at(resp.rect), &view, centre, &brush, colour);
         }

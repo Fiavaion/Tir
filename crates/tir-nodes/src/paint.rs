@@ -54,7 +54,7 @@ node!(
         PAINT_MASK,
         "Paint Mask",
         "Masks",
-        "A mask you paint onto the terrain with a brush: select this node, then paint in the viewport."
+        "A mask you paint onto the terrain with a brush: right-click it and choose Paint, then drag on the terrain. Wire a mask or picture into Base to paint over it."
     )
     .synonyms(&[
         "paint",
@@ -63,8 +63,11 @@ node!(
         "hand painted",
         "stencil",
         "selection",
-        "layer"
+        "layer",
+        "draw mask",
+        "hand drawn"
     ])
+    .input(PinSchema::optional("base", DataKind::Mask))
     .output(PinSchema::new("mask", DataKind::Mask))
     .param(ParamSchema::strokes(
         tir_core::action::STROKES_PARAM,
@@ -96,8 +99,14 @@ node!(
             .get(tir_core::action::STROKES_PARAM)
             .and_then(ParamValue::strokes)
             .map_or(&[][..], |l| l.0.as_slice());
-        let f = rasterise_cancellable(strokes, ctx.w, ctx.h, ctx.extent, ctx.cancel)?;
-        Ok(vec![mask(f)])
+        let start = match inputs.first().and_then(Option::as_ref).and_then(Value::field) {
+            Some(b) => Field {
+                extent: ctx.extent,
+                ..fit(ctx, b).map(|v| v.clamp(0.0, 1.0))
+            },
+            None => Field::new(ctx.w, ctx.h, ctx.extent),
+        };
+        Ok(vec![mask(rasterise_over(start, strokes, ctx.cancel)?)])
     }
 );
 
@@ -115,7 +124,16 @@ pub fn rasterise_cancellable(
     extent: Extent,
     cancel: &CancelToken,
 ) -> Result<Field, CookError> {
-    let mut f = Field::new(w, h, extent);
+    rasterise_over(Field::new(w, h, extent), strokes, cancel)
+}
+
+/// Apply `strokes` in order over `base` (the mask wired into Base, or black), checking
+/// `cancel` between strokes.
+pub fn rasterise_over(
+    mut f: Field,
+    strokes: &[Stroke],
+    cancel: &CancelToken,
+) -> Result<Field, CookError> {
     for s in strokes {
         cancel.check()?;
         apply_stroke(&mut f, s);
@@ -974,5 +992,47 @@ mod tests {
         let b = imp.cook(&ctx, &[], &p).unwrap();
         assert_eq!(bits(a[0].field().unwrap()), bits(b[0].field().unwrap()));
         assert_eq!(layer_colour(&p), PAINT_COLOURS[0].1);
+    }
+
+    #[test]
+    fn strokes_paint_and_erase_over_a_wired_base_and_unwired_is_unchanged() {
+        use tir_core::CancelToken;
+        let e = Extent::square(1000.0);
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 50,
+            h: 50,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let strokes = vec![
+            brush(StrokeMode::Paint, 100.0, &[[200.0, 200.0]]),
+            brush(StrokeMode::Erase, 100.0, &[[800.0, 800.0]]),
+        ];
+        let mut p = PaintMask.schema().default_params();
+        p.insert(
+            tir_core::action::STROKES_PARAM.into(),
+            ParamValue::Strokes(StrokeList(Arc::new(strokes.clone()))),
+        );
+        // Unwired (or no input at all): the strokes over black, as before.
+        let plain = rasterise(&strokes, 50, 50, e);
+        for inputs in [vec![], vec![None]] {
+            let out = PaintMask.cook(&ctx, &inputs, &p).unwrap();
+            assert_eq!(bits(out[0].field().unwrap()), bits(&plain));
+        }
+        // Over a half-grey base: painted white at one corner, erased at the other, the base
+        // left alone between.
+        let base = Value::Mask(Arc::new(Field::from_fn(50, 50, e, |_, _| 0.5)));
+        let out = PaintMask.cook(&ctx, &[Some(base)], &p).unwrap();
+        let f = out[0].field().unwrap();
+        assert_eq!(f.sample_world(200.0, 200.0), 1.0);
+        assert!(f.sample_world(800.0, 800.0) < 0.01);
+        assert_eq!(f.sample_world(500.0, 500.0), 0.5);
+        // A height wired in is clamped to 0..1.
+        let tall = Value::Height(Arc::new(Field::from_fn(50, 50, e, |_, _| 300.0)));
+        let out = PaintMask.cook(&ctx, &[Some(tall)], &p).unwrap();
+        assert_eq!(out[0].field().unwrap().sample_world(500.0, 500.0), 1.0);
     }
 }

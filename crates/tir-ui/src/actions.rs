@@ -25,6 +25,10 @@ pub(crate) enum Command {
     ShowMask(NodeId),
     /// Walk this node's result at eye level from the map centre.
     PlayHere(NodeId),
+    /// Select this Paint Mask and take up its brush in the viewport.
+    Paint(NodeId),
+    /// Add a Paint Mask with this node's mask wired into its Base, and take up its brush.
+    PaintOver(NodeId),
     Duplicate(NodeId),
     CopyNodes(Vec<NodeId>),
     /// Paste the copied nodes with their top-left corner at this canvas point.
@@ -190,6 +194,52 @@ pub(crate) fn paste_settings_action(
         label: "Paste settings".into(),
         actions,
     }))
+}
+
+/// The node `n` can be painted over from: its first Mask output.
+pub(crate) fn mask_output(g: &Graph, reg: &Registry, n: NodeId) -> Option<usize> {
+    let node = g.nodes.get(&n)?;
+    reg.schema(&node.type_id)?
+        .outputs
+        .iter()
+        .position(|o| o.kind == tir_core::DataKind::Mask)
+}
+
+/// A Paint Mask beside `n` with `n`'s first Mask output wired into its Base (inside the group
+/// being looked inside), as one undo step, and the new node's id.
+pub(crate) fn paint_over_action(
+    g: &Graph,
+    reg: &Registry,
+    view: Option<GroupId>,
+    n: NodeId,
+) -> Result<(Action, NodeId), String> {
+    use tir_nodes::paint::PAINT_MASK;
+    let node = g.nodes.get(&n).ok_or("That node is gone.")?;
+    let pin = mask_output(g, reg, n).ok_or("This node makes no mask to paint over.")?;
+    let schema = reg.schema(PAINT_MASK).ok_or("Unknown node type.")?;
+    let id = NodeId(g.next_id);
+    let paint = Node {
+        id,
+        type_id: PAINT_MASK.into(),
+        params: schema.default_params(),
+        pos: [node.pos[0] + 260.0, node.pos[1]],
+        bypass: false,
+        note: String::new(),
+        locked: false,
+        frozen: false,
+    };
+    let wire = Wire {
+        from: tir_core::PinRef {
+            node: n,
+            pin: u16::try_from(pin).map_err(|_| "That output is out of range.")?,
+        },
+        to: tir_core::PinRef { node: id, pin: 0 },
+    };
+    let add = Action::Group {
+        label: "Paint over".into(),
+        actions: vec![Action::AddNode { node: paint }, Action::Connect { wire }],
+    };
+    Ok((groups_ui::place_in_view(g, add, view)?, id))
 }
 
 /// How far a duplicate or a second paste lands from the original, in canvas points.
@@ -455,6 +505,23 @@ pub(crate) fn run(app: &mut TirApp, cmd: Command) {
                     old,
                     new: !old,
                 });
+            }
+        }),
+        Command::Paint(n) => edit(app, &|app| {
+            app.canvas.selected_group = None;
+            crate::paint_ui::start(&mut app.core, &mut app.paint, n);
+        }),
+        Command::PaintOver(n) => edit(app, &|app| {
+            let reg = app.core.registry.clone();
+            match paint_over_action(app.core.graph(), &reg, view, n) {
+                Ok((a, id)) => {
+                    apply_alone(&mut app.core, a);
+                    if app.core.graph().nodes.contains_key(&id) {
+                        app.canvas.selected_group = None;
+                        crate::paint_ui::start(&mut app.core, &mut app.paint, id);
+                    }
+                }
+                Err(e) => app.core.status = e,
             }
         }),
         Command::ShowMask(n) => {
@@ -779,5 +846,31 @@ mod tests {
             ParamValue::Enum("C".into()),
         ));
         assert_eq!(pasted(&e, &clip), None, "not one of its options");
+    }
+
+    #[test]
+    fn paint_over_adds_a_wired_paint_mask_as_one_step() {
+        let mut c = core();
+        let img = c.add_node("image_in", [100.0, 40.0]).unwrap();
+        let plane = c.add_node("plane", [0.0, 0.0]).unwrap();
+        let reg = c.registry.clone();
+        // Image In's Mask is its second output; a Plane makes no mask.
+        assert_eq!(mask_output(c.graph(), &reg, img), Some(1));
+        assert!(paint_over_action(c.graph(), &reg, None, plane).is_err());
+        let count = |c: &Core| (c.graph().nodes.len(), c.graph().wires.len());
+        let before = count(&c);
+        let (a, id) = paint_over_action(c.graph(), &reg, None, img).unwrap();
+        apply_alone(&mut c, a);
+        assert_eq!(count(&c), (before.0 + 1, before.1 + 1));
+        let paint = &c.graph().nodes[&id];
+        assert_eq!(paint.type_id, tir_nodes::paint::PAINT_MASK);
+        assert_eq!(paint.pos, [360.0, 40.0]);
+        let w = *c.graph().wires.iter().next().unwrap();
+        assert_eq!(
+            (w.from.node, w.from.pin, w.to.node, w.to.pin),
+            (img, 1, id, 0)
+        );
+        c.undo();
+        assert_eq!(count(&c), before, "one undo step");
     }
 }
