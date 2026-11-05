@@ -179,6 +179,13 @@ fn push_summary(rep: &tir_cli::PushReport) -> String {
             rep.splines.len()
         ));
     }
+    if !rep.foliage_layers.is_empty() {
+        s.push_str(&format!(
+            "\n{} foliage instances in {} layer(s)",
+            rep.foliage_instances,
+            rep.foliage_layers.len()
+        ));
+    }
     for w in &rep.warnings {
         s.push_str("\n⚠ ");
         s.push_str(w);
@@ -605,6 +612,8 @@ mod tests {
             layers: vec![],
             splines: vec!["Ridge Road".into()],
             warnings: vec!["Layer Rock: the colour texture was left out.".into()],
+            foliage_layers: vec![],
+            foliage_instances: 0,
         };
         let s = push_summary(&rep);
         assert!(
@@ -743,6 +752,8 @@ mod tests {
             layers: vec![],
             splines: vec![],
             warnings: vec![],
+            foliage_layers: vec![],
+            foliage_instances: 0,
         };
         finish_push(&mut app, Ok(rep), 4, 20.0);
         assert!(app.core.notices.get(PUSH_NOTICE).is_none());

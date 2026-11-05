@@ -20,7 +20,7 @@ Assert-Ue
 
 if (-not $Scene) { $Scene = Join-Path $Root 'scenes\river-gorge.tir' }
 $out = if ($env:TIR_E2E_OUT) { $env:TIR_E2E_OUT } else { Join-Path $Root 'ue-test\material-e2e' }
-Remove-Safe $out, (Join-Path $Spike 'Content')
+Remove-Safe $out, $script:UeContent
 New-Item -ItemType Directory -Force $out | Out-Null
 $env:TIR_E2E_OUT = $out
 if (-not $env:TIR_E2E_SUN) { $env:TIR_E2E_SUN = '1' }
@@ -69,6 +69,6 @@ try {
     if (Test-Crash @("$out\ue.log")) { Write-Host "FAILED: the editor asserted or crashed (log: $out\ue.log)"; $ok = $false }
     $code = if ($ok) { 0 } else { 1 }
 } finally {
-    Remove-Safe (Join-Path $Spike 'Content')
+    Remove-Safe $script:UeContent
 }
 exit $code

@@ -27,7 +27,10 @@
 #include "Subsystems/EditorActorSubsystem.h"
 #include "Subsystems/UnrealEditorSubsystem.h"
 #include "TextureResource.h"
-#include "TirPython.h"
+#include "TirEditorUtil.h"
+#include "TirMaterials.h"
+#include "TirSplines.h"
+#include "TirFoliageImporter.h"
 #include "UObject/Package.h"
 
 namespace TirBridge
@@ -38,9 +41,6 @@ namespace TirBridge
 	static const TCHAR* PatchTexDir = TEXT("/Game/Tir/Patches");
 	static const TCHAR* SizeTag = TEXT("TirSizeInUnreal=");
 	static const TCHAR* ScaleTag = TEXT("TirScaleAtPush=");
-	// tir_import.MIN_SCALE / MAX_SCALE: the "Size in Unreal" factors Tír sends, with float32 rounding allowed.
-	static constexpr double MinScale = 0.01 * (1.0 - 1e-6);
-	static constexpr double MaxScale = 10.0 * (1.0 + 1e-6);
 	// How long a push waits for one patch texture to build before going ahead with a warning.
 	static constexpr double TextureWaitSeconds = 120.0;
 	static constexpr int32 ExportAttempts = 4;
@@ -48,51 +48,8 @@ namespace TirBridge
 
 	static const TCHAR* RescaledWarning = TEXT("The landscape was rescaled in Unreal after sending, so Tír's height patch no longer "
 		"lines up with it; send again from Tír to fix it.");
-
-	/** Python's repr() of a list of text, for log lines and messages that quote one. */
-	static FString PyList(const TArray<FString>& Items)
-	{
-		TArray<FString> Quoted;
-		for (const FString& Item : Items)
-		{
-			Quoted.Add(TEXT("'") + Item + TEXT("'"));
-		}
-		return TEXT("[") + FString::Join(Quoted, TEXT(", ")) + TEXT("]");
-	}
-
-	static UWorld* EditorWorld()
-	{
-		return GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
-	}
-
-	static void FinishCompiling()
-	{
-		FAssetCompilingManager::Get().FinishAllCompilation();
-	}
-
-	static void SaveAsset(UObject* Asset, bool bSave, FRunLog& Log)
-	{
-		if (!bSave || !Asset)
-		{
-			return;
-		}
-		// Only Tír's own assets under /Game/Tir are ever saved here.
-		if (!Asset->GetPathName().StartsWith(TEXT("/Game/Tir/")) || !UEditorAssetLibrary::SaveLoadedAsset(Asset, false))
-		{
-			Log.Add(FString::Printf(TEXT("STEP FAILED: save %s"), *Asset->GetPathName()));
-		}
-	}
-
 	// ------------------------------------------------------------------------------------------- the sidecar
 
-	struct FPushLayer
-	{
-		FString Name;
-		FString File;
-		bool bWeightBlend = true;
-	};
-
-	/** The sidecar as Unreal builds it (tir_import.world_meta): a push at "Size in Unreal" s scaled by s. */
 	struct FMeta
 	{
 		double SizeM[2] = {0, 0};
@@ -105,6 +62,8 @@ namespace TirBridge
 		TArray<FPushLayer> Layers;
 		bool bHasSizeInUnreal = false;
 		double SizeInUnreal = 1.0;
+		/** The sidecar's `ue` block as sent (material, paths, spline_meshes are read from it). */
+		TSharedPtr<FJsonObject> Ue;
 	};
 
 	static bool Number(const TSharedPtr<FJsonValue>& V, const FString& What, double& Out, FString& Error)
@@ -163,6 +122,7 @@ namespace TirBridge
 			return false;
 		}
 		M.Vertices = static_cast<int32>(Vertices);
+		M.Ue = *Ue;
 		(*Ue)->TryGetStringField(TEXT("edit_layer"), M.EditLayer);
 		const TArray<TSharedPtr<FJsonValue>>* Layers = nullptr;
 		if ((*Ue)->TryGetArrayField(TEXT("layers"), Layers))
@@ -271,14 +231,6 @@ namespace TirBridge
 		const FVector S = Land->GetActorScale3D();
 		Qx = FMath::Max(1, FMath::RoundToInt32(Extent.X * 2.0 / S.X));
 		Qy = FMath::Max(1, FMath::RoundToInt32(Extent.Y * 2.0 / S.Y));
-	}
-
-	/** Where the landscape's vertices start (cm): the bounds corner, not the actor location. */
-	static FVector2D TerrainCorner(const ALandscape* Land)
-	{
-		FVector Origin, Extent;
-		Land->GetActorBounds(false, Origin, Extent);
-		return FVector2D(Origin.X - Extent.X, Origin.Y - Extent.Y);
 	}
 
 	static TArray<FString> FitLandscape(ALandscape* Land, const FMeta& M, FRunLog& Log)
@@ -420,7 +372,7 @@ namespace TirBridge
 			return nullptr;
 		}
 		PatchTextureSettings(Tex, Log);
-		SaveAsset(Tex, bSave, Log);
+		SaveTirAsset(Tex, bSave, Log);
 		return Tex;
 	}
 
@@ -502,57 +454,11 @@ namespace TirBridge
 				Info->SetBlendMethod(L.bWeightBlend ? ELandscapeTargetLayerBlendMethod::FinalWeightBlending : ELandscapeTargetLayerBlendMethod::None, false);
 				if (Missing.Contains(L.Name))
 				{
-					SaveAsset(Info, bSave, Log);
+					SaveTirAsset(Info, bSave, Log);
 				}
 			}
 		}
 		return true;
-	}
-
-	/**
-	 * The material the landscape should carry (tir_import.choose_material, run through tir_plugin_glue.py so the
-	 * material assets are the Python bridge's own). Without Python the landscape keeps its material.
-	 */
-	static UMaterialInterface* ChooseMaterial(ALandscape* Land, const FImportOptions& O, const FString& PushFolder, TArray<FString>& Warnings,
-		FRunLog& Log)
-	{
-		TSharedPtr<FJsonObject> Result;
-		FString Error;
-		const bool bOk = CallGlue(TEXT("choose_material"), {O.LayerFolder, Land->GetPathName(), O.Sidecar, PushFolder}, O.bSaveAssets, Result, Error);
-		if (Result.IsValid())
-		{
-			const TArray<TSharedPtr<FJsonValue>>* Lines = nullptr;
-			if (Result->TryGetArrayField(TEXT("log"), Lines))
-			{
-				for (const TSharedPtr<FJsonValue>& L : *Lines)
-				{
-					FString Line = L->AsString();
-					Line.RemoveFromStart(TEXT("[tir] "));
-					Log.Add(TEXT("python: ") + Line);
-				}
-			}
-		}
-		if (!bOk)
-		{
-			UMaterialInterface* Current = Land->GetLandscapeMaterial();
-			Warnings.Add(FString::Printf(TEXT("the landscape material was not set (%s); the landscape keeps %s"), *Error,
-				Current ? *Current->GetName() : TEXT("no material")));
-			return Current;
-		}
-		const TArray<TSharedPtr<FJsonValue>>* W = nullptr;
-		if (Result->TryGetArrayField(TEXT("warnings"), W))
-		{
-			for (const TSharedPtr<FJsonValue>& V : *W)
-			{
-				Warnings.Add(V->AsString());
-			}
-		}
-		FString Path;
-		if (!Result->TryGetStringField(TEXT("material"), Path) || Path.IsEmpty())
-		{
-			return nullptr;
-		}
-		return LoadObject<UMaterialInterface>(nullptr, *Path);
 	}
 
 	/** Paint layers as weight patches on Tír's texture patch (tir_import.apply_layers). */
@@ -583,7 +489,7 @@ namespace TirBridge
 		{
 			return false;
 		}
-		UMaterialInterface* Material = ChooseMaterial(Land, O, PushFolder, Warnings, Log);
+		UMaterialInterface* Material = ChooseLandscapeMaterial(Land, M.Ue, M.Layers, PushFolder, O.bSaveAssets, Warnings, Log);
 		for (const TPair<FString, ULandscapeLayerInfoObject*>& Pair : Infos)
 		{
 			const FName Name(*Pair.Key);
@@ -604,7 +510,10 @@ namespace TirBridge
 		}
 		// Setting the material runs the landscape's post-edit-change, which registers the target layers. (What
 		// EditorSetLandscapeMaterial does; that function is not exported from the Landscape module.)
-		Land->LandscapeMaterial = Material;
+		if (Material)
+		{
+			Land->LandscapeMaterial = Material;
+		}
 		FPropertyChangedEvent MaterialChanged(FindFieldChecked<FProperty>(ALandscapeProxy::StaticClass(), TEXT("LandscapeMaterial")));
 		Land->PostEditChangeProperty(MaterialChanged);
 		TArray<FString> Lost;
@@ -788,18 +697,30 @@ namespace TirBridge
 
 	// ------------------------------------------------------------------------------------------- one push
 
-	static TArray<FString> JsonStrings(const TSharedPtr<FJsonObject>& O, const TCHAR* Field)
+	/** The push's foliage bundle as PCG point data and graphs (FTirPcgFoliageImporter); its layers go into the ack. */
+	static void ImportFoliage(ALandscape* Land, const FImportOptions& O, FImportResult& R, FRunLog& Log)
 	{
-		TArray<FString> Out;
-		const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
-		if (O.IsValid() && O->TryGetArrayField(Field, A))
+		bool bMissing = false;
+		FString Error;
+		const TSharedPtr<FJsonObject> Manifest = ReadJsonObject(O.FoliageManifest, bMissing, Error);
+		if (!Manifest.IsValid())
 		{
-			for (const TSharedPtr<FJsonValue>& V : *A)
-			{
-				Out.Add(V->AsString());
-			}
+			R.Warnings.Add(FString::Printf(TEXT("foliage was not placed: %s"), bMissing ? TEXT("foliage.json is missing from the push") : *Error));
+			return;
 		}
-		return Out;
+		FTirFoliageRequest Request;
+		Request.Landscape = Land;
+		Request.BundleFolder = FPaths::GetPath(O.FoliageManifest);
+		Request.Manifest = Manifest;
+		Request.bSaveAssets = O.bSaveAssets;
+		FTirPcgFoliageImporter Importer;
+		const FTirFoliageResult Result = Importer.Import(Request, Log);
+		R.Foliage = Result.Layers;
+		R.Warnings.Append(Result.Warnings);
+		if (Result.bOk)
+		{
+			R.Message += FString::Printf(TEXT("; %lld foliage instance(s) in %d layer(s) through PCG"), Result.Instances, Result.Layers.Num());
+		}
 	}
 
 	FImportResult ImportPush(const FImportOptions& O, FRunLog& Log)
@@ -882,26 +803,15 @@ namespace TirBridge
 		}
 		if (R.bOk)
 		{
-			// Drawn paths as Landscape Splines, by tir_import.apply_splines (T3D import), as the Python bridge does.
-			TSharedPtr<FJsonObject> Result;
-			FString GlueError;
-			if (CallGlue(TEXT("apply_splines"), {O.LayerFolder, Land->GetPathName(), O.Sidecar, PushFolder}, O.bSaveAssets, Result, GlueError))
-			{
-				R.Splines = JsonStrings(Result, TEXT("splines"));
-				R.Warnings.Append(JsonStrings(Result, TEXT("warnings")));
-			}
-			else
-			{
-				R.Warnings.Add(FString::Printf(TEXT("drawn paths were not sent as splines (%s)"), *GlueError));
-			}
-			for (FString Line : JsonStrings(Result, TEXT("log")))
-			{
-				Line.RemoveFromStart(TEXT("[tir] "));
-				Log.Add(TEXT("python: ") + Line);
-			}
+			// Drawn paths as Landscape Splines (tir_import.apply_splines: one T3D level import, guides only).
+			R.Splines = ApplySplines(Land, M.Ue, M.SizeInUnreal, PushFolder, R.Warnings, Log);
 			if (!R.Splines.IsEmpty())
 			{
 				R.Message += FString::Printf(TEXT("; %d drawn path(s) as Landscape Splines (guides only)"), R.Splines.Num());
+			}
+			if (!O.FoliageManifest.IsEmpty())
+			{
+				ImportFoliage(Land, O, R, Log);
 			}
 		}
 		R.Layers = EditLayerNames(Land);

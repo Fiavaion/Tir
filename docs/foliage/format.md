@@ -133,9 +133,11 @@ Z_cm = z_m * 100 * scale
 Z is absolute because the import sets the landscape's Z location (`location_z_cm`) so that
 heights in metres map straight to world centimetres.
 
-Tír's yaw is counter-clockwise from +x. Unreal's yaw is clockwise seen from above when +Y is
-Tír's +y, so use `Yaw = -yaw_deg`. Check this against the heightmap's orientation in the first
-plugin test.
+Use `Yaw = +yaw_deg` (confirmed by `scripts/ue-plugin-test.ps1`, 5 Nov 2026). Tír's yaw turns +x towards +y;
+Unreal's yaw turns +X towards +Y (`FRotator(0, 90, 0)` faces +Y), and the mapping above takes x to X and y to Y
+without a flip, so the angle carries over unchanged. The test checks it on a real push: sampled instances sit on
+the landscape's ground (median 0.1 m off, against 35 m for the same instances mirrored north-south), and each
+instance's forward axis matches Tír's direction through the mapping (`-yaw_deg` does not).
 
 ## How the instances were placed (for a matching re-scatter)
 

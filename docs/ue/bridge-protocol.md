@@ -3,7 +3,7 @@
 Version 2 (`tir_ue::PROTOCOL_VERSION`, `PROTOCOL_VERSION` in `tir_bridge.py`, `TirBridge::ProtocolVersion` in the
 editor plugin). Code: `crates/tir-ue/src/bridge.rs`. Any other reader or writer (the C++ editor plugin in
 `unreal/TirBridge`) follows this document. A field is added, removed or changes
-meaning only with a version bump; readers accept every version they know and refuse a newer one with a message.
+meaning only with a version bump, except an optional field that a reader which does not know it can ignore without misreading the rest (such as `foliage`); readers accept every version they know and refuse a newer one with a message.
 
 Version 1 is the original format: no `version` field, no `landscape`. Version 2 manifests still carry every version 1
 field, so old readers keep working; a version 1 manifest (`version` absent, read as 0) is accepted by version 2 readers.
@@ -29,10 +29,11 @@ The sequence number is one past the highest of `latest.json`, the `push-<n>` fol
 | `time` | integer | Unix seconds. |
 | `paint_layers` | text[] | Paint layers sent. |
 | `landscape` | text, optional | Landscape actor to write to, matched against the actor name, then the label. Absent: the only landscape in the level; with several, the first, plus a warning in the ack. An unknown name is an error ack listing the landscapes that exist. |
+| `foliage` | text, optional | The push's foliage bundle (`foliage.json`, [format](../foliage/format.md)), relative like `sidecar` and untrusted the same way. Written when the project has a Foliage Scatter. The editor plugin places it through PCG; `tir_bridge.py` ignores it and says so in the ack's warnings. |
 
 ## ack.json (written by the editor, tmp + rename)
 
-`seq`, `ok`, `message`, `warnings[]`, `layers[]`, `paint_layers[]`, `splines[]`, `time`, and optional `landscape`
+`seq`, `ok`, `message`, `warnings[]`, `layers[]`, `paint_layers[]`, `splines[]`, `foliage[]` (layers placed; the plugin only), `time`, and optional `landscape`
 (the actor name the push went to; the next pull reads from it). An unreadable `latest.json` gets an ack with
 `seq` 0, `ok` false and the reason, once per distinct error. An unsupported `version` gets an ack with `ok` false.
 
@@ -73,4 +74,4 @@ runs (headless tests) always act. Tír itself does not read or write this file.
 Assets live under `/Game/Tir` (Layers, Patches, Materials, Textures); heights go onto a LandscapeTexturePatch edit layer.
 The push's size factor is kept on the Landscape actor as tags `TirSizeInUnreal=` and `TirScaleAtPush=x,y,z`.
 
-Not in the protocol yet: foliage/PCG density maps.
+Foliage assets (plugin): `/Game/Tir/Foliage` (TirFoliageLayers, Meshes, Points, Graphs, Density); volumes labelled `TirFoliage <layer>`, tagged `TirFoliage:<layer>`.
