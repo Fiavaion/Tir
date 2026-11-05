@@ -350,8 +350,9 @@ node!(
         "erodibility",
         "guide"
     ])
-    // A Mask pin takes a Height too (scaled to 0–1 from its lowest to its highest point).
-    .input(PinSchema::new("guide", DataKind::Mask))
+    // A height is read as a shape (stretched from its lowest to its highest point while
+    // "Stretch guide" is on); a mask wired in is an absolute share of the rate.
+    .input(PinSchema::new("guide", DataKind::Height).and_mask())
     .input(PinSchema::optional("hardness", DataKind::Mask))
     .input(PinSchema::optional("mask", DataKind::Mask))
     .output(PinSchema::new("uplift", DataKind::Height))
@@ -897,6 +898,47 @@ mod tests {
         assert_eq!(coarse_dims(Extent::square(10_000.0), 40.0), (250, 250));
         assert_eq!(coarse_dims(Extent::square(10_000.0), 10.0), (333, 333));
         assert_eq!(coarse_dims(Extent::square(100_000.0), 40.0), (1024, 1024));
+    }
+
+    #[test]
+    fn a_height_guide_rises_as_it_did_through_a_mask_pin() {
+        // The guide was a Mask pin, and a Height wired in arrived scaled to 0–1 over its range.
+        // As a Height pin, "Stretch guide" scales it the same way: the same uplift to the bit.
+        let e = Extent::square(2000.0);
+        let f = crate::noise::Fractal {
+            octaves: 4,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 2,
+        };
+        let guide = Field::from_fn(48, 48, e, |x, y| {
+            900.0 + 700.0 * f.fbm(x as f32 / 9.0, y as f32 / 9.0)
+        });
+        let new = cook(
+            &Uplift,
+            48,
+            e,
+            &[Some(Value::Height(guide.clone().into())), None, None],
+            &[("rate", 1300.0)],
+        );
+        let old = cook(
+            &Uplift,
+            48,
+            e,
+            &[Some(Value::Mask(guide.normalised().into())), None, None],
+            &[("rate", 1300.0)],
+        );
+        let bits = |v: &Value| -> Vec<u32> {
+            v.field()
+                .unwrap()
+                .data
+                .iter()
+                .map(|x| x.to_bits())
+                .collect()
+        };
+        assert_eq!(bits(&new[0]), bits(&old[0]));
+        assert!(Uplift.schema().inputs[0].accepts(DataKind::Height));
+        assert!(Uplift.schema().inputs[0].accepts(DataKind::Mask));
     }
 
     #[test]

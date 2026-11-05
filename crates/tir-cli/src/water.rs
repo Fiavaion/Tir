@@ -20,7 +20,8 @@
 //! - deepest cut: how far below the ground the Rivers node was given the drawn ground lies on
 //!   a course (a gorge through a rim),
 //! - perched: course cells more than [`PERCHED_M`] above the lowest drawn ground within
-//!   [`FLOOR_REACH_M`] across the course (a river running along a valley side, not its floor),
+//!   [`FLOOR_REACH_M`] across the course, the river's own course further down left out (a
+//!   river running along a valley side, not its floor),
 //! - sea above level: when the drawn water is a Sea's, wet cells standing above the Sea's level
 //!   that are neither river water nor a pool cut off beside a river (`sea_holes`): the sea
 //!   lifted off its own level.
@@ -273,13 +274,40 @@ fn courses(
         rep.course += 1;
         let (px, py) = (-dy / len, dx / len);
         let (x, y) = ((i % w) as f32, (i / w) as f32);
+        // The river's own course further down, and the cells beside it, are not a floor
+        // beside it: a bend that turns back within reach runs lower by its own fall (a cell
+        // above a hairpin read 30 m perched over its own course 11 steps on).
+        let mut own = std::collections::HashSet::new();
+        let mut c = i;
+        for _ in 0..4 * reach {
+            own.insert(c);
+            let next = r.receiver[c] as usize;
+            if next == c {
+                break;
+            }
+            c = next;
+        }
+        let beside_own = |sx: u32, sy: u32| {
+            (-1i64..=1).any(|dy| {
+                (-1i64..=1).any(|dx| {
+                    let (nx, ny) = (sx as i64 + dx, sy as i64 + dy);
+                    nx >= 0
+                        && ny >= 0
+                        && (nx as u32) < ground.w
+                        && (ny as u32) < ground.h
+                        && own.contains(&(ny as usize * w + nx as usize))
+                })
+            })
+        };
         let mut floor = ground.data[i];
         for t in 1..=reach {
             for side in [-1.0f32, 1.0] {
                 let s = t as f32 * side;
                 let sx = (x + px * s).round().clamp(0.0, ground.w as f32 - 1.0) as u32;
                 let sy = (y + py * s).round().clamp(0.0, ground.h as f32 - 1.0) as u32;
-                floor = floor.min(ground.get(sx, sy));
+                if !beside_own(sx, sy) {
+                    floor = floor.min(ground.get(sx, sy));
+                }
             }
         }
         if ground.data[i] - floor > PERCHED_M {

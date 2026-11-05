@@ -51,7 +51,7 @@ pub(crate) fn derived_pin_label(
         (
             "Mask".into(),
             "Where this group applies: white keeps its result, black keeps the land \
-             underneath. Wire any mask here; a height also works and is scaled to 0–1 first."
+             underneath. Wire any mask here; a height also works, clamped to 0–1 first."
                 .into(),
         )
     } else if !input && grp.exit == Some(p) {

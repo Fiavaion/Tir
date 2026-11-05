@@ -106,7 +106,10 @@ const FLOOR_SIDE: f32 = 0.15;
 /// Wavelength (m) of the patches of steeper and gentler floor that set where a river wanders
 /// across it, and how much the grade varies between them (±share). The gentlest stays steeper
 /// than the pull of the sides ([`FLOOR_SIDE`]), so the floor always falls towards its outlet.
-const FLOOR_WANDER_M: f32 = 1000.0;
+/// Inside one patch the least-weighted courses are straight rays to the outlet: at 1000 m a
+/// river ran ruler-straight across a floor for a kilometre; three octaves from 400 m bend it
+/// every couple of hundred metres.
+const FLOOR_WANDER_M: f32 = 400.0;
 const FLOOR_WANDER: f32 = 0.6;
 /// Seed of the patches at the default node seed.
 const FLOOR_SEED: u32 = 0x666c_6f72;
@@ -167,7 +170,7 @@ pub(crate) fn graded_fill(f: &Field, epsilon: f32, seed: u32) -> (Vec<f32>, Vec<
     let mut cur = f.clone();
     let mut any = vec![false; f.data.len()];
     let wander = crate::noise::Fractal {
-        octaves: 2,
+        octaves: 3,
         lacunarity: 2.0,
         gain: 0.5,
         seed: tir_core::hash::derive_seed(FLOOR_SEED, seed, ROUTING_DEFAULT_SEED),
@@ -493,15 +496,20 @@ pub fn breached_surface_with(
 
 /// [`breached_surface_with`] where water leaves the map only at outlets: the border cells whose
 /// catchment on the surface flooded from the whole border covers at least `min_cells` cells,
-/// and always the one with the largest catchment. The rest of the border drains as the
-/// interior does, into the map and along it to an outlet, as the land beyond the map's edge
-/// would carry it. Returns the surface and which cells are outlets.
+/// always the one with the largest catchment, and, along every `spacing` cells of border with
+/// no outlet, its largest catchment if that covers `spaced_cells` cells. The rest of the border
+/// drains as the interior does, into the map and along it to an outlet, as the land beyond the
+/// map's edge would carry it. Without the spacing, a stream reaching the edge far from an
+/// outlet ran along the border row to it: a ruler-straight channel down the side of the map.
+/// Returns the surface, which cells are outlets and which of those were added for the spacing.
 pub fn breached_surface_outlets(
     f: &Field,
     noise: &DrainageNoise,
     min_cells: f32,
+    spacing: usize,
+    spaced_cells: f32,
     jitter: Option<&crate::simulate::jitter::Jitter>,
-) -> (Field, Vec<bool>) {
+) -> (Field, Vec<bool>, Vec<bool>) {
     let (w, h) = (f.w as usize, f.h as usize);
     let ground = routing_ground(f, noise);
     let (_, parent, order) = flood(&ground, w, h, &noise.pot, None, jitter);
@@ -527,8 +535,35 @@ pub fn breached_surface_outlets(
     if largest.1 != usize::MAX {
         outlet[largest.1] = true;
     }
+    // The border once round, clockwise from the top-left corner, in stretches of `spacing`.
+    let mut rim: Vec<usize> = (0..w).collect();
+    rim.extend((1..h).map(|y| y * w + w - 1));
+    if h > 1 {
+        rim.extend((0..w - 1).rev().map(|x| (h - 1) * w + x));
+    }
+    if w > 1 {
+        rim.extend((1..h - 1).rev().map(|y| y * w));
+    }
+    let mut spaced = vec![false; w * h];
+    for stretch in rim.chunks(spacing.max(1)) {
+        if stretch.iter().any(|&i| outlet[i]) {
+            continue;
+        }
+        // The largest catchment of the stretch, ties to the first.
+        let best = stretch
+            .iter()
+            .copied()
+            .fold(None, |b: Option<usize>, i| match b {
+                Some(j) if cells[j] >= cells[i] => Some(j),
+                _ => Some(i),
+            });
+        if let Some(i) = best.filter(|&i| cells[i] as f32 >= spaced_cells) {
+            outlet[i] = true;
+            spaced[i] = true;
+        }
+    }
     let (out, parent, order) = flood(&ground, w, h, &noise.pot, Some(&outlet), jitter);
-    (carved(f, out, &parent, &order), outlet)
+    (carved(f, out, &parent, &order), outlet, spaced)
 }
 
 /// The ground breached routing floods: `f` with the low relief of `noise` on gentle slopes.
@@ -999,7 +1034,8 @@ pub(crate) mod tests {
             300.0 * fr.fbm(x as f32 / 30.0, y as f32 / 30.0)
         });
         let noise = DrainageNoise::new(f.w, f.h, f.extent, 3);
-        let (surface, outlet) = breached_surface_outlets(&f, &noise, 300.0, None);
+        let (surface, outlet, _) =
+            breached_surface_outlets(&f, &noise, 300.0, usize::MAX, 0.0, None);
         let on_border = |i: usize| {
             let (x, y) = (i % n, i / n);
             x == 0 || y == 0 || x == n - 1 || y == n - 1
@@ -1021,7 +1057,7 @@ pub(crate) mod tests {
             assert!(lower, "cell {x},{y} holds its water");
         }
         // Same input, same surface.
-        let again = breached_surface_outlets(&f, &noise, 300.0, None);
+        let again = breached_surface_outlets(&f, &noise, 300.0, usize::MAX, 0.0, None);
         assert_eq!(again.1, outlet);
         assert!(
             again

@@ -240,16 +240,18 @@ fn the_effective_mask_is_what_layer_with_mask_blends_by() {
     for (a, b) in m.data.iter().zip(&f.data) {
         assert!((a - (1.0 - b) * 0.5).abs() < 1e-6);
     }
-    // A height is scaled to 0–1 first, as the wire does.
-    let h = Field::from_fn(8, 8, tir_core::Extent::square(8.0), |x, _| 100.0 + x as f32);
+    // A height is clamped to 0–1 first, as the wire does.
+    let h = Field::from_fn(8, 8, tir_core::Extent::square(8.0), |x, _| {
+        x as f32 * 0.25 - 0.5
+    });
     let o = MaskOverlay {
         invert: false,
         strength: 1.0,
         ..o
     };
     let m = effective_mask(Value::Height(std::sync::Arc::new(h)), &o, 1.0).unwrap();
-    let (lo, hi) = m.min_max();
-    assert!(lo.abs() < 1e-6 && (hi - 1.0).abs() < 1e-6);
+    let row: Vec<f32> = (0..8).map(|x| m.get(x, 0)).collect();
+    assert_eq!(row, vec![0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]);
     // Colour is not a mask.
     let c = tir_core::ColourField::new(2, 2, tir_core::Extent::square(2.0));
     assert!(effective_mask(Value::Colour(std::sync::Arc::new(c)), &o, 1.0).is_none());

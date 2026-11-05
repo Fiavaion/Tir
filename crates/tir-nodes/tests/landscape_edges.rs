@@ -76,16 +76,18 @@ fn an_evenly_rising_map_has_no_step_at_its_edge() {
     eprintln!("ring means (m): {rings:.0?}");
     // Each of the outermost 3 cells is within 10 m of the next one in, on average along the
     // edge: 2 % of the uplift, and no more than the land's own ring-to-ring change inland
-    // (5–7 m). A fixed edge climbs 25 m a ring. The outer band stands within 60 m of the land
-    // 480 m in: the gentle fall of the land towards the outlets (about 4°) is left, the 190 m
-    // frame of a fixed edge is not.
+    // (5–7 m). A fixed edge climbs 25 m a ring. The outer band stands within 80 m of the land
+    // 480 m in: the gentle fall of the land towards the outlets is left, the 190 m frame of a
+    // fixed edge is not. (With outlets only where large catchments leave, 55 m; with an outlet
+    // every 600 m of edge, so the streams that reach it leave there instead of running along
+    // the border, the land falls a little more towards them: 71 m.)
     for k in 0..3 {
         let d = rings[k] - rings[k + 1];
         assert!(d.abs() <= 10.0, "ring {k} is {d:.0} m from ring {}", k + 1);
     }
     let band = (rings[0] + rings[1] + rings[2]) / 3.0;
     assert!(
-        (band - rings[12]).abs() <= 60.0,
+        (band - rings[12]).abs() <= 80.0,
         "edge band {band:.0} m, 480 m in {:.0} m",
         rings[12]
     );

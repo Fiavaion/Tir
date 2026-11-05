@@ -808,7 +808,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
                 self.core.pending.push(a);
                 if mask_pin && out_kind == DataKind::Height {
                     self.core.status =
-                        "A height used as a mask is scaled to 0–1: the highest land is white."
+                        "A height used as a mask is clamped to 0–1: 1 m and above is white, 0 m and below black."
                             .into();
                 }
             }

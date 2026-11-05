@@ -223,7 +223,7 @@ impl Field {
         })
     }
 
-    /// Height → Mask implicit conversion: normalise to 0..1 over the field's range.
+    /// The field scaled to 0..1 over its own range.
     pub fn normalised(&self) -> Self {
         let (lo, hi) = self.min_max();
         let range = (hi - lo).max(1e-6);
@@ -387,11 +387,16 @@ impl Value {
         }
     }
 
-    /// Convert to the pin's kind if an implicit conversion exists.
+    /// Convert to the pin's kind if an implicit conversion exists. Height → Mask is the value
+    /// clamped to 0..1, cell by cell: a height of 0.5 is a mask of 0.5 whatever the rest of the
+    /// map holds. (Scaling to the field's own range made one wire mean different things at
+    /// different extents, previews and tiles.)
     pub fn coerce(self, to: DataKind) -> Option<Value> {
         match (self, to) {
             (v, k) if v.kind() == k => Some(v),
-            (Value::Height(f), DataKind::Mask) => Some(Value::Mask(Arc::new(f.normalised()))),
+            (Value::Height(f), DataKind::Mask) => {
+                Some(Value::Mask(Arc::new(f.map(|v| v.clamp(0.0, 1.0)))))
+            }
             _ => None,
         }
     }
@@ -493,10 +498,13 @@ mod tests {
 
     #[test]
     fn height_coerces_to_mask_but_not_colour() {
-        let f = Arc::new(Field::from_fn(4, 4, Extent::square(4.0), |x, _| x as f32));
+        // Clamped cell by cell, not scaled to the field's range.
+        let f = Arc::new(Field::from_fn(4, 4, Extent::square(4.0), |x, _| {
+            x as f32 * 0.5 - 0.25
+        }));
         let m = Value::Height(f.clone()).coerce(DataKind::Mask).unwrap();
-        let (lo, hi) = m.field().unwrap().min_max();
-        assert_eq!((lo, hi), (0.0, 1.0));
+        let row: Vec<f32> = (0..4).map(|x| m.field().unwrap().get(x, 0)).collect();
+        assert_eq!(row, vec![0.0, 0.25, 0.75, 1.0]);
         assert!(Value::Height(f).coerce(DataKind::Colour).is_none());
     }
 
