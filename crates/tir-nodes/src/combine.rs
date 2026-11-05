@@ -14,6 +14,32 @@ pub fn register(r: &mut Registry) {
     r.register(Switch);
 }
 
+/// How Blend combines B with A, resolved once per cook and not per sample.
+#[derive(Clone, Copy)]
+enum BlendMode {
+    Add,
+    Subtract,
+    Max,
+    Min,
+    Multiply,
+    Screen,
+    Average,
+}
+
+impl BlendMode {
+    fn parse(name: &str) -> Self {
+        match name {
+            "subtract" => Self::Subtract,
+            "max" => Self::Max,
+            "min" => Self::Min,
+            "multiply" => Self::Multiply,
+            "screen" => Self::Screen,
+            "average" => Self::Average,
+            _ => Self::Add,
+        }
+    }
+}
+
 node!(
     Blend,
     NodeSchema::new(
@@ -59,20 +85,20 @@ node!(
         let a = input_field(inputs, 0, "a")?;
         let b = input_field(inputs, 1, "b")?;
         let amount = p_f32(p, "amount");
-        let mode = p_str(p, "mode").to_string();
         let (bl, bh) = b.min_max();
         let brange = (bh - bl).max(1e-6);
         let (al, ah) = a.min_max();
         let arange = (ah - al).max(1e-6);
+        let mode = BlendMode::parse(p_str(p, "mode"));
         let op = move |x: f32, y: f32| -> f32 {
-            match mode.as_str() {
-                "subtract" => x - y,
-                "max" => x.max(y),
-                "min" => x.min(y),
-                "multiply" => x * ((y - bl) / brange),
-                "screen" => x + (y - bl) * (1.0 - ((x - al) / arange).clamp(0.0, 1.0)),
-                "average" => (x + y) * 0.5,
-                _ => x + y,
+            match mode {
+                BlendMode::Subtract => x - y,
+                BlendMode::Max => x.max(y),
+                BlendMode::Min => x.min(y),
+                BlendMode::Multiply => x * ((y - bl) / brange),
+                BlendMode::Screen => x + (y - bl) * (1.0 - ((x - al) / arange).clamp(0.0, 1.0)),
+                BlendMode::Average => (x + y) * 0.5,
+                BlendMode::Add => x + y,
             }
         };
         let out = match opt_field(inputs, 2) {
@@ -202,8 +228,9 @@ node!(
     .param(ParamSchema::boolean("use_b", "Use B", "Off shows A, on shows B.", false).key()),
     |ctx, inputs, p| {
         let a = input_field(inputs, 0, "a")?;
+        // Use B with nothing wired into B is a mistake to show, not a quiet A.
         let out = if p_bool(p, "use_b") {
-            opt_field(inputs, 1).unwrap_or(a)
+            opt_field(inputs, 1).ok_or_else(|| CookError::MissingInput("b".into()))?
         } else {
             a
         };

@@ -1,0 +1,835 @@
+//! Saving, opening and replacing the project, and closing the window.
+//!
+//! The file dialogs and every read and write of a project folder run on workers ([`Job`]); the
+//! app shows "Saving…" or "Opening…" and takes the answer on a later frame. Unsaved changes
+//! are asked about (Save, Discard, Cancel) before the project is replaced or the window
+//! closes, and are kept in a recovery copy meanwhile (see [`crate::recovery`]).
+
+use crate::jobs::{self, Job, Poll};
+use crate::notices::Level;
+use crate::{Core, Mode, TirApp, learn, presets, recent, recovery, tir_home};
+use std::path::{Path, PathBuf};
+use tir_project::Project;
+
+/// The notice keys for saving and opening.
+pub(crate) const SAVE_NOTICE: &str = "save";
+pub(crate) const OPEN_NOTICE: &str = "open";
+
+/// Something that replaces the open project; asked about first when it has unsaved changes.
+#[derive(Clone, Debug)]
+pub(crate) enum Replace {
+    Empty,
+    Recipe(String),
+    Scene(String),
+    /// A shipped Advanced lesson (`lessons/advanced/`).
+    Lesson(String),
+    Start(presets::Source),
+    Path(PathBuf),
+    /// File ▸ Open…: the folder is chosen after the question.
+    Browse,
+}
+
+/// What waits on "unsaved changes?", and follows a save made from that question.
+#[derive(Clone, Debug)]
+pub(crate) enum Pending {
+    Replace(Replace),
+    Close,
+}
+
+/// What a finished save goes on to do.
+#[derive(Clone, Debug)]
+pub(crate) enum Then {
+    Nothing,
+    Go(Pending),
+}
+
+/// A project read off the UI thread, and what to do with it.
+pub(crate) struct Opened {
+    r: Replace,
+    result: Result<Project, String>,
+    /// The folder asked for is no longer there (it is dropped from Open Recent).
+    gone: bool,
+    /// A "Start from this" copy's staging folder.
+    staging: Option<PathBuf>,
+    /// Unsaved work found for it.
+    found: Option<recovery::Found>,
+}
+
+/// What a finished save reports back.
+pub(crate) struct Saved {
+    format: u32,
+    had_materials: bool,
+    /// Files that could not be brought along (the project itself was saved).
+    warnings: Vec<String>,
+}
+
+/// The file operation in progress; one at a time.
+pub(crate) enum Io {
+    AskSave {
+        job: Job<Option<PathBuf>>,
+        then: Then,
+    },
+    Saving {
+        job: Job<Result<Saved, String>>,
+        dir: PathBuf,
+        /// `Core::edit_count` when the save began.
+        edits: u64,
+        then: Then,
+    },
+    AskOpen(Job<Option<PathBuf>>),
+    Opening(Job<Opened>),
+}
+
+impl Io {
+    /// The words for the "busy" note.
+    pub(crate) fn doing(&self) -> &'static str {
+        match self {
+            Io::AskSave { .. } => "Choosing where to save…",
+            Io::Saving { .. } => "Saving…",
+            Io::AskOpen(_) => "Choosing a project…",
+            Io::Opening(_) => "Opening…",
+        }
+    }
+}
+
+/// The view a project opens on: the guided Simple view for a Recipe in Learning mode, the
+/// graph for everything else (a Scene, a lesson, an empty project, any mode but Learning).
+pub(crate) fn opens_on_graph(mode: Mode, p: &Project) -> bool {
+    let recipe = !p.meta.grade.is_empty()
+        && tir_learn::all_recipes()
+            .iter()
+            .any(|r| r.grade == p.meta.grade);
+    !(mode == Mode::Learning && recipe)
+}
+
+/// Write `snapshot` into `dir` with the files it reads from its old folder or staging folder,
+/// and drop its recovery copy.
+fn save_job(
+    mut snapshot: Project,
+    dir: PathBuf,
+    staging: Option<PathBuf>,
+) -> Result<Saved, String> {
+    let old = snapshot.dir.clone();
+    snapshot.save(&dir).map_err(|e| format!("{e:#}"))?;
+    let mut warnings = vec![];
+    if let Err(e) = presets::carry_files(old.as_deref(), &dir) {
+        warnings.push(format!("the textures and assets were not copied ({e:#})"));
+    }
+    if let Some(s) = &staging
+        && let Err(e) = presets::copy_staged(s, &dir)
+    {
+        warnings.push(format!("the lessons were not copied ({e:#})"));
+    }
+    // What was unsaved is saved: its recovery copy (here, or the untitled one) goes.
+    for d in [Some(dir.as_path()), old.as_deref()] {
+        if let Err(e) = recovery::clear(d) {
+            warnings.push(format!("the old recovery copy could not be removed ({e})"));
+        }
+    }
+    Ok(Saved {
+        format: snapshot.meta.format,
+        had_materials: snapshot.materials.is_some(),
+        warnings,
+    })
+}
+
+/// Read what `r` opens; runs on a worker.
+fn open_job(r: Replace, staging: Option<PathBuf>) -> Opened {
+    let (result, gone) = match &r {
+        Replace::Path(d) => match Project::load(d) {
+            Ok(p) => (Ok(p), false),
+            Err(e) => (
+                Err(format!("Open failed: {e:#}")),
+                !d.join("project.toml").is_file(),
+            ),
+        },
+        Replace::Start(source) => {
+            let to = staging.clone().unwrap_or_default();
+            match presets::start_from(source, &to) {
+                Ok(p) => (Ok(p), false),
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&to);
+                    (Err(format!("Could not start a new copy: {e:#}")), false)
+                }
+            }
+        }
+        _ => match open_shipped(&r) {
+            Some((_, Ok(p))) => (Ok(p), false),
+            Some((kind, Err(e))) => (Err(format!("{kind} failed: {e:#}")), false),
+            None => (Err("Nothing to open.".into()), false),
+        },
+    };
+    // A copy made from a preset is new: it has no unsaved work of its own yet.
+    let found = match (&r, &result) {
+        (Replace::Start(_), _) => None,
+        (_, Ok(p)) => p.dir.as_deref().and_then(|d| recovery::find(Some(d))),
+        _ => None,
+    };
+    Opened {
+        r,
+        result,
+        gone,
+        staging,
+        found,
+    }
+}
+
+impl TirApp {
+    fn busy_refusal(&mut self) -> bool {
+        match &self.io {
+            Some(io) => {
+                self.core.status = format!("{} Try again when it is done.", io.doing());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Save (asking for a folder when untitled or `save_as`). The save itself runs on a worker.
+    pub(crate) fn save(&mut self, save_as: bool) {
+        self.save_then(save_as, Then::Nothing);
+    }
+
+    fn save_then(&mut self, save_as: bool, then: Then) {
+        if self.busy_refusal() {
+            return;
+        }
+        match self.core.project.dir.clone().filter(|_| !save_as) {
+            Some(d) => self.start_save(d, then),
+            None => {
+                self.io = Some(Io::AskSave {
+                    job: jobs::save_file("Save project folder (name it something.tir)"),
+                    then,
+                })
+            }
+        }
+    }
+
+    /// Write the project into `dir` on a worker.
+    pub(crate) fn start_save(&mut self, mut dir: PathBuf, then: Then) {
+        if dir.extension().is_none_or(|e| e != "tir") {
+            dir.set_extension("tir");
+        }
+        let snapshot = self.core.project.clone();
+        let staging = self.presets.staging_dir(self.core.load_count);
+        let d = dir.clone();
+        self.io = Some(Io::Saving {
+            job: Job::spawn("tir-save", move |_| save_job(snapshot, d, staging)),
+            dir,
+            edits: self.core.edit_count(),
+            then,
+        });
+    }
+
+    /// Replace the open project with `r`, first asking "Discard unsaved changes?" when the
+    /// open one has any.
+    pub(crate) fn replace_project(&mut self, r: Replace) {
+        if self.busy_refusal() {
+            return;
+        }
+        if self.core.is_dirty() {
+            self.confirm = Some(Pending::Replace(r));
+        } else {
+            self.do_replace(r);
+        }
+    }
+
+    fn do_replace(&mut self, r: Replace) {
+        match r {
+            Replace::Empty => self.new_project(),
+            Replace::Browse => {
+                self.io = Some(Io::AskOpen(jobs::pick_folder("Open a .tir project folder")))
+            }
+            Replace::Start(_) => {
+                self.presets.starts += 1;
+                let staging =
+                    presets::staging_root().join(format!("copy-{}.tir", self.presets.starts));
+                self.start_open(r, Some(staging));
+            }
+            r => self.start_open(r, None),
+        }
+    }
+
+    fn start_open(&mut self, r: Replace, staging: Option<PathBuf>) {
+        self.io = Some(Io::Opening(Job::spawn("tir-open", move |_| {
+            open_job(r, staging)
+        })));
+    }
+
+    /// The unsaved work of the project being left behind is not wanted: drop its copy.
+    fn leave_project(&mut self, now: f64) {
+        recovery::clear_later(self.core.project.dir.clone());
+        self.autosave.reset(now);
+    }
+
+    /// Replace the open project with an empty one.
+    fn new_project(&mut self) {
+        self.leave_project(self.now);
+        self.core.load_project(Project::new("Untitled"));
+        self.learn.reload(&self.core.project);
+        self.show_graph = opens_on_graph(self.core.mode, &self.core.project);
+    }
+
+    /// Take the answer of the file operation in progress, if it has one.
+    pub(crate) fn poll_io(&mut self) {
+        let Some(io) = self.io.take() else {
+            return;
+        };
+        match io {
+            Io::AskSave { job, then } => match job.poll() {
+                Poll::Pending => self.io = Some(Io::AskSave { job, then }),
+                Poll::Done(Some(d)) => self.start_save(d, then),
+                // A cancelled dialog keeps the question it came from open.
+                Poll::Done(None) => self.back_to_question(then),
+                Poll::Stopped(e) => {
+                    self.core.notices.set(
+                        SAVE_NOTICE,
+                        Level::Error,
+                        format!("The save dialog could not open: {e}."),
+                    );
+                    self.back_to_question(then);
+                }
+            },
+            Io::Saving {
+                job,
+                dir,
+                edits,
+                then,
+            } => match job.poll() {
+                Poll::Pending => {
+                    self.io = Some(Io::Saving {
+                        job,
+                        dir,
+                        edits,
+                        then,
+                    })
+                }
+                Poll::Done(Ok(saved)) => self.saved(dir, edits, saved, then),
+                Poll::Done(Err(e)) | Poll::Stopped(e) => {
+                    self.core.notices.set(
+                        SAVE_NOTICE,
+                        Level::Error,
+                        format!(
+                            "Save failed: {e}. Your changes are still open; try another folder."
+                        ),
+                    );
+                    self.back_to_question(then);
+                }
+            },
+            Io::AskOpen(job) => match job.poll() {
+                Poll::Pending => self.io = Some(Io::AskOpen(job)),
+                Poll::Done(Some(d)) => self.start_open(Replace::Path(d), None),
+                Poll::Done(None) => {}
+                Poll::Stopped(e) => self.core.notices.set(
+                    OPEN_NOTICE,
+                    Level::Error,
+                    format!("The open dialog could not open: {e}."),
+                ),
+            },
+            Io::Opening(job) => match job.poll() {
+                Poll::Pending => self.io = Some(Io::Opening(job)),
+                Poll::Done(o) => self.opened(o),
+                Poll::Stopped(e) => self.core.notices.set(
+                    OPEN_NOTICE,
+                    Level::Error,
+                    format!("Opening failed: {e}."),
+                ),
+            },
+        }
+    }
+
+    /// A save or its dialog did not happen: ask again about what was waiting on it.
+    fn back_to_question(&mut self, then: Then) {
+        if let Then::Go(p) = then {
+            self.confirm = Some(p);
+        }
+    }
+
+    fn saved(&mut self, dir: PathBuf, edits: u64, saved: Saved, then: Then) {
+        let p = &mut self.core.project;
+        p.dir = Some(dir.clone());
+        p.meta.format = saved.format;
+        let nodes = &p.graph.nodes;
+        p.meta.brushes.retain(|k, _| {
+            k.parse()
+                .is_ok_and(|id| nodes.contains_key(&tir_core::NodeId(id)))
+        });
+        if saved.had_materials {
+            p.materials_error = None;
+        }
+        self.core.mark_saved_as_of(edits);
+        self.core.notices.clear(SAVE_NOTICE);
+        self.core.status = format!("Saved {}", dir.display());
+        if !saved.warnings.is_empty() {
+            self.core.notices.set(
+                SAVE_NOTICE,
+                Level::Warning,
+                format!("Saved, but {}.", saved.warnings.join("; ")),
+            );
+        }
+        if let Some(staging) = self.presets.take_staging() {
+            self.presets.discard_staging(&staging);
+        }
+        self.autosave.reset(self.now);
+        self.recent = recent::remember(&dir);
+        if let Then::Go(p) = then {
+            self.go(p);
+        }
+    }
+
+    /// Carry out what waited on the unsaved-changes question.
+    fn go(&mut self, p: Pending) {
+        match p {
+            Pending::Replace(r) => self.do_replace(r),
+            Pending::Close => self.close_now = true,
+        }
+    }
+
+    fn opened(&mut self, o: Opened) {
+        let Opened {
+            r,
+            result,
+            gone,
+            staging,
+            found,
+        } = o;
+        let p = match result {
+            Ok(p) => p,
+            Err(e) => {
+                if let Replace::Path(d) = &r
+                    && gone
+                {
+                    self.core.notices.set(
+                        OPEN_NOTICE,
+                        Level::Error,
+                        format!("{} is no longer there.", d.display()),
+                    );
+                    self.recent = recent::forget(d);
+                } else {
+                    self.core.notices.set(OPEN_NOTICE, Level::Error, e);
+                }
+                return;
+            }
+        };
+        self.leave_project(self.now);
+        self.core.notices.clear(OPEN_NOTICE);
+        self.core.notices.clear(SAVE_NOTICE);
+        match &r {
+            Replace::Start(_) => {
+                let staging = staging.unwrap_or_default();
+                if let Some(old) = self.presets.take_staging() {
+                    self.presets.discard_staging(&old);
+                }
+                self.core.load_project(p);
+                // Lessons are read from the staging folder until the first save copies them.
+                self.core.project.dir = Some(staging.clone());
+                self.learn.reload(&self.core.project);
+                self.core.project.dir = None;
+                self.presets.set_staging(staging, self.core.load_count);
+                self.core.status = format!(
+                    "A new copy to make your own. Save it ({}S) to give it a name, or use \
+                     File \u{25b8} Save as My Preset.",
+                    crate::platform::CMD
+                );
+            }
+            _ => load_shipped(&mut self.core, &mut self.learn, p),
+        }
+        self.show_graph = opens_on_graph(self.core.mode, &self.core.project);
+        self.reveal_started = None;
+        self.apply_project_view();
+        self.remember_open_project();
+        self.recovery_offer = found;
+    }
+
+    /// Remember the project that was just opened from the picker or a menu.
+    fn remember_open_project(&mut self) {
+        if let Some(d) = self.core.project.dir.clone() {
+            self.recent = recent::remember(&d);
+        }
+    }
+
+    /// The window's close button: with unsaved changes, ask first; while a save is being
+    /// written, close when it is done.
+    pub(crate) fn handle_close(&mut self, ctx: &egui::Context) {
+        if self.close_now {
+            self.close_now = false;
+            self.close_ok = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.close_ok || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        match &mut self.io {
+            Some(Io::Saving { then, .. }) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                *then = Then::Go(Pending::Close);
+                self.core.status = "Saving… Tír closes when the save is done.".into();
+            }
+            _ if self.core.is_dirty() => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.confirm = Some(Pending::Close);
+            }
+            // Nothing unsaved: any recovery copy is out of date.
+            _ => recovery::clear_later(self.core.project.dir.clone()),
+        }
+    }
+
+    /// "Discard unsaved changes to <name>?" (or "Save changes before closing?") with Save,
+    /// Discard and Cancel.
+    pub(crate) fn confirm_modal(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.confirm.clone() else {
+            return;
+        };
+        let name = self.core.project.meta.name.clone();
+        let (mut save, mut discard, mut cancel) = (false, false, false);
+        let modal = egui::Modal::new(egui::Id::new("discard-changes")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(match pending {
+                Pending::Replace(_) => format!("Discard unsaved changes to {name}?"),
+                Pending::Close => format!("Save changes to {name} before closing?"),
+            });
+            ui.label(if self.core.project.dir.is_none() {
+                "This copy has not been saved yet. Save it first to keep your changes."
+            } else {
+                "Your changes since the last save will be lost unless you save them first."
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                save = ui.button("Save").clicked();
+                discard = ui.button("Discard").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if modal.should_close() {
+            cancel = true;
+        }
+        if save {
+            self.confirm = None;
+            // A cancelled folder dialog or a failed save asks again.
+            self.save_then(false, Then::Go(pending));
+        } else if discard {
+            self.confirm = None;
+            self.leave_project(self.now);
+            self.go(pending);
+        } else if cancel {
+            self.confirm = None;
+        }
+    }
+
+    /// "Recover unsaved changes?" for a project that opened with a newer recovery copy.
+    pub(crate) fn recovery_modal(&mut self, ctx: &egui::Context) {
+        let Some(found) = &self.recovery_offer else {
+            return;
+        };
+        let name = self.core.project.meta.name.clone();
+        let when = recovery::age(found.written);
+        let (mut recover, mut discard) = (false, false);
+        let modal = egui::Modal::new(egui::Id::new("recover-changes")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.heading(format!("Recover unsaved changes to {name}?"));
+            ui.label(format!(
+                "Tír kept a copy of changes that were not saved ({when}). Recover them to \
+                 carry on where you were, or discard them to keep the project as it was saved."
+            ));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                recover = ui.button("Recover").clicked();
+                discard = ui.button("Discard them").clicked();
+            });
+        });
+        if recover {
+            self.recover();
+        } else if discard || modal.should_close() {
+            self.recovery_offer = None;
+            recovery::clear_later(self.core.project.dir.clone());
+        }
+    }
+
+    /// Open the recovered copy in place of the saved project, as unsaved changes.
+    pub(crate) fn recover(&mut self) {
+        let Some(found) = self.recovery_offer.take() else {
+            return;
+        };
+        let p = found.project;
+        let untitled = p.dir.is_none();
+        load_shipped(&mut self.core, &mut self.learn, p);
+        self.core.mark_changed();
+        self.show_graph = opens_on_graph(self.core.mode, &self.core.project);
+        self.apply_project_view();
+        self.core.status = if untitled {
+            "Recovered the untitled project. Save it to keep it.".into()
+        } else {
+            "Recovered your unsaved changes. Save to keep them.".into()
+        };
+    }
+
+    /// A small note in the corner while a file operation runs.
+    pub(crate) fn io_note(&self, ctx: &egui::Context) {
+        let Some(io) = &self.io else {
+            return;
+        };
+        egui::Area::new(egui::Id::new("io-note"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -88.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(io.doing());
+                    });
+                });
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+
+    /// Wait for the file operation in progress and take its answer (tests only: the app
+    /// never waits).
+    #[cfg(test)]
+    pub(crate) fn finish_io(&mut self) {
+        let t0 = std::time::Instant::now();
+        while self.io.is_some() {
+            assert!(
+                t0.elapsed().as_secs() < 120,
+                "the file operation never ended"
+            );
+            self.poll_io();
+            if self.io.is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+/// Rebuild a shipped Recipe or Scene into `dir`. A copy the student has changed (its graph or
+/// project settings differ from a fresh build) is kept beside it as "<slug> (your edits N).tir"
+/// instead of being deleted. Returns where the edits were kept, if anywhere.
+pub fn refresh_shipped(
+    dir: &Path,
+    build: impl FnOnce(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<Option<PathBuf>> {
+    use anyhow::Context as _;
+    let parent = dir.parent().context("project folder has no parent")?;
+    std::fs::create_dir_all(parent)?;
+    let name = dir
+        .file_name()
+        .context("project folder has no name")?
+        .to_string_lossy();
+    let stem = name.trim_end_matches(".tir").to_string();
+    let fresh = parent.join(format!(".{stem}.fresh"));
+    if fresh.exists() {
+        std::fs::remove_dir_all(&fresh)?;
+    }
+    build(&fresh)?;
+    let mut kept = None;
+    if dir.exists() {
+        let same = |f: &str| std::fs::read(dir.join(f)).ok() == std::fs::read(fresh.join(f)).ok();
+        if same("graph.toml") && same("project.toml") {
+            std::fs::remove_dir_all(dir)?;
+        } else {
+            let mut n = 1;
+            let to = loop {
+                let p = parent.join(format!("{stem} (your edits {n}).tir"));
+                if !p.exists() {
+                    break p;
+                }
+                n += 1;
+            };
+            std::fs::rename(dir, &to)?;
+            kept = Some(to);
+        }
+    }
+    std::fs::rename(&fresh, dir)?;
+    Ok(kept)
+}
+
+/// Write a Scene into ~/Documents/Tir/Scenes/<slug>.tir and load it.
+pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
+    let dir = tir_home().join("Scenes").join(format!("{slug}.tir"));
+    if let Some(kept) = refresh_shipped(&dir, |d| tir_learn::build_scene(slug, d).map(|_| ()))? {
+        // The student's changed copy stays reachable from File > Open Recent and the picker.
+        recent::remember(&kept);
+    }
+    Project::load(&dir)
+}
+
+/// Write out and load what `r` opens when it is a shipped Recipe, Scene or Advanced lesson,
+/// with the word for it in a failure message; `None` for every other replacement.
+pub(crate) fn open_shipped(r: &Replace) -> Option<(&'static str, anyhow::Result<Project>)> {
+    match r {
+        Replace::Recipe(slug) => Some(("Recipe", open_recipe(slug))),
+        Replace::Scene(slug) => Some(("Scene", open_scene(slug))),
+        Replace::Lesson(slug) => Some(("Lesson", open_advanced_lesson(slug))),
+        _ => None,
+    }
+}
+
+/// Make `p` the open project and load its lessons for the lessons panel.
+pub(crate) fn load_shipped(core: &mut Core, learn: &mut learn::LearnState, p: Project) {
+    core.load_project(p);
+    learn.reload(&core.project);
+}
+
+/// Write an Advanced lesson into ~/Documents/Tir/Lessons/<slug>.tir and load it. The shipped
+/// files are compiled in and never written; the student's changed copy is kept as for Scenes.
+pub fn open_advanced_lesson(slug: &str) -> anyhow::Result<Project> {
+    let dir = tir_home().join("Lessons").join(format!("{slug}.tir"));
+    if let Some(kept) = refresh_shipped(&dir, |d| {
+        tir_learn::build_advanced_lesson(slug, d).map(|_| ())
+    })? {
+        recent::remember(&kept);
+    }
+    Project::load(&dir)
+}
+
+/// Write a Recipe into ~/Documents/Tir/Recipes/<slug>.tir and load it.
+pub fn open_recipe(slug: &str) -> anyhow::Result<Project> {
+    let dir = tir_home().join("Recipes").join(format!("{slug}.tir"));
+    if let Some(kept) = refresh_shipped(&dir, |d| tir_learn::build_recipe(slug, d).map(|_| ()))? {
+        // The student's changed copy stays reachable from File > Open Recent and the picker.
+        recent::remember(&kept);
+    }
+    Project::load(&dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
+
+    /// The app with a clean untitled project, one test at a time (they share this run's
+    /// settings file and Recent list).
+    fn app() -> Option<(std::sync::MutexGuard<'static, ()>, TirApp)> {
+        static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut app) = crate::test_app() else {
+            eprintln!("no wgpu adapter: skipping the save and open wiring test");
+            return None;
+        };
+        app.core.load_project(Project::new("Untitled"));
+        app.recovery_offer = None;
+        Some((guard, app))
+    }
+
+    /// One frame of `handle_close` with the window's close button pressed (or not); the
+    /// commands the app sent to the window.
+    fn close_frame(app: &mut TirApp, ctx: &egui::Context, pressed: bool) -> Vec<ViewportCommand> {
+        let mut input = egui::RawInput::default();
+        if pressed {
+            input.viewports.insert(
+                ViewportId::ROOT,
+                ViewportInfo {
+                    events: vec![ViewportEvent::Close],
+                    ..Default::default()
+                },
+            );
+        }
+        let mut out = ctx.run_ui(input, |ui| app.handle_close(&ui.ctx().clone()));
+        out.textures_delta.clear();
+        out.viewport_output
+            .remove(&ViewportId::ROOT)
+            .map(|v| v.commands)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn closing_with_unsaved_changes_asks_and_save_then_closes() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        // Nothing unsaved: the window closes.
+        assert!(!close_frame(&mut app, &ctx, true).contains(&ViewportCommand::CancelClose));
+        app.core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        let cmds = close_frame(&mut app, &ctx, true);
+        assert!(cmds.contains(&ViewportCommand::CancelClose), "{cmds:?}");
+        assert!(matches!(app.confirm, Some(Pending::Close)));
+        // "Save" in the question: saved on a worker, then the window closes.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("mine.tir");
+        app.confirm = None;
+        app.start_save(dir.clone(), Then::Go(Pending::Close));
+        assert!(app.io.is_some(), "the save runs off the UI thread");
+        app.finish_io();
+        assert!(!app.core.is_dirty());
+        assert_eq!(app.core.project.dir.as_deref(), Some(dir.as_path()));
+        assert!(dir.join("project.toml").is_file());
+        let cmds = close_frame(&mut app, &ctx, false);
+        assert!(cmds.contains(&ViewportCommand::Close), "{cmds:?}");
+    }
+
+    #[test]
+    fn a_failed_save_says_so_and_asks_again() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        app.core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        // A file where the folder should go: the save cannot write.
+        let dir = tmp.path().join("taken.tir");
+        std::fs::write(&dir, "not a folder").unwrap();
+        app.start_save(dir, Then::Go(Pending::Replace(Replace::Empty)));
+        app.finish_io();
+        assert!(app.core.is_dirty());
+        let n = app.core.notices.get(SAVE_NOTICE).expect("a notice");
+        assert!(n.text.starts_with("Save failed"), "{}", n.text);
+        assert!(matches!(
+            app.confirm,
+            Some(Pending::Replace(Replace::Empty))
+        ));
+    }
+
+    #[test]
+    fn unsaved_work_is_offered_back_when_the_project_opens() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("kept.tir");
+        let mut p = Project::new("Kept");
+        p.save(&dir).unwrap();
+        let mut changed = p.clone();
+        changed.meta.description = "the unsaved change".into();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        recovery::write(changed, Some(&dir)).unwrap();
+        app.replace_project(Replace::Path(dir.clone()));
+        app.finish_io();
+        assert_eq!(app.core.project.meta.name, "Kept");
+        assert!(app.recovery_offer.is_some(), "offered");
+        app.recover();
+        assert_eq!(app.core.project.meta.description, "the unsaved change");
+        assert_eq!(app.core.project.dir.as_deref(), Some(dir.as_path()));
+        assert!(app.core.is_dirty(), "recovered work is unsaved until saved");
+        // Saving removes the recovery copy.
+        app.save(false);
+        app.finish_io();
+        assert!(!recovery::recovery_dir(Some(&dir)).exists());
+    }
+
+    #[test]
+    fn opening_a_folder_that_is_gone_says_so() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let gone = std::env::temp_dir().join("tir-no-such-project.tir");
+        app.replace_project(Replace::Path(gone.clone()));
+        app.finish_io();
+        let n = app.core.notices.get(OPEN_NOTICE).expect("a notice");
+        assert!(n.text.contains("no longer there"), "{}", n.text);
+        assert_eq!(
+            app.core.project.meta.name, "Untitled",
+            "the open project stays"
+        );
+    }
+
+    #[test]
+    fn a_recipe_opens_on_the_simple_view_in_learning_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let recipe = tir_learn::build_recipe(tir_learn::all_recipes()[0].slug, tmp.path()).unwrap();
+        let scene = tir_learn::build_scene("river-gorge", &tmp.path().join("s")).unwrap();
+        assert!(!opens_on_graph(Mode::Learning, &recipe));
+        assert!(opens_on_graph(Mode::Standard, &recipe));
+        assert!(opens_on_graph(Mode::Learning, &scene));
+        assert!(opens_on_graph(Mode::Learning, &Project::new("Untitled")));
+    }
+}

@@ -53,10 +53,80 @@ impl HeightRange {
 }
 
 fn check_dims(w: u32, h: u32, len: usize) -> Result<()> {
-    if w == 0 || h == 0 || (w as usize) * (h as usize) != len {
+    if w == 0 || h == 0 || (w as usize).checked_mul(h as usize) != Some(len) {
         bail!("field is {w}x{h} but holds {len} samples");
     }
     Ok(())
+}
+
+/// The most samples an import accepts (16384 x 16384). A file claims its own size, and the
+/// field's index arithmetic is 32-bit, so a larger claim is refused before anything is
+/// allocated.
+pub const MAX_IMPORT_SAMPLES: u64 = 1 << 28;
+
+fn check_import_size(w: u32, h: u32) -> Result<()> {
+    if w == 0 || h == 0 {
+        bail!("image is {w}x{h}");
+    }
+    if u64::from(w) * u64::from(h) > MAX_IMPORT_SAMPLES {
+        bail!("image is {w}x{h}, larger than the {MAX_IMPORT_SAMPLES} samples Tir imports");
+    }
+    Ok(())
+}
+
+/// Heights must be finite: a NaN or infinity poisons erosion and normalisation downstream.
+/// Each non-finite sample becomes the lowest finite one (0 when none is finite).
+fn sanitise(f: &mut Field) {
+    let lo = f
+        .data
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f32::INFINITY, f32::min);
+    let lo = if lo.is_finite() { lo } else { 0.0 };
+    for v in &mut f.data {
+        if !v.is_finite() {
+            *v = lo;
+        }
+    }
+}
+
+/// Write `bytes` to `path` so that a crash, a full disk or a failure part-way never leaves a
+/// half file: the bytes go to a temporary file in the same folder, are flushed to disk, then
+/// renamed over `path`. On any error the old `path` is untouched and the temporary is removed.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_with(path, |tmp| {
+        std::fs::write(tmp, bytes).with_context(|| format!("writing {}", tmp.display()))
+    })
+}
+
+/// [`write_atomic`] for writers that need a path: `write` fills the temporary file it is given.
+pub fn write_atomic_with(path: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let name = path
+        .file_name()
+        .with_context(|| format!("{} has no file name", path.display()))?
+        .to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let done = (|| -> Result<()> {
+        write(&tmp)?;
+        // Flush to disk before the rename makes it the real file.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&tmp)
+            .and_then(|f| f.sync_all())
+            .with_context(|| format!("flushing {}", tmp.display()))?;
+        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+        #[cfg(unix)]
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            // Best effort: make the rename itself durable.
+            let _ = File::open(dir).and_then(|d| d.sync_all());
+        }
+        Ok(())
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
 }
 
 fn create(path: &Path) -> Result<BufWriter<File>> {
@@ -72,13 +142,15 @@ fn write_png(
     bd: png::BitDepth,
     data: &[u8],
 ) -> Result<()> {
-    let mut enc = png::Encoder::new(create(path)?, w, h);
-    enc.set_color(ct);
-    enc.set_depth(bd);
-    let mut writer = enc.write_header()?;
-    writer.write_image_data(data)?;
-    writer.finish()?;
-    Ok(())
+    write_atomic_with(path, |tmp| {
+        let mut enc = png::Encoder::new(create(tmp)?, w, h);
+        enc.set_color(ct);
+        enc.set_depth(bd);
+        let mut writer = enc.write_header()?;
+        writer.write_image_data(data)?;
+        writer.finish()?;
+        Ok(())
+    })
 }
 
 /// 16-bit grayscale PNG (big-endian samples per the PNG spec).
@@ -107,10 +179,12 @@ pub fn export_r16(f: &Field, range: HeightRange, path: &Path) -> Result<()> {
         .iter()
         .flat_map(|&v| range.encode(v).to_le_bytes())
         .collect();
-    let mut out = create(path)?;
-    out.write_all(&bytes)?;
-    out.flush()?;
-    Ok(())
+    write_atomic_with(path, |tmp| {
+        let mut out = create(tmp)?;
+        out.write_all(&bytes)?;
+        out.flush()?;
+        Ok(())
+    })
 }
 
 /// Single f32 channel named "Y", uncompressed so values are bit-exact.
@@ -123,11 +197,12 @@ pub fn export_exr(f: &Field, path: &Path) -> Result<()> {
         .with_pixel_fn(|pos: Vec2<usize>| (f.data[pos.y() * w + pos.x()],));
     let mut image = Image::from_channels((w, f.h as usize), channels);
     image.layer_data.encoding.compression = Compression::Uncompressed;
-    image
-        .write()
-        .to_file(path)
-        .with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    write_atomic_with(path, |tmp| {
+        image
+            .write()
+            .to_file(tmp)
+            .with_context(|| format!("writing {}", path.display()))
+    })
 }
 
 /// 0..1 mask to 8-bit grayscale PNG.
@@ -185,7 +260,7 @@ pub fn export_colour_png8(c: &ColourField, path: &Path) -> Result<()> {
 
 pub fn write_sidecar(s: &Sidecar, path: &Path) -> Result<()> {
     let text = serde_json::to_string_pretty(s)?;
-    std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+    write_atomic(path, text.as_bytes()).with_context(|| format!("writing {}", path.display()))
 }
 
 pub fn read_sidecar(path: &Path) -> Result<Sidecar> {
@@ -201,6 +276,7 @@ pub fn import_png(path: &Path, range: HeightRange, extent: Extent) -> Result<(Fi
     let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
     decoder.set_transformations(png::Transformations::IDENTITY);
     let mut reader = decoder.read_info()?;
+    check_import_size(reader.info().width, reader.info().height)?;
     let mut buf = vec![0; reader.output_buffer_size().context("image too large")?];
     let info = reader.next_frame(&mut buf)?;
     let (depth, bpc) = match info.bit_depth {
@@ -227,6 +303,7 @@ pub fn import_png(path: &Path, range: HeightRange, extent: Extent) -> Result<(Fi
         };
         field.data[i] = range.decode(raw);
     }
+    sanitise(&mut field);
     Ok((field, depth))
 }
 
@@ -237,6 +314,7 @@ pub fn import_r16(
     range: HeightRange,
     extent: Extent,
 ) -> Result<Field> {
+    check_import_size(w, h)?;
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let expect = w as usize * h as usize * 2;
     if bytes.len() != expect {
@@ -251,6 +329,7 @@ pub fn import_r16(
     for (v, b) in field.data.iter_mut().zip(pairs) {
         *v = range.decode(u16::from_le_bytes(*b));
     }
+    sanitise(&mut field);
     Ok(field)
 }
 
@@ -261,6 +340,7 @@ pub fn import_exr(path: &Path, extent: Extent) -> Result<Field> {
         .with_context(|| format!("reading {}", path.display()))?;
     let layer = image.layer_data;
     let (w, h) = (layer.size.width() as u32, layer.size.height() as u32);
+    check_import_size(w, h)?;
     let ch = layer
         .channel_data
         .list
@@ -269,6 +349,7 @@ pub fn import_exr(path: &Path, extent: Extent) -> Result<Field> {
     let mut field = Field::new(w, h, extent);
     field.data = ch.sample_data.values_as_f32().collect();
     check_dims(w, h, field.data.len())?;
+    sanitise(&mut field);
     Ok(field)
 }
 
@@ -457,5 +538,91 @@ mod tests {
         let px = img.to_rgba8().get_pixel(0, 0).0;
         assert_eq!(px[3], 128);
         assert_eq!(px[2], 255);
+    }
+
+    fn folder_names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_failed_atomic_write_leaves_the_old_file_and_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("graph.toml");
+        write_atomic(&p, b"old").unwrap();
+        let err = write_atomic_with(&p, |tmp| {
+            std::fs::write(tmp, b"half a fi")?;
+            bail!("disk full")
+        })
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("disk full"));
+        assert_eq!(std::fs::read(&p).unwrap(), b"old");
+        assert_eq!(folder_names(dir.path()), ["graph.toml"]);
+        write_atomic(&p, b"new").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        assert_eq!(folder_names(dir.path()), ["graph.toml"]);
+    }
+
+    #[test]
+    fn a_failed_image_export_writes_no_sidecar_and_leaves_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        // The image's target is a folder, so the final rename fails.
+        std::fs::create_dir(dir.path().join("out.png")).unwrap();
+        let f = ramp();
+        assert!(export_height(&f, "png16", &dir.path().join("out"), &[]).is_err());
+        assert_eq!(folder_names(dir.path()), ["out.png"]);
+    }
+
+    #[test]
+    fn a_successful_export_leaves_only_the_image_and_its_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let (img, _) = export_height(&ramp(), "r16", &dir.path().join("h"), &[]).unwrap();
+        assert!(img.exists());
+        assert_eq!(folder_names(dir.path()), ["h.json", "h.r16"]);
+    }
+
+    #[test]
+    fn non_finite_exr_samples_import_as_the_lowest_finite_height() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("n.exr");
+        let mut f = Field::new(4, 2, Extent::square(4.0));
+        f.data = vec![
+            5.0,
+            f32::NAN,
+            2.0,
+            f32::INFINITY,
+            7.0,
+            f32::NEG_INFINITY,
+            3.0,
+            9.0,
+        ];
+        export_exr(&f, &p).unwrap();
+        let g = import_exr(&p, f.extent).unwrap();
+        assert!(g.data.iter().all(|v| v.is_finite()));
+        assert_eq!(g.data[1], 2.0);
+        assert_eq!(g.data[5], 2.0);
+        // Nothing finite at all: zero.
+        let mut all_bad = Field::new(2, 1, Extent::square(2.0));
+        all_bad.data = vec![f32::NAN, f32::INFINITY];
+        sanitise(&mut all_bad);
+        assert_eq!(all_bad.data, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn an_import_that_claims_too_many_samples_is_refused_before_allocating() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("big.r16");
+        std::fs::write(&p, [0u8; 4]).unwrap();
+        let r = HeightRange {
+            lo_m: 0.0,
+            hi_m: 1.0,
+        };
+        let err = import_r16(&p, 70_000, 70_000, r, Extent::square(1.0)).unwrap_err();
+        assert!(format!("{err:#}").contains("larger than"), "{err:#}");
+        assert!(check_dims(70_000, 70_000, 4).is_err());
     }
 }

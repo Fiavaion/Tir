@@ -89,6 +89,10 @@ enum Cmd {
         /// meshes setting, for this push).
         #[arg(long)]
         road_meshes: bool,
+        /// Name of the Landscape actor to write to (default: the level's only landscape; with
+        /// several, the editor uses the first and warns).
+        #[arg(long)]
+        landscape: Option<String>,
     },
     /// Ask the running Unreal editor for its landscape heights (answered through the bridge;
     /// read with an Unreal Landscape In node or `tir pull-show`).
@@ -261,6 +265,14 @@ enum Cmd {
 }
 
 /// `--scale` overrides the project's "Size in Unreal" for this run (the project is not saved).
+/// Tír's folder (where `settings.toml` lives). Unknown is an error: an empty path would read
+/// and rewrite settings in the current directory.
+fn tir_folder() -> Result<PathBuf> {
+    tir_core::folders::tir_dir().ok_or_else(|| {
+        anyhow::anyhow!("Tír's folder is unknown on this computer; set TIR_HOME to it")
+    })
+}
+
 fn set_scale(p: &mut Project, scale: Option<&str>) -> Result<()> {
     if let Some(s) = scale {
         p.meta.ue.scale = tir_cli::ue_scale::parse(s, p.meta.extent.size_m[0])?;
@@ -429,6 +441,7 @@ fn main() -> Result<()> {
             starter_material,
             scale,
             road_meshes,
+            landscape,
         } => {
             let mut p = Project::load(&project)?;
             set_scale(&mut p, scale.as_deref())?;
@@ -454,6 +467,7 @@ fn main() -> Result<()> {
                 &layer,
                 fit,
                 !no_layers,
+                landscape.as_deref(),
                 &CancelToken::new(),
             )?;
             println!(
@@ -576,7 +590,7 @@ fn main() -> Result<()> {
         } => {
             let mut p = Project::load(&project)?;
             let reg = tir_nodes::shared_registry();
-            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            let tir = tir_folder()?;
             let mut settings = tir_ai::AiSettings::load(&tir.join("settings.toml"));
             if let Some(pr) = provider {
                 settings.provider = match pr.as_str() {
@@ -679,11 +693,11 @@ fn main() -> Result<()> {
             }
         }
         Cmd::AiTest => {
-            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            let tir = tir_folder()?;
             tir_cli::ai::test(&tir_ai::AiSettings::load(&tir.join("settings.toml")))?;
         }
         Cmd::AiProbe { out } => {
-            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            let tir = tir_folder()?;
             tir_cli::ai::probe(&tir_ai::AiSettings::load(&tir.join("settings.toml")), &out)?;
         }
         Cmd::AiBench {
@@ -696,7 +710,7 @@ fn main() -> Result<()> {
             repeats,
             plan_format,
         } => {
-            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            let tir = tir_folder()?;
             tir_cli::ai_bench::run(
                 &tir_ai::AiSettings::load(&tir.join("settings.toml")),
                 &tir_cli::ai_bench::Options {
@@ -712,11 +726,11 @@ fn main() -> Result<()> {
             )?;
         }
         Cmd::AiIndex => {
-            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            let tir = tir_folder()?;
             tir_cli::ai::index(&tir_ai::AiSettings::load(&tir.join("settings.toml")))?;
         }
         Cmd::AiEval { out } => {
-            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            let tir = tir_folder()?;
             tir_cli::ai::eval(&tir_ai::AiSettings::load(&tir.join("settings.toml")), &out)?;
         }
         Cmd::Corpus { out } => {

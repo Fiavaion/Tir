@@ -5,11 +5,14 @@
 //! Learning shows only the key settings (and any a lesson step asks for) with their help.
 
 use crate::actions::{self, Clipboard, Command};
-use crate::file_pick::{self, Ask, Dialog, Job, Polled};
+use crate::jobs::{Job, Poll};
+use crate::notices::Level;
 use crate::panels::small_button;
 use crate::{Mode, TirApp};
 use egui::{Id, RichText, Ui};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 use tir_core::schema::{Fidelity, SECTION_MAIN};
 use tir_core::{GroupId, NodeId, NodeSchema, ParamKind, ParamSchema, ParamValue};
 
@@ -47,12 +50,24 @@ impl Rename {
     }
 }
 
-/// A file being chosen for a setting, on a worker thread.
+/// A file being chosen for a setting, then brought into the project, on worker threads.
 struct Browse {
     node: NodeId,
     param: String,
-    job: Job<Result<Option<String>, String>>,
+    stage: Stage,
 }
+
+enum Stage {
+    Choosing {
+        job: Job<Option<PathBuf>>,
+        dir: PathBuf,
+        extensions: Vec<String>,
+    },
+    Copying(Job<Result<String, String>>),
+}
+
+/// Shows the file chooser for a setting: its title and the extensions it offers.
+pub(crate) type Picker = Arc<dyn Fn(&str, &[String]) -> Job<Option<PathBuf>> + Send + Sync>;
 
 /// The right panel's state: its tab, the sections open per node type, the search, what was
 /// copied, and the Rename box and file chooser in progress.
@@ -69,14 +84,14 @@ pub(crate) struct Details {
     pub clip: Clipboard,
     pub rename: Option<Rename>,
     /// Shows the file chooser (the system's; tests give their own).
-    pub dialog: Dialog,
+    pub picker: Picker,
     browse: Option<Browse>,
 }
 
 /// The settings-file key holding [`Details::open`].
-const SECTIONS_KEY: &str = "details_sections";
+const SECTIONS_KEY: &str = crate::settings::keys::DETAILS_SECTIONS;
 /// The old key: node types whose single "More settings" fold was open.
-const MORE_KEY: &str = "more_settings";
+const MORE_KEY: &str = crate::settings::keys::MORE_SETTINGS;
 /// In [`Details::open`], every section of the type open (migrated from `more_settings`).
 const ALL: &str = "*";
 
@@ -109,7 +124,7 @@ fn open_from(table: &toml::Table) -> (BTreeMap<String, BTreeMap<String, bool>>, 
 }
 
 /// [`Details::open`] as a TOML value for the settings file.
-fn open_to_toml(open: &BTreeMap<String, BTreeMap<String, bool>>) -> String {
+fn open_to_toml(open: &BTreeMap<String, BTreeMap<String, bool>>) -> toml::Value {
     let table: toml::Table = open
         .iter()
         .map(|(ty, secs)| {
@@ -120,7 +135,7 @@ fn open_to_toml(open: &BTreeMap<String, BTreeMap<String, bool>>) -> String {
             (ty.clone(), toml::Value::Table(secs))
         })
         .collect();
-    toml::Value::Table(table).to_string()
+    toml::Value::Table(table)
 }
 
 impl Details {
@@ -135,7 +150,7 @@ impl Details {
             focus_search: false,
             clip: Clipboard::default(),
             rename: None,
-            dialog: file_pick::system_dialog(),
+            picker: Arc::new(crate::jobs::pick_file),
             browse: None,
         };
         if migrated {
@@ -145,7 +160,7 @@ impl Details {
     }
 
     fn save_open(&self) {
-        crate::save_setting(SECTIONS_KEY, &open_to_toml(&self.open));
+        crate::settings::set_value(SECTIONS_KEY, open_to_toml(&self.open));
     }
 
     /// The tab shown in `mode`: the one chosen, else Details (the Recipe in Learning).
@@ -872,10 +887,6 @@ pub(crate) fn start_browse(app: &mut TirApp, node: NodeId, param: &str) {
     else {
         return;
     };
-    let ask = Ask::File {
-        title: format!("Choose {label}"),
-        extensions: extensions.clone(),
-    };
     let Some(dir) = app
         .core
         .project
@@ -886,30 +897,54 @@ pub(crate) fn start_browse(app: &mut TirApp, node: NodeId, param: &str) {
         app.core.status = "Save the project first: a chosen file is copied into its folder.".into();
         return;
     };
-    match file_pick::pick_into_project(&app.inspector.dialog, ask, dir) {
-        Ok(job) => {
-            app.inspector.browse = Some(Browse {
-                node,
-                param: param.to_string(),
-                job,
-            })
-        }
-        Err(e) => app.core.status = e,
-    }
+    let job = (app.inspector.picker)(&format!("Choose {label}"), extensions);
+    app.core.notices.clear(BROWSE_NOTICE);
+    app.inspector.browse = Some(Browse {
+        node,
+        param: param.to_string(),
+        stage: Stage::Choosing {
+            job,
+            dir,
+            extensions: extensions.clone(),
+        },
+    });
 }
 
-/// Bring in a file chosen since the last frame, as its own undo step. Called every frame.
+/// The notice a file that could not be brought in leaves.
+const BROWSE_NOTICE: &str = "details-file";
+
+/// Bring in a file chosen since the last frame (copied into the project on a worker first), as
+/// its own undo step. Called every frame.
 pub(crate) fn poll_browse(app: &mut TirApp, ctx: &egui::Context) {
-    let Some(b) = &app.inspector.browse else {
+    let Some(b) = &mut app.inspector.browse else {
         return;
     };
-    let answer = match b.job.poll() {
-        Polled::Waiting => {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-            return;
-        }
-        Polled::Done(a) => a,
-        Polled::Stopped => Err("The file chooser stopped without an answer.".into()),
+    let answer = match &b.stage {
+        Stage::Choosing {
+            job,
+            dir,
+            extensions,
+        } => match job.poll() {
+            Poll::Pending => None,
+            Poll::Done(None) => Some(Ok(None)),
+            Poll::Done(Some(picked)) => {
+                let (dir, extensions) = (dir.clone(), extensions.clone());
+                b.stage = Stage::Copying(Job::spawn("tir-copy-file", move |_| {
+                    files::project_relative(&dir, &picked, &extensions)
+                }));
+                None
+            }
+            Poll::Stopped(e) => Some(Err(format!("The file chooser stopped: {e}"))),
+        },
+        Stage::Copying(job) => match job.poll() {
+            Poll::Pending => None,
+            Poll::Done(r) => Some(r.map(Some)),
+            Poll::Stopped(e) => Some(Err(format!("The file could not be copied: {e}"))),
+        },
+    };
+    let Some(answer) = answer else {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        return;
     };
     let Some(b) = app.inspector.browse.take() else {
         return;
@@ -932,7 +967,7 @@ pub(crate) fn poll_browse(app: &mut TirApp, ctx: &egui::Context) {
             }
         }
         Ok(None) => {}
-        Err(e) => app.core.status = e,
+        Err(e) => app.core.notices.set(BROWSE_NOTICE, Level::Error, e),
     }
 }
 
@@ -984,5 +1019,6 @@ pub(crate) fn rename_modal(app: &mut TirApp, ctx: &egui::Context) {
     }
 }
 
+mod files;
 #[cfg(test)]
 mod tests;

@@ -485,11 +485,14 @@ fn browse_opens_the_chooser_off_the_ui_thread_and_brings_the_file_in() {
     // A chooser that stays open until the test says which file was picked.
     let (answer, wait) = std::sync::mpsc::channel::<Option<std::path::PathBuf>>();
     let wait = Arc::new(Mutex::new(wait));
-    let asked = Arc::new(Mutex::new(None::<Ask>));
+    let asked = Arc::new(Mutex::new(None::<Vec<String>>));
     let (w, a) = (wait.clone(), asked.clone());
-    app.inspector.dialog = Arc::new(move |ask: &Ask| {
-        *a.lock().unwrap() = Some(ask.clone());
-        w.lock().unwrap().recv().ok().flatten()
+    app.inspector.picker = Arc::new(move |_title: &str, extensions: &[String]| {
+        *a.lock().unwrap() = Some(extensions.to_vec());
+        let w = w.clone();
+        crate::jobs::Job::spawn("test-dialog", move |_| {
+            w.lock().unwrap().recv().ok().flatten()
+        })
     });
     let id = app.core.add_node("image_in", [0.0, 0.0]).unwrap();
     app.core.selected = Some(id);
@@ -518,10 +521,12 @@ fn browse_opens_the_chooser_off_the_ui_thread_and_brings_the_file_in() {
             .join("height-map.png")
             .is_file()
     );
-    match asked.lock().unwrap().clone() {
-        Some(Ask::File { extensions, .. }) => assert!(extensions.contains(&"png".to_string())),
-        other => panic!("asked {other:?}"),
-    }
+    let extensions = asked
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the chooser was asked");
+    assert!(extensions.contains(&"png".to_string()), "{extensions:?}");
     app.core.undo();
     assert_eq!(
         value(&app, id, "path"),

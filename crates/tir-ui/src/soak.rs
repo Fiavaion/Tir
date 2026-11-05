@@ -8,8 +8,8 @@
 //! The process's resident memory is sampled as it goes. After a warm-up (the first full turn
 //! through the Scenes), it must not grow by more than the limit, and nothing may panic.
 //!
-//! `short_soak` runs with the normal tests and catches gross leaks. The full run is ignored by
-//! default; see docs/build/SOAK.md:
+//! `short_soak` catches gross leaks in 90 s and the full run takes hours; both are ignored in
+//! targeted runs and run at the phase gate (see docs/build/SOAK.md):
 //!
 //! ```text
 //! TIR_SOAK_MINUTES=120 cargo test -p tir-ui --release --lib soak::full_soak -- --ignored --nocapture
@@ -215,6 +215,8 @@ pub(crate) struct Report {
     pub undos: u64,
     pub redos: u64,
     pub scenes_opened: u64,
+    pub mode_changes: u64,
+    pub replays: u64,
     pub cooks_requested: u64,
     pub cooks_finished: u64,
     pub max_undo: usize,
@@ -297,12 +299,13 @@ impl Report {
             .fold(f64::INFINITY, f64::min);
         let ran = self.samples.last().map_or(0.0, |s| s.t);
         format!(
-            "soak: ran {:.1} min, {} frames, {} edits, {} undo, {} redo, {} Scene opens\n\
+            "soak: ran {:.1} min, {} frames, {} edits, {} undo, {} redo, {} Scene opens, \
+             {} mode changes, {} replays\n\
              soak: cooks requested {}, finished {}, cancelled or superseded {}; \
              longest wait for a cook {:.1} s; cook-thread panics {}\n\
              soak: RSS start {first:.0} MB, min {min:.0} MB, last sample {last:.0} MB; after the \
              warm-up: first quarter {base:.0} MB, peak {peak:.0} MB, last quarter {end:.0} MB \
-             (medians); growth {growth:.0} MB (limit {:.0} MB)\n\\n\
+             (medians); growth {growth:.0} MB (limit {:.0} MB)\n\
              soak: max undo depth {}, max log length {}, max egui textures {}, \
              max cook cache {:.0} MB of {:.0} MB ({cache_note})",
             ran / 60.0,
@@ -311,6 +314,8 @@ impl Report {
             self.undos,
             self.redos,
             self.scenes_opened,
+            self.mode_changes,
+            self.replays,
             self.cooks_requested,
             self.cooks_finished,
             self.cooks_requested.saturating_sub(self.cooks_finished),
@@ -549,26 +554,65 @@ impl Driver {
                     self.report.edits += 1;
                 }
             }
-            72..=87 => {
+            72..=83 => {
                 for _ in 0..1 + self.rng.below(3) {
                     self.app.core.undo();
                     self.report.undos += 1;
                     self.frame();
                 }
             }
-            _ => {
+            84..=93 => {
                 for _ in 0..1 + self.rng.below(2) {
                     self.app.core.redo();
                     self.report.redos += 1;
                     self.frame();
                 }
             }
+            _ => self.elsewhere(),
         }
         if self.rng.chance(0.35) {
             self.settle(Duration::from_secs(60));
         } else {
             let n = self.rng.below(20);
             self.frames(n);
+        }
+    }
+
+    /// Something away from the node settings, so the views with caches of their own are
+    /// driven too: another mode (Learning shows the Simple view), Replay played and left, the
+    /// landscape material added or removed, and the Outliner shown or hidden.
+    fn elsewhere(&mut self) {
+        match self.rng.below(4) {
+            0 => {
+                let mode = Mode::ALL[self.rng.below(3)];
+                self.app.core.set_mode(mode);
+                self.app.show_graph = mode != Mode::Learning || self.rng.chance(0.5);
+                self.report.mode_changes += 1;
+            }
+            1 => {
+                self.app.core.replay = Some(crate::ReplayState {
+                    pos: 0,
+                    playing: true,
+                    speed: 8.0,
+                    last_tick: 0.0,
+                    graph: tir_core::Graph::new(),
+                });
+                let n = 10 + self.rng.below(30);
+                self.frames(n);
+                self.app.core.replay = None;
+                self.app.core.structure_rev += 1;
+                self.app.core.cook_rev += 1;
+                self.report.replays += 1;
+            }
+            2 => {
+                let m = match self.app.core.project.materials {
+                    Some(_) => None,
+                    None => Some(tir_core::Materials::starter()),
+                };
+                self.app.core.set_materials(m);
+                self.report.edits += 1;
+            }
+            _ => self.app.show_outliner = !self.app.show_outliner,
         }
     }
 
@@ -699,12 +743,14 @@ fn resident_memory_is_read_and_follows_an_allocation() {
     drop(block);
 }
 
-/// A short soak with the normal tests: 90 seconds, one quick turn of the Scenes and a full
+/// A short soak, run at the phase gate (it takes 90 s of a real GPU, so it is not in the
+/// targeted test runs): 90 seconds, one quick turn of the Scenes and a full
 /// cook cache (about 50 s on an M5 Pro) as the warm-up, then a check for gross leaks: leaking
 /// every cook's result or texture would pass 300 MB within the remaining half minute. Other
 /// tests run in the same process meanwhile and the window is short, so the limit is looser
 /// than the full run's.
 #[test]
+#[ignore = "90 s on the GPU: run at the phase gate, see docs/build/SOAK.md"]
 fn short_soak() {
     check(&Plan {
         duration: Duration::from_secs(90),

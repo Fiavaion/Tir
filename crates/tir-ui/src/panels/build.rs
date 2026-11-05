@@ -3,7 +3,7 @@
 //! bad, stays in the window until the next build.
 
 use crate::TirApp;
-use crate::file_pick::{self, Dialog, Job, Polled};
+use crate::jobs::{self, Job, Poll};
 use egui::Ui;
 use std::path::PathBuf;
 
@@ -14,32 +14,16 @@ pub enum BuildResult {
     Failed(String),
 }
 
+#[derive(Default)]
 pub struct BuildDialog {
     pub open: bool,
     pub res: u32,
     pub format: String,
     /// The folder chosen; `None` builds into [`default_folder`].
     pub out: Option<PathBuf>,
-    running: Option<(Job<Result<String, String>>, tir_core::CancelToken)>,
+    running: Option<Job<Result<String, String>>>,
     choosing: Option<Job<Option<PathBuf>>>,
     pub last: Option<BuildResult>,
-    /// Shows the folder chooser (the system's; tests give their own).
-    pub dialog: Dialog,
-}
-
-impl Default for BuildDialog {
-    fn default() -> Self {
-        BuildDialog {
-            open: false,
-            res: 0,
-            format: String::new(),
-            out: None,
-            running: None,
-            choosing: None,
-            last: None,
-            dialog: file_pick::system_dialog(),
-        }
-    }
 }
 
 /// Where a build goes when no folder is chosen: the saved project's `Unreal` folder, else one
@@ -127,14 +111,15 @@ pub fn build_window(app: &mut TirApp, ctx: &egui::Context) {
 /// Finish a build or a folder choice that answered since the last frame.
 fn poll(app: &mut TirApp, ctx: &egui::Context) {
     let b = &mut app.build;
-    if let Some((job, _)) = &b.running {
+    if let Some(job) = &b.running {
         let done = match job.poll() {
-            Polled::Waiting => None,
-            Polled::Done(Ok(s)) => Some(BuildResult::Built(s)),
-            Polled::Done(Err(e)) => Some(BuildResult::Failed(e)),
-            Polled::Stopped => Some(BuildResult::Failed(
-                "The build stopped unexpectedly. Try again, or a smaller size.".into(),
-            )),
+            Poll::Pending => None,
+            Poll::Done(Ok(s)) => Some(BuildResult::Built(s)),
+            Poll::Done(Err(_)) if job.cancelled() => Some(BuildResult::Failed("Cancelled.".into())),
+            Poll::Done(Err(e)) => Some(BuildResult::Failed(e)),
+            Poll::Stopped(e) => Some(BuildResult::Failed(format!(
+                "the build {e}. Try again, or a smaller size."
+            ))),
         };
         match done {
             Some(r) => {
@@ -146,14 +131,17 @@ fn poll(app: &mut TirApp, ctx: &egui::Context) {
     }
     if let Some(job) = &b.choosing {
         match job.poll() {
-            Polled::Waiting => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
-            Polled::Done(picked) => {
+            Poll::Pending => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+            Poll::Done(picked) => {
                 if picked.is_some() {
                     b.out = picked;
                 }
                 b.choosing = None;
             }
-            Polled::Stopped => b.choosing = None,
+            Poll::Stopped(e) => {
+                b.last = Some(BuildResult::Failed(format!("The folder chooser {e}.")));
+                b.choosing = None;
+            }
         }
     }
 }
@@ -185,10 +173,7 @@ fn build_panel(app: &mut TirApp, ui: &mut Ui) {
             .on_disabled_hover_text("The folder chooser is open")
             .clicked()
         {
-            match file_pick::pick_folder(&app.build.dialog, "Build into this folder") {
-                Ok(job) => app.build.choosing = Some(job),
-                Err(e) => app.build.last = Some(BuildResult::Failed(e)),
-            }
+            app.build.choosing = Some(jobs::pick_folder("Build into this folder"));
         }
     });
     crate::unreal::size_control(ui, &mut app.core, "build");
@@ -208,11 +193,11 @@ fn build_panel(app: &mut TirApp, ui: &mut Ui) {
         {
             start(app, folder);
         }
-        if let Some((_, cancel)) = &app.build.running {
+        if let Some(job) = &app.build.running {
             ui.spinner();
             ui.label("building…");
             if ui.button("Cancel").clicked() {
-                cancel.cancel();
+                job.cancel();
             }
         }
     });
@@ -272,17 +257,12 @@ fn start(app: &mut TirApp, out: PathBuf) {
         layers: true,
         memory_check: true,
     };
-    let cancel = tir_core::CancelToken::new();
-    let token = cancel.clone();
     app.build.last = None;
-    match Job::spawn(move || {
-        tir_cli::build(&project, &engine, &opts, &token)
+    app.build.running = Some(Job::spawn("tir-build", move |cancel| {
+        tir_cli::build(&project, &engine, &opts, cancel)
             .map(|rep| report_text(&rep))
             .map_err(|e| e.to_string())
-    }) {
-        Ok(job) => app.build.running = Some((job, cancel)),
-        Err(e) => app.build.last = Some(BuildResult::Failed(e)),
-    }
+    }));
 }
 
 #[cfg(test)]

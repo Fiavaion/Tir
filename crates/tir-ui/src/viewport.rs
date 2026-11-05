@@ -4,7 +4,9 @@
 use egui_wgpu::RenderState;
 use std::sync::Arc;
 use tir_core::{ColourField, Field};
-use tir_viewport::{Camera, Overlay, TerrainRenderer, ViewSettings};
+use tir_viewport::{
+    Camera, Overlay, TerrainRenderer, ViewBudget, ViewInputs, ViewLoader, ViewSettings,
+};
 
 /// Backdrop behind text drawn over the terrain.
 pub(crate) const OVERLAY_FILL: egui::Color32 =
@@ -42,6 +44,12 @@ pub struct ViewportWidget {
     uploaded_mask: usize,
     /// Pixels of the shown mask that changed in place since the last frame (x, y, w, h).
     pub mask_patch: Option<[u32; 4]>,
+    /// Prepares new views off the UI thread (made on first use, to wake the UI when done).
+    loader: Option<ViewLoader>,
+    /// The mask given with the view being prepared, and whether a brush wrote into the shown
+    /// mask meanwhile (the prepared copy then misses those strokes).
+    requested_mask: usize,
+    patched_while_preparing: bool,
 }
 
 impl ViewportWidget {
@@ -71,6 +79,9 @@ impl ViewportWidget {
             show_mask: false,
             uploaded_mask: 0,
             mask_patch: None,
+            loader: None,
+            requested_mask: 0,
+            patched_while_preparing: false,
         }
     }
 
@@ -135,9 +146,14 @@ impl ViewportWidget {
             }
         }
 
-        // Upload new data when the field changes. A new mask alone is swapped in without the
-        // rest, and a brush's patch is copied in place.
+        // New data is prepared off the UI thread and shown when ready; the old view stays up
+        // meanwhile. A new mask alone is swapped in without the rest, and a brush's patch is
+        // copied in place.
         let mask_ptr = mask.map(|m| m as *const Field as usize).unwrap_or(0);
+        let loader = self.loader.get_or_insert_with(|| {
+            let ctx = ui.ctx().clone();
+            ViewLoader::new(move || ctx.request_repaint())
+        });
         if let Some(f) = height {
             let ptr = f as *const Field as usize
                 ^ colour
@@ -148,16 +164,19 @@ impl ViewportWidget {
                     .unwrap_or(0);
             let patch = self.mask_patch.take();
             if ptr != self.uploaded_ptr {
-                self.terrain
-                    .upload(&self.device, &self.queue, f, colour, mask, water);
+                // The worker needs its own copies (the cook's fields arrive here borrowed).
+                loader.request(
+                    ViewInputs {
+                        height: Arc::new(f.clone()),
+                        colour: colour.map(|c| Arc::new(c.clone())),
+                        mask: mask.map(|m| Arc::new(m.clone())),
+                        water: water.map(|w| Arc::new(w.clone())),
+                    },
+                    ViewBudget::for_device(&self.device),
+                );
                 self.uploaded_ptr = ptr;
-                self.uploaded_mask = mask_ptr;
-                self.dirty = true;
-                if self.recentre {
-                    let (lo, hi) = self.terrain.height_range;
-                    self.camera.target.y = (lo + hi) * 0.5;
-                    self.recentre = false;
-                }
+                self.requested_mask = mask_ptr;
+                self.patched_while_preparing = false;
             } else if mask_ptr != self.uploaded_mask {
                 self.terrain.set_mask(&self.device, &self.queue, mask);
                 self.uploaded_mask = mask_ptr;
@@ -165,9 +184,27 @@ impl ViewportWidget {
             } else if let (Some(r), Some(m)) = (patch, mask)
                 && self.terrain.write_mask_rect(&self.queue, m, r)
             {
+                self.patched_while_preparing |= loader.pending();
                 self.dirty = true;
             }
         }
+        let preparing = loader.pending();
+        if let Some(view) = loader.poll() {
+            self.terrain.apply(&self.device, &self.queue, view);
+            // Strokes painted while it was prepared are in the live mask only: send it again.
+            self.uploaded_mask = if self.patched_while_preparing {
+                0
+            } else {
+                self.requested_mask
+            };
+            self.dirty = true;
+            if self.recentre {
+                let (lo, hi) = self.terrain.height_range;
+                self.camera.target.y = (lo + hi) * 0.5;
+                self.recentre = false;
+            }
+        }
+        let shown = height.is_some() && self.terrain.field.is_some();
 
         // The material's look: textures already decoded on the cook worker are queued here and
         // copied a few per frame by the renderer; numbers alone just update a uniform.
@@ -224,7 +261,7 @@ impl ViewportWidget {
             self.dirty = true;
         }
 
-        if self.dirty && height.is_some() {
+        if self.dirty && shown {
             let (tex, w, h) = self.target.as_ref().unwrap();
             let view = tex.create_view(&Default::default());
             let mut enc = self.device.create_command_encoder(&Default::default());
@@ -251,7 +288,7 @@ impl ViewportWidget {
         }
 
         if let Some(id) = self.tex_id
-            && height.is_some()
+            && shown
         {
             ui.painter().image(
                 id,
@@ -259,13 +296,26 @@ impl ViewportWidget {
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
+            if preparing {
+                ui.painter().text(
+                    rect.right_top() + egui::vec2(-12.0, 12.0),
+                    egui::Align2::RIGHT_TOP,
+                    "Preparing view…",
+                    egui::FontId::proportional(12.0),
+                    egui::Color32::WHITE,
+                );
+            }
         } else {
             ui.painter()
                 .rect_filled(rect, 0.0, egui::Color32::from_rgb(28, 30, 36));
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Add a node to see terrain",
+                if height.is_some() {
+                    "Preparing view…"
+                } else {
+                    "Add a node to see terrain"
+                },
                 egui::FontId::proportional(16.0),
                 egui::Color32::GRAY,
             );

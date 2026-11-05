@@ -337,7 +337,7 @@ node!(
         // Log-scaled contributing area normalised against the field's area.
         let total = (ctx.w * ctx.h) as f32 * cell_area;
         Ok(vec![mask(acc.map(|a| {
-            ((1.0 + a * cell_area).ln() / total.ln() * strength).clamp(0.0, 1.0)
+            ((1.0 + a * cell_area).ln() / total.ln().max(1e-3) * strength).clamp(0.0, 1.0)
         }))])
     }
 );

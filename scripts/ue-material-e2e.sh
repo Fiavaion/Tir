@@ -18,12 +18,13 @@ set -e
 export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UE="/Users/Shared/Epic Games/UE_5.8/Engine/Binaries/Mac/UnrealEditor-Cmd"
-[ -x "$UE" ] || { echo "UE 5.8 not found at $UE (logged, not gating)"; exit 0; }
-SCENE="${1:-$ROOT/scenes/river-gorge.tir}"
 SPIKE="$ROOT/docs/spikes/ue-headless"
+. "$ROOT/scripts/ue-lib.sh"
+ue_require "$UE"
+SCENE="${1:-$ROOT/scenes/river-gorge.tir}"
 OUT="${TIR_E2E_OUT:-$ROOT/ue-test/material-e2e}"
-rm -rf "$OUT" "$SPIKE/Content"; mkdir -p "$OUT"
-trap 'rm -rf "$SPIKE/Content"' EXIT
+safe_rm "$OUT" "$SPIKE/Content"; mkdir -p "$OUT"
+trap 'safe_rm "$SPIKE/Content"' EXIT
 export TIR_E2E_OUT="$OUT" TIR_E2E_SUN="${TIR_E2E_SUN:-1}"
 export TIR_BRIDGE_DIR="$OUT/bridge" TIR_BRIDGE="$OUT/bridge/Tir"
 t0=$SECONDS

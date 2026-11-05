@@ -57,7 +57,7 @@ node!(
     NodeSchema::new(
         "plane",
         "Plane",
-        "Shapes",
+        "Generate",
         "A flat surface at a chosen height."
     )
     .beginner()
@@ -91,7 +91,7 @@ node!(
     NodeSchema::new(
         "mountain",
         "Mountain",
-        "Shapes",
+        "Generate",
         "A single peak you can place and size."
     )
     .beginner()
@@ -199,7 +199,7 @@ node!(
     NodeSchema::new(
         "ridge_line",
         "Ridge Line",
-        "Shapes",
+        "Generate",
         "A straight mountain ridge across the terrain."
     )
     .synonyms(&["range", "spine", "line", "wall"])
@@ -271,7 +271,7 @@ node!(
     NodeSchema::new(
         "crater",
         "Crater",
-        "Shapes",
+        "Generate",
         "A bowl with a raised rim, like an impact crater."
     )
     .synonyms(&["bowl", "impact", "caldera", "hole"])
@@ -454,7 +454,7 @@ impl CraterShape {
 
 node!(
     Dome,
-    NodeSchema::new("dome", "Dome", "Shapes", "A smooth rounded hill.")
+    NodeSchema::new("dome", "Dome", "Generate", "A smooth rounded hill.")
         .synonyms(&["hill", "mound", "bulge", "round"])
         .output(PinSchema::new("height", DataKind::Height))
         .param(
@@ -480,10 +480,31 @@ node!(
                 1500.0
             )
             .key()
-        ),
+        )
+        .param(ParamSchema::float(
+            "x",
+            "Centre X",
+            "Dome position across the terrain, 0-100 %.",
+            Unit::Percent,
+            0.0,
+            100.0,
+            50.0
+        ))
+        .param(ParamSchema::float(
+            "y",
+            "Centre Y",
+            "Dome position up the terrain, 0-100 %.",
+            Unit::Percent,
+            0.0,
+            100.0,
+            50.0
+        )),
     |ctx, inputs, p| {
-        let (hgt, r) = (p_f32(p, "height"), p_f32(p, "radius"));
-        let (cx, cy) = world_centre(ctx);
+        // A radius under a metre is no dome at all; the schema's own floor is 10 m.
+        let (hgt, r) = (p_f32(p, "height"), p_f32(p, "radius").max(1.0));
+        let e = ctx.extent;
+        let cx = e.origin_m[0] + e.size_m[0] * p_f32(p, "x") / 100.0;
+        let cy = e.origin_m[1] + e.size_m[1] * p_f32(p, "y") / 100.0;
         Ok(vec![height(from_world(ctx, |x, y| {
             let d2 = ((x - cx).powi(2) + (y - cy).powi(2)) / (r * r);
             hgt * (1.0 - d2).max(0.0).sqrt()
@@ -496,7 +517,7 @@ node!(
     NodeSchema::new(
         "slope_ramp",
         "Slope Ramp",
-        "Shapes",
+        "Generate",
         "A tilted plane rising in one direction."
     )
     .synonyms(&["gradient", "tilt", "incline", "ramp"])
@@ -543,7 +564,7 @@ node!(
     NodeSchema::new(
         "island_falloff",
         "Island Falloff",
-        "Shapes",
+        "Generate",
         "A mask that fades to zero towards the edges, so land becomes an island."
     )
     .beginner()
@@ -595,13 +616,61 @@ node!(
     }
 );
 
-/// Image In: a PNG (8 or 16 bit) read as height or mask. The path is relative to the project.
+/// The largest picture Image In will decode: 16384 samples a side and 1 GiB of working
+/// memory. Past that, a small crafted file could ask for far more than the machine has.
+fn image_limits() -> image::Limits {
+    let mut l = image::Limits::default();
+    l.max_image_width = Some(16384);
+    l.max_image_height = Some(16384);
+    l.max_alloc = Some(1 << 30);
+    l
+}
+
+/// Decode a picture to grey samples 0..1. The picture's top row stays field row 0, which is
+/// how Export Height writes a picture, so an exported height reads back the way it went out
+/// (DEM In differs: geographic files start at the north edge and are flipped).
+fn decode_grey(path: &std::path::Path) -> anyhow::Result<Field> {
+    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    reader.limits(image_limits());
+    let img = reader.decode()?;
+    let (w, h) = (img.width(), img.height());
+    let data: Vec<f32> = match img {
+        image::DynamicImage::ImageLuma16(b) => {
+            b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
+        }
+        image::DynamicImage::ImageLumaA16(b) => {
+            b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
+        }
+        image::DynamicImage::ImageRgb16(b) => {
+            b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
+        }
+        image::DynamicImage::ImageRgba16(b) => {
+            b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
+        }
+        other => other
+            .to_luma8()
+            .pixels()
+            .map(|px| px.0[0] as f32 / 255.0)
+            .collect(),
+    };
+    Ok(Field {
+        w,
+        h,
+        extent: tir_core::Extent::square(1.0),
+        data,
+    })
+}
+
+/// The last picture decoded, so a cook after a slider change does not decode it again.
+static IMAGE_CACHE: FileCache<Field> = FileCache::new();
+
+/// Image In: a PNG (8 or 16 bit) read as height. The path is relative to the project.
 pub struct ImageIn;
 impl NodeImpl for ImageIn {
     fn schema(&self) -> &NodeSchema {
         static S: std::sync::OnceLock<NodeSchema> = std::sync::OnceLock::new();
         S.get_or_init(|| {
-            NodeSchema::new("image_in", "Image In", "Shapes", "Loads a picture as height or as a mask. 8-bit images give stepped terraces; use 16-bit for smooth height.")
+            NodeSchema::new("image_in", "Image In", "Input", "Loads a picture as height, dark to light between two heights you choose. The picture's top is where Export Height puts it. 8-bit images give stepped terraces; use 16-bit for smooth height.")
                 .beginner()
                 .synonyms(&["load", "import", "picture", "png", "heightmap", "file"])
                 .output(PinSchema::new("height", DataKind::Height))
@@ -619,35 +688,17 @@ impl NodeImpl for ImageIn {
         let path = p_str(p, "path");
         let (lo, hi) = (p_f32(p, "low"), p_f32(p, "high"));
         if path.is_empty() {
-            return Ok(vec![height(Field::new(ctx.w, ctx.h, ctx.extent))]);
+            return Err(CookError::Node(
+                "Image In: choose a picture (PNG) in the project folder".into(),
+            ));
         }
         let full = crate::util::resolve_project_path(ctx.project_dir, path, "Image In")?;
-        let img = image::open(&full).map_err(|e| CookError::Node(format!("Image In: {e}")))?;
-        let (w, h) = (img.width(), img.height());
-        let data: Vec<f32> = match img {
-            image::DynamicImage::ImageLuma16(b) => {
-                b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
-            }
-            image::DynamicImage::ImageLumaA16(b) => {
-                b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
-            }
-            image::DynamicImage::ImageRgb16(b) => {
-                b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
-            }
-            image::DynamicImage::ImageRgba16(b) => {
-                b.pixels().map(|px| px.0[0] as f32 / 65535.0).collect()
-            }
-            other => other
-                .to_luma8()
-                .pixels()
-                .map(|px| px.0[0] as f32 / 255.0)
-                .collect(),
-        };
+        let img = IMAGE_CACHE
+            .get_or_load(&full, |_| decode_grey(&full))
+            .map_err(|e| CookError::Node(format!("Image In: {e}")))?;
         let src = Field {
-            w,
-            h,
             extent: ctx.extent,
-            data,
+            ..(*img).clone()
         };
         let out = fit(ctx, &src).map(|v| lo + (hi - lo) * v);
         Ok(vec![height(out)])
@@ -792,6 +843,69 @@ mod tests {
         let f = out[0].field().unwrap();
         assert!((f.get(0, 0) - 0.0).abs() < 1e-3);
         assert!((f.get(3, 3) - 1000.0).abs() < 1.0);
+    }
+
+    fn png16_bytes(w: u32, h: u32, px: &[u16]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut buf, w, h);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Sixteen);
+            let mut wr = enc.write_header().unwrap();
+            let bytes: Vec<u8> = px.iter().flat_map(|v| v.to_be_bytes()).collect();
+            wr.write_image_data(&bytes).unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn image_in_keeps_the_top_row_as_row_zero_like_export_height() {
+        let dir = tempfile::tempdir().unwrap();
+        // Top row black, bottom row white.
+        std::fs::write(
+            dir.path().join("o.png"),
+            png16_bytes(2, 2, &[0, 0, 65535, 65535]),
+        )
+        .unwrap();
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 2,
+            h: 2,
+            extent: Extent::square(2.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: Some(dir.path()),
+        };
+        let mut p = ImageIn.schema().default_params();
+        p.insert("path".into(), tir_core::ParamValue::Text("o.png".into()));
+        let out = ImageIn.cook(&ctx, &[], &p).unwrap();
+        let f = out[0].field().unwrap();
+        assert_eq!((f.get(0, 0), f.get(0, 1)), (0.0, 1000.0));
+    }
+
+    #[test]
+    fn image_in_asks_for_a_file_and_refuses_a_huge_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        // 20000 samples wide: over the limit, small on disk.
+        std::fs::write(
+            dir.path().join("wide.png"),
+            png16_bytes(20000, 1, &vec![0; 20000]),
+        )
+        .unwrap();
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 2,
+            h: 2,
+            extent: Extent::square(2.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: Some(dir.path()),
+        };
+        let mut p = ImageIn.schema().default_params();
+        let e = ImageIn.cook(&ctx, &[], &p).unwrap_err().to_string();
+        assert!(e.contains("choose a picture"), "{e}");
+        p.insert("path".into(), tir_core::ParamValue::Text("wide.png".into()));
+        assert!(ImageIn.cook(&ctx, &[], &p).is_err());
     }
 
     use tir_core::ParamValue;
@@ -1074,7 +1188,7 @@ node!(
     NodeSchema::new(
         "dunes",
         "Dunes",
-        "Shapes",
+        "Generate",
         "A field of sand dunes: a gentle windward slope, a sharp crest and a steep slip face, lined up across the wind."
     )
     .beginner()

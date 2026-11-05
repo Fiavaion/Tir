@@ -17,11 +17,12 @@ set -e
 export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UE="/Users/Shared/Epic Games/UE_5.8/Engine/Binaries/Mac/UnrealEditor-Cmd"
-[ -x "$UE" ] || { echo "UE 5.8 not found at $UE (logged, not gating)"; exit 0; }
 SPIKE="$ROOT/docs/spikes/ue-headless"
+. "$ROOT/scripts/ue-lib.sh"
+ue_require "$UE"
 WORK="${TIR_UE_WORK:-$ROOT/ue-test/splines}"
 RUNS="${1:-1}"
-trap 'rm -rf "$SPIKE/Content"' EXIT
+trap 'safe_rm "$SPIKE/Content"' EXIT
 cargo build --release -p tir-cli >/dev/null
 TIR="$ROOT/target/release/tir"
 # See ue-bridge-test.sh: no crash-reporter window, and close any reporter that names this test project only.
@@ -30,11 +31,11 @@ no_crc() { pkill -f "CrashReportClient.*(TirProbe|SplineProbe)" || true; }
 crashes=0
 failed=0
 for run in $(seq 1 "$RUNS"); do
-  rm -rf "$WORK" "$SPIKE/Content"; mkdir -p "$WORK"
-  [ $run = 1 ] && rm -rf "$WORK.logs"
+  safe_rm "$WORK" "$SPIKE/Content"; mkdir -p "$WORK"
+  [ $run = 1 ] && safe_rm "$WORK.logs"
   export TIR_BRIDGE_DIR="$WORK" TIR_SPLINES="$WORK" TIR_SAVE_MAP="/Game/TirScratch/SplineReload"
   cp -R "$ROOT/scenes/guided-range.tir" "$WORK/range.tir"
-  rm -rf "$WORK/range.tir/cache"
+  safe_rm "$WORK/range.tir/cache"
   # An Irish name with accents: the spline's label in Unreal must keep it.
   sed -i '' 's/name = "West range"/name = "Raon na Tíre"/' "$WORK/range.tir/graph.toml"
   "$TIR" new "$WORK/hills.tir" --recipe rolling-hills >/dev/null

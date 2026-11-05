@@ -323,6 +323,13 @@ pub fn read_geotiff(bytes: &[u8]) -> anyhow::Result<Dem> {
 
 /// Read a DEM file, choosing the reader from the extension.
 pub fn read_dem(path: &Path) -> anyhow::Result<Dem> {
+    read_dem_sized(path, std::fs::metadata(path)?.len())
+}
+
+/// The last DEM decoded, so a cook after a slider change does not parse the file again.
+static DEM_CACHE: FileCache<Dem> = FileCache::new();
+
+fn read_dem_sized(path: &Path, bytes: u64) -> anyhow::Result<Dem> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -330,9 +337,16 @@ pub fn read_dem(path: &Path) -> anyhow::Result<Dem> {
         .to_ascii_lowercase();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     match ext.as_str() {
-        "hgt" => read_hgt(&std::fs::read(path)?, name),
+        // At least two bytes a sample (a compressed GeoTIFF is checked from its header).
+        "hgt" => {
+            check_size("elevation tile", bytes / 2)?;
+            read_hgt(&std::fs::read(path)?, name)
+        }
         "tif" | "tiff" | "gtif" => read_geotiff(&std::fs::read(path)?),
-        "asc" => read_asc(&std::fs::read_to_string(path)?),
+        "asc" => {
+            check_size("grid", bytes / 2)?;
+            read_asc(&std::fs::read_to_string(path)?)
+        }
         _ => anyhow::bail!("`{name}` is not a .hgt, .tif or .asc file"),
     }
 }
@@ -357,7 +371,7 @@ node!(
     NodeSchema::new(
         "dem_in",
         "DEM In",
-        "Shapes",
+        "Input",
         "Loads a real place from an elevation file (.hgt, GeoTIFF or .asc) in metres, stretched over this project's extent. The log line shows the file's true size so you can set the extent to match."
     )
     .synonyms(&["dem", "srtm", "hgt", "geotiff", "tif", "real world", "elevation", "import", "terrain data", "asc"])
@@ -371,10 +385,14 @@ node!(
     |ctx, _inputs, p| {
         let path = p_str(p, "path");
         if path.is_empty() {
-            return Ok(vec![height(Field::new(ctx.w, ctx.h, ctx.extent))]);
+            return Err(CookError::Node(
+                "DEM In: choose a file (.hgt, .tif or .asc) in the project folder".into(),
+            ));
         }
         let full = crate::util::resolve_project_path(ctx.project_dir, path, "DEM In")?;
-        let dem = read_dem(&full).map_err(|e| CookError::Node(format!("DEM In: {e}")))?;
+        let dem = DEM_CACHE
+            .get_or_load(&full, |bytes| read_dem_sized(&full, bytes))
+            .map_err(|e| CookError::Node(format!("DEM In: {e}")))?;
         Ok(vec![height(fit(ctx, &to_field(&dem, ctx.extent)))])
     }
 );
@@ -394,6 +412,30 @@ mod tests {
     fn oversized_grids_are_refused_before_allocating() {
         let e = read_asc("ncols 100000\nnrows 100000\ncellsize 1\n").unwrap_err();
         assert!(e.to_string().contains("too big"), "{e}");
+    }
+
+    #[test]
+    fn a_changed_file_is_decoded_again_and_an_unchanged_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("N10E010.hgt");
+        std::fs::write(&path, hgt_bytes(3, |_, _| 100)).unwrap();
+        let cache: FileCache<Dem> = FileCache::new();
+        let mut loads = 0;
+        let mut get = || {
+            cache
+                .get_or_load(&path, |b| {
+                    loads += 1;
+                    read_dem_sized(&path, b)
+                })
+                .unwrap()
+        };
+        let a = get();
+        let b = get();
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        std::fs::write(&path, hgt_bytes(5, |_, _| 200)).unwrap();
+        let c = get();
+        let w = c.w;
+        assert_eq!((w, loads), (5, 2));
     }
 
     #[test]
@@ -510,6 +552,9 @@ mod tests {
             tir_core::ParamValue::Text("../escape.hgt".into()),
         );
         assert!(DemIn.cook(&ctx, &[], &p).is_err());
+        p.insert("path".into(), tir_core::ParamValue::Text("".into()));
+        let e = DemIn.cook(&ctx, &[], &p).unwrap_err().to_string();
+        assert!(e.contains("choose a file"), "{e}");
         let reg = crate::registry();
         let s = reg.schema("dem_in").expect("registered");
         assert!(!s.help.is_empty() && !s.synonyms.is_empty());

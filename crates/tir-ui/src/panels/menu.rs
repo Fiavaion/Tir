@@ -417,16 +417,22 @@ fn learn_menu(app: &mut TirApp, ui: &mut Ui, lessons: bool) {
 
 /// The right end of the menu bar: Unreal, Assistant and the mode switch.
 fn right_buttons(app: &mut TirApp, ui: &mut Ui) {
-    let auto = if app.unreal.auto {
-        "Unreal (auto)"
-    } else {
-        "Unreal"
+    // A failed send says so in words on the button, not only in its window.
+    let (text, help) = match (app.unreal.failed(), app.unreal.auto) {
+        (true, _) => (
+            egui::RichText::new("Unreal: send failed").color(crate::theme::ERROR),
+            "The last send to Unreal failed; open this to see why. It is tried again.",
+        ),
+        (false, true) => (
+            egui::RichText::new("Unreal (auto)"),
+            "Sending the terrain to Unreal after every change",
+        ),
+        (false, false) => (
+            egui::RichText::new("Unreal"),
+            "Send the terrain to a running Unreal editor",
+        ),
     };
-    if ui
-        .small_button(auto)
-        .on_hover_text("Send the terrain to a running Unreal editor")
-        .clicked()
-    {
+    if ui.small_button(text).on_hover_text(help).clicked() {
         app.unreal.open = !app.unreal.open;
     }
     if ui
