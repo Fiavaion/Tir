@@ -3,6 +3,7 @@
 //! both use these, so every reader sees the new names.
 
 use crate::graph::Graph;
+use crate::node::Registry;
 use crate::promoted::Promoted;
 use crate::schema::{ParamValue, Params};
 
@@ -27,17 +28,13 @@ pub fn rivers_width(old: &Params) -> Params {
 /// the size control for the whole river, and Mouth width is the size that shows.
 pub const RIVERS_WIDTH_SLIDER: &str = "mouth_width";
 
-/// Migrate every node's saved params and the promoted sliders that name them, in place.
-pub fn project(graph: &mut Graph, promoted: &mut [Promoted]) {
-    let ids: Vec<_> = graph
-        .nodes
-        .iter()
-        .filter(|(_, n)| n.type_id == "rivers" && n.params.contains_key("width"))
-        .map(|(id, _)| *id)
-        .collect();
-    for id in &ids {
-        if let Ok(n) = graph.node_mut(*id) {
-            n.params = rivers_width(&n.params);
+/// Migrate every node's saved params (through its schema's `migrate` hook, so a project opens
+/// showing the same values a cook would use) and the promoted sliders that name them, in place.
+/// Only what a hook changes is touched: defaults are not filled in, so saved files stay small.
+pub fn project(graph: &mut Graph, promoted: &mut [Promoted], registry: &Registry) {
+    for n in graph.nodes.values_mut() {
+        if let Some(schema) = registry.schema(&n.type_id) {
+            n.params = schema.migrate_params(&n.params);
         }
     }
     for pr in promoted.iter_mut() {

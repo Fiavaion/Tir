@@ -45,8 +45,9 @@
    "surface_colour",
    {
     "biome": "temperate",
-    "snow_line": 9000,
+    "snow": false,
     "variation": 0.6,
+    "sea": true,
     "sea_level": 55
    }
   ]

@@ -137,8 +137,9 @@ pos = [1080.0, 320.0]
 
 [nodes.params]
 biome = "desert"
-snow_line = 9000
+snow = false
 variation = 0.8
+sea = true
 sea_level = 344
 
 [[wires]]

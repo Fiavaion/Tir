@@ -3746,6 +3746,7 @@ dependencies = [
  "tempfile",
  "tir-core",
  "tir-io",
+ "tir-nodes",
  "toml",
 ]
 
