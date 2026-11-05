@@ -13,8 +13,16 @@ struct View {
     forward: vec4<f32>,         // unit view direction, w = 1 when the target stores sRGB itself
     ray_x: vec4<f32>,           // view-ray step per unit of normalised screen x (perspective)
     ray_y: vec4<f32>,           // ... and of screen y
-    background: vec4<f32>,      // top-down backdrop, display sRGB
+    background: vec4<f32>,      // top-down backdrop, display sRGB; w = 1 when the eye is under water
 };
+
+// Seen from under water: everything fades to murky blue-green within a few metres.
+const UNDERWATER_FOG: vec3<f32> = vec3<f32>(0.015, 0.075, 0.085);
+const UNDERWATER_DENSITY: f32 = 0.18;
+
+fn eye_under_water() -> bool {
+    return view.background.w > 0.5;
+}
 
 struct Atmosphere {
     sun: vec4<f32>,            // unit direction towards the sun, w = ambient strength
@@ -81,6 +89,9 @@ fn fog_transmittance(rel: vec3<f32>) -> f32 {
 // `col` (linear) seen through the fog from the eye, at `rel` from it.
 fn apply_fog(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     if (top_down()) { return col; }
+    if (eye_under_water()) {
+        return mix(UNDERWATER_FOG, col * vec3<f32>(0.55, 0.8, 0.85), exp(-UNDERWATER_DENSITY * length(rel)));
+    }
     let t = fog_transmittance(rel);
     if (t >= 1.0) { return col; }
     return mix(fog_colour(normalize(rel)), col, t);
@@ -135,6 +146,9 @@ fn vs_sky(@builtin(vertex_index) vi: u32) -> SkyOut {
 fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     if (top_down()) {
         return vec4<f32>(display_out(view.background.rgb), 1.0);
+    }
+    if (eye_under_water()) {
+        return vec4<f32>(to_output(UNDERWATER_FOG), 1.0);
     }
     let dir = normalize(view.forward.xyz + i.ndc.x * view.ray_x.xyz + i.ndc.y * view.ray_y.xyz);
     return vec4<f32>(to_output(sky_colour(dir)), 1.0);
