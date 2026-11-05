@@ -176,16 +176,37 @@ fn collect(
 /// The notice key for parts of a lesson's change that could not be put back.
 pub(crate) const TAKE_BACK_NOTICE: &str = "lesson-take-back";
 
-/// Apply each of `steps` on its own; each one that could not be applied, with why.
-fn take_back_parts(core: &mut Core, steps: Vec<Action>) -> Vec<String> {
+/// The single edits of `a`, in the order taking them back visits them (the last first).
+fn parts_of<'a>(a: &'a Action, out: &mut Vec<&'a Action>) {
+    match a {
+        Action::Group { actions, .. } => actions.iter().rev().for_each(|a| parts_of(a, out)),
+        a => out.push(a),
+    }
+}
+
+/// Take back `a` one part at a time: each of its edits is planned on the graph as it is
+/// then (what earlier parts really did, not what they were meant to do) and applied as one
+/// checked group with whatever of the student's makes way for it, so a wire of theirs is
+/// removed only when the restore it makes way for lands too. Each part that could not be put
+/// back, with why.
+fn take_back_parts(core: &mut Core, a: &Action) -> Vec<String> {
+    let mut originals = std::collections::BTreeSet::new();
+    lesson_wires(a, &mut originals);
+    let mut parts = vec![];
+    parts_of(a, &mut parts);
     let mut refused = vec![];
-    for s in steps {
+    for part in parts {
+        let mut scratch = core.project.graph.clone();
+        let mut steps = vec![];
+        collect(part, &originals, &mut scratch, &mut steps);
+        let Some(what) = steps.last().map(Action::describe) else {
+            continue;
+        };
         let before = core.revision;
-        let what = s.describe();
         core.status.clear();
         core.apply(Action::Group {
             label: TAKE_BACK.into(),
-            actions: vec![s],
+            actions: steps,
         });
         if core.revision == before {
             refused.push(format!("{what} ({})", core.status.trim_end_matches('.')));
@@ -280,7 +301,7 @@ impl LearnState {
                     let before = core.revision;
                     core.apply(Action::Group {
                         label: TAKE_BACK.into(),
-                        actions: steps.clone(),
+                        actions: steps,
                     });
                     if core.revision != before {
                         core.status = format!(
@@ -289,10 +310,10 @@ impl LearnState {
                             crate::platform::CMD
                         );
                     } else {
-                        // Refused as a whole (a locked node, say): each part on its own. What
-                        // is left is named on a notice that stays until dismissed; the
-                        // student moves on all the same.
-                        let refused = take_back_parts(core, steps);
+                        // Refused as a whole (a locked node, say): each part on its own,
+                        // planned again as it comes. What is left is named on a notice that
+                        // stays until dismissed; the student moves on all the same.
+                        let refused = take_back_parts(core, &c.action);
                         if refused.is_empty() {
                             core.status = "The lesson's change was taken back.".into();
                         } else {
@@ -960,5 +981,34 @@ mod tests {
             n.contains("could not be put back") && n.contains("ocked"),
             "{n}"
         );
+    }
+
+    /// Reviewer's probe: after Start the student wires c into a's input, and b is locked (its
+    /// input refuses wires). The part-by-part take-back removed the student's c -> a to "make
+    /// way" for a -> b, which was then refused: the student's wire was lost for nothing. Each
+    /// part is planned on the graph as it is and lands whole or not at all.
+    #[test]
+    fn a_refused_restore_never_takes_the_students_wire_with_it() {
+        let (mut core, [a, b, c]) = wired_core();
+        let mut st = LearnState::default();
+        assert!(st.start_wire(&mut core, None));
+        let w = |from, to| tir_core::Wire {
+            from: pin(from),
+            to: pin(to),
+        };
+        core.apply(Action::Connect { wire: w(c, a) });
+        core.apply(Action::SetLocked {
+            node: b,
+            old: false,
+            new: true,
+        });
+        st.leave_step(&mut core).unwrap();
+        assert_eq!(
+            core.project.graph.wires,
+            std::collections::BTreeSet::from([w(b, c), w(c, a)]),
+            "b -> c is back; a -> b is refused, so the student's c -> a stays"
+        );
+        assert!(st.change.is_none() && !st.wire_started, "the step is reset");
+        assert!(core.notices.get(TAKE_BACK_NOTICE).is_some());
     }
 }

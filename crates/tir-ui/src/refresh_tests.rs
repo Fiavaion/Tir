@@ -107,7 +107,7 @@ fn replacing_with_a_lesson_opens_it_with_its_panel() {
         ] {
             let (kind, opened) = open_shipped(&Replace::Lesson(l.slug.into())).unwrap();
             assert_eq!(kind, "Lesson");
-            let p = opened.unwrap();
+            let (p, _) = opened.unwrap();
             assert!(
                 p.dir
                     .as_ref()

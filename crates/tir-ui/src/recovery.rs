@@ -1,21 +1,46 @@
-//! Autosave and recovery, built so a copy of unsaved work cannot be lost.
+//! Autosave and recovery: copies of unsaved work, who may delete them, and when they are
+//! offered back.
 //!
-//! While a project has unsaved changes, every [`AUTOSAVE_SECONDS`] a worker writes a NEW copy
-//! of it: `<project>/.tir-recovery/<UTC time>/` (an untitled project's go under the Tír folder,
-//! `Recovery/Untitled/<UTC time>/`). A copy is written into a hidden temporary folder and
-//! renamed into place, and never overwrites another. At most [`KEEP`] copies are kept per
-//! project, the oldest go first, and a copy newer than the project's last save is never
-//! trimmed.
+//! **Sessions.** Every run of the app is a session with a random id ([`Session`]). While the
+//! open project has unsaved changes, every [`AUTOSAVE_SECONDS`] a worker writes a NEW copy of it
+//! into `<project>/.tir-recovery/<UTC>_<session>/` (an untitled project's into
+//! `<Tír folder>/Recovery/Untitled/<UTC>_<session>/`). Beside the project files the copy holds
+//! `copy.json`: the session id, the project folder (or none), the project revision, the UTC time
+//! and a sequence number that only grows within the session. A copy is written into a hidden
+//! folder and renamed into place; none is ever overwritten.
 //!
-//! When a project opens and has copies newer than its saved files, the app offers the newest
-//! (and says how many older ones there are, which can be picked instead). Putting the
-//! question off changes nothing. Recover opens the copy as unsaved changes; the copies stay
-//! until that work is saved. Discard removes the offered copy and older ones, only after a
-//! second, explicit yes. A clean save removes the copies older than it.
+//! **A session's own copies.** A session only ever deletes copies it wrote itself:
+//! - after each write, its own copies of that project are trimmed to the [`KEEP`] newest plus
+//!   the newest of each hour of age for [`KEEP_HOURLY`] hours (by sequence number);
+//! - a clean save deletes its own copies of the project saved (of its old folder too, or of the
+//!   untitled project it was);
+//! - Discard on "unsaved changes?" deletes its own copies of the project left.
+//!
+//! **Copies from elsewhere.** Every copy written by another session (a crash, an earlier run,
+//! an older Tír without `copy.json`) is unsaved work from elsewhere and is ALWAYS offered when
+//! the app starts or a project opens. No file times are compared. The offer covers the
+//! project's copies and the untitled ones together, newest first: the sessions by their newest
+//! copy's UTC time, and each session's copies by sequence number; any of them can be picked.
+//! Later changes nothing. A copy from elsewhere is deleted only when the student Recovers it and
+//! then saves, or confirms Discard for it; either way it goes together with the older copies
+//! (lower sequence numbers) of the same session in the same folder, and no others.
+//!
+//! **Live sessions.** A running session (another window) holds its heartbeat file
+//! `<Tír folder>/Recovery/.session-<id>.live` locked and refreshes it every [`BEAT_SECONDS`].
+//! Its copies are never offered or deleted by anyone else. A session that ended, however it
+//! ended, no longer holds the lock: its copies are offered at once. Where the file system
+//! cannot lock, a heartbeat refreshed within [`STALE_SECONDS`] counts as live.
+//!
+//! A failed autosave is not counted as written: it is tried again sooner (a back-off up to
+//! [`AUTOSAVE_SECONDS`]) and a notice says so after [`FAILURES_BEFORE_NOTICE`] failures in a
+//! row. A `.tir-recovery` folder without copies counts as none, and is removed once the last
+//! copy in it is deleted.
 
 use crate::jobs::{Job, Poll};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 use tir_project::Project;
 
 /// How often unsaved changes are written to a new recovery copy.
@@ -28,17 +53,173 @@ pub(crate) const COPIES_DIR: &str = ".tir-recovery";
 /// in as copies once and never written again.
 pub(crate) const OLD_DIRS: [&str; 2] = [".tir-autosave", ".tir-autosave-deferred"];
 
-/// How many of the newest copies are kept per project.
+/// How many of a session's newest copies of a project are kept.
 pub(crate) const KEEP: usize = 5;
 
 /// Past the newest ones, one copy is kept for each hour of age, for at most this many hours.
 pub(crate) const KEEP_HOURLY: usize = 24;
 
+/// How often a running session refreshes its heartbeat.
+pub(crate) const BEAT_SECONDS: u64 = 30;
+
+/// A heartbeat not refreshed for this long is stale (only where files cannot be locked).
+pub(crate) const STALE_SECONDS: u64 = 120;
+
+/// Failed autosaves in a row before a notice says so.
+pub(crate) const FAILURES_BEFORE_NOTICE: u32 = 3;
+
+/// The file inside a copy that says whose it is.
+const META: &str = "copy.json";
+
+/// The session of copies without [`META`] (older Tír): never anyone's own, never live.
+const LEGACY: &str = "";
+
 /// Where the copies of the project in `dir` (`None`: untitled) are kept.
 pub(crate) fn copies_root(dir: Option<&Path>) -> PathBuf {
     match dir {
         Some(d) => d.join(COPIES_DIR),
-        None => crate::tir_home().join("Recovery").join("Untitled"),
+        None => recovery_home().join("Untitled"),
+    }
+}
+
+/// The Tír folder's `Recovery` folder: untitled copies and the sessions' heartbeats.
+fn recovery_home() -> PathBuf {
+    crate::tir_home().join("Recovery")
+}
+
+fn heartbeat(id: &str) -> PathBuf {
+    recovery_home().join(format!(".session-{id}.live"))
+}
+
+/// One run of the app: the owner of the copies it writes.
+pub(crate) struct Session {
+    id: String,
+    /// The last sequence number given to a copy.
+    seq: AtomicU64,
+    /// The heartbeat file, held locked while the session runs.
+    live: Mutex<Option<std::fs::File>>,
+    /// When the heartbeat was last refreshed.
+    beat: Mutex<Instant>,
+}
+
+/// A new random session id: 16 hex digits.
+fn new_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+    );
+    h.write_u32(std::process::id());
+    h.write_u64(N.fetch_add(1, Ordering::Relaxed));
+    format!("{:016x}", h.finish())
+}
+
+impl Session {
+    /// A new session, its heartbeat held from now on.
+    pub(crate) fn start() -> Arc<Session> {
+        let id = new_id();
+        let live = Self::hold(&id);
+        Arc::new(Session {
+            id,
+            seq: AtomicU64::new(0),
+            live: Mutex::new(live),
+            beat: Mutex::new(Instant::now()),
+        })
+    }
+
+    /// Make and lock the heartbeat file of session `id`. The lock lasts while the file is open:
+    /// the system lets it go when the process ends, however it ends.
+    fn hold(id: &str) -> Option<std::fs::File> {
+        let p = heartbeat(id);
+        std::fs::create_dir_all(p.parent()?).ok()?;
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&p)
+            .ok()?;
+        let _ = f.try_lock();
+        Some(f)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn next_seq(&self) -> u64 {
+        self.seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Refresh the heartbeat when [`BEAT_SECONDS`] have passed (made again if it was removed).
+    pub(crate) fn beat(&self) {
+        let mut last = self.beat.lock().unwrap_or_else(|e| e.into_inner());
+        if last.elapsed() < Duration::from_secs(BEAT_SECONDS) {
+            return;
+        }
+        *last = Instant::now();
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = live.as_ref().is_some_and(|f| {
+            heartbeat(&self.id).is_file() && f.set_modified(SystemTime::now()).is_ok()
+        });
+        if !fresh {
+            *live = None;
+            *live = Self::hold(&self.id);
+        }
+    }
+
+    /// The session ends (the app closes): the heartbeat is let go and removed.
+    pub(crate) fn end(&self) {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        if live.take().is_some() {
+            let _ = std::fs::remove_file(heartbeat(&self.id));
+        }
+    }
+
+    /// A session that stopped without ending (a crash): the lock is let go, the heartbeat stays.
+    #[cfg(test)]
+    pub(crate) fn crash(&self) {
+        drop(self.live.lock().unwrap().take());
+    }
+
+    /// A session that ended by crashing, for tests writing copies "from elsewhere".
+    #[cfg(test)]
+    pub(crate) fn crashed() -> Arc<Session> {
+        let s = Session::start();
+        s.crash();
+        s
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Whether session `id` is running now (it holds its heartbeat locked; where files cannot be
+/// locked, its heartbeat is fresh).
+pub(crate) fn is_live(id: &str) -> bool {
+    if id == LEGACY {
+        return false;
+    }
+    let p = heartbeat(id);
+    let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&p) else {
+        return false;
+    };
+    match f.try_lock() {
+        Ok(()) => {
+            let _ = f.unlock();
+            false
+        }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(std::fs::TryLockError::Error(_)) => modified(&p)
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|d| d.as_secs() < STALE_SECONDS),
     }
 }
 
@@ -47,25 +228,34 @@ fn old_dirs(dir: Option<&Path>) -> Vec<PathBuf> {
     match dir {
         Some(d) => OLD_DIRS.iter().map(|n| d.join(n)).collect(),
         None => {
-            let r = crate::tir_home().join("Recovery");
+            let r = recovery_home();
             vec![r.join("Untitled.tir"), r.join("Untitled-deferred.tir")]
         }
     }
 }
 
-/// True when the project folder `dir` holds recovery copies (new or old): unsaved work that
-/// must not be thrown away with the folder.
+/// True when the project folder `dir` holds a recovery copy (new or old): unsaved work that
+/// must not be thrown away with the folder. An empty or missing `.tir-recovery` holds none.
 pub(crate) fn has_copies(dir: &Path) -> bool {
-    std::iter::once(dir.join(COPIES_DIR))
-        .chain(OLD_DIRS.iter().map(|n| dir.join(n)))
-        .any(|p| p.exists())
+    !listed(&copies_root(Some(dir))).is_empty()
+        || OLD_DIRS
+            .iter()
+            .any(|n| dir.join(n).join("project.toml").is_file())
 }
 
 /// A recovery copy on disk.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Copy {
     pub path: PathBuf,
-    /// When it was written (its project.toml's time).
+    /// The folder of the project it is a copy of (`None`: an untitled project's).
+    pub belongs: Option<PathBuf>,
+    /// The session that wrote it ([`LEGACY`] for an older Tír's).
+    pub session: String,
+    /// Its place among its session's copies: higher is newer.
+    pub seq: u64,
+    /// When it was written, as a UTC time that sorts (2026-11-05T09-30-00.123Z).
+    pub stamp: String,
+    /// When it was written, for "3 minutes ago" and the hourly trim of a session's own copies.
     pub written: SystemTime,
 }
 
@@ -99,10 +289,9 @@ fn stamp(t: SystemTime) -> String {
     )
 }
 
-/// A name under `root` for a copy written at `t` that no copy has yet.
-fn free_name(root: &Path, t: SystemTime) -> PathBuf {
-    let base = stamp(t);
-    let mut p = root.join(&base);
+/// `base` under `root`, or `base-2`, `base-3`… if a copy already has it.
+fn free_name(root: &Path, base: &str) -> PathBuf {
+    let mut p = root.join(base);
     let mut n = 2;
     while p.exists() {
         p = root.join(format!("{base}-{n}"));
@@ -112,58 +301,142 @@ fn free_name(root: &Path, t: SystemTime) -> PathBuf {
 }
 
 /// Take the old single-copy folders of the project in `dir` in as copies (named by their
-/// time); the old names are not written again.
+/// time, of no session); the old names are not written again.
 fn migrate(dir: Option<&Path>) {
     let root = copies_root(dir);
     for old in old_dirs(dir) {
         if let Some(t) = modified(&old.join("project.toml")) {
             let _ = std::fs::create_dir_all(&root);
-            let _ = std::fs::rename(&old, free_name(&root, t));
+            let _ = std::fs::rename(&old, free_name(&root, &stamp(t)));
         }
     }
 }
 
-/// The copies of the project in `dir`, newest first (old single copies taken in first).
-pub(crate) fn copies(dir: Option<&Path>) -> Vec<Copy> {
-    migrate(dir);
-    let Ok(rd) = std::fs::read_dir(copies_root(dir)) else {
+/// The copy folders in `root`: hidden names are copies still being written (or left by a crash
+/// while writing) and are not copies.
+fn listed(root: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(root) else {
         return vec![];
     };
-    let mut v: Vec<Copy> = rd
-        .flatten()
+    rd.flatten()
         .map(|e| e.path())
-        // Hidden names are copies still being written (or left by a crash while writing).
         .filter(|p| {
             p.is_dir()
                 && !p
                     .file_name()
                     .is_some_and(|n| n.to_string_lossy().starts_with('.'))
         })
-        .filter_map(|path| {
-            let written = modified(&path.join("project.toml")).or_else(|| modified(&path))?;
-            Some(Copy { path, written })
-        })
-        .collect();
-    v.sort_by(|a, b| b.written.cmp(&a.written).then_with(|| b.path.cmp(&a.path)));
+        .collect()
+}
+
+/// What `copy.json` in `path` says: session, sequence number, stamp, UTC milliseconds.
+fn read_meta(path: &Path) -> Option<(String, u64, String, u64)> {
+    let text = std::fs::read_to_string(path.join(META)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some((
+        v.get("session")?.as_str()?.to_string(),
+        v.get("seq")?.as_u64()?,
+        v.get("utc")?.as_str()?.to_string(),
+        v.get("utc_ms")?.as_u64()?,
+    ))
+}
+
+/// The copies of the project in `dir`, newest first (see [`newest_first`]); old single copies
+/// are taken in first.
+pub(crate) fn copies(dir: Option<&Path>) -> Vec<Copy> {
+    migrate(dir);
+    let belongs = dir.map(Path::to_path_buf);
+    let mut legacy = vec![];
+    let mut v = vec![];
+    for path in listed(&copies_root(dir)) {
+        match read_meta(&path) {
+            Some((session, seq, stamp, ms)) => v.push(Copy {
+                path,
+                belongs: belongs.clone(),
+                session,
+                seq,
+                stamp,
+                written: std::time::UNIX_EPOCH + Duration::from_millis(ms),
+            }),
+            None => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let written = modified(&path.join("project.toml"))
+                    .or_else(|| modified(&path))
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                legacy.push(Copy {
+                    path,
+                    belongs: belongs.clone(),
+                    session: LEGACY.into(),
+                    seq: 0,
+                    stamp: name,
+                    written,
+                });
+            }
+        }
+    }
+    // An older Tír's copies: one session, in the order of their names (their UTC times).
+    legacy.sort_by(|a, b| a.stamp.cmp(&b.stamp));
+    for (i, c) in legacy.iter_mut().enumerate() {
+        c.seq = i as u64 + 1;
+    }
+    v.extend(legacy);
+    newest_first(v)
+}
+
+/// `v` newest first: the sessions (per project folder) by their newest copy's UTC time, then
+/// each session's copies by sequence number. File times play no part.
+fn newest_first(mut v: Vec<Copy>) -> Vec<Copy> {
+    let key = |c: &Copy| (c.belongs.clone(), c.session.clone());
+    let mut newest: std::collections::HashMap<(Option<PathBuf>, String), String> =
+        Default::default();
+    for c in &v {
+        let e = newest.entry(key(c)).or_default();
+        if c.stamp > *e {
+            *e = c.stamp.clone();
+        }
+    }
+    v.sort_by(|a, b| {
+        newest[&key(b)]
+            .cmp(&newest[&key(a)])
+            .then_with(|| key(b).cmp(&key(a)))
+            .then_with(|| b.seq.cmp(&a.seq))
+    });
     v
 }
 
-/// When the project in `dir` was last saved (`None`: untitled, never saved).
-fn saved_at(dir: Option<&Path>) -> Option<SystemTime> {
-    modified(&dir?.join("project.toml"))
-}
-
-/// Write `project` (a copy of the open one, whose folder is `dir`) as a new recovery copy,
-/// then trim the oldest past [`KEEP`]. The new copy's folder.
-pub(crate) fn write(mut project: Project, dir: Option<&Path>) -> anyhow::Result<PathBuf> {
+/// Write `project` (a copy of the open one, whose folder is `dir`, at `revision`) as a new
+/// recovery copy of session `me`, then trim `me`'s copies of it. The new copy's folder.
+pub(crate) fn write(
+    mut project: Project,
+    dir: Option<&Path>,
+    me: &Session,
+    revision: u64,
+) -> anyhow::Result<PathBuf> {
     let root = copies_root(dir);
     std::fs::create_dir_all(&root)?;
     let now = SystemTime::now();
-    let tmp = root.join(format!(".writing-{}-{}", stamp(now), std::process::id()));
+    let seq = me.next_seq();
+    let utc = stamp(now);
+    let tmp = root.join(format!(".writing-{}-{}", me.id, seq));
     // Only the project's own files: its lessons, assets and textures stay where they are.
     project.materials_error = None;
+    let meta = serde_json::json!({
+        "session": me.id,
+        "project": dir.map(|d| d.to_string_lossy().into_owned()),
+        "revision": revision,
+        "seq": seq,
+        "utc": utc,
+        "utc_ms": now
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+    });
     let written = project.save(&tmp).and_then(|()| {
-        let to = free_name(&root, now);
+        std::fs::write(tmp.join(META), serde_json::to_string_pretty(&meta)?)?;
+        let to = free_name(&root, &format!("{utc}_{}", me.id));
         std::fs::rename(&tmp, &to)?;
         Ok(to)
     });
@@ -171,20 +444,23 @@ pub(crate) fn write(mut project: Project, dir: Option<&Path>) -> anyhow::Result<
         let _ = std::fs::remove_dir_all(&tmp);
     }
     let to = written?;
-    trim(dir);
+    trim(dir, me);
     Ok(to)
 }
 
-/// Trim the copies of the project in `dir`, saved or not: see [`to_trim`].
-pub(crate) fn trim(dir: Option<&Path>) {
-    for c in to_trim(&copies(dir), SystemTime::now()) {
-        let _ = std::fs::remove_dir_all(&c.path);
-    }
+/// Trim session `me`'s own copies of the project in `dir`: see [`to_trim`]. No other
+/// session's copy is touched.
+pub(crate) fn trim(dir: Option<&Path>, me: &Session) {
+    let own: Vec<Copy> = copies(dir)
+        .into_iter()
+        .filter(|c| c.session == me.id)
+        .collect();
+    let _ = remove(dir, to_trim(&own, SystemTime::now()));
 }
 
-/// Which of `copies` (newest first) go at `now`: the [`KEEP`] newest stay (so the newest
-/// always does), then the newest copy of each hour of age not already kept, for at most
-/// [`KEEP_HOURLY`] hours; the rest go.
+/// Which of one session's `copies` (newest first) go at `now`: the [`KEEP`] newest stay (so
+/// the newest always does), then the newest copy of each hour of age not already kept, for at
+/// most [`KEEP_HOURLY`] hours; the rest go.
 pub(crate) fn to_trim(copies: &[Copy], now: SystemTime) -> Vec<Copy> {
     let hour = |c: &Copy| {
         now.duration_since(c.written)
@@ -204,40 +480,42 @@ pub(crate) fn to_trim(copies: &[Copy], now: SystemTime) -> Vec<Copy> {
     out
 }
 
-/// Remove the copies of the project in `dir` that `which` picks.
-fn remove_where(dir: Option<&Path>, which: impl Fn(&Copy) -> bool) -> std::io::Result<()> {
-    for c in copies(dir).into_iter().filter(|c| which(c)) {
+/// Delete `which` (copies of the project in `dir`), then the copies folder if it is left
+/// empty.
+fn remove(dir: Option<&Path>, which: Vec<Copy>) -> std::io::Result<()> {
+    let mut first_err = None;
+    for c in which {
         match std::fs::remove_dir_all(&c.path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                first_err.get_or_insert(e);
+            }
             _ => {}
         }
     }
-    Ok(())
+    // Only an empty folder goes; one another session is writing into stays.
+    let _ = std::fs::remove_dir(copies_root(dir));
+    first_err.map_or(Ok(()), Err)
 }
 
-/// A clean save at `t`: the copies written before it are superseded.
-pub(crate) fn remove_older_than(dir: Option<&Path>, t: SystemTime) -> std::io::Result<()> {
-    remove_where(dir, |c| c.written < t)
+/// Session `me`'s own copies of the project in `dir` go (a clean save, or Discard on
+/// "unsaved changes?"). No other session's copy is touched.
+pub(crate) fn remove_own(dir: Option<&Path>, me: &Session) -> std::io::Result<()> {
+    let own = copies(dir)
+        .into_iter()
+        .filter(|c| c.session == me.id)
+        .collect();
+    remove(dir, own)
 }
 
-/// Copies written in `[from, to)`: the untitled copies of one untitled project, saved now.
-pub(crate) fn remove_between(
-    dir: Option<&Path>,
-    from: SystemTime,
-    to: SystemTime,
-) -> std::io::Result<()> {
-    remove_where(dir, |c| c.written >= from && c.written < to)
-}
-
-/// Discard confirmed: the offered copy and every older one go.
-pub(crate) fn remove_up_to(dir: Option<&Path>, t: SystemTime) -> std::io::Result<()> {
-    remove_where(dir, |c| c.written <= t)
-}
-
-/// The student threw away the changes made since `since` (Discard on "unsaved changes?"):
-/// the copies of them go.
-pub(crate) fn remove_since(dir: Option<&Path>, since: SystemTime) -> std::io::Result<()> {
-    remove_where(dir, |c| c.written >= since)
+/// Copy `c` (from elsewhere: recovered and saved, or Discard confirmed) goes with the older
+/// copies of the same session in the same folder. No other copy is touched.
+pub(crate) fn remove_with_older(c: &Copy) -> std::io::Result<()> {
+    let dir = c.belongs.as_deref();
+    let which = copies(dir)
+        .into_iter()
+        .filter(|o| o.session == c.session && o.seq <= c.seq)
+        .collect();
+    remove(dir, which)
 }
 
 /// Do `work` on a worker after `running` (a copy still being written, if any) is done, so
@@ -262,34 +540,41 @@ pub(crate) fn later(
 pub(crate) struct Found {
     /// The recovered project, already pointed at the folder it belongs to.
     pub project: Project,
-    /// When the copy was written.
-    pub written: SystemTime,
-    /// The folder of the project the copy belongs to (`None`: an untitled project's).
-    pub belongs: Option<PathBuf>,
-    /// The copy's own folder.
-    pub source: PathBuf,
+    /// The copy it was read from.
+    pub copy: Copy,
 }
 
 impl Found {
     /// The project's name as the offer says it.
     pub(crate) fn name(&self) -> String {
-        match &self.belongs {
+        match &self.copy.belongs {
             Some(_) => self.project.meta.name.clone(),
             None => "an untitled project".into(),
         }
     }
 }
 
-/// Unsaved work found for a project: the newest copy that could be read, the other unsaved
-/// copies (older), and the copies that could not be read.
+/// Unsaved work from elsewhere: the newest copy that could be read, the other copies from
+/// elsewhere (older), and the copies that could not be read.
 pub(crate) struct Offer {
     pub found: Found,
     pub older: Vec<Copy>,
     pub skipped: Vec<String>,
 }
 
-/// Read copy `c` of the project in `dir`, pointed back at `dir`.
-pub(crate) fn load_copy(dir: Option<&Path>, c: &Copy) -> anyhow::Result<Found> {
+impl Offer {
+    /// The copy picked (0: the newest), if there is one.
+    pub(crate) fn copy(&self, pick: usize) -> Option<&Copy> {
+        match pick {
+            0 => Some(&self.found.copy),
+            i => self.older.get(i - 1),
+        }
+    }
+}
+
+/// Read copy `c`, pointed back at the project folder it belongs to.
+pub(crate) fn load_copy(c: &Copy) -> anyhow::Result<Found> {
+    let dir = c.belongs.as_deref();
     let mut project = Project::load(&c.path)?;
     project.dir = dir.map(Path::to_path_buf);
     match dir {
@@ -308,27 +593,38 @@ pub(crate) fn load_copy(dir: Option<&Path>, c: &Copy) -> anyhow::Result<Found> {
     }
     Ok(Found {
         project,
-        written: c.written,
-        belongs: dir.map(Path::to_path_buf),
-        source: c.path.clone(),
+        copy: c.clone(),
     })
 }
 
-/// The unsaved work of the project in `dir` (`None`: untitled): its copies newer than its
-/// saved files, the newest readable one offered. `None` when there are none.
-pub(crate) fn find(dir: Option<&Path>) -> Option<Offer> {
-    let saved = saved_at(dir);
-    let unsaved: Vec<Copy> = copies(dir)
-        .into_iter()
-        .filter(|c| saved.is_none_or(|s| c.written > s))
-        .collect();
+/// The unsaved work from elsewhere for the project folders `dirs` (`None`: the untitled
+/// copies), as session `me` sees it: every copy of a session that is neither `me` nor running,
+/// newest first across all of `dirs`, the newest readable one offered. `None` when there are
+/// none.
+pub(crate) fn find(dirs: &[Option<&Path>], me: &Session) -> Option<Offer> {
+    let mut seen: Vec<Option<&Path>> = vec![];
+    let mut all = vec![];
+    for d in dirs {
+        if !seen.contains(d) {
+            seen.push(*d);
+            all.extend(copies(*d));
+        }
+    }
+    let mut live: std::collections::HashMap<String, bool> = Default::default();
+    all.retain(|c| {
+        c.session != me.id
+            && !*live
+                .entry(c.session.clone())
+                .or_insert_with(|| is_live(&c.session))
+    });
+    let elsewhere = newest_first(all);
     let mut skipped = vec![];
-    for (i, c) in unsaved.iter().enumerate() {
-        match load_copy(dir, c) {
+    for (i, c) in elsewhere.iter().enumerate() {
+        match load_copy(c) {
             Ok(found) => {
                 return Some(Offer {
                     found,
-                    older: unsaved[i + 1..].to_vec(),
+                    older: elsewhere[i + 1..].to_vec(),
                     skipped,
                 });
             }
@@ -353,43 +649,99 @@ pub(crate) fn age(t: SystemTime) -> String {
     }
 }
 
+/// What a finished autosave has to say.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Said {
+    /// [`FAILURES_BEFORE_NOTICE`] or more writes in a row failed; the last error.
+    Failing { tries: u32, error: String },
+    /// A write worked again after the failures were said.
+    Working,
+}
+
 /// The app's autosave clock and the copy being written.
-#[derive(Default)]
 pub(crate) struct Autosave {
+    session: Arc<Session>,
     job: Option<Job<anyhow::Result<PathBuf>>>,
+    /// The revision the copy being written is of.
+    writing_rev: Option<u64>,
     /// When the last copy was started (app time, seconds).
     last: f64,
     /// `Core::revision` of the last copy written, so an unchanged project is not written again.
+    /// Set only once a write has worked.
     written_rev: Option<u64>,
+    /// Writes failed in a row.
+    failures: u32,
 }
 
 impl Autosave {
-    /// Start a copy when the project has changes not in the last one and the interval has
-    /// passed; `copy` makes the project to write and its folder. Returns what a finished copy
-    /// had to say (an error), once.
+    pub(crate) fn new(session: Arc<Session>) -> Self {
+        Autosave {
+            session,
+            job: None,
+            writing_rev: None,
+            last: 0.0,
+            written_rev: None,
+            failures: 0,
+        }
+    }
+
+    /// Seconds to wait after the last start: the interval, or after failures a shorter
+    /// back-off (5 s, 10 s, 20 s… up to the interval).
+    fn wait_for(&self) -> f64 {
+        match self.failures {
+            0 => AUTOSAVE_SECONDS,
+            f => (5.0 * 2f64.powi(f.min(8) as i32 - 1)).min(AUTOSAVE_SECONDS),
+        }
+    }
+
+    /// Take a finished write's result.
+    fn finished(&mut self, r: Result<(), String>) -> Option<Said> {
+        let rev = self.writing_rev.take();
+        match r {
+            Ok(()) => {
+                self.written_rev = rev;
+                let said = (self.failures >= FAILURES_BEFORE_NOTICE).then_some(Said::Working);
+                self.failures = 0;
+                said
+            }
+            Err(error) => {
+                self.failures += 1;
+                (self.failures >= FAILURES_BEFORE_NOTICE).then_some(Said::Failing {
+                    tries: self.failures,
+                    error,
+                })
+            }
+        }
+    }
+
+    /// Start a copy when the project has changes not in the last copy written and the
+    /// interval (or after a failure, the back-off) has passed; `copy` makes the project to
+    /// write and its folder. Returns what a finished copy had to say, once.
     pub(crate) fn tick(
         &mut self,
         now: f64,
         dirty: bool,
         revision: u64,
         copy: impl FnOnce() -> (Project, Option<PathBuf>),
-    ) -> Option<String> {
+    ) -> Option<Said> {
         let mut said = None;
         if let Some(job) = &self.job {
-            match job.poll() {
+            let r = match job.poll() {
                 Poll::Pending => return None,
-                Poll::Done(Ok(_)) => {}
-                Poll::Done(Err(e)) => said = Some(format!("{e:#}")),
-                Poll::Stopped(e) => said = Some(e),
-            }
+                Poll::Done(Ok(_)) => Ok(()),
+                Poll::Done(Err(e)) => Err(format!("{e:#}")),
+                Poll::Stopped(e) => Err(e),
+            };
             self.job = None;
+            said = self.finished(r);
         }
-        if dirty && self.written_rev != Some(revision) && now - self.last >= AUTOSAVE_SECONDS {
+        if dirty && self.written_rev != Some(revision) && now - self.last >= self.wait_for() {
             self.last = now;
-            self.written_rev = Some(revision);
+            self.writing_rev = Some(revision);
             let (project, dir) = copy();
+            let me = self.session.clone();
             self.job = Some(Job::spawn("tir-autosave", move |_| {
-                write(project, dir.as_deref())
+                write(project, dir.as_deref(), &me, revision)
             }));
         }
         said
@@ -397,6 +749,7 @@ impl Autosave {
 
     /// The copy being written, if one is: a save or a removal waits for it on its worker.
     pub(crate) fn take_running(&mut self) -> Option<Job<anyhow::Result<PathBuf>>> {
+        self.writing_rev = None;
         self.job.take()
     }
 
@@ -404,288 +757,31 @@ impl Autosave {
     pub(crate) fn reset(&mut self, now: f64) {
         self.last = now;
         self.written_rev = None;
+        self.failures = 0;
     }
 
+    /// Wait for the copy being written and take its result; the write's error, if any.
     #[cfg(test)]
     pub(crate) fn wait(&mut self) -> Option<String> {
-        let job = self.job.take()?;
-        match crate::jobs::wait(&job) {
-            Poll::Done(Ok(_)) => None,
-            Poll::Done(Err(e)) => Some(e.to_string()),
-            Poll::Stopped(e) => Some(e),
-            Poll::Pending => Some("still writing".into()),
-        }
+        self.wait_said().1
+    }
+
+    /// [`Self::wait`], with what the result had to say.
+    #[cfg(test)]
+    pub(crate) fn wait_said(&mut self) -> (Option<Said>, Option<String>) {
+        let Some(job) = self.job.take() else {
+            return (None, None);
+        };
+        let r = match crate::jobs::wait(&job) {
+            Poll::Done(Ok(_)) => Ok(()),
+            Poll::Done(Err(e)) => Err(e.to_string()),
+            Poll::Stopped(e) => Err(e),
+            Poll::Pending => Err("still writing".into()),
+        };
+        let err = r.clone().err();
+        (self.finished(r), err)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    /// A saved project in a new temp folder.
-    fn saved(tmp: &Path, name: &str) -> (PathBuf, Project) {
-        let dir = tmp.join(format!("{name}.tir"));
-        let mut p = Project::new(name);
-        p.save(&dir).unwrap();
-        (dir, p)
-    }
-
-    fn described(p: &Project, d: &str) -> Project {
-        let mut q = p.clone();
-        q.meta.description = d.into();
-        q
-    }
-
-    /// Copies get a whole millisecond of their own (the stamp's resolution) and a clearly later
-    /// file time than the save.
-    fn tick() {
-        std::thread::sleep(Duration::from_millis(30));
-    }
-
-    #[test]
-    fn stamps_are_utc_times_that_sort() {
-        let t = std::time::UNIX_EPOCH + Duration::from_millis(1_793_871_005_123);
-        assert_eq!(stamp(t), "2026-11-05T09-30-05.123Z");
-        assert_eq!(stamp(std::time::UNIX_EPOCH), "1970-01-01T00-00-00.000Z");
-        assert!(stamp(t) < stamp(t + Duration::from_millis(1)));
-    }
-
-    #[test]
-    fn every_autosave_is_a_new_copy_and_none_is_overwritten() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (dir, p) = saved(tmp.path(), "p");
-        tick();
-        let a = write(described(&p, "one"), Some(&dir)).unwrap();
-        let b = write(described(&p, "two"), Some(&dir)).unwrap();
-        assert_ne!(a, b);
-        let c = copies(Some(&dir));
-        assert_eq!(c.len(), 2);
-        assert_eq!(
-            Project::load(&a).unwrap().meta.description,
-            "one",
-            "the first copy is untouched"
-        );
-        // Nothing half-written is listed.
-        std::fs::create_dir_all(copies_root(Some(&dir)).join(".writing-x")).unwrap();
-        assert_eq!(copies(Some(&dir)).len(), 2);
-    }
-
-    /// Unsaved or not, the five newest copies stay and the rest of the same hour go.
-    #[test]
-    fn trimming_keeps_the_five_newest_even_of_unsaved_work() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (dir, p) = saved(tmp.path(), "p");
-        tick();
-        for i in 0..KEEP + 3 {
-            write(described(&p, &i.to_string()), Some(&dir)).unwrap();
-            tick();
-        }
-        let left = copies(Some(&dir));
-        assert_eq!(left.len(), KEEP, "unsaved copies are trimmed too");
-        assert_eq!(
-            Project::load(&left[0].path).unwrap().meta.description,
-            (KEEP + 2).to_string(),
-            "the newest is never removed"
-        );
-    }
-
-    /// Past the five newest, one copy per hour of age is kept, for at most 24 hours.
-    #[test]
-    fn older_copies_thin_out_to_one_an_hour_for_a_day() {
-        let now = SystemTime::now();
-        let copy = |secs: u64, n: u32| Copy {
-            path: PathBuf::from(format!("{secs}-{n}")),
-            written: now - Duration::from_secs(secs),
-        };
-        let mut all: Vec<Copy> = (0..KEEP as u64).map(|i| copy(i * 60, 0)).collect();
-        for h in 1..=30u64 {
-            all.push(copy(h * 3600 + 60, 0));
-            if h == 3 {
-                all.push(copy(h * 3600 + 120, 1));
-            }
-        }
-        all.sort_by_key(|c| std::cmp::Reverse(c.written));
-        let gone = to_trim(&all, now);
-        let kept: Vec<&Copy> = all.iter().filter(|c| !gone.contains(c)).collect();
-        assert_eq!(kept.len(), KEEP + KEEP_HOURLY);
-        assert_eq!(kept[0], &all[0], "the newest stays");
-        assert!(gone.contains(&copy(3 * 3600 + 120, 1)), "one per hour");
-        assert!(
-            !gone.contains(&copy(3 * 3600 + 60, 0)),
-            "the hour's newest stays"
-        );
-        for h in 25..=30 {
-            assert!(
-                gone.contains(&copy(h * 3600 + 60, 0)),
-                "older than a day: {h} h"
-            );
-        }
-    }
-    #[test]
-    fn the_newest_readable_copy_is_offered_with_the_older_ones() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (dir, p) = saved(tmp.path(), "p");
-        assert!(find(Some(&dir)).is_none(), "nothing unsaved");
-        tick();
-        write(described(&p, "older"), Some(&dir)).unwrap();
-        tick();
-        write(described(&p, "newer"), Some(&dir)).unwrap();
-        tick();
-        let broken = write(described(&p, "broken"), Some(&dir)).unwrap();
-        std::fs::write(broken.join("project.toml"), "name = [oops").unwrap();
-        let o = find(Some(&dir)).expect("offered");
-        assert_eq!(
-            o.found.project.meta.description, "newer",
-            "the broken one is skipped"
-        );
-        assert_eq!(o.skipped.len(), 1);
-        assert_eq!(o.older.len(), 1);
-        assert_eq!(
-            load_copy(Some(&dir), &o.older[0])
-                .unwrap()
-                .project
-                .meta
-                .description,
-            "older"
-        );
-        assert_eq!(o.found.project.dir.as_deref(), Some(dir.as_path()));
-    }
-
-    #[test]
-    fn a_clean_save_removes_the_copies_before_it_and_discard_the_offered_and_older() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (dir, p) = saved(tmp.path(), "p");
-        tick();
-        write(described(&p, "a"), Some(&dir)).unwrap();
-        tick();
-        let t = SystemTime::now();
-        tick();
-        write(described(&p, "b"), Some(&dir)).unwrap();
-        remove_older_than(Some(&dir), t).unwrap();
-        let left = copies(Some(&dir));
-        assert_eq!(left.len(), 1);
-        tick();
-        write(described(&p, "c"), Some(&dir)).unwrap();
-        remove_up_to(Some(&dir), left[0].written).unwrap();
-        let left = copies(Some(&dir));
-        assert_eq!(
-            left.len(),
-            1,
-            "only the copy newer than the offered one stays"
-        );
-        assert_eq!(Project::load(&left[0].path).unwrap().meta.description, "c");
-    }
-
-    /// Copies kept by an older Tír (one each, overwritten) are taken in as copies once.
-    #[test]
-    fn old_single_copies_become_copies() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (dir, p) = saved(tmp.path(), "p");
-        tick();
-        for (name, d) in OLD_DIRS.iter().zip(["auto", "deferred"]) {
-            described(&p, d).save(&dir.join(name)).unwrap();
-            tick();
-        }
-        assert!(has_copies(&dir));
-        let o = find(Some(&dir)).expect("offered");
-        assert_eq!(o.found.project.meta.description, "deferred");
-        assert_eq!(o.older.len(), 1);
-        for name in OLD_DIRS {
-            assert!(!dir.join(name).exists(), "{name} is not kept");
-        }
-    }
-
-    #[test]
-    fn recover_then_save_keeps_files_that_could_not_be_read() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("broken.tir");
-        let mut p = Project::new("Broken");
-        p.materials = Some(tir_core::Materials::starter());
-        p.save(&dir).unwrap();
-        std::fs::write(dir.join("materials.toml"), "layers = [oops").unwrap();
-        std::fs::write(dir.join("promoted.toml"), "sliders = [oops").unwrap();
-        let own = Project::load(&dir).unwrap();
-        assert!(own.materials_error.is_some() && own.promoted_error.is_some());
-        tick();
-        write(described(&own, "unsaved"), Some(&dir)).unwrap();
-        let mut found = find(Some(&dir)).expect("offered").found;
-        assert!(found.project.materials_error.is_some(), "carried over");
-        assert!(found.project.promoted_error.is_some(), "carried over");
-        found.project.save(&dir).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.join("materials.toml")).unwrap(),
-            "layers = [oops"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join("promoted.toml")).unwrap(),
-            "sliders = [oops"
-        );
-    }
-
-    #[test]
-    fn the_untitled_copy_is_offered_as_untitled() {
-        let found = Found {
-            project: Project::new("River Gorge"),
-            written: SystemTime::now(),
-            belongs: None,
-            source: PathBuf::new(),
-        };
-        assert_eq!(found.name(), "an untitled project");
-        let saved = Found {
-            belongs: Some(PathBuf::from("/x/River Gorge.tir")),
-            ..found
-        };
-        assert_eq!(saved.name(), "River Gorge");
-    }
-
-    /// An autosave still being written when a save starts lands before the save's tidying,
-    /// never after it.
-    #[test]
-    fn a_save_waits_for_a_running_autosave() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (dir, p) = saved(tmp.path(), "p");
-        let copy = p.clone();
-        let d = dir.clone();
-        let slow = Job::spawn("t-autosave", move |_| {
-            std::thread::sleep(Duration::from_millis(300));
-            write(copy, Some(&d))
-        });
-        crate::project_io::save_job(p, dir.clone(), None, Some(slow), None).unwrap();
-        std::thread::sleep(Duration::from_millis(600));
-        assert!(
-            copies(Some(&dir)).is_empty(),
-            "the copy before the save is removed"
-        );
-    }
-
-    #[test]
-    fn the_clock_writes_once_per_change_and_only_when_unsaved() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (dir, _) = saved(tmp.path(), "p");
-        let mut a = Autosave::default();
-        let copy = || (Project::new("P"), Some(dir.clone()));
-        a.tick(AUTOSAVE_SECONDS, false, 1, copy);
-        assert!(a.job.is_none(), "nothing unsaved");
-        a.tick(AUTOSAVE_SECONDS, true, 1, copy);
-        assert_eq!(a.wait(), None);
-        assert_eq!(copies(Some(&dir)).len(), 1);
-        a.tick(3.0 * AUTOSAVE_SECONDS, true, 1, copy);
-        assert!(a.job.is_none(), "unchanged since the last copy");
-        a.tick(AUTOSAVE_SECONDS + 1.0, true, 2, copy);
-        assert!(a.job.is_none(), "too soon");
-        a.tick(2.0 * AUTOSAVE_SECONDS, true, 2, copy);
-        assert!(a.job.is_some());
-        assert_eq!(a.wait(), None);
-    }
-
-    #[test]
-    fn ages_read_as_words() {
-        let ago = |s: u64| age(SystemTime::now() - Duration::from_secs(s));
-        assert_eq!(ago(5), "less than a minute ago");
-        assert_eq!(ago(61), "a minute ago");
-        assert_eq!(ago(600), "10 minutes ago");
-        assert_eq!(ago(3 * 3600), "3 hours ago");
-        assert_eq!(ago(3 * 86400), "3 days ago");
-    }
-}
+mod tests;
