@@ -1,0 +1,226 @@
+//! The whole foliage chain on a small synthetic terrain, built the way a student would wire it:
+//! Mountain → Flow / Wetness and a lake (Height Select) → three Foliage Layers (conifer named
+//! "Pines", broadleaf, rocks) → Foliage Mix → Foliage Scatter, then `tir foliage`'s export.
+//! The bundle reads back to what the nodes cooked.
+
+use tir_core::{CancelToken, CookTarget, Engine, Extent, Graph, NodeId, ParamValue, PinRef};
+use tir_nodes::foliage::{FOLIAGE_LAYER, FOLIAGE_MIX, FOLIAGE_SCATTER, preset_params};
+
+fn pin(node: NodeId, pin: u16) -> PinRef {
+    PinRef { node, pin }
+}
+
+fn add(g: &mut Graph, t: &str, params: &[(&str, ParamValue)]) -> NodeId {
+    let reg = tir_nodes::registry();
+    let mut p = reg.schema(t).unwrap().default_params();
+    for (k, v) in params {
+        p.insert((*k).into(), v.clone());
+    }
+    g.add_node(t, p, [0.0, 0.0])
+}
+
+fn layer(g: &mut Graph, kind: &str, name: &str) -> NodeId {
+    let mut set: Vec<(&str, ParamValue)> = preset_params(kind).unwrap();
+    set.push(("kind", ParamValue::Enum(kind.into())));
+    set.push(("name", ParamValue::Text(name.into())));
+    add(g, FOLIAGE_LAYER, &set)
+}
+
+const EXTENT: Extent = Extent::square(3000.0);
+
+/// The chain; returns the graph, the Mix and the Scatter.
+fn chain(engine: &Engine) -> (Graph, NodeId, NodeId) {
+    let mut g = Graph::new();
+    // A broad hill whose foot reaches the corners, so the lake fills only the lowest ground.
+    let hills = add(
+        &mut g,
+        "mountain",
+        &[
+            ("height", ParamValue::Float(1200.0)),
+            ("radius", ParamValue::Float(2500.0)),
+        ],
+    );
+    let (v, _) = engine
+        .cook(
+            &g,
+            hills,
+            &CookTarget::square(64, EXTENT),
+            &CancelToken::new(),
+            None,
+        )
+        .unwrap();
+    let (lo, hi) = v[0].field().unwrap().min_max();
+    let wet = add(&mut g, "flow_wetness", &[]);
+    let lake = add(
+        &mut g,
+        "height_select",
+        &[
+            ("min", ParamValue::Float(-5000.0)),
+            ("max", ParamValue::Float(lo + 0.03 * (hi - lo))),
+            ("softness", ParamValue::Float(5.0)),
+        ],
+    );
+    g.connect(pin(hills, 0), pin(wet, 0)).unwrap();
+    g.connect(pin(hills, 0), pin(lake, 0)).unwrap();
+    let mix = add(&mut g, FOLIAGE_MIX, &[]);
+    for (slot, (kind, name)) in [("conifer", "Pines"), ("broadleaf", ""), ("rocks", "")]
+        .into_iter()
+        .enumerate()
+    {
+        let l = layer(&mut g, kind, name);
+        g.connect(pin(hills, 0), pin(l, 0)).unwrap();
+        g.connect(pin(wet, 0), pin(l, 1)).unwrap();
+        g.connect(pin(lake, 0), pin(l, 5)).unwrap();
+        g.connect(pin(l, 0), pin(mix, slot as u16)).unwrap();
+    }
+    let scatter = add(&mut g, FOLIAGE_SCATTER, &[]);
+    g.connect(pin(hills, 0), pin(scatter, 0)).unwrap();
+    for slot in 0..3u16 {
+        g.connect(pin(mix, slot), pin(scatter, slot + 1)).unwrap();
+    }
+    (g, mix, scatter)
+}
+
+fn export(engine: &Engine, g: &Graph, out: &std::path::Path) -> tir_cli::foliage::FoliageReport {
+    tir_cli::foliage::export_foliage(
+        g,
+        engine,
+        EXTENT,
+        None,
+        &tir_cli::foliage::FoliageOptions {
+            res: 128,
+            density_res: Some(256),
+            out: out.to_path_buf(),
+            scatter: None,
+            ue_scale: 1.0,
+            edit_layer: "Tir".into(),
+        },
+        &CancelToken::new(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_foliage_bundle_reads_back_to_what_the_nodes_cooked() {
+    let engine = tir_cli::make_engine(true);
+    let (g, mix, scatter) = chain(&engine);
+    let dir = tempfile::tempdir().unwrap();
+    let rep = export(&engine, &g, dir.path());
+    let m = tir_io::foliage::read_manifest(&rep.manifest_path).unwrap();
+    assert_eq!(m.format_version, 1);
+    assert_eq!(m.extent, EXTENT);
+    assert_eq!(m.height_res, [128, 128]);
+    let names: Vec<(&str, &str)> = m
+        .layers
+        .iter()
+        .map(|l| (l.name.as_str(), l.kind.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Pines", "conifer"),
+            ("Broadleaf", "broadleaf"),
+            ("Rocks & debris", "rocks")
+        ]
+    );
+    assert_eq!((m.density_maps.width, m.density_maps.height), (256, 256));
+
+    // Each map is the Mix output at 256², to within one 16-bit step.
+    let (mixed, _) = engine
+        .cook(
+            &g,
+            mix,
+            &CookTarget::square(256, EXTENT),
+            &CancelToken::new(),
+            None,
+        )
+        .unwrap();
+    for l in &m.layers {
+        let back = tir_io::foliage::import_density_png16(&dir.path().join(&l.map), EXTENT).unwrap();
+        let cooked = mixed[l.index as usize].field().unwrap();
+        let worst = back
+            .data
+            .iter()
+            .zip(&cooked.data)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(worst <= 1.0 / 65535.0, "{}: {worst}", l.name);
+        assert!(cooked.data.iter().any(|&v| v > 0.05), "{} is empty", l.name);
+    }
+
+    // The instance file is the scatter of the 128² cook, every layer present, on the ground.
+    let list = tir_io::foliage::read_instances(&rep.instances_path).unwrap();
+    assert_eq!(list.len() as u64, m.instances.count);
+    for l in &m.layers {
+        let n = list.iter().filter(|i| i.layer == l.index).count() as u64;
+        assert_eq!(n, l.instance_count);
+        assert!(n > 0, "{} placed nothing", l.name);
+    }
+    for i in &list {
+        assert!((0.0..3000.0).contains(&i.x_m) && (0.0..3000.0).contains(&i.y_m));
+        assert!(i.z_m >= m.height_min_m - 1e-3 && i.z_m <= m.height_max_m + 1e-3);
+    }
+    let t = CookTarget::square(128, EXTENT);
+    let wired = |p: u16| g.input_wire(pin(scatter, p)).unwrap().from;
+    let (h, _) = engine
+        .cook(&g, wired(0).node, &t, &CancelToken::new(), None)
+        .unwrap();
+    let (d, _) = engine.cook(&g, mix, &t, &CancelToken::new(), None).unwrap();
+    let height = h[0].field().unwrap();
+    let densities: Vec<Option<&tir_core::Field>> = (0..6)
+        .map(|i| (i < 3).then(|| &**d[i].field().unwrap()))
+        .collect();
+    let params = tir_nodes::registry()
+        .schema(FOLIAGE_SCATTER)
+        .unwrap()
+        .normalise_params(&g.nodes[&scatter].params);
+    let again = tir_nodes::foliage::scatter_from_params(
+        height,
+        &densities,
+        &params,
+        EXTENT,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(again, list);
+    // The heightmap export's range: the height field's own minimum and maximum.
+    let (lo, hi) = height.min_max();
+    assert_eq!((m.height_min_m, m.height_max_m), (lo, hi));
+    assert!(m.ue.as_ref().unwrap().get("z_scale").is_some());
+
+    // A second export writes the same bytes.
+    let dir2 = tempfile::tempdir().unwrap();
+    export(&engine, &g, dir2.path());
+    for f in std::iter::once(tir_cli::foliage::INSTANCES.to_string())
+        .chain(m.layers.iter().map(|l| l.map.clone()))
+    {
+        assert_eq!(
+            std::fs::read(dir.path().join(&f)).unwrap(),
+            std::fs::read(dir2.path().join(&f)).unwrap(),
+            "{f} differs between exports"
+        );
+    }
+}
+
+#[test]
+fn tir_foliage_writes_the_bundle_for_a_saved_project() {
+    let engine = tir_cli::make_engine(true);
+    let (g, _, _) = chain(&engine);
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = tir_project::Project::new("Forest");
+    p.meta.extent = EXTENT;
+    p.graph = g;
+    p.save(&dir.path().join("forest")).unwrap();
+    let out = dir.path().join("bundle");
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_tir"))
+        .args(["foliage", "--cpu", "--res", "64", "--out"])
+        .arg(&out)
+        .arg(dir.path().join("forest"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let m = tir_io::foliage::read_manifest(&out.join(tir_cli::foliage::MANIFEST)).unwrap();
+    assert_eq!(m.layers.len(), 3);
+    assert!(out.join(&m.instances.file).exists());
+    assert!(m.layers.iter().all(|l| out.join(&l.map).exists()));
+}
