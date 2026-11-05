@@ -39,10 +39,27 @@
 //! ended, no longer holds the lock: its copies are offered at once. Where the file system
 //! cannot lock, a heartbeat refreshed within [`STALE_SECONDS`] counts as live.
 //!
-//! A failed autosave is not counted as written: it is tried again sooner (a back-off up to
-//! [`AUTOSAVE_SECONDS`]) and a notice says so after [`FAILURES_BEFORE_NOTICE`] failures in a
-//! row. A `.tir-recovery` folder without copies counts as none, and is removed once the last
-//! copy in it is deleted.
+//! **Another computer.** When the Tír folder is synced between computers (OneDrive), a lock
+//! taken on one cannot be seen on the other. The open-project record also names the computer
+//! ([`host`]) and is rewritten with every heartbeat; a session of another computer counts as
+//! running while that record is younger than [`OTHER_HOST_SECONDS`]. Copies record their
+//! computer too: a copy made on another computer is never deleted here (not by Discard, not
+//! after a save), only offered, saying where it comes from.
+//!
+//! **Cut short.** `copy.json` is flushed to the disk before the copy is renamed into place;
+//! if it still cannot be read, the copy's session is read from its folder name. A save that
+//! supersedes copies first writes a marker (`.saved-<session>.json`) naming the newest it
+//! supersedes, then deletes them (each renamed to a hidden `.deleting-*` name first, finished
+//! by the next listing if cut short), then the marker. Copies a marker names are never offered
+//! as unsaved work; File > Recover Unsaved Work lists them after it, as older copies. At
+//! start-up, heartbeats, records and half-written copies of sessions no longer running,
+//! older than [`LEFTOVER_SECONDS`], are removed.
+//!
+//! An idle window draws no frames: the app asks for one when the next copy, retry or
+//! heartbeat is due. A failed autosave is not counted as written: it is tried again sooner (a
+//! back-off up to [`AUTOSAVE_SECONDS`]) and a notice says so after [`FAILURES_BEFORE_NOTICE`]
+//! failures in a row. A `.tir-recovery` folder without copies counts as none, and is removed
+//! once the last copy in it is deleted.
 
 use crate::jobs::{Job, Poll};
 use std::path::{Path, PathBuf};
@@ -76,6 +93,48 @@ pub(crate) const STALE_SECONDS: u64 = 120;
 /// Failed autosaves in a row before a notice says so.
 pub(crate) const FAILURES_BEFORE_NOTICE: u32 = 3;
 
+/// A session on another computer (the Tír folder synced, say by OneDrive) counts as running
+/// while its open-project record was rewritten this recently.
+pub(crate) const OTHER_HOST_SECONDS: u64 = 180;
+
+/// Left-overs of ended sessions (heartbeats, half-written copies) older than this are removed
+/// at start-up.
+pub(crate) const LEFTOVER_SECONDS: u64 = 300;
+
+/// This computer's name, as sessions and copies record it.
+pub(crate) fn host() -> &'static str {
+    static H: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    H.get_or_init(|| {
+        ["COMPUTERNAME", "HOSTNAME"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
+            .or_else(|| {
+                std::process::Command::new("hostname")
+                    .output()
+                    .ok()
+                    .and_then(|o| String::from_utf8(o.stdout).ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| "this computer".into())
+    })
+}
+
+/// Write `text` to `to` whole: a hidden file beside it, flushed to the disk, renamed into place.
+fn write_atomic(to: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let name = to
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = to.with_file_name(format!(".{name}.writing"));
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, to)
+}
+
 /// The file inside a copy that says whose it is.
 const META: &str = "copy.json";
 
@@ -108,6 +167,8 @@ fn open_record(home: &Path, id: &str) -> PathBuf {
 /// One run of the app: the owner of the copies it writes.
 pub(crate) struct Session {
     id: String,
+    /// The computer it runs on ([`host`]).
+    host: String,
     /// The `Recovery` folder its heartbeat and open-project record are in.
     home: PathBuf,
     /// The last sequence number given to a copy.
@@ -139,37 +200,60 @@ fn new_id() -> String {
 impl Session {
     /// A new session, its heartbeat held from now on.
     pub(crate) fn start() -> Arc<Session> {
+        Self::start_on(host())
+    }
+
+    /// A session as if run on the computer `host` (tests of a Tír folder synced between two).
+    fn start_on(host: &str) -> Arc<Session> {
         let id = new_id();
         let home = recovery_home();
         let live = Self::hold(&home, &id);
-        Arc::new(Session {
+        let s = Arc::new(Session {
             id,
+            host: host.into(),
             home,
             seq: AtomicU64::new(0),
             live: Mutex::new(live),
             beat: Mutex::new(Instant::now()),
             open: Mutex::new(None),
-        })
+        });
+        s.note_open(None);
+        s
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_on_host(host: &str) -> Arc<Session> {
+        Self::start_on(host)
     }
 
     /// Record that the project in `dir` (`None`: untitled) is the one open now, for other
-    /// windows to see (see [`in_use_elsewhere`]). Written only when it changed, and whole (a
-    /// new file renamed into place), so it is never read half-written.
+    /// windows to see (see [`in_use_elsewhere`]). Written only when it changed (and with every
+    /// heartbeat, see [`Self::beat`]).
     pub(crate) fn note_open(&self, dir: Option<&Path>) {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         if open.as_ref().is_some_and(|o| o.as_deref() == dir) {
             return;
         }
-        let to = open_record(&self.home, &self.id);
-        let tmp = to.with_extension("open-writing");
-        let text = serde_json::json!({ "project": dir.map(|d| d.to_string_lossy().into_owned()) })
-            .to_string();
-        let written = std::fs::create_dir_all(&self.home)
-            .and_then(|()| std::fs::write(&tmp, text))
-            .and_then(|()| std::fs::rename(&tmp, &to));
-        if written.is_ok() {
+        if self.write_open(dir).is_ok() {
             *open = Some(dir.map(Path::to_path_buf));
         }
+    }
+
+    /// Write the open-project record whole (never read half-written): the project folder and
+    /// this computer's name. Its modification time is the heartbeat other computers see.
+    fn write_open(&self, dir: Option<&Path>) -> std::io::Result<()> {
+        let text = serde_json::json!({
+            "project": dir.map(|d| d.to_string_lossy().into_owned()),
+            "host": self.host,
+        })
+        .to_string();
+        std::fs::create_dir_all(&self.home)?;
+        write_atomic(&open_record(&self.home, &self.id), &text)
+    }
+
+    /// The last sequence number given to a copy.
+    fn last_seq(&self) -> u64 {
+        self.seq.load(Ordering::SeqCst)
     }
 
     /// Make and lock the heartbeat file of session `id`. The lock lasts while the file is open:
@@ -195,13 +279,16 @@ impl Session {
         self.seq.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// Refresh the heartbeat when [`BEAT_SECONDS`] have passed (made again if it was removed).
+    /// Refresh the heartbeat when [`BEAT_SECONDS`] have passed (made again if it was removed),
+    /// and rewrite the open-project record, whose time another computer reads.
     pub(crate) fn beat(&self) {
         let mut last = self.beat.lock().unwrap_or_else(|e| e.into_inner());
         if last.elapsed() < Duration::from_secs(BEAT_SECONDS) {
             return;
         }
         *last = Instant::now();
+        let open = self.open.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let _ = self.write_open(open.flatten().as_deref());
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         let fresh = live.as_ref().is_some_and(|f| {
             heartbeat(&self.home, &self.id).is_file() && f.set_modified(SystemTime::now()).is_ok()
@@ -243,13 +330,34 @@ impl Drop for Session {
     }
 }
 
-/// Whether session `id` is running now (it holds its heartbeat locked; where files cannot be
-/// locked, its heartbeat is fresh).
+/// The computer session `id` runs on and when it last rewrote its open-project record.
+fn session_host(home: &Path, id: &str) -> Option<(String, Option<SystemTime>)> {
+    let p = open_record(home, id);
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
+    Some((v.get("host")?.as_str()?.to_string(), modified(&p)))
+}
+
+/// Whether session `id` is running now. On this computer: it holds its heartbeat locked (where
+/// files cannot be locked, its heartbeat is fresh). On another computer sharing the Tír folder
+/// (its lock cannot be seen from here): its open-project record was rewritten within
+/// [`OTHER_HOST_SECONDS`].
 pub(crate) fn is_live(id: &str) -> bool {
     if id == LEGACY {
         return false;
     }
-    let p = heartbeat(&recovery_home(), id);
+    let home = recovery_home();
+    if let Some((h, t)) = session_host(&home, id)
+        && h != host()
+    {
+        // A time in the future (clocks apart) counts as fresh: such a session's copies are
+        // only ever kept, never deleted, so erring towards "running" loses nothing.
+        return t.is_some_and(|t| {
+            SystemTime::now()
+                .duration_since(t)
+                .map_or(true, |d| d.as_secs() < OTHER_HOST_SECONDS)
+        });
+    }
+    let p = heartbeat(&home, id);
     let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&p) else {
         return false;
     };
@@ -341,6 +449,24 @@ pub(crate) struct Copy {
     pub stamp: String,
     /// When it was written, for "3 minutes ago" and the hourly trim of a session's own copies.
     pub written: SystemTime,
+    /// The computer it was written on, when recorded.
+    pub host: Option<String>,
+    /// Its project was saved after it (a save whose clean-up was cut short): not unsaved work,
+    /// only an older copy (see [`supersede`]).
+    pub superseded: bool,
+}
+
+impl Copy {
+    /// Its place among its session's copies (sequence number, then UTC time): higher is newer.
+    fn order(&self) -> (u64, &str) {
+        (self.seq, &self.stamp)
+    }
+
+    /// The other computer it was written on, if not this one. Such a copy is never deleted
+    /// here.
+    pub(crate) fn other_host(&self) -> Option<&str> {
+        self.host.as_deref().filter(|h| *h != host())
+    }
 }
 
 fn modified(p: &Path) -> Option<SystemTime> {
@@ -413,60 +539,142 @@ fn listed(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// What `copy.json` in `path` says: session, sequence number, stamp, UTC milliseconds.
-fn read_meta(path: &Path) -> Option<(String, u64, String, u64)> {
+/// What `copy.json` in `path` says.
+struct Meta {
+    session: String,
+    seq: u64,
+    utc: String,
+    ms: u64,
+    host: Option<String>,
+}
+
+fn read_meta(path: &Path) -> Option<Meta> {
     let text = std::fs::read_to_string(path.join(META)).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    Some((
-        v.get("session")?.as_str()?.to_string(),
-        v.get("seq")?.as_u64()?,
-        v.get("utc")?.as_str()?.to_string(),
-        v.get("utc_ms")?.as_u64()?,
-    ))
+    Some(Meta {
+        session: v.get("session")?.as_str()?.to_string(),
+        seq: v.get("seq")?.as_u64()?,
+        utc: v.get("utc")?.as_str()?.to_string(),
+        ms: v.get("utc_ms")?.as_u64()?,
+        host: v.get("host").and_then(|h| h.as_str()).map(String::from),
+    })
+}
+
+/// The UTC stamp and session id in a copy's folder name, `<UTC>_<session>` (or
+/// `<UTC>_<session>-N`), for a copy whose `copy.json` cannot be read.
+fn parse_name(name: &str) -> Option<(String, String)> {
+    let (utc, rest) = name.rsplit_once('_')?;
+    let id = rest.split('-').next()?;
+    (id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| (utc.to_string(), id.to_string()))
+}
+
+/// The marker a save leaves while it deletes the copies it supersedes (see [`supersede`]).
+fn marker(dir: Option<&Path>, session: &str) -> PathBuf {
+    let s = if session.is_empty() {
+        "legacy"
+    } else {
+        session
+    };
+    copies_root(dir).join(format!(".saved-{s}.json"))
+}
+
+/// The newest (sequence number, UTC time) a save superseded, per session, in `root`.
+fn markers(root: &Path) -> std::collections::HashMap<String, (u64, String)> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Default::default();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let s = name.strip_prefix(".saved-")?.strip_suffix(".json")?;
+            let session = if s == "legacy" { LEGACY } else { s }.to_string();
+            let v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?;
+            let upto = (v.get("seq")?.as_u64()?, v.get("utc")?.as_str()?.to_string());
+            Some((session, upto))
+        })
+        .collect()
+}
+
+/// Finish deletions another clean-up started: folders renamed `.deleting-*` in `root`.
+fn sweep(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().starts_with(".deleting-") {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// The copies of the project in `dir`, newest first (see [`newest_first`]); old single copies
-/// are taken in first.
+/// are taken in first, and deletions cut short are finished.
 pub(crate) fn copies(dir: Option<&Path>) -> Vec<Copy> {
     migrate(dir);
+    let root = copies_root(dir);
+    sweep(&root);
     let belongs = dir.map(Path::to_path_buf);
     let mut legacy = vec![];
+    let mut named = vec![];
     let mut v = vec![];
-    for path in listed(&copies_root(dir)) {
-        match read_meta(&path) {
-            Some((session, seq, stamp, ms)) => v.push(Copy {
-                path,
-                belongs: belongs.clone(),
-                session,
-                seq,
-                stamp,
-                written: std::time::UNIX_EPOCH + Duration::from_millis(ms),
-            }),
-            None => {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let written = modified(&path.join("project.toml"))
-                    .or_else(|| modified(&path))
-                    .unwrap_or(std::time::UNIX_EPOCH);
-                legacy.push(Copy {
-                    path,
-                    belongs: belongs.clone(),
-                    session: LEGACY.into(),
-                    seq: 0,
-                    stamp: name,
-                    written,
-                });
-            }
+    for path in listed(&root) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let fallback = || {
+            modified(&path.join("project.toml"))
+                .or_else(|| modified(&path))
+                .unwrap_or(std::time::UNIX_EPOCH)
+        };
+        let copy = |session: String, seq, stamp, written, host| Copy {
+            path: path.clone(),
+            belongs: belongs.clone(),
+            session,
+            seq,
+            stamp,
+            written,
+            host,
+            superseded: false,
+        };
+        match (read_meta(&path), parse_name(&name)) {
+            (Some(m), _) => v.push(copy(
+                m.session,
+                m.seq,
+                m.utc,
+                std::time::UNIX_EPOCH + Duration::from_millis(m.ms),
+                m.host,
+            )),
+            // Its copy.json is unreadable: whose it is still shows in its name.
+            (None, Some((utc, id))) => named.push(copy(id, 0, utc, fallback(), None)),
+            (None, None) => legacy.push(copy(LEGACY.into(), 0, name, fallback(), None)),
         }
     }
+    // Placed among its session's copies by its UTC time: after the ones written before it.
+    for c in &mut named {
+        c.seq = v
+            .iter()
+            .filter(|o| o.session == c.session && o.stamp <= c.stamp)
+            .map(|o| o.seq)
+            .max()
+            .unwrap_or(0);
+    }
+    v.extend(named);
     // An older Tír's copies: one session, in the order of their names (their UTC times).
     legacy.sort_by(|a, b| a.stamp.cmp(&b.stamp));
     for (i, c) in legacy.iter_mut().enumerate() {
         c.seq = i as u64 + 1;
     }
     v.extend(legacy);
+    let saved = markers(&root);
+    for c in &mut v {
+        c.superseded = saved
+            .get(&c.session)
+            .is_some_and(|(seq, utc)| c.order() <= (*seq, utc.as_str()));
+    }
     newest_first(v)
 }
 
@@ -486,7 +694,7 @@ fn newest_first(mut v: Vec<Copy>) -> Vec<Copy> {
         newest[&key(b)]
             .cmp(&newest[&key(a)])
             .then_with(|| key(b).cmp(&key(a)))
-            .then_with(|| b.seq.cmp(&a.seq))
+            .then_with(|| b.order().cmp(&a.order()))
     });
     v
 }
@@ -509,6 +717,7 @@ pub(crate) fn write(
     project.materials_error = None;
     let meta = serde_json::json!({
         "session": me.id,
+        "host": me.host,
         "project": dir.map(|d| d.to_string_lossy().into_owned()),
         "revision": revision,
         "seq": seq,
@@ -519,7 +728,8 @@ pub(crate) fn write(
             .unwrap_or(0),
     });
     let written = project.save(&tmp).and_then(|()| {
-        std::fs::write(tmp.join(META), serde_json::to_string_pretty(&meta)?)?;
+        // On the disk before the copy is renamed into place.
+        write_atomic(&tmp.join(META), &serde_json::to_string_pretty(&meta)?)?;
         let to = free_name(&root, &format!("{utc}_{}", me.id));
         std::fs::rename(&tmp, &to)?;
         Ok(to)
@@ -565,11 +775,22 @@ pub(crate) fn to_trim(copies: &[Copy], now: SystemTime) -> Vec<Copy> {
 }
 
 /// Delete `which` (copies of the project in `dir`), then the copies folder if it is left
-/// empty.
+/// empty. Each copy is first renamed to a hidden `.deleting-*` name, in one step, so a
+/// deletion cut short never leaves part of a copy that looks whole; the next listing finishes
+/// it. A copy written on another computer is never deleted here.
 fn remove(dir: Option<&Path>, which: Vec<Copy>) -> std::io::Result<()> {
+    let root = copies_root(dir);
     let mut first_err = None;
-    for c in which {
-        match std::fs::remove_dir_all(&c.path) {
+    for c in which.into_iter().filter(|c| c.other_host().is_none()) {
+        let name = c
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let hidden = root.join(format!(".deleting-{name}"));
+        let gone =
+            std::fs::rename(&c.path, &hidden).and_then(|()| std::fs::remove_dir_all(&hidden));
+        match gone {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 first_err.get_or_insert(e);
             }
@@ -577,29 +798,97 @@ fn remove(dir: Option<&Path>, which: Vec<Copy>) -> std::io::Result<()> {
         }
     }
     // Only an empty folder goes; one another session is writing into stays.
-    let _ = std::fs::remove_dir(copies_root(dir));
+    let _ = std::fs::remove_dir(&root);
     first_err.map_or(Ok(()), Err)
+}
+
+/// The copies of `session` in the project in `dir` up to `upto` (sequence number, UTC time)
+/// are superseded by a save: a marker saying so is written first, then they are deleted, then
+/// the marker. A clean-up cut short leaves the marker, and the copies it names are never again
+/// offered as unsaved work, only as older copies.
+pub(crate) fn supersede(
+    dir: Option<&Path>,
+    session: &str,
+    upto: (u64, &str),
+) -> std::io::Result<()> {
+    let which: Vec<Copy> = copies(dir)
+        .into_iter()
+        .filter(|c| c.session == session && c.order() <= upto)
+        .collect();
+    if which.is_empty() {
+        return Ok(());
+    }
+    let mark = marker(dir, session);
+    write_atomic(
+        &mark,
+        &serde_json::json!({ "seq": upto.0, "utc": upto.1 }).to_string(),
+    )?;
+    remove(dir, which)?;
+    std::fs::remove_file(&mark)?;
+    let _ = std::fs::remove_dir(copies_root(dir));
+    Ok(())
 }
 
 /// Session `me`'s own copies of the project in `dir` go (a clean save, or Discard on
 /// "unsaved changes?"). No other session's copy is touched.
 pub(crate) fn remove_own(dir: Option<&Path>, me: &Session) -> std::io::Result<()> {
-    let own = copies(dir)
-        .into_iter()
-        .filter(|c| c.session == me.id)
-        .collect();
-    remove(dir, own)
+    // "~" sorts after every UTC time: all its copies so far.
+    supersede(dir, &me.id, (me.last_seq(), "~"))
 }
 
 /// Copy `c` (from elsewhere: recovered and saved, or Discard confirmed) goes with the older
-/// copies of the same session in the same folder. No other copy is touched.
+/// copies of the same session in the same folder. No other copy is touched, and a copy written
+/// on another computer is kept.
 pub(crate) fn remove_with_older(c: &Copy) -> std::io::Result<()> {
-    let dir = c.belongs.as_deref();
-    let which = copies(dir)
-        .into_iter()
-        .filter(|o| o.session == c.session && o.seq <= c.seq)
-        .collect();
-    remove(dir, which)
+    if c.other_host().is_some() {
+        return Ok(());
+    }
+    supersede(c.belongs.as_deref(), &c.session, c.order())
+}
+
+/// Remove what ended sessions left: heartbeats and open-project records of sessions not
+/// running, and half-written copies (`.writing-*`) of sessions not running, in the copies of
+/// the project folders `dirs` (`None`: untitled), older than [`LEFTOVER_SECONDS`]; and finish
+/// deletions cut short. Run at start-up, on a worker.
+pub(crate) fn tidy_leftovers(dirs: &[Option<&Path>]) {
+    let old = |p: &Path| {
+        modified(p)
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|d| d.as_secs() > LEFTOVER_SECONDS)
+    };
+    if let Ok(entries) = std::fs::read_dir(recovery_home()) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(id) = name
+                .strip_prefix(".session-")
+                .and_then(|n| n.split('.').next())
+            else {
+                continue;
+            };
+            if old(&e.path()) && !is_live(id) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    for d in dirs {
+        let root = copies_root(*d);
+        sweep(&root);
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some((id, _)) = name
+                .strip_prefix(".writing-")
+                .and_then(|n| n.rsplit_once('-'))
+            else {
+                continue;
+            };
+            if old(&e.path()) && !is_live(id) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
 }
 
 /// Do `work` on a worker after `running` (a copy still being written, if any) is done, so
@@ -685,9 +974,20 @@ pub(crate) fn load_copy(c: &Copy) -> anyhow::Result<Found> {
 
 /// The unsaved work from elsewhere for the project folders `dirs` (`None`: the untitled
 /// copies), as session `me` sees it: every copy of a session that is neither `me` nor running,
-/// newest first across all of `dirs`, the newest readable one offered. `None` when there are
-/// none.
+/// newest first across all of `dirs`, the newest readable one offered. Copies a save
+/// superseded (its clean-up cut short) are not unsaved work and are left out. `None` when there
+/// are none.
 pub(crate) fn find(dirs: &[Option<&Path>], me: &Session) -> Option<Offer> {
+    find_with(dirs, me, false)
+}
+
+/// [`find`] for File > Recover Unsaved Work: with the copies a save superseded too, after the
+/// unsaved ones, as older copies.
+pub(crate) fn find_all(dirs: &[Option<&Path>], me: &Session) -> Option<Offer> {
+    find_with(dirs, me, true)
+}
+
+fn find_with(dirs: &[Option<&Path>], me: &Session, superseded_too: bool) -> Option<Offer> {
     let mut seen: Vec<Option<&Path>> = vec![];
     let mut all = vec![];
     for d in dirs {
@@ -699,11 +999,14 @@ pub(crate) fn find(dirs: &[Option<&Path>], me: &Session) -> Option<Offer> {
     let mut live: std::collections::HashMap<String, bool> = Default::default();
     all.retain(|c| {
         c.session != me.id
+            && (superseded_too || !c.superseded)
             && !*live
                 .entry(c.session.clone())
                 .or_insert_with(|| is_live(&c.session))
     });
-    let elsewhere = newest_first(all);
+    let mut elsewhere = newest_first(all);
+    // Unsaved work first; copies a save superseded after it.
+    elsewhere.sort_by_key(|c| c.superseded);
     let mut skipped = vec![];
     for (i, c) in elsewhere.iter().enumerate() {
         match load_copy(c) {
@@ -831,6 +1134,17 @@ impl Autosave {
             }));
         }
         said
+    }
+
+    /// Seconds until [`Self::tick`] has work, at app time `now`, for a project `dirty` at
+    /// `revision`: a copy being written (polled soon), a copy due (the interval or the
+    /// back-off after a failure), or nothing (`None`: clean, or this revision is written).
+    pub(crate) fn due_in(&self, now: f64, dirty: bool, revision: u64) -> Option<f64> {
+        if self.job.is_some() {
+            return Some(0.25);
+        }
+        (dirty && self.written_rev != Some(revision))
+            .then(|| (self.last + self.wait_for() - now).max(0.0))
     }
 
     /// The copy being written, if one is: a save or a removal waits for it on its worker.

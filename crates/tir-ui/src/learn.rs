@@ -343,6 +343,15 @@ impl LearnState {
     fn leave_step(&mut self, core: &mut Core) -> Result<(), String> {
         self.revert(core)
     }
+
+    /// The project is being left (another opens, or the window closes): the step's own change
+    /// is taken back first (see [`Self::revert`]), Replay ended if it was on, so a lesson's
+    /// change (a Wire step's removed wires, say) is never saved into the project.
+    pub(crate) fn leave_project(&mut self, core: &mut Core) {
+        core.replay = None;
+        let _ = self.revert(core);
+    }
+
     /// Wire's Start: remove every wire as one undo step tagged [`LESSON_STEP`]. False when there
     /// is nothing to unwire or the edit was refused, and the step stays unstarted.
     fn start_wire(
@@ -1010,5 +1019,31 @@ mod tests {
         );
         assert!(st.change.is_none() && !st.wire_started, "the step is reset");
         assert!(core.notices.get(TAKE_BACK_NOTICE).is_some());
+    }
+
+    /// Review: leaving a project (Save on "unsaved changes?" before opening another or
+    /// closing) saved a started Wire step's state, its wires removed, into the project. The
+    /// lesson's change is taken back first.
+    #[test]
+    fn saving_on_the_way_out_never_saves_the_lessons_own_change() {
+        let Some(mut app) = crate::test_app() else {
+            return;
+        };
+        let (core, _) = wired_core();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("wired.tir");
+        core.project.clone().save(&dir).unwrap();
+        let wires = core.project.graph.wires.clone();
+        app.core.load_project(Project::load(&dir).unwrap());
+        assert!(app.learn.start_wire(&mut app.core, None));
+        assert!(app.core.project.graph.wires.is_empty() && app.core.is_dirty());
+        app.save_and_go(crate::project_io::Pending::Close);
+        app.finish_io();
+        assert_eq!(
+            Project::load(&dir).unwrap().graph.wires,
+            wires,
+            "saved with the wires as before the lesson's Start"
+        );
+        assert!(app.learn.change.is_none() && !app.learn.wire_started);
     }
 }
