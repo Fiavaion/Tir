@@ -674,7 +674,14 @@ impl Engine {
                     if !want.accepts(v.kind()) {
                         return Err(wrong());
                     }
-                    inputs[pin] = Some(v.coerce(want.kind).ok_or_else(wrong)?);
+                    // A Mask into a Height input that takes one stays as it is.
+                    inputs[pin] = Some(
+                        if want.takes_mask && v.kind() == crate::field::DataKind::Mask {
+                            v
+                        } else {
+                            v.coerce(want.kind).ok_or_else(wrong)?
+                        },
+                    );
                 }
             }
             for (i, pin) in schema.inputs.iter().enumerate() {

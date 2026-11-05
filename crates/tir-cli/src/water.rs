@@ -11,7 +11,9 @@
 //!   is not judged by the bed's sideways fall; a river crossing a rim it has not cut through
 //!   leaves the water upstream in such a hollow.
 //! - sheet: wet cells off the channel whose water surface slopes more than 5° towards their wet
-//!   neighbours (water lying on a hillside rather than in a channel or a flat lake),
+//!   neighbours (water lying on a hillside rather than in a channel or a flat lake; a cell flat
+//!   with the water off the channel around it is standing water, whatever a river mouth beside
+//!   it does),
 //!
 //! and along the courses of the last Rivers node (outside its lakes):
 //! - climbs: downstream steps where the drawn ground rises more than [`CLIMB_M`],
@@ -20,7 +22,9 @@
 //! - deepest cut: how far below the ground the Rivers node was given the drawn ground lies on
 //!   a course (a gorge through a rim),
 //! - perched: course cells more than [`PERCHED_M`] above the lowest drawn ground within
-//!   [`FLOOR_REACH_M`] across the course (a river running along a valley side, not its floor),
+//!   [`FLOOR_REACH_M`] across the course and lower than the river's own bed comes within
+//!   twice that downstream, the river's own course further down left out (a river running
+//!   along a valley side, not its floor),
 //! - sea above level: when the drawn water is a Sea's, wet cells standing above the Sea's level
 //!   that are neither river water nor a pool cut off beside a river (`sea_holes`): the sea
 //!   lifted off its own level.
@@ -166,7 +170,7 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
             let schema = engine.registry.schema("rivers").context("rivers schema")?;
             let params = schema.normalise_params(&p.graph.nodes[&id].params);
             let r = tir_nodes::simulate::rivers::rivers_with(&input, guide.as_ref(), &params);
-            courses(&r, &input, &ground, mpp, &mut rep);
+            courses(&r, &input, &ground, &mut rep);
             channel = Some(r.channel);
         }
     }
@@ -222,7 +226,23 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
             };
             let (gx, gy) = (slope(i + 1, i - 1), slope(i + w, i - w));
             let in_chan = channel.as_ref().is_some_and(|m| m[i]);
-            if !in_chan && (gx * gx + gy * gy).sqrt() > tan5 {
+            // Standing water beside a channel: flat against at least two wet cells off the
+            // channel around it (a sea cell in a coastal corner has no more). Where a river drops into the sea or a lake over a step, the
+            // sea cell beside its mouth slopes only towards the river's own water (3.8 m above
+            // the sea one cell on, on a shield volcano's coast) and is not a sheet.
+            let on_chan = |j: usize| channel.as_ref().is_some_and(|m| m[j]);
+            let (mut level, mut off) = (true, 0);
+            for dy in -1..=1i64 {
+                for dx in -1..=1i64 {
+                    let j = ((y as i64 + dy) as usize) * w + (x as i64 + dx) as usize;
+                    if j != i && wet(j) && !on_chan(j) {
+                        off += 1;
+                        level &= (water.data[j] - water.data[i]).abs() < FLAT_M;
+                    }
+                }
+            }
+            let standing_beside = level && off >= 2;
+            if !in_chan && !standing_beside && (gx * gx + gy * gy).sqrt() > tan5 {
                 rep.sheet += 1;
                 rep.sheet_cells.push(i);
             }
@@ -236,12 +256,9 @@ fn courses(
     r: &tir_nodes::simulate::rivers::RiverResult,
     input: &Field,
     ground: &Field,
-    mpp: f32,
     rep: &mut WaterReport,
 ) {
-    let w = ground.w as usize;
     let n = r.course.len();
-    let reach = (FLOOR_REACH_M / mpp).ceil().max(1.0) as i32;
     for i in 0..n {
         if !r.course[i] || r.lake[i] {
             continue;
@@ -257,32 +274,19 @@ fn courses(
                 rep.cuts += 1;
             }
         }
-        // Across the course: perpendicular to the direction a few cells downstream.
-        let mut d = i;
-        for _ in 0..3 {
-            d = r.receiver[d] as usize;
-        }
-        let (dx, dy) = (
-            (d % w) as f32 - (i % w) as f32,
-            (d / w) as f32 - (i / w) as f32,
-        );
-        let len = (dx * dx + dy * dy).sqrt();
-        if len == 0.0 {
+        // Across the course ([`tir_nodes::simulate::rivers::perched_course`], the measure the
+        // Rivers node keeps its guided rivers off benches by).
+        let Some(perched) = tir_nodes::simulate::rivers::perched_course(
+            ground,
+            &r.receiver,
+            i,
+            PERCHED_M,
+            FLOOR_REACH_M,
+        ) else {
             continue;
-        }
+        };
         rep.course += 1;
-        let (px, py) = (-dy / len, dx / len);
-        let (x, y) = ((i % w) as f32, (i / w) as f32);
-        let mut floor = ground.data[i];
-        for t in 1..=reach {
-            for side in [-1.0f32, 1.0] {
-                let s = t as f32 * side;
-                let sx = (x + px * s).round().clamp(0.0, ground.w as f32 - 1.0) as u32;
-                let sy = (y + py * s).round().clamp(0.0, ground.h as f32 - 1.0) as u32;
-                floor = floor.min(ground.get(sx, sy));
-            }
-        }
-        if ground.data[i] - floor > PERCHED_M {
+        if perched {
             rep.perched += 1;
             rep.perched_cells.push(i);
         }

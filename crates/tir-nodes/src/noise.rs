@@ -17,24 +17,39 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// Unit gradient for a lattice point, one of 8 directions chosen by hash.
+/// Gradients of the lattice points: 16 directions at (k + ½) × 22.5°, of length √2. None lies
+/// along an axis or a diagonal: with an axis gradient at both ends of a lattice edge the noise
+/// is zero along the whole edge, and ridged noise (1 − |n|) then lays a crest on that straight
+/// lattice line, which erosion turns into ruler-straight ridges and valleys kilometres long.
+const GRADS: [[f32; 2]; 16] = [
+    [1.387_039_9, 0.275_899_4],
+    [1.175_875_6, 0.785_695],
+    [0.785_695, 1.175_875_6],
+    [0.275_899_4, 1.387_039_9],
+    [-0.275_899_4, 1.387_039_9],
+    [-0.785_695, 1.175_875_6],
+    [-1.175_875_6, 0.785_695],
+    [-1.387_039_9, 0.275_899_4],
+    [-1.387_039_9, -0.275_899_4],
+    [-1.175_875_6, -0.785_695],
+    [-0.785_695, -1.175_875_6],
+    [-0.275_899_4, -1.387_039_9],
+    [0.275_899_4, -1.387_039_9],
+    [0.785_695, -1.175_875_6],
+    [1.175_875_6, -0.785_695],
+    [1.387_039_9, -0.275_899_4],
+];
+
+/// The gradient of a lattice point (one of [`GRADS`], chosen by hash) dotted with the offset.
 #[inline]
 fn grad(ix: i32, iy: i32, seed: u32, dx: f32, dy: f32) -> f32 {
     let h = hash_u32(
         (ix as u32).wrapping_mul(0x9e3779b1)
             ^ (iy as u32).wrapping_mul(0x85ebca77)
             ^ seed.wrapping_mul(0xc2b2ae3d),
-    ) & 7;
-    match h {
-        0 => dx + dy,
-        1 => dx - dy,
-        2 => -dx + dy,
-        3 => -dx - dy,
-        4 => dx * std::f32::consts::SQRT_2,
-        5 => -dx * std::f32::consts::SQRT_2,
-        6 => dy * std::f32::consts::SQRT_2,
-        _ => -dy * std::f32::consts::SQRT_2,
-    }
+    ) & 15;
+    let g = GRADS[h as usize];
+    g[0] * dx + g[1] * dy
 }
 
 /// Gradient noise in roughly [-1, 1].
@@ -180,6 +195,83 @@ mod tests {
         );
         assert_ne!(gradient(1.3, 2.7, 1), gradient(1.3, 2.7, 2));
         assert_eq!(gradient(1.3, 2.7, 1), gradient(1.3, 2.7, 1));
+    }
+
+    #[test]
+    fn no_lattice_line_is_a_zero_line() {
+        // The axis gradients the noise had before made it zero along a whole lattice edge one
+        // edge in sixteen; ridged noise put a ruler-straight crest there.
+        let mut zero_edges = 0;
+        for i in -40..40 {
+            for j in -40..40 {
+                let along = |t: f32| gradient(i as f32, j as f32 + t, 3).abs();
+                if (1..10).all(|k| along(k as f32 / 10.0) < 1e-6) {
+                    zero_edges += 1;
+                }
+            }
+        }
+        assert_eq!(zero_edges, 0);
+    }
+
+    #[test]
+    fn the_new_gradients_keep_the_noise_statistics() {
+        // The gradient set before (4 diagonals and 4 axes, all of length √2) as the reference.
+        let old = |x: f32, y: f32, seed: u32| {
+            let g = |ix: i32, iy: i32, dx: f32, dy: f32| -> f32 {
+                let h = hash_u32(
+                    (ix as u32).wrapping_mul(0x9e3779b1)
+                        ^ (iy as u32).wrapping_mul(0x85ebca77)
+                        ^ seed.wrapping_mul(0xc2b2ae3d),
+                ) & 7;
+                let r = std::f32::consts::SQRT_2;
+                [
+                    dx + dy,
+                    dx - dy,
+                    -dx + dy,
+                    -dx - dy,
+                    dx * r,
+                    -dx * r,
+                    dy * r,
+                    -dy * r,
+                ][h as usize]
+            };
+            let (fx, fy) = (x.floor(), y.floor());
+            let (ix, iy, tx, ty) = (fx as i32, fy as i32, x - fx, y - fy);
+            let (u, v) = (fade(tx), fade(ty));
+            let a = lerp(g(ix, iy, tx, ty), g(ix + 1, iy, tx - 1.0, ty), u);
+            let b = lerp(
+                g(ix, iy + 1, tx, ty - 1.0),
+                g(ix + 1, iy + 1, tx - 1.0, ty - 1.0),
+                u,
+            );
+            lerp(a, b, v) * std::f32::consts::FRAC_1_SQRT_2
+        };
+        let stats = |f: &dyn Fn(f32, f32) -> f32| {
+            let (mut s, mut s2, mut lo, mut hi) =
+                (0.0f64, 0.0f64, f32::INFINITY, f32::NEG_INFINITY);
+            let n = 400 * 400;
+            for i in 0..400 {
+                for j in 0..400 {
+                    let v = f(i as f32 * 0.173, j as f32 * 0.131);
+                    s += v as f64;
+                    s2 += (v * v) as f64;
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+            }
+            let mean = s / n as f64;
+            ((s2 / n as f64 - mean * mean).sqrt(), mean, lo, hi)
+        };
+        let (sn, mn, lon, hin) = stats(&|x, y| gradient(x, y, 11));
+        let (so, mo, loo, hio) = stats(&|x, y| old(x, y, 11));
+        eprintln!(
+            "new: sd {sn:.4} mean {mn:.4} range {lon:.3}..{hin:.3}; old: sd {so:.4} mean {mo:.4} range {loo:.3}..{hio:.3}"
+        );
+        assert!(
+            (sn / so - 1.0).abs() < 0.1,
+            "spread {sn:.4} against {so:.4}"
+        );
+        assert!(mn.abs() < 0.02 && lon >= -1.0 && hin <= 1.0);
     }
 
     #[test]

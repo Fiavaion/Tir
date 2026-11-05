@@ -309,7 +309,7 @@ const WANDER_SALT: u32 = 0x7761_6e64;
 /// for the determination of flow directions and upslope areas in grid digital elevation models",
 /// Water Resources Research 33(2), 1997) picks the two neighbours either side of it, and one is
 /// drawn in proportion to how close it lies (a hash of the cell's world position and `seed`, the
-/// node's drainage seed; the same draw as Erosion's, see `fluvial::receivers_ordered`), so a
+/// node's drainage seed; Erosion's own facet draw, `fluvial::steepest_facet`), so a
 /// course runs at the true angle and bends with the ground. Only a neighbour strictly lower on
 /// `route` is taken (then the other one, then `rcv`): water never climbs the routing surface and
 /// the courses can never loop. Only the rivers (drainage area at least `a0` by `rcv`) and the
@@ -326,7 +326,7 @@ fn wandering_receivers(
     a0: f32,
     seed: u32,
 ) -> Vec<u32> {
-    use std::f32::consts::FRAC_PI_4;
+    use crate::simulate::fluvial::{NB, steepest_facet};
     let mpp = extent.cell_m(w as u32);
     let seed = seed ^ WANDER_SALT;
     // World position of cell (0, 0) in cells, so the draw does not depend on the tile.
@@ -334,84 +334,27 @@ fn wandering_receivers(
         (extent.origin_m[0] / mpp).round() as i32,
         (extent.origin_m[1] / mpp).round() as i32,
     ];
-    // The eight neighbours by heading, a quarter turn apart.
-    const DIRS: [(i64, i64); 8] = [
-        (1, 0),
-        (1, 1),
-        (0, 1),
-        (-1, 1),
-        (-1, 0),
-        (-1, -1),
-        (0, -1),
-        (1, -1),
-    ];
     let step = |i: usize| -> u32 {
-        {
-            if rcv[i] as usize == i || hollow[i] {
-                return rcv[i];
-            }
-            let (x, y) = ((i % w) as i64, (i / w) as i64);
-            let at = |(dx, dy): (i64, i64)| {
-                let (nx, ny) = (x + dx, y + dy);
-                (nx >= 0 && ny >= 0 && nx < w as i64 && ny < h as i64)
-                    .then(|| ny as usize * w + nx as usize)
-            };
-            let hc = route[i];
-            // Steepest facet: from a cardinal neighbour towards the diagonal beside it.
-            let mut best = (0.0f32, 0.0f32, 0.0f32);
-            for k in (0..8).step_by(2) {
-                for side in [1usize, 7] {
-                    let (c, d) = (DIRS[k], DIRS[(k + side) % 8]);
-                    let (Some(jc), Some(jd)) = (at(c), at(d)) else {
-                        continue;
-                    };
-                    let e1 = (hc - route[jc]) / mpp;
-                    let e2 = (route[jc] - route[jd]) / mpp;
-                    let (r, s) = if e2 <= 0.0 {
-                        (0.0, e1)
-                    } else if e2 >= e1 {
-                        (
-                            FRAC_PI_4,
-                            (hc - route[jd]) / (mpp * std::f32::consts::SQRT_2),
-                        )
-                    } else {
-                        (e2.atan2(e1), e1.hypot(e2))
-                    };
-                    if s > best.0 {
-                        // Perpendicular from the cardinal towards the diagonal.
-                        let (px, py) = ((d.0 - c.0) as f32, (d.1 - c.1) as f32);
-                        let vx = c.0 as f32 * r.cos() + px * r.sin();
-                        let vy = c.1 as f32 * r.cos() + py * r.sin();
-                        best = (s, vx, vy);
-                    }
-                }
-            }
-            if best.0 <= 0.0 {
-                return rcv[i];
-            }
-            let sector = best.2.atan2(best.1) / FRAC_PI_4;
-            let a = sector.floor();
-            let t = sector - a;
-            let a = (a as i64).rem_euclid(8) as usize;
-            // The diagonal is drawn with probability tan(α), α the angle from the cardinal, so
-            // the mean heading of a course is the true one.
-            let next = if a.is_multiple_of(2) {
-                (t * FRAC_PI_4).tan()
-            } else {
-                1.0 - ((1.0 - t) * FRAC_PI_4).tan()
-            };
-            let u = hash2(x as i32 + origin[0], y as i32 + origin[1], seed);
-            let (first, second) = if u < next {
-                ((a + 1) % 8, a)
-            } else {
-                (a, (a + 1) % 8)
-            };
-            [first, second]
-                .into_iter()
-                .filter_map(|k| at(DIRS[k]))
-                .find(|&j| route[j] < hc && !hollow[j])
-                .map_or(rcv[i], |j| j as u32)
+        if rcv[i] as usize == i || hollow[i] {
+            return rcv[i];
         }
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        let at = |k: usize| {
+            let (nx, ny) = (x + NB[k].0, y + NB[k].1);
+            (nx >= 0 && ny >= 0 && nx < w as i64 && ny < h as i64)
+                .then(|| ny as usize * w + nx as usize)
+        };
+        let hc = route[i];
+        let u = hash2(x as i32 + origin[0], y as i32 + origin[1], seed);
+        // The neighbour drawn from the steepest facet, then the facet's other one, then `rcv`.
+        let Some((first, second)) = steepest_facet(hc, |k| at(k).map(|j| route[j]), u) else {
+            return rcv[i];
+        };
+        [first, second]
+            .into_iter()
+            .filter_map(at)
+            .find(|&j| route[j] < hc && !hollow[j])
+            .map_or(rcv[i], |j| j as u32)
     };
     // The river cells by steepest descent, and every cell on the way down from them.
     let (_, _, river) = drain(rcv, mpp, a0);
@@ -607,7 +550,12 @@ fn guided_receivers(
 /// area at least `a0`) on the way down from a steered cell stands perched ([`perched_on`]),
 /// and the land unguided has no perched river there, every steered cell above it goes the
 /// steepest way down instead (`steepest`). Undoing steering moves water, so until none is
-/// left.
+/// left. The unguided river counts as perched there only by the water check's measure
+/// ([`perched_course`]): by the steering's stricter one, an unguided stream that drops off a
+/// terrace tread soon counted as perched, and a guided river kept along the tread was let be.
+/// And a river perched by that measure only because of steering further down (on Terraced
+/// Hills, a steered cell below kept a river on the tread) has the steered cells below it
+/// undone too.
 fn keep_off_benches(
     ground: &Field,
     steepest: &[u32],
@@ -619,7 +567,11 @@ fn keep_off_benches(
     let (_, _, free) = drain(steepest, mpp, a0);
     let free_high: Vec<bool> = (0..n)
         .into_par_iter()
-        .map(|c| free[c] && perched_on(ground, steepest, c, mpp))
+        .map(|c| {
+            free[c]
+                && perched_course(ground, steepest, c, GUIDE_PERCHED_M, GUIDE_LOW_REACH_M)
+                    == Some(true)
+        })
         .collect();
     loop {
         let (order, _, inside) = drain(&rcv, mpp, a0);
@@ -635,7 +587,7 @@ fn keep_off_benches(
         }
         let high: Vec<bool> = (0..n)
             .into_par_iter()
-            .map(|c| guided[c] && inside[c] && !free_high[c] && perched_on(ground, &rcv, c, mpp))
+            .map(|c| guided[c] && inside[c] && !free_high[c] && perched_on(ground, &rcv, c))
             .collect();
         // Whether the way down from a cell reaches one: receivers come first in order.
         let mut reaches = vec![false; n];
@@ -644,9 +596,39 @@ fn keep_off_benches(
             let r = rcv[i] as usize;
             reaches[i] = high[i] || (r != i && reaches[r]);
         }
-        let undo: Vec<usize> = (0..n)
+        let mut undo: Vec<usize> = (0..n)
             .filter(|&i| reaches[i] && rcv[i] != steepest[i])
             .collect();
+        // Steering below a river can perch it too: a steered cell downstream keeps it running
+        // along a terrace tread it would have dropped off. Where a river is perched by the
+        // water check's measure and was not unguided, the steered cells on its way down within
+        // that measure's reach (twice `GUIDE_LOW_REACH_M`) go the steepest way instead.
+        let ahead = (4.0 * GUIDE_LOW_REACH_M / mpp).ceil() as usize;
+        let perched_below: Vec<usize> = (0..n)
+            .into_par_iter()
+            .filter(|&c| {
+                inside[c]
+                    && !high[c]
+                    && !free_high[c]
+                    && perched_course(ground, &rcv, c, GUIDE_PERCHED_M, GUIDE_LOW_REACH_M)
+                        == Some(true)
+            })
+            .collect();
+        for c in perched_below {
+            let mut j = c;
+            for _ in 0..ahead {
+                if rcv[j] != steepest[j] {
+                    undo.push(j);
+                }
+                let r = rcv[j] as usize;
+                if r == j {
+                    break;
+                }
+                j = r;
+            }
+        }
+        undo.sort_unstable();
+        undo.dedup();
         if undo.is_empty() {
             return rcv;
         }
@@ -657,9 +639,10 @@ fn keep_off_benches(
 }
 
 /// Whether cell `i` stands more than `GUIDE_PERCHED_M` above the lowest ground within
-/// `GUIDE_LOW_REACH_M` across the way water runs from it, three steps on along `rcv` (as the
-/// water check measures a perched river).
-fn perched_on(ground: &Field, rcv: &[u32], i: usize, mpp: f32) -> bool {
+/// `GUIDE_LOW_REACH_M` across the way water runs from it, three steps on along `rcv`: the
+/// steering's own test, stricter than the water check's ([`perched_course`]), which also
+/// lets a stream dropping down to that ground soon pass.
+fn perched_on(ground: &Field, rcv: &[u32], i: usize) -> bool {
     let w = ground.w as usize;
     let mut d = i;
     for _ in 0..3 {
@@ -676,7 +659,7 @@ fn perched_on(ground: &Field, rcv: &[u32], i: usize, mpp: f32) -> bool {
     let (px, py) = (-dy / len, dx / len);
     let (x, y) = ((i % w) as f32, (i / w) as f32);
     let floor = ground.data[i] - GUIDE_PERCHED_M;
-    let steps = (GUIDE_LOW_REACH_M / mpp).ceil().max(1.0) as i32;
+    let steps = (GUIDE_LOW_REACH_M / ground.cell_m()).ceil().max(1.0) as i32;
     (1..=steps).any(|t| {
         [-1.0f32, 1.0].iter().any(|side| {
             let s = t as f32 * side;
@@ -685,6 +668,88 @@ fn perched_on(ground: &Field, rcv: &[u32], i: usize, mpp: f32) -> bool {
             ground.get(sx, sy) < floor
         })
     })
+}
+
+/// Whether the river at cell `i`, running on along `rcv`, is perched: more than `limit_m`
+/// above the lowest ground within `reach_m` across its way (perpendicular to the direction
+/// three steps on), where that ground also lies below the lowest bed the river itself reaches
+/// within twice `reach_m` downstream. The river's own course further down, and the cells
+/// beside it, are left out: a bend that turns back within reach lies lower by its own fall (a
+/// cell above a hairpin read 30 m perched over its own course 11 steps on). A stream crossing
+/// a steep slope obliquely, or dropping down a valley side to the floor, reaches that level
+/// soon and is not held up on the side (on a 60 % slope a river 17° off the fall line saw the
+/// ground 150 m across fall 27 m; a side stream 25 m over the main river was at its level
+/// within 250 m); one running along a valley side or a terrace's tread at a gentle grade stays
+/// above it. `None` where the water goes nowhere three steps on.
+///
+/// The water check (`tir_cli::water`) counts perched rivers by it, and the Rivers node lets a
+/// guided river stand high only where the unguided one is perched by it ([`keep_off_benches`]).
+pub fn perched_course(
+    ground: &Field,
+    rcv: &[u32],
+    i: usize,
+    limit_m: f32,
+    reach_m: f32,
+) -> Option<bool> {
+    let w = ground.w as usize;
+    let reach = (reach_m / ground.cell_m()).ceil().max(1.0) as i32;
+    let mut d = i;
+    for _ in 0..3 {
+        d = rcv[d] as usize;
+    }
+    let (dx, dy) = (
+        (d % w) as f32 - (i % w) as f32,
+        (d / w) as f32 - (i / w) as f32,
+    );
+    let len = (dx * dx + dy * dy).sqrt();
+    if len == 0.0 {
+        return None;
+    }
+    let (px, py) = (-dy / len, dx / len);
+    let (x, y) = ((i % w) as f32, (i / w) as f32);
+    // The river's own way down, and the lowest bed on it within twice the reach.
+    let mut own = std::collections::HashSet::new();
+    let (mut c, mut along, mut bed_ahead) = (i, 0.0f32, ground.data[i]);
+    for _ in 0..4 * reach {
+        own.insert(c);
+        if along <= 2.0 * reach as f32 {
+            bed_ahead = bed_ahead.min(ground.data[c]);
+        }
+        let next = rcv[c] as usize;
+        if next == c {
+            break;
+        }
+        let (sx, sy) = (
+            (next % w) as f32 - (c % w) as f32,
+            (next / w) as f32 - (c / w) as f32,
+        );
+        along += sx.hypot(sy);
+        c = next;
+    }
+    let beside_own = |sx: u32, sy: u32| {
+        (-1i64..=1).any(|oy| {
+            (-1i64..=1).any(|ox| {
+                let (nx, ny) = (sx as i64 + ox, sy as i64 + oy);
+                nx >= 0
+                    && ny >= 0
+                    && (nx as u32) < ground.w
+                    && (ny as u32) < ground.h
+                    && own.contains(&(ny as usize * w + nx as usize))
+            })
+        })
+    };
+    let mut floor = ground.data[i];
+    for t in 1..=reach {
+        for side in [-1.0f32, 1.0] {
+            let s = t as f32 * side;
+            let sx = (x + px * s).round().clamp(0.0, ground.w as f32 - 1.0) as u32;
+            let sy = (y + py * s).round().clamp(0.0, ground.h as f32 - 1.0) as u32;
+            if !beside_own(sx, sy) {
+                floor = floor.min(ground.get(sx, sy));
+            }
+        }
+    }
+    Some(ground.data[i] - floor > limit_m && floor < bed_ahead)
 }
 
 /// No lake at this cell (see [`lakes`]).
@@ -807,6 +872,9 @@ fn settle_downstream(level: &mut [f32], inside: &[bool], rcv: &[u32], order: &[u
 
 /// Deepest dent in a river's water that [`settle_dents`] fills (metres).
 const DENT_M: f32 = 1.0;
+
+/// Least water (m) over the bed of a course cell outside the lakes.
+const COURSE_FILM_M: f32 = 0.1;
 /// Deepest hole beside a river that the sea may leave below the river's water (metres).
 const SEA_DENT_M: f32 = 5.0;
 
@@ -1327,6 +1395,16 @@ pub fn rivers(
             .collect(),
         ..water
     };
+    // Every cell of a course outside the lakes holds at least a film of water. Where a
+    // headwater a small part of a cell wide zig-zags across a valley's axis, the smoothed level
+    // can sit a few centimetres under the bed of one cell, a dry gap in the stream. The bed
+    // never rises downstream, so the film never makes water climb.
+    let mut water = water;
+    for c in 0..n {
+        if inside[c] && lake[c] == NO_LAKE && pool[c] == NO_LAKE {
+            water.data[c] = water.data[c].max(height.data[c] + COURSE_FILM_M);
+        }
+    }
     let in_pool: Vec<bool> = pool.iter().map(|&p| p != NO_LAKE).collect();
     let water = settle_dents(water, &height, &in_pool, None, DENT_M);
     let depth = zip(&water, &height, |w, h| (w - h).max(0.0));
@@ -1653,7 +1731,7 @@ mod tests {
             let s = keep_off_benches(&ground, &rcv, s, 10.0, 100.0);
             assert_eq!(diagonal(&s), (kept, 29), "a {tilt} plain");
             // None is left perched.
-            assert!((0..w * h).all(|c| !perched_on(&ground, &s, c, 10.0)));
+            assert!((0..w * h).all(|c| !perched_on(&ground, &s, c)));
         }
     }
 

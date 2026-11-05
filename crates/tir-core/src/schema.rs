@@ -569,9 +569,13 @@ pub struct PinSchema {
     /// Optional inputs may be unconnected.
     pub optional: bool,
     /// A Mask input that takes only a Mask: a Height wired in is refused instead of being
-    /// scaled to 0–1 (a river guide made from a height would follow the highest land).
+    /// clamped to 0–1 (a river guide made from a height would cover all land above 1 m).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mask_only: bool,
+    /// A Height input that takes a Mask as well, as it is (a mask of 0.5 is 0.5): Uplift's
+    /// guide, which reads a height as a shape and a mask as an absolute share of its rate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_mask: bool,
     /// The node's Effect mask (see [`NodeSchema::effect_mask`]): the engine, not the node,
     /// reads it, blending the node's Height outputs back towards the land it was given.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -590,6 +594,7 @@ impl PinSchema {
             kind,
             optional: false,
             mask_only: false,
+            takes_mask: false,
             effect_mask: false,
             follows_effect_mask: false,
         }
@@ -600,6 +605,7 @@ impl PinSchema {
             kind,
             optional: true,
             mask_only: false,
+            takes_mask: false,
             effect_mask: false,
             follows_effect_mask: false,
         }
@@ -611,6 +617,11 @@ impl PinSchema {
             ..Self::optional(name, DataKind::Mask)
         }
     }
+    /// Lets a Height input take a Mask as well (see [`PinSchema::takes_mask`]).
+    pub fn and_mask(mut self) -> Self {
+        self.takes_mask = true;
+        self
+    }
     /// Marks an output as a description of the node's change (see
     /// [`PinSchema::follows_effect_mask`]).
     pub fn change(mut self) -> Self {
@@ -619,7 +630,8 @@ impl PinSchema {
     }
     /// Whether a wire carrying `from` may go into this input.
     pub fn accepts(&self, from: DataKind) -> bool {
-        self.kind.accepts(from) && !(self.mask_only && from != DataKind::Mask)
+        (self.kind.accepts(from) || (self.takes_mask && from == DataKind::Mask))
+            && !(self.mask_only && from != DataKind::Mask)
     }
 }
 
