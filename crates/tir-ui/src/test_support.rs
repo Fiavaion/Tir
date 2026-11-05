@@ -9,9 +9,13 @@ use std::time::{Duration, Instant};
 
 /// The whole app on the test run's headless wgpu device, for tests of its wiring (the picker,
 /// replacing the project). `None` when there is no adapter (CI containers); on the Mac it must
-/// be `Some`. It uses this test run's own Tír folder ([`crate::tir_home`]).
+/// be `Some`. It has a Tír folder of its own ([`crate::settings::set_test_home`]), the calling
+/// test's from then on: tests running side by side never share a session's heartbeat or open
+/// project record, recovery copies, settings, Recent list or Recipe folders.
 pub(crate) fn test_app() -> Option<TirApp> {
-    test_render_state().map(|rs| TirApp::with_render_state(&rs))
+    let rs = test_render_state()?;
+    crate::settings::set_test_home();
+    Some(TirApp::with_render_state(&rs))
 }
 
 type Gpu = (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue);
@@ -251,5 +255,36 @@ mod tests {
         .join()
         .unwrap();
         assert!(!table().contains_key(&id));
+    }
+
+    /// Two test apps side by side each have a Tír folder of their own, their workers too: one
+    /// app's open project and sessions are never another's "other window".
+    #[test]
+    fn test_apps_side_by_side_never_share_a_tir_folder() {
+        let Some(app) = test_app() else {
+            return;
+        };
+        let home = crate::tir_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p.tir");
+        tir_project::Project::new("P").save(&dir).unwrap();
+        app.session.note_open(Some(&dir));
+        let job = crate::jobs::Job::spawn("t-home", |_| crate::tir_home());
+        match crate::jobs::wait(&job) {
+            crate::jobs::Poll::Done(h) => assert_eq!(h, home, "a worker sees its app's folder"),
+            _ => panic!("the job did not finish"),
+        }
+        let (other_home, seen) = std::thread::spawn(move || {
+            let other = test_app().unwrap();
+            let seen = crate::recovery::in_use_elsewhere(&dir, Some(&other.session));
+            (crate::tir_home(), seen)
+        })
+        .join()
+        .unwrap();
+        assert_ne!(other_home, home, "a folder of its own");
+        assert!(
+            !seen,
+            "the other test's app is not another window of this one"
+        );
     }
 }

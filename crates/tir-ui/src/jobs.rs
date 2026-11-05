@@ -31,9 +31,11 @@ impl<T: Send + 'static> Job<T> {
         let (tx, rx) = channel();
         let cancel = CancelToken::new();
         let token = cancel.clone();
+        let enter = crate::settings::same_home(|| ());
         let started = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
+                enter();
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&token)))
                     .map_err(|p| panic_text(p.as_ref()));
                 let _ = tx.send(r);

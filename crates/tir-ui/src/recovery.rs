@@ -95,19 +95,21 @@ fn recovery_home() -> PathBuf {
     crate::tir_home().join("Recovery")
 }
 
-fn heartbeat(id: &str) -> PathBuf {
-    recovery_home().join(format!(".session-{id}.live"))
+fn heartbeat(home: &Path, id: &str) -> PathBuf {
+    home.join(format!(".session-{id}.live"))
 }
 
 /// The file naming the project session `id` has open. Beside the heartbeat, not in it: a file
 /// held locked cannot be read by anyone else on Windows.
-fn open_record(id: &str) -> PathBuf {
-    recovery_home().join(format!(".session-{id}.open"))
+fn open_record(home: &Path, id: &str) -> PathBuf {
+    home.join(format!(".session-{id}.open"))
 }
 
 /// One run of the app: the owner of the copies it writes.
 pub(crate) struct Session {
     id: String,
+    /// The `Recovery` folder its heartbeat and open-project record are in.
+    home: PathBuf,
     /// The last sequence number given to a copy.
     seq: AtomicU64,
     /// The heartbeat file, held locked while the session runs.
@@ -138,9 +140,11 @@ impl Session {
     /// A new session, its heartbeat held from now on.
     pub(crate) fn start() -> Arc<Session> {
         let id = new_id();
-        let live = Self::hold(&id);
+        let home = recovery_home();
+        let live = Self::hold(&home, &id);
         Arc::new(Session {
             id,
+            home,
             seq: AtomicU64::new(0),
             live: Mutex::new(live),
             beat: Mutex::new(Instant::now()),
@@ -156,11 +160,11 @@ impl Session {
         if open.as_ref().is_some_and(|o| o.as_deref() == dir) {
             return;
         }
-        let to = open_record(&self.id);
+        let to = open_record(&self.home, &self.id);
         let tmp = to.with_extension("open-writing");
         let text = serde_json::json!({ "project": dir.map(|d| d.to_string_lossy().into_owned()) })
             .to_string();
-        let written = std::fs::create_dir_all(recovery_home())
+        let written = std::fs::create_dir_all(&self.home)
             .and_then(|()| std::fs::write(&tmp, text))
             .and_then(|()| std::fs::rename(&tmp, &to));
         if written.is_ok() {
@@ -170,8 +174,8 @@ impl Session {
 
     /// Make and lock the heartbeat file of session `id`. The lock lasts while the file is open:
     /// the system lets it go when the process ends, however it ends.
-    fn hold(id: &str) -> Option<std::fs::File> {
-        let p = heartbeat(id);
+    fn hold(home: &Path, id: &str) -> Option<std::fs::File> {
+        let p = heartbeat(home, id);
         std::fs::create_dir_all(p.parent()?).ok()?;
         let f = std::fs::OpenOptions::new()
             .create(true)
@@ -201,11 +205,11 @@ impl Session {
         *last = Instant::now();
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         let fresh = live.as_ref().is_some_and(|f| {
-            heartbeat(&self.id).is_file() && f.set_modified(SystemTime::now()).is_ok()
+            heartbeat(&self.home, &self.id).is_file() && f.set_modified(SystemTime::now()).is_ok()
         });
         if !fresh {
             *live = None;
-            *live = Self::hold(&self.id);
+            *live = Self::hold(&self.home, &self.id);
         }
     }
 
@@ -214,8 +218,8 @@ impl Session {
     pub(crate) fn end(&self) {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         if live.take().is_some() {
-            let _ = std::fs::remove_file(open_record(&self.id));
-            let _ = std::fs::remove_file(heartbeat(&self.id));
+            let _ = std::fs::remove_file(open_record(&self.home, &self.id));
+            let _ = std::fs::remove_file(heartbeat(&self.home, &self.id));
         }
     }
 
@@ -246,7 +250,7 @@ pub(crate) fn is_live(id: &str) -> bool {
     if id == LEGACY {
         return false;
     }
-    let p = heartbeat(id);
+    let p = heartbeat(&recovery_home(), id);
     let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&p) else {
         return false;
     };
@@ -606,9 +610,11 @@ pub(crate) fn later(
     running: Option<Job<anyhow::Result<PathBuf>>>,
     work: impl FnOnce() + Send + 'static,
 ) -> Option<std::thread::JoinHandle<()>> {
+    let enter = crate::settings::same_home(|| ());
     std::thread::Builder::new()
         .name("tir-recovery".into())
         .spawn(move || {
+            enter();
             if let Some(j) = running {
                 let _ = j.join();
             }
