@@ -1230,7 +1230,7 @@ mod tests {
         );
         let id = g.add_node(PATH, p, [0.0, 0.0]);
         let target = tir_core::CookTarget::square(64, Extent::square(4096.0));
-        let key = |g: &tir_core::Graph| engine.keys(g, id, &target)[&id];
+        let key = |g: &tir_core::Graph| engine.keys(g, id, &target, None)[&id];
         let k0 = key(&g);
         let set = |g: &mut tir_core::Graph, name: &str, v: ParamValue| {
             g.node_mut(id).unwrap().params.insert(name.into(), v);

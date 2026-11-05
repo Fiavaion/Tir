@@ -23,6 +23,7 @@ mod masks_ui;
 mod materials_ui;
 mod menus;
 mod mode;
+mod names;
 mod notices;
 mod paint_ui;
 mod palette;

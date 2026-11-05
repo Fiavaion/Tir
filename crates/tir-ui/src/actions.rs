@@ -17,7 +17,7 @@ pub(crate) enum Command {
     OpenSettings(NodeId),
     /// Ask for a new name for the node.
     Rename(NodeId),
-    ToggleSolo(NodeId),
+    ToggleView(NodeId),
     SetOutput(NodeId),
     ToggleBypass(NodeId),
     ToggleFreeze(NodeId),
@@ -38,6 +38,8 @@ pub(crate) enum Command {
         param: String,
     },
     FrameAll,
+    /// Lay the nodes shown out in columns by how far down the flow they are.
+    AutoArrange,
     FrameSelected,
     GroupSelected,
     Undo,
@@ -276,6 +278,70 @@ pub(crate) fn paste_nodes_action(
     Ok((action, ids.into_values().collect()))
 }
 
+/// Canvas points between the columns and rows Auto-arrange lays nodes out in.
+const COLUMN: f32 = 260.0;
+const ROW: f32 = 200.0;
+
+/// Auto-arrange as one undo step: the nodes shown as nodes at level `view` in columns, left to
+/// right, by their depth in the flow (a node one column right of everything wired into it, among
+/// the nodes arranged), each column keeping its nodes' order from top to bottom (then by id), from
+/// the top-left of where they are now. `None` when nothing would move.
+pub(crate) fn arrange_action(g: &Graph, view: Option<GroupId>) -> Option<Action> {
+    let shown: Vec<NodeId> = g
+        .nodes
+        .keys()
+        .copied()
+        .filter(|n| groups_ui::node_rep(g, view, *n) == groups_ui::Rep::Node(*n))
+        .collect();
+    let set: BTreeSet<NodeId> = shown.iter().copied().collect();
+    // Longest path from a node with nothing wired in; the graph has no loops, so this settles
+    // within one pass per node.
+    let mut depth: BTreeMap<NodeId, usize> = shown.iter().map(|n| (*n, 0)).collect();
+    for _ in 0..shown.len() {
+        let mut moved = false;
+        for w in &g.wires {
+            if set.contains(&w.from.node) && set.contains(&w.to.node) {
+                let d = depth[&w.from.node] + 1;
+                if depth[&w.to.node] < d {
+                    depth.insert(w.to.node, d);
+                    moved = true;
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    let pos = |n: &NodeId| g.nodes[n].pos;
+    let left = shown
+        .iter()
+        .map(|n| pos(n)[0])
+        .fold(f32::INFINITY, f32::min);
+    let top = shown
+        .iter()
+        .map(|n| pos(n)[1])
+        .fold(f32::INFINITY, f32::min);
+    let mut columns: BTreeMap<usize, Vec<NodeId>> = BTreeMap::new();
+    for n in &shown {
+        columns.entry(depth[n]).or_default().push(*n);
+    }
+    let mut actions = vec![];
+    for (d, mut col) in columns {
+        col.sort_by(|a, b| pos(a)[1].total_cmp(&pos(b)[1]).then(a.cmp(b)));
+        for (row, n) in col.into_iter().enumerate() {
+            let new = [left + d as f32 * COLUMN, top + row as f32 * ROW];
+            let old = pos(&n);
+            if old != new {
+                actions.push(Action::MoveNode { node: n, old, new });
+            }
+        }
+    }
+    (!actions.is_empty()).then(|| Action::Group {
+        label: "Auto-arrange".into(),
+        actions,
+    })
+}
+
 /// A setting's value halved (`double` false) or doubled, kept in its range; `None` for a
 /// setting that is not a number.
 pub(crate) fn scaled(ps: &ParamSchema, v: &ParamValue, double: bool) -> Option<ParamValue> {
@@ -314,7 +380,16 @@ pub(crate) fn set_value_alone(core: &mut crate::Core, n: NodeId, ps: &ParamSchem
 }
 
 /// Apply a whole step built above as its own undo step.
-fn apply_alone(core: &mut crate::Core, a: Action) {
+/// The step is checked against the node schemas first, so no menu or panel edit can write a
+/// setting the node lacks or a value it does not take.
+pub(crate) fn apply_alone(core: &mut crate::Core, a: Action) {
+    let a = match a.validated(core.graph(), &core.registry) {
+        Ok(a) => a,
+        Err(e) => {
+            core.status = e.to_string();
+            return;
+        }
+    };
     core.project.history.seal();
     core.apply(a);
     core.project.history.seal();
@@ -361,7 +436,7 @@ pub(crate) fn run(app: &mut TirApp, cmd: Command) {
                 app.inspector.rename = Some(crate::details::Rename::new(n, name));
             }
         }),
-        Command::ToggleSolo(n) => crate::masks_ui::toggle_solo(&mut app.core, n),
+        Command::ToggleView(n) => app.core.toggle_solo(n),
         Command::SetOutput(n) => edit(app, &|app| {
             let old = app.core.graph().output;
             if old != Some(n) {
@@ -465,6 +540,13 @@ pub(crate) fn run(app: &mut TirApp, cmd: Command) {
         Command::Remove(n) => edit(app, &|app| app.core.remove_node(n)),
         Command::BrowseFile { node, param } => edit(app, &|app| {
             crate::details::start_browse(app, node, &param);
+        }),
+        Command::AutoArrange => edit(app, &|app| match arrange_action(app.core.graph(), view) {
+            Some(a) => {
+                apply_alone(&mut app.core, a);
+                run(app, Command::FrameAll);
+            }
+            None => app.core.status = "The nodes are arranged already.".into(),
         }),
         Command::FrameAll => {
             let g = app.core.graph();
@@ -622,6 +704,39 @@ mod tests {
             panic!("a rename")
         };
         assert_eq!(new.chars().count(), MAX_NAME_CHARS);
+    }
+
+    #[test]
+    fn auto_arrange_lays_the_flow_out_left_to_right_in_one_step() {
+        let mut c = core();
+        // Added out of order and scattered: an erosion fed by two mountains.
+        let e = c.add_node("erosion", [-500.0, 900.0]).unwrap();
+        let m1 = c.add_node("mountain", [700.0, 40.0]).unwrap();
+        let m2 = c.add_node("mountain", [300.0, 10.0]).unwrap();
+        let blend = c.add_node("blend", [0.0, 0.0]).unwrap();
+        for (from, to, pin) in [(m2, blend, 0), (m1, blend, 1), (blend, e, 0)] {
+            c.apply(Action::Connect {
+                wire: Wire {
+                    from: tir_core::PinRef { node: from, pin: 0 },
+                    to: tir_core::PinRef { node: to, pin },
+                },
+            });
+        }
+        let before: Vec<[f32; 2]> = [e, m1, m2, blend].map(|n| c.graph().nodes[&n].pos).to_vec();
+        let a = arrange_action(c.graph(), None).unwrap();
+        apply_alone(&mut c, a);
+        let p = |n: NodeId| c.graph().nodes[&n].pos;
+        assert_eq!(p(m2), [-500.0, 0.0], "column 0, the higher one first");
+        assert_eq!(p(m1), [-500.0, ROW]);
+        assert_eq!(p(blend), [-500.0 + COLUMN, 0.0]);
+        assert_eq!(p(e), [-500.0 + 2.0 * COLUMN, 0.0]);
+        assert!(
+            arrange_action(c.graph(), None).is_none(),
+            "arranged already"
+        );
+        c.undo();
+        let after: Vec<[f32; 2]> = [e, m1, m2, blend].map(|n| c.graph().nodes[&n].pos).to_vec();
+        assert_eq!(after, before, "one undo step");
     }
 
     #[test]

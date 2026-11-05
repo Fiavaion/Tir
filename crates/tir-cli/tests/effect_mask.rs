@@ -138,8 +138,8 @@ fn unwired_effect_masks_leave_every_shipped_graph_byte_identical() {
         let out = p.graph.result_node().unwrap();
         let t = CookTarget::square(64, p.meta.extent);
         assert_eq!(
-            with.keys(&p.graph, out, &t),
-            without.keys(&p.graph, out, &t),
+            with.keys(&p.graph, out, &t, p.dir.as_deref()),
+            without.keys(&p.graph, out, &t, p.dir.as_deref()),
             "{name}: cache keys"
         );
         let cook = |e: &Engine| {

@@ -3,7 +3,7 @@
 //! canvas are queued as actions. Groups are drawn as frames or collapsed boxes (groups_ui).
 
 use crate::actions::{self, Clipboard, Command};
-use crate::groups_ui::{self, CanvasView, GroupOp, Item, Rep};
+use crate::groups_ui::{self, CanvasView, Item, Rep};
 use crate::menus::{self, CanvasPick};
 use crate::{Core, TirApp};
 use egui::{Color32, Ui};
@@ -366,8 +366,7 @@ impl Viewer<'_> {
     /// True (and says why in the status bar) when `p` on `item` is a group's Mask pin and
     /// this mode may not change masks: wiring into it or unwiring it are both refused.
     fn mask_pin_locked(&mut self, item: Item, p: PinRef) -> bool {
-        let locked =
-            self.is_group_mask_pin(item, p) && !groups_ui::allowed(self.core.mode, GroupOp::Edit);
+        let locked = self.is_group_mask_pin(item, p) && !self.core.mode.advanced();
         if locked {
             self.core.status = crate::masks_ui::NEEDS_ADVANCED.into();
         }
@@ -393,7 +392,7 @@ impl Viewer<'_> {
         let output = g.result_node() == Some(id);
         let view = self.core.solo == Some(id);
         let enabled = !self.read_only;
-        let tip_view = "View: solo this node in the viewport for now. Not saved.";
+        let tip_view = "View: show only this node in the viewport for now. Not saved.";
         if flag(
             ui,
             view,
@@ -404,7 +403,7 @@ impl Viewer<'_> {
         )
         .clicked()
         {
-            self.commands.push(Command::ToggleSolo(id));
+            self.commands.push(Command::ToggleView(id));
         }
         let tip = "Bypass: pass the input straight through, as if this node were not there";
         if flag(
@@ -748,7 +747,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
                     "Click: show this node in the viewport (View). Click again to show the output."
                 });
                 if r.clicked() {
-                    self.commands.push(Command::ToggleSolo(id));
+                    self.commands.push(Command::ToggleView(id));
                 }
             }
             if settings {
@@ -856,7 +855,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
             .collect();
         // A group's Mask pin is a wire into its masking node; outside Advanced it stays.
         let g = self.core.graph();
-        let locked = !groups_ui::allowed(self.core.mode, GroupOp::Edit);
+        let locked = !self.core.mode.advanced();
         let mask_pins: BTreeSet<PinRef> = if locked {
             g.groups
                 .keys()
@@ -883,7 +882,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
     }
 
     fn show_graph_menu(&mut self, pos: egui::Pos2, ui: &mut Ui, _snarl: &mut Snarl<Item>) {
-        let group_tools = groups_ui::allowed(self.core.mode, GroupOp::Edit);
+        let group_tools = self.core.mode.advanced();
         match menus::canvas_menu(ui, self.core, self.clip, pos, group_tools) {
             Some(CanvasPick::Add(type_id)) => {
                 groups_ui::add_node_in_view(self.core, self.cv.view, &type_id, pos);
@@ -1060,7 +1059,7 @@ pub fn show(app: &mut TirApp, ui: &mut Ui) {
     if app.core.mode == crate::Mode::Learning {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Graph").strong());
-            ui.label("Right-click the canvas to add a node. Drag from a pin to wire. Click a thumbnail to solo it.");
+            ui.label("Right-click the canvas to add a node. Drag from a pin to wire. Click a thumbnail to view it.");
         });
     }
     groups_ui::breadcrumb_bar(app, ui);
@@ -1308,7 +1307,7 @@ fn drag_action(
     }
     let mut label = "Move".to_string();
     let mut note = None;
-    if groups_ui::allowed(core.mode, GroupOp::Edit) && !nodes.is_empty() {
+    if core.mode.advanced() && !nodes.is_empty() {
         let mut moved_graph = g.clone();
         for a in &actions {
             let _ = a.apply(&mut moved_graph);
@@ -1826,7 +1825,7 @@ mod tests {
     fn cooked(app: &mut TirApp, node: NodeId) -> (u64, u64) {
         app.request_cook();
         let t = tir_core::CookTarget::square(32, app.core.project.meta.extent);
-        let key = app.engine.keys(app.core.graph(), node, &t)[&node];
+        let key = app.engine.keys(app.core.graph(), node, &t, None)[&node];
         let (v, _) = app
             .engine
             .cook(
@@ -1866,11 +1865,12 @@ mod tests {
         assert_eq!(m2, m, "the same id in the new project");
         let (new, _) = cooked(&mut app, m2);
         // What a fresh engine makes of the new project.
-        let fresh = tir_core::Engine::new(app.core.registry.clone());
+        let fresh = tir_core::Engine::new(app.core.registry.clone())
+            .with_backend(app.engine.backend.clone());
         fresh.sync_frozen(app.core.graph());
         let t = tir_core::CookTarget::square(32, app.core.project.meta.extent);
         assert_ne!(new, old, "not the last project's Mountain");
-        assert_eq!(new, fresh.keys(app.core.graph(), m2, &t)[&m2]);
+        assert_eq!(new, fresh.keys(app.core.graph(), m2, &t, None)[&m2]);
     }
 
     #[test]
@@ -2134,7 +2134,13 @@ mod tests {
         // Well below the node, on the empty canvas.
         let empty = t.rect.translate(egui::vec2(0.0, 300.0));
         let menu = right_click(&mut app, &ctx, empty);
-        for item in ["Frame all", "Frame selected", "Undo", "Redo"] {
+        for item in [
+            "Auto-arrange",
+            "Frame all",
+            "Frame selected",
+            "Undo",
+            "Redo",
+        ] {
             assert!(has(&menu, item), "{item}");
         }
         let count = app.core.graph().nodes.len();

@@ -2219,6 +2219,10 @@ pub fn describe(a: &Action) -> String {
             )
         }
         Action::RemoveNode { node, .. } => format!("remove {} (node {})", node.type_id, node.id.0),
+        Action::RestoreNode { node, .. } => {
+            format!("restore {} (node {})", node.type_id, node.id.0)
+        }
+        Action::UnsetParam { node, name, .. } => format!("reset node {}.{name}", node.0),
         Action::Connect { wire } => format!(
             "wire {}.{} → {}.{}",
             wire.from.node.0, wire.from.pin, wire.to.node.0, wire.to.pin

@@ -327,9 +327,9 @@ fn header(app: &mut TirApp, ui: &mut Ui, s: &Shown, schema: &NodeSchema) {
     let editing = app.core.replay.is_none();
     let mut cmd = None;
     ui.horizontal_wrapped(|ui| {
-        let view_tip = "View: solo this node in the viewport for now. Not saved.";
+        let view_tip = "View: show only this node in the viewport for now. Not saved.";
         if flag_toggle(ui, s.solo, true, "View", "View", view_tip) {
-            cmd = Some(Command::ToggleSolo(s.id));
+            cmd = Some(Command::ToggleView(s.id));
         }
         let tip = "Bypass: pass the input straight through, as if this node were not there";
         if flag_toggle(ui, s.bypass, editing, "Bypass", "Bypass", tip) {
@@ -1013,9 +1013,7 @@ pub(crate) fn rename_modal(app: &mut TirApp, ctx: &egui::Context) {
         return;
     };
     if commit && let Some(a) = actions::rename_action(app.core.graph(), r.node, &r.text) {
-        app.core.project.history.seal();
-        app.core.apply(a);
-        app.core.project.history.seal();
+        actions::apply_alone(&mut app.core, a);
     }
 }
 

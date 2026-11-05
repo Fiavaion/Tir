@@ -19,6 +19,7 @@ pub mod paths;
 pub mod promoted;
 pub mod schema;
 pub mod strokes;
+pub mod validate;
 
 pub use action::{Action, History, LogEntry, plan_edits_frozen, plan_edits_locked};
 pub use cook::{CookTarget, Engine, EngineStats, HoldEvent, HoldStep};
@@ -33,3 +34,4 @@ pub use schema::{
     PinSchema, Unit, next_seed,
 };
 pub use strokes::{BrushSettings, Falloff, Stroke, StrokeList, StrokeMode};
+pub use validate::{Invalid, wire_problem};

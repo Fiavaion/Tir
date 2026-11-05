@@ -227,30 +227,6 @@ pub(crate) fn small_button(ui: &mut Ui, enabled: bool, text: &str, name: &str) -
     r
 }
 
-/// A labelled drop-down; `id` keeps combos with the same label apart.
-pub(crate) fn enum_combo(
-    ui: &mut Ui,
-    id: egui::Id,
-    label: &str,
-    options: &[String],
-    s: &mut String,
-) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label(label);
-        egui::ComboBox::from_id_salt(id)
-            .selected_text(s.clone())
-            .show_ui(ui, |ui| {
-                for o in options {
-                    if ui.selectable_value(s, o.clone(), o).changed() {
-                        changed = true;
-                    }
-                }
-            });
-    });
-    changed
-}
-
 fn replay_bar(app: &mut TirApp, ui: &mut Ui) {
     let len = app.core.project.history.log.len();
     let log = &app.core.project.history.log;

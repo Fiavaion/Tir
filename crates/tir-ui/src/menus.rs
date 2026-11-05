@@ -80,8 +80,8 @@ pub(crate) fn node_menu(
         o,
         solo,
         true,
-        "Solo in viewport",
-        Command::ToggleSolo(id),
+        "View in viewport",
+        Command::ToggleView(id),
     );
     if actions::offers_output(mode) {
         let why = if output {
@@ -103,7 +103,7 @@ pub(crate) fn node_menu(
         let text = if frozen { "Unfreeze" } else { "Freeze" };
         entry(ui, o, editing, text, replay, Command::ToggleFreeze(id));
     }
-    if crate::groups_ui::allowed(mode, crate::groups_ui::GroupOp::Edit) && editing {
+    if mode.advanced() && editing {
         crate::masks_ui::node_menu_item(core, id, ui);
     }
     if mask_view {
@@ -229,6 +229,7 @@ pub(crate) fn canvas_menu(
             Command::GroupSelected,
         );
     }
+    entry(ui, c, editing, "Auto-arrange", replay, Command::AutoArrange);
     entry(ui, c, true, "Frame all", "", Command::FrameAll);
     entry(ui, c, true, "Frame selected", "", Command::FrameSelected);
     ui.separator();

@@ -121,6 +121,8 @@ fn control(
                 enabled,
                 egui::DragValue::new(f)
                     .range(*min..=*max)
+                    // A value already outside the range (a narrowed slider) is left until edited.
+                    .clamp_existing_to_range(false)
                     .speed(speed)
                     .max_decimals(decimals(span, unit))
                     .suffix(unit.suffix())
@@ -157,6 +159,8 @@ fn control(
                 enabled,
                 egui::DragValue::new(i)
                     .range(*min..=*max)
+                    // A value already outside the range (a narrowed slider) is left until edited.
+                    .clamp_existing_to_range(false)
                     .speed(((hi - lo) as f64 / 400.0).max(0.05))
                     .suffix(unit.suffix())
                     .custom_parser(move |t| parse_with_unit(t, unit))
