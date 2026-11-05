@@ -226,8 +226,8 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
             };
             let (gx, gy) = (slope(i + 1, i - 1), slope(i + w, i - w));
             let in_chan = channel.as_ref().is_some_and(|m| m[i]);
-            // Standing water beside a channel: flat against at least three wet cells off the
-            // channel around it. Where a river drops into the sea or a lake over a step, the
+            // Standing water beside a channel: flat against at least two wet cells off the
+            // channel around it (a sea cell in a coastal corner has no more). Where a river drops into the sea or a lake over a step, the
             // sea cell beside its mouth slopes only towards the river's own water (3.8 m above
             // the sea one cell on, on a shield volcano's coast) and is not a sheet.
             let on_chan = |j: usize| channel.as_ref().is_some_and(|m| m[j]);
@@ -241,7 +241,7 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
                     }
                 }
             }
-            let standing_beside = level && off >= 3;
+            let standing_beside = level && off >= 2;
             if !in_chan && !standing_beside && (gx * gx + gy * gy).sqrt() > tan5 {
                 rep.sheet += 1;
                 rep.sheet_cells.push(i);
