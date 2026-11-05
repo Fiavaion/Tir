@@ -23,6 +23,9 @@ pub struct Core {
     /// The node under the pointer in the sliders panel this frame; shown before `highlight`.
     pub hovered: Option<NodeId>,
     pub thumbs: HashMap<NodeId, egui::TextureHandle>,
+    /// What nodes warned in the newest complete cook (a simulation that hit its step cap):
+    /// shown as a badge on the node and in its details. Only nodes with a warning are here.
+    pub node_warnings: HashMap<NodeId, Vec<String>>,
     pub pending: Vec<Action>,
     /// Bumps on every structural change (nodes/wires); the canvas rebuilds its snarl.
     pub structure_rev: u64,
@@ -231,6 +234,7 @@ impl Core {
             highlight: None,
             hovered: None,
             thumbs: HashMap::new(),
+            node_warnings: HashMap::new(),
             pending: vec![],
             structure_rev: 1,
             cook_rev: 1,
@@ -622,6 +626,8 @@ impl Core {
         self.step_base = None;
         self.hold_events.clear();
         self.thumbs.clear();
+        self.node_warnings.clear();
+        self.notices.clear(crate::cook_sync::WARN_NOTICE);
         self.replay = None;
         self.load_count += 1;
         self.structure_rev += 1;
