@@ -7,8 +7,13 @@
 //! (`fluvial::fluvial_with`: Braun & Willett, Geomorphology 180–181, 2013, implicit and O(n) per
 //! step, over the breached Priority-Flood routing surface, multiple flow directions on
 //! hillslopes and one receiver in channels) run with a spatial uplift towards steady state,
-//! where incision balances uplift. Closed hollows fill with sediment as lakes do
-//! (`fluvial::fill_hollows`), so the node makes no lakes: those are the graph's choice. On the
+//! where incision balances uplift. The coarse grid's heights stand at warped and jittered
+//! points, one per cell (`jitter`): routed between their true positions, the valleys have no
+//! preferred direction, where on the square grid they ran ruler-straight along its axes and
+//! diagonals.
+//! Closed hollows fill with sediment as lakes do, as valley
+//! floors graded down towards their outlet, never flat (`fluvial::fill_hollows`), so the node
+//! makes no lakes: those are the graph's choice. On the
 //! coarse grid one-cell channels are 30–60 m wide, as
 //! real valley floors are; laid over the output grid with a cubic B-spline (C², never
 //! overshoots), their centre lines curve instead of stepping from cell to cell.
@@ -16,9 +21,10 @@
 use crate::shapes::node;
 use crate::simulate::flow::ROUTING_DEFAULT_SEED;
 use crate::simulate::fluvial::{
-    CHANNEL_AREA_M2, EdgeMode, FluvialExtra, FluvialParams, FluvialResult, fill_hollows,
+    CHANNEL_AREA_M2, EdgeMode, FluvialExtra, FluvialParams, FluvialResult, HOLLOW_FILL_RISE_M,
     fluvial_with,
 };
+use crate::simulate::jitter::{GATHER_SIGMA, Jitter};
 use crate::util::*;
 use std::borrow::Cow;
 use tir_core::{
@@ -91,6 +97,11 @@ pub(crate) fn sample_bspline(f: &Field, px: f32, py: f32) -> f32 {
 /// coarser grid it is first blurred over the new cell (Gaussian, σ half a new cell), so
 /// nothing finer than a cell aliases.
 pub(crate) fn regrid(src: &Field, w: u32, h: u32) -> Field {
+    regrid_at(src, w, h, None)
+}
+
+/// [`regrid`] sampled at the points of `jitter` (one per cell) instead of the cell centres.
+fn regrid_at(src: &Field, w: u32, h: u32, jitter: Option<&Jitter>) -> Field {
     let (sx, sy) = (src.w as f32 / w as f32, src.h as f32 / h as f32);
     let ratio = sx.max(sy);
     let pre = if ratio > 1.0 {
@@ -99,7 +110,12 @@ pub(crate) fn regrid(src: &Field, w: u32, h: u32) -> Field {
         Cow::Borrowed(src)
     };
     Field::from_fn(w, h, src.extent, |x, y| {
-        sample_bspline(&pre, (x as f32 + 0.5) * sx, (y as f32 + 0.5) * sy)
+        let o = jitter.map_or([0.0; 2], |j| j.offset((y * w + x) as usize));
+        sample_bspline(
+            &pre,
+            (x as f32 + 0.5 + o[0]) * sx,
+            (y as f32 + 0.5 + o[1]) * sy,
+        )
     })
 }
 
@@ -169,7 +185,9 @@ pub fn landscape_erosion(
     tick: impl FnMut() -> Result<(), CookError>,
 ) -> Result<LandscapeResult, CookError> {
     let (cw, ch) = coarse_dims(src.extent, p.cell_m);
-    let coarse_in = regrid(src, cw, ch);
+    // The coarse ground at one point per cell, off the cell centres (see `jitter`).
+    let jitter = Jitter::new(cw, ch, src.extent, p.seed);
+    let coarse_in = regrid_at(src, cw, ch, Some(&jitter));
     // A fixed edge is the base level everywhere: it does not rise. Otherwise the edge rises
     // with the land and the solver holds the base level just beyond the map where water leaves.
     let held = p.edge == EdgeMode::Fixed;
@@ -178,7 +196,7 @@ pub fn landscape_erosion(
         held && (x == 0 || y == 0 || x == cw - 1 || y == ch - 1)
     };
     let rate: Vec<f32> = match uplift {
-        Some(u) => regrid(u, cw, ch)
+        Some(u) => regrid_at(u, cw, ch, Some(&jitter))
             .data
             .iter()
             .enumerate()
@@ -186,7 +204,7 @@ pub fn landscape_erosion(
             .collect(),
         None => vec![0.0; (cw * ch) as usize],
     };
-    let hard = hardness.map(|m| regrid(m, cw, ch).map(|v| v.clamp(0.0, 1.0)));
+    let hard = hardness.map(|m| regrid_at(m, cw, ch, Some(&jitter)).map(|v| v.clamp(0.0, 1.0)));
     let m = p.concavity.clamp(0.2, 0.8);
     let fp = FluvialParams {
         k: p.strength * LANDSCAPE_K * K_REFERENCE_AREA_M2.powf(0.5 - m),
@@ -209,19 +227,24 @@ pub fn landscape_erosion(
         channel_area: CHANNEL_AREA_M2,
         edge: p.edge,
         fill_hollows: true,
+        jitter: Some(&jitter),
     };
     let FluvialResult {
         height, area, wear, ..
     } = fluvial_with(&coarse_in, &fp, p.years, steps, hard.as_ref(), &extra, tick)?;
+    // From the points back to the cell centres.
     let coarse = Field {
-        data: height,
+        data: jitter.to_grid(&height),
         ..coarse_in.clone()
     };
+    // Areas are laid over the output grid as logarithms: they span orders of magnitude.
+    let ln_area = jitter.to_grid_max(&area.iter().map(|a| a.max(1.0).ln()).collect::<Vec<_>>());
     // Coarse fields on the output grid. Any reconstruction from a square lattice carries the
     // lattice's own directions at the scale of a cell (a tensor-product spline turns a
     // diagonal ridge into a row of bumps); an isotropic Gaussian over one coarse cell removes
-    // them, and nothing finer than two cells is real on that grid anyway.
-    let post_px = src.w as f32 / cw as f32;
+    // them, and nothing finer than two cells is real on that grid anyway. Laying the points on
+    // the centres has spread the values by `GATHER_SIGMA` already: the blur makes up the rest.
+    let post_px = src.w as f32 / cw as f32 * (1.0 - GATHER_SIGMA * GATHER_SIGMA).sqrt();
     let on_grid = |data: &[f32]| {
         let f = regrid(
             &Field {
@@ -233,11 +256,9 @@ pub fn landscape_erosion(
         );
         gaussian_blur(&f, post_px).data
     };
-    // Areas are laid over the output grid as logarithms: they span orders of magnitude.
-    let ln_area: Vec<f32> = area.iter().map(|a| a.max(1.0).ln()).collect();
     let area_out: Vec<f32> = on_grid(&ln_area).iter().map(|v| v.exp()).collect();
     let smooth_out = on_grid(&coarse.data);
-    let smooth_in = on_grid(&coarse_in.data);
+    let smooth_in = on_grid(&jitter.to_grid(&coarse_in.data));
     // The input's relief finer than a coarse cell, kept on bare hillslopes only: on a valley
     // floor it would dam the water the coarse solve led through, and where the solve laid
     // sediment it lies buried: the solve fills the input's closed hollows first of all (with no
@@ -250,7 +271,7 @@ pub fn landscape_erosion(
             .zip(&coarse_in.data)
             .map(|(f, g)| f - g)
             .collect();
-        on_grid(&lake_fill)
+        on_grid(&jitter.to_grid(&lake_fill))
     } else {
         vec![0.0; src.data.len()]
     };
@@ -263,17 +284,27 @@ pub fn landscape_erosion(
         .collect();
     // The coarse land drains everywhere, but laying it over a finer grid does not keep that:
     // the blur raises a narrow gorge where it cuts through a ridge, and the kept detail can
-    // dam a small valley. Those hollows, all finer than a coarse cell, are filled as the
-    // coarse ones were.
+    // dam a small valley. Those hollows, all finer than a coarse cell, are filled level (the
+    // coarse floors they lie in are graded already; grading them again would make the land
+    // depend on the output resolution and could raise a dammed channel over its banks).
     if steps > 0 {
-        fill_hollows(&mut height, src, &mut vec![0.0; src.data.len()]);
+        height = crate::simulate::flow::fill_sinks(
+            &Field {
+                w: src.w,
+                h: src.h,
+                extent: src.extent,
+                data: height,
+            },
+            HOLLOW_FILL_RISE_M,
+        )
+        .data;
     }
     Ok(LandscapeResult {
         height,
         area: area_out,
-        wear: on_grid(&wear),
+        wear: on_grid(&jitter.to_grid(&wear)),
         coarse,
-        coarse_area: area,
+        coarse_area: ln_area.iter().map(|v| v.exp()).collect(),
     })
 }
 
@@ -739,6 +770,7 @@ node!(
                     channel_area,
                     edge: EdgeMode::Fixed,
                     fill_hollows: false,
+                    jitter: None,
                 };
                 fluvial_with(
                     &src,
@@ -947,6 +979,49 @@ mod tests {
         );
         assert!(lock <= 1.15, "axis-lock {lock:.3}");
         assert!(lock0 <= 1.15, "axis-lock without detail {lock0:.3}");
+    }
+
+    #[test]
+    fn valleys_on_a_plane_a_little_off_the_grid_do_not_run_along_it() {
+        // A smooth plane falling 6 % towards 4° from the x axis, rising evenly. On the square
+        // grid the receivers drew the diagonal one step in fourteen and incision kept whichever
+        // course formed: the valleys ran dead straight along the x axis for most of the map.
+        let (n, size) = (256u32, 4096.0f32);
+        let e = Extent::square(size);
+        let a = 4f32.to_radians();
+        let ground = Field::from_fn(n, n, e, |x, y| {
+            let p = e.world_at(x, y, n, n);
+            400.0 - 0.06 * (p[0] * a.cos() + p[1] * a.sin())
+        });
+        let uplift = Field::from_fn(n, n, e, |_, _| 500.0);
+        let mut p = params(300_000.0);
+        p.edge = EdgeMode::Lowered;
+        let r = landscape_erosion(&ground, Some(&uplift), None, &p, || Ok(())).unwrap();
+        // Valley centre lines on the output: the cells of a large drainage area that hold more
+        // than the cells either side of them across the fall line.
+        let (w, cell) = (n as usize, (size / 102.0).powi(2));
+        let at = |x: usize, y: usize| r.area[y * w + x];
+        let centre = |x: usize, y: usize| {
+            at(x, y) >= 30.0 * cell && at(x, y) > at(x, y - 1) && at(x, y) >= at(x, y + 1)
+        };
+        // The longest stretch of a centre line along one row, away from the map edge.
+        let (mut longest, mut lines) = (0usize, 0usize);
+        for y in 8..w - 8 {
+            let mut run = 0usize;
+            for x in 8..w - 8 {
+                run = if centre(x, y) { run + 1 } else { 0 };
+                longest = longest.max(run);
+                lines += (run == 1) as usize;
+            }
+        }
+        eprintln!("plane: {lines} centre-line pieces, longest along a row {longest} of {w} cells");
+        assert!(lines > 50, "{lines} centre-line pieces");
+        // A straight valley at 4° keeps to a row for 14 cells of the coarse grid, 36 of the
+        // output's. Measured: 199 with the points on the cell centres, 51 warped and jittered.
+        assert!(
+            longest <= 80,
+            "a valley runs {longest} cells straight along the grid"
+        );
     }
 
     #[test]
