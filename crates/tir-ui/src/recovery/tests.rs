@@ -131,6 +131,8 @@ fn older_copies_thin_out_to_one_an_hour_for_a_day() {
         seq: 0,
         stamp: String::new(),
         written: now - Duration::from_secs(secs),
+        host: None,
+        superseded: false,
     };
     let mut all: Vec<Copy> = (0..KEEP as u64).map(|i| copy(i * 60, 0)).collect();
     for h in 1..=30u64 {
@@ -384,6 +386,8 @@ fn the_untitled_copy_is_offered_as_untitled() {
         seq: 1,
         stamp: String::new(),
         written: SystemTime::now(),
+        host: None,
+        superseded: false,
     };
     let found = Found {
         project: Project::new("River Gorge"),
@@ -553,4 +557,192 @@ fn a_project_open_in_another_window_is_seen_without_copies() {
         !in_use_elsewhere(&dir, Some(&me)),
         "a closed window has nothing open"
     );
+}
+
+/// Review: an idle window draws no frames, so the autosave says when it next needs one: a copy
+/// due (the interval, or the shorter back-off after a failure), a copy being written, or
+/// nothing once this revision is written.
+#[test]
+fn the_autosave_says_when_it_next_needs_a_frame() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, _) = saved(tmp.path(), "p");
+    let mut a = Autosave::new(Session::start());
+    let copy = || (Project::new("P"), Some(dir.clone()));
+    assert_eq!(a.due_in(10.0, false, 1), None, "nothing unsaved");
+    assert_eq!(a.due_in(10.0, true, 1), Some(AUTOSAVE_SECONDS - 10.0));
+    a.tick(AUTOSAVE_SECONDS, true, 1, copy);
+    assert_eq!(
+        a.due_in(AUTOSAVE_SECONDS, true, 1),
+        Some(0.25),
+        "being written"
+    );
+    assert_eq!(a.wait(), None);
+    assert_eq!(a.due_in(AUTOSAVE_SECONDS + 1.0, true, 1), None, "written");
+    assert_eq!(
+        a.due_in(AUTOSAVE_SECONDS + 1.0, true, 2),
+        Some(AUTOSAVE_SECONDS - 1.0),
+        "a new edit: the next copy is due"
+    );
+    a.failures = 1;
+    assert_eq!(
+        a.due_in(AUTOSAVE_SECONDS, true, 2),
+        Some(5.0),
+        "the back-off"
+    );
+    assert_eq!(
+        crate::TirApp::idle_wake(None),
+        BEAT_SECONDS as f64,
+        "the heartbeat"
+    );
+    assert_eq!(crate::TirApp::idle_wake(Some(2.0)), 2.0);
+}
+
+/// Review: a copy whose copy.json cannot be read was taken as an older Tír's (no session): a
+/// running window's copy was offered, and a crashed session's copies came apart. Its session
+/// is read from its folder name.
+#[test]
+fn a_copy_with_an_unreadable_copy_json_keeps_its_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, p) = saved(tmp.path(), "p");
+    let (live, crashed, me) = (Session::start(), Session::crashed(), Session::start());
+    let l = write(described(&p, "live"), Some(&dir), &live, 1).unwrap();
+    let c1 = write(described(&p, "crash 1"), Some(&dir), &crashed, 1).unwrap();
+    let c2 = write(described(&p, "crash 2"), Some(&dir), &crashed, 2).unwrap();
+    for c in [&l, &c1] {
+        std::fs::write(c.join(META), "{ broken").unwrap();
+    }
+    let all = copies(Some(&dir));
+    let of_session = |c: &Path| all.iter().find(|x| x.path == c).unwrap().session.clone();
+    assert_eq!(of_session(&l), live.id());
+    assert_eq!(of_session(&c1), crashed.id());
+    let o = find(&[Some(&dir)], &me).expect("the crash is offered");
+    let offered: Vec<&PathBuf> = std::iter::once(&o.found.copy.path)
+        .chain(o.older.iter().map(|c| &c.path))
+        .collect();
+    assert!(
+        !offered.contains(&&l),
+        "a running window's copy is not offered"
+    );
+    assert_eq!(o.found.copy.path, c2, "the crash's newest first");
+    // Discard of the newest takes the older one with it, broken copy.json and all.
+    remove_with_older(&o.found.copy).unwrap();
+    assert!(!c1.exists() && !c2.exists());
+    assert!(l.exists(), "never another session's");
+    remove_own(Some(&dir), &live).unwrap();
+    assert!(!l.exists(), "and its own session can still remove it");
+}
+
+/// Review: a save's clean-up cut short left its copies offered as unsaved. The save marks what
+/// it supersedes before deleting, and a deletion is a rename to a hidden name first: such
+/// copies are offered only as older copies, and half-deleted ones never.
+#[test]
+fn copies_a_save_superseded_are_never_offered_as_unsaved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, p) = saved(tmp.path(), "p");
+    let crashed = Session::crashed();
+    write(described(&p, "before the save"), Some(&dir), &crashed, 1).unwrap();
+    write(described(&p, "also before"), Some(&dir), &crashed, 2).unwrap();
+    // The save's marker was written, then the clean-up stopped (the app was killed).
+    write_atomic(
+        &marker(Some(&dir), crashed.id()),
+        &serde_json::json!({ "seq": 2, "utc": "~" }).to_string(),
+    )
+    .unwrap();
+    write(described(&p, "after the save"), Some(&dir), &crashed, 3).unwrap();
+    // And a copy half deleted.
+    let half = copies_root(Some(&dir)).join(".deleting-2026-01-01T00-00-00.000Z_x");
+    std::fs::create_dir_all(half.join("sub")).unwrap();
+    let me = Session::start();
+    let o = find(&[Some(&dir)], &me).expect("offered");
+    assert_eq!(o.found.project.meta.description, "after the save");
+    assert!(
+        o.older.is_empty(),
+        "nothing from before the save as unsaved work"
+    );
+    assert!(!half.exists(), "the deletion cut short is finished");
+    let all = find_all(&[Some(&dir)], &me).expect("the menu lists them all");
+    assert_eq!(all.older.len(), 2);
+    assert!(
+        all.older.iter().all(|c| c.superseded),
+        "as older copies, after the unsaved one"
+    );
+    // A finished clean-up leaves no marker behind.
+    remove_with_older(&all.found.copy).unwrap();
+    assert!(copies(Some(&dir)).is_empty());
+    assert!(!marker(Some(&dir), crashed.id()).exists());
+    assert!(!copies_root(Some(&dir)).exists());
+}
+
+/// Review: start-up removes what ended sessions left (heartbeats, open-project records,
+/// half-written copies) once old, and never a running session's.
+#[test]
+fn startup_tidies_what_ended_sessions_left() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, _) = saved(tmp.path(), "p");
+    let (dead, live) = (Session::crashed(), Session::start());
+    let long_ago = SystemTime::now() - Duration::from_secs(LEFTOVER_SECONDS + 60);
+    let home = recovery_home();
+    let root = copies_root(Some(&dir));
+    let writing = |s: &Session| root.join(format!(".writing-{}-1", s.id()));
+    for s in [&dead, &live] {
+        std::fs::create_dir_all(writing(s)).unwrap();
+        set_dir_time(&writing(s), long_ago);
+        set_time(&heartbeat(&home, s.id()), long_ago);
+        set_time(&open_record(&home, s.id()), long_ago);
+    }
+    let fresh_dead = Session::crashed();
+    std::fs::create_dir_all(writing(&fresh_dead)).unwrap();
+    tidy_leftovers(&[Some(&dir)]);
+    assert!(!heartbeat(&home, dead.id()).exists() && !open_record(&home, dead.id()).exists());
+    assert!(
+        !writing(&dead).exists(),
+        "an old half-written copy of an ended session"
+    );
+    assert!(heartbeat(&home, live.id()).exists() && open_record(&home, live.id()).exists());
+    assert!(writing(&live).exists(), "a running session's is kept");
+    assert!(writing(&fresh_dead).exists(), "too new to be sure");
+    assert!(heartbeat(&home, fresh_dead.id()).exists());
+}
+
+fn set_dir_time(p: &Path, t: SystemTime) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS opens a folder.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(0x0200_0000)
+            .open(p)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+    #[cfg(not(windows))]
+    std::fs::File::open(p).unwrap().set_modified(t).unwrap();
+}
+
+/// Review: with the Tír folder synced between two computers, a session on the other one cannot
+/// be seen holding its lock. It counts as running while its open-project record is fresh, and
+/// its copies are never deleted here, only offered, saying where they come from.
+#[test]
+fn a_session_on_another_computer_is_judged_by_its_record_and_never_deleted_here() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, p) = saved(tmp.path(), "p");
+    let other = Session::start_on_host("OTHER-PC-FOR-TESTS");
+    let copy = write(described(&p, "on the other PC"), Some(&dir), &other, 1).unwrap();
+    // Its lock is not visible from here; its record is fresh.
+    other.crash();
+    let me = Session::start();
+    assert!(is_live(other.id()), "fresh on another computer: running");
+    assert!(
+        find(&[Some(&dir)], &me).is_none(),
+        "not offered while it runs"
+    );
+    let old = SystemTime::now() - Duration::from_secs(OTHER_HOST_SECONDS + 60);
+    set_time(&open_record(&recovery_home(), other.id()), old);
+    assert!(!is_live(other.id()), "stale: stopped");
+    let o = find(&[Some(&dir)], &me).expect("offered");
+    assert_eq!(o.found.copy.other_host(), Some("OTHER-PC-FOR-TESTS"));
+    remove_with_older(&o.found.copy).unwrap();
+    assert!(copy.exists(), "never deleted on this computer");
 }

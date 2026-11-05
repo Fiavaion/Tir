@@ -280,6 +280,13 @@ impl TirApp {
         };
         app.learn.reload(&app.core.project);
         app.note_open();
+        // What ended sessions left behind, on a worker.
+        let roots = [app.core.project.dir.clone(), None];
+        let h = recovery::later(None, move || {
+            let roots: Vec<Option<&Path>> = roots.iter().map(|d| d.as_deref()).collect();
+            recovery::tidy_leftovers(&roots);
+        });
+        app.keep_cleanup(h);
         app.offer_recovery(offer);
         app.apply_project_view();
         // Unattended smoke tests: TIR_START=graph|replay|lessons opens that view at launch.
@@ -395,16 +402,19 @@ impl TirApp {
         }
     }
 
-    /// Write the recovery copy now and then while there are unsaved changes.
-    pub(crate) fn tick_autosave(&mut self) {
+    /// Write the recovery copy now and then while there are unsaved changes (Replay included:
+    /// it shows the history without touching the project). The seconds until the autosave
+    /// needs a frame again (a copy due, a retry, a copy being written), if it does.
+    pub(crate) fn tick_autosave(&mut self) -> Option<f64> {
         if self.io.is_some() {
-            return;
+            return None;
         }
         let core = &self.core;
-        let unsaved = core.is_dirty() && core.replay.is_none();
+        let unsaved = core.is_dirty();
         let said = self.autosave.tick(self.now, unsaved, core.revision, || {
             (core.project.clone(), core.project.dir.clone())
         });
+        let due = self.autosave.due_in(self.now, unsaved, self.core.revision);
         match said {
             Some(recovery::Said::Failing { tries, error }) => self.core.notices.set(
                 AUTOSAVE_NOTICE,
@@ -417,6 +427,15 @@ impl TirApp {
             Some(recovery::Said::Working) => self.core.notices.clear(AUTOSAVE_NOTICE),
             None => {}
         }
+        due
+    }
+
+    /// When the next frame must come, at the latest, for the background work that needs
+    /// frames: the autosave ([`Self::tick_autosave`]'s answer) and the heartbeat.
+    pub(crate) fn idle_wake(autosave_due: Option<f64>) -> f64 {
+        autosave_due.map_or(recovery::BEAT_SECONDS as f64, |d| {
+            d.min(recovery::BEAT_SECONDS as f64)
+        })
     }
 
     /// A setting that could not be written, once.
@@ -500,7 +519,10 @@ impl eframe::App for TirApp {
         self.poll_cook(&ctx);
         self.poll_io();
         self.poll_recovery_scan();
-        self.tick_autosave();
+        // An idle window draws no frames: ask for one when the autosave or the heartbeat
+        // is due, so the last edits are copied and the session stays seen as running.
+        let due = self.tick_autosave();
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(Self::idle_wake(due)));
         unreal::tick(self, &ctx);
         assistant::poll(self, &ctx);
         self.show_settings_errors();
