@@ -1,9 +1,11 @@
-// Virtual-pipes hydraulic erosion (Mei et al. 2007), pass 1 of 4.
-// Mirrors tir_nodes::simulate::hydraulic::PipeState::step. Flux order: L, R, T(y-1), B(y+1).
+// Virtual-pipes hydraulic erosion (Mei et al. 2007), pass 1 of 4: pipe flux.
+// Mirrors tir_nodes::simulate::hydraulic::PipeState::step. Metres and seconds.
+// Flux order: L, R, T(y-1), B(y+1).
 struct P {
     w: u32, h: u32, dt: f32, rain: f32,
     capacity: f32, erosion: f32, deposition: f32, evaporation: f32,
-    min_tilt: f32, has_hardness: u32, _p1: u32, _p0: u32,
+    min_tilt: f32, has_hardness: u32, cell: f32, pipe: f32,
+    v_max: f32, dry: f32, max_conc: f32, _p1: u32,
 }
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> terrain: array<f32>;
@@ -20,7 +22,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let x = i32(id.x);
     let y = i32(id.y);
     let i = at(x, y);
-    let g = 9.81;
     let d1 = water[i] + p.dt * p.rain;
     let hc = terrain[i] + d1;
     let old = flux_in[i];
@@ -31,11 +32,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var k = 0; k < 4; k++) {
         if (inb(nx[k], ny[k])) {
             let j = at(nx[k], ny[k]);
-            let hn = terrain[j] + water[j] + p.dt * p.rain;
-            f[k] = max(old[k] + p.dt * g * (hc - hn), 0.0);
+            let hn = terrain[j] + (water[j] + p.dt * p.rain);
+            f[k] = max(old[k] + p.pipe * (hc - hn), 0.0);
         }
         sum += f[k];
     }
-    if (sum > 0.0) { f *= min(d1 / (sum * p.dt), 1.0); }
+    if (sum > 0.0) { f *= min(d1 * (p.cell * p.cell) / (sum * p.dt), 1.0); }
     flux_out[i] = f;
 }

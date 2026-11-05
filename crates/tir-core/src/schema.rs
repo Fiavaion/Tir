@@ -16,6 +16,8 @@ pub enum Unit {
     Percent,
     /// Dimensionless 0..1 strength.
     Ratio,
+    /// Rainfall, millimetres of water a year.
+    MillimetresPerYear,
 }
 
 impl Unit {
@@ -27,6 +29,7 @@ impl Unit {
             Unit::Years => " yr",
             Unit::Percent => " %",
             Unit::Ratio => "",
+            Unit::MillimetresPerYear => " mm/yr",
         }
     }
 }

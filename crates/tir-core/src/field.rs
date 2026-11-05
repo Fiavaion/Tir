@@ -34,7 +34,18 @@ impl Extent {
     pub fn metres_per_px(&self, w: u32) -> f32 {
         self.size_m[0] / w as f32
     }
+
+    /// [`Extent::metres_per_px`] held at or above [`MIN_CELL_M`], for nodes that divide by
+    /// the cell size (a zero-size extent would otherwise give infinities).
+    #[inline]
+    pub fn cell_m(&self, w: u32) -> f32 {
+        self.metres_per_px(w).max(MIN_CELL_M)
+    }
 }
+
+/// Smallest cell size (metres) [`Extent::cell_m`] returns: a micrometre, far below any real
+/// terrain cell, so it only ever guards a degenerate extent.
+pub const MIN_CELL_M: f32 = 1e-6;
 
 impl Default for Extent {
     fn default() -> Self {
@@ -82,6 +93,12 @@ pub struct Field {
 }
 
 impl Field {
+    /// The field's cell size to divide by (see [`Extent::cell_m`]).
+    #[inline]
+    pub fn cell_m(&self) -> f32 {
+        self.extent.cell_m(self.w)
+    }
+
     pub fn new(w: u32, h: u32, extent: Extent) -> Self {
         Field {
             w,

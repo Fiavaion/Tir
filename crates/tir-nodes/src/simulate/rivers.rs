@@ -8,6 +8,7 @@ use crate::simulate::flow::{
     ROUTING_DEFAULT_SEED, breached_surface, drainage_seed, fill_sinks, fill_sinks_to,
 };
 use crate::simulate::fluvial::{receivers, stack};
+use crate::simulate::maps::{MapScale, data_map};
 use crate::util::*;
 use rayon::prelude::*;
 use tir_core::hash::hash2;
@@ -44,8 +45,9 @@ const BANK_SLOPE_REACH: f32 = 4.0;
 /// The bank slope limit reaches at least this many valley floor widths (beyond the channel)
 /// from the channel's edge, so its full strength covers the floor's edge.
 const FLOOR_EDGE_REACH: f32 = 3.0;
-/// Cells over which "the land around" is smoothed for the bank slope limit.
-const BANK_LAND_BLUR: f32 = 8.0;
+/// Distance (m) over which "the land around" is smoothed for the bank slope limit: about the
+/// width of a valley side's smallest gullies, so the limit follows the side, not its ribs.
+const BANK_LAND_BLUR_M: f32 = 64.0;
 
 /// The bed slope at which a river has the width its drainage area gives it (rise over run).
 const REF_SLOPE: f32 = 0.02;
@@ -55,18 +57,20 @@ const REF_SLOPE: f32 = 0.02;
 /// already reads as a deeper cut.
 const SLOPE_FACTOR_MIN: f32 = 0.6;
 const SLOPE_FACTOR_MAX: f32 = 1.6;
-/// Cells downstream over which a river's bed slope is measured.
-const SLOPE_REACH: usize = 6;
-/// A channel narrower than a pixel is carved at least this fraction as deep as a full one, so
-/// the water stays continuous along a thin headwater stream.
-const MIN_CARVE: f32 = 0.15;
+/// Distance (m) downstream over which a river's bed slope is measured: a reach, long enough
+/// that one riffle or terrace edge does not set the width.
+const SLOPE_REACH_M: f32 = 48.0;
+/// A channel narrower than a cell is carved in proportion to the share of the cell it covers
+/// (the cell's mean depth), but as if it were at least this wide (m), so the water stays
+/// continuous along a thin headwater stream.
+const MIN_CARVE_WIDTH_M: f32 = 1.2;
 
 /// How the environment scales the width at cell `i`: the bed
 /// slope over the next few cells downstream. Width goes as (slope / REF_SLOPE)^-0.2.
 fn slope_factor(ground: &[f32], rcv: &[u32], i: usize, w: usize, mpp: f32) -> f32 {
     let mut at = i;
     let mut run = 0.0f32;
-    for _ in 0..SLOPE_REACH {
+    while run < SLOPE_REACH_M {
         let next = rcv[at] as usize;
         if next == at {
             break;
@@ -96,18 +100,19 @@ const WALL_MAX: f32 = 1.05; // 60°
 /// A river's bank steeper than this is a cliff the carving left, and is cut back to it
 /// (radians); see `taper_carving`.
 const BANK_CLIFF: f32 = 1.31; // 75°
-/// Cells either side over which the land's slope is measured for a cut's walls.
-const WALL_REACH: usize = 4;
+/// Distance (m) either side over which the land's slope is measured for a cut's walls.
+const WALL_REACH_M: f32 = 32.0;
 
 /// Rise over run of the walls of a cut `deep` metres below the ground at cell `s` (see
 /// `WALL_OVER_LAND`).
 fn wall_slope(src: &Field, s: usize, deep: f32) -> f32 {
     let (w, hh) = (src.w as usize, src.h as usize);
-    let mpp = src.extent.metres_per_px(src.w).max(1e-6);
+    let mpp = src.cell_m();
+    let reach = ((WALL_REACH_M / mpp).round() as usize).max(1);
     let (x, y) = (s % w, s / w);
     let at = |x: usize, y: usize| src.data[y.min(hh - 1) * w + x.min(w - 1)];
-    let (x0, x1) = (x.saturating_sub(WALL_REACH), (x + WALL_REACH).min(w - 1));
-    let (y0, y1) = (y.saturating_sub(WALL_REACH), (y + WALL_REACH).min(hh - 1));
+    let (x0, x1) = (x.saturating_sub(reach), (x + reach).min(w - 1));
+    let (y0, y1) = (y.saturating_sub(reach), (y + reach).min(hh - 1));
     let gx = (at(x1, y) - at(x0, y)) / ((x1 - x0).max(1) as f32 * mpp);
     let gy = (at(x, y1) - at(x, y0)) / ((y1 - y0).max(1) as f32 * mpp);
     ((gx * gx + gy * gy).sqrt() * WALL_OVER_LAND)
@@ -322,7 +327,7 @@ fn wandering_receivers(
     seed: u32,
 ) -> Vec<u32> {
     use std::f32::consts::FRAC_PI_4;
-    let mpp = extent.metres_per_px(w as u32).max(1e-6);
+    let mpp = extent.cell_m(w as u32);
     let seed = seed ^ WANDER_SALT;
     // World position of cell (0, 0) in cells, so the draw does not depend on the tile.
     let origin = [
@@ -450,7 +455,7 @@ const GUIDE_PERCHED_M: f32 = 20.0;
 /// it, and 0 beyond.
 fn guide_pull(mask: &Field, reach: f32) -> Vec<f32> {
     let (w, h) = (mask.w as usize, mask.h as usize);
-    let mpp = mask.extent.metres_per_px(mask.w).max(1e-6);
+    let mpp = mask.cell_m();
     let on: Vec<bool> = mask.data.iter().map(|&m| m >= GUIDE_ON).collect();
     if !on.iter().any(|&b| b) {
         return vec![0.0; w * h];
@@ -540,7 +545,7 @@ fn guided_receivers(
     w: usize,
     h: usize,
 ) -> Vec<u32> {
-    let mpp = ground.extent.metres_per_px(ground.w).max(1e-6);
+    let mpp = ground.cell_m();
     (0..w * h)
         .into_par_iter()
         .map(|i| {
@@ -908,6 +913,7 @@ pub struct RiverResult {
     pub height: Field,
     pub water: Field,
     pub rivers: Field,
+    /// Water depth as a data map, 1 at [`DEPTH_FULL_M`].
     pub depth: Field,
     /// River cells: enough land drains through them.
     pub course: Vec<bool>,
@@ -947,7 +953,7 @@ pub fn rivers(
     let (drainage, bank_seed) = stream_seeds(seed);
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
-    let mpp = src.extent.metres_per_px(src.w).max(1e-6);
+    let mpp = src.cell_m();
     // Hollows are measured on the plainly filled surface. Courses follow the real ground
     // downhill and leave every hollow through a cut in its rim; across flats they meander
     // instead of ruling grid lines.
@@ -1036,7 +1042,7 @@ pub fn rivers(
             // It also carves in proportion, but by the width the drainage area gives, not the
             // slope-scaled one: that only ever grows downstream, so the bed never steps up
             // where the slope factor jumps (at the edge of a terrace) and water stays continuous.
-            let carve = (by_area / mpp).clamp(MIN_CARVE, 1.0);
+            let carve = (by_area.max(MIN_CARVE_WIDTH_M) / mpp).min(1.0);
             dep[i] = (depth * ratio.powf(0.2)).min(depth * 4.0) * carve;
             level[i] = if lake[i] != NO_LAKE {
                 surface[lake[i] as usize] - depth * (1.0 - fill)
@@ -1158,7 +1164,7 @@ pub fn rivers(
     // Per cell, the steepest a bank may rise towards it (rise over run; infinite away from
     // the banks).
     let mut bank_limit = vec![f32::INFINITY; n];
-    let land = gaussian_blur(src, BANK_LAND_BLUR);
+    let land = gaussian_blur(src, BANK_LAND_BLUR_M / mpp);
     for c in 0..n {
         let s = idx[c] as usize;
         let d = dist[c] * mpp;
@@ -1324,18 +1330,26 @@ pub fn rivers(
     let in_pool: Vec<bool> = pool.iter().map(|&p| p != NO_LAKE).collect();
     let water = settle_dents(water, &height, &in_pool, None, DENT_M);
     let depth = zip(&water, &height, |w, h| (w - h).max(0.0));
-    let dmax = depth.data.iter().cloned().fold(0.0f32, f32::max).max(1e-6);
     RiverResult {
         height,
         water,
         rivers: mk(shown),
-        depth: depth.map(|v| v / dmax),
+        depth: data_map(
+            src.w,
+            src.h,
+            src.extent,
+            &depth.data,
+            MapScale::Linear { full: DEPTH_FULL_M },
+        ),
         channel,
         course: inside,
         receiver: rcv,
         lake: lake.iter().map(|&l| l != NO_LAKE).collect(),
     }
 }
+
+/// Depth map: 1 at this much water (m), a deep river or a lake.
+pub const DEPTH_FULL_M: f32 = 20.0;
 
 /// [`rivers`] with a Rivers node's parameters (filled in to their defaults) and the mask wired
 /// into its Guide, if any.
@@ -1366,7 +1380,7 @@ node!(
         "rivers",
         "Rivers",
         "Simulate",
-        "Carves river channels where enough land drains through, and gives them a water surface the viewport can draw. A Guide mask leads them along a line you drew, where the land lets water flow along it."
+        "Carves river channels where enough land drains through, and gives them a water surface the viewport can draw. A Guide mask leads them along a line you drew, where the land lets water flow along it. The Depth map is in fixed units: 1 at 20 m of water."
     )
     .beginner()
     .migrate(tir_core::migrate::rivers_width)
@@ -1725,6 +1739,53 @@ mod tests {
         let (a, b) = (run(1), run(2));
         assert_ne!(a.height.data, b.height.data);
         assert_eq!(b.height.data, run(2).height.data);
+    }
+
+    #[test]
+    fn a_river_is_alike_at_two_resolutions() {
+        // The same 2.5 km valley at 20 m and 10 m cells: the bank smoothing, the reach the
+        // slope is measured over, the thinnest carved width and the cut walls are in metres, so
+        // the water's area, the ground carved and the depth map agree.
+        let size = 2560.0f32;
+        let valley = |n: u32| {
+            let e = Extent::square(size);
+            Field::from_fn(n, n, e, |x, y| {
+                let [wx, wy] = e.world_at(x, y, n, n);
+                let floor = 1280.0 + (wx / 400.0).sin() * 120.0;
+                wx * 0.05 + (wy - floor).abs() * 0.15 + (wy / 90.0).sin() * 2.0 + 100.0
+            })
+        };
+        let run = |n: u32| {
+            let f = valley(n);
+            let r = rivers(&f, 2.0e5, 4.0, 40.0, 4.0, 0.3, 0.85, 30.0, 0.6, 1, None);
+            let cell2 = (size / n as f32).powi(2) as f64;
+            let wet: f64 = r.rivers.data.iter().map(|&v| v as f64).sum::<f64>() * cell2;
+            let carved: f64 = f
+                .data
+                .iter()
+                .zip(&r.height.data)
+                .map(|(a, b)| (a - b).max(0.0) as f64)
+                .sum::<f64>()
+                * cell2;
+            let deep: f64 = r.depth.data.iter().map(|&v| v as f64).sum::<f64>() * cell2;
+            (wet, carved, deep)
+        };
+        let (a, b) = (run(128), run(256));
+        // The carved volume keeps a cell-scale part: the one-cell smoothing that takes the 45°
+        // staircase of the courses off the banks spreads the cut about a cell wider on coarser
+        // cells, so it is held looser (measured: 37 % more ground carved at 20 m cells).
+        for (name, x, y, tol) in [
+            ("wet area", a.0, b.0, 0.3),
+            ("carved", a.1, b.1, 0.45),
+            ("depth", a.2, b.2, 0.3),
+        ] {
+            eprintln!("{name}: {x:.0} at 20 m cells, {y:.0} at 10 m");
+            assert!(x > 0.0, "{name}: nothing at 20 m cells");
+            assert!(
+                (x - y).abs() / x.max(y) < tol,
+                "{name}: {x:.0} at 20 m cells, {y:.0} at 10 m"
+            );
+        }
     }
 
     #[test]

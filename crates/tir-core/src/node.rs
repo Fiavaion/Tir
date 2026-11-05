@@ -16,6 +16,8 @@ pub struct CancelToken(Arc<AtomicBool>, Arc<CookProgress>);
 struct CookProgress {
     done: AtomicU32,
     total: AtomicU32,
+    /// Plain-language warnings nodes raised while cooking (see [`CancelToken::warn`]).
+    warnings: std::sync::Mutex<Vec<String>>,
 }
 
 impl CancelToken {
@@ -34,6 +36,23 @@ impl CancelToken {
     pub fn progress(&self) -> (u32, u32) {
         let total = self.1.total.load(Ordering::Relaxed);
         (self.1.done.load(Ordering::Relaxed).min(total), total)
+    }
+    /// A node cooked but had to compromise (e.g. a simulation hit its step cap): one
+    /// plain-language sentence for the UI or CLI to show. Repeats are kept once, in order.
+    pub fn warn(&self, msg: impl Into<String>) {
+        let msg = msg.into();
+        let mut w = self.1.warnings.lock().unwrap_or_else(|e| e.into_inner());
+        if !w.contains(&msg) {
+            w.push(msg);
+        }
+    }
+    /// The warnings raised under this token so far, in the order they were first raised.
+    pub fn warnings(&self) -> Vec<String> {
+        self.1
+            .warnings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
@@ -91,6 +110,10 @@ impl CookCtx<'_> {
     pub fn metres_per_px(&self) -> f32 {
         self.extent.metres_per_px(self.w)
     }
+    /// The cell size to divide by (see [`Extent::cell_m`]).
+    pub fn cell_m(&self) -> f32 {
+        self.extent.cell_m(self.w)
+    }
     /// Pixels per metre, used to convert world distances to kernel radii.
     pub fn px_per_metre(&self) -> f32 {
         self.w as f32 / self.extent.size_m[0]
@@ -146,5 +169,20 @@ impl Registry {
             .collect();
         hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.label.cmp(&b.1.label)));
         hits.into_iter().map(|(_, s)| s).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warnings_are_shared_by_clones_and_kept_once_in_order() {
+        let t = CancelToken::new();
+        let c = t.clone();
+        c.warn("a");
+        t.warn("b");
+        c.warn("a");
+        assert_eq!(t.warnings(), vec!["a".to_string(), "b".to_string()]);
     }
 }
