@@ -222,6 +222,47 @@ fn a_plan_wires_only_a_mask_into_the_river_guide() {
     }
 }
 
+#[test]
+fn a_plan_that_wires_a_height_into_a_mask_input_gets_a_normalize() {
+    let reg = tir_nodes::shared_registry();
+    let g = Graph::new();
+    let r = parse_reply(
+        r#"{"say":"","edits":[{"op":"add","id":"h","type":"fractal_noise","params":{}},{"op":"add","id":"p","type":"plateau","params":{}},{"op":"wire","from":"h","out":0,"to":"p","input":0},{"op":"output","node":"p"}]}"#,
+    )
+    .unwrap();
+    let p = plan(&r.edits, &g, &reg).unwrap();
+    assert!(
+        p.warnings.iter().any(|w| w.starts_with(
+            "Inserted Normalize between Fractal Noise and Plateau: a height used as a mask"
+        )),
+        "{:?}",
+        p.warnings
+    );
+    let after = apply(&g, &p);
+    let id = |t: &str| after.nodes.values().find(|n| n.type_id == t).unwrap().id;
+    let (noise, norm, plateau) = (id("fractal_noise"), id("normalize"), id("plateau"));
+    let from = |node, pin| after.input_wire(PinRef { node, pin }).map(|w| w.from);
+    assert_eq!(
+        from(norm, 0),
+        Some(PinRef {
+            node: noise,
+            pin: 0
+        })
+    );
+    assert_eq!(
+        from(plateau, 0),
+        Some(PinRef {
+            node: norm,
+            pin: tir_core::height_mask::NORMALIZE_MASK_OUT
+        })
+    );
+    // The direct wire never appears in the plan: it was connected and taken out again.
+    assert!(!p.actions.iter().any(|a| matches!(
+        a,
+        Action::Connect { wire } if wire.from.node == noise && wire.to.node == plateau
+    )));
+}
+
 fn apply(g: &Graph, p: &Plan) -> Graph {
     let mut g = g.clone();
     for a in &p.actions {

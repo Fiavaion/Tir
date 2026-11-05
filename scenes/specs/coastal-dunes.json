@@ -111,8 +111,8 @@
   "sand": [
    "remap",
    {
-    "low": 0.0,
-    "high": 1.0,
+    "low": -1.3,
+    "high": 1.25,
     "curve": 1.0
    }
   ],
@@ -125,6 +125,10 @@
     "sea": true,
     "sea_level": 0
    }
+  ],
+  "sandMask": [
+   "normalize",
+   {}
   ]
  },
  "wires": [
@@ -221,6 +225,12 @@
   [
    "sand",
    0,
+   "sandMask",
+   0
+  ],
+  [
+   "sandMask",
+   1,
    "colour",
    4
   ]

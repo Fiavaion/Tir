@@ -137,10 +137,14 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   desert (sand, red rock), volcanic (dark rock, green flanks), arctic (pale), barren (grey
   regolith, no life: moon, ash). `variation` 0.3–0.6 for deserts and uniform ground, 1–2 for
   farmland patchwork. Input 4 `sand` paints bare sand wherever a mask is white, in any biome.
-  Masks cannot be blended, but heights can and a height wires into a mask input: for coastal
-  dunes, `blend multiply` a `slope_ramp` (rise 1, rising towards the sea) by the dune height,
-  then `remap` low −1.3 high 1.25 → sand on the seaward crests, marram in the hollows,
-  pasture inland.
+  Masks cannot be blended, but heights can, and a height becomes a mask through `normalize`
+  out 1 (the height scaled to 0–1 over its own range: lowest black, highest white): for
+  coastal dunes, `blend multiply` a `slope_ramp` (rise 1, rising towards the sea) by the dune
+  height, then `remap` low −1.3 high 1.25, then `normalize` out 1 → sand on the seaward
+  crests, marram in the hollows, pasture inland.
+- **A height into a mask input**: wire it through `normalize` and take its out 1. A plan that
+  wires a height straight into a mask input gets a `normalize` put in between (with a note);
+  a height in metres used directly would be white wherever the land is above 1 m.
 
 ## Pitfalls seen
 

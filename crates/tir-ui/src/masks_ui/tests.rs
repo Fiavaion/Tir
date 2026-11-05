@@ -101,7 +101,8 @@ fn an_empty_mask_pin_still_shows_and_takes_a_height() {
     assert!(groups_ui::derived_pins(g, gid).inputs.contains(&pin(m, 2)));
     assert_eq!(overlay_for(g, &core.registry, gid), None);
     // A height wired into the Mask pin through the canvas's wiring step.
-    let a = crate::canvas::wire_action(g, pin(ids[0], 0), pin(m, 2)).unwrap();
+    let reg = core.registry.clone();
+    let (a, _) = crate::canvas::wire_action(g, &reg, pin(ids[0], 0), pin(m, 2)).unwrap();
     core.apply(a);
     assert!(overlay_for(core.graph(), &core.registry, gid).is_some());
 }
@@ -808,8 +809,9 @@ fn an_empty_mask_pin_cooks_as_the_whole_group_even_inverted() {
     let inverted = cooks(&core, core.graph().result_node().unwrap()).unwrap();
     assert_eq!(inverted.data, masked.data);
     // Once a mask is wired, Invert works again.
-    let a = crate::canvas::wire_action(core.graph(), pin(ids[4], 0), pin(m, MASK_INPUT));
-    core.apply(a.unwrap());
+    let reg = core.registry.clone();
+    let a = crate::canvas::wire_action(core.graph(), &reg, pin(ids[4], 0), pin(m, MASK_INPUT));
+    core.apply(a.unwrap().0);
     let wired = cooks(&core, core.graph().result_node().unwrap()).unwrap();
     assert_ne!(wired.data, masked.data);
 }
@@ -829,12 +831,19 @@ fn a_masked_group_changes_or_removes_its_mask_instead_of_stacking() {
     let into_mask = |c: &Core| c.graph().input_wire(pin(m, MASK_INPUT)).map(|w| w.from);
     let steps = core.project.history.log.len();
     // Change mask: one step each, the same Layer With Mask.
+    // A height goes in through a Normalize, which goes again with the next change.
     change_mask_cmd(&mut core, gid, Some(pin(ids[0], 0)));
     drain(&mut core);
-    assert_eq!(into_mask(&core), Some(pin(ids[0], 0)));
+    let norm = into_mask(&core).unwrap().node;
+    assert_eq!(core.graph().nodes[&norm].type_id, "normalize");
+    assert_eq!(
+        core.graph().input_wire(pin(norm, 0)).map(|w| w.from),
+        Some(pin(ids[0], 0))
+    );
     change_mask_cmd(&mut core, gid, None);
     drain(&mut core);
     assert_eq!(into_mask(&core), None);
+    assert!(!core.graph().nodes.contains_key(&norm));
     assert_eq!(core.project.history.log.len(), steps + 2);
     let lwm = |c: &Core| {
         c.graph()

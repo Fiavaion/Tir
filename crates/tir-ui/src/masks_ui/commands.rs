@@ -59,12 +59,35 @@ pub(crate) fn change_mask_cmd(core: &mut Core, id: GroupId, source: Option<PinRe
         return;
     };
     let action = match (source, g.input_wire(to)) {
-        (Some(from), _) => crate::canvas::wire_action(g, from, to),
-        (None, Some(wire)) => Ok(Action::Disconnect { wire }),
+        (Some(from), _) => crate::canvas::wire_action(g, &core.registry, from, to),
+        (None, Some(wire)) => Ok((Action::Disconnect { wire }, None)),
         (None, None) => return,
     };
+    // A Normalize that only turned the old height into this mask goes with it.
+    let action = action.and_then(|(a, note)| {
+        let Some(old) = tir_core::height_mask::sole_normalize(g, to) else {
+            return Ok((a, note));
+        };
+        let mut after = g.clone();
+        a.apply(&mut after).map_err(|e| e.to_string())?;
+        let Some(gone) = Action::remove_node(&after, old) else {
+            return Ok((a, note));
+        };
+        Ok((
+            Action::Group {
+                label: "Change mask".into(),
+                actions: vec![a, gone],
+            },
+            note,
+        ))
+    });
     match action {
-        Ok(a) => core.pending.push(a),
+        Ok((a, note)) => {
+            core.pending.push(a);
+            if let Some(note) = note {
+                core.status = note;
+            }
+        }
         Err(e) => groups_ui::report(core, &e),
     }
 }

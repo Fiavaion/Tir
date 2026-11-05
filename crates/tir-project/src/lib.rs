@@ -26,7 +26,12 @@ pub use tir_core::{Materials, Promoted, Section};
 
 pub mod starter;
 
-pub const FORMAT_VERSION: u32 = 1;
+/// 2: a Height wired into a Mask input is clamped to 0..1, no longer scaled to its own range;
+/// projects saved before get a Normalize on each such wire as they load.
+pub const FORMAT_VERSION: u32 = 2;
+
+/// The first format in which a Height wired into a Mask input is not scaled to its own range.
+pub const EXPLICIT_HEIGHT_MASKS: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UeTarget {
@@ -563,6 +568,7 @@ impl Project {
         let meta_s = std::fs::read_to_string(dir.join("project.toml"))
             .with_context(|| format!("reading {}", dir.join("project.toml").display()))?;
         let mut meta: ProjectMeta = toml::from_str(&meta_s).context("project.toml")?;
+        let saved_format = meta.format;
         migrate(&mut meta)?;
         let graph_s = std::fs::read_to_string(dir.join("graph.toml")).context("graph.toml")?;
         let graph: GraphDoc = toml::from_str(&graph_s).context("graph.toml")?;
@@ -614,6 +620,13 @@ impl Project {
         }
         let mut promoted = promoted.sliders;
         tir_core::migrate::project(&mut graph, &mut promoted, &tir_nodes::registry());
+        // Before format 2 a Height wired into a Mask input was scaled to 0..1 over its own
+        // range: a Normalize now does that on the canvas, so the mask means what it did.
+        if saved_format < EXPLICIT_HEIGHT_MASKS {
+            load_warnings.extend(tir_core::height_mask::explicit_height_masks(
+                &mut graph, registry,
+            ));
+        }
         let mut log: Vec<LogEntry> = Vec::new();
         let mut history_unreadable = false;
         match std::fs::read(dir.join("history.jsonl")) {
@@ -1696,13 +1709,105 @@ mask = { node = 12, pin = 0 }
     }
 
     #[test]
+    fn an_old_height_into_mask_wire_gets_a_normalize_and_cooks_as_it_did() {
+        use std::sync::Arc;
+        use tir_core::{CancelToken, CookTarget, Engine, Value};
+        let reg = tir_nodes::registry();
+        let mut p = Project::new("Old masks");
+        let g = &mut p.graph;
+        let noise = g.add_node(
+            "fractal_noise",
+            reg.schema("fractal_noise").unwrap().default_params(),
+            [0.0, 0.0],
+        );
+        let plateau = g.add_node(
+            "plateau",
+            reg.schema("plateau").unwrap().default_params(),
+            [400.0, 0.0],
+        );
+        let pin = |node, pin| PinRef { node, pin };
+        g.connect(pin(noise, 0), pin(plateau, 0)).unwrap();
+        g.output = Some(plateau);
+        let dir = tempfile::tempdir().unwrap();
+        p.save(dir.path()).unwrap();
+        // Saved by a Tír before format 2.
+        let meta = dir.path().join("project.toml");
+        let s = std::fs::read_to_string(&meta)
+            .unwrap()
+            .replace(&format!("format = {FORMAT_VERSION}"), "format = 1");
+        std::fs::write(&meta, s).unwrap();
+
+        let q = Project::load(dir.path()).unwrap();
+        assert_eq!(
+            q.load_warnings,
+            vec![
+                "Inserted Normalize between Fractal Noise and Plateau’s mask so the mask means what it did when the project was saved."
+                    .to_string()
+            ]
+        );
+        let norm = q
+            .graph
+            .nodes
+            .values()
+            .find(|n| n.type_id == "normalize")
+            .unwrap()
+            .id;
+        assert_eq!(
+            q.graph.input_wire(pin(norm, 0)).unwrap().from,
+            pin(noise, 0)
+        );
+        assert_eq!(
+            q.graph.input_wire(pin(plateau, 0)).unwrap().from,
+            pin(norm, tir_core::height_mask::NORMALIZE_MASK_OUT)
+        );
+
+        // The plateau cooks byte for byte as it did when the wire scaled the height to 0..1
+        // over its own range.
+        let engine = Engine::new(Arc::new(tir_nodes::registry()));
+        let t = CookTarget::square(65, Extent::square(4000.0));
+        let cook = |g: &Graph, id| engine.cook(g, id, &t, &CancelToken::new(), None).unwrap().0;
+        let land = cook(&q.graph, noise)[0].field().unwrap().clone();
+        let old_mask = Value::Mask(Arc::new(land.normalised()));
+        let cancel = CancelToken::new();
+        let ctx = tir_core::CookCtx {
+            w: t.w,
+            h: t.h,
+            extent: t.extent,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let schema = reg.schema("plateau").unwrap();
+        let old = reg
+            .get("plateau")
+            .unwrap()
+            .cook(
+                &ctx,
+                &[Some(old_mask)],
+                &schema.normalise_params(&q.graph.nodes[&plateau].params),
+            )
+            .unwrap();
+        let new = cook(&q.graph, plateau);
+        assert_eq!(old.len(), new.len());
+        for (a, b) in old.iter().zip(&new) {
+            assert_eq!(a.field().unwrap().data, b.field().unwrap().data);
+        }
+        // Saved again, it is a current project: nothing more is inserted.
+        let mut q = q;
+        q.save(dir.path()).unwrap();
+        let r = Project::load(dir.path()).unwrap();
+        assert!(r.load_warnings.is_empty(), "{:?}", r.load_warnings);
+        assert_eq!(r.graph.nodes.len(), 3);
+    }
+
+    #[test]
     fn newer_format_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = sample();
         p.save(dir.path()).unwrap();
         let s = std::fs::read_to_string(dir.path().join("project.toml"))
             .unwrap()
-            .replace("format = 1", "format = 99");
+            .replace(&format!("format = {FORMAT_VERSION}"), "format = 99");
         std::fs::write(dir.path().join("project.toml"), s).unwrap();
         assert!(Project::load(dir.path()).is_err());
     }

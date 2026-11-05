@@ -68,7 +68,7 @@ open(os.path.join(out, "graph.toml"), "w").write(head + "\n".join(g))
 ext = spec.get("extent", 6000)
 desc = json.dumps(spec.get("description", ""))
 name = json.dumps(spec.get("name", slug))
-open(os.path.join(out, "project.toml"), "w").write(f'''format = 1
+open(os.path.join(out, "project.toml"), "w").write(f'''format = 2
 name = {name}
 units = "m"
 preview_res = 1024

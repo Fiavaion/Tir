@@ -219,26 +219,47 @@ pub(crate) fn refusal(from: DataKind, to: DataKind, mask_only: bool) -> &'static
     } else if mask_only {
         "This input takes a Mask only, such as a Path's Mask or a painted mask. A height here would send the river along the highest land."
     } else {
-        "Those pins carry different kinds of data. Only Height ➡ Mask converts automatically."
+        "Those pins carry different kinds of data. Only Height ➡ Mask works, through a Normalize put in between."
     }
 }
 
 /// The step that wires `from` into `to`, replacing the wire already in `to`: one undo step,
 /// checked on a copy of the graph, so a refused wire (one that makes a loop) leaves the old
-/// wire in place.
-pub(crate) fn wire_action(g: &Graph, from: PinRef, to: PinRef) -> Result<Action, String> {
-    let connect = Action::Connect {
-        wire: Wire { from, to },
-    };
-    let action = match g.input_wire(to) {
-        Some(existing) => Action::Group {
+/// wire in place. A Height into a Mask input goes through a new Normalize, in the same step
+/// (`tir_core::height_mask`); the second value is then that note for the status line.
+pub(crate) fn wire_action(
+    g: &Graph,
+    registry: &tir_core::Registry,
+    from: PinRef,
+    to: PinRef,
+) -> Result<(Action, Option<String>), String> {
+    let existing = g.input_wire(to);
+    let mut free = g.clone();
+    if let Some(w) = existing {
+        free.wires.remove(&w);
+    }
+    let (steps, inserted) = tir_core::height_mask::connect_steps(&free, registry, from, to)?;
+    let mut actions: Vec<Action> = existing
+        .map(|wire| Action::Disconnect { wire })
+        .into_iter()
+        .collect();
+    actions.extend(steps);
+    let action = if actions.len() == 1 {
+        actions.remove(0)
+    } else {
+        Action::Group {
             label: "Connect".into(),
-            actions: vec![Action::Disconnect { wire: existing }, connect],
-        },
-        None => connect,
+            actions,
+        }
     };
     action.apply(&mut g.clone()).map_err(|e| e.to_string())?;
-    Ok(action)
+    let note = inserted.then(|| {
+        tir_core::height_mask::inserted_note(
+            &tir_core::height_mask::node_name(g, registry, from.node),
+            &tir_core::height_mask::node_name(g, registry, to.node),
+        )
+    });
+    Ok((action, note))
 }
 
 /// Flag glyphs on a node's header: View, Bypass, Output, Freeze, and the lock badge.
@@ -796,17 +817,14 @@ impl SnarlViewer<Item> for Viewer<'_> {
             self.core.status = refusal(out_kind, in_kind, mask_only).into();
             return;
         }
-        let mask_pin = self.is_group_mask_pin(to_item, to);
         if self.mask_pin_locked(to_item, to) {
             return;
         }
-        match wire_action(self.core.graph(), from, to) {
-            Ok(a) => {
+        match wire_action(self.core.graph(), &self.core.registry, from, to) {
+            Ok((a, note)) => {
                 self.core.pending.push(a);
-                if mask_pin && out_kind == DataKind::Height {
-                    self.core.status =
-                        "A height used as a mask is clamped to 0–1: 1 m and above is white, 0 m and below black."
-                            .into();
+                if let Some(note) = note {
+                    self.core.status = note;
                 }
             }
             Err(e) => self.core.status = e,
@@ -1627,14 +1645,59 @@ mod tests {
         let (mut core, [a, b, c, d, _], ..) = setup();
         let before = core.project.graph.clone();
         // d → b would close a loop b → c → d → b: refused, and a → b stays.
-        assert!(wire_action(&core.project.graph, pin(d, 0), pin(b, 0)).is_err());
+        let reg = core.registry.clone();
+        assert!(wire_action(&core.project.graph, &reg, pin(d, 0), pin(b, 0)).is_err());
         // a → c replaces b → c in one undo step.
-        let act = wire_action(&core.project.graph, pin(a, 0), pin(c, 0)).unwrap();
+        let (act, note) = wire_action(&core.project.graph, &reg, pin(a, 0), pin(c, 0)).unwrap();
+        assert!(note.is_none());
         core.apply(act);
         let g = &core.project.graph;
         assert_eq!(g.input_wire(pin(c, 0)).map(|w| w.from), Some(pin(a, 0)));
         core.undo();
         assert_eq!(core.project.graph, before);
+    }
+
+    #[test]
+    fn a_height_wired_into_a_mask_input_gets_a_normalize_in_one_step() {
+        let mut core = Core::new(
+            tir_project::Project::new("t"),
+            tir_nodes::shared_registry(),
+            Mode::Standard,
+        );
+        let noise = core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        let plateau = core.add_node("plateau", [400.0, 0.0]).unwrap();
+        let blend = core.add_node("blend", [400.0, 300.0]).unwrap();
+        let before = core.project.graph.clone();
+        let reg = core.registry.clone();
+        let norm = NodeId(core.project.graph.next_id);
+        let (act, note) =
+            wire_action(&core.project.graph, &reg, pin(noise, 0), pin(plateau, 0)).unwrap();
+        assert_eq!(
+            note.as_deref(),
+            Some(
+                "Inserted Normalize between Fractal Noise and Plateau: a height used as a mask is scaled to 0–1, lowest land black and highest white."
+            )
+        );
+        core.apply(act);
+        let g = &core.project.graph;
+        assert_eq!(g.nodes[&norm].type_id, "normalize");
+        assert_eq!(g.nodes[&norm].pos, [200.0, 80.0]);
+        assert_eq!(
+            g.input_wire(pin(norm, 0)).map(|w| w.from),
+            Some(pin(noise, 0))
+        );
+        assert_eq!(
+            g.input_wire(pin(plateau, 0)).map(|w| w.from),
+            Some(pin(norm, tir_core::height_mask::NORMALIZE_MASK_OUT))
+        );
+        core.undo();
+        let mut now = core.project.graph.clone();
+        now.next_id = before.next_id;
+        assert_eq!(now, before, "one undo step takes it all back");
+        // A Height into a Height input is a plain wire; a Mask into a Mask input too.
+        let (act, note) =
+            wire_action(&core.project.graph, &reg, pin(noise, 0), pin(blend, 0)).unwrap();
+        assert!(note.is_none() && matches!(act, Action::Connect { .. }));
     }
 
     #[test]

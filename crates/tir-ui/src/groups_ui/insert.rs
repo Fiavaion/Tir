@@ -81,10 +81,11 @@ pub(crate) fn insert_menu(core: &mut Core, cv: &mut CanvasView, pos: Pos2, ui: &
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            std::fs::read_to_string(dir.join("graph.toml"))
-                .map_err(|e| e.to_string())
-                .and_then(|t| tir_project::graph_from_toml(&t).map_err(|e| format!("{e:#}")))
-                .and_then(|src| tir_core::groups::insert_as_group(g, &src, sinks, &name, p))
+            // Loaded as a project, so a preset saved by an older Tír is migrated as it is
+            // when opened (a Height into a Mask input gets its Normalize).
+            tir_project::Project::load(&dir)
+                .map_err(|e| format!("{e:#}"))
+                .and_then(|src| tir_core::groups::insert_as_group(g, &src.graph, sinks, &name, p))
         }
     };
     let id = g.next_group_id();

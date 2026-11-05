@@ -11,6 +11,7 @@ pub mod folders;
 pub mod graph;
 pub mod groups;
 pub mod hash;
+pub mod height_mask;
 pub mod lint;
 pub mod material;
 pub mod migrate;

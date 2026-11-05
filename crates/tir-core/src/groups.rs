@@ -308,7 +308,6 @@ fn insert_mask(
     let mut actions = vec![Action::AddNode { node }];
     actions.extend(outs.iter().map(|&wire| Action::Disconnect { wire }));
     let mut ins = vec![(land, to(0)), (exit, to(1))];
-    ins.extend(mask.map(|m| (m, to(MASK_INPUT))));
     ins.extend(outs.iter().map(|w| (to(0), w.to)));
     actions.extend(ins.into_iter().map(|(from, to)| Action::Connect {
         wire: Wire { from, to },
@@ -320,6 +319,14 @@ fn insert_mask(
     // The new node joins the group and becomes the result of every group whose result was
     // the old exit (the group and the ones it sits in).
     actions.extend(join_group(&mut scratch, id, group, Some((exit, to(0))))?);
+    // A height as the mask goes through a Normalize (see `crate::height_mask`).
+    if let Some(m) = mask {
+        let (steps, _) = crate::height_mask::connect_steps(&scratch, registry, m, to(MASK_INPUT))?;
+        for a in &steps {
+            a.apply(&mut scratch).map_err(plain)?;
+        }
+        actions.extend(steps);
+    }
     if g.output == Some(exit.node) {
         actions.push(Action::SetOutput {
             old: g.output,
@@ -339,7 +346,7 @@ fn insert_mask(
 /// group above it, outermost first, because a group takes new members only from its parent.
 /// Each of those groups whose result was `exit.0` takes `exit.1` as its result instead. The
 /// steps are applied to `scratch` as they are made.
-fn join_group(
+pub(crate) fn join_group(
     scratch: &mut Graph,
     node: NodeId,
     into: Option<GroupId>,
@@ -436,12 +443,17 @@ pub fn unmask_group(g: &Graph, id: GroupId) -> Result<Action, String> {
     )
 }
 
-/// Change Masks that only fed the mask input of a Layer With Mask among `removed` (what "Cut
-/// out another group" adds): once those go, nothing uses them.
+/// Change Masks (what "Cut out another group" adds) and Normalizes (what a height used as the
+/// mask adds) that only fed the mask input of a Layer With Mask among `removed`: once those
+/// go, nothing uses them.
 pub fn left_over_cut_outs(g: &Graph, removed: &BTreeSet<NodeId>) -> Vec<NodeId> {
     g.nodes
         .values()
-        .filter(|n| n.type_id == CHANGE_MASK && !removed.contains(&n.id) && g.output != Some(n.id))
+        .filter(|n| {
+            (n.type_id == CHANGE_MASK || n.type_id == crate::height_mask::NORMALIZE)
+                && !removed.contains(&n.id)
+                && g.output != Some(n.id)
+        })
         .filter(|n| {
             let mut outs = g.outputs_of(n.id).peekable();
             outs.peek().is_some()

@@ -393,12 +393,23 @@ node!(
         "normalize",
         "Normalize To Metres",
         "Modify",
-        "Stretches the terrain so its lowest point and highest point sit at exact heights."
+        "Stretches the terrain so its lowest point and highest point sit at exact heights; its Mask output is the land as a 0–1 mask, lowest black and highest white."
     )
-    .synonyms(&["fit", "range", "height range", "scale height", "stretch"])
+    .synonyms(&[
+        "fit",
+        "range",
+        "height range",
+        "scale height",
+        "stretch",
+        "height to mask",
+        "height as mask"
+    ])
     .input(PinSchema::new("height", DataKind::Height))
     .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
+    // A height used as a mask: scaled to 0..1 over its own range, as a Height wired into a
+    // Mask input was before project format 2 (see `tir_core::height_mask`).
+    .output(PinSchema::new("mask", DataKind::Mask))
     .param(
         ParamSchema::float(
             "low",
@@ -428,9 +439,10 @@ node!(
         let (lo, hi) = src.min_max();
         let range = (hi - lo).max(1e-6);
         let (nlo, nhi) = (p_f32(p, "low"), p_f32(p, "high"));
-        Ok(vec![height(
-            src.map(|v| nlo + (nhi - nlo) * (v - lo) / range),
-        )])
+        Ok(vec![
+            height(src.map(|v| nlo + (nhi - nlo) * (v - lo) / range)),
+            mask(src.normalised()),
+        ])
     }
 );
 

@@ -490,6 +490,7 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
     out.actions.append(&mut rep.actions);
     out.warnings
         .extend(rep.notes.iter().map(|n| format!("{}{n}", repair::NOTE)));
+    explicit_height_masks(graph, &mut g, registry, &mut out)?;
     check_structure(&g, registry, &more.dropped)?;
     // Whatever the edits and repairs above let through, the plan never carries a setting a
     // node lacks, a value of the wrong kind or out of range, or a wire between pins that do
@@ -506,8 +507,44 @@ pub fn plan(edits: &[Edit], graph: &Graph, registry: &Registry) -> Result<Plan> 
     Ok(out)
 }
 
+/// A Height the plan wires into a Mask input goes through a Normalize, as it does when wired
+/// on the canvas (`tir_core::height_mask`): one note each. Wires already in `before` are left
+/// as they are.
+fn explicit_height_masks(
+    before: &Graph,
+    g: &mut Graph,
+    registry: &Registry,
+    out: &mut Plan,
+) -> Result<()> {
+    use tir_core::height_mask;
+    let wires: Vec<Wire> = g
+        .wires
+        .iter()
+        .filter(|w| {
+            !before.wires.contains(w) && height_mask::needs_normalize(g, registry, w.from, w.to)
+        })
+        .copied()
+        .collect();
+    for wire in wires {
+        let undo = Action::Disconnect { wire };
+        undo.apply(g)?;
+        let (steps, _) = height_mask::connect_steps(g, registry, wire.from, wire.to)
+            .map_err(|e| anyhow!("{e}"))?;
+        for a in &steps {
+            a.apply(g)?;
+        }
+        out.actions.push(undo);
+        out.actions.extend(steps);
+        out.warnings.push(height_mask::inserted_note(
+            &height_mask::node_name(g, registry, wire.from.node),
+            &height_mask::node_name(g, registry, wire.to.node),
+        ));
+    }
+    Ok(())
+}
+
 /// The graph the plan leaves behind must cook: every required input wired, every wire
-/// carrying a kind the input accepts (height into mask is fine; mask or colour into height is
+/// carrying a kind the input accepts (height into mask is fine, through its Normalize; mask or colour into height is
 /// not). Errors here feed the correction round: every problem at once, each naming the node,
 /// the pin and the kind it needs. `dropped` are wires repair took out, so an input they leave
 /// empty can say why.

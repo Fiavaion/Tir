@@ -134,8 +134,12 @@ fn dunes_cut_out_of_mesas() {
     );
     let dunes = add(&mut g, "dunes", &[], x(4));
     let dunes_on_land = add(&mut g, "blend", &[], x(5));
+    // The noise is a height in metres: Normalize's Mask output scales it to 0..1 for the
+    // plateau's mask.
+    let rock_mask = add(&mut g, "normalize", &[], x(1));
+    g.connect(pin(rock, 0), pin(rock_mask, 0)).unwrap();
+    g.connect(pin(rock_mask, 1), pin(plateau, 0)).unwrap();
     for (from, to) in [
-        (rock, pin(plateau, 0)),
         (plain, pin(mesas_on_land, 0)),
         (plateau, pin(mesas_on_land, 1)),
         (mesas_on_land, pin(dunes_on_land, 0)),
@@ -148,7 +152,7 @@ fn dunes_cut_out_of_mesas() {
         &g,
         &tir_nodes::registry(),
         "Mesas",
-        &[rock, plateau, mesas_on_land],
+        &[rock, rock_mask, plateau, mesas_on_land],
     )
     .unwrap()
     .apply(&mut g)
