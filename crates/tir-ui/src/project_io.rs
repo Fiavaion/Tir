@@ -648,7 +648,8 @@ impl TirApp {
         let Some(offer) = &self.recovery_offer else {
             return;
         };
-        let name = offer.found.name();
+        let heading = offer_heading(offer);
+        let superseded = offer.found.copy.superseded;
         // Copies of more than one project (File > Recover Unsaved Work) say whose they are.
         let mixed = offer
             .older
@@ -716,8 +717,13 @@ impl TirApp {
                 });
                 return;
             }
-            ui.heading(format!("Recover unsaved changes to {name}?"));
+            ui.heading(&heading);
             ui.label(match older {
+                0 if superseded => format!(
+                    "Tír kept a copy made before this project was last saved ({}). The save \
+                     may hold everything in it.",
+                    picks[0]
+                ),
                 0 => format!(
                     "Tír kept a copy of changes that were not saved ({}).",
                     picks[0]
@@ -932,6 +938,17 @@ impl TirApp {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         }
+    }
+}
+
+/// The Recover dialog's heading for `o`, saying what its newest copy is: unsaved changes, or
+/// an older copy from before a save (File > Recover Unsaved Work).
+pub(crate) fn offer_heading(o: &recovery::Offer) -> String {
+    let name = o.found.name();
+    if o.found.copy.superseded {
+        format!("Recover an older copy of {name}, from before a save?")
+    } else {
+        format!("Recover unsaved changes to {name}?")
     }
 }
 

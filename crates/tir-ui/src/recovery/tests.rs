@@ -746,3 +746,53 @@ fn a_session_on_another_computer_is_judged_by_its_record_and_never_deleted_here(
     remove_with_older(&o.found.copy).unwrap();
     assert!(copy.exists(), "never deleted on this computer");
 }
+
+/// The Recover dialog's heading says what is offered: unsaved changes, or (File > Recover
+/// Unsaved Work, when only copies from before a save are left) an older copy.
+#[test]
+fn the_recover_heading_matches_what_is_offered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, p) = saved(tmp.path(), "Kept");
+    let crashed = Session::crashed();
+    write(described(&p, "unsaved"), Some(&dir), &crashed, 1).unwrap();
+    let me = Session::start();
+    let heading = |o: &Offer| crate::project_io::offer_heading(o);
+    assert_eq!(
+        heading(&find(&[Some(&dir)], &me).unwrap()),
+        "Recover unsaved changes to Kept?"
+    );
+    write_atomic(
+        &marker(Some(&dir), crashed.id()),
+        &serde_json::json!({ "seq": 1, "utc": "~" }).to_string(),
+    )
+    .unwrap();
+    assert!(find(&[Some(&dir)], &me).is_none());
+    assert_eq!(
+        heading(&find_all(&[Some(&dir)], &me).unwrap()),
+        "Recover an older copy of Kept, from before a save?"
+    );
+}
+
+/// A write cut short leaves its hidden temporary file ("..<name>.writing"): start-up removes
+/// it once old, beside the heartbeats and in a copies folder.
+#[test]
+fn startup_removes_old_temporary_files_of_cut_short_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, _) = saved(tmp.path(), "p");
+    let long_ago = SystemTime::now() - Duration::from_secs(LEFTOVER_SECONDS + 60);
+    let home = recovery_home();
+    let root = copies_root(Some(&dir));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    let in_home = home.join("..session-0123456789abcdef.open.writing");
+    let in_root = root.join("..saved-0123456789abcdef.json.writing");
+    let fresh = root.join("..saved-fedcba9876543210.json.writing");
+    for p in [&in_home, &in_root, &fresh] {
+        std::fs::write(p, "{").unwrap();
+    }
+    set_time(&in_home, long_ago);
+    set_time(&in_root, long_ago);
+    tidy_leftovers(&[Some(&dir)]);
+    assert!(!in_home.exists() && !in_root.exists(), "old ones go");
+    assert!(fresh.exists(), "a write may still be under way");
+}

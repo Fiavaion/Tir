@@ -120,6 +120,11 @@ pub(crate) fn host() -> &'static str {
     })
 }
 
+/// Whether `name` is the temporary file of a [`write_atomic`] (left behind if it was cut short).
+fn is_write_temp(name: &str) -> bool {
+    name.starts_with("..") && name.ends_with(".writing")
+}
+
 /// Write `text` to `to` whole: a hidden file beside it, flushed to the disk, renamed into place.
 fn write_atomic(to: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
@@ -788,8 +793,12 @@ fn remove(dir: Option<&Path>, which: Vec<Copy>) -> std::io::Result<()> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let hidden = root.join(format!(".deleting-{name}"));
-        let gone =
-            std::fs::rename(&c.path, &hidden).and_then(|()| std::fs::remove_dir_all(&hidden));
+        // Once renamed, the copy is gone from every listing: the deletion is done as far as
+        // anyone can see. Removing its files may clash with another session's listing finishing
+        // the same deletion ([`sweep`]); whatever is left, the next listing removes.
+        let gone = std::fs::rename(&c.path, &hidden).map(|()| {
+            let _ = std::fs::remove_dir_all(&hidden);
+        });
         match gone {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 first_err.get_or_insert(e);
@@ -859,6 +868,12 @@ pub(crate) fn tidy_leftovers(dirs: &[Option<&Path>]) {
     if let Ok(entries) = std::fs::read_dir(recovery_home()) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
+            if is_write_temp(&name) {
+                if old(&e.path()) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+                continue;
+            }
             let Some(id) = name
                 .strip_prefix(".session-")
                 .and_then(|n| n.split('.').next())
@@ -878,6 +893,12 @@ pub(crate) fn tidy_leftovers(dirs: &[Option<&Path>]) {
         };
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
+            if is_write_temp(&name) {
+                if old(&e.path()) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+                continue;
+            }
             let Some((id, _)) = name
                 .strip_prefix(".writing-")
                 .and_then(|n| n.rsplit_once('-'))
