@@ -34,6 +34,17 @@ impl MapScale {
     }
 }
 
+/// Drainage area (m²) a flow map shows as 0: a thousand square metres, a hillside's own water.
+pub const DRAINAGE_ZERO_M2: f32 = 1.0e3;
+/// Drainage area (m²) a flow map shows as 1: a hundred square kilometres, a sizeable river.
+pub const DRAINAGE_FULL_M2: f32 = 1.0e8;
+/// The flow maps' scale: log drainage area from [`DRAINAGE_ZERO_M2`] to [`DRAINAGE_FULL_M2`],
+/// so channels show as lines and a river reads the same on any map.
+pub const DRAINAGE: MapScale = MapScale::Log {
+    zero: DRAINAGE_ZERO_M2,
+    full: DRAINAGE_FULL_M2,
+};
+
 /// A data map of `values` (one per cell of a `w` × `h` field over `extent`) through `scale`.
 pub fn data_map(w: u32, h: u32, extent: Extent, values: &[f32], scale: MapScale) -> Field {
     Field {

@@ -25,6 +25,7 @@ use crate::simulate::fluvial::{
     fluvial_with,
 };
 use crate::simulate::jitter::{GATHER_SIGMA, Jitter};
+use crate::simulate::maps::{DRAINAGE, MapScale, data_map};
 use crate::util::*;
 use std::borrow::Cow;
 use tir_core::{
@@ -308,30 +309,17 @@ pub fn landscape_erosion(
     })
 }
 
-fn norm_mask(ctx: &CookCtx, v: Vec<f32>) -> Field {
-    let mx = v.iter().cloned().fold(0.0f32, f32::max);
-    Field {
-        w: ctx.w,
-        h: ctx.h,
-        extent: ctx.extent,
-        data: v
-            .iter()
-            .map(|x| {
-                if mx > 0.0 {
-                    (x / mx).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }
-            })
-            .collect(),
-    }
+/// A data map of `v` (one value per cell of the cook) through `scale`.
+fn map(ctx: &CookCtx, v: &[f32], scale: MapScale) -> Value {
+    mask(data_map(ctx.w, ctx.h, ctx.extent, v, scale))
 }
 
-/// Flow mask: log drainage area in cells of `cell_m`, so channels show as lines.
-fn flow_mask(ctx: &CookCtx, area: &[f32], cell_m: f32) -> Field {
-    let cell = (cell_m * cell_m).max(1e-6);
-    norm_mask(ctx, area.iter().map(|a| (a / cell).max(1.0).ln()).collect())
-}
+/// Landscape Erosion's Wear map: 1 at this many metres of ground worn away.
+pub const LANDSCAPE_WEAR_FULL_M: f32 = 300.0;
+/// Surface Erosion's Wear map: 1 at this many metres of ground cut away.
+pub const SURFACE_WEAR_FULL_M: f32 = 50.0;
+/// Surface Erosion's Deposit map: 1 at this many metres of sediment laid down.
+pub const SURFACE_DEPOSIT_FULL_M: f32 = 10.0;
 
 node!(
     Uplift,
@@ -433,7 +421,7 @@ node!(
         "landscape_erosion",
         "Landscape Erosion",
         "Simulate",
-        "Rivers and rising rock shape whole mountain ranges over hundreds of thousands of years: branching valleys and the ridges between them."
+        "Rivers and rising rock shape whole mountain ranges over hundreds of thousands of years: branching valleys and the ridges between them. Its maps are in fixed units: Flow runs from a hillside's own water (1000 m² draining through) to a big river (100 km²), and Wear is 1 at 300 m worn away."
     )
     .synonyms(&[
         "landscape evolution",
@@ -561,14 +549,19 @@ node!(
             &params,
             || ctx.cancel.check(),
         )?;
-        let coarse_cell = r.coarse.extent.metres_per_px(r.coarse.w);
         Ok(vec![
             height(Field {
                 data: r.height,
                 ..src
             }),
-            mask(flow_mask(ctx, &r.area, coarse_cell)),
-            mask(norm_mask(ctx, r.wear)),
+            map(ctx, &r.area, DRAINAGE),
+            map(
+                ctx,
+                &r.wear,
+                MapScale::Linear {
+                    full: LANDSCAPE_WEAR_FULL_M,
+                },
+            ),
         ])
     }
 );
@@ -633,7 +626,7 @@ node!(
         "surface_erosion",
         "Surface Erosion",
         "Simulate",
-        "Rain wears rills and gullies into the slopes at full detail: use it after Landscape Erosion."
+        "Rain wears rills and gullies into the slopes at full detail: use it after Landscape Erosion. Its maps are in fixed units: Flow runs from a hillside's own water (1000 m² draining through) to a big river (100 km²), Wear is 1 at 50 m cut away and Deposit 1 at 10 m laid down."
     )
     .synonyms(&[
         "rills",
@@ -788,9 +781,21 @@ node!(
                 data: r.height,
                 ..src
             }),
-            mask(flow_mask(ctx, &r.area, ctx.metres_per_px())),
-            mask(norm_mask(ctx, r.wear)),
-            mask(norm_mask(ctx, r.deposit)),
+            map(ctx, &r.area, DRAINAGE),
+            map(
+                ctx,
+                &r.wear,
+                MapScale::Linear {
+                    full: SURFACE_WEAR_FULL_M,
+                },
+            ),
+            map(
+                ctx,
+                &r.deposit,
+                MapScale::Linear {
+                    full: SURFACE_DEPOSIT_FULL_M,
+                },
+            ),
         ])
     }
 );

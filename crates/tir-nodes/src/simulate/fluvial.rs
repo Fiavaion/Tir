@@ -10,6 +10,7 @@
 use crate::shapes::node;
 use crate::simulate::flow::ROUTING_DEFAULT_SEED;
 use crate::simulate::jitter::Jitter;
+use crate::simulate::maps::{DRAINAGE, MapScale, data_map};
 use crate::simulate::thermal::thermal_step;
 use crate::util::*;
 use rayon::prelude::*;
@@ -19,7 +20,7 @@ use tir_core::{
     Unit, Value,
 };
 
-const NB: [(i64, i64); 8] = [
+pub(crate) const NB: [(i64, i64); 8] = [
     (1, 0),
     (-1, 0),
     (0, 1),
@@ -806,7 +807,7 @@ pub fn fluvial_with(
     let uplift_at = |i: usize| extra.uplift.map_or(p.uplift, |u| u[i]);
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
-    let mpp = src.extent.metres_per_px(src.w).max(1e-6);
+    let mpp = src.cell_m();
     let cell_area = mpp * mpp;
     let mut h = src.data.clone();
     let mut wear = vec![0.0f32; n];
@@ -1031,24 +1032,10 @@ pub fn fluvial_with(
     })
 }
 
-fn norm_mask(ctx: &CookCtx, v: Vec<f32>) -> Field {
-    let mx = v.iter().cloned().fold(0.0f32, f32::max);
-    Field {
-        w: ctx.w,
-        h: ctx.h,
-        extent: ctx.extent,
-        data: v
-            .iter()
-            .map(|x| {
-                if mx > 0.0 {
-                    (x / mx).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }
-            })
-            .collect(),
-    }
-}
+/// Erosion's Wear map: 1 at this many metres of ground cut away.
+pub const EROSION_WEAR_FULL_M: f32 = 200.0;
+/// Erosion's Deposit map: 1 at this many metres of sediment laid down.
+pub const EROSION_DEPOSIT_FULL_M: f32 = 50.0;
 
 node!(
     Erosion,
@@ -1056,7 +1043,7 @@ node!(
         "erosion",
         "Erosion",
         "Simulate",
-        "Rivers cut valleys and the slopes between them soften: the main way to make terrain look real."
+        "Rivers cut valleys and the slopes between them soften: the main way to make terrain look real. Its maps are in fixed units: Flow runs from a hillside's own water (1000 m² draining through) to a big river (100 km²), Wear is 1 at 200 m cut away and Deposit 1 at 50 m laid down."
     )
     .beginner()
     .synonyms(&[
@@ -1125,7 +1112,7 @@ node!(
     .param(ParamSchema::float(
         "detail",
         "Detail",
-        "Number of simulation steps: more gives finer channels and takes longer.",
+        "How finely the age is divided: more gives finer channels and takes longer.",
         Unit::Ratio,
         0.0,
         1.0,
@@ -1169,14 +1156,12 @@ node!(
             extent: ctx.extent,
             data: r.height,
         };
-        // Flow: log drainage area, so channels show as lines rather than a single bright pixel.
-        let cell = ctx.metres_per_px().powi(2).max(1e-6);
-        let flow: Vec<f32> = r.area.iter().map(|a| (a / cell).max(1.0).ln()).collect();
+        let map = |v: &[f32], s: MapScale| mask(data_map(ctx.w, ctx.h, ctx.extent, v, s));
         Ok(vec![
             height(height_out),
-            mask(norm_mask(ctx, flow)),
-            mask(norm_mask(ctx, r.wear)),
-            mask(norm_mask(ctx, r.deposit)),
+            map(&r.area, DRAINAGE),
+            map(&r.wear, MapScale::Linear { full: EROSION_WEAR_FULL_M }),
+            map(&r.deposit, MapScale::Linear { full: EROSION_DEPOSIT_FULL_M }),
         ])
     }
 );
