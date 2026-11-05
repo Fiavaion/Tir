@@ -150,18 +150,30 @@ if ($stages -contains 'live') {
     Remove-Safe $fol
     & $tir new $fol --recipe rolling-hills | Out-Null
     python "$Spike\make_foliage_project.py" $fol
+    $pines = Join-Path $work 'pines.tir'
+    Remove-Safe $pines
+    & $tir new $pines --recipe rolling-hills | Out-Null
+    python "$Spike\make_foliage_project.py" $pines --pines-only
     $env:TIR_BRIDGE_DIR = $live
     $env:TIR_BRIDGE_SRC = Join-Path $Root 'crates\tir-ue\src'
     $env:TIR_SAVE_MAP = '/Game/TirScratch/LiveTest'
     $p = Invoke-Ue 'run_plugin_live.py' "$work\ue-live.log" -Project "$probe\TirProbe.uproject" -Ticking -NoWait
-    $deadline = (Get-Date).AddMinutes(25)
+    $deadline = (Get-Date).AddMinutes(40)
     $pushed = 0
-    while (-not $p.HasExited -and (Get-Date) -lt $deadline -and $pushed -lt 2) {
+    # The pushes the live script asks for, in order: the ground; foliage (plugin); foliage again (Python bridge, after
+    # the toggle); Pines only (plugin again, a layer removed); foliage at Size in Unreal 0.5.
+    $plan = @(
+        @{ p = $proj; a = @() }, @{ p = $fol; a = @() }, @{ p = $fol; a = @() }, @{ p = $pines; a = @() }, @{ p = $fol; a = @('--scale', '0.5') }
+    )
+    while (-not $p.HasExited -and (Get-Date) -lt $deadline -and $pushed -lt $plan.Count) {
         $ready = $null
         try { $ready = (Get-Content -Raw "$live\live-ready.json" -ErrorAction Stop | ConvertFrom-Json).stage } catch { }
-        if ($ready -eq 1 -and $pushed -eq 0) { & $tir push $proj --res 505 --layer Tir --fit | Out-Null; $pushed = 1; Write-Host 'live: pushed Rolling Hills' }
-        elseif ($ready -eq 2 -and $pushed -eq 1) { & $tir push $fol --res 505 --layer Tir --fit | Select-String 'foliage' | ForEach-Object { Write-Host "live: $($_.Line)" }; $pushed = 2 }
-        else { Start-Sleep -Seconds 2 }
+        if ($ready -eq $pushed + 1) {
+            $what = $plan[$pushed]
+            $extra = $what.a
+            & $tir push $what.p --res 505 --layer Tir --fit @extra | Select-String 'push \d|foliage' | ForEach-Object { Write-Host "live: $($_.Line)" }
+            $pushed++
+        } else { Start-Sleep -Seconds 2 }
     }
     Stop-UeRun $p 'run_plugin_live.py' ([int][Math]::Max(1000, ($deadline - (Get-Date)).TotalMilliseconds))
     Select-String -Path "$work\ue-live.log" -Pattern 'TIRLIVE (phase|check|failed|ready)' | ForEach-Object { $l = $_.Line -replace '^.*?TIRLIVE', 'TIRLIVE'; $l.Substring(0, [Math]::Min(500, $l.Length)) } |

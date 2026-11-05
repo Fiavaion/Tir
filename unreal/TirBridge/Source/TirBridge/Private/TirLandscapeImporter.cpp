@@ -728,7 +728,8 @@ namespace TirBridge
 		FImportResult R;
 		bool bMissing = false;
 		FString Error;
-		const TSharedPtr<FJsonObject> Root = ReadJsonObject(O.Sidecar, bMissing, Error);
+		// Numbers keep their text, so the material check can tell 1 from 1.0 as Python does.
+		const TSharedPtr<FJsonObject> Root = ReadJsonObject(O.Sidecar, bMissing, Error, true);
 		if (!Root.IsValid())
 		{
 			R.Message = TEXT("exception: ") + (bMissing ? FString::Printf(TEXT("%s not found"), *O.Sidecar) : Error);

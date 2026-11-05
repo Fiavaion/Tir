@@ -371,6 +371,24 @@ pub fn unreal_node_settings(project: &Project) -> Option<(String, u32)> {
     })
 }
 
+/// Whether a push sends the graph's foliage: the Send to Unreal node's "Send foliage" (on by default,
+/// and on when the graph has no such node).
+pub fn send_foliage(project: &Project) -> bool {
+    project
+        .graph
+        .nodes
+        .values()
+        .find(|n| n.type_id == "send_to_unreal")
+        .and_then(|n| match n.params.get("send_foliage") {
+            Some(ParamValue::Bool(b)) => Some(*b),
+            _ => None,
+        })
+        .unwrap_or(true)
+}
+
+/// Above this many foliage instances a push warns: Unreal's editor slows down well before PCG's limits.
+pub const FOLIAGE_WARN_INSTANCES: usize = 5_000_000;
+
 /// Build the terrain at `res` and hand it to a running Unreal editor through the file bridge
 /// (`tir_ue::bridge`). The UE side picks it up within a second when `tir_bridge.py` is
 /// running there. With `paint_layers`, the material layers (weightmaps) go too. `landscape`
@@ -385,6 +403,7 @@ pub fn push(
     fit: bool,
     paint_layers: bool,
     landscape: Option<&str>,
+    foliage: bool,
     cancel: &CancelToken,
 ) -> Result<PushReport> {
     let t0 = Instant::now();
@@ -412,6 +431,7 @@ pub fn push(
     // Foliage goes too when the graph has a Foliage Scatter: the bundle of `tir foliage`,
     // cooked at the push's size so its instances sit on the pushed height field.
     let foliage = match foliage::find_scatter(&project.graph, None) {
+        _ if !foliage => None,
         Err(_) if !has_scatter(project) => None,
         Err(e) => {
             warnings.push(format!("foliage left out: {e}"));
@@ -432,7 +452,12 @@ pub fn push(
             },
             cancel,
         ) {
-            Ok(f) => Some(f),
+            Ok(f) => {
+                if f.instance_count > FOLIAGE_WARN_INSTANCES {
+                    warnings.push(foliage_count_warning(f.instance_count));
+                }
+                Some(f)
+            }
             Err(e) => {
                 warnings.push(format!("foliage left out: {e:#}"));
                 None
@@ -480,6 +505,15 @@ pub fn push(
             .unwrap_or_default(),
         foliage_instances: foliage.as_ref().map_or(0, |f| f.instance_count),
     })
+}
+
+/// The warning for a push with more than [`FOLIAGE_WARN_INSTANCES`] foliage instances.
+pub fn foliage_count_warning(count: usize) -> String {
+    format!(
+        "{count} foliage instances were sent; above {FOLIAGE_WARN_INSTANCES} Unreal's editor gets slow. \
+         Raise the Foliage Scatter's spacing, lower its Most instances, or untick Send foliage \
+         (tir push --no-foliage) to send the ground only"
+    )
 }
 
 /// True when the graph has any Foliage Scatter node.
