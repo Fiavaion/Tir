@@ -596,6 +596,10 @@ pub struct LogEntry {
     /// True when this entry undid the previous one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undo: bool,
+    /// The node and setting a step setting it and what its change fills in was made for (see
+    /// [`FollowUpOf`]); absent from every other entry, so older logs read as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up_of: Option<FollowUpOf>,
 }
 
 /// How many steps undo keeps; older ones are let go (the construction log keeps them all).
@@ -624,57 +628,36 @@ pub struct History {
     cancelled: bool,
 }
 
-/// How the step that sets a setting and the settings its change fills in (see
-/// `NodeSchema::params_after_change`) ends its label; only such steps merge while dragged.
-const FOLLOW_UPS: &str = " and what it fills in";
+/// The node and setting a step was made for when it sets that setting together with the
+/// settings its change fills in (see `NodeSchema::params_after_change`). Consecutive steps for
+/// the same one (the frames of one drag) merge until the history is sealed; steps without it
+/// never merge as a whole.
+pub type FollowUpOf = (NodeId, String);
 
-/// The label of the step setting `setting` (its label) and what its change fills in.
-pub fn follow_ups_label(setting: &str) -> String {
-    format!("Set {setting}{FOLLOW_UPS}")
-}
-
-/// The settings of one node a follow-ups step (see [`follow_ups_label`]) changes, led by the
-/// setting edited (the first); `None` for any other step.
-fn setting_group(a: &Action) -> Option<(&str, NodeId, &str, &[Action])> {
-    let Action::Group { label, actions } = a else {
-        return None;
-    };
-    if !label.ends_with(FOLLOW_UPS) {
-        return None;
-    }
-    let Some(Action::SetParam { node, name, .. }) = actions.first() else {
-        return None;
-    };
-    actions
-        .iter()
-        .all(|x| matches!(x, Action::SetParam { node: n, .. } if n == node))
-        .then_some((label.as_str(), *node, name.as_str(), actions.as_slice()))
-}
-
-/// Merge `next` into `last` when both set one node's settings led by the same setting (the
-/// frames of one drag of a setting with follow-ups): each setting keeps its first `old` and
-/// takes `next`'s `new`. False, changing nothing, for any other pair.
-fn merge_setting_group(last: &mut Action, next: &Action) -> bool {
-    let (Some(a), Some((label, node, name, more))) = (setting_group(last), setting_group(next))
-    else {
+/// Merge `next` into `last`, both groups of `SetParam`s (the frames of one drag of a setting
+/// with follow-ups): each setting keeps its first `old` and takes `next`'s `new`. False,
+/// changing nothing, for anything else.
+fn merge_follow_up(last: &mut Action, next: &Action) -> bool {
+    let (Action::Group { actions, .. }, Action::Group { actions: more, .. }) = (last, next) else {
         return false;
     };
-    if (a.0, a.1, a.2) != (label, node, name) {
+    let only_params = |list: &[Action]| list.iter().all(|a| matches!(a, Action::SetParam { .. }));
+    if !only_params(actions) || !only_params(more) {
         return false;
     }
-    let Action::Group { actions, .. } = last else {
-        return false;
-    };
     for m in more {
         let Action::SetParam {
-            name: n2, new: v2, ..
+            node: n2,
+            name: m2,
+            new: v2,
+            ..
         } = m
         else {
             continue;
         };
         match actions
             .iter_mut()
-            .find(|x| matches!(x, Action::SetParam { name, .. } if name == n2))
+            .find(|x| matches!(x, Action::SetParam { node, name, .. } if node == n2 && name == m2))
         {
             Some(Action::SetParam { new, .. }) => *new = v2.clone(),
             _ => actions.push(m.clone()),
@@ -749,11 +732,47 @@ impl History {
         action: Action,
         caption: &str,
     ) -> Result<(), GraphError> {
+        self.apply_step(g, promoted, materials, action, caption, None)
+    }
+
+    /// [`Self::apply_in`] of a step setting a setting and what its change fills in, made for
+    /// `follow_up_of`: it merges into the step before when that was made for the same one and
+    /// nothing sealed the history since (one drag is one undo step).
+    pub fn apply_follow_up(
+        &mut self,
+        g: &mut Graph,
+        promoted: &mut Vec<Promoted>,
+        materials: &mut Option<Materials>,
+        action: Action,
+        follow_up_of: FollowUpOf,
+    ) -> Result<(), GraphError> {
+        self.apply_step(g, promoted, materials, action, "", Some(follow_up_of))
+    }
+
+    fn apply_step(
+        &mut self,
+        g: &mut Graph,
+        promoted: &mut Vec<Promoted>,
+        materials: &mut Option<Materials>,
+        action: Action,
+        caption: &str,
+        follow_up_of: Option<FollowUpOf>,
+    ) -> Result<(), GraphError> {
         action.apply_in(g, promoted, materials)?;
         let sealed = std::mem::take(&mut self.sealed);
+        // The next frame of a drag of a setting with follow-ups: the last entry was made for
+        // the same setting (an undo or a redo is an entry without the marker).
+        let follows = !sealed
+            && follow_up_of.is_some()
+            && self.redo.is_empty()
+            && self
+                .log
+                .last()
+                .is_some_and(|e| !e.undo && e.follow_up_of == follow_up_of);
         // Coalesce consecutive edits of the same parameter (slider drags) into one undo step.
         let coalesced = !sealed
             && match (self.undo.last_mut(), &action) {
+                (Some(last), next) if follows => merge_follow_up(last, next),
                 (
                     Some(Action::SetParam {
                         node, name, new, ..
@@ -803,13 +822,6 @@ impl History {
                     *b = c.clone();
                     true
                 }
-                // Dragging a setting whose change also sets others (see
-                // `NodeSchema::params_after_change`) is one step too.
-                (Some(last @ Action::Group { .. }), next @ Action::Group { .. })
-                    if self.redo.is_empty() =>
-                {
-                    merge_setting_group(last, next)
-                }
                 _ => false,
             };
         // A merged step that ends where it started (hide then show, a slider dragged back)
@@ -839,8 +851,8 @@ impl History {
                     *new = m2.clone();
                     true
                 }
-                (last @ Action::Group { .. }, next @ Action::Group { .. }) => {
-                    merge_setting_group(last, next)
+                (last @ Action::Group { .. }, next @ Action::Group { .. }) if follows => {
+                    merge_follow_up(last, next)
                 }
                 _ => false,
             };
@@ -861,6 +873,7 @@ impl History {
             action,
             caption: caption.into(),
             undo: false,
+            follow_up_of,
         });
         Ok(())
     }
@@ -908,6 +921,7 @@ impl History {
             action: inv,
             caption: String::new(),
             undo: true,
+            follow_up_of: None,
         });
         Ok(true)
     }
@@ -935,6 +949,7 @@ impl History {
             action: a,
             caption: String::new(),
             undo: false,
+            follow_up_of: None,
         });
         Ok(true)
     }
@@ -1406,6 +1421,7 @@ mod tests {
             action,
             caption: String::new(),
             undo,
+            follow_up_of: None,
         };
         let add = Action::AddNode { node: a };
         add.apply(&mut g).unwrap();
@@ -1540,6 +1556,7 @@ mod tests {
             action: group,
             caption: String::new(),
             undo: false,
+            follow_up_of: None,
         };
         let back: LogEntry = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
         assert_eq!(back, e);
@@ -1771,6 +1788,7 @@ mod tests {
             },
             caption: "Try it".into(),
             undo: false,
+            follow_up_of: None,
         };
         let s = serde_json::to_string(&e).unwrap();
         assert_eq!(
@@ -2325,5 +2343,70 @@ mod tests {
         g.node_mut(b).unwrap().locked = false;
         g.node_mut(a).unwrap().locked = true;
         assert!(!Action::remove_node(&g, b).unwrap().edits_locked(&g));
+    }
+
+    /// One frame of a drag of `kind` that also sets `rule`, as a step of `SetParam`s.
+    fn frame_step(g: &Graph, n: NodeId, kind: f32, rule: f32) -> Action {
+        let set = |name: &str, new: f32| Action::SetParam {
+            node: n,
+            name: name.into(),
+            old: g.nodes[&n].params.get(name).cloned(),
+            new: ParamValue::Float(new),
+        };
+        Action::Group {
+            label: "Set Kind".into(),
+            actions: vec![set("kind", kind), set("rule", rule)],
+        }
+    }
+
+    #[test]
+    fn follow_up_steps_for_one_setting_merge_until_sealed_and_plain_groups_never() {
+        let mut g = Graph::new();
+        let n = g.add_node("t", Params::new(), [0.0, 0.0]);
+        let mut h = History::new();
+        let key = (n, "kind".to_string());
+        for v in [1.0, 2.0, 3.0] {
+            let a = frame_step(&g, n, v, v * 10.0);
+            h.apply_follow_up(&mut g, &mut vec![], &mut None, a, key.clone())
+                .unwrap();
+        }
+        assert_eq!(h.undo_depth(), 1, "one drag, one step");
+        assert_eq!(h.log.len(), 1, "and one log entry");
+        assert_eq!(h.undo_label().as_deref(), Some("Set Kind"));
+        assert_eq!(h.log[0].follow_up_of, Some(key.clone()));
+        h.seal();
+        let a = frame_step(&g, n, 4.0, 40.0);
+        h.apply_follow_up(&mut g, &mut vec![], &mut None, a, key.clone())
+            .unwrap();
+        assert_eq!(h.undo_depth(), 2, "after a seal, a new step");
+        h.undo(&mut g).unwrap();
+        assert_eq!(g.nodes[&n].params["kind"], ParamValue::Float(3.0));
+        h.undo(&mut g).unwrap();
+        assert!(
+            !g.nodes[&n].params.contains_key("kind"),
+            "the first old value kept"
+        );
+        // The same groups applied as plain steps (a Path editor's edits) stay apart.
+        let mut h = History::new();
+        for v in [1.0, 2.0] {
+            let a = frame_step(&g, n, v, v);
+            h.apply(&mut g, a).unwrap();
+        }
+        assert_eq!(h.undo_depth(), 2);
+    }
+
+    #[test]
+    fn the_follow_up_marker_is_written_only_when_used_and_old_logs_still_read() {
+        let old = r#"{"t":1.0,"op":"set_bypass","node":3,"old":false,"new":true}"#;
+        let e: LogEntry = serde_json::from_str(old).unwrap();
+        assert_eq!(e.follow_up_of, None);
+        assert!(!serde_json::to_string(&e).unwrap().contains("follow_up_of"));
+        let marked = LogEntry {
+            follow_up_of: Some((NodeId(3), "kind".into())),
+            ..e
+        };
+        let text = serde_json::to_string(&marked).unwrap();
+        let back: LogEntry = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.follow_up_of, marked.follow_up_of);
     }
 }

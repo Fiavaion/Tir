@@ -861,10 +861,7 @@ pub(crate) fn commit_param(core: &mut crate::Core, id: NodeId, ps: &ParamSchema,
     // A setting that refills others (a Foliage Layer's Kind) changes them all in one step; a
     // drag of one merges its frames into that step until the edit is sealed, as any drag does.
     if let Some(step) = change_with_follow_ups(core, id, ps, &v) {
-        match step.validated(core.graph(), &core.registry) {
-            Ok(step) => core.apply(step),
-            Err(e) => core.status = e.to_string(),
-        }
+        core.apply_follow_up(step, (id, ps.name.clone()));
     } else if matches!(ps.kind, ParamKind::Strokes | ParamKind::Paths) {
         core.set_param_alone(id, &ps.name, v);
     } else {
@@ -899,7 +896,7 @@ fn change_with_follow_ups(
         .collect();
     actions.insert(0, set(&ps.name, v));
     Some(tir_core::Action::Group {
-        label: tir_core::follow_ups_label(&ps.label),
+        label: format!("Set {}", ps.label),
         actions,
     })
 }
