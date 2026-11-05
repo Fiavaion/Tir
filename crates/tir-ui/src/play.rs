@@ -22,7 +22,7 @@ use crate::viewport::{OVERLAY_FILL, ViewportPick, WalkView};
 use egui::{Key, Modifiers};
 use std::sync::Arc;
 use tir_core::NodeId;
-use tir_nodes::foliage::FOLIAGE_SCATTER;
+use tir_nodes::foliage::{FOLIAGE_SCATTER, FoliageKind};
 use tir_viewport::glam::Vec3;
 use tir_viewport::walk::{Medium, WalkCamera, WalkInput, Walker};
 use tir_viewport::{Camera, PlantBins, PlantInstance};
@@ -49,8 +49,9 @@ pub(crate) enum PlayRequest {
 /// A walk in progress.
 pub(crate) struct PlayState {
     pub(crate) walker: Walker,
-    /// The editing camera, restored on Esc.
+    /// The editing camera and height exaggeration, restored on Esc (Play walks real heights).
     saved_camera: Camera,
+    saved_exaggeration: f32,
     last_time: Option<f64>,
     /// Raw mouse motion has arrived (else the pointer is re-centred and its offset read).
     raw_seen: bool,
@@ -110,10 +111,17 @@ impl TirApp {
     }
 
     fn start_play(&mut self, ctx: &egui::Context, r: PlayRequest) {
-        let Some(ground) = self.viewport.ground(self.water_result.clone()) else {
+        if self.viewport.ground(None).is_none() {
             self.core.status = "There is no terrain to walk on yet.".into();
             return;
-        };
+        }
+        // Walking is at real heights: no exaggeration while playing.
+        let saved_exaggeration = self.viewport.settings.exaggeration;
+        self.viewport.settings.exaggeration = 1.0;
+        let ground = self
+            .viewport
+            .ground(self.water_result.clone())
+            .expect("checked above");
         let size = ground.size();
         let cam = self.viewport.camera.clone();
         let (x, z) = match r {
@@ -134,6 +142,7 @@ impl TirApp {
         self.play = Some(PlayState {
             walker,
             saved_camera: cam,
+            saved_exaggeration,
             last_time: None,
             raw_seen: false,
             ground_key: self.viewport.ground_key(),
@@ -150,6 +159,7 @@ impl TirApp {
         grab_cursor(ctx, false);
         self.viewport.walk = None;
         self.viewport.camera = st.saved_camera;
+        self.viewport.settings.exaggeration = st.saved_exaggeration;
         self.viewport.dirty = true;
         self.core.status = "Back to editing.".into();
     }
@@ -366,13 +376,35 @@ fn let_go_of_focus(ctx: &egui::Context) {
 }
 
 /// Foliage for the viewport and Play: the instances of the Foliage Scatter that goes with the
-/// shown terrain, scattered and binned on a background job whenever the project changes.
+/// shown terrain, scattered and binned on a background job. It scatters again only when the
+/// scatter's own cook key changes (its settings, or anything upstream of it): editing an
+/// unrelated node leaves the plants as they are. The old plants stay shown while new ones are
+/// worked out.
 #[derive(Default)]
 pub(crate) struct FoliageFeed {
-    /// What the job running (or the bins shown) were made for: scatter node, cook rev, res.
+    /// What the bins (or the job running) were made for: scatter node, its cook key, res.
     key: Option<(NodeId, u64, u32)>,
+    /// The cook key last worked out, and for which scatter, project revision and res (keys
+    /// are worked out again only when the project changes).
+    checked: Option<((NodeId, u64, u32), u64)>,
     job: Option<Job<Result<Arc<PlantBins>, String>>>,
     pub(crate) bins: Option<Arc<PlantBins>>,
+    /// Scatters started (tests count them).
+    pub(crate) runs: u32,
+}
+
+/// The placeholder shape (`tir_viewport::PLANT_SHAPES` row) for a slot holding `kind`: the
+/// kind's own shape, or the slot's default kind's for a custom or unknown layer.
+pub(crate) fn plant_shape(kind: Option<FoliageKind>, slot: u32) -> u32 {
+    match kind {
+        Some(FoliageKind::Conifer) => 0,
+        Some(FoliageKind::Broadleaf) => 1,
+        Some(FoliageKind::Shrubs) => 2,
+        Some(FoliageKind::Grass) => 3,
+        Some(FoliageKind::Flowers) => 4,
+        Some(FoliageKind::Rocks) => 5,
+        Some(FoliageKind::Custom) | None => slot.min(tir_viewport::PLANT_LAYERS as u32 - 1),
+    }
 }
 
 impl TirApp {
@@ -398,12 +430,44 @@ impl TirApp {
         on_viewed.or_else(|| (self.playing() && scatters.len() == 1).then(|| scatters[0]))
     }
 
+    /// The cook key of scatter `node` at `res`: it changes exactly when the scatter would
+    /// place different plants (its settings or anything upstream changed).
+    fn scatter_key(&mut self, node: NodeId, res: u32) -> u64 {
+        let rev = (node, self.core.cook_rev, res);
+        if let Some((r, key)) = self.foliage.checked
+            && r == rev
+        {
+            return key;
+        }
+        let target = tir_core::CookTarget::square(res, self.core.project.meta.extent);
+        let key = self
+            .engine
+            .keys(
+                self.core.graph(),
+                node,
+                &target,
+                self.core.project.dir.as_deref(),
+            )
+            .get(&node)
+            .copied()
+            .unwrap_or(0);
+        self.foliage.checked = Some((rev, key));
+        key
+    }
+
+    /// A scatter is being worked out.
+    #[cfg(test)]
+    pub(crate) fn foliage_busy(&self) -> bool {
+        self.foliage.job.is_some()
+    }
+
     /// Keep the viewport's foliage in step with the project, off the UI thread.
     pub(crate) fn foliage_frame(&mut self, ctx: &egui::Context) {
-        let wanted = (self.viewport.settings.show_foliage || self.playing())
+        let source = (self.viewport.settings.show_foliage || self.playing())
             .then(|| self.foliage_source())
-            .flatten()
-            .map(|s| (s, self.core.cook_rev, self.cook_res()));
+            .flatten();
+        let res = self.cook_res();
+        let wanted = source.map(|s| (s, self.scatter_key(s, res), res));
         let feed = &mut self.foliage;
         if wanted != feed.key
             && let Some(j) = feed.job.take()
@@ -415,12 +479,14 @@ impl TirApp {
             feed.bins = None;
         } else if let Some((node, _, res)) = wanted.filter(|_| wanted != feed.key) {
             feed.key = wanted;
+            feed.runs += 1;
             let graph = self.core.graph().clone();
             let engine = self.engine.clone();
             let extent = self.core.project.meta.extent;
             let dir = self.core.project.dir.clone();
             let ctx = ctx.clone();
             feed.job = Some(Job::spawn("tir-foliage", move |cancel| {
+                let kinds = tir_cli::foliage::slot_kinds(&graph, node);
                 let r = tir_cli::foliage::scatter_instances(
                     &graph,
                     &engine,
@@ -438,7 +504,10 @@ impl TirApp {
                             y_m: i.y_m,
                             yaw_deg: i.yaw_deg,
                             scale: i.scale,
-                            layer: i.layer,
+                            layer: plant_shape(
+                                kinds.get(i.layer as usize).copied().flatten(),
+                                i.layer,
+                            ),
                         })
                         .collect();
                     Arc::new(PlantBins::new(&plants, extent.origin_m, extent.size_m))

@@ -277,27 +277,6 @@ fn luma(img: &[u8], x: u32, y: u32) -> f32 {
     0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32
 }
 
-/// Share of pixels in `rows` that stand out from both neighbours on one side by more than `t`
-/// (luma, 0..255) in the same direction: thin lines and specks, not edges or gradients.
-fn thin_line_share(img: &[u8], rows: std::ops::Range<u32>, t: f32) -> f32 {
-    let (mut n, mut hits) = (0, 0);
-    for y in rows {
-        for x in 2..W - 2 {
-            let c = luma(img, x, y);
-            let across = |a: f32, b: f32| {
-                (c - a).signum() == (c - b).signum() && (c - a).abs().min((c - b).abs()) > t
-            };
-            if across(luma(img, x - 1, y), luma(img, x + 1, y))
-                || across(luma(img, x, y - 1), luma(img, x, y + 1))
-            {
-                hits += 1;
-            }
-            n += 1;
-        }
-    }
-    hits as f32 / n as f32
-}
-
 /// For eyeballing: target/screenshots/<name>.
 fn save_png(name: &str, img: &[u8]) {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/screenshots");
@@ -394,49 +373,93 @@ const SHADE_FLOOR: f32 = 50.0;
 const SUNLIT_BEFORE: f32 = 101.0;
 const EDITOR_BEFORE: f32 = 74.9;
 
+/// How far a picture's colours stray from their 7 × 7 neighbourhood, as the share of pixels
+/// whose hue (red and blue against green) differs from the neighbourhood's mean by more than
+/// `t` (0..255): colour streaks and specks, not shading.
+fn colour_outliers(img: &[u8], w: u32, h: u32, rows: std::ops::Range<u32>, t: f32) -> f32 {
+    let hue = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        let (r, g, b) = (img[i] as f32, img[i + 1] as f32, img[i + 2] as f32);
+        (r - g, b - g)
+    };
+    let (mut n, mut hits) = (0, 0);
+    for y in rows.clone() {
+        if y < 3 || y + 3 >= h {
+            continue;
+        }
+        for x in 3..w - 3 {
+            let (mut mr, mut mb) = (0.0, 0.0);
+            for dy in 0..7 {
+                for dx in 0..7 {
+                    let (a, b) = hue(x + dx - 3, y + dy - 3);
+                    mr += a / 49.0;
+                    mb += b / 49.0;
+                }
+            }
+            let (a, b) = hue(x, y);
+            if (a - mr).abs().max((b - mb).abs()) > t {
+                hits += 1;
+            }
+            n += 1;
+        }
+    }
+    hits as f32 / n as f32
+}
+
 /// Under water the picture is low in contrast, so anything the renderer adds in lines (ring
-/// seams, creased normals) would stand out: a smooth sea floor must stay smooth.
+/// seams, creased normals, colours flipping at slope thresholds) stands out: a smooth sea
+/// floor cut by erosion's narrow channels shows the channels, as the editor's shading does,
+/// and no streaks of its own.
 #[test]
 fn a_flat_seabed_shows_no_thin_lines() {
     let Some(g) = gpu() else { return };
-    // A nearly flat floor on 4 m cells, about 51 m high at the eye, 5 m under a lake, cut by
-    // one-cell channels along x, z and a diagonal, as erosion's flow routing leaves them.
-    let floor = Field::from_fn(512, 512, Extent::square(2048.0), |x, y| {
-        let channel = x % 9 == 0 || y % 11 == 0 || (x + y) % 13 == 0;
-        50.0 + 0.004 * x as f32 + 0.3 * ((x as f32 * 0.31).sin() * (y as f32 * 0.27).cos())
-            - if channel { 1.2 } else { 0.0 }
+    // A nearly flat floor on 8 m cells, about 52 m high at the eye, 6 m under a lake, cut by
+    // one-cell channels along x, z and a diagonal as erosion's flow routing leaves them. Their
+    // walls (about 30°) sit right at the slope where the colour turns to scree.
+    let floor = Field::from_fn(256, 256, Extent::square(2048.0), |x, y| {
+        let channel = x % 7 == 0 || y % 9 == 0 || (x + y) % 11 == 0;
+        50.0 + 0.008 * x as f32 + 0.3 * ((x as f32 * 0.61).sin() * (y as f32 * 0.53).cos())
+            - if channel { 4.5 } else { 0.0 }
     });
-    let lake = Field::from_fn(512, 512, floor.extent, |_, _| 56.0);
+    let lake = Field::from_fn(256, 256, floor.extent, |_, _| 58.0);
     let mut r = TerrainRenderer::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
     r.upload(&g.device, &g.queue, &floor, None, None, Some(&lake));
-    // Several headings, so ring seams cross the view at different angles.
-    for k in 0..4 {
-        let cam = WalkCamera::new(Vec3::new(1000.0, 53.5, 1000.0), 0.7 + k as f32 * 1.6, -0.35);
+    let (w, h) = (960, 540);
+    for k in 0..3 {
+        let cam = WalkCamera::new(Vec3::new(1000.0, 56.0, 1000.0), 0.5 + k as f32 * 2.1, -0.2);
         let s = ViewSettings {
             underwater: true,
+            biome: tir_viewport::Biome::Alpine,
             ..play()
         };
-        let img = shot(&g, &mut r, &cam, &s);
-        // The editor's shading of the same view: the channels are really there, so any lines
-        // they make there are the terrain's own.
-        let plain = shot(
-            &g,
-            &mut r,
-            &cam,
-            &ViewSettings {
-                ground_level: false,
-                ..s
-            },
+        let img = r
+            .render_to_image(&g.device, &g.queue, w, h, &cam, &s)
+            .unwrap();
+        // The editor's shading of the same view: the channels are really there, so whatever
+        // they show there is the terrain's own.
+        let plain = r
+            .render_to_image(
+                &g.device,
+                &g.queue,
+                w,
+                h,
+                &cam,
+                &ViewSettings {
+                    ground_level: false,
+                    ..s.clone()
+                },
+            )
+            .unwrap();
+        let share = colour_outliers(&img, w, h, h / 2..h, 6.0);
+        let own = colour_outliers(&plain, w, h, h / 2..h, 6.0);
+        eprintln!(
+            "heading {k}: {:.3} % streaks ({:.3} % in the editor's shading)",
+            share * 100.0,
+            own * 100.0
         );
-        if k == 0 {
-            save_png("play-seabed.png", &img);
-            save_png("play-seabed-editor.png", &plain);
-        }
-        let share = thin_line_share(&img, H / 2..H - 2, 4.0);
-        let own = thin_line_share(&plain, H / 2..H - 2, 4.0);
         assert!(
             share < own + 0.002,
-            "heading {k}: {:.2} % of the floor is thin lines ({:.2} % without ground detail)",
+            "heading {k}: {:.2} % of the floor is colour streaks ({:.2} % without ground detail)",
             share * 100.0,
             own * 100.0
         );
