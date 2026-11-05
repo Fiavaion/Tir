@@ -695,3 +695,50 @@ fn a_drag_of_a_setting_with_follow_ups_is_one_undo_step() {
         "back to the defaults in one undo"
     );
 }
+
+#[test]
+fn a_dropped_picture_adds_image_in_with_its_file_as_one_undo_step() {
+    let Some((_one, mut app)) = app() else {
+        return;
+    };
+    let ctx = ctx();
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let picture = outside.path().join("my stencil.png");
+    std::fs::write(&picture, b"not really a png").unwrap();
+    app.core.project.dir = Some(project.path().to_path_buf());
+    let nodes = |app: &crate::TirApp| app.core.graph().nodes.len();
+    let before = nodes(&app);
+    let depth = app.core.project.history.undo_depth();
+    assert!(start_copy_new(
+        &mut app,
+        "image_in",
+        [0.0, 0.0],
+        "path",
+        picture
+    ));
+    let mut added = None;
+    for _ in 0..200 {
+        frame(&mut app, &ctx, vec![]);
+        added = app
+            .core
+            .graph()
+            .nodes
+            .values()
+            .find(|n| n.type_id == "image_in")
+            .map(|n| n.id);
+        if added.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let id = added.expect("the node is added once the file is in");
+    assert_eq!(
+        value(&app, id, "path"),
+        ParamValue::Text("assets/my-stencil.png".into())
+    );
+    assert_eq!(app.core.selected, Some(id));
+    assert_eq!(app.core.project.history.undo_depth(), depth + 1);
+    app.core.undo();
+    assert_eq!(nodes(&app), before, "one step takes it all back");
+}

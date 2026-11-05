@@ -745,17 +745,26 @@ fn a_frozen_paint_mask_refuses_a_stroke_as_it_starts() {
 }
 
 #[test]
-fn the_brush_is_an_advanced_tool() {
-    for (mode, on) in [
+fn selecting_takes_up_the_brush_in_advanced_and_an_explicit_paint_entry_in_every_mode() {
+    for (mode, on_select) in [
         (Mode::Learning, false),
         (Mode::Standard, false),
         (Mode::Advanced, true),
     ] {
         let (mut core, node, _, _) = setup(mode);
-        assert_eq!(brush_node(&core).is_some(), on, "{mode:?}");
+        assert_eq!(brush_node(&core).is_some(), on_select, "{mode:?}");
+        // Paint this… works in every mode and leaves the mode alone.
+        start(&mut core, &mut PaintState::default(), node);
+        assert_eq!(brush_node(&core), Some(node), "{mode:?}");
+        assert_eq!(core.mode, mode);
         core.selected = None;
         assert_eq!(brush_node(&core), None, "only while it is selected");
+        // Selecting something else ends the entry; coming back needs Paint again outside
+        // Advanced.
+        let mut palette = crate::palette::PaletteState::default();
+        crate::palette::follow(&mut core, &mut palette);
         core.selected = Some(node);
+        assert_eq!(brush_node(&core).is_some(), on_select, "{mode:?}");
     }
 }
 
@@ -899,7 +908,7 @@ fn esc_with_no_stroke_under_way_puts_the_brush_away() {
 }
 
 #[test]
-fn paint_this_selects_the_mask_and_switches_to_the_brush_mode() {
+fn paint_this_selects_the_mask_and_takes_up_the_brush_in_every_mode() {
     for mode in [Mode::Learning, Mode::Standard, Mode::Advanced] {
         let (mut core, node, _, _) = setup(mode);
         core.selected = None;
@@ -908,15 +917,10 @@ fn paint_this_selects_the_mask_and_switches_to_the_brush_mode() {
             ..Default::default()
         };
         start(&mut core, &mut state, node);
-        assert_eq!(core.mode, Mode::Advanced, "{mode:?}");
+        assert_eq!(core.mode, mode, "the mode is left alone");
         assert_eq!(brush_node(&core), Some(node), "{mode:?}");
         assert_eq!(state.tool, StrokeMode::Paint);
-        assert_eq!(
-            core.status.starts_with("Switched to Advanced"),
-            mode != Mode::Advanced,
-            "{}",
-            core.status
-        );
+        assert!(core.status.starts_with("Painting"), "{}", core.status);
         assert!(!core.is_dirty(), "no undo step, nothing unsaved");
         // Another kind of node is left alone.
         let plane = *core.project.graph.nodes.keys().next().unwrap();

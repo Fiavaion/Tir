@@ -170,6 +170,10 @@ pub(crate) fn follow(core: &mut Core, state: &mut PaletteState) {
     if core.tool_put_away.is_some() && core.tool_put_away != core.selected {
         core.tool_put_away = None;
     }
+    // An explicit Paint entry lasts only while its Paint Mask stays selected.
+    if core.brush_entered.is_some() && core.brush_entered != core.selected {
+        core.brush_entered = None;
+    }
     if let Some(n) = paint_ui::brush_node(core) {
         state.last_paint = Some(n);
     }

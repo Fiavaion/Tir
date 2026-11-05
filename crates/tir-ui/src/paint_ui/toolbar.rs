@@ -73,7 +73,8 @@ pub(crate) fn toolbar_overlay(
     overlay_panel(ui, rect, |ui| toolbar(ui, state, core, node));
 }
 
-/// Over the viewport, when a Paint Mask is selected in a mode without the brush: how to get it.
+/// Over the viewport, when a Paint Mask is selected outside Advanced mode without its brush:
+/// how to take it up.
 pub(crate) fn standard_hint(ui: &mut egui::Ui, core: &Core, rect: Rect) {
     let selected = core
         .selected
@@ -81,7 +82,7 @@ pub(crate) fn standard_hint(ui: &mut egui::Ui, core: &Core, rect: Rect) {
         .is_some_and(|n| n.type_id == PAINT_MASK);
     if selected && !crate::tool_ui::tools_allowed(core.mode) && core.replay.is_none() {
         overlay_panel(ui, rect, |ui| {
-            ui.label(PAINT_IN_ADVANCED);
+            ui.label(PAINT_HOW);
         });
     }
 }

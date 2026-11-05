@@ -1,6 +1,7 @@
-//! Pictures dropped on the window: the first becomes a new Image In node, wired to nothing,
-//! with the file copied into the project's `assets` folder on a worker (the same way the
-//! details panel's file chooser brings one in).
+//! Pictures dropped on the window: the first becomes a new Image In node, wired to nothing.
+//! The file is copied into the project's `assets` folder on a worker (the same way the details
+//! panel's file chooser brings one in), and the node is added with it set once the copy is
+//! done, as one undo step.
 
 use crate::TirApp;
 use std::path::{Path, PathBuf};
@@ -71,20 +72,15 @@ impl TirApp {
             return;
         }
         let pos = beside_graph(&self.core.project.graph);
-        let Some(id) = self.core.add_node("image_in", pos) else {
-            return;
-        };
-        if crate::details::start_copy(self, id, "path", first.clone()) {
+        if crate::details::start_copy_new(self, "image_in", pos, "path", first.clone()) {
             let name = first
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             let left = pics.len() - 1 + others;
             self.core.status = if left > 0 {
-                format!(
-                    "Added Image In for {name} (one file at a time; {left} more left out). Wire its Height or Mask into the graph."
-                )
+                format!("Bringing in {name} (one file at a time; {left} more left out)…")
             } else {
-                format!("Added Image In for {name}. Wire its Height or Mask into the graph.")
+                format!("Bringing in {name}…")
             };
         }
     }

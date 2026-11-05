@@ -32,13 +32,14 @@ use tir_core::{
 use tir_nodes::paint::{PAINT_MASK, StrokeSession, layer_colour};
 use tir_viewport::{Camera, Surface, glam::Vec3};
 
-/// The Paint Mask node whose brush is active: the selected node, when it is one, in Advanced
-/// mode and outside Replay, unless the palette's Select tool put the brush away.
+/// The Paint Mask node whose brush is active: the selected node, when it is one, outside
+/// Replay, unless the brush was put away (Select, Done or Esc). In Advanced mode selecting it
+/// is enough; in the other modes its brush is taken up by an explicit Paint entry ([`start`]).
 pub(crate) fn brush_node(core: &Core) -> Option<NodeId> {
     let id = core.selected?;
     let n = core.project.graph.nodes.get(&id)?;
     (n.type_id == PAINT_MASK
-        && crate::tool_ui::tools_allowed(core.mode)
+        && (crate::tool_ui::tools_allowed(core.mode) || core.brush_entered == Some(id))
         && core.replay.is_none()
         && core.tool_put_away != Some(id))
     .then_some(id)
@@ -51,8 +52,8 @@ pub(crate) const SLIDER_MAX_RADIUS_M: f32 = 2000.0;
 pub(crate) const MASK_COOKING: &str = "The mask is still cooking: paint again in a moment.";
 
 /// Take up Paint Mask `id`'s brush: select it, bring the brush back if it was put away, and
-/// start on Paint. The brush is an Advanced tool, so another mode switches to Advanced (and
-/// the status line says so). Nothing happens for another kind of node or in Replay.
+/// start on Paint. Works in every mode and leaves the mode alone. Nothing happens for another
+/// kind of node or in Replay.
 pub(crate) fn start(core: &mut Core, paint: &mut PaintState, id: NodeId) {
     let is_mask = core
         .project
@@ -63,22 +64,14 @@ pub(crate) fn start(core: &mut Core, paint: &mut PaintState, id: NodeId) {
     if !is_mask || core.replay.is_some() {
         return;
     }
-    let switched = !crate::tool_ui::tools_allowed(core.mode);
-    if switched {
-        core.set_mode(crate::Mode::Advanced);
-    }
     core.selected = Some(id);
     core.tool_put_away = None;
+    core.brush_entered = Some(id);
     paint.tool = StrokeMode::Paint;
     paint.confirm_clear = false;
     let name = crate::palette::node_name(core, id);
     core.status = format!(
-        "{}Painting {name}: drag on the terrain. Hold Shift to erase, [ and ] change the size, Esc stops.",
-        if switched {
-            "Switched to Advanced mode, where the brush is. "
-        } else {
-            ""
-        }
+        "Painting {name}: drag on the terrain. Hold Shift to erase, [ and ] change the size, Esc stops."
     );
 }
 
@@ -115,9 +108,8 @@ pub(crate) fn clear_strokes(core: &mut Core, id: NodeId) {
     core.status = "Cleared the painted layer. Undo brings it back.".into();
 }
 
-/// Shown when a Paint Mask is selected in a mode without the brush.
-pub(crate) const PAINT_IN_ADVANCED: &str =
-    crate::tool_ui::needs_advanced!("paint this mask in the viewport");
+/// Shown when a Paint Mask is selected and its brush is not taken up.
+pub(crate) const PAINT_HOW: &str = "To paint this mask, click Paint in its settings or right-click it \u{25b8} Paint this\u{2026}.";
 
 /// The colour that tells node `id`'s layer apart: its brush ring and Outliner swatch (0..1).
 pub(crate) fn overlay_colour(graph: &Graph, id: NodeId) -> [f32; 3] {

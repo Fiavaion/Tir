@@ -17,6 +17,9 @@ pub struct Core {
     /// The palette's Select tool was chosen while this Paint Mask or Path was selected: its
     /// brush or path editor is put away until another tool is chosen or another node selected.
     pub(crate) tool_put_away: Option<NodeId>,
+    /// The Paint Mask whose brush was taken up by an explicit Paint entry (the node menu or
+    /// the details panel): its brush works in every mode while it stays selected.
+    pub(crate) brush_entered: Option<NodeId>,
     pub solo: Option<NodeId>,
     /// A node a lesson points at ("Show me the node"); stays until something replaces it.
     pub highlight: Option<NodeId>,
@@ -230,6 +233,7 @@ impl Core {
             registry,
             selected: None,
             tool_put_away: None,
+            brush_entered: None,
             solo: None,
             highlight: None,
             hovered: None,
@@ -637,6 +641,7 @@ impl Core {
         self.project = p;
         self.selected = None;
         self.tool_put_away = None;
+        self.brush_entered = None;
         self.solo = None;
         self.highlight = None;
         self.hovered = None;
