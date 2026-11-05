@@ -23,3 +23,7 @@ $RECYCLE.BIN/
 
 # Local secrets (Spark gateway key etc.); see .env.example
 .env
+
+# Unreal plugin build output
+/unreal/*/Binaries/
+/unreal/*/Intermediate/

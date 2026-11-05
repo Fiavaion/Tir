@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) Tír contributors.
+//
+// One push onto a landscape, and one pull from it: the C++ port of tir_import.do_import and
+// tir_bridge.export_landscape. The height goes onto a LandscapeTexturePatch on its own edit layer, the paint
+// layers become weight patches on the same patch, and the assets live under /Game/Tir exactly where the Python
+// bridge puts them. The landscape material and drawn paths are made by Tír's own tir_import.py through
+// tir_plugin_glue.py, so their assets are the ones the Python bridge makes.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Dom/JsonObject.h"
+#include "TirBridgeProtocol.h"
+
+class ALandscape;
+
+namespace TirBridge
+{
+	/** What do_import returns. */
+	struct FImportResult
+	{
+		bool bOk = false;
+		FString Message;
+		TArray<FString> Warnings;
+		TArray<FString> Layers;
+		TArray<FString> PaintLayers;
+		TArray<FString> Splines;
+		FString Landscape;
+		/** The push's "Size in Unreal" (1 at real size), for the landscape's size tags. */
+		double SizeInUnreal = 1.0;
+	};
+
+	struct FImportOptions
+	{
+		FString Sidecar;
+		/** The layer folder (it holds tir_import.py for the material and spline steps). */
+		FString LayerFolder;
+		bool bFit = false;
+		/** The manifest's `landscape`, or empty. */
+		FString LandscapeName;
+		bool bSaveAssets = true;
+	};
+
+	FImportResult ImportPush(const FImportOptions& Options, FRunLog& Log);
+
+	/**
+	 * The landscape for a push or pull (tir_import.select_landscape): the one named (actor name or label), else the
+	 * level's only one, else the first with a warning. Null with OutError when there is none or none by that name.
+	 */
+	ALandscape* SelectLandscape(const FString& Name, TArray<FString>& OutWarnings, FString& OutError, FRunLog& Log);
+
+	/** Replace the landscape's size tags with `SizeInUnreal` and its scale now (tir_bridge.record_size_in_unreal). */
+	void RecordSizeInUnreal(ALandscape* Land, double SizeInUnreal);
+
+	/** Answer a pull request (tir_bridge.export_landscape): files into <Folder>/pull/, the pull-ack object back. */
+	TSharedRef<FJsonObject> ExportLandscape(const FString& Folder, const TSharedRef<FJsonObject>& Request, FRunLog& Log);
+
+	/** Edit layer names of the landscape, bottom to top. */
+	TArray<FString> EditLayerNames(const ALandscape* Land);
+}

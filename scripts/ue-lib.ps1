@@ -35,9 +35,12 @@ function Remove-Safe([string[]]$Paths) {
 
 # One headless editor run of a probe script, stopped after 15 minutes. The crash reporter is off
 # (bSendUnattendedBugReports=False) so a crash opens no window. Output goes to $Log.
-function Invoke-Ue([string]$Script, [string]$Log) {
+# -Project: another copy of the probe project (default the probe itself). -Ticking: run the script with
+# -ExecCmds="py ..." so the editor keeps ticking and the script quits it itself. -Extra: more editor arguments.
+function Invoke-Ue([string]$Script, [string]$Log, [string]$Project = "$Spike\TirProbe.uproject", [switch]$Ticking, [string[]]$Extra = @()) {
     $noCrc = '-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False'
-    $ueArgs = @("$Spike\TirProbe.uproject", "-ExecutePythonScript=$Spike\$Script", $noCrc, '-unattended', '-nopause', '-nosplash', '-stdout', '-FullStdOutLogOutput')
+    $exec = if ($Ticking) { "-ExecCmds=`"py $Spike\$Script`"" } else { "-ExecutePythonScript=$Spike\$Script" }
+    $ueArgs = @("`"$Project`"", $exec, $noCrc, '-unattended', '-nopause', '-nosplash', '-stdout', '-FullStdOutLogOutput') + $Extra
     $p = Start-Process -FilePath $script:UePath -ArgumentList $ueArgs -RedirectStandardOutput $Log -RedirectStandardError "$Log.err" -PassThru -WindowStyle Hidden
     if (-not $p.WaitForExit(900000)) {
         # Only the editor this script started.

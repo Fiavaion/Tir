@@ -305,6 +305,25 @@ check("negative pull clamped", info["ok"] and info["res"] == 2)
 info = b.export_landscape(folder, {"seq": 42, "res": "big"})
 check("non-numeric pull refused", not info["ok"] and "res" in info["message"])
 
+# 13. The editor plugin's flag (tir-plugin.json at the bridge root) makes the tick polling stand aside while fresh.
+import time as _time
+layer = os.path.join(folder, "Tir")
+os.makedirs(layer)
+root_flag = os.path.join(folder, b.PLUGIN_FLAG)
+folder_was, folder = folder, layer
+check("no flag: the script polls", not b.plugin_active(folder))
+with open(root_flag, "w") as fh:
+    json.dump({"plugin": "TirBridge", "active": True, "pid": 1, "time": int(_time.time())}, fh)
+check("fresh active flag at the root: the script stands aside", b.plugin_active(folder))
+with open(root_flag, "w") as fh:
+    json.dump({"plugin": "TirBridge", "active": True, "pid": 1, "time": int(_time.time()) - 60}, fh)
+check("stale flag ignored", not b.plugin_active(folder))
+with open(root_flag, "w") as fh:
+    json.dump({"plugin": "TirBridge", "active": False, "pid": 1, "time": int(_time.time())}, fh)
+check("inactive flag (Use Python bridge instead) ignored", not b.plugin_active(folder))
+os.remove(root_flag)
+folder = folder_was
+
 shutil.rmtree(folder)
 print(json.dumps(checks, indent=1))
 failed = [k for k, v in checks.items() if not v]
