@@ -266,7 +266,8 @@ impl TirApp {
 
     /// The unsaved work of the project being left behind is not wanted: drop its copy.
     fn leave_project(&mut self, now: f64) {
-        recovery::clear_later(self.core.project.dir.clone());
+        let running = self.autosave.take_running();
+        let _ = recovery::clear_later(self.core.project.dir.clone(), running);
         self.autosave.reset(now);
     }
 
@@ -479,7 +480,10 @@ impl TirApp {
                 self.confirm = Some(Pending::Close);
             }
             // Nothing unsaved: any recovery copy is out of date.
-            _ => recovery::clear_later(self.core.project.dir.clone()),
+            _ => {
+                let running = self.autosave.take_running();
+                let _ = recovery::clear_later(self.core.project.dir.clone(), running);
+            }
         }
     }
 
@@ -548,8 +552,11 @@ impl TirApp {
         });
         if recover {
             self.recover();
-        } else if discard || modal.should_close() {
+        } else if discard {
             self.discard_recovery();
+        } else if modal.should_close() {
+            // Esc or a click beside the question: ask again next time, keep the copy.
+            self.recovery_offer = None;
         }
     }
 
@@ -557,7 +564,9 @@ impl TirApp {
     /// project's), whichever project is open.
     pub(crate) fn discard_recovery(&mut self) {
         if let Some(found) = self.recovery_offer.take() {
-            recovery::clear_later(found.belongs);
+            // A copy of the open project may still be being written: wait for it first.
+            let running = self.autosave.take_running();
+            let _ = recovery::clear_later(found.belongs, running);
         }
     }
 
@@ -875,5 +884,49 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(app.recovery_offer.is_none());
+    }
+
+    /// Reviewer's probe: Esc (or a click beside it) on "Recover unsaved changes?" used to
+    /// delete the copy for good. Dismissing it means "ask me later": the copy stays.
+    #[test]
+    fn dismissing_the_recovery_offer_keeps_the_copy() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("kept.tir");
+        Project::new("Kept").save(&dir).unwrap();
+        recovery::write(Project::new("Kept"), Some(&dir)).unwrap();
+        app.recovery_offer = Some(recovery::Found {
+            project: Project::new("Kept"),
+            written: std::time::SystemTime::now(),
+            belongs: Some(dir.clone()),
+        });
+        let ctx = egui::Context::default();
+        let esc = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        for events in [vec![], vec![esc], vec![]] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.recovery_modal(&ui.ctx().clone()),
+            );
+            out.textures_delta.clear();
+        }
+        assert!(app.recovery_offer.is_none(), "the question is put away");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            recovery::recovery_dir(Some(&dir))
+                .join("project.toml")
+                .is_file(),
+            "the copy is kept to offer next time"
+        );
     }
 }

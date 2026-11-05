@@ -11,6 +11,47 @@ use tir_project::Project;
 /// so the lesson can tell its step from the student's.
 pub(crate) const LESSON_STEP: &str = "Lesson step";
 
+/// A lesson's own change and where it stands in the history. Told apart with
+/// [`tir_core::History::steps_started`] and the project's revision, which keep counting past
+/// the undo cap (the undo depth does not), and found again by the step itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    /// The undo step as applied.
+    action: Action,
+    /// `Core::revision` right after it: anything since moves it.
+    revision: u64,
+}
+
+/// Why a lesson step cannot take its change back while Replay is on.
+pub(crate) const REPLAY_ON: &str =
+    "Exit Replay first: this takes the lesson's change back, and undo is off during Replay.";
+
+/// Why a Wire step cannot put the wires back.
+pub(crate) const OUT_OF_REACH: &str = "The wires cannot be put back: Start was undone, or more \
+     changes were made since than undo keeps. Use Edit > Undo, or open the lesson again.";
+
+/// Undo every step from the newest back to and including the lesson's change `c`. Nothing is
+/// undone when `c` is no longer within undo's reach, and it stops, saying why, as soon as an
+/// undo changes nothing (so it can never spin).
+fn undo_through(core: &mut Core, c: &Change) -> Result<(), String> {
+    let n = core
+        .project
+        .history
+        .undos_back_to(|a| *a == c.action)
+        .ok_or_else(|| OUT_OF_REACH.to_string())?;
+    for _ in 0..n {
+        let before = core.revision;
+        core.undo();
+        if core.revision == before {
+            return Err(format!(
+                "Only part of the change could be taken back. {}",
+                core.status
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct LearnState {
     pub visible: bool,
@@ -23,9 +64,9 @@ pub struct LearnState {
     pub wire_reference: Option<std::sync::Arc<tir_core::Field>>,
     pub wire_started: bool,
     pub dismissed: bool,
-    /// The undo depth right after the step's own change (Predict's action, Wire's Start) was
-    /// applied: that change is one undo step tagged [`LESSON_STEP`] sitting at this depth.
-    pub change: Option<usize>,
+    /// The step's own change (Predict's action, Wire's Start), one undo step tagged
+    /// [`LESSON_STEP`], and where it stands.
+    pub change: Option<Change>,
     /// Whether the Modify step on screen is satisfied, with the project revision, lesson and
     /// step it was worked out for (the check walks a copy of the graph, so not every frame).
     pass_cache: Option<(u64, usize, usize, bool)>,
@@ -58,44 +99,56 @@ impl LearnState {
         if actions.is_empty() {
             return false;
         }
-        let before = core.project.history.undo_depth();
-        core.apply(Action::Group {
+        let before = core.project.history.steps_started();
+        let action = Action::Group {
             label: LESSON_STEP.into(),
             actions,
+        };
+        core.apply(action.clone());
+        let applied = core.project.history.steps_started() > before;
+        self.change = applied.then_some(Change {
+            action,
+            revision: core.revision,
         });
-        let depth = core.project.history.undo_depth();
-        self.change = (depth > before).then_some(depth);
-        self.change.is_some()
+        applied
     }
 
-    /// The step's change is still the newest undo step, so one undo takes back exactly it.
+    /// The step's change is still the newest undo step (nothing has happened since), so one
+    /// undo takes back exactly it.
     fn change_on_top(&self, core: &Core) -> bool {
-        let h = &core.project.history;
-        self.change == Some(h.undo_depth()) && h.undo_label().as_deref() == Some(LESSON_STEP)
+        self.change
+            .as_ref()
+            .is_some_and(|c| c.revision == core.revision)
+            && core.project.history.undo_label().as_deref() == Some(LESSON_STEP)
     }
 
     /// Take back the step's change. With `through_later_edits` (Wire: the student gives up or
     /// leaves) everything done since it was applied goes too, so the graph is as it was before
     /// Start; otherwise only a change that is still the newest step is undone. The step is then
-    /// ready to be done again.
-    fn revert(&mut self, core: &mut Core, through_later_edits: bool) {
-        if let Some(depth) = self.change {
+    /// ready to be done again. `Err` says why nothing was taken back (Replay is on, or the
+    /// change is out of undo's reach); the step then stays as it is.
+    fn revert(&mut self, core: &mut Core, through_later_edits: bool) -> Result<(), String> {
+        if let Some(c) = self.change.clone() {
+            let needs_undo = through_later_edits || self.change_on_top(core);
+            if needs_undo && core.replay.is_some() {
+                return Err(REPLAY_ON.into());
+            }
             if through_later_edits {
-                while core.project.history.undo_depth() >= depth {
-                    core.undo();
-                }
+                undo_through(core, &c)?;
             } else if self.change_on_top(core) {
                 core.undo();
             }
         }
         self.reset_step();
+        Ok(())
     }
 
     /// Leave the step on screen for another: its change is taken back first, so the graph is
-    /// never left altered and the next visit does not apply it twice.
-    fn leave_step(&mut self, core: &mut Core) {
+    /// never left altered and the next visit does not apply it twice. `Err` (with the reason)
+    /// when it cannot be, and the step stays on screen.
+    fn leave_step(&mut self, core: &mut Core) -> Result<(), String> {
         let through = self.wire_started;
-        self.revert(core, through);
+        self.revert(core, through)
     }
 
     /// Wire's Start: remove every wire as one undo step tagged [`LESSON_STEP`]. False when there
@@ -185,9 +238,13 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
             }
         });
     if lesson_idx != app.learn.lesson {
-        app.learn.leave_step(&mut app.core);
-        app.learn.lesson = lesson_idx;
-        app.learn.step = 0;
+        match app.learn.leave_step(&mut app.core) {
+            Ok(()) => {
+                app.learn.lesson = lesson_idx;
+                app.learn.step = 0;
+            }
+            Err(why) => app.core.status = why,
+        }
     }
     let lesson = &app.learn.lessons[app.learn.lesson].1;
     let (steps, advanced) = (lesson.steps.len(), lesson.advanced);
@@ -213,16 +270,20 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
             .on_hover_text("The previous step. A change this step made is taken back first.")
             .clicked()
         {
-            app.learn.leave_step(&mut app.core);
-            app.learn.step = step_idx - 1;
+            match app.learn.leave_step(&mut app.core) {
+                Ok(()) => app.learn.step = step_idx - 1,
+                Err(why) => app.core.status = why,
+            }
         }
         if ui
             .add_enabled(step_idx + 1 < steps, egui::Button::new("Next ▶"))
             .on_hover_text("The next step. A change this step made is taken back first.")
             .clicked()
         {
-            app.learn.leave_step(&mut app.core);
-            app.learn.step = step_idx + 1;
+            match app.learn.leave_step(&mut app.core) {
+                Ok(()) => app.learn.step = step_idx + 1,
+                Err(why) => app.core.status = why,
+            }
         }
     });
 }
@@ -279,8 +340,10 @@ fn predict_step(app: &mut TirApp, ui: &mut Ui, step: &Step) {
         let undo = ui.add_enabled(on_top, egui::Button::new("Undo the change"));
         if on_top {
             if undo.clicked() {
-                app.learn.revert(&mut app.core, false);
-                app.learn.committed = true;
+                match app.learn.revert(&mut app.core, false) {
+                    Ok(()) => app.learn.committed = true,
+                    Err(why) => app.core.status = why,
+                }
             }
         } else {
             undo.on_disabled_hover_text(
@@ -373,8 +436,9 @@ fn wire_step(app: &mut TirApp, ui: &mut Ui, step: &Step) {
         .button("Give up: restore the wires")
         .on_hover_text("Back to the graph as it was before Start; your reconnections go too.")
         .clicked()
+        && let Err(why) = app.learn.revert(&mut app.core, true)
     {
-        app.learn.revert(&mut app.core, true);
+        app.core.status = why;
     }
 }
 
@@ -467,7 +531,7 @@ mod tests {
         );
         assert!(st.change_on_top(&core));
         // Navigating away takes the change back and clears the step, so Commit cannot stack.
-        st.leave_step(&mut core);
+        st.leave_step(&mut core).unwrap();
         assert!(!core.project.graph.nodes[&id].bypass, "graph left altered");
         assert_eq!(core.project.history.undo_depth(), depth);
         assert!(!st.committed && st.change.is_none());
@@ -485,7 +549,7 @@ mod tests {
         core.apply(bypass(b));
         let depth = core.project.history.undo_depth();
         assert!(!st.change_on_top(&core));
-        st.revert(&mut core, false);
+        st.revert(&mut core, false).unwrap();
         assert!(core.project.graph.nodes[&a].bypass && core.project.graph.nodes[&b].bypass);
         assert_eq!(core.project.history.undo_depth(), depth);
         assert!(st.change.is_none());
@@ -509,7 +573,7 @@ mod tests {
             },
         });
         core.apply(bypass(c));
-        st.revert(&mut core, true);
+        st.revert(&mut core, true).unwrap();
         assert_eq!(core.project.graph.wires, wires, "wires restored");
         assert_eq!(core.project.history.undo_depth(), depth);
         assert!(!st.wire_started && st.change.is_none());
@@ -521,7 +585,7 @@ mod tests {
         let wires = core.project.graph.wires.clone();
         let mut st = LearnState::default();
         assert!(st.start_wire(&mut core, None));
-        st.leave_step(&mut core);
+        st.leave_step(&mut core).unwrap();
         assert_eq!(core.project.graph.wires, wires);
         assert!(!st.wire_started);
     }
@@ -545,5 +609,88 @@ mod tests {
             Mode::Learning,
         );
         assert!(!st.start_wire(&mut empty, None));
+    }
+
+    /// `count` notes on node `n`, each its own undo step: enough to reach the undo cap.
+    fn notes(core: &mut Core, n: NodeId, count: usize) {
+        for i in 0..count {
+            let old = core.project.graph.nodes[&n].note.clone();
+            core.apply(Action::SetNote {
+                node: n,
+                old,
+                new: format!("note {i}"),
+            });
+        }
+    }
+
+    /// Reviewer's probe: Give up (or Back, Next, another lesson) during Replay used to loop for
+    /// ever on an undo that Replay refuses. It must answer at once with the reason and leave
+    /// the step as it is.
+    #[test]
+    fn taking_a_change_back_during_replay_refuses_at_once() {
+        let (mut core, _) = wired_core();
+        let mut st = LearnState::default();
+        assert!(st.start_wire(&mut core, None));
+        core.replay = Some(crate::ReplayState {
+            pos: 0,
+            playing: false,
+            speed: 1.0,
+            last_tick: 0.0,
+            graph: tir_core::Graph::new(),
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let give_up = st.revert(&mut core, true);
+            let leave = st.leave_step(&mut core);
+            let _ = tx.send((
+                give_up,
+                leave,
+                st.wire_started,
+                core.project.graph.wires.len(),
+            ));
+        });
+        let (give_up, leave, started, wires) = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("Give up must not hang during Replay");
+        assert_eq!(give_up, Err(REPLAY_ON.to_string()));
+        assert_eq!(leave, Err(REPLAY_ON.to_string()));
+        assert!(started && wires == 0, "the step is left as it was");
+    }
+
+    /// Reviewer's probe: at the 500-step undo cap the depth stops changing, so a Predict was
+    /// reported as not applied and Give up could not put the wires back.
+    #[test]
+    fn lesson_changes_work_at_the_undo_cap() {
+        let (mut core, [a, b, c]) = wired_core();
+        notes(&mut core, c, tir_core::action::MAX_UNDO_STEPS + 5);
+        let depth = core.project.history.undo_depth();
+        assert_eq!(depth, tir_core::action::MAX_UNDO_STEPS);
+        let mut st = LearnState::default();
+        assert!(
+            st.apply_change(&mut core, vec![bypass(a)]),
+            "applied at the cap"
+        );
+        assert!(st.change_on_top(&core));
+        st.revert(&mut core, false).unwrap();
+        assert!(!core.project.graph.nodes[&a].bypass);
+        let wires = core.project.graph.wires.clone();
+        assert!(st.start_wire(&mut core, None), "started at the cap");
+        core.apply(bypass(b));
+        st.revert(&mut core, true).unwrap();
+        assert_eq!(core.project.graph.wires, wires, "the wires are back");
+        assert!(!core.project.graph.nodes[&b].bypass);
+    }
+
+    /// Start undone by the student, then Give up: nothing else is undone; it says why.
+    #[test]
+    fn give_up_after_start_was_undone_undoes_nothing_else() {
+        let (mut core, [a, ..]) = wired_core();
+        core.apply(bypass(a));
+        let mut st = LearnState::default();
+        assert!(st.start_wire(&mut core, None));
+        core.undo();
+        let before = core.project.graph.clone();
+        assert_eq!(st.revert(&mut core, true), Err(OUT_OF_REACH.to_string()));
+        assert_eq!(core.project.graph, before, "the student's own bypass stays");
     }
 }

@@ -344,7 +344,28 @@ fn check_exr_header(path: &Path) -> Result<()> {
     let meta = exr::meta::MetaData::read_from_file(path, false)
         .with_context(|| format!("reading {}", path.display()))?;
     for h in &meta.headers {
-        check_import_size(h.layer_size.width() as u32, h.layer_size.height() as u32)?;
+        let (w, hh) = (h.layer_size.width() as u32, h.layer_size.height() as u32);
+        check_import_size(w, hh)?;
+        // Every channel is read in, each sample widened to f32 (4 bytes): the whole file in
+        // memory must fit what one image of the largest size Tír imports takes.
+        let pixels = u64::from(w) * u64::from(hh);
+        let stored: u64 = h
+            .channels
+            .list
+            .iter()
+            .map(|c| c.sample_type.bytes_per_sample() as u64)
+            .sum();
+        let decoded = pixels * 4 * h.channels.list.len() as u64;
+        let limit = MAX_IMPORT_SAMPLES * 4;
+        if decoded.max(pixels * stored) > limit {
+            bail!(
+                "image is {w}x{hh} with {} channels ({} MB once read), larger than the {} MB \
+                 Tir imports",
+                h.channels.list.len(),
+                decoded >> 20,
+                limit >> 20
+            );
+        }
     }
     Ok(())
 }
@@ -497,6 +518,43 @@ mod tests {
         let g = import_exr(&p, f.extent).unwrap();
         assert_eq!((g.w, g.h), (16, 8));
         assert_eq!(f.data, g.data);
+    }
+
+    /// Reviewer's probe: a size within the sample limit is still too much with several
+    /// channels, each read in as f32. The header's channels count.
+    #[test]
+    fn an_exr_with_many_channels_is_measured_by_all_of_them() {
+        use exr::prelude::*;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("rgb.exr");
+        Image::from_channels(
+            (4usize, 4usize),
+            SpecificChannels::rgb(|_: Vec2<usize>| (0.5f32, 0.5f32, 0.5f32)),
+        )
+        .write()
+        .to_file(&p)
+        .unwrap();
+        // 10000² is under the sample limit for one channel, but not for three.
+        let mut b = std::fs::read(&p).unwrap();
+        for name in [&b"dataWindow\0box2i\0"[..], &b"displayWindow\0box2i\0"[..]] {
+            let at = b
+                .windows(name.len())
+                .position(|w| w == name)
+                .expect("the window attribute")
+                + name.len()
+                + 4;
+            for (i, v) in [0i32, 0, 9_999, 9_999].iter().enumerate() {
+                b[at + i * 4..at + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        std::fs::write(&p, &b).unwrap();
+        const { assert!(10_000u64 * 10_000 < MAX_IMPORT_SAMPLES) };
+        for e in [
+            import_exr(&p, Extent::default()).unwrap_err(),
+            import_exr_channels(&p).unwrap_err(),
+        ] {
+            assert!(format!("{e:#}").contains("3 channels"), "{e:#}");
+        }
     }
 
     /// An EXR whose header claims a huge image is refused from the header, before decoding.

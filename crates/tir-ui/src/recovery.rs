@@ -41,11 +41,22 @@ pub(crate) fn clear(dir: Option<&Path>) -> std::io::Result<()> {
     }
 }
 
-/// Remove the recovery copy on a worker; the UI never waits for the disk.
-pub(crate) fn clear_later(dir: Option<PathBuf>) {
-    let _ = std::thread::Builder::new()
+/// Remove the recovery copy on a worker, after `running` (a copy still being written, if
+/// any) is done, so it cannot land afterwards; the UI never waits for the disk. The worker's
+/// handle, for tests.
+pub(crate) fn clear_later(
+    dir: Option<PathBuf>,
+    running: Option<Job<anyhow::Result<()>>>,
+) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
         .name("tir-recovery".into())
-        .spawn(move || clear(dir.as_deref()));
+        .spawn(move || {
+            if let Some(j) = running {
+                let _ = j.join();
+            }
+            let _ = clear(dir.as_deref());
+        })
+        .ok()
 }
 
 /// Unsaved work found for a project when it opened.
@@ -309,6 +320,28 @@ mod tests {
             write(copy, Some(&d))
         });
         crate::project_io::save_job(p, dir.clone(), None, Some(slow)).unwrap();
+        // Past the moment the slow copy would have landed had the save not waited for it.
+        std::thread::sleep(std::time::Duration::from_millis(600));
         assert!(!recovery_dir(Some(&dir)).exists(), "no copy after the save");
+    }
+
+    /// Leaving a project (replaced or discarded) removes its copy only after a copy still
+    /// being written has landed, so none is left behind to be offered again.
+    #[test]
+    fn leaving_waits_for_a_running_autosave_before_removing_the_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("p.tir");
+        let p = Project::new("P");
+        let d = dir.clone();
+        let slow = Job::spawn("t-autosave", move |_| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            write(p, Some(&d))
+        });
+        clear_later(Some(dir.clone()), Some(slow))
+            .expect("a worker")
+            .join()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        assert!(!recovery_dir(Some(&dir)).exists(), "no copy left behind");
     }
 }
