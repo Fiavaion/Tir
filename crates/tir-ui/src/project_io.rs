@@ -156,8 +156,9 @@ pub(crate) fn save_job(
 
 /// Read what `r` opens, with the unsaved work from elsewhere that session `me` offers for it;
 /// runs on a worker.
-fn open_job(r: Replace, staging: Option<PathBuf>, me: &recovery::Session) -> Opened {
+fn open_job(r: Replace, me: &recovery::Session) -> Opened {
     let mut elsewhere = None;
+    let mut staging = None;
     let (result, gone, kept) = match &r {
         Replace::Path(d) => match Project::load(d) {
             Ok(p) => (Ok(p), false, None),
@@ -168,11 +169,18 @@ fn open_job(r: Replace, staging: Option<PathBuf>, me: &recovery::Session) -> Ope
             ),
         },
         Replace::Start(source) => {
-            let to = staging.clone().unwrap_or_default();
-            match presets::start_from(source, &to) {
+            let started = presets::new_staging(me)
+                .map_err(anyhow::Error::from)
+                .and_then(|to| {
+                    staging = Some(to.clone());
+                    presets::start_from(source, &to)
+                });
+            match started {
                 Ok(p) => (Ok(p), false, None),
                 Err(e) => {
-                    let _ = std::fs::remove_dir_all(&to);
+                    if let Some(to) = staging.take() {
+                        let _ = std::fs::remove_dir_all(&to);
+                    }
                     (
                         Err(format!("Could not start a new copy: {e:#}")),
                         false,
@@ -286,20 +294,14 @@ impl TirApp {
             Replace::Browse => {
                 self.io = Some(Io::AskOpen(jobs::pick_folder("Open a .tir project folder")))
             }
-            Replace::Start(_) => {
-                self.presets.starts += 1;
-                let staging =
-                    presets::staging_root().join(format!("copy-{}.tir", self.presets.starts));
-                self.start_open(r, Some(staging));
-            }
-            r => self.start_open(r, None),
+            r => self.start_open(r),
         }
     }
 
-    fn start_open(&mut self, r: Replace, staging: Option<PathBuf>) {
+    fn start_open(&mut self, r: Replace) {
         let me = self.session.clone();
         self.io = Some(Io::Opening(Job::spawn("tir-open", move |_| {
-            open_job(r, staging, &me)
+            open_job(r, &me)
         })));
     }
 
@@ -379,7 +381,7 @@ impl TirApp {
             },
             Io::AskOpen(job) => match job.poll() {
                 Poll::Pending => self.io = Some(Io::AskOpen(job)),
-                Poll::Done(Some(d)) => self.start_open(Replace::Path(d), None),
+                Poll::Done(Some(d)) => self.start_open(Replace::Path(d)),
                 Poll::Done(None) => {}
                 Poll::Stopped(e) => self.core.notices.set(
                     OPEN_NOTICE,

@@ -187,7 +187,6 @@ impl Session {
         Some(f)
     }
 
-    #[cfg(test)]
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
