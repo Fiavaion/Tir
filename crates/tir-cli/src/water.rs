@@ -170,7 +170,7 @@ pub fn water_check(engine: &Engine, p: &Project, res: u32) -> Result<Option<Wate
             let schema = engine.registry.schema("rivers").context("rivers schema")?;
             let params = schema.normalise_params(&p.graph.nodes[&id].params);
             let r = tir_nodes::simulate::rivers::rivers_with(&input, guide.as_ref(), &params);
-            courses(&r, &input, &ground, mpp, &mut rep);
+            courses(&r, &input, &ground, &mut rep);
             channel = Some(r.channel);
         }
     }
@@ -256,12 +256,9 @@ fn courses(
     r: &tir_nodes::simulate::rivers::RiverResult,
     input: &Field,
     ground: &Field,
-    mpp: f32,
     rep: &mut WaterReport,
 ) {
-    let w = ground.w as usize;
     let n = r.course.len();
-    let reach = (FLOOR_REACH_M / mpp).ceil().max(1.0) as i32;
     for i in 0..n {
         if !r.course[i] || r.lake[i] {
             continue;
@@ -277,75 +274,19 @@ fn courses(
                 rep.cuts += 1;
             }
         }
-        // Across the course: perpendicular to the direction a few cells downstream.
-        let mut d = i;
-        for _ in 0..3 {
-            d = r.receiver[d] as usize;
-        }
-        let (dx, dy) = (
-            (d % w) as f32 - (i % w) as f32,
-            (d / w) as f32 - (i / w) as f32,
-        );
-        let len = (dx * dx + dy * dy).sqrt();
-        if len == 0.0 {
+        // Across the course ([`tir_nodes::simulate::rivers::perched_course`], the measure the
+        // Rivers node keeps its guided rivers off benches by).
+        let Some(perched) = tir_nodes::simulate::rivers::perched_course(
+            ground,
+            &r.receiver,
+            i,
+            PERCHED_M,
+            FLOOR_REACH_M,
+        ) else {
             continue;
-        }
-        rep.course += 1;
-        let (px, py) = (-dy / len, dx / len);
-        let (x, y) = ((i % w) as f32, (i / w) as f32);
-        // The river's own course further down, and the cells beside it, are not a floor
-        // beside it: a bend that turns back within reach runs lower by its own fall (a cell
-        // above a hairpin read 30 m perched over its own course 11 steps on).
-        // And the lowest bed the river itself reaches within twice the reach downstream.
-        let mut own = std::collections::HashSet::new();
-        let (mut c, mut along, mut bed_ahead) = (i, 0.0f32, ground.data[i]);
-        for _ in 0..4 * reach {
-            own.insert(c);
-            if along <= 2.0 * reach as f32 {
-                bed_ahead = bed_ahead.min(ground.data[c]);
-            }
-            let next = r.receiver[c] as usize;
-            if next == c {
-                break;
-            }
-            let (ddx, ddy) = (
-                (next % w) as f32 - (c % w) as f32,
-                (next / w) as f32 - (c / w) as f32,
-            );
-            along += ddx.hypot(ddy);
-            c = next;
-        }
-        let beside_own = |sx: u32, sy: u32| {
-            (-1i64..=1).any(|dy| {
-                (-1i64..=1).any(|dx| {
-                    let (nx, ny) = (sx as i64 + dx, sy as i64 + dy);
-                    nx >= 0
-                        && ny >= 0
-                        && (nx as u32) < ground.w
-                        && (ny as u32) < ground.h
-                        && own.contains(&(ny as usize * w + nx as usize))
-                })
-            })
         };
-        let mut floor = ground.data[i];
-        for t in 1..=reach {
-            for side in [-1.0f32, 1.0] {
-                let s = t as f32 * side;
-                let sx = (x + px * s).round().clamp(0.0, ground.w as f32 - 1.0) as u32;
-                let sy = (y + py * s).round().clamp(0.0, ground.h as f32 - 1.0) as u32;
-                if !beside_own(sx, sy) {
-                    floor = floor.min(ground.get(sx, sy));
-                }
-            }
-        }
-        // Perched: the ground beside lies well below the river and below anything the river
-        // reaches on its own way down within twice the reach. A stream crossing a steep slope
-        // obliquely, or dropping down a valley side towards the floor, falls to that level
-        // soon and is not held up on the side; one running along a valley side at a gentle
-        // grade stays above it. (On a 60 % slope a river 17° off the fall line saw the ground
-        // 150 m across fall 27 m; a side stream 25 m over the main river fell to its level
-        // within 250 m.)
-        if ground.data[i] - floor > PERCHED_M && floor < bed_ahead {
+        rep.course += 1;
+        if perched {
             rep.perched += 1;
             rep.perched_cells.push(i);
         }
