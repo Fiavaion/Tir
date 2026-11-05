@@ -997,6 +997,7 @@ fn showing_a_mask_is_not_a_terrain_change_and_stale_masks_are_dropped() {
 /// goes on, and never as a terrain change. Selecting another node puts it away.
 #[test]
 fn selecting_a_mask_node_shows_its_mask_without_a_terrain_change() {
+    let _one = crate::test_support::one_app_at_a_time();
     let Some(mut app) = crate::test_app() else {
         eprintln!("no wgpu adapter: skipping the app wiring test");
         return;

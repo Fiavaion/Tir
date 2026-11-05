@@ -5,6 +5,8 @@
 //! renders it. The Guided Range Scene steers ridged noise by the Path's Direction: its crests
 //! follow the drawn lines and its ridges run along them.
 
+mod common;
+
 use std::sync::Arc;
 use tir_core::{
     CancelToken, CookTarget, Engine, Extent, Field, Graph, NodeId, PATHS_PARAM, ParamValue, Path,
@@ -110,7 +112,7 @@ fn to_curve(curve: &[tir_core::CurveSample], p: [f32; 2]) -> f32 {
 #[test]
 fn an_s_drawn_as_a_ridge_gives_a_range_whose_crest_follows_the_s() {
     let (g, _, blend) = graph();
-    let engine = tir_cli::make_engine(false);
+    let engine = common::engine(false);
     let res = 513;
     let h = cook(&engine, &g, blend, res, 0);
     let curve = s_path().curve();
@@ -167,7 +169,7 @@ fn an_s_drawn_as_a_ridge_gives_a_range_whose_crest_follows_the_s() {
 #[test]
 fn the_path_matches_between_preview_and_build_and_between_runs() {
     let (g, path, _) = graph();
-    let engine = tir_cli::make_engine(false);
+    let engine = common::engine(false);
     for (pin, scale) in [(0, 1200.0), (1, 1.0)] {
         let preview = cook(&engine, &g, path, 505, pin);
         let build = cook(&engine, &g, path, 2017, pin);
@@ -186,7 +188,7 @@ fn the_path_matches_between_preview_and_build_and_between_runs() {
             "pin {pin}: mean {mean}, worst {worst}"
         );
         // A fresh engine (no cache) gives the same bytes.
-        let again = cook(&tir_cli::make_engine(true), &g, path, 505, pin);
+        let again = cook(&common::engine(true), &g, path, 505, pin);
         let bits = |f: &Field| f.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&preview), bits(&again));
     }
@@ -198,7 +200,7 @@ fn the_path_matches_between_preview_and_build_and_between_runs() {
 #[ignore]
 fn a_505_preview_matches_an_8129_build() {
     let (g, path, _) = graph();
-    let engine = tir_cli::make_engine(true);
+    let engine = common::engine(true);
     let t0 = std::time::Instant::now();
     let build = cook(&engine, &g, path, 8129, 0);
     eprintln!("8129² path: {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
@@ -230,12 +232,12 @@ fn a_saved_project_with_a_path_loads_and_renders() {
         back.graph.nodes[&path].params[PATHS_PARAM],
         p.graph.nodes[&path].params[PATHS_PARAM]
     );
-    let engine = tir_cli::make_engine(false);
+    let engine = common::engine(false);
     assert_eq!(
         cook(&engine, &back.graph, path, 129, 0).data,
         cook(&engine, &p.graph, path, 129, 0).data
     );
-    if tir_hal::GpuBackend::new().is_err() {
+    if !common::has_gpu() {
         eprintln!("no wgpu adapter: skipping the render");
         return;
     }
@@ -290,7 +292,7 @@ fn node_of(g: &Graph, ty: &str) -> NodeId {
 #[test]
 fn the_guided_range_crest_follows_its_paths_and_its_ridges_run_along_them() {
     let (p, paths, _dir) = guided_range();
-    let engine = tir_cli::make_engine(true);
+    let engine = common::engine(true);
     let e = p.meta.extent;
     let res = 505;
     let h = cook_at(&engine, &p.graph, p.graph.result_node().unwrap(), res, e);
@@ -373,8 +375,8 @@ fn steered_noise_matches_between_preview_and_build_and_between_cpu_and_gpu() {
     let (p, _, _dir) = guided_range();
     let e = p.meta.extent;
     let ridges = node_of(&p.graph, "ridged_noise");
-    let cpu = tir_cli::make_engine(true);
-    let gpu = tir_cli::make_engine(false);
+    let cpu = common::engine(true);
+    let gpu = common::engine(false);
     let compare = |lo: &Field, hi: &Field| {
         let (mut sum, mut worst) = (0.0f64, 0.0f32);
         for y in 0..lo.h {

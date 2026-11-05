@@ -31,6 +31,7 @@ pollster.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tir-hal = { workspace = true, features = ["test-support"] }
 
 # The soak test reads the process's working set (GetProcessMemoryInfo).
 [target.'cfg(windows)'.dev-dependencies]

@@ -32,6 +32,7 @@ tempfile.workspace = true
 windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
 
 [dev-dependencies]
+tir-hal = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tir-io.workspace = true
 exr.workspace = true

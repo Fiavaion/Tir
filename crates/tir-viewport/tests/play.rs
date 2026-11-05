@@ -11,14 +11,12 @@ use tir_viewport::{PlantBins, PlantInstance, TerrainRenderer, ViewSettings, wgpu
 const W: u32 = 240;
 const H: u32 = 160;
 
-fn gpu() -> Option<tir_hal::GpuBackend> {
-    match tir_hal::GpuBackend::new() {
-        Ok(g) => Some(g),
-        Err(_) => {
-            eprintln!("no GPU; skipping");
-            None
-        }
+fn gpu() -> Option<std::sync::Arc<tir_hal::GpuBackend>> {
+    let g = tir_hal::test_support::gpu();
+    if g.is_none() {
+        eprintln!("no GPU; skipping");
     }
+    g
 }
 
 /// Rolling hills 2 km across on 4 m cells, a lake in the south-west corner.

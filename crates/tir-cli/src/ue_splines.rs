@@ -55,7 +55,8 @@ fn wired<'g>(graph: &'g Graph, reg: &Registry, result: NodeId) -> Vec<(String, &
         let Some(list) = n.params.get(PATHS_PARAM).and_then(ParamValue::paths) else {
             continue;
         };
-        let style = Style::from_params(&n.params);
+        // Through the schema: a project saved before a style setting existed has none saved.
+        let style = Style::from_params(&crate::node_params(reg, n));
         for (i, p) in list.iter().enumerate() {
             out.push((format!("n{}-p{i}", id.0), p, style));
         }

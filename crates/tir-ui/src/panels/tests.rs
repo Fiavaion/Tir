@@ -21,8 +21,7 @@ pub(crate) type Draw = fn(&mut TirApp, &mut Ui);
 /// The app in Standard mode with an empty project, one wiring test at a time (they share
 /// this test run's settings file).
 pub(crate) fn app() -> Option<(std::sync::MutexGuard<'static, ()>, TirApp)> {
-    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let guard = crate::test_support::one_at_a_time(&ONE_AT_A_TIME, "panels::tests::app");
+    let guard = crate::test_support::one_app_at_a_time();
     let Some(mut app) = crate::test_app() else {
         eprintln!("no wgpu adapter: skipping the panel wiring test");
         return None;

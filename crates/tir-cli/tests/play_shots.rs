@@ -3,6 +3,8 @@
 //! PNGs into the folder named by `TIR_REVIEW_SHOTS`. Run with `cargo test --release -p tir-cli
 //! --test play_shots -- --ignored --nocapture`.
 
+mod common;
+
 use std::sync::Arc;
 use tir_core::{CancelToken, CookTarget, Graph, NodeId, ParamValue, PinRef};
 use tir_nodes::foliage::{FOLIAGE_LAYER, FOLIAGE_MIX, FOLIAGE_SCATTER, preset_params};
@@ -95,11 +97,11 @@ fn save(name: &str, img: &[u8], w: u32, h: u32) {
 #[test]
 #[ignore]
 fn play_here_review_shots() {
-    let Ok(gpu) = tir_hal::GpuBackend::new() else {
+    let Some(gpu) = tir_hal::test_support::gpu() else {
         eprintln!("no GPU; skipping");
         return;
     };
-    let engine = tir_cli::make_engine(false);
+    let engine = common::engine(false);
     let dir = tempfile::tempdir().unwrap();
     let project =
         tir_learn::recipes::build_recipe("alpine-range", &dir.path().join("a.tir")).unwrap();

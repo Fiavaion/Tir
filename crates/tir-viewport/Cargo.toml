@@ -16,5 +16,5 @@ pollster.workspace = true
 
 [dev-dependencies]
 tir-nodes.workspace = true
-tir-hal.workspace = true
+tir-hal = { workspace = true, features = ["test-support"] }
 png.workspace = true

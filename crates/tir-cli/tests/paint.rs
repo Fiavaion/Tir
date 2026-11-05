@@ -2,6 +2,8 @@
 //! (ridged mountains along the S over low hills). The mask is the same at a 505² preview and
 //! a 2017² build, byte-identical across cooks, and saved projects render it.
 
+mod common;
+
 use std::sync::Arc;
 use tir_core::{
     CancelToken, CookTarget, Engine, Extent, Falloff, Field, Graph, NodeId, ParamValue, PinRef,
@@ -103,7 +105,7 @@ fn cook(engine: &Engine, g: &Graph, n: NodeId, res: u32) -> Arc<Field> {
 #[test]
 fn a_painted_s_lays_mountains_over_the_hills_only_where_it_is_painted() {
     let (g, paint, layer) = graph();
-    let engine = tir_cli::make_engine(false);
+    let engine = common::engine(false);
     let res = 257;
     let mask = cook(&engine, &g, paint, res);
     let out = cook(&engine, &g, layer, res);
@@ -136,7 +138,7 @@ fn a_painted_s_lays_mountains_over_the_hills_only_where_it_is_painted() {
 #[test]
 fn the_painted_mask_matches_between_preview_and_build_and_between_runs() {
     let (g, paint, _) = graph();
-    let engine = tir_cli::make_engine(false);
+    let engine = common::engine(false);
     let preview = cook(&engine, &g, paint, 505);
     let build = cook(&engine, &g, paint, 2017);
     let (mut sum, mut worst) = (0.0f64, 0.0f32);
@@ -151,7 +153,7 @@ fn the_painted_mask_matches_between_preview_and_build_and_between_runs() {
     let mean = sum / (preview.w * preview.h) as f64;
     assert!(mean < 0.002 && worst < 0.1, "mean {mean}, worst {worst}");
     // A fresh engine (no cache) gives the same bytes.
-    let again = cook(&tir_cli::make_engine(true), &g, paint, 505);
+    let again = cook(&common::engine(true), &g, paint, 505);
     let bits = |f: &Field| f.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&preview), bits(&again));
 }
@@ -162,7 +164,7 @@ fn the_painted_mask_matches_between_preview_and_build_and_between_runs() {
 #[ignore]
 fn a_505_preview_matches_an_8129_build() {
     let (g, paint, _) = graph();
-    let engine = tir_cli::make_engine(true);
+    let engine = common::engine(true);
     let t0 = std::time::Instant::now();
     let build = cook(&engine, &g, paint, 8129);
     eprintln!(
@@ -199,12 +201,12 @@ fn a_saved_project_with_a_painted_mask_loads_and_renders() {
         back.graph.nodes[&paint].params["strokes"],
         p.graph.nodes[&paint].params["strokes"]
     );
-    let engine = tir_cli::make_engine(false);
+    let engine = common::engine(false);
     assert_eq!(
         cook(&engine, &back.graph, paint, 129).data,
         cook(&engine, &p.graph, paint, 129).data
     );
-    if tir_hal::GpuBackend::new().is_err() {
+    if !common::has_gpu() {
         eprintln!("no wgpu adapter: skipping the render");
         return;
     }

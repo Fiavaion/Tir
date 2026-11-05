@@ -18,6 +18,7 @@ png.workspace = true
 tiff.workspace = true
 
 [dev-dependencies]
+tir-hal = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
