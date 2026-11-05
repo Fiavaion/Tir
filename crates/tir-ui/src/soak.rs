@@ -685,6 +685,8 @@ pub(crate) fn run(plan: &Plan) -> Option<Report> {
     let mut opened_at: Option<Instant> = None;
     let mut sampled_at: Option<Instant> = None;
     while d.start.elapsed() < plan.duration {
+        // Each pass of the loop is progress: the test watchdog times one pass, not the soak.
+        crate::test_support::watch("soaking");
         if opened_at.is_none_or(|t| t.elapsed() >= plan.dwell) {
             let (slug, dir) = &dirs[next_scene % dirs.len()];
             d.open(slug, dir);
