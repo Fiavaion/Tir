@@ -1,4 +1,4 @@
-// Virtual-pipes hydraulic erosion (Mei et al. 2007), pass 1 of 4.
+// Virtual-pipes hydraulic erosion (Mei et al. 2007), pass 1 of 4: pipe flux.
 // Prefixed by hydraulic_common.wgsl.
 @group(0) @binding(1) var<storage, read> terrain: array<f32>;
 @group(0) @binding(2) var<storage, read> water: array<f32>;
@@ -11,7 +11,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let x = i32(id.x);
     let y = i32(id.y);
     let i = at(x, y);
-    let g = 9.81;
     let d1 = water[i] + p.dt * p.rain;
     let hc = terrain[i] + d1;
     let old = flux_in[i];
@@ -22,11 +21,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var k = 0; k < 4; k++) {
         if (inb(nx[k], ny[k])) {
             let j = at(nx[k], ny[k]);
-            let hn = terrain[j] + water[j] + p.dt * p.rain;
-            f[k] = max(old[k] + p.dt * g * (hc - hn), 0.0);
+            let hn = terrain[j] + (water[j] + p.dt * p.rain);
+            f[k] = max(old[k] + p.pipe * (hc - hn), 0.0);
         }
         sum += f[k];
     }
-    if (sum > 0.0) { f *= min(d1 / (sum * p.dt), 1.0); }
+    if (sum > 0.0) { f *= min(d1 * (p.cell * p.cell) / (sum * p.dt), 1.0); }
     flux_out[i] = f;
 }

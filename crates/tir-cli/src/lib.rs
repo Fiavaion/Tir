@@ -318,6 +318,8 @@ pub fn build(
         tir_io::export_colour_png8(&c, &p)?;
         colour_path = Some(p);
     }
+    // Compromises nodes made while cooking (a simulation that hit its step cap).
+    warnings.extend(cancel.warnings());
     Ok(BuildReport {
         height_path,
         sidecar_path,

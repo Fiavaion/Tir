@@ -333,11 +333,12 @@ node!(
             drainage_seed(p_seed_or(p, "seed", ROUTING_DEFAULT_SEED)),
         );
         let strength = p_f32(p, "strength");
-        let cell_area = ctx.metres_per_px().powi(2);
-        // Log-scaled contributing area normalised against the field's area.
-        let total = (ctx.w * ctx.h) as f32 * cell_area;
+        let cell_area = ctx.cell_m().powi(2);
+        // Log contributing area against a fixed reference (a big river's catchment), not the
+        // map's own area, so a place reads the same on any map or tile.
+        let full = crate::simulate::maps::DRAINAGE_FULL_M2.ln();
         Ok(vec![mask(acc.map(|a| {
-            ((1.0 + a * cell_area).ln() / total.ln().max(1e-3) * strength).clamp(0.0, 1.0)
+            ((1.0 + a * cell_area).ln() / full * strength).clamp(0.0, 1.0)
         }))])
     }
 );

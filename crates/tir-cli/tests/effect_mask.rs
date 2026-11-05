@@ -275,7 +275,7 @@ fn a_masked_gpu_node_agrees_with_the_cpu() {
     assert_eq!(gpu.data, cook(false).data);
 }
 
-/// A node's change masks (deposits, wear, scree, lakes) follow its Effect mask: zero where the
+/// A node's change masks (deposits, wear, sediment, scree, lakes) follow its Effect mask: zero where the
 /// mask is black, and what the node made where it is white. Erosion's flow describes the land
 /// it was given, not the change, so the mask leaves it alone.
 #[test]
@@ -290,12 +290,12 @@ fn change_masks_are_zero_where_the_effect_mask_is_black() {
         Vec<usize>,
     );
     let cases: Vec<Case> = vec![
-        ("hydraulic_erode", vec![], vec![1, 2], vec![]),
+        ("hydraulic_erode", vec![], vec![1, 2, 3, 4], vec![]),
         ("erosion", vec![], vec![2, 3], vec![1]),
         (
             "thermal_erode",
             vec![("angle", ParamValue::Float(5.0))],
-            vec![1],
+            vec![1, 2],
             vec![],
         ),
         (

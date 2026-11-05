@@ -28,6 +28,22 @@ pub fn rivers_width(old: &Params) -> Params {
 /// the size control for the whole river, and Mouth width is the size that shows.
 pub const RIVERS_WIDTH_SLIDER: &str = "mouth_width";
 
+/// Hydraulic Erode once took `rain` as a 0..1 strength (default 0.3); it now takes `rainfall`
+/// in millimetres a year (default 1000). The old default maps onto the new one and the rest
+/// in proportion ([`HYDRAULIC_RAIN_MM`] per unit of the old strength). Params already saved in
+/// the new form win over `rain`.
+pub fn hydraulic_rain(old: &Params) -> Params {
+    let mut p = old.clone();
+    if let Some(r) = p.remove("rain") {
+        p.entry("rainfall".into())
+            .or_insert(ParamValue::Float(r.as_f32() * HYDRAULIC_RAIN_MM));
+    }
+    p
+}
+
+/// Millimetres a year of rainfall per unit of Hydraulic Erode's old `rain` strength.
+pub const HYDRAULIC_RAIN_MM: f32 = 1000.0 / 0.3;
+
 /// Migrate every node's saved params (through its schema's `migrate` hook, so a project opens
 /// showing the same values a cook would use) and the promoted sliders that name them, in place.
 /// Only what a hook changes is touched: defaults are not filled in, so saved files stay small.
@@ -45,5 +61,52 @@ pub fn project(graph: &mut Graph, promoted: &mut [Promoted], registry: &Registry
         if is_rivers && pr.param == "width" {
             pr.param = RIVERS_WIDTH_SLIDER.into();
         }
+        let is_hydraulic = graph
+            .nodes
+            .get(&pr.node)
+            .is_some_and(|n| n.type_id == "hydraulic_erode");
+        if is_hydraulic && pr.param == "rain" {
+            pr.param = "rainfall".into();
+            pr.min *= HYDRAULIC_RAIN_MM;
+            pr.max *= HYDRAULIC_RAIN_MM;
+            pr.unit = crate::schema::Unit::MillimetresPerYear;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hydraulic_rain_strength_becomes_rainfall_and_its_slider_follows() {
+        let mut g = Graph::new();
+        let mut old = Params::new();
+        old.insert("rain".into(), ParamValue::Float(0.3));
+        let id = g.add_node("hydraulic_erode", old, [0.0, 0.0]);
+        let mut sliders = vec![Promoted {
+            node: id,
+            param: "rain".into(),
+            label: "Rain".into(),
+            min: 0.0,
+            max: 1.0,
+            unit: crate::schema::Unit::Ratio,
+            help: String::new(),
+            section: None,
+        }];
+        // The params migrate through the node's schema hook (tir-nodes registers it); the
+        // slider is renamed here whatever the registry holds.
+        project(&mut g, &mut sliders, &Registry::new());
+        let p = hydraulic_rain(&g.nodes[&id].params);
+        assert!(!p.contains_key("rain"));
+        assert!((p["rainfall"].as_f32() - 1000.0).abs() < 1e-2);
+        assert_eq!(sliders[0].param, "rainfall");
+        assert!((sliders[0].max - HYDRAULIC_RAIN_MM).abs() < 1e-2);
+        assert_eq!(sliders[0].unit, crate::schema::Unit::MillimetresPerYear);
+        // A node saved in the new form keeps its rainfall.
+        let mut newer = Params::new();
+        newer.insert("rainfall".into(), ParamValue::Float(250.0));
+        newer.insert("rain".into(), ParamValue::Float(1.0));
+        assert_eq!(hydraulic_rain(&newer)["rainfall"].as_f32(), 250.0);
     }
 }
