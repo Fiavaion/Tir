@@ -160,8 +160,9 @@ pub fn start_from(source: &Source, staging: &Path) -> Result<Project> {
             let skip = [
                 "cache",
                 THUMB_FILE,
-                crate::recovery::AUTOSAVE_DIR,
-                crate::recovery::DEFERRED_DIR,
+                crate::recovery::COPIES_DIR,
+                crate::recovery::OLD_DIRS[0],
+                crate::recovery::OLD_DIRS[1],
             ];
             copy_dir(dir, staging, &skip, true)?;
             ("preset", crate::recent::display_name(dir))

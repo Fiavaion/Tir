@@ -27,38 +27,122 @@ pub(crate) const TAKE_BACK: &str = "Take back the lesson's change";
 pub(crate) const REPLAY_ON: &str =
     "Exit Replay first: this takes the lesson's change back, and undo is off during Replay.";
 
-/// The parts of `a` whose effect `g` still shows, each turned into the edit that takes it
-/// back, in the order to apply them. Parts already gone (the student undid or changed them)
-/// are left alone. A wire the lesson took away comes back even where the student has wired
-/// something else into that input since: their wire there makes way.
-fn take_back_steps(a: &Action, g: &tir_core::Graph, out: &mut Vec<Action>) {
-    let has_node = |n: &tir_core::NodeId| g.nodes.contains_key(n);
+/// The wires the lesson's change took away (Wire's Start).
+fn lesson_wires(a: &Action, out: &mut std::collections::BTreeSet<tir_core::Wire>) {
+    match a {
+        Action::Group { actions, .. } => actions.iter().for_each(|a| lesson_wires(a, out)),
+        Action::Disconnect { wire } => {
+            out.insert(*wire);
+        }
+        _ => {}
+    }
+}
+
+/// The nodes reached from `start` along `g`'s wires, forwards (downstream) or backwards.
+fn reached(
+    g: &tir_core::Graph,
+    start: tir_core::NodeId,
+    forwards: bool,
+) -> std::collections::BTreeSet<tir_core::NodeId> {
+    let mut seen = std::collections::BTreeSet::from([start]);
+    let mut stack = vec![start];
+    while let Some(n) = stack.pop() {
+        for w in &g.wires {
+            let (from, to) = if forwards {
+                (w.from.node, w.to.node)
+            } else {
+                (w.to.node, w.from.node)
+            };
+            if from == n && seen.insert(to) {
+                stack.push(to);
+            }
+        }
+    }
+    seen
+}
+
+/// The edits that take back what of `a` still shows in `g`, in the order to apply them.
+/// Parts already gone (the student undid or changed them) are left alone. A wire the lesson
+/// took away comes back even where the student's own wiring is in its way: a wire of theirs
+/// in the same input, or on a path that the restored wire would close into a loop, makes way.
+fn take_back_steps(a: &Action, g: &tir_core::Graph) -> Vec<Action> {
+    let mut originals = std::collections::BTreeSet::new();
+    lesson_wires(a, &mut originals);
+    let mut scratch = g.clone();
+    let mut out = vec![];
+    collect(a, &originals, &mut scratch, &mut out);
+    out
+}
+
+fn collect(
+    a: &Action,
+    originals: &std::collections::BTreeSet<tir_core::Wire>,
+    g: &mut tir_core::Graph,
+    out: &mut Vec<Action>,
+) {
+    let push = |g: &mut tir_core::Graph, out: &mut Vec<Action>, step: Action| {
+        let _ = step.apply(g);
+        out.push(step);
+    };
     match a {
         Action::Group { actions, .. } => {
             for a in actions.iter().rev() {
-                take_back_steps(a, g, out);
+                collect(a, originals, g, out);
             }
         }
         Action::SetBypass { node, old, new }
             if g.nodes.get(node).is_some_and(|n| n.bypass == *new) =>
         {
-            out.push(Action::SetBypass {
-                node: *node,
-                old: *new,
-                new: *old,
-            });
+            push(
+                g,
+                out,
+                Action::SetBypass {
+                    node: *node,
+                    old: *new,
+                    new: *old,
+                },
+            );
         }
         Action::Disconnect { wire }
-            if !g.wires.contains(wire) && has_node(&wire.from.node) && has_node(&wire.to.node) =>
+            if !g.wires.contains(wire)
+                && g.nodes.contains_key(&wire.from.node)
+                && g.nodes.contains_key(&wire.to.node) =>
         {
-            // Something the student wired into the same input gives way first.
-            for w in g.wires.iter().filter(|w| w.to == wire.to) {
-                out.push(Action::Disconnect { wire: *w });
+            // Whatever the student wired into the same input gives way.
+            let same_input: Vec<_> = g
+                .wires
+                .iter()
+                .filter(|w| w.to == wire.to)
+                .copied()
+                .collect();
+            for w in same_input {
+                push(g, out, Action::Disconnect { wire: w });
             }
-            out.push(Action::Connect { wire: *wire });
+            // The student's wires on a path from this input's node back to the source would
+            // make a loop with it: they give way too.
+            let down = reached(g, wire.to.node, true);
+            if down.contains(&wire.from.node) {
+                let up = reached(g, wire.from.node, false);
+                let looping: Vec<_> = g
+                    .wires
+                    .iter()
+                    .filter(|w| !originals.contains(w))
+                    .filter(|w| {
+                        down.contains(&w.from.node)
+                            && up.contains(&w.from.node)
+                            && down.contains(&w.to.node)
+                            && up.contains(&w.to.node)
+                    })
+                    .copied()
+                    .collect();
+                for w in looping {
+                    push(g, out, Action::Disconnect { wire: w });
+                }
+            }
+            push(g, out, Action::Connect { wire: *wire });
         }
         Action::Connect { wire } if g.wires.contains(wire) => {
-            out.push(Action::Disconnect { wire: *wire });
+            push(g, out, Action::Disconnect { wire: *wire });
         }
         Action::SetParam {
             node,
@@ -70,7 +154,7 @@ fn take_back_steps(a: &Action, g: &tir_core::Graph, out: &mut Vec<Action>) {
             .get(node)
             .is_some_and(|n| n.params.get(name) == Some(new)) =>
         {
-            out.push(match old {
+            let step = match old {
                 Some(o) => Action::SetParam {
                     node: *node,
                     name: name.clone(),
@@ -82,12 +166,30 @@ fn take_back_steps(a: &Action, g: &tir_core::Graph, out: &mut Vec<Action>) {
                     name: name.clone(),
                     old: new.clone(),
                 },
-            });
+            };
+            push(g, out, step);
         }
         // Gone already, or not an edit lessons make: left as it is.
         _ => {}
     }
 }
+/// Apply each of `steps` on its own; what could not be applied, in words.
+fn take_back_parts(core: &mut Core, steps: Vec<Action>) -> Vec<String> {
+    let mut refused = vec![];
+    for s in steps {
+        let before = core.revision;
+        let what = s.describe();
+        core.apply(Action::Group {
+            label: TAKE_BACK.into(),
+            actions: vec![s],
+        });
+        if core.revision == before {
+            refused.push(what);
+        }
+    }
+    refused
+}
+
 #[derive(Default)]
 pub struct LearnState {
     pub visible: bool,
@@ -167,15 +269,14 @@ impl LearnState {
                 core.undo();
                 core.status = "The lesson's change was taken back.".into();
             } else {
-                let mut steps = vec![];
-                take_back_steps(&c.action, &core.project.graph, &mut steps);
+                let steps = take_back_steps(&c.action, &core.project.graph);
                 if steps.is_empty() {
                     core.status = "The lesson's change was already undone.".into();
                 } else {
                     let before = core.revision;
                     core.apply(Action::Group {
                         label: TAKE_BACK.into(),
-                        actions: steps,
+                        actions: steps.clone(),
                     });
                     if core.revision != before {
                         core.status = format!(
@@ -183,6 +284,20 @@ impl LearnState {
                              it back).",
                             crate::platform::CMD
                         );
+                    } else {
+                        // Refused as a whole (a locked node, say): each part on its own, and
+                        // the change stays remembered until every part is back.
+                        let refused = take_back_parts(core, steps);
+                        if !refused.is_empty() {
+                            let why = format!(
+                                "Part of the lesson's change could not be put back: {}. {}",
+                                refused.join("; "),
+                                core.status
+                            );
+                            core.status = why.clone();
+                            return Err(why);
+                        }
+                        core.status = "The lesson's change was taken back.".into();
                     }
                 }
             }
@@ -771,6 +886,63 @@ mod tests {
         assert_ne!(
             core.project.history.undo_label().as_deref(),
             Some(TAKE_BACK)
+        );
+    }
+
+    /// Reviewer's probe: after Start the student wires c into a's input (empty before Start).
+    /// Restoring a -> b then b -> c would close a loop through that wire: it makes way, and
+    /// Next leaves with both original wires back.
+    #[test]
+    fn a_student_wire_that_would_close_a_loop_makes_way() {
+        let (mut core, [a, _, c]) = wired_core();
+        let wires = core.project.graph.wires.clone();
+        let mut st = LearnState::default();
+        assert!(st.start_wire(&mut core, None));
+        core.apply(Action::Connect {
+            wire: tir_core::Wire {
+                from: pin(c),
+                to: pin(a),
+            },
+        });
+        assert_eq!(core.project.graph.wires.len(), 1);
+        st.leave_step(&mut core).unwrap();
+        assert_eq!(
+            core.project.graph.wires, wires,
+            "both original wires, and no loop"
+        );
+        assert!(st.change.is_none());
+    }
+
+    /// A part that cannot be put back (a locked node): the rest is put back one part at a
+    /// time, the lesson's change stays remembered, and the message says what is left.
+    #[test]
+    fn a_locked_node_keeps_the_change_remembered_and_says_what_is_left() {
+        let (mut core, [a, b, c]) = wired_core();
+        let mut st = LearnState::default();
+        assert!(st.start_wire(&mut core, None));
+        // c is locked after Start: its wire cannot come back, a -> b can.
+        core.apply(Action::SetLocked {
+            node: c,
+            old: false,
+            new: true,
+        });
+        let e = st.leave_step(&mut core).unwrap_err();
+        assert!(e.contains("could not be put back"), "{e}");
+        let w = |from, to| tir_core::Wire {
+            from: pin(from),
+            to: pin(to),
+        };
+        assert!(
+            core.project.graph.wires.contains(&w(a, b)),
+            "the free wire is back"
+        );
+        assert!(
+            !core.project.graph.wires.contains(&w(b, c)),
+            "the locked one is left"
+        );
+        assert!(
+            st.change.is_some() && st.wire_started,
+            "still remembered, to try again"
         );
     }
 }

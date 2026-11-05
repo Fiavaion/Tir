@@ -79,7 +79,14 @@ pub struct TirApp {
     /// The save or open in progress.
     pub(crate) io: Option<Io>,
     /// Unsaved work found for the project that just opened, offered until answered.
-    pub(crate) recovery_offer: Option<recovery::Found>,
+    pub(crate) recovery_offer: Option<recovery::Offer>,
+    /// The copy picked in the offer (0: the newest).
+    pub(crate) recovery_pick: usize,
+    /// Discard was pressed in the offer: asking whether to delete the copies.
+    pub(crate) confirm_discard: bool,
+    /// When the open project was opened (or recovered): an untitled project's copies since
+    /// are its own.
+    pub(crate) loaded_at: std::time::SystemTime,
     /// The recovery copy's clock.
     pub(crate) autosave: recovery::Autosave,
     /// Workers tidying recovery copies, waited for before the app exits.
@@ -184,8 +191,7 @@ impl TirApp {
         }
         let show_graph = opens_on_graph(core.mode, &core.project);
         // Unsaved work left by a run that stopped before saving.
-        let recovery_offer =
-            recovery::find(core.project.dir.as_deref()).or_else(|| recovery::find(None));
+        let offer = recovery::find(core.project.dir.as_deref()).or_else(|| recovery::find(None));
         let mut app = TirApp {
             core,
             engine,
@@ -224,7 +230,10 @@ impl TirApp {
             held_load: 0,
             confirm: None,
             io: None,
-            recovery_offer,
+            recovery_offer: None,
+            recovery_pick: 0,
+            confirm_discard: false,
+            loaded_at: std::time::SystemTime::now(),
             autosave: recovery::Autosave::default(),
             cleanup: vec![],
             close_ok: false,
@@ -242,6 +251,7 @@ impl TirApp {
             foliage: Default::default(),
         };
         app.learn.reload(&app.core.project);
+        app.offer_recovery(offer);
         app.apply_project_view();
         // Unattended smoke tests: TIR_START=graph|replay|lessons opens that view at launch.
         match dev::overrides().start {
