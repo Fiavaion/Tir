@@ -40,12 +40,57 @@ pub(crate) fn tir_home() -> PathBuf {
 }
 
 /// In tests, a folder of this test run's own in the system's temporary folder, so no test
-/// ever reads or rewrites the owner's settings, recent list, Recipes, Scenes or presets.
+/// ever reads or rewrites the owner's settings, recent list, Recipes, Scenes or presets. A test
+/// app has a folder of its own inside it ([`set_test_home`]), so tests running side by side
+/// never see each other's sessions, recovery copies, settings or Recipes.
 #[cfg(test)]
 pub(crate) fn tir_home() -> PathBuf {
+    TEST_HOME
+        .with(|h| h.borrow().clone())
+        .unwrap_or_else(test_run_home)
+}
+
+#[cfg(test)]
+fn test_run_home() -> PathBuf {
     std::env::temp_dir()
         .join(format!("tir-ui-tests-{}", std::process::id()))
         .join("Tir")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The Tír folder of the test app on this thread, if one was made here.
+    static TEST_HOME: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A new Tír folder of its own for the calling test thread (and the workers it starts, see
+/// [`same_home`]): `app-N/Tir` inside the test run's folder. Tests only.
+#[cfg(test)]
+pub(crate) fn set_test_home() -> PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let home = test_run_home()
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(format!("app-{n}"))
+        .join("Tir");
+    TEST_HOME.with(|h| *h.borrow_mut() = Some(home.clone()));
+    home
+}
+
+/// `f`, to run on another thread with the calling thread's Tír folder (in tests, a test app's
+/// own; otherwise there is only one, and `f` is run as it is).
+pub(crate) fn same_home<T>(f: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
+    #[cfg(test)]
+    {
+        let home = TEST_HOME.with(|h| h.borrow().clone());
+        move || {
+            TEST_HOME.with(|h| *h.borrow_mut() = home);
+            f()
+        }
+    }
+    #[cfg(not(test))]
+    f
 }
 
 /// Per-user settings, kept outside any project (~/Documents/Tir/settings.toml).
