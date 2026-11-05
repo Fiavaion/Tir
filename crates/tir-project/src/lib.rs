@@ -352,11 +352,6 @@ pub struct Project {
 /// be built with `..Default::default()` outside this crate.
 #[derive(Clone, Debug, Default)]
 pub struct LoadKeep {
-    /// How long the loaded history already ran, in seconds: new entries are timed from
-    /// zero in memory and offset by this when saved, so `t` keeps rising across reopens.
-    history_base_t: f64,
-    /// Log entries below this index already carry their final `t`.
-    history_t_fixed: usize,
     /// Originals of files `load` repaired, as `(file name, bytes)`; written beside the project
     /// as `<name>.damaged` by the next save in place.
     damaged_originals: Vec<(&'static str, Vec<u8>)>,
@@ -409,16 +404,6 @@ impl Project {
         Ok(s)
     }
 
-    /// Give log entries added since the last save the time they would have had had the project
-    /// never been closed: `t` counts from when the project was created, but a reopened
-    /// history times new entries from zero.
-    fn fix_history_times(&mut self) {
-        for e in self.history.log.iter_mut().skip(self.keep.history_t_fixed) {
-            e.t += self.keep.history_base_t;
-        }
-        self.keep.history_t_fixed = self.history.log.len();
-    }
-
     /// Write every file. Creates the folder (and `assets/`, `lessons/`, `.gitignore`) if needed.
     ///
     /// Every text is serialised before the first byte is written, and each file is written
@@ -433,7 +418,6 @@ impl Project {
         self.meta
             .brushes
             .retain(|k, _| k.parse().is_ok_and(|id| nodes.contains_key(&NodeId(id))));
-        self.fix_history_times();
         let in_place = self.dir.as_deref() == Some(dir);
         let project = self.project_toml()?;
         let graph = self.graph_toml()?;
@@ -538,8 +522,7 @@ impl Project {
         }
         let mut promoted = promoted.sliders;
         tir_core::migrate::project(&mut graph, &mut promoted);
-        let mut history = History::new();
-        let mut history_base_t = 0.0f64;
+        let mut log: Vec<LogEntry> = Vec::new();
         let mut history_unreadable = false;
         match std::fs::read(dir.join("history.jsonl")) {
             Ok(bytes) => {
@@ -550,7 +533,7 @@ impl Project {
                 let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
                 for (i, line) in lines.iter().enumerate() {
                     match serde_json::from_str::<LogEntry>(line) {
-                        Ok(e) => history.log.push(e),
+                        Ok(e) => log.push(e),
                         Err(e) => {
                             load_warnings.push(format!(
                                 "history.jsonl: line {} could not be read ({e}), so it and the {} line(s) after it were left out of the history",
@@ -562,12 +545,6 @@ impl Project {
                         }
                     }
                 }
-                history_base_t = history
-                    .log
-                    .iter()
-                    .map(|e| e.t)
-                    .filter(|t| t.is_finite())
-                    .fold(0.0, f64::max);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
@@ -577,7 +554,8 @@ impl Project {
                 ));
             }
         }
-        let history_t_fixed = history.log.len();
+        // New entries are timed on from the last loaded one, so `t` keeps rising across reopens.
+        let history = History::resume(log);
         Ok(Project {
             dir: Some(dir.to_path_buf()),
             meta,
@@ -589,8 +567,6 @@ impl Project {
             history,
             load_warnings,
             keep: LoadKeep {
-                history_base_t,
-                history_t_fixed,
                 damaged_originals,
                 history_unreadable,
             },
@@ -1163,6 +1139,8 @@ points = "5,5"
             q.history
                 .apply(&mut q.graph, Action::AddNode { node })
                 .unwrap();
+            // Timed on from the loaded log in memory already, not only once saved.
+            assert!(q.history.log.last().unwrap().t >= last_t);
             q.save(dir.path()).unwrap();
         }
         let r = Project::load(dir.path()).unwrap();

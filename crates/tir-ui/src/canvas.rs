@@ -1872,7 +1872,7 @@ mod tests {
     fn cooked(app: &mut TirApp, node: NodeId) -> (u64, u64) {
         app.request_cook();
         let t = tir_core::CookTarget::square(32, app.core.project.meta.extent);
-        let key = app.engine.keys(app.core.graph(), node, &t)[&node];
+        let key = app.engine.keys(app.core.graph(), node, &t, None)[&node];
         let (v, _) = app
             .engine
             .cook(
@@ -1912,11 +1912,12 @@ mod tests {
         assert_eq!(m2, m, "the same id in the new project");
         let (new, _) = cooked(&mut app, m2);
         // What a fresh engine makes of the new project.
-        let fresh = tir_core::Engine::new(app.core.registry.clone());
+        let fresh = tir_core::Engine::new(app.core.registry.clone())
+            .with_backend(app.engine.backend.clone());
         fresh.sync_frozen(app.core.graph());
         let t = tir_core::CookTarget::square(32, app.core.project.meta.extent);
         assert_ne!(new, old, "not the last project's Mountain");
-        assert_eq!(new, fresh.keys(app.core.graph(), m2, &t)[&m2]);
+        assert_eq!(new, fresh.keys(app.core.graph(), m2, &t, None)[&m2]);
     }
 
     #[test]

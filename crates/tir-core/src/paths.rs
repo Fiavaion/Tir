@@ -577,10 +577,12 @@ impl PathList {
     }
     /// A name no path here has yet: "Path 1", "Path 2", ...
     pub fn fresh_name(&self) -> String {
-        (1..)
+        // n paths take at most n of the numbers 1..=n+1, so the last is free if none before is.
+        let n = self.0.len() + 1;
+        (1..n)
             .map(|i| format!("Path {i}"))
-            .find(|n| !self.0.iter().any(|p| p.name == *n))
-            .expect("some number is free")
+            .find(|name| !self.0.iter().any(|p| p.name == *name))
+            .unwrap_or_else(|| format!("Path {n}"))
     }
 }
 
@@ -797,5 +799,9 @@ mod tests {
         assert_eq!(l.fresh_name(), "Path 1");
         let l = PathList::new(vec![Path::named("Path 1")]);
         assert_eq!(l.fresh_name(), "Path 2");
+        let l = PathList::new(vec![Path::named("Path 2"), Path::named("Path 1")]);
+        assert_eq!(l.fresh_name(), "Path 3");
+        let l = PathList::new(vec![Path::named("Path 2"), Path::named("x")]);
+        assert_eq!(l.fresh_name(), "Path 1");
     }
 }

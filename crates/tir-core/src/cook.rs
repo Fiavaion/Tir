@@ -6,6 +6,12 @@
 //! extent. Dirty propagation therefore falls out of key changes: editing a parameter changes
 //! the key of that node and every node downstream, and nothing else.
 //!
+//! Two more things a cook depends on are in the key only when present, so a CPU cook of a
+//! graph that reads no files keys exactly as it always has: the compute backend's name (CPU
+//! and GPU results are only guaranteed identical per backend), and, for each file or text
+//! setting that names a file in the project folder (DEM In's elevation file), that file's size and
+//! modification time, so a file exported again over the same name cooks again.
+//!
 //! A frozen node (`Node::frozen`) keeps the result it had when it was frozen. The app hands the
 //! engine its project graph with [`Engine::sync_frozen`]; each newly frozen node then gets a
 //! hold: a copy of the graph as it was at that moment. The frozen node's key and result come
@@ -22,13 +28,29 @@
 
 use crate::action::Action;
 use crate::field::{Extent, Value};
-use crate::graph::{Graph, NodeId};
+use crate::graph::{Graph, NodeId, Wire};
 use crate::hash::Fnv64;
 use crate::node::{Backend, CancelToken, CookCtx, CookError, Registry};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::schema::{ParamKind, ParamValue};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hasher;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+/// Lock `m`, taking the data back from a lock poisoned by a panic elsewhere: the cache, holds
+/// and keys stay consistent between statements, so a panic never leaves them half-written, and
+/// one panic must not turn every later call from the UI thread into another.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Inputs of each node, in pin order (see [`Graph::inputs_by_node`]).
+type Inputs = HashMap<NodeId, Vec<Wire>>;
+
+fn inputs(ins: &Inputs, id: NodeId) -> &[Wire] {
+    ins.get(&id).map_or(&[], Vec::as_slice)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CookTarget {
@@ -171,7 +193,11 @@ impl HoldEvent {
             } else {
                 HoldEvent::Unfrozen(*node, step)
             }),
-            Action::AddNode { node } | Action::RemoveNode { node, .. } if node.frozen => {
+            Action::AddNode { node }
+            | Action::RemoveNode { node, .. }
+            | Action::RestoreNode { node, .. }
+                if node.frozen =>
+            {
                 out.push(here(node.id))
             }
             Action::Group { actions, .. } => {
@@ -222,26 +248,20 @@ impl<'a> Scope<'a> {
     }
 
     /// The nodes cooking `nodes` needs, in cook order: their ancestors, without going past a
-    /// held frozen node (it never reads its inputs here).
-    fn order(&self, nodes: &[NodeId]) -> Vec<NodeId> {
+    /// held frozen node (it never reads its inputs here). `ins` is the graph's inputs.
+    fn order(&self, nodes: &[NodeId], ins: &Inputs) -> Vec<NodeId> {
         let mut needed = HashSet::new();
         let mut stack: Vec<NodeId> = nodes.to_vec();
         while let Some(id) = stack.pop() {
             if !needed.insert(id) || self.hold(id).is_some() {
                 continue;
             }
-            stack.extend(self.graph.inputs_of(id).map(|w| w.from.node));
+            stack.extend(inputs(ins, id).iter().map(|w| w.from.node));
         }
-        let mut seen = HashSet::new();
         let mut order = Vec::new();
-        for &n in nodes {
-            order.extend(
-                self.graph
-                    .ancestors_topo(n)
-                    .into_iter()
-                    .filter(|id| needed.contains(id) && seen.insert(*id)),
-            );
-        }
+        self.graph
+            .post_order(nodes.iter().copied(), ins, &mut BTreeSet::new(), &mut order);
+        order.retain(|id| needed.contains(id));
         order
     }
 }
@@ -275,18 +295,18 @@ impl Engine {
     }
 
     pub fn clear_cache(&self) {
-        *self.cache.lock().unwrap() = Cache::default();
+        *lock(&self.cache) = Cache::default();
     }
 
     pub fn cache_bytes(&self) -> usize {
-        self.cache.lock().unwrap().bytes
+        lock(&self.cache).bytes
     }
 
     /// Let go of every hold, kept-aside ones too: the project was replaced, and its node ids
     /// mean other nodes now.
     pub fn clear_holds(&self) {
-        self.holds.lock().unwrap().clear();
-        *self.released.lock().unwrap() = Released::default();
+        lock(&self.holds).clear();
+        *lock(&self.released) = Released::default();
     }
 
     /// Bring the frozen nodes' holds in line with the project graph `graph`: a node frozen
@@ -301,8 +321,8 @@ impl Engine {
     /// unfreeze keeps its hold aside, and undoing it (or redoing an undone freeze) gives that
     /// hold back instead of holding the graph as it is now.
     pub fn sync_frozen_after(&self, graph: &Graph, events: &[HoldEvent]) {
-        let mut holds = self.holds.lock().unwrap();
-        let mut released = self.released.lock().unwrap();
+        let mut holds = lock(&self.holds);
+        let mut released = lock(&self.released);
         for e in events {
             match *e {
                 HoldEvent::RedoCleared => released.redo.clear(),
@@ -356,43 +376,60 @@ impl Engine {
 
     /// True when node `id` is held frozen (it was frozen at the last [`Self::sync_frozen`]).
     pub fn is_held(&self, id: NodeId) -> bool {
-        self.holds.lock().unwrap().contains_key(&id)
+        lock(&self.holds).contains_key(&id)
     }
 
     /// Cache keys for every node cooking `node` reads (inclusive), in cook order: its
-    /// ancestors, stopping at held frozen nodes.
-    pub fn keys(&self, graph: &Graph, node: NodeId, target: &CookTarget) -> BTreeMap<NodeId, u64> {
-        let holds = self.holds.lock().unwrap().clone();
+    /// ancestors, stopping at held frozen nodes. `project_dir` is the one the cook is given:
+    /// files a node reads from it are part of its key.
+    pub fn keys(
+        &self,
+        graph: &Graph,
+        node: NodeId,
+        target: &CookTarget,
+        project_dir: Option<&Path>,
+    ) -> BTreeMap<NodeId, u64> {
+        let holds = lock(&self.holds).clone();
         let scope = Scope {
             graph,
             holds: &holds,
             own: None,
         };
-        self.scope_keys(scope, &scope.order(&[node]), target)
+        let ins = graph.inputs_by_node();
+        self.scope_keys(
+            scope,
+            &ins,
+            &scope.order(&[node], &ins),
+            target,
+            project_dir,
+        )
     }
 
     fn scope_keys(
         &self,
         scope: Scope,
+        ins: &Inputs,
         order: &[NodeId],
         target: &CookTarget,
+        project_dir: Option<&Path>,
     ) -> BTreeMap<NodeId, u64> {
         let mut keys = BTreeMap::new();
         for &id in order {
             let key = match scope.hold(id) {
-                Some(h) => self.held_key(h, id, target),
-                None => self.key_for(scope.graph, id, target, &keys),
+                Some(h) => self.held_key(h, id, target, project_dir),
+                None => self.key_for(scope.graph, inputs(ins, id), id, target, &keys, project_dir),
             };
             keys.insert(id, key);
         }
         keys
     }
 
-    /// Frozen node `id`'s key at `target`: its key in the graph it holds.
-    fn held_key(&self, h: &Hold, id: NodeId, target: &CookTarget) -> u64 {
+    /// Frozen node `id`'s key at `target`: its key in the graph it holds, worked out once per
+    /// target, so a file it reads changing later does not change it (it is frozen).
+    fn held_key(&self, h: &Hold, id: NodeId, target: &CookTarget, dir: Option<&Path>) -> u64 {
         let sig = target_sig(target);
         {
-            let mut keys = h.keys.lock().unwrap();
+            let mut keys = lock(&h.keys);
             if let Some(i) = keys.iter().position(|(s, _)| *s == sig) {
                 // Most recently used last.
                 let entry = keys.remove(i);
@@ -405,21 +442,20 @@ impl Engine {
             holds: &h.holds,
             own: Some(id),
         };
-        let k = self.scope_keys(scope, &scope.order(&[id]), target)[&id];
-        h.keys.lock().unwrap().push((sig, k));
+        let ins = h.graph.inputs_by_node();
+        let k = self.scope_keys(scope, &ins, &scope.order(&[id], &ins), target, dir)[&id];
+        lock(&h.keys).push((sig, k));
         k
     }
 
     /// The keys of the live frozen nodes' results that eviction keeps: each one's few most
     /// recent preview-sized targets. Others (a build's) may go and cook again from the hold.
     fn pinned(&self) -> HashSet<u64> {
-        let holds: Vec<Arc<Hold>> = self.holds.lock().unwrap().values().cloned().collect();
+        let holds: Vec<Arc<Hold>> = lock(&self.holds).values().cloned().collect();
         holds
             .iter()
             .flat_map(|h| {
-                h.keys
-                    .lock()
-                    .unwrap()
+                lock(&h.keys)
                     .iter()
                     .rev()
                     .filter(|((w, h, _), _)| (*w).max(*h) <= PIN_MAX_SIDE)
@@ -433,9 +469,11 @@ impl Engine {
     fn key_for(
         &self,
         graph: &Graph,
+        wires: &[Wire],
         id: NodeId,
         target: &CookTarget,
         keys: &BTreeMap<NodeId, u64>,
+        project_dir: Option<&Path>,
     ) -> u64 {
         let Some(node) = graph.nodes.get(&id) else {
             return 0;
@@ -444,17 +482,37 @@ impl Engine {
         h.write(node.type_id.as_bytes());
         h.write_u8(graph.is_bypassed(id) as u8);
         let mut buf = Vec::new();
+        let mut files = Vec::new();
         if let Some(schema) = self.registry.schema(&node.type_id) {
             for (k, v) in schema.normalise_params(&node.params) {
-                if schema.param_schema(&k).is_some_and(|p| p.display_only) {
+                let Some(p) = schema.param_schema(&k) else {
+                    continue;
+                };
+                if p.display_only {
                     continue;
                 }
                 buf.extend_from_slice(k.as_bytes());
                 buf.push(0);
                 v.cook_bytes(&mut buf);
+                if let (
+                    ParamKind::Text { .. } | ParamKind::File { .. },
+                    ParamValue::Text(path),
+                    Some(dir),
+                ) = (&p.kind, &v, project_dir)
+                {
+                    file_identity(dir, path, &mut files);
+                }
             }
         }
         h.write(&buf);
+        if !files.is_empty() {
+            h.write(b"files\0");
+            h.write(&files);
+        }
+        if let Some(b) = &self.backend {
+            h.write(b"backend\0");
+            h.write(b.name().as_bytes());
+        }
         h.write_u32(target.w);
         h.write_u32(target.h);
         for v in target
@@ -465,9 +523,7 @@ impl Engine {
         {
             h.write_u32(v.to_bits());
         }
-        let mut ins: Vec<_> = graph.inputs_of(id).collect();
-        ins.sort_by_key(|w| w.to.pin);
-        for w in ins {
+        for w in wires {
             h.write_u16(w.to.pin);
             h.write_u16(w.from.pin);
             h.write_u64(keys.get(&w.from.node).copied().unwrap_or(0));
@@ -500,27 +556,32 @@ impl Engine {
         cancel: &CancelToken,
         project_dir: Option<&std::path::Path>,
     ) -> Result<(HashMap<NodeId, Vec<Value>>, EngineStats), CookError> {
-        let holds = self.holds.lock().unwrap().clone();
+        let holds = lock(&self.holds).clone();
         let scope = Scope {
             graph,
             holds: &holds,
             own: None,
         };
-        self.cook_scope(scope, nodes, target, cancel, project_dir)
+        self.cook_scope(scope, nodes, target, cancel, project_dir, false)
     }
 
+    /// Cook `nodes` in `scope`. `counted`: the caller has already counted `nodes` in the
+    /// token's progress total (a held node cooking from its hold), so each node counts once.
     fn cook_scope(
         &self,
         scope: Scope,
         nodes: &[NodeId],
         target: &CookTarget,
         cancel: &CancelToken,
-        project_dir: Option<&std::path::Path>,
+        project_dir: Option<&Path>,
+        counted: bool,
     ) -> Result<(HashMap<NodeId, Vec<Value>>, EngineStats), CookError> {
         let graph = scope.graph;
-        let order = scope.order(nodes);
-        let keys = self.scope_keys(scope, &order, target);
-        cancel.add_total(order.len());
+        let ins = graph.inputs_by_node();
+        let order = scope.order(nodes, &ins);
+        let keys = self.scope_keys(scope, &ins, &order, target, project_dir);
+        let already = if counted { nodes.len() } else { 0 };
+        cancel.add_total(order.len().saturating_sub(already));
         let mut stats = EngineStats::default();
         let mut results: HashMap<NodeId, Vec<Value>> = HashMap::new();
         // Readers left per node: an output is dropped once every node that reads it has
@@ -531,7 +592,7 @@ impl Engine {
             if scope.hold(id).is_some() {
                 continue;
             }
-            for w in graph.inputs_of(id) {
+            for w in inputs(&ins, id) {
                 *readers.entry(w.from.node).or_default() += 1;
             }
         }
@@ -540,28 +601,30 @@ impl Engine {
             cancel.check()?;
             let key = keys[&id];
             let held = scope.hold(id);
-            if let Some(v) = self.cache.lock().unwrap().get(key) {
+            let wires = inputs(&ins, id);
+            if let Some(v) = lock(&self.cache).get(key) {
                 stats.cache_hits += 1;
                 cancel.add_done();
                 results.insert(id, v);
                 if held.is_none() {
-                    release_inputs(graph, id, nodes, &mut readers, &mut results);
+                    release_inputs(wires, nodes, &mut readers, &mut results);
                 }
                 continue;
             }
-            // A frozen node not in the cache cooks from the graph it holds (the same key).
+            // A frozen node not in the cache cooks from the graph it holds (the same key); that
+            // cook counts it done.
             if let Some(h) = held {
                 let own = Scope {
                     graph: &h.graph,
                     holds: &h.holds,
                     own: Some(id),
                 };
-                let (mut out, st) = self.cook_scope(own, &[id], target, cancel, project_dir)?;
+                let (mut out, st) =
+                    self.cook_scope(own, &[id], target, cancel, project_dir, true)?;
                 stats.cooked += st.cooked;
                 stats.cache_hits += st.cache_hits;
                 stats.timings.extend(st.timings);
                 results.insert(id, out.remove(&id).unwrap_or_default());
-                cancel.add_done();
                 continue;
             }
             let n = graph.nodes.get(&id).ok_or(CookError::MissingNode(id))?;
@@ -573,10 +636,14 @@ impl Engine {
 
             // Gather inputs, coercing Height → Mask where allowed.
             let mut inputs: Vec<Option<Value>> = vec![None; schema.inputs.len()];
-            for w in graph.inputs_of(id) {
+            for w in wires {
                 let pin = w.to.pin as usize;
                 if pin >= inputs.len() {
-                    continue;
+                    return Err(CookError::Node(format!(
+                        "{} has no input {} (a wire in the file points past its inputs)",
+                        schema.label,
+                        pin + 1
+                    )));
                 }
                 let up = results
                     .get(&w.from.node)
@@ -614,7 +681,7 @@ impl Engine {
                     backend: self.backend.as_ref(),
                     project_dir,
                 };
-                let made = imp.cook(&ctx, inputs, &params)?;
+                let made = cook_guarded(&schema.label, || imp.cook(&ctx, inputs, &params))?;
                 match &effect {
                     Some(m) => effect_blend(schema, inputs, made, m)?,
                     None => made,
@@ -623,28 +690,73 @@ impl Engine {
             stats.timings.push((id, t0.elapsed()));
             stats.cooked += 1;
             let pinned = self.pinned();
-            self.cache
-                .lock()
-                .unwrap()
-                .insert(key, values.clone(), self.budget_bytes, &pinned);
+            lock(&self.cache).insert(key, values.clone(), self.budget_bytes, &pinned);
             results.insert(id, values);
             cancel.add_done();
-            release_inputs(graph, id, nodes, &mut readers, &mut results);
+            release_inputs(wires, nodes, &mut readers, &mut results);
         }
         results.retain(|id, _| nodes.contains(id));
         Ok((results, stats))
     }
 }
 
-/// `id` has cooked: drop each input whose last reader it was (never a requested node).
+/// Run one node's cook, turning a panic inside it (a bug: an index out of range, an
+/// unexpected size) into an error for that node, so the cook thread carries on and the app
+/// shows the node as failed instead of losing every later cook.
+fn cook_guarded(
+    label: &str,
+    cook: impl FnOnce() -> Result<Vec<Value>, CookError>,
+) -> Result<Vec<Value>, CookError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(cook)).unwrap_or_else(|payload| {
+        let why = payload
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "no details".into());
+        Err(CookError::Node(format!(
+            "{label} stopped with an internal error ({why}). This is a bug in Tír; the rest \
+             of the graph still works."
+        )))
+    })
+}
+
+/// Size and modification time of the file `path` names in `dir`, appended to `out` with the
+/// path, when it is a file there: a node reading it cooks again once it changes. A path that
+/// is absolute or names no file adds nothing (the node reports that itself when it cooks).
+fn file_identity(dir: &Path, path: &str, out: &mut Vec<u8>) {
+    let rel = Path::new(path);
+    if path.is_empty() || rel.is_absolute() || rel.has_root() {
+        return;
+    }
+    let full = dir.join(rel);
+    let Ok(meta) = std::fs::metadata(&full) else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    out.extend_from_slice(full.to_string_lossy().as_bytes());
+    out.push(0);
+    out.extend_from_slice(&meta.len().to_le_bytes());
+    let since = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+    if let Some(d) = since {
+        out.extend_from_slice(&d.as_secs().to_le_bytes());
+        out.extend_from_slice(&d.subsec_nanos().to_le_bytes());
+    }
+}
+
+/// A node with input `wires` has cooked: drop each input whose last reader it was (never a
+/// requested node).
 fn release_inputs(
-    graph: &Graph,
-    id: NodeId,
+    wires: &[Wire],
     keep: &[NodeId],
     readers: &mut HashMap<NodeId, usize>,
     results: &mut HashMap<NodeId, Vec<Value>>,
 ) {
-    for w in graph.inputs_of(id) {
+    for w in wires {
         let from = w.from.node;
         if let Some(n) = readers.get_mut(&from) {
             *n -= 1;
@@ -966,14 +1078,20 @@ mod tests {
             .unwrap();
         let shown = cook(&grouped);
         assert_eq!(shown, cook(&g), "grouping changes nothing");
-        assert_eq!(engine.keys(&grouped, s, &t), engine.keys(&g, s, &t));
+        assert_eq!(
+            engine.keys(&grouped, s, &t, None),
+            engine.keys(&g, s, &t, None)
+        );
         grouped.groups.get_mut(&gid).unwrap().hidden = true;
         let mut bypassed = g.clone();
         bypassed.node_mut(s).unwrap().bypass = true;
         assert!(grouped.is_bypassed(s) && !grouped.nodes[&s].bypass);
         assert_eq!(cook(&grouped), cook(&bypassed));
         assert_ne!(cook(&grouped), shown);
-        assert_eq!(engine.keys(&grouped, s, &t), engine.keys(&bypassed, s, &t));
+        assert_eq!(
+            engine.keys(&grouped, s, &t, None),
+            engine.keys(&bypassed, s, &t, None)
+        );
     }
 
     #[test]
@@ -1067,10 +1185,10 @@ mod tests {
             .unwrap();
         g.connect(PinRef { node: a, pin: 0 }, PinRef { node: d, pin: 1 })
             .unwrap();
-        let k = engine.keys(&g, d, &t);
+        let k = engine.keys(&g, d, &t, None);
         assert!(!k.contains_key(&b), "nothing upstream of the frozen node");
         set_v(&mut g, a, 11.0);
-        let k2 = engine.keys(&g, d, &t);
+        let k2 = engine.keys(&g, d, &t, None);
         assert_eq!(k[&s], k2[&s]);
         assert_ne!(k[&d], k2[&d], "d reads a directly too");
         let (v, _) = engine.cook(&g, d, &t, &tok, None).unwrap();
@@ -1096,7 +1214,10 @@ mod tests {
         let (with_holds, ..) = setup();
         plain.node_mut(s).unwrap().frozen = false;
         with_holds.sync_frozen(&plain);
-        assert_eq!(fresh.keys(&plain, s, &t), with_holds.keys(&plain, s, &t));
+        assert_eq!(
+            fresh.keys(&plain, s, &t, None),
+            with_holds.keys(&plain, s, &t, None)
+        );
     }
 
     #[test]
@@ -1205,6 +1326,185 @@ mod tests {
             .insert("v".into(), ParamValue::Float(7.0));
         engine.cook(&g, s, &t, &CancelToken::new(), None).unwrap();
         assert!(engine.cache_bytes() <= engine.budget_bytes);
+    }
+
+    /// Panics when `v` is negative, as a node with a bug would.
+    struct Fragile;
+    static FRAGILE: std::sync::LazyLock<NodeSchema> = std::sync::LazyLock::new(|| {
+        NodeSchema::new("fragile", "Fragile", "Test", "")
+            .output(PinSchema::new("out", DataKind::Height))
+            .param(ParamSchema::float(
+                "v",
+                "v",
+                "",
+                Unit::Metres,
+                -9.0,
+                9.0,
+                1.0,
+            ))
+    });
+    impl NodeImpl for Fragile {
+        fn schema(&self) -> &NodeSchema {
+            &FRAGILE
+        }
+        fn cook(
+            &self,
+            ctx: &CookCtx,
+            _: &[Option<Value>],
+            p: &Params,
+        ) -> Result<Vec<Value>, CookError> {
+            let v = p["v"].as_f32();
+            let f = Field::from_fn(ctx.w, ctx.h, ctx.extent, |_, _| v);
+            // Out of range when v < 0, like a node indexing past its field.
+            let i = if v < 0.0 { f.data.len() } else { 0 };
+            Ok(vec![Value::Height(Arc::new(Field::from_fn(
+                ctx.w,
+                ctx.h,
+                ctx.extent,
+                |_, _| f.data[i],
+            )))])
+        }
+    }
+
+    /// Reads the file named by its `path` setting: its length is the height.
+    struct ReadsFile;
+    static READS_FILE: std::sync::LazyLock<NodeSchema> = std::sync::LazyLock::new(|| {
+        NodeSchema::new("reads_file", "Reads File", "Test", "")
+            .output(PinSchema::new("out", DataKind::Height))
+            .param(ParamSchema::file("path", "File", "", &["bin"]))
+            .param(ParamSchema::text("note", "Note", "", ""))
+            .param(ParamSchema::text("label", "Label", "", "").display_only())
+    });
+    impl NodeImpl for ReadsFile {
+        fn schema(&self) -> &NodeSchema {
+            &READS_FILE
+        }
+        fn cook(
+            &self,
+            ctx: &CookCtx,
+            _: &[Option<Value>],
+            p: &Params,
+        ) -> Result<Vec<Value>, CookError> {
+            let dir = ctx.project_dir.ok_or(CookError::Node("unsaved".into()))?;
+            let len = std::fs::read(dir.join(p["path"].as_str()))
+                .map_err(|e| CookError::Node(e.to_string()))?
+                .len();
+            Ok(vec![Value::Height(Arc::new(Field::from_fn(
+                ctx.w,
+                ctx.h,
+                ctx.extent,
+                |_, _| len as f32,
+            )))])
+        }
+    }
+
+    struct FakeGpu;
+    impl Backend for FakeGpu {
+        fn name(&self) -> &str {
+            "fake gpu"
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    fn one_node_engine(node: impl NodeImpl + 'static, params: Params) -> (Engine, Graph, NodeId) {
+        let mut reg = Registry::new();
+        let type_id = node.schema().type_id.clone();
+        reg.register(node);
+        let mut g = Graph::new();
+        let n = g.add_node(&type_id, params, [0.0; 2]);
+        (Engine::new(Arc::new(reg)), g, n)
+    }
+
+    #[test]
+    fn a_panicking_node_is_an_error_for_that_node_and_the_engine_carries_on() {
+        let (engine, mut g, n) = one_node_engine(Fragile, Params::new());
+        let t = CookTarget::square(4, Extent::square(4.0));
+        let tok = CancelToken::new();
+        set_v(&mut g, n, -1.0);
+        let e = engine.cook(&g, n, &t, &tok, None).unwrap_err();
+        assert!(
+            matches!(&e, CookError::Node(m) if m.starts_with("Fragile stopped with an internal error")),
+            "{e:?}"
+        );
+        set_v(&mut g, n, 2.0);
+        let (v, _) = engine.cook(&g, n, &t, &tok, None).unwrap();
+        assert_eq!(v[0].field().unwrap().get(0, 0), 2.0);
+        assert!(engine.cache_bytes() > 0);
+    }
+
+    #[test]
+    fn a_poisoned_lock_still_gives_its_data() {
+        let m = Arc::new(Mutex::new(5));
+        let m2 = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = m2.lock().unwrap();
+            panic!("poison it");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        assert_eq!(*lock(&m), 5);
+    }
+
+    #[test]
+    fn the_backend_is_in_the_key_only_when_there_is_one() {
+        let (cpu, g, _, _, s, _, _) = setup();
+        let (plain, ..) = setup();
+        let t = CookTarget::square(8, Extent::square(8.0));
+        let gpu = Engine::new(cpu.registry.clone()).with_backend(Some(Arc::new(FakeGpu)));
+        assert_eq!(cpu.keys(&g, s, &t, None), plain.keys(&g, s, &t, None));
+        let (c, k) = (cpu.keys(&g, s, &t, None), gpu.keys(&g, s, &t, None));
+        assert!(c.keys().all(|id| c[id] != k[id]), "every node keys apart");
+    }
+
+    #[test]
+    fn a_file_read_from_the_project_folder_is_in_the_key() {
+        let dir = std::env::temp_dir().join(format!("tir-core-file-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("dem.bin");
+        std::fs::write(&file, [0u8; 3]).unwrap();
+        let params = Params::from([("path".to_string(), ParamValue::Text("dem.bin".into()))]);
+        let (engine, mut g, n) = one_node_engine(ReadsFile, params);
+        let t = CookTarget::square(4, Extent::square(4.0));
+        let tok = CancelToken::new();
+        let at_0 = |g: &Graph| {
+            engine.cook(g, n, &t, &tok, Some(&dir)).unwrap().0[0]
+                .field()
+                .unwrap()
+                .get(0, 0)
+        };
+        assert_eq!(at_0(&g), 3.0);
+        let k = engine.keys(&g, n, &t, Some(&dir))[&n];
+        assert_eq!(k, engine.keys(&g, n, &t, Some(&dir))[&n], "stable");
+        // A display-only text setting never reads as a file.
+        g.node_mut(n)
+            .unwrap()
+            .params
+            .insert("label".into(), ParamValue::Text("dem.bin".into()));
+        assert_eq!(engine.keys(&g, n, &t, Some(&dir))[&n], k);
+        // The same name written again with new contents cooks again.
+        std::fs::write(&file, [0u8; 5]).unwrap();
+        assert_ne!(engine.keys(&g, n, &t, Some(&dir))[&n], k);
+        assert_eq!(at_0(&g), 5.0);
+        // Without a project folder, or with no such file, nothing about files is keyed.
+        let no_dir = engine.keys(&g, n, &t, None)[&n];
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(engine.keys(&g, n, &t, Some(&dir))[&n], no_dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_frozen_node_cooking_from_its_hold_counts_each_node_once() {
+        let (engine, mut g, a, _, s, _, _) = setup();
+        let t = CookTarget::square(8, Extent::square(8.0));
+        g.node_mut(s).unwrap().frozen = true;
+        engine.sync_frozen(&g);
+        set_v(&mut g, a, 10.0);
+        let tok = CancelToken::new();
+        engine.cook(&g, s, &t, &tok, None).unwrap();
+        // s, and the a and b it holds.
+        assert_eq!(tok.progress(), (3, 3));
     }
 
     /// Doubles its input; the Effect mask is the engine's, so the node sees one input.
@@ -1387,7 +1687,7 @@ mod tests {
         let (with, g, d, _) = effect_setup(false);
         let (plain, _, _, _) = effect_setup(true);
         let tok = CancelToken::new();
-        assert_eq!(with.keys(&g, d, &t), plain.keys(&g, d, &t));
+        assert_eq!(with.keys(&g, d, &t, None), plain.keys(&g, d, &t, None));
         let a = with.cook(&g, d, &t, &tok, None).unwrap().0;
         let b = plain.cook(&g, d, &t, &tok, None).unwrap().0;
         assert_eq!(bits(&a), bits(&b));
@@ -1410,15 +1710,19 @@ mod tests {
     fn the_effect_mask_wire_is_in_the_cache_key_and_cooks_the_same_twice() {
         let (engine, mut g, d, m) = effect_setup(false);
         let t = CookTarget::square(8, Extent::square(8.0));
-        let unwired = engine.keys(&g, d, &t)[&d];
+        let unwired = engine.keys(&g, d, &t, None)[&d];
         wire_effect(&mut g, d, m);
-        let wired = engine.keys(&g, d, &t)[&d];
+        let wired = engine.keys(&g, d, &t, None)[&d];
         assert_ne!(unwired, wired);
         g.node_mut(m)
             .unwrap()
             .params
             .insert("w".into(), ParamValue::Float(0.5));
-        assert_ne!(engine.keys(&g, d, &t)[&d], wired, "the mask's own edits");
+        assert_ne!(
+            engine.keys(&g, d, &t, None)[&d],
+            wired,
+            "the mask's own edits"
+        );
         let once = engine.cook(&g, d, &t, &CancelToken::new(), None).unwrap().0;
         let (fresh, _, _, _) = effect_setup(false);
         let again = fresh.cook(&g, d, &t, &CancelToken::new(), None).unwrap().0;
