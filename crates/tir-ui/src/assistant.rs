@@ -270,9 +270,12 @@ pub fn panel(app: &mut TirApp, ui: &mut Ui) {
         return;
     }
     let ctx = ui.ctx().clone();
+    let (min, max) = crate::panels::limits(ctx.content_rect().height(), 120.0, 0.3);
     egui::Panel::bottom("assistant")
         .resizable(true)
         .default_size(260.0)
+        .min_size(min)
+        .max_size(max)
         .show(ui, |ui| {
             header(app, ui);
             if app.assistant.show_settings {

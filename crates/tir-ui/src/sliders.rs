@@ -141,7 +141,11 @@ fn slider_row(
     ui.label(&p.label);
     let mut result = (false, false);
     ui.horizontal(|ui| {
-        let tool_w = if edit_button { 28.0 } else { 0.0 };
+        let tool_w = if edit_button {
+            28.0 + ui.spacing().item_spacing.x
+        } else {
+            0.0
+        };
         let width = ui.available_width() - tool_w;
         result = unless_locked(ui, locked, mode, |ui| {
             slider_widget(ui, ps, p, &mut v, width)
