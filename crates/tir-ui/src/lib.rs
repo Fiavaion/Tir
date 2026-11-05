@@ -73,6 +73,16 @@ pub(crate) use test_support::{test_app, test_render_state};
 
 use std::sync::Arc;
 
+/// An engine with a GPU device of its own, for pictures rendered off the UI thread (preset
+/// thumbnails, the assistant's look). In tests it is on the run's one shared device instead:
+/// tests making devices in parallel crash the driver (see `test_support`).
+pub(crate) fn picture_engine() -> tir_core::Engine {
+    #[cfg(test)]
+    return test_support::gpu_engine();
+    #[cfg(not(test))]
+    tir_cli::make_engine(false)
+}
+
 pub fn run() -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

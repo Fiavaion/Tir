@@ -353,6 +353,9 @@ fn header(app: &mut TirApp, ui: &mut Ui, s: &Shown, schema: &NodeSchema) {
     if let Some(c) = cmd {
         actions::run(app, c);
     }
+    if let Some(w) = app.core.node_warnings.get(&s.id) {
+        ui.label(RichText::new(format!("⚠ {}", w.join(" "))).color(crate::theme::NOTICE));
+    }
     if s.locked {
         ui.label(RichText::new(crate::locked_message(app.core.mode)).weak());
     }
@@ -674,6 +677,9 @@ fn row(
             ui.close();
         }
     });
+    if let Some(why) = crate::param_row::refusal(ui, control_id) {
+        ui.label(RichText::new(why).small().color(crate::theme::NOTICE));
+    }
     if help_open || big_help {
         let help = RichText::new(&ps.help);
         ui.label(if big_help { help } else { help.weak().small() });

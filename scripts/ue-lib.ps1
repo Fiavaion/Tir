@@ -16,6 +16,13 @@ function Assert-Ue {
     }
 }
 
+# The project the editor runs: the probe itself, or a copy of it named by TIR_UE_PROJECT (ue-plugin-test.ps1 runs the
+# twins on a copy that has the Tir Bridge plugin). $UeContent is that project's Content folder, which the scripts
+# clear. TIR_UE_EXTRA adds editor arguments to every run (e.g. -TirBridgeNoWatch).
+$script:UeProject = if ($env:TIR_UE_PROJECT) { $env:TIR_UE_PROJECT } else { Join-Path $Spike 'TirProbe.uproject' }
+$script:UeContent = Join-Path (Split-Path $script:UeProject) 'Content'
+$script:UeExtra = if ($env:TIR_UE_EXTRA) { @($env:TIR_UE_EXTRA -split ' ' | Where-Object { $_ }) } else { @() }
+
 # Remove a folder only inside the repo's ue-test\ folder or the temp folder (or the probe project's Content\).
 # TIR_UE_WORK comes from the environment: a typo there must not delete anything else.
 function Remove-Safe([string[]]$Paths) {
@@ -35,17 +42,25 @@ function Remove-Safe([string[]]$Paths) {
 
 # One headless editor run of a probe script, stopped after 15 minutes. The crash reporter is off
 # (bSendUnattendedBugReports=False) so a crash opens no window. Output goes to $Log.
-# -Project: another copy of the probe project (default the probe itself). -Ticking: run the script with
+# -Project: another copy of the probe project (default $UeProject). -Ticking: run the script with
 # -ExecCmds="py ..." so the editor keeps ticking and the script quits it itself. -Extra: more editor arguments.
-function Invoke-Ue([string]$Script, [string]$Log, [string]$Project = "$Spike\TirProbe.uproject", [switch]$Ticking, [string[]]$Extra = @()) {
+# -NoWait: return the editor process at once (the caller waits with Stop-UeRun).
+function Invoke-Ue([string]$Script, [string]$Log, [string]$Project = $script:UeProject, [switch]$Ticking, [string[]]$Extra = @(), [switch]$NoWait) {
     $noCrc = '-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False'
     $exec = if ($Ticking) { "-ExecCmds=`"py $Spike\$Script`"" } else { "-ExecutePythonScript=$Spike\$Script" }
-    $ueArgs = @("`"$Project`"", $exec, $noCrc, '-unattended', '-nopause', '-nosplash', '-stdout', '-FullStdOutLogOutput') + $Extra
+    $ueArgs = @("`"$Project`"", $exec, $noCrc, '-unattended', '-nopause', '-nosplash', '-stdout', '-FullStdOutLogOutput') + $script:UeExtra + $Extra
     $p = Start-Process -FilePath $script:UePath -ArgumentList $ueArgs -RedirectStandardOutput $Log -RedirectStandardError "$Log.err" -PassThru -WindowStyle Hidden
-    if (-not $p.WaitForExit(900000)) {
+    if ($NoWait) { return $p }
+    Stop-UeRun $p $Script
+}
+
+# Wait for an editor run (at most $TimeoutMs), then close a crash reporter that names the probe project. Only the
+# editor this script started is ever stopped.
+function Stop-UeRun($p, [string]$Script, [int]$TimeoutMs = 900000) {
+    if (-not $p.WaitForExit($TimeoutMs)) {
         # Only the editor this script started.
         Stop-Process -Id $p.Id -Force
-        Write-Host "editor run $Script timed out after 15 minutes"
+        Write-Host "editor run $Script timed out"
     }
     # A crash reporter that names the probe project is closed; no other process is touched.
     Get-CimInstance Win32_Process -Filter "Name = 'CrashReportClient.exe'" -ErrorAction SilentlyContinue |

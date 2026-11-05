@@ -105,6 +105,22 @@ fn file_menu(app: &mut TirApp, ui: &mut Ui) {
             }
         });
     });
+    let unsaved = app.core.is_dirty();
+    if ui
+        .add_enabled(
+            !unsaved && app.recovery_scan.is_none(),
+            egui::Button::new("Recover Unsaved Work…"),
+        )
+        .on_hover_text(
+            "Find copies of work that was never saved (after a crash, or from a window since \
+             closed) in your recent projects and untitled projects",
+        )
+        .on_disabled_hover_text(recover_disabled_why(app.recovery_scan.is_some()))
+        .clicked()
+    {
+        app.scan_for_recovery();
+        ui.close();
+    }
     ui.separator();
     if ui.button(format!("Save   {CMD}S")).clicked() {
         app.save(false);
@@ -455,5 +471,27 @@ fn right_buttons(app: &mut TirApp, ui: &mut Ui) {
         {
             choose_mode(app, m);
         }
+    }
+}
+
+/// Why File > Recover Unsaved Work is disabled: a search is running, or there are unsaved
+/// changes.
+fn recover_disabled_why(searching: bool) -> &'static str {
+    if searching {
+        "Searching…"
+    } else {
+        "Save or discard your changes first"
+    }
+}
+
+#[cfg(test)]
+mod recover_menu_tests {
+    #[test]
+    fn the_disabled_recover_item_says_why() {
+        assert_eq!(super::recover_disabled_why(true), "Searching…");
+        assert_eq!(
+            super::recover_disabled_why(false),
+            "Save or discard your changes first"
+        );
     }
 }

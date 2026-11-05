@@ -100,6 +100,25 @@ fn export(engine: &Engine, g: &Graph, out: &std::path::Path) -> tir_cli::foliage
     .unwrap()
 }
 
+/// Each slot's kind comes from the Foliage Layer wired into it, through the Mix.
+#[test]
+fn slot_kinds_follow_the_wired_layers() {
+    use tir_nodes::foliage::FoliageKind;
+    let engine = tir_cli::make_engine(true);
+    let (g, _, scatter) = chain(&engine);
+    assert_eq!(
+        tir_cli::foliage::slot_kinds(&g, scatter),
+        vec![
+            Some(FoliageKind::Conifer),
+            Some(FoliageKind::Broadleaf),
+            Some(FoliageKind::Rocks),
+            None,
+            None,
+            None
+        ]
+    );
+}
+
 #[test]
 fn the_foliage_bundle_reads_back_to_what_the_nodes_cooked() {
     let engine = tir_cli::make_engine(true);
@@ -223,4 +242,54 @@ fn tir_foliage_writes_the_bundle_for_a_saved_project() {
     assert_eq!(m.layers.len(), 3);
     assert!(out.join(&m.instances.file).exists());
     assert!(m.layers.iter().all(|l| out.join(&l.map).exists()));
+}
+
+/// `tir push` sends the foliage bundle with the height when the graph has a Foliage Scatter, and
+/// names it in `latest.json` (an optional manifest entry that the plugin reads).
+#[test]
+fn push_carries_the_foliage_bundle() {
+    let engine = tir_cli::make_engine(true);
+    let (g, _, scatter) = chain(&engine);
+    let work = tempfile::tempdir().unwrap();
+    let mut p = tir_project::Project::new("foliage push");
+    p.meta.extent = EXTENT;
+    p.graph = g;
+    p.graph.output = Some(scatter_height(&p.graph, scatter));
+    let dir = work.path().join("p.tir");
+    p.save(&dir).unwrap();
+    let bridge = work.path().join("bridge");
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_tir"))
+        .args([
+            "push",
+            dir.to_str().unwrap(),
+            "--res",
+            "129",
+            "--layer",
+            "Tir",
+            "--no-layers",
+        ])
+        .env("TIR_BRIDGE_DIR", &bridge)
+        .env("TIR_HOME", work.path().join("home"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(out.contains("foliage:"), "{out}");
+    let layer = bridge.join("Tir");
+    let m = tir_ue::read_latest(&layer).unwrap();
+    let rel = m.foliage.expect("latest.json names the foliage bundle");
+    assert_eq!(rel, format!("push-{}/foliage/foliage.json", m.seq));
+    let f = tir_io::foliage::read_manifest(&layer.join(&rel)).unwrap();
+    assert_eq!(f.height_res, [129, 129], "cooked at the push's size");
+    assert_eq!(f.layers.len(), 3);
+    assert!(
+        layer
+            .join(format!("push-{}/foliage/instances.bin", m.seq))
+            .exists()
+    );
+}
+
+/// The node wired into the scatter's height pin (the terrain).
+fn scatter_height(g: &Graph, scatter: NodeId) -> NodeId {
+    g.input_wire(pin(scatter, 0)).unwrap().from.node
 }

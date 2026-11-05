@@ -247,6 +247,7 @@ const BYPASS_GLYPH: &str = "⏭";
 const OUTPUT_GLYPH: &str = "🏁";
 const FREEZE_GLYPH: &str = "❄";
 const LOCK_GLYPH: &str = "🔒";
+const WARN_GLYPH: &str = "⚠";
 /// The Freeze flag's and menu item's tooltip.
 const FREEZE_TIP: &str = "Freeze: keep this node's result as it is now, whatever changes upstream";
 
@@ -485,6 +486,9 @@ impl Viewer<'_> {
                     crate::param_row::param_control(ui, control_id, ps, &mut v, enabled, BODY_WIDTH)
                 })
                 .inner;
+            if let Some(why) = crate::param_row::refusal(ui, control_id) {
+                ui.label(egui::RichText::new(why).small().color(crate::theme::NOTICE));
+            }
             if changed && enabled {
                 crate::details::commit_param(self.core, id, ps, v);
             }
@@ -668,6 +672,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
             (hidden, "hidden"),
             (locked, "locked"),
             (frozen, "frozen"),
+            (self.core.node_warnings.contains_key(&id), "has a warning"),
             (output, "the output"),
             (self.core.solo == Some(id), "in the viewport"),
         ];
@@ -691,6 +696,9 @@ impl SnarlViewer<Item> for Viewer<'_> {
                 crate::locked_message(self.core.mode)
             );
             badge(ui, LOCK_GLYPH, "Locked", &tip);
+        }
+        if let Some(w) = self.core.node_warnings.get(&id) {
+            badge(ui, WARN_GLYPH, "Warning", &w.join(" "));
         }
     }
 

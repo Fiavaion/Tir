@@ -557,6 +557,13 @@ fn main() -> Result<()> {
             if !rep.layers.is_empty() {
                 println!("material layers: {}", rep.layers.join(", "));
             }
+            if !rep.foliage_layers.is_empty() {
+                println!(
+                    "foliage: {} instances in {}",
+                    rep.foliage_instances,
+                    rep.foliage_layers.join(", ")
+                );
+            }
             if !rep.splines.is_empty() {
                 println!(
                     "paths as Landscape Splines (guides; the ground's shape comes from Tír): {}",

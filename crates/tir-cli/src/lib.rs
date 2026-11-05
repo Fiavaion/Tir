@@ -351,6 +351,9 @@ pub struct PushReport {
     pub splines: Vec<String>,
     /// What was left out of the push (see [`BuildReport::warnings`]).
     pub warnings: Vec<String>,
+    /// Foliage layers sent with the push (the graph's Foliage Scatter), and their instance count.
+    pub foliage_layers: Vec<String>,
+    pub foliage_instances: usize,
 }
 
 /// The `send_to_unreal` node's settings, if the graph has one: (layer, resolution).
@@ -405,6 +408,37 @@ pub fn push(
         },
         cancel,
     )?;
+    let mut warnings = rep.warnings;
+    // Foliage goes too when the graph has a Foliage Scatter: the bundle of `tir foliage`,
+    // cooked at the push's size so its instances sit on the pushed height field.
+    let foliage = match foliage::find_scatter(&project.graph, None) {
+        Err(_) if !has_scatter(project) => None,
+        Err(e) => {
+            warnings.push(format!("foliage left out: {e}"));
+            None
+        }
+        Ok(id) => match foliage::export_foliage(
+            &project.graph,
+            engine,
+            project.meta.extent,
+            project.dir.as_deref(),
+            &foliage::FoliageOptions {
+                res,
+                density_res: None,
+                out: out.join("foliage"),
+                scatter: Some(id),
+                ue_scale: project.meta.ue.scale,
+                edit_layer: project.meta.ue.edit_layer.clone(),
+            },
+            cancel,
+        ) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                warnings.push(format!("foliage left out: {e:#}"));
+                None
+            }
+        },
+    };
     tir_ue::write_bridge_scripts(&dir)?;
     let rel = |p: &Path| tir_ue::manifest_path(&dir, p);
     tir_ue::write_latest(
@@ -427,6 +461,7 @@ pub fn push(
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
                 .map(String::from),
+            foliage: foliage.as_ref().map(|f| rel(&f.manifest_path)),
         },
     )?;
     tir_ue::prune_pushes(&dir, 3);
@@ -438,8 +473,22 @@ pub fn push(
         res,
         layers: rep.layers,
         splines: rep.splines,
-        warnings: rep.warnings,
+        warnings,
+        foliage_layers: foliage
+            .as_ref()
+            .map(|f| f.layers.clone())
+            .unwrap_or_default(),
+        foliage_instances: foliage.as_ref().map_or(0, |f| f.instance_count),
     })
+}
+
+/// True when the graph has any Foliage Scatter node.
+fn has_scatter(project: &Project) -> bool {
+    project
+        .graph
+        .nodes
+        .values()
+        .any(|n| n.type_id == tir_nodes::foliage::FOLIAGE_SCATTER)
 }
 
 /// A file-name stem from a project name: lower-case letters, digits and `-`, never a Windows

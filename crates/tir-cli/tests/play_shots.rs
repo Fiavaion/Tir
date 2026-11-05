@@ -54,6 +54,33 @@ fn foliage_chain(g: &mut Graph, height: NodeId) -> NodeId {
     scatter
 }
 
+/// Share of pixels in the lower half whose hue (red and blue against green) strays from their
+/// 7 × 7 neighbourhood's mean by more than 6 (0..255): colour streaks and specks, not shading.
+fn colour_outliers(img: &[u8], w: u32, h: u32) -> f32 {
+    let hue = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        let (r, g, b) = (img[i] as f32, img[i + 1] as f32, img[i + 2] as f32);
+        (r - g, b - g)
+    };
+    let (mut n, mut hits) = (0, 0);
+    for y in h / 2..h - 3 {
+        for x in 3..w - 3 {
+            let (mut mr, mut mb) = (0.0, 0.0);
+            for dy in 0..7 {
+                for dx in 0..7 {
+                    let (a, b) = hue(x + dx - 3, y + dy - 3);
+                    mr += a / 49.0;
+                    mb += b / 49.0;
+                }
+            }
+            let (a, b) = hue(x, y);
+            hits += ((a - mr).abs().max((b - mb).abs()) > 6.0) as u32;
+            n += 1;
+        }
+    }
+    hits as f32 / n as f32
+}
+
 fn save(name: &str, img: &[u8], w: u32, h: u32) {
     let dir =
         std::path::PathBuf::from(std::env::var("TIR_REVIEW_SHOTS").expect("TIR_REVIEW_SHOTS"));
@@ -195,10 +222,72 @@ fn play_here_review_shots() {
             underwater: true,
             ..settings.clone()
         };
-        let img = r
+        let under = r
             .render_to_image(&gpu.device, &gpu.queue, sw, sh, &cam, &s)
             .unwrap();
-        save("play-underwater", &img, sw, sh);
+        save("play-underwater", &under, sw, sh);
+        // The same view with the editor's shading (no rings, no micro-relief), and how many
+        // cells around it are narrow channels (lower than both neighbours along x, z or a
+        // diagonal by over 0.2 m): lines in both pictures that follow channels are the
+        // terrain's, not the renderer's.
+        let img = r
+            .render_to_image(
+                &gpu.device,
+                &gpu.queue,
+                sw,
+                sh,
+                &cam,
+                &ViewSettings {
+                    ground_level: false,
+                    ..s
+                },
+            )
+            .unwrap();
+        save("play-underwater-editor-shading", &img, sw, sh);
+        // Colour streaks on the sea floor: no more at ground level than in the editor's
+        // shading of the same view (the channels themselves are the terrain's).
+        let streaks = colour_outliers(&under, sw, sh);
+        let own = colour_outliers(&img, sw, sh);
+        eprintln!(
+            "sea floor colour streaks: {:.3} % at ground level, {:.3} % in the editor's shading",
+            streaks * 100.0,
+            own * 100.0
+        );
+        if let Ok(old) = std::env::var("TIR_SCORE_PNG") {
+            let dec =
+                png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&old).unwrap()));
+            let mut reader = dec.read_info().unwrap();
+            let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+            let info = reader.next_frame(&mut buf).unwrap();
+            eprintln!(
+                "{old}: {:.3} % colour streaks",
+                colour_outliers(&buf[..info.buffer_size()], info.width, info.height) * 100.0
+            );
+        }
+        // The old shading measured 0.49 % here against 0.34 % in the editor's.
+        assert!(
+            streaks < own + 0.0005,
+            "the sea floor shows colour streaks: {:.2} % (editor {:.2} %)",
+            streaks * 100.0,
+            own * 100.0
+        );
+        let cell = extent.size_m[0] / height.w as f32;
+        let (ci, cj) = ((deep.0 / cell) as i64, (deep.1 / cell) as i64);
+        let (mut n, mut channels) = (0, 0);
+        for j in cj - 15..cj + 15 {
+            for i in ci - 15..ci + 15 {
+                let h = |a: i64, b: i64| height.get_clamped(a, b);
+                let c = h(i, j);
+                let low = [(1, 0), (0, 1), (1, 1), (1, -1)]
+                    .iter()
+                    .any(|&(dx, dy)| h(i - dx, j - dy) - c > 0.2 && h(i + dx, j + dy) - c > 0.2);
+                channels += low as u32;
+                n += 1;
+            }
+        }
+        eprintln!(
+            "sea floor around the dive: {channels} of {n} cells are narrow channels ({cell:.1} m cells)"
+        );
     } else {
         eprintln!("no water deeper than 3 m; no underwater shot");
     }

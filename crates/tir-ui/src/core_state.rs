@@ -23,6 +23,9 @@ pub struct Core {
     /// The node under the pointer in the sliders panel this frame; shown before `highlight`.
     pub hovered: Option<NodeId>,
     pub thumbs: HashMap<NodeId, egui::TextureHandle>,
+    /// What nodes warned in the newest complete cook (a simulation that hit its step cap):
+    /// shown as a badge on the node and in its details. Only nodes with a warning are here.
+    pub node_warnings: HashMap<NodeId, Vec<String>>,
     pub pending: Vec<Action>,
     /// Bumps on every structural change (nodes/wires); the canvas rebuilds its snarl.
     pub structure_rev: u64,
@@ -231,6 +234,7 @@ impl Core {
             highlight: None,
             hovered: None,
             thumbs: HashMap::new(),
+            node_warnings: HashMap::new(),
             pending: vec![],
             structure_rev: 1,
             cook_rev: 1,
@@ -269,9 +273,11 @@ impl Core {
         self.step_base = None;
     }
 
-    /// The project was just saved where it lives.
+    /// The project was just saved where it lives, with a real save's bookkeeping (the open
+    /// undo step ends; see [`Self::begin_save`]).
     pub fn mark_saved(&mut self) {
-        self.saved_state = self.state;
+        let v = self.begin_save();
+        self.mark_saved_as_of(v);
     }
 
     /// Apply one edit as one undo step, checked against the node schemas. An edit to a locked
@@ -620,6 +626,8 @@ impl Core {
         self.step_base = None;
         self.hold_events.clear();
         self.thumbs.clear();
+        self.node_warnings.clear();
+        self.notices.clear(crate::cook_sync::WARN_NOTICE);
         self.replay = None;
         self.load_count += 1;
         self.structure_rev += 1;
@@ -870,10 +878,15 @@ mod dirty_tests {
         assert!(core.is_dirty());
         core.mark_saved();
         assert!(!core.is_dirty());
-        // A slider drag after a save coalesces into the same history entry, but is unsaved.
+        // A save ends the open step: the same slider changed after it is a step of its own
+        // (the test helper `mark_saved` does what a real save does), and it is unsaved.
         let len = core.project.history.log.len();
         core.set_param(p.node, &p.param, ParamValue::Float(p.max));
-        assert_eq!(core.project.history.log.len(), len, "coalesced");
+        assert_eq!(
+            core.project.history.log.len(),
+            len + 1,
+            "a new step after the save"
+        );
         assert!(core.is_dirty());
         core.mark_saved();
         core.undo();

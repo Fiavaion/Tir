@@ -157,7 +157,13 @@ pub fn start_from(source: &Source, staging: &Path) -> Result<Project> {
             ("recipe", slug.clone())
         }
         Source::Preset(dir) => {
-            let skip = ["cache", THUMB_FILE, crate::recovery::AUTOSAVE_DIR];
+            let skip = [
+                "cache",
+                THUMB_FILE,
+                crate::recovery::COPIES_DIR,
+                crate::recovery::OLD_DIRS[0],
+                crate::recovery::OLD_DIRS[1],
+            ];
             copy_dir(dir, staging, &skip, true)?;
             ("preset", crate::recent::display_name(dir))
         }
@@ -401,7 +407,7 @@ impl TirApp {
         let name = name.to_string();
         let job = Job::spawn("tir-preset", move |_| {
             write_preset(&project, from.as_deref(), &root, &name, |p| {
-                render_thumb(&tir_cli::make_engine(false), p, &opts)
+                render_thumb(&crate::picture_engine(), p, &opts)
             })
         });
         self.presets.job = Some((label, job));
@@ -894,7 +900,7 @@ mod tests {
     /// The real render on this computer's GPU; skipped where there is no adapter.
     #[test]
     fn preset_picture_renders_at_thumbnail_size() {
-        let engine = tir_cli::make_engine(false);
+        let engine = crate::picture_engine();
         if engine.backend.is_none() {
             eprintln!("no GPU adapter; skipping the render");
             return;

@@ -106,6 +106,22 @@ fn layer_identity(graph: &Graph, mut from: PinRef, slot: usize) -> (String, Stri
     )
 }
 
+/// The kind of the Foliage Layer wired into each of `scatter`'s slots (through any Foliage
+/// Mix), as the export's manifest names it; `None` for an empty slot. A slot fed by something
+/// else is Custom.
+pub fn slot_kinds(graph: &Graph, scatter: NodeId) -> Vec<Option<FoliageKind>> {
+    (0..LAYER_SLOTS)
+        .map(|slot| {
+            graph
+                .input_wire(PinRef {
+                    node: scatter,
+                    pin: slot as u16 + 1,
+                })
+                .map(|w| FoliageKind::parse(&layer_identity(graph, w.from, slot).1))
+        })
+        .collect()
+}
+
 /// A file-name-safe lower-case form of a layer name.
 fn file_slug(name: &str) -> String {
     let s: String = name

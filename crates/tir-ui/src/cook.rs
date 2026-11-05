@@ -152,8 +152,10 @@ fn cook_pass(
     budget: ViewBudget,
 ) -> Option<Pass> {
     let dir = req.project_dir.as_deref();
+    // Warnings of the colour and water cooks beside the result, for nodes it did not read.
+    let side_warnings = RefCell::new(Vec::new());
     let cook = |n: NodeId| engine.cook(&req.graph, n, target, token, dir);
-    let (result, stats) = match cook(req.node) {
+    let (result, mut stats) = match cook(req.node) {
         Ok((v, s)) => (Ok(v), s),
         Err(e) => (Err(e), EngineStats::default()),
     };
@@ -173,12 +175,21 @@ fn cook_pass(
     let mut colour = req.colour_node.and_then(|cn| {
         side(
             "Colour",
-            cook(cn).map(|(v, _)| v.into_iter().find(|v| matches!(v, Value::Colour(_)))),
+            cook(cn).map(|(v, s)| {
+                side_warnings.borrow_mut().extend(s.warnings);
+                v.into_iter().find(|v| matches!(v, Value::Colour(_)))
+            }),
         )
     });
-    let water = req
-        .water_node
-        .and_then(|(wn, pin)| side("Water", cook(wn).map(|(v, _)| v.into_iter().nth(pin))));
+    let water = req.water_node.and_then(|(wn, pin)| {
+        side(
+            "Water",
+            cook(wn).map(|(v, s)| {
+                side_warnings.borrow_mut().extend(s.warnings);
+                v.into_iter().nth(pin)
+            }),
+        )
+    });
     let mask = req.mask_overlay.as_ref().and_then(|o| {
         let v = side(
             "Mask",
@@ -213,6 +224,11 @@ fn cook_pass(
             }
             Err(_) if token.is_cancelled() => {}
             Err(e) => side_errors.push(format!("Material: {e:#}")),
+        }
+    }
+    for (id, w) in side_warnings.into_inner() {
+        if !stats.warnings.iter().any(|(n, _)| *n == id) {
+            stats.warnings.push((id, w));
         }
     }
     Some(Pass {
@@ -425,6 +441,16 @@ impl CookWorker {
         last
     }
 }
+impl Drop for CookWorker {
+    /// Nobody will read the answer: the cook in progress stops, and the thread ends with it
+    /// (its request channel closes), instead of cooking on with the GPU for nothing.
+    fn drop(&mut self) {
+        if let Some(t) = lock(&self.current).as_ref() {
+            t.cancel();
+        }
+    }
+}
+
 /// The answer to show from the ones that arrived together: the last, except that a partial
 /// pass never replaces a complete result of the same revision.
 fn newest(got: impl IntoIterator<Item = CookResponse>) -> Option<CookResponse> {

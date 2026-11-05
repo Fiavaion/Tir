@@ -884,7 +884,7 @@ mod tests {
     /// test run's Tír folder, and the app reopens whatever the last one remembered.
     fn app_in(mode: crate::Mode) -> Option<(std::sync::MutexGuard<'static, ()>, TirApp)> {
         static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = crate::test_support::one_at_a_time(&ONE_AT_A_TIME, "picker::tests::app_in");
         let Some(mut app) = crate::test_app() else {
             eprintln!("no wgpu adapter: skipping the app wiring test");
             return None;

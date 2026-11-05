@@ -26,7 +26,7 @@ $failedRuns = 0
 
 try {
     for ($run = 1; $run -le $Runs; $run++) {
-        Remove-Safe $work, (Join-Path $Spike 'Content')
+        Remove-Safe $work, $script:UeContent
         New-Item -ItemType Directory -Force $work | Out-Null
         if ($run -eq 1) { Remove-Safe $logs }
         $env:TIR_BRIDGE_DIR = $work
@@ -61,7 +61,7 @@ try {
         if (-not $ok) { $failedRuns++ }
     }
 } finally {
-    Remove-Safe (Join-Path $Spike 'Content')
+    Remove-Safe $script:UeContent
 }
 Write-Host "spline check: $Runs run(s), $failedRuns failed, $crashes with a crash or assertion"
 if ($failedRuns -gt 0) { exit 1 }
