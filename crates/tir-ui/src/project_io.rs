@@ -326,6 +326,7 @@ impl TirApp {
     fn new_project(&mut self) {
         self.leave_project(self.now, false);
         self.core.load_project(Project::new("Untitled"));
+        self.note_open();
         self.learn.reload(&self.core.project);
         self.show_graph = opens_on_graph(self.core.mode, &self.core.project);
     }
@@ -434,6 +435,7 @@ impl TirApp {
         // The copy from elsewhere it was recovered from went with the save.
         self.recovered = None;
         self.recent = recent::remember(&dir);
+        self.note_open();
         if let Then::Go(p) = then {
             self.go(p);
         }
@@ -506,7 +508,14 @@ impl TirApp {
         self.reveal_started = None;
         self.apply_project_view();
         self.remember_open_project();
+        self.note_open();
         self.offer_recovery(found);
+    }
+
+    /// Record the open project's folder for other windows to see (see
+    /// [`recovery::Session::note_open`]): after every open, save and recover.
+    pub(crate) fn note_open(&self) {
+        self.session.note_open(self.core.project.dir.as_deref());
     }
 
     /// Offer `found` (put any earlier offer away), and say which copies could not be read.
@@ -798,6 +807,7 @@ impl TirApp {
         let untitled = p.dir.is_none();
         load_shipped(&mut self.core, &mut self.learn, p);
         self.recovered = Some(found.copy);
+        self.note_open();
         self.core.mark_changed();
         self.show_graph = opens_on_graph(self.core.mode, &self.core.project);
         self.apply_project_view();
@@ -887,14 +897,24 @@ impl TirApp {
 /// Rebuild a shipped Recipe or Scene into `dir`. A copy the student has changed (its graph or
 /// project settings differ from a fresh build) is kept beside it as "<slug> (your edits N).tir"
 /// instead of being deleted. Returns where the edits were kept, if anywhere. A folder holding a
-/// copy of a running session (another Tír window has it open, see [`recovery::in_use_elsewhere`])
-/// is never rebuilt or moved: it is left as it is.
+/// folder another Tír window has open (see [`recovery::in_use_elsewhere`]) is never rebuilt or
+/// moved: it is left as it is.
 pub fn refresh_shipped(
     dir: &Path,
     build: impl FnOnce(&Path) -> anyhow::Result<()>,
 ) -> anyhow::Result<Option<PathBuf>> {
+    refresh_shipped_as(dir, None, build)
+}
+
+/// [`refresh_shipped`] as session `me`: its own open project and copies are not another
+/// window's.
+fn refresh_shipped_as(
+    dir: &Path,
+    me: Option<&recovery::Session>,
+    build: impl FnOnce(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<Option<PathBuf>> {
     use anyhow::Context as _;
-    if recovery::in_use_elsewhere(dir, None) {
+    if recovery::in_use_elsewhere(dir, me) {
         return Ok(None);
     }
     let parent = dir.parent().context("project folder has no parent")?;
@@ -960,7 +980,7 @@ fn open_shipped_in(
             elsewhere: true,
         });
     }
-    let kept = refresh_shipped(&dir, build)?;
+    let kept = refresh_shipped_as(&dir, me, build)?;
     if let Some(k) = &kept {
         recent::remember(k);
     }
@@ -1695,5 +1715,96 @@ mod tests {
             let _ = std::fs::remove_dir_all(&k);
             app.recent = recent::forget(&k);
         }
+    }
+
+    /// A shipped folder another window has open (no unsaved changes, so no copies) is never
+    /// rebuilt or moved aside, and choosing it opens it as it is, with the notice.
+    #[test]
+    fn a_recipe_another_window_has_open_without_copies_is_opened_as_it_is() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let slug = tir_learn::all_recipes().last().unwrap().slug;
+        app.replace_project(Replace::Recipe(slug.into()));
+        app.finish_io();
+        let dir = app.core.project.dir.clone().expect("written out");
+        let mut p = app.core.project.clone();
+        p.meta.description = "saved in the other window".into();
+        p.save(&dir).unwrap();
+        let other = recovery::Session::start();
+        other.note_open(Some(&dir));
+        let build = |d: &Path| tir_learn::build_recipe(slug, d).map(|_| ());
+        assert_eq!(
+            refresh_shipped(&dir, build).unwrap(),
+            None,
+            "not moved aside"
+        );
+        app.replace_project(Replace::Recipe(slug.into()));
+        app.finish_io();
+        assert_eq!(
+            app.core.project.meta.description, "saved in the other window",
+            "opened as it is"
+        );
+        let n = app.core.notices.get(OPEN_NOTICE).expect("a notice");
+        assert!(
+            n.text
+                .starts_with("This Recipe is open in another Tír window"),
+            "{}",
+            n.text
+        );
+        other.end();
+        // This window having it open is not another window: chosen again, it is rebuilt and
+        // the changed copy kept aside.
+        app.replace_project(Replace::Recipe(slug.into()));
+        app.finish_io();
+        assert_ne!(
+            app.core.project.meta.description, "saved in the other window",
+            "rebuilt"
+        );
+        let kept: Vec<PathBuf> = std::fs::read_dir(dir.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|k| k.to_string_lossy().contains("your edits"))
+            .collect();
+        assert!(!kept.is_empty(), "kept aside");
+        for k in kept {
+            let _ = std::fs::remove_dir_all(&k);
+            app.recent = recent::forget(&k);
+        }
+    }
+
+    /// The open project is recorded for other windows on open and on save as.
+    #[test]
+    fn the_open_project_is_recorded_on_open_and_save_as() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("first.tir");
+        Project::new("First").save(&dir).unwrap();
+        let other = recovery::Session::start();
+        app.replace_project(Replace::Path(dir.clone()));
+        app.finish_io();
+        assert!(
+            recovery::in_use_elsewhere(&dir, Some(&other)),
+            "recorded on open"
+        );
+        let moved = tmp.path().join("second.tir");
+        app.start_save(moved.clone(), Then::Nothing);
+        app.finish_io();
+        assert!(
+            recovery::in_use_elsewhere(&moved, Some(&other)),
+            "recorded on save as"
+        );
+        assert!(
+            !recovery::in_use_elsewhere(&dir, Some(&other)),
+            "no longer open"
+        );
+        app.replace_project(Replace::Empty);
+        assert!(
+            !recovery::in_use_elsewhere(&moved, Some(&other)),
+            "a new project"
+        );
     }
 }

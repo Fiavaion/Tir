@@ -784,8 +784,10 @@ mod tests {
     /// The largest brush, Smooth, at the 1009² preview, costs a point not much more than a
     /// quarter-size one: a blur that grows with the radius again (about 100 times the cost)
     /// fails. Both are timed in the same run, each the best of three, so a busy machine slows
-    /// both and the ratio holds (measured about 1.7).
+    /// both and the ratio holds (measured about 1.7). Under heavy parallel load the two timings
+    /// are not slowed evenly and it fails, so it runs alone at the phase gate (`--ignored`).
     #[test]
+    #[ignore = "timing ratio; run alone at the phase gate"]
     fn the_largest_smooth_brush_costs_about_what_a_small_one_does() {
         let e = Extent::square(4096.0);
         let base = Arc::new(rasterise(&s_curve(), 1009, 1009, e));

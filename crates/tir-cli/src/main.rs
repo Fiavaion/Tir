@@ -111,6 +111,10 @@ enum Cmd {
         /// meshes setting, for this push).
         #[arg(long)]
         road_meshes: bool,
+        /// Send the ground only, without the Foliage Scatter's foliage (the Send to Unreal
+        /// node's Send foliage, for this push).
+        #[arg(long)]
+        no_foliage: bool,
         /// Name of the Landscape actor to write to (default: the level's only landscape; with
         /// several, the editor uses the first and warns).
         #[arg(long)]
@@ -512,6 +516,7 @@ fn main() -> Result<()> {
             starter_material,
             scale,
             road_meshes,
+            no_foliage,
             landscape,
         } => {
             let mut p = Project::load(&project)?;
@@ -539,6 +544,7 @@ fn main() -> Result<()> {
                 fit,
                 !no_layers,
                 landscape.as_deref(),
+                !no_foliage && tir_cli::send_foliage(&p),
                 &CancelToken::new(),
             )?;
             println!(

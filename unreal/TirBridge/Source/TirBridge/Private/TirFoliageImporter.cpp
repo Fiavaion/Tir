@@ -13,7 +13,15 @@
 #include "Engine/Texture2D.h"
 #include "EngineUtils.h"
 #include "Landscape.h"
+#include "AssetToolsModule.h"
+#include "IAssetTools.h"
+#include "Factories/MaterialFactoryNew.h"
+#include "Factories/MaterialInstanceConstantFactoryNew.h"
+#include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "MeshDescription.h"
 #include "MeshSelectors/PCGMeshSelectorWeighted.h"
 #include "Misc/FileHelper.h"
@@ -25,6 +33,7 @@
 #include "PCGGraph.h"
 #include "PCGNode.h"
 #include "PCGVolume.h"
+#include "Subsystems/PCGSubsystem.h"
 #include "Data/PCGPointData.h"
 #include "StaticMeshAttributes.h"
 #include "Subsystems/EditorActorSubsystem.h"
@@ -81,10 +90,14 @@ namespace
 	struct FShape
 	{
 		TArray<FVector3f> Tris;
+		/** Material slot of each triangle (0 trunk or stem, 1 crown, head or the whole). */
+		TArray<int32> Slots;
+		int32 Slot = 0;
 
 		void Tri(const FVector3f& A, const FVector3f& B, const FVector3f& C)
 		{
 			Tris.Append({A, B, C});
+			Slots.Add(Slot);
 		}
 		void Quad(const FVector3f& A, const FVector3f& B, const FVector3f& C, const FVector3f& D)
 		{
@@ -137,19 +150,111 @@ namespace
 		}
 	};
 
-	/** /Game/Tir/Foliage/Meshes/<Name> from `Shape`, made once (an existing mesh is never replaced). */
-	UStaticMesh* PlaceholderMesh(const FString& Name, const FShape& Shape, bool bSave, FRunLog& Log)
+	/** /Game/Tir/Foliage/Materials/M_TirFoliage: one colour ("Colour") and a roughness, made once. */
+	UMaterial* FoliageBaseMaterial(bool bSave, FRunLog& Log)
+	{
+		const FString Dir = FString(FoliageDir) + TEXT("/Materials");
+		if (UMaterial* Have = LoadTirAsset<UMaterial>(Dir + TEXT("/M_TirFoliage")))
+		{
+			return Have;
+		}
+		UMaterial* Mat = Cast<UMaterial>(FAssetToolsModule::GetModule().Get().CreateAsset(TEXT("M_TirFoliage"), Dir, UMaterial::StaticClass(),
+			NewObject<UMaterialFactoryNew>()));
+		if (!Mat)
+		{
+			return nullptr;
+		}
+		auto* Colour = Cast<UMaterialExpressionVectorParameter>(
+			UMaterialEditingLibrary::CreateMaterialExpression(Mat, UMaterialExpressionVectorParameter::StaticClass(), -400, 0));
+		Colour->ParameterName = TEXT("Colour");
+		Colour->DefaultValue = FLinearColor(0.2f, 0.2f, 0.2f, 1.f);
+		UMaterialEditingLibrary::ConnectMaterialProperty(Colour, FString(), MP_BaseColor);
+		auto* Rough = Cast<UMaterialExpressionScalarParameter>(
+			UMaterialEditingLibrary::CreateMaterialExpression(Mat, UMaterialExpressionScalarParameter::StaticClass(), -400, 200));
+		Rough->ParameterName = TEXT("Roughness");
+		Rough->DefaultValue = 0.85f;
+		UMaterialEditingLibrary::ConnectMaterialProperty(Rough, FString(), MP_Roughness);
+		UMaterialEditingLibrary::RecompileMaterial(Mat);
+		Log.Add(FString::Printf(TEXT("created material %s/M_TirFoliage"), *Dir));
+		SaveTirAsset(Mat, bSave, Log);
+		return Mat;
+	}
+
+	/** MI_TirFoliage_<Name>, a tint of M_TirFoliage, made once: an artist's later change to it is kept. */
+	UMaterialInterface* FoliageMaterial(const FString& Name, const FLinearColor& Colour, bool bSave, FRunLog& Log)
+	{
+		const FString Dir = FString(FoliageDir) + TEXT("/Materials");
+		const FString AssetName = TEXT("MI_TirFoliage_") + Name;
+		if (UMaterialInterface* Have = LoadTirAsset<UMaterialInterface>(Dir + TEXT("/") + AssetName))
+		{
+			return Have;
+		}
+		UMaterial* Base = FoliageBaseMaterial(bSave, Log);
+		UMaterialInstanceConstant* Mi = Base ? Cast<UMaterialInstanceConstant>(FAssetToolsModule::GetModule().Get().CreateAsset(AssetName, Dir,
+			UMaterialInstanceConstant::StaticClass(), NewObject<UMaterialInstanceConstantFactoryNew>())) : nullptr;
+		if (!Mi)
+		{
+			return nullptr;
+		}
+		UMaterialEditingLibrary::SetMaterialInstanceParent(Mi, Base);
+		UMaterialEditingLibrary::SetMaterialInstanceVectorParameterValue(Mi, TEXT("Colour"), Colour);
+		UMaterialEditingLibrary::UpdateMaterialInstance(Mi);
+		SaveTirAsset(Mi, bSave, Log);
+		return Mi;
+	}
+
+	/** True for a slot nobody has chosen a material for (empty, or the engine's default). */
+	bool UnsetMaterial(const UMaterialInterface* M)
+	{
+		return M == nullptr || M == UMaterial::GetDefaultMaterial(MD_Surface);
+	}
+
+	/**
+	 * /Game/Tir/Foliage/Meshes/<Name> from `Shape`, made once (an existing mesh is never replaced). `Materials` go
+	 * into its slots; on a mesh that exists they fill only slots still on the default material (meshes made before
+	 * the tinted materials), never one an artist changed.
+	 */
+	UStaticMesh* PlaceholderMesh(const FString& Name, const FShape& Shape, const TArray<UMaterialInterface*>& Materials, bool bSave, FRunLog& Log)
 	{
 		const FString Dir = FString(FoliageDir) + TEXT("/Meshes");
 		if (UStaticMesh* Have = LoadTirAsset<UStaticMesh>(Dir + TEXT("/") + Name))
 		{
+			bool bChanged = false;
+			TArray<FStaticMaterial>& Slots = Have->GetStaticMaterials();
+			for (int32 I = 0; I < Slots.Num() && I < Materials.Num(); ++I)
+			{
+				if (Materials[I] && UnsetMaterial(Slots[I].MaterialInterface))
+				{
+					if (!bChanged)
+					{
+						Have->Modify();
+					}
+					Slots[I].MaterialInterface = Materials[I];
+					bChanged = true;
+				}
+			}
+			if (bChanged)
+			{
+				Have->PostEditChange();
+				SaveTirAsset(Have, bSave, Log);
+			}
 			return Have;
 		}
 		FMeshDescription Desc;
 		FStaticMeshAttributes Attr(Desc);
 		Attr.Register();
-		const FPolygonGroupID Group = Desc.CreatePolygonGroup();
-		Attr.GetPolygonGroupMaterialSlotNames()[Group] = TEXT("Default");
+		int32 NumSlots = 1;
+		for (int32 S : Shape.Slots)
+		{
+			NumSlots = FMath::Max(NumSlots, S + 1);
+		}
+		TArray<FPolygonGroupID> Groups;
+		for (int32 S = 0; S < NumSlots; ++S)
+		{
+			const FPolygonGroupID G = Desc.CreatePolygonGroup();
+			Attr.GetPolygonGroupMaterialSlotNames()[G] = FName(*FString::Printf(TEXT("Slot%d"), S));
+			Groups.Add(G);
+		}
 		TVertexAttributesRef<FVector3f> Positions = Attr.GetVertexPositions();
 		TVertexInstanceAttributesRef<FVector3f> Normals = Attr.GetVertexInstanceNormals();
 		TVertexInstanceAttributesRef<FVector2f> UVs = Attr.GetVertexInstanceUVs();
@@ -174,11 +279,16 @@ namespace
 					UVs[I] = FVector2f(P.X / 100.f, P.Z / 100.f);
 					Corners.Add(I);
 				}
-				Desc.CreateTriangle(Group, Corners);
+				Desc.CreateTriangle(Groups[Shape.Slots[T / 3]], Corners);
 			}
 		}
 		UStaticMesh* Mesh = NewAsset<UStaticMesh>(Dir, Name);
-		Mesh->GetStaticMaterials().Add(FStaticMaterial(UMaterial::GetDefaultMaterial(MD_Surface), TEXT("Default"), TEXT("Default")));
+		for (int32 S = 0; S < NumSlots; ++S)
+		{
+			UMaterialInterface* M = Materials.IsValidIndex(S) && Materials[S] ? Materials[S] : UMaterial::GetDefaultMaterial(MD_Surface);
+			const FName SlotName(*FString::Printf(TEXT("Slot%d"), S));
+			Mesh->GetStaticMaterials().Add(FStaticMaterial(M, SlotName, SlotName));
+		}
 		FStaticMeshSourceModel& Source = Mesh->AddSourceModel();
 		Source.BuildSettings.bRecomputeNormals = false;
 		Source.BuildSettings.bRecomputeTangents = true;
@@ -192,32 +302,45 @@ namespace
 		return Mesh;
 	}
 
-	/** Placeholder mesh per layer kind, made on first use. */
+	/**
+	 * Placeholder mesh per layer kind, made on first use, each with tinted materials (two slots for trees and flowers:
+	 * trunk or stem, then crown or head). Colours are linear.
+	 */
 	TMap<FString, UStaticMesh*> Placeholders(bool bSave, FRunLog& Log)
 	{
+		auto Mat = [bSave, &Log](const TCHAR* Name, float R, float G, float B) { return FoliageMaterial(Name, FLinearColor(R, G, B, 1.f), bSave, Log); };
+		UMaterialInterface* Bark = Mat(TEXT("Bark"), 0.10f, 0.06f, 0.03f);
+		UMaterialInterface* Grass = Mat(TEXT("Grass"), 0.22f, 0.42f, 0.10f);
 		FShape Conifer;
 		Conifer.Frustum(30.f, 25.f, 0.f, 200.f, 8);
+		Conifer.Slot = 1;
 		Conifer.Frustum(300.f, 0.f, 150.f, 1000.f, 10);
 		FShape Broadleaf;
 		Broadleaf.Frustum(35.f, 30.f, 0.f, 350.f, 8);
+		Broadleaf.Slot = 1;
 		Broadleaf.Octahedron(FVector3f(0, 0, 600.f), 380.f, 380.f, 300.f);
 		FShape Shrub;
 		Shrub.Octahedron(FVector3f(0, 0, 70.f), 90.f, 90.f, 70.f);
 		FShape Plant;
 		Plant.Cross(60.f, 50.f);
+		FShape Flowers;
+		Flowers.Cross(50.f, 45.f);
+		Flowers.Slot = 1;
+		Flowers.Octahedron(FVector3f(12.f, 0, 50.f), 7.f, 7.f, 6.f);
+		Flowers.Octahedron(FVector3f(-10.f, 8.f, 46.f), 6.f, 6.f, 5.f);
+		Flowers.Octahedron(FVector3f(0, -12.f, 42.f), 6.f, 6.f, 5.f);
 		FShape Rock;
 		Rock.Octahedron(FVector3f(0, 0, 25.f), 90.f, 70.f, 55.f);
 		FShape Marker;
 		Marker.Box(100.f);
 		TMap<FString, UStaticMesh*> Out;
-		Out.Add(TEXT("conifer"), PlaceholderMesh(TEXT("SM_TirConifer"), Conifer, bSave, Log));
-		Out.Add(TEXT("broadleaf"), PlaceholderMesh(TEXT("SM_TirBroadleaf"), Broadleaf, bSave, Log));
-		Out.Add(TEXT("shrubs"), PlaceholderMesh(TEXT("SM_TirShrub"), Shrub, bSave, Log));
-		UStaticMesh* PlantMesh = PlaceholderMesh(TEXT("SM_TirPlant"), Plant, bSave, Log);
-		Out.Add(TEXT("grass"), PlantMesh);
-		Out.Add(TEXT("flowers"), PlantMesh);
-		Out.Add(TEXT("rocks"), PlaceholderMesh(TEXT("SM_TirRock"), Rock, bSave, Log));
-		Out.Add(TEXT("custom"), PlaceholderMesh(TEXT("SM_TirMarker"), Marker, bSave, Log));
+		Out.Add(TEXT("conifer"), PlaceholderMesh(TEXT("SM_TirConifer"), Conifer, {Bark, Mat(TEXT("Conifer"), 0.02f, 0.08f, 0.03f)}, bSave, Log));
+		Out.Add(TEXT("broadleaf"), PlaceholderMesh(TEXT("SM_TirBroadleaf"), Broadleaf, {Bark, Mat(TEXT("Broadleaf"), 0.06f, 0.20f, 0.04f)}, bSave, Log));
+		Out.Add(TEXT("shrubs"), PlaceholderMesh(TEXT("SM_TirShrub"), Shrub, {Mat(TEXT("Shrub"), 0.16f, 0.17f, 0.05f)}, bSave, Log));
+		Out.Add(TEXT("grass"), PlaceholderMesh(TEXT("SM_TirPlant"), Plant, {Grass}, bSave, Log));
+		Out.Add(TEXT("flowers"), PlaceholderMesh(TEXT("SM_TirFlowers"), Flowers, {Grass, Mat(TEXT("Flower"), 0.75f, 0.18f, 0.45f)}, bSave, Log));
+		Out.Add(TEXT("rocks"), PlaceholderMesh(TEXT("SM_TirRock"), Rock, {Mat(TEXT("Rock"), 0.25f, 0.25f, 0.24f)}, bSave, Log));
+		Out.Add(TEXT("custom"), PlaceholderMesh(TEXT("SM_TirMarker"), Marker, {Mat(TEXT("Marker"), 0.60f, 0.30f, 0.05f)}, bSave, Log));
 		return Out;
 	}
 
@@ -393,7 +516,17 @@ namespace
 		Volume->Modify();
 		Volume->SetActorLabel(TEXT("TirFoliage ") + LayerName);
 		const FVector Size = Bounds.GetSize().ComponentMax(FVector(100.0));
-		Volume->SetActorTransform(FTransform(FRotator::ZeroRotator, Bounds.GetCenter(), Size / 200.0));
+		const FTransform Want(FRotator::ZeroRotator, Bounds.GetCenter(), Size / 200.0);
+		if (!Volume->GetActorTransform().Equals(Want, 0.01))
+		{
+			// What PCG generated is attached to the volume and would move and scale with it, and a regeneration that
+			// reuses those components keeps the stale transform; clear it first, so it is generated afresh in place.
+			if (Volume->PCGComponent)
+			{
+				Volume->PCGComponent->CleanupLocalImmediate(true);
+			}
+			Volume->SetActorTransform(Want);
+		}
 		return Volume;
 	}
 
@@ -470,6 +603,13 @@ static bool NumberAt(const TSharedPtr<FJsonObject>& O, const TCHAR* Field, int32
 
 FTirFoliageResult FTirPcgFoliageImporter::Import(const FTirFoliageRequest& Request, FRunLog& Log)
 {
+	// A push replaces each layer's points under the same asset path, so the graphs' settings look unchanged to PCG:
+	// drop its cached results first, or a volume generated earlier would get the old points again. (This also runs a
+	// garbage collection in the editor, so it comes before this import holds any new object.)
+	if (UPCGSubsystem* Pcg = UPCGSubsystem::GetInstance(EditorWorld()))
+	{
+		Pcg->FlushCache();
+	}
 	FTirFoliageResult Result;
 	auto Fail = [&Result, &Log](const FString& Why)
 	{

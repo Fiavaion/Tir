@@ -24,4 +24,7 @@ namespace TirBridge
 	 */
 	TArray<FString> ApplySplines(ALandscape* Land, const TSharedPtr<FJsonObject>& Ue, double SizeInUnreal, const FString& PushFolder,
 		TArray<FString>& OutWarnings, FRunLog& Log);
+
+	/** tir_import.t3d_text: a spline name made safe for T3D text (accents off, ASCII letters, digits, spaces, hyphens). */
+	FString SplineT3dText(const FString& Name);
 }

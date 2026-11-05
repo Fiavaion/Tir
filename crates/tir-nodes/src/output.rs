@@ -103,7 +103,9 @@ node!(
         "landscape",
         "push",
         "live",
-        "game"
+        "game",
+        "foliage",
+        "trees"
     ])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("height", DataKind::Height))
@@ -120,6 +122,12 @@ node!(
         &["505", "1009", "2017", "4033", "8129"],
         2
     ).key())
+    .param(ParamSchema::boolean(
+        "send_foliage",
+        "Send foliage",
+        "Also send the trees, plants and rocks of the graph's Foliage Scatter, placed by Unreal's PCG. Turn off to send only the ground.",
+        true
+    ))
     .migrate(migrate_landscape_size),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;

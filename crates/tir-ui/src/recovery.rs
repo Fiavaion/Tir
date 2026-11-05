@@ -30,8 +30,12 @@
 //!
 //! **Live sessions.** A running session (another window) holds its heartbeat file
 //! `<Tír folder>/Recovery/.session-<id>.live` locked and refreshes it every [`BEAT_SECONDS`].
+//! Beside it, `.session-<id>.open` names the project folder it has open (none: untitled),
+//! rewritten whole whenever that changes (open, new, save as, recover) and removed when it
+//! ends; it is a separate file because a locked file cannot be read by others on Windows.
 //! Its copies are never offered or deleted by anyone else, and a shipped Recipe, Scene or
-//! lesson folder holding one is opened as it is, never rebuilt or moved aside. A session that ended, however it
+//! lesson folder it has open, or holding one of its copies, is opened as it is, never rebuilt
+//! or moved aside ([`in_use_elsewhere`]). A session that ended, however it
 //! ended, no longer holds the lock: its copies are offered at once. Where the file system
 //! cannot lock, a heartbeat refreshed within [`STALE_SECONDS`] counts as live.
 //!
@@ -91,19 +95,29 @@ fn recovery_home() -> PathBuf {
     crate::tir_home().join("Recovery")
 }
 
-fn heartbeat(id: &str) -> PathBuf {
-    recovery_home().join(format!(".session-{id}.live"))
+fn heartbeat(home: &Path, id: &str) -> PathBuf {
+    home.join(format!(".session-{id}.live"))
+}
+
+/// The file naming the project session `id` has open. Beside the heartbeat, not in it: a file
+/// held locked cannot be read by anyone else on Windows.
+fn open_record(home: &Path, id: &str) -> PathBuf {
+    home.join(format!(".session-{id}.open"))
 }
 
 /// One run of the app: the owner of the copies it writes.
 pub(crate) struct Session {
     id: String,
+    /// The `Recovery` folder its heartbeat and open-project record are in.
+    home: PathBuf,
     /// The last sequence number given to a copy.
     seq: AtomicU64,
     /// The heartbeat file, held locked while the session runs.
     live: Mutex<Option<std::fs::File>>,
     /// When the heartbeat was last refreshed.
     beat: Mutex<Instant>,
+    /// The project folder last recorded as open (`Some(None)`: an untitled one).
+    open: Mutex<Option<Option<PathBuf>>>,
 }
 
 /// A new random session id: 16 hex digits.
@@ -126,19 +140,42 @@ impl Session {
     /// A new session, its heartbeat held from now on.
     pub(crate) fn start() -> Arc<Session> {
         let id = new_id();
-        let live = Self::hold(&id);
+        let home = recovery_home();
+        let live = Self::hold(&home, &id);
         Arc::new(Session {
             id,
+            home,
             seq: AtomicU64::new(0),
             live: Mutex::new(live),
             beat: Mutex::new(Instant::now()),
+            open: Mutex::new(None),
         })
+    }
+
+    /// Record that the project in `dir` (`None`: untitled) is the one open now, for other
+    /// windows to see (see [`in_use_elsewhere`]). Written only when it changed, and whole (a
+    /// new file renamed into place), so it is never read half-written.
+    pub(crate) fn note_open(&self, dir: Option<&Path>) {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if open.as_ref().is_some_and(|o| o.as_deref() == dir) {
+            return;
+        }
+        let to = open_record(&self.home, &self.id);
+        let tmp = to.with_extension("open-writing");
+        let text = serde_json::json!({ "project": dir.map(|d| d.to_string_lossy().into_owned()) })
+            .to_string();
+        let written = std::fs::create_dir_all(&self.home)
+            .and_then(|()| std::fs::write(&tmp, text))
+            .and_then(|()| std::fs::rename(&tmp, &to));
+        if written.is_ok() {
+            *open = Some(dir.map(Path::to_path_buf));
+        }
     }
 
     /// Make and lock the heartbeat file of session `id`. The lock lasts while the file is open:
     /// the system lets it go when the process ends, however it ends.
-    fn hold(id: &str) -> Option<std::fs::File> {
-        let p = heartbeat(id);
+    fn hold(home: &Path, id: &str) -> Option<std::fs::File> {
+        let p = heartbeat(home, id);
         std::fs::create_dir_all(p.parent()?).ok()?;
         let f = std::fs::OpenOptions::new()
             .create(true)
@@ -168,19 +205,21 @@ impl Session {
         *last = Instant::now();
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         let fresh = live.as_ref().is_some_and(|f| {
-            heartbeat(&self.id).is_file() && f.set_modified(SystemTime::now()).is_ok()
+            heartbeat(&self.home, &self.id).is_file() && f.set_modified(SystemTime::now()).is_ok()
         });
         if !fresh {
             *live = None;
-            *live = Self::hold(&self.id);
+            *live = Self::hold(&self.home, &self.id);
         }
     }
 
-    /// The session ends (the app closes): the heartbeat is let go and removed.
+    /// The session ends (the app closes): the heartbeat is let go and removed, with the record
+    /// of its open project.
     pub(crate) fn end(&self) {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         if live.take().is_some() {
-            let _ = std::fs::remove_file(heartbeat(&self.id));
+            let _ = std::fs::remove_file(open_record(&self.home, &self.id));
+            let _ = std::fs::remove_file(heartbeat(&self.home, &self.id));
         }
     }
 
@@ -211,7 +250,7 @@ pub(crate) fn is_live(id: &str) -> bool {
     if id == LEGACY {
         return false;
     }
-    let p = heartbeat(id);
+    let p = heartbeat(&recovery_home(), id);
     let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&p) else {
         return false;
     };
@@ -227,14 +266,45 @@ pub(crate) fn is_live(id: &str) -> bool {
     }
 }
 
-/// True when the project folder `dir` holds a copy written by a running session other than
-/// `me` (any running session when `None`): another Tír window has it open with unsaved changes.
+/// True when a running session other than `me` (any running session when `None`) has the
+/// project folder `dir` open: its record of the open project names it, or `dir` holds a copy
+/// that session wrote. Another Tír window is working on it.
 pub(crate) fn in_use_elsewhere(dir: &Path, me: Option<&Session>) -> bool {
+    let other = |id: &str| me.is_none_or(|m| id != m.id);
     let mut asked = std::collections::HashSet::new();
-    copies(Some(dir)).iter().any(|c| {
-        me.is_none_or(|m| c.session != m.id)
-            && asked.insert(c.session.clone())
-            && is_live(&c.session)
+    open_elsewhere(dir, &other)
+        || copies(Some(dir))
+            .iter()
+            .any(|c| other(&c.session) && asked.insert(c.session.clone()) && is_live(&c.session))
+}
+
+/// Whether a running session that `other` accepts has recorded `dir` as its open project.
+fn open_elsewhere(dir: &Path, other: &dyn Fn(&str) -> bool) -> bool {
+    let Ok(entries) = std::fs::read_dir(recovery_home()) else {
+        return false;
+    };
+    let same = |p: &Path| {
+        p == dir
+            || matches!(
+                (std::fs::canonicalize(p), std::fs::canonicalize(dir)),
+                (Ok(a), Ok(b)) if a == b
+            )
+    };
+    entries.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(id) = name
+            .strip_prefix(".session-")
+            .and_then(|n| n.strip_suffix(".open"))
+        else {
+            return false;
+        };
+        other(id)
+            && std::fs::read_to_string(e.path())
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v.get("project")?.as_str().map(PathBuf::from))
+                .is_some_and(|p| same(&p))
+            && is_live(id)
     })
 }
 
@@ -540,9 +610,11 @@ pub(crate) fn later(
     running: Option<Job<anyhow::Result<PathBuf>>>,
     work: impl FnOnce() + Send + 'static,
 ) -> Option<std::thread::JoinHandle<()>> {
+    let enter = crate::settings::same_home(|| ());
     std::thread::Builder::new()
         .name("tir-recovery".into())
         .spawn(move || {
+            enter();
             if let Some(j) = running {
                 let _ = j.join();
             }

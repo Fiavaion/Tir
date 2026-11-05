@@ -515,3 +515,42 @@ fn ages_read_as_words() {
     assert_eq!(ago(3 * 3600), "3 hours ago");
     assert_eq!(ago(3 * 86400), "3 days ago");
 }
+
+/// Another window with a project open is seen even when it has written no copy: its record of
+/// the open project names the folder, for as long as it runs and has that project open.
+#[test]
+fn a_project_open_in_another_window_is_seen_without_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, _) = saved(tmp.path(), "p");
+    let (other, me) = (Session::start(), Session::start());
+    assert!(!in_use_elsewhere(&dir, Some(&me)));
+    other.note_open(Some(&dir));
+    assert!(copies(Some(&dir)).is_empty());
+    assert!(
+        in_use_elsewhere(&dir, Some(&me)),
+        "open in the other window"
+    );
+    assert!(in_use_elsewhere(&dir, None));
+    assert!(
+        !in_use_elsewhere(&dir, Some(&other)),
+        "its own window is not another"
+    );
+    other.note_open(None);
+    assert!(
+        !in_use_elsewhere(&dir, Some(&me)),
+        "it opened something else"
+    );
+    other.note_open(Some(&dir));
+    other.crash();
+    assert!(
+        !in_use_elsewhere(&dir, Some(&me)),
+        "a crashed window has nothing open"
+    );
+    let again = Session::start();
+    again.note_open(Some(&dir));
+    again.end();
+    assert!(
+        !in_use_elsewhere(&dir, Some(&me)),
+        "a closed window has nothing open"
+    );
+}

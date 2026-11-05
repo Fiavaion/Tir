@@ -101,7 +101,7 @@ Without the plugin, the console line Tír shows still starts the Python bridge a
 `get_bridge_root()`, `is_watching()`. Start the editor with `-TirBridgeNoWatch` to keep the watcher off and drive
 these yourself (the headless test does); commandlets never watch.
 
-`foliage_status()` (instances per Tír foliage volume) and `rebuild_foliage()` are there for checks too.
+`foliage_status()` (instances per Tír foliage volume) and `spline_t3d_text(name)` are there for checks too. The Tír tab's buttons are the same calls: `pull_now()` (Pull to Tír), `rebuild_foliage()` (Rebuild foliage) and `set_use_python_bridge(bool)` / `uses_python_bridge()` (Use Python bridge instead); `scripts/ue-plugin-test.ps1` drives them in its live stage.
 
 ## Foliage (PCG)
 
@@ -121,12 +121,16 @@ A later push replaces the points and maps and generates again. Volumes of layers
 removed (their assets stay). The graphs read points only, never the landscape's paint layers, so 5.8's PCG issue
 with landscape layer weights on the GPU does not apply.
 
+To send the ground only, untick **Send foliage** on the Send to Unreal node, or use `tir push --no-foliage`. A push
+of more than 5 million instances still goes, with a warning that says how to thin it (raise the Foliage Scatter's
+spacing, lower its Most instances, or leave foliage out): the editor slows down well before PCG's own limits.
+
 ### Swapping the meshes
 
 Open `/Game/Tir/Foliage/TirFoliageLayers` (a data asset). **Kinds** maps a layer kind (conifer, broadleaf, shrubs,
 grass, flowers, rocks, custom) to a list of meshes with weights; **Layers** maps a Tír layer name to a list and wins
 over its kind. Change the meshes there, then press **Rebuild foliage** in the Tír tab (or push again). The plugin
 only adds kinds it has not seen, with placeholder meshes it makes under `/Game/Tir/Foliage/Meshes` (a cone tree, a
-round-crowned tree, a shrub, a crossed-card plant, a rock, a marker box, all with the default material); it never
+round-crowned tree, a shrub, a crossed-card plant, a flowering plant, a rock, a marker box), tinted with material instances of `/Game/Tir/Foliage/Materials/M_TirFoliage` (`MI_TirFoliage_<Bark|Conifer|Broadleaf|Shrub|Grass|Flower|Rock|Marker>`: dark green conifers, green broadleaves, olive shrubs, light green grass, magenta flower heads, grey rocks). Materials and meshes are made once; a material you change, or a material you put on a placeholder mesh, is kept. It never
 changes an entry that exists, so your choices survive every push. Edit meshes in the data asset, not in the graphs:
 the spawner's mesh list is rewritten from the data asset on every push and rebuild.

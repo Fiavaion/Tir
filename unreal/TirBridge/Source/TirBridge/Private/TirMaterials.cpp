@@ -180,8 +180,27 @@ namespace TirBridge
 	}
 
 	/**
-	 * Python's repr() of a JSON value as json.loads gives it. The JSON reader keeps no int/float distinction, so
-	 * numbers are floats unless `bWholeAsInt` (used for the version, which Tír writes as an integer).
+	 * Whether json.loads would give an int for this number: from its text when the sidecar was read keeping number
+	 * text (no ".", "e" or "E"), else whole numbers count when `bWholeAsInt`.
+	 */
+	static bool JsonInt(const TSharedPtr<FJsonValue>& V, bool bWholeAsInt)
+	{
+		if (!V.IsValid() || V->Type != EJson::Number || !FMath::IsFinite(V->AsNumber()))
+		{
+			return false;
+		}
+		FString Text;
+		if (V->TryGetString(Text) && !Text.IsEmpty())
+		{
+			return !Text.Contains(TEXT(".")) && !Text.Contains(TEXT("e"), ESearchCase::IgnoreCase);
+		}
+		const double N = V->AsNumber();
+		return bWholeAsInt && N == FMath::RoundToDouble(N);
+	}
+
+	/**
+	 * Python's repr() of a JSON value as json.loads gives it: an int when the number's text has no fraction or
+	 * exponent (or, without the text, when `bWholeAsInt` and it is whole), else a float.
 	 */
 	static FString PyReprJson(const TSharedPtr<FJsonValue>& V, bool bWholeAsInt = false)
 	{
@@ -196,7 +215,7 @@ namespace TirBridge
 		case EJson::Number:
 		{
 			const double N = V->AsNumber();
-			if (bWholeAsInt && FMath::IsFinite(N) && N == FMath::RoundToDouble(N) && FMath::Abs(N) < 9.0e18)
+			if (JsonInt(V, bWholeAsInt) && FMath::Abs(N) < 9.0e18)
 			{
 				return FString::Printf(TEXT("%lld"), static_cast<long long>(N));
 			}
@@ -321,9 +340,9 @@ namespace TirBridge
 		}
 		const TSharedPtr<FJsonObject> O = Raw->AsObject();
 		const TSharedPtr<FJsonValue> Version = Field(O, TEXT("version"));
-		// Python checks type(version) is int; the JSON reader cannot tell 1 from 1.0, so any whole number counts.
-		const bool bInt = Version.IsValid() && Version->Type == EJson::Number && FMath::IsFinite(Version->AsNumber())
-			&& Version->AsNumber() == FMath::RoundToDouble(Version->AsNumber());
+		// Python checks type(version) is int: 1 is, 1.0 is not (the sidecar is read keeping each number's text).
+		const bool bInt = JsonInt(Version, true) && Version->AsNumber() == FMath::RoundToDouble(Version->AsNumber());
+
 		if (bInt && Version->AsNumber() > 1)
 		{
 			Error = FString::Printf(TEXT("material version %s is newer than this tir_import.py; update the bridge scripts"),

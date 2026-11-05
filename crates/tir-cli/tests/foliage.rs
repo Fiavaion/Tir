@@ -293,3 +293,72 @@ fn push_carries_the_foliage_bundle() {
 fn scatter_height(g: &Graph, scatter: NodeId) -> NodeId {
     g.input_wire(pin(scatter, 0)).unwrap().from.node
 }
+
+/// Foliage can be left out of a push: `tir push --no-foliage`, or the Send to Unreal node's Send
+/// foliage unticked. The ground still goes.
+#[test]
+fn push_leaves_foliage_out_when_asked() {
+    let engine = tir_cli::make_engine(true);
+    let (g, _, scatter) = chain(&engine);
+    let work = tempfile::tempdir().unwrap();
+    let mut p = tir_project::Project::new("no foliage");
+    p.meta.extent = EXTENT;
+    p.graph = g;
+    p.graph.output = Some(scatter_height(&p.graph, scatter));
+    let dir = work.path().join("p.tir");
+    p.save(&dir).unwrap();
+    let bridge = work.path().join("bridge");
+    let push = |extra: &[&str]| {
+        let mut args = vec![
+            "push",
+            dir.to_str().unwrap(),
+            "--res",
+            "129",
+            "--layer",
+            "Tir",
+            "--no-layers",
+        ];
+        args.extend_from_slice(extra);
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_tir"))
+            .args(&args)
+            .env("TIR_BRIDGE_DIR", &bridge)
+            .env("TIR_HOME", work.path().join("home"))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        tir_ue::read_latest(&bridge.join("Tir")).unwrap()
+    };
+    let m = push(&["--no-foliage"]);
+    assert_eq!(m.foliage, None, "--no-foliage sends the ground only");
+    assert!(
+        bridge
+            .join("Tir")
+            .join(format!("push-{}", m.seq))
+            .join("terrain.png")
+            .exists()
+    );
+
+    // The node's Send foliage, unticked, does the same without the flag.
+    let reg = tir_nodes::registry();
+    let mut params = reg.schema("send_to_unreal").unwrap().default_params();
+    assert_eq!(
+        params.get("send_foliage"),
+        Some(&ParamValue::Bool(true)),
+        "on by default"
+    );
+    params.insert("send_foliage".into(), ParamValue::Bool(false));
+    let mut p = tir_project::Project::load(&dir).unwrap();
+    p.graph.add_node("send_to_unreal", params, [0.0, 0.0]);
+    p.save(&dir).unwrap();
+    assert!(!tir_cli::send_foliage(&p));
+    assert_eq!(push(&[]).foliage, None, "Send foliage off");
+}
+
+#[test]
+fn a_huge_foliage_push_says_how_to_reduce_it() {
+    let w = tir_cli::foliage_count_warning(tir_cli::FOLIAGE_WARN_INSTANCES + 1);
+    assert!(
+        w.contains("5000001") && w.contains("spacing") && w.contains("--no-foliage"),
+        "{w}"
+    );
+}
