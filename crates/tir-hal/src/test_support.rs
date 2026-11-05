@@ -96,8 +96,9 @@ pub fn one_at_a_time(lock: &'static Mutex<()>, name: &'static str) -> MutexGuard
 }
 
 /// How long a watched test may stay at one step before the watchdog stops the whole run
-/// (`TIR_TEST_WATCHDOG_SECS`, default 300). Waiting for a lock may take three times as long:
-/// the test holding it trips first.
+/// (`TIR_TEST_WATCHDOG_SECS`, default 1200). Waiting for a lock may take three times as long:
+/// the test holding it trips first. Generous: the slowest whole-Scene tests in tir-cli run
+/// past five minutes in a debug build on a busy machine, and a hang runs for ever.
 fn limit() -> Duration {
     static L: OnceLock<Duration> = OnceLock::new();
     *L.get_or_init(|| {
@@ -105,7 +106,7 @@ fn limit() -> Duration {
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|s| *s > 0)
-            .unwrap_or(300);
+            .unwrap_or(1200);
         Duration::from_secs(s)
     })
 }

@@ -58,6 +58,8 @@ fn every_scene_groups_and_ungroups_without_changing_anything() {
     let gpu = common::engine(false);
     let reg = tir_nodes::shared_registry();
     for (name, mut p, _dir) in projects() {
+        // Each Scene is progress: the test watchdog times one Scene, not all of them.
+        tir_hal::test_support::watch("grouping a Scene");
         let plain = p.graph.clone();
         let all: Vec<NodeId> = plain.nodes.keys().copied().collect();
         let group =
