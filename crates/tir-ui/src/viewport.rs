@@ -8,6 +8,92 @@ use tir_viewport::{
     Camera, Overlay, TerrainRenderer, ViewBudget, ViewInputs, ViewLoader, ViewSettings,
 };
 
+/// How far the orbiting eye stays above the ground, drawn metres.
+pub(crate) const CLEARANCE_M: f32 = 2.0;
+
+/// The mask the viewport shows: one shared from the cook (never copied here), or a brush's
+/// mask that is being painted in place (copied once when a whole new view is prepared).
+#[derive(Clone, Copy)]
+pub enum ShownMask<'a> {
+    Shared(&'a Arc<Field>),
+    Painted(&'a Field),
+}
+
+impl<'a> ShownMask<'a> {
+    fn field(self) -> &'a Field {
+        match self {
+            ShownMask::Shared(f) => f,
+            ShownMask::Painted(f) => f,
+        }
+    }
+
+    /// The mask for the view worker: the shared one itself, or a copy of the painted one.
+    fn shared(&self) -> Arc<Field> {
+        match self {
+            ShownMask::Shared(f) => Arc::clone(f),
+            ShownMask::Painted(f) => Arc::new((*f).clone()),
+        }
+    }
+}
+
+/// What mask the renderer was given last. A shared mask is held, so its memory cannot be
+/// reused for another one while it is compared against.
+#[derive(Default)]
+enum MaskKey {
+    #[default]
+    None,
+    Shared(Arc<Field>),
+    Painted(usize),
+}
+
+impl MaskKey {
+    fn of(m: Option<ShownMask<'_>>) -> MaskKey {
+        match m {
+            None => MaskKey::None,
+            Some(ShownMask::Shared(f)) => MaskKey::Shared(Arc::clone(f)),
+            Some(ShownMask::Painted(f)) => MaskKey::Painted(f as *const Field as usize),
+        }
+    }
+
+    fn same(&self, m: Option<ShownMask<'_>>) -> bool {
+        match (self, m) {
+            (MaskKey::None, None) => true,
+            (MaskKey::Shared(a), Some(ShownMask::Shared(b))) => Arc::ptr_eq(a, b),
+            (MaskKey::Painted(a), Some(ShownMask::Painted(b))) => *a == b as *const Field as usize,
+            _ => false,
+        }
+    }
+}
+
+/// The fields the view being shown (or prepared) was made from. They are held, so a field
+/// freed by the app cannot have its memory reused by the next cook and look unchanged.
+pub(crate) struct ViewKey {
+    height: Arc<Field>,
+    colour: Option<Arc<ColourField>>,
+    water: Option<Arc<Field>>,
+}
+
+fn same_arc<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+impl ViewKey {
+    pub(crate) fn same(
+        &self,
+        height: &Arc<Field>,
+        colour: Option<&Arc<ColourField>>,
+        water: Option<&Arc<Field>>,
+    ) -> bool {
+        Arc::ptr_eq(&self.height, height)
+            && same_arc(self.colour.as_ref(), colour)
+            && same_arc(self.water.as_ref(), water)
+    }
+}
+
 /// Backdrop behind text drawn over the terrain.
 pub(crate) const OVERLAY_FILL: egui::Color32 =
     egui::Color32::from_rgba_premultiplied(14, 16, 20, 200);
@@ -24,7 +110,8 @@ pub struct ViewportWidget {
     pub settings: ViewSettings,
     pub dirty: bool,
     pub requested_rev: u64,
-    uploaded_ptr: usize,
+    /// The fields of the view last asked for.
+    uploaded: Option<ViewKey>,
     /// The material look and weights last given to the renderer.
     uploaded_look: usize,
     /// Bumped when View ▸ Textured preview changes on a project with a material, and the value
@@ -41,15 +128,17 @@ pub struct ViewportWidget {
     /// A mask node is selected: the Mask view shows its mask whatever overlay is chosen.
     pub show_mask: bool,
     /// The mask last given to the renderer.
-    uploaded_mask: usize,
+    uploaded_mask: MaskKey,
     /// Pixels of the shown mask that changed in place since the last frame (x, y, w, h).
     pub mask_patch: Option<[u32; 4]>,
     /// Prepares new views off the UI thread (made on first use, to wake the UI when done).
     loader: Option<ViewLoader>,
     /// The mask given with the view being prepared, and whether a brush wrote into the shown
     /// mask meanwhile (the prepared copy then misses those strokes).
-    requested_mask: usize,
+    requested_mask: MaskKey,
     patched_while_preparing: bool,
+    /// The graphics device was lost: nothing more is drawn with it.
+    pub(crate) device_lost: bool,
 }
 
 impl ViewportWidget {
@@ -69,7 +158,7 @@ impl ViewportWidget {
             },
             dirty: true,
             requested_rev: 0,
-            uploaded_ptr: 0,
+            uploaded: None,
             uploaded_look: 0,
             textured_rev: 0,
             textured_requested: 0,
@@ -77,11 +166,12 @@ impl ViewportWidget {
             recentre: true,
             painting: false,
             show_mask: false,
-            uploaded_mask: 0,
+            uploaded_mask: MaskKey::None,
             mask_patch: None,
             loader: None,
-            requested_mask: 0,
+            requested_mask: MaskKey::None,
             patched_while_preparing: false,
+            device_lost: false,
         }
     }
 
@@ -96,10 +186,10 @@ impl ViewportWidget {
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
-        height: Option<&Field>,
-        colour: Option<&ColourField>,
-        mask: Option<&Field>,
-        water: Option<&Field>,
+        height: Option<&Arc<Field>>,
+        colour: Option<&Arc<ColourField>>,
+        mask: Option<ShownMask<'_>>,
+        water: Option<&Arc<Field>>,
         material: Option<&crate::cook::MaterialLook>,
     ) -> egui::Response {
         let avail = ui.available_size();
@@ -145,44 +235,48 @@ impl ViewportWidget {
                 self.dirty = true;
             }
         }
+        if self.dirty {
+            self.keep_camera_above_ground();
+        }
 
         // New data is prepared off the UI thread and shown when ready; the old view stays up
         // meanwhile. A new mask alone is swapped in without the rest, and a brush's patch is
         // copied in place.
-        let mask_ptr = mask.map(|m| m as *const Field as usize).unwrap_or(0);
         let loader = self.loader.get_or_insert_with(|| {
             let ctx = ui.ctx().clone();
             ViewLoader::new(move || ctx.request_repaint())
         });
-        if let Some(f) = height {
-            let ptr = f as *const Field as usize
-                ^ colour
-                    .map(|c| c as *const ColourField as usize)
-                    .unwrap_or(0)
-                ^ water
-                    .map(|m| (m as *const Field as usize) << 1)
-                    .unwrap_or(0);
+        if let Some(f) = height.filter(|_| !self.device_lost) {
             let patch = self.mask_patch.take();
-            if ptr != self.uploaded_ptr {
-                // The worker needs its own copies (the cook's fields arrive here borrowed).
+            let same = self
+                .uploaded
+                .as_ref()
+                .is_some_and(|k| k.same(f, colour, water));
+            if !same {
+                // The worker shares the cook's fields; nothing is copied on this thread.
                 loader.request(
                     ViewInputs {
-                        height: Arc::new(f.clone()),
-                        colour: colour.map(|c| Arc::new(c.clone())),
-                        mask: mask.map(|m| Arc::new(m.clone())),
-                        water: water.map(|w| Arc::new(w.clone())),
+                        height: Arc::clone(f),
+                        colour: colour.cloned(),
+                        mask: mask.map(|m| m.shared()),
+                        water: water.cloned(),
                     },
                     ViewBudget::for_device(&self.device),
                 );
-                self.uploaded_ptr = ptr;
-                self.requested_mask = mask_ptr;
+                self.uploaded = Some(ViewKey {
+                    height: Arc::clone(f),
+                    colour: colour.cloned(),
+                    water: water.cloned(),
+                });
+                self.requested_mask = MaskKey::of(mask);
                 self.patched_while_preparing = false;
-            } else if mask_ptr != self.uploaded_mask {
-                self.terrain.set_mask(&self.device, &self.queue, mask);
-                self.uploaded_mask = mask_ptr;
+            } else if !self.uploaded_mask.same(mask) {
+                self.terrain
+                    .set_mask(&self.device, &self.queue, mask.map(|m| m.field()));
+                self.uploaded_mask = MaskKey::of(mask);
                 self.dirty = true;
             } else if let (Some(r), Some(m)) = (patch, mask)
-                && self.terrain.write_mask_rect(&self.queue, m, r)
+                && self.terrain.write_mask_rect(&self.queue, m.field(), r)
             {
                 self.patched_while_preparing |= loader.pending();
                 self.dirty = true;
@@ -192,10 +286,11 @@ impl ViewportWidget {
         if let Some(view) = loader.poll() {
             self.terrain.apply(&self.device, &self.queue, view);
             // Strokes painted while it was prepared are in the live mask only: send it again.
+            let requested = std::mem::take(&mut self.requested_mask);
             self.uploaded_mask = if self.patched_while_preparing {
-                0
+                MaskKey::None
             } else {
-                self.requested_mask
+                requested
             };
             self.dirty = true;
             if self.recentre {
@@ -203,8 +298,9 @@ impl ViewportWidget {
                 self.camera.target.y = (lo + hi) * 0.5;
                 self.recentre = false;
             }
+            self.keep_camera_above_ground();
         }
-        let shown = height.is_some() && self.terrain.field.is_some();
+        let shown = height.is_some() && self.terrain.field.is_some() && !self.device_lost;
 
         // The material's look: textures already decoded on the cook worker are queued here and
         // copied a few per frame by the renderer; numbers alone just update a uniform.
@@ -261,8 +357,10 @@ impl ViewportWidget {
             self.dirty = true;
         }
 
-        if self.dirty && shown {
-            let (tex, w, h) = self.target.as_ref().unwrap();
+        if self.dirty
+            && shown
+            && let Some((tex, w, h)) = self.target.as_ref()
+        {
             let view = tex.create_view(&Default::default());
             let mut enc = self.device.create_command_encoder(&Default::default());
             let mut settings = self.settings.clone();
@@ -311,7 +409,9 @@ impl ViewportWidget {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                if height.is_some() {
+                if self.device_lost {
+                    "The graphics device stopped. Save your work and restart Tír to see the terrain."
+                } else if height.is_some() {
                     "Preparing view…"
                 } else {
                     "Add a node to see terrain"
@@ -392,8 +492,21 @@ impl ViewportWidget {
     /// Copy the whole mask again next frame, even if it looks like the same one: a brush
     /// stroke's mask is new memory that may sit where an old one was.
     pub fn reload_mask(&mut self) {
-        self.uploaded_mask = 0;
+        self.uploaded_mask = MaskKey::None;
         self.mask_patch = None;
+    }
+
+    /// Keep the orbiting eye above the drawn ground, so it never looks from underneath.
+    fn keep_camera_above_ground(&mut self) {
+        if let Some(f) = self.terrain.field.as_ref() {
+            let s = tir_viewport::Surface {
+                field: f,
+                range: self.terrain.height_range,
+                exaggeration: self.settings.exaggeration,
+            };
+            self.camera
+                .keep_above(|x, z| s.height_at(x, z), CLEARANCE_M);
+        }
     }
 
     /// The cooked surface as the viewport draws it (for picking), if there is one.
@@ -452,5 +565,74 @@ impl ViewportWidget {
         {
             self.dirty = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::Extent;
+
+    fn field(v: f32) -> Arc<Field> {
+        Arc::new(Field::from_fn(16, 16, Extent::default(), |_, _| v))
+    }
+
+    /// The fields a view was made from are held and compared by identity: the same Arcs are
+    /// the same view, a new cook's are not, whatever their addresses.
+    #[test]
+    fn views_are_told_apart_by_the_fields_they_share() {
+        let (h, w) = (field(1.0), field(0.0));
+        let key = ViewKey {
+            height: Arc::clone(&h),
+            colour: None,
+            water: Some(Arc::clone(&w)),
+        };
+        assert!(key.same(&h, None, Some(&w)));
+        assert!(!key.same(&field(1.0), None, Some(&w)), "a new height");
+        assert!(!key.same(&h, None, None), "water gone");
+        // The key keeps the field alive: dropping the app's copy cannot free it.
+        drop(h);
+        assert_eq!(Arc::strong_count(&key.height), 1);
+        let m = field(0.5);
+        let shared = MaskKey::of(Some(ShownMask::Shared(&m)));
+        assert!(shared.same(Some(ShownMask::Shared(&m))));
+        assert!(!shared.same(Some(ShownMask::Shared(&field(0.5)))));
+        assert!(!shared.same(None));
+        assert!(MaskKey::None.same(None));
+        // A shared mask goes to the view worker as itself, not a copy.
+        assert!(Arc::ptr_eq(&ShownMask::Shared(&m).shared(), &m));
+    }
+
+    /// Orbiting below the ground lifts the eye back above it.
+    #[test]
+    fn the_orbit_camera_never_goes_underground() {
+        let Some(rs) = crate::test_render_state() else {
+            eprintln!("no wgpu adapter: skipping the camera test");
+            return;
+        };
+        let mut w = ViewportWidget::new(&rs);
+        let ground = 800.0;
+        let h = Arc::new(Field::from_fn(64, 64, Extent::default(), |_, _| ground));
+        w.terrain.upload_shared(
+            &w.device,
+            &w.queue,
+            ViewInputs {
+                height: h,
+                colour: None,
+                mask: None,
+                water: None,
+            },
+        );
+        w.camera.target.y = 0.0;
+        w.camera.pitch = 0.05;
+        w.camera.orbit(0.0, -400.0);
+        assert!(w.camera.eye().y < ground, "the test starts underground");
+        w.keep_camera_above_ground();
+        let floor = ground * w.settings.exaggeration + CLEARANCE_M;
+        assert!(
+            w.camera.eye().y >= floor - 0.01,
+            "{} < {floor}",
+            w.camera.eye().y
+        );
     }
 }
