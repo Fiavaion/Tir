@@ -511,8 +511,14 @@ pub fn lesson_steps_show(
             .insert(sol.param.clone(), sol.value.clone());
         Ok(bits(g, sol.node)? != bits(&after, sol.node)?)
     };
+    // A lesson's own changes pass the same checks as any edit, so a step that names a setting
+    // or pin the node does not have is a lesson error here, not a silent no-op.
+    let reg = tir_nodes::registry();
     for (i, s) in lesson.steps.iter().enumerate() {
         if let Some(a) = &s.action {
+            let a = a
+                .validated(&g, &reg)
+                .map_err(|e| anyhow::anyhow!("step {}: {e}", i + 1))?;
             a.apply(&mut g)?;
             done = Some(i + 1);
         }
