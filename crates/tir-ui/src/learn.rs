@@ -173,18 +173,22 @@ fn collect(
         _ => {}
     }
 }
-/// Apply each of `steps` on its own; what could not be applied, in words.
+/// The notice key for parts of a lesson's change that could not be put back.
+pub(crate) const TAKE_BACK_NOTICE: &str = "lesson-take-back";
+
+/// Apply each of `steps` on its own; each one that could not be applied, with why.
 fn take_back_parts(core: &mut Core, steps: Vec<Action>) -> Vec<String> {
     let mut refused = vec![];
     for s in steps {
         let before = core.revision;
         let what = s.describe();
+        core.status.clear();
         core.apply(Action::Group {
             label: TAKE_BACK.into(),
             actions: vec![s],
         });
         if core.revision == before {
-            refused.push(what);
+            refused.push(format!("{what} ({})", core.status.trim_end_matches('.')));
         }
     }
     refused
@@ -285,19 +289,25 @@ impl LearnState {
                             crate::platform::CMD
                         );
                     } else {
-                        // Refused as a whole (a locked node, say): each part on its own, and
-                        // the change stays remembered until every part is back.
+                        // Refused as a whole (a locked node, say): each part on its own. What
+                        // is left is named on a notice that stays until dismissed; the
+                        // student moves on all the same.
                         let refused = take_back_parts(core, steps);
-                        if !refused.is_empty() {
-                            let why = format!(
-                                "Part of the lesson's change could not be put back: {}. {}",
-                                refused.join("; "),
-                                core.status
+                        if refused.is_empty() {
+                            core.status = "The lesson's change was taken back.".into();
+                        } else {
+                            core.notices.set(
+                                TAKE_BACK_NOTICE,
+                                crate::notices::Level::Warning,
+                                format!(
+                                    "Part of the lesson's change could not be put back: {}.",
+                                    refused.join("; ")
+                                ),
                             );
-                            core.status = why.clone();
-                            return Err(why);
+                            core.status =
+                                "The lesson's change was taken back, except what the notice names."
+                                    .into();
                         }
-                        core.status = "The lesson's change was taken back.".into();
                     }
                 }
             }
@@ -914,9 +924,10 @@ mod tests {
     }
 
     /// A part that cannot be put back (a locked node): the rest is put back one part at a
-    /// time, the lesson's change stays remembered, and the message says what is left.
+    /// time, the student moves on (the step resets), and a lasting notice names what is left
+    /// and why.
     #[test]
-    fn a_locked_node_keeps_the_change_remembered_and_says_what_is_left() {
+    fn a_locked_node_leaves_a_notice_and_the_student_moves_on() {
         let (mut core, [a, b, c]) = wired_core();
         let mut st = LearnState::default();
         assert!(st.start_wire(&mut core, None));
@@ -926,8 +937,7 @@ mod tests {
             old: false,
             new: true,
         });
-        let e = st.leave_step(&mut core).unwrap_err();
-        assert!(e.contains("could not be put back"), "{e}");
+        st.leave_step(&mut core).unwrap();
         let w = |from, to| tir_core::Wire {
             from: pin(from),
             to: pin(to),
@@ -940,9 +950,15 @@ mod tests {
             !core.project.graph.wires.contains(&w(b, c)),
             "the locked one is left"
         );
+        assert!(st.change.is_none() && !st.wire_started, "the step is reset");
+        let n = &core
+            .notices
+            .get(TAKE_BACK_NOTICE)
+            .expect("a lasting notice")
+            .text;
         assert!(
-            st.change.is_some() && st.wire_started,
-            "still remembered, to try again"
+            n.contains("could not be put back") && n.contains("ocked"),
+            "{n}"
         );
     }
 }

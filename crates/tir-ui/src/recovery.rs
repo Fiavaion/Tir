@@ -28,8 +28,11 @@ pub(crate) const COPIES_DIR: &str = ".tir-recovery";
 /// in as copies once and never written again.
 pub(crate) const OLD_DIRS: [&str; 2] = [".tir-autosave", ".tir-autosave-deferred"];
 
-/// How many copies are kept per project (more only while they are newer than its last save).
+/// How many of the newest copies are kept per project.
 pub(crate) const KEEP: usize = 5;
+
+/// Past the newest ones, one copy is kept for each hour of age, for at most this many hours.
+pub(crate) const KEEP_HOURLY: usize = 24;
 
 /// Where the copies of the project in `dir` (`None`: untitled) are kept.
 pub(crate) fn copies_root(dir: Option<&Path>) -> PathBuf {
@@ -172,16 +175,33 @@ pub(crate) fn write(mut project: Project, dir: Option<&Path>) -> anyhow::Result<
     Ok(to)
 }
 
-/// Keep the [`KEEP`] newest copies of the project in `dir`; older ones go, except any newer
-/// than the project's last save (unsaved work is never trimmed).
+/// Trim the copies of the project in `dir`, saved or not: see [`to_trim`].
 pub(crate) fn trim(dir: Option<&Path>) {
-    let saved = saved_at(dir);
-    for c in copies(dir).into_iter().skip(KEEP) {
-        let unsaved = saved.is_none_or(|s| c.written > s);
-        if !unsaved {
-            let _ = std::fs::remove_dir_all(&c.path);
+    for c in to_trim(&copies(dir), SystemTime::now()) {
+        let _ = std::fs::remove_dir_all(&c.path);
+    }
+}
+
+/// Which of `copies` (newest first) go at `now`: the [`KEEP`] newest stay (so the newest
+/// always does), then the newest copy of each hour of age not already kept, for at most
+/// [`KEEP_HOURLY`] hours; the rest go.
+pub(crate) fn to_trim(copies: &[Copy], now: SystemTime) -> Vec<Copy> {
+    let hour = |c: &Copy| {
+        now.duration_since(c.written)
+            .map(|d| d.as_secs() / 3600)
+            .unwrap_or(0)
+    };
+    let mut hours: std::collections::BTreeSet<u64> = copies.iter().take(KEEP).map(hour).collect();
+    let mut hourly = 0;
+    let mut out = vec![];
+    for c in copies.iter().skip(KEEP) {
+        if hourly < KEEP_HOURLY && hours.insert(hour(c)) {
+            hourly += 1;
+        } else {
+            out.push(c.clone());
         }
     }
+    out
 }
 
 /// Remove the copies of the project in `dir` that `which` picks.
@@ -451,29 +471,57 @@ mod tests {
         assert_eq!(copies(Some(&dir)).len(), 2);
     }
 
+    /// Unsaved or not, the five newest copies stay and the rest of the same hour go.
     #[test]
-    fn trimming_keeps_the_newest_and_never_unsaved_work() {
+    fn trimming_keeps_the_five_newest_even_of_unsaved_work() {
         let tmp = tempfile::tempdir().unwrap();
-        let (dir, mut p) = saved(tmp.path(), "p");
+        let (dir, p) = saved(tmp.path(), "p");
         tick();
-        // Seven copies of unsaved work: none trimmed.
-        for i in 0..KEEP + 2 {
+        for i in 0..KEEP + 3 {
             write(described(&p, &i.to_string()), Some(&dir)).unwrap();
             tick();
         }
-        assert_eq!(copies(Some(&dir)).len(), KEEP + 2, "unsaved work is kept");
-        // Saved: they are older than the save now, and trimming keeps the newest five.
-        p.save(&dir).unwrap();
-        tick();
-        write(described(&p, "after"), Some(&dir)).unwrap();
         let left = copies(Some(&dir));
-        assert_eq!(left.len(), KEEP);
+        assert_eq!(left.len(), KEEP, "unsaved copies are trimmed too");
         assert_eq!(
             Project::load(&left[0].path).unwrap().meta.description,
-            "after"
+            (KEEP + 2).to_string(),
+            "the newest is never removed"
         );
     }
 
+    /// Past the five newest, one copy per hour of age is kept, for at most 24 hours.
+    #[test]
+    fn older_copies_thin_out_to_one_an_hour_for_a_day() {
+        let now = SystemTime::now();
+        let copy = |secs: u64, n: u32| Copy {
+            path: PathBuf::from(format!("{secs}-{n}")),
+            written: now - Duration::from_secs(secs),
+        };
+        let mut all: Vec<Copy> = (0..KEEP as u64).map(|i| copy(i * 60, 0)).collect();
+        for h in 1..=30u64 {
+            all.push(copy(h * 3600 + 60, 0));
+            if h == 3 {
+                all.push(copy(h * 3600 + 120, 1));
+            }
+        }
+        all.sort_by_key(|c| std::cmp::Reverse(c.written));
+        let gone = to_trim(&all, now);
+        let kept: Vec<&Copy> = all.iter().filter(|c| !gone.contains(c)).collect();
+        assert_eq!(kept.len(), KEEP + KEEP_HOURLY);
+        assert_eq!(kept[0], &all[0], "the newest stays");
+        assert!(gone.contains(&copy(3 * 3600 + 120, 1)), "one per hour");
+        assert!(
+            !gone.contains(&copy(3 * 3600 + 60, 0)),
+            "the hour's newest stays"
+        );
+        for h in 25..=30 {
+            assert!(
+                gone.contains(&copy(h * 3600 + 60, 0)),
+                "older than a day: {h} h"
+            );
+        }
+    }
     #[test]
     fn the_newest_readable_copy_is_offered_with_the_older_ones() {
         let tmp = tempfile::tempdir().unwrap();
