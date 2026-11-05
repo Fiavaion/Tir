@@ -15,6 +15,21 @@ pub(crate) const AUTOSAVE_SECONDS: f64 = 60.0;
 /// The recovery folder's name inside a project folder.
 pub(crate) const AUTOSAVE_DIR: &str = ".tir-autosave";
 
+/// Where a recovery copy goes when its offer was put off ("ask me later"): set aside, so new
+/// autosaves never overwrite it and a clean close never removes it, until the student
+/// recovers or discards it.
+pub(crate) const DEFERRED_DIR: &str = ".tir-autosave-deferred";
+
+/// Where the put-off recovery copy of the project in `dir` (`None`: untitled) is kept.
+pub(crate) fn deferred_dir(dir: Option<&Path>) -> PathBuf {
+    match dir {
+        Some(d) => d.join(DEFERRED_DIR),
+        None => crate::tir_home()
+            .join("Recovery")
+            .join("Untitled-deferred.tir"),
+    }
+}
+
 /// Where the recovery copy of the project in `dir` (`None`: untitled) is kept.
 pub(crate) fn recovery_dir(dir: Option<&Path>) -> PathBuf {
     match dir {
@@ -32,21 +47,24 @@ pub(crate) fn write(mut project: Project, dir: Option<&Path>) -> anyhow::Result<
     Ok(())
 }
 
-/// Remove the recovery copy of the project in `dir`, if there is one.
+/// Remove the recovery copy of the project in `dir`, if there is one (a put-off copy stays).
 pub(crate) fn clear(dir: Option<&Path>) -> std::io::Result<()> {
-    let to = recovery_dir(dir);
-    match std::fs::remove_dir_all(&to) {
+    remove(&recovery_dir(dir))
+}
+
+fn remove(folder: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(folder) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
 }
 
-/// Remove the recovery copy on a worker, after `running` (a copy still being written, if
-/// any) is done, so it cannot land afterwards; the UI never waits for the disk. The worker's
-/// handle, for tests.
-pub(crate) fn clear_later(
-    dir: Option<PathBuf>,
+/// Do `work` on a worker after `running` (a copy still being written, if any) is done, so
+/// the copy cannot land afterwards; the UI never waits for the disk. The worker's handle, to
+/// wait for at exit.
+fn after_autosave(
     running: Option<Job<anyhow::Result<()>>>,
+    work: impl FnOnce() + Send + 'static,
 ) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("tir-recovery".into())
@@ -54,9 +72,48 @@ pub(crate) fn clear_later(
             if let Some(j) = running {
                 let _ = j.join();
             }
-            let _ = clear(dir.as_deref());
+            work();
         })
         .ok()
+}
+
+/// Remove the recovery copy of the project in `dir` on a worker (see [`after_autosave`]).
+pub(crate) fn clear_later(
+    dir: Option<PathBuf>,
+    running: Option<Job<anyhow::Result<()>>>,
+) -> Option<std::thread::JoinHandle<()>> {
+    after_autosave(running, move || {
+        let _ = clear(dir.as_deref());
+    })
+}
+
+/// Remove the copy `found` was read from on a worker: it was recovered or discarded.
+pub(crate) fn settle_later(
+    found: &Found,
+    running: Option<Job<anyhow::Result<()>>>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let source = found.source.clone();
+    after_autosave(running, move || {
+        let _ = remove(&source);
+    })
+}
+
+/// "Ask me later" on `found`: set its copy aside on a worker (see [`DEFERRED_DIR`]), so it is
+/// offered again on the next open and nothing overwrites or removes it meanwhile.
+pub(crate) fn defer_later(
+    found: &Found,
+    running: Option<Job<anyhow::Result<()>>>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let (source, aside) = (found.source.clone(), deferred_dir(found.belongs.as_deref()));
+    after_autosave(running, move || {
+        if source != aside {
+            if let Some(parent) = aside.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = remove(&aside);
+            let _ = std::fs::rename(&source, &aside);
+        }
+    })
 }
 
 /// Unsaved work found for a project when it opened.
@@ -65,9 +122,11 @@ pub(crate) struct Found {
     pub project: Project,
     /// When the copy was written.
     pub written: SystemTime,
-    /// The folder of the project the copy belongs to (`None`: the untitled copy), whose
-    /// recovery copy "Discard them" removes.
+    /// The folder of the project the copy belongs to (`None`: the untitled copy).
     pub belongs: Option<PathBuf>,
+    /// The folder the copy was read from (the recovery copy, or one put off before), which
+    /// Recover and "Discard them" remove and "ask me later" sets aside.
+    pub source: PathBuf,
 }
 
 impl Found {
@@ -84,9 +143,14 @@ fn modified(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-/// The recovery copy of the project in `dir` (`None`: untitled) when there is one newer than
-/// the project's own files, loaded and pointed back at `dir`.
+/// The recovery copy of the project in `dir` (`None`: untitled), loaded and pointed back at
+/// `dir`: one put off before (always offered again), else one newer than the project's own
+/// files.
 pub(crate) fn find(dir: Option<&Path>) -> Option<Found> {
+    let aside = deferred_dir(dir);
+    if let Some(written) = modified(&aside.join("project.toml")) {
+        return load_found(dir, aside, written);
+    }
     let from = recovery_dir(dir);
     let written = modified(&from.join("project.toml"))?;
     if let Some(d) = dir
@@ -94,6 +158,10 @@ pub(crate) fn find(dir: Option<&Path>) -> Option<Found> {
     {
         return None;
     }
+    load_found(dir, from, written)
+}
+
+fn load_found(dir: Option<&Path>, from: PathBuf, written: SystemTime) -> Option<Found> {
     let mut project = Project::load(&from).ok()?;
     project.dir = dir.map(Path::to_path_buf);
     match dir {
@@ -114,6 +182,7 @@ pub(crate) fn find(dir: Option<&Path>) -> Option<Found> {
         project,
         written,
         belongs: dir.map(Path::to_path_buf),
+        source: from,
     })
 }
 
@@ -296,6 +365,7 @@ mod tests {
             project: Project::new("River Gorge"),
             written: SystemTime::now(),
             belongs: None,
+            source: PathBuf::new(),
         };
         assert_eq!(found.name(), "an untitled project");
         let saved = Found {

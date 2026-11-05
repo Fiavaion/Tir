@@ -82,6 +82,8 @@ pub struct TirApp {
     pub(crate) recovery_offer: Option<recovery::Found>,
     /// The recovery copy's clock.
     pub(crate) autosave: recovery::Autosave,
+    /// Workers tidying recovery copies, waited for before the app exits.
+    pub(crate) cleanup: Vec<std::thread::JoinHandle<()>>,
     /// The window may close now (the unsaved changes were saved or discarded).
     pub(crate) close_ok: bool,
     /// Close the window on the next frame (after "Save" in the close question).
@@ -224,6 +226,7 @@ impl TirApp {
             io: None,
             recovery_offer,
             autosave: recovery::Autosave::default(),
+            cleanup: vec![],
             close_ok: false,
             close_now: false,
             now: 0.0,
@@ -354,7 +357,7 @@ impl TirApp {
     }
 
     /// Write the recovery copy now and then while there are unsaved changes.
-    fn tick_autosave(&mut self) {
+    pub(crate) fn tick_autosave(&mut self) {
         if self.io.is_some() {
             return;
         }
@@ -428,7 +431,14 @@ impl TirApp {
     }
 }
 
+/// How long the app waits at exit for recovery copies to be tidied.
+pub(crate) const EXIT_CLEANUP: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl eframe::App for TirApp {
+    fn on_exit(&mut self) {
+        self.finish_cleanup(EXIT_CLEANUP);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.now = ctx.input(|i| i.time);
