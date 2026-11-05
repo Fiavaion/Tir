@@ -118,8 +118,11 @@ pub fn run() -> anyhow::Result<()> {
 
 /// The cook engine shares the window's GPU device, so it needs the adapter's full limits, as
 /// the CLI asks for: wgpu's defaults allow 8 storage buffers per stage and the erosion kernels
-/// bind up to 11, which left erosion empty in the app while `tir build` was fine.
+/// bind up to 11, which left erosion empty in the app while `tir build` was fine. The instance
+/// flags are `tir_hal::instance_flags`: no graphics API validation layer in a debug build.
 fn gpu_options() -> egui_wgpu::WgpuConfiguration {
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.flags = tir_hal::instance_flags();
     egui_wgpu::WgpuConfiguration {
         wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(egui_wgpu::WgpuSetupCreateNew {
             device_descriptor: Arc::new(|adapter| wgpu::DeviceDescriptor {
@@ -127,7 +130,7 @@ fn gpu_options() -> egui_wgpu::WgpuConfiguration {
                 required_limits: adapter.limits(),
                 ..Default::default()
             }),
-            ..egui_wgpu::WgpuSetupCreateNew::without_display_handle()
+            ..setup
         }),
         ..Default::default()
     }
