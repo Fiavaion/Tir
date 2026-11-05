@@ -86,6 +86,20 @@ pub(crate) fn pick_folder(title: &str) -> Job<Option<PathBuf>> {
     })
 }
 
+/// Ask for a file with one of `extensions` (lower case, no dot; none means any file), off the
+/// UI thread. `None` when the dialog was cancelled.
+pub(crate) fn pick_file(title: &str, extensions: &[String]) -> Job<Option<PathBuf>> {
+    let title = title.to_string();
+    let extensions = extensions.to_vec();
+    Job::spawn("tir-dialog", move |_| {
+        let mut d = rfd::AsyncFileDialog::new().set_title(title);
+        if !extensions.is_empty() {
+            d = d.add_filter("Files", &extensions);
+        }
+        pollster::block_on(d.pick_file()).map(|h| h.path().to_path_buf())
+    })
+}
+
 /// Ask where to save, off the UI thread. `None` when the dialog was cancelled.
 pub(crate) fn save_file(title: &str) -> Job<Option<PathBuf>> {
     let title = title.to_string();

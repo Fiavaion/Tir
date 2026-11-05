@@ -118,7 +118,8 @@ pub struct BasedOn {
     pub hash: String,
 }
 
-/// The brushes that can be read; each one that cannot is left out with a warning.
+/// The brushes that can be read; each one that cannot is left out (`Project::load` reports
+/// it, see [`unreadable_brushes`]).
 fn readable_brushes<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<BTreeMap<String, BrushSettings>, D::Error> {
@@ -133,12 +134,25 @@ fn readable_brushes<'de, D: serde::Deserializer<'de>>(
         .into_iter()
         .filter_map(|(k, e)| match e {
             Entry::Brush(b) => Some((k, b)),
-            Entry::Unreadable(_) => {
-                eprintln!("warning: the brush for node {k} could not be read and was left out");
-                None
-            }
+            Entry::Unreadable(_) => None,
         })
         .collect())
+}
+
+/// A warning for each brush in `project.toml`'s text that [`readable_brushes`] left out of
+/// `meta`.
+fn unreadable_brushes(text: &str, meta: &ProjectMeta) -> Vec<String> {
+    let Ok(raw) = text.parse::<toml::Table>() else {
+        return vec![];
+    };
+    let Some(saved) = raw.get("brushes").and_then(toml::Value::as_table) else {
+        return vec![];
+    };
+    saved
+        .keys()
+        .filter(|k| !meta.brushes.contains_key(*k))
+        .map(|k| format!("project.toml: the brush for node {k} could not be read and was left out"))
+        .collect()
 }
 
 fn default_units() -> String {
@@ -554,6 +568,11 @@ impl Project {
         let graph: GraphDoc = toml::from_str(&graph_s).context("graph.toml")?;
         let mut load_warnings = Vec::new();
         let mut damaged_originals: Vec<(&'static str, Vec<u8>)> = Vec::new();
+        let brush_warnings = unreadable_brushes(&meta_s, &meta);
+        if !brush_warnings.is_empty() {
+            load_warnings.extend(brush_warnings);
+            damaged_originals.push(("project.toml", meta_s.as_bytes().to_vec()));
+        }
         // A broken promoted.toml must not lock the student out of their terrain either: the
         // project opens without sliders and the file stays as it is.
         let (promoted, promoted_error) = match std::fs::read_to_string(dir.join("promoted.toml")) {
@@ -1091,6 +1110,21 @@ points = "5,5"
         assert_eq!(p.history.undo_depth(), undo, "undo is untouched");
         let back = Project::load(dir.path()).unwrap();
         assert_eq!(back.meta.brushes, p.meta.brushes);
+        assert!(back.load_warnings.is_empty());
+        // Opened from disk, each brush left out is a load warning, and the original file is
+        // kept beside the project when the repair is saved.
+        std::fs::write(dir.path().join("project.toml"), &text).unwrap();
+        let mut q = Project::load(dir.path()).unwrap();
+        let w = &q.load_warnings;
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w.iter().any(|w| w.contains("brush for node 2")), "{w:?}");
+        assert!(w.iter().any(|w| w.contains("brush for node 3")), "{w:?}");
+        q.save(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("project.toml.damaged")).unwrap(),
+            text
+        );
+        assert!(Project::load(dir.path()).unwrap().load_warnings.is_empty());
     }
 
     #[test]

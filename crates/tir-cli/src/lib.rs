@@ -54,12 +54,27 @@ pub const PLAN_LOCKED: &str = "The plan changes something locked, so nothing was
 
 /// Apply an assistant plan to `p`, each action its own undo step, after the same lock check
 /// the app's Assistant panel makes: a plan that changes anything locked is applied not at all.
+/// Every action is first checked against the node schemas in turn
+/// ([`tir_core::Action::validated`], numbers brought into range) on a copy of the graph, so a
+/// plan with a setting a node lacks, a value of the wrong kind or a wire to a pin that is not
+/// there is likewise applied not at all.
 pub fn apply_assistant_plan(p: &mut Project, actions: Vec<tir_core::Action>) -> Result<()> {
     if tir_core::plan_edits_locked(&p.graph, &actions) {
         bail!(PLAN_LOCKED);
     }
-    for a in actions {
-        p.history.apply(&mut p.graph, a)?;
+    let reg = tir_nodes::registry();
+    let mut scratch = p.graph.clone();
+    let mut checked = Vec::with_capacity(actions.len());
+    for a in &actions {
+        let a = a
+            .validated(&scratch, &reg)
+            .map_err(|e| anyhow::anyhow!("the plan does not fit the node library: {e}"))?;
+        a.apply(&mut scratch)?;
+        checked.push(a);
+    }
+    for a in checked {
+        p.history
+            .apply_in(&mut p.graph, &mut p.promoted, &mut p.materials, a, "")?;
     }
     Ok(())
 }
@@ -496,8 +511,14 @@ pub fn lesson_steps_show(
             .insert(sol.param.clone(), sol.value.clone());
         Ok(bits(g, sol.node)? != bits(&after, sol.node)?)
     };
+    // A lesson's own changes pass the same checks as any edit, so a step that names a setting
+    // or pin the node does not have is a lesson error here, not a silent no-op.
+    let reg = tir_nodes::registry();
     for (i, s) in lesson.steps.iter().enumerate() {
         if let Some(a) = &s.action {
+            let a = a
+                .validated(&g, &reg)
+                .map_err(|e| anyhow::anyhow!("step {}: {e}", i + 1))?;
             a.apply(&mut g)?;
             done = Some(i + 1);
         }

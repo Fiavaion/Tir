@@ -54,7 +54,7 @@ pub struct TirApp {
     pub(crate) learn: learn::LearnState,
     pub(crate) build: panels::BuildDialog,
     /// The right panel: its Node and Project tabs, and "More settings" per node type.
-    pub(crate) inspector: panels::Inspector,
+    pub(crate) inspector: crate::details::Details,
     pub(crate) gpu_name: String,
     /// Whether the cook's GPU device still works; `None` once its loss has been handled.
     pub(crate) gpu_health: Option<tir_hal::DeviceHealth>,
@@ -202,7 +202,7 @@ impl TirApp {
             reveal_started: None,
             learn: learn::LearnState::default(),
             build: panels::BuildDialog::default(),
-            inspector: panels::Inspector::load(),
+            inspector: crate::details::Details::load(),
             gpu_name,
             gpu_health,
             preview_res: load_preview_res(),
@@ -455,7 +455,6 @@ impl eframe::App for TirApp {
                 .default_size(400.0)
                 .show(ui, |ui| {
                     canvas::show(self, ui);
-                    panels::follow_canvas_click(self, ui);
                 });
         } else {
             panels::simple_panel(self, ui);

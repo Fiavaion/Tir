@@ -234,7 +234,7 @@ fn decode(bytes: &[u8]) -> Option<egui::ColorImage> {
 
 fn load_show_at_startup() -> bool {
     crate::read_settings(&crate::settings_path())
-        .get("show_scene_picker")
+        .get(crate::settings::keys::SHOW_SCENE_PICKER)
         .and_then(|v| v.as_bool())
         .unwrap_or(true)
 }
@@ -362,7 +362,10 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
             let mut show = app.picker.show_at_startup;
             if ui.checkbox(&mut show, "Show at startup").changed() {
                 app.picker.show_at_startup = show;
-                crate::save_setting("show_scene_picker", if show { "true" } else { "false" });
+                crate::save_setting(
+                    crate::settings::keys::SHOW_SCENE_PICKER,
+                    if show { "true" } else { "false" },
+                );
             }
         });
     });
