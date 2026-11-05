@@ -103,6 +103,11 @@ pub struct TirApp {
     /// Cook again at full size although nothing changed: a stroke's or a dragged point's quick
     /// low-resolution look is showing and the edit was cancelled.
     pub(crate) force_cook: bool,
+    /// Play here: the walk in progress, and a walk asked for (started next frame).
+    pub(crate) play: Option<crate::play::PlayState>,
+    pub(crate) play_request: Option<crate::play::PlayRequest>,
+    /// Foliage Scatter's plants for the viewport, scattered off the UI thread.
+    pub(crate) foliage: crate::play::FoliageFeed,
 }
 
 /// The project to open at start: the last one still on disk, else a Recipe (`TIR_RECIPE` or
@@ -229,6 +234,9 @@ impl TirApp {
             paths: path_ui::PathState::default(),
             palette: palette::PaletteState::default(),
             force_cook: false,
+            play: None,
+            play_request: None,
+            foliage: Default::default(),
         };
         app.learn.reload(&app.core.project);
         app.apply_project_view();
@@ -426,7 +434,11 @@ impl eframe::App for TirApp {
         self.now = ctx.input(|i| i.time);
         self.check_device();
         self.handle_close(&ctx);
-        self.handle_shortcuts(&ctx);
+        // Play first: while walking, every key is its own (no shortcuts, no typing).
+        self.play_frame(&ctx);
+        if !self.playing() {
+            self.handle_shortcuts(&ctx);
+        }
         palette::begin_frame(&ctx, &mut self.core, &mut self.paint, &mut self.palette);
         self.step_replay(&ctx);
         self.poll_cook(&ctx);
@@ -476,6 +488,7 @@ impl eframe::App for TirApp {
         }
         self.sync_snarl();
         self.follow_mask_overlay();
+        self.foliage_frame(&ctx);
         self.keep_cook_current(&ctx);
         if let Some(left) = self.status_clock.tick(&mut self.core.status, self.now) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));

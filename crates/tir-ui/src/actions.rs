@@ -23,6 +23,8 @@ pub(crate) enum Command {
     ToggleFreeze(NodeId),
     /// Select the node and turn on the viewport's Mask view for it.
     ShowMask(NodeId),
+    /// Walk this node's result at eye level from the map centre.
+    PlayHere(NodeId),
     Duplicate(NodeId),
     CopyNodes(Vec<NodeId>),
     /// Paste the copied nodes with their top-left corner at this canvas point.
@@ -430,6 +432,7 @@ pub(crate) fn run(app: &mut TirApp, cmd: Command) {
             }
         }),
         Command::ToggleView(n) => app.core.toggle_solo(n),
+        Command::PlayHere(n) => app.request_play(crate::play::PlayRequest::Node(n)),
         Command::SetOutput(n) => edit(app, &|app| {
             let old = app.core.graph().output;
             if old != Some(n) {

@@ -4,8 +4,11 @@
 use egui_wgpu::RenderState;
 use std::sync::Arc;
 use tir_core::{ColourField, Field};
+use tir_viewport::glam::Vec3;
+use tir_viewport::walk::{Ground, WalkCamera};
 use tir_viewport::{
-    Camera, Overlay, TerrainRenderer, ViewBudget, ViewInputs, ViewLoader, ViewSettings,
+    Camera, Overlay, PlantBins, TerrainRenderer, ViewBudget, ViewCamera, ViewInputs, ViewLoader,
+    ViewSettings,
 };
 
 /// How far the orbiting eye stays above the ground, drawn metres.
@@ -94,6 +97,21 @@ impl ViewKey {
     }
 }
 
+/// First person (Play here): the viewport looks through this camera instead of the orbit
+/// one, at ground level, and offers no controls of its own.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WalkView {
+    pub camera: WalkCamera,
+    pub underwater: bool,
+}
+
+/// What the viewport's right-click menu asked the app for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ViewportPick {
+    /// Play here: walk from this ground point (viewport frame).
+    PlayHere(Vec3),
+}
+
 /// Backdrop behind text drawn over the terrain.
 pub(crate) const OVERLAY_FILL: egui::Color32 =
     egui::Color32::from_rgba_premultiplied(14, 16, 20, 200);
@@ -139,6 +157,13 @@ pub struct ViewportWidget {
     patched_while_preparing: bool,
     /// The graphics device was lost: nothing more is drawn with it.
     pub(crate) device_lost: bool,
+    /// Play here is on: look through this camera, take no orbit input.
+    pub(crate) walk: Option<WalkView>,
+    /// Where the right-click menu was opened (screen point) and what it asked for.
+    menu_at: Option<egui::Pos2>,
+    pub(crate) menu_pick: Option<ViewportPick>,
+    /// The Play button was pressed this frame.
+    pub(crate) play_clicked: bool,
 }
 
 impl ViewportWidget {
@@ -172,6 +197,10 @@ impl ViewportWidget {
             requested_mask: MaskKey::None,
             patched_while_preparing: false,
             device_lost: false,
+            walk: None,
+            menu_at: None,
+            menu_pick: None,
+            play_clicked: false,
         }
     }
 
@@ -201,9 +230,11 @@ impl ViewportWidget {
         );
 
         // Input: left-drag orbits, right/middle-drag or shift-drag pans, scroll zooms. While a
-        // brush is active the left button paints, and Alt + left-drag orbits.
+        // brush is active the left button paints, and Alt + left-drag orbits. In first person
+        // the play code moves the camera instead.
         let alt = ui.input(|i| i.modifiers.alt);
-        let orbit = !self.painting || alt;
+        let orbit = (!self.painting || alt) && self.walk.is_none();
+        let free = self.walk.is_none();
         if orbit
             && resp.dragged_by(egui::PointerButton::Primary)
             && !ui.input(|i| i.modifiers.shift)
@@ -215,15 +246,16 @@ impl ViewportWidget {
                 self.camera.orbit(-d.x, d.y);
             }
             self.dirty = true;
-        } else if resp.dragged_by(egui::PointerButton::Secondary)
-            || resp.dragged_by(egui::PointerButton::Middle)
-            || (resp.dragged() && ui.input(|i| i.modifiers.shift))
+        } else if free
+            && (resp.dragged_by(egui::PointerButton::Secondary)
+                || resp.dragged_by(egui::PointerButton::Middle)
+                || (resp.dragged() && ui.input(|i| i.modifiers.shift)))
         {
             let d = resp.drag_delta();
             self.camera.pan(d.x, d.y);
             self.dirty = true;
         }
-        if resp.hovered() {
+        if resp.hovered() && free {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             let zoom = ui.input(|i| i.zoom_delta());
             if scroll.abs() > 0.0 {
@@ -367,6 +399,15 @@ impl ViewportWidget {
             if self.painting || self.show_mask {
                 settings.overlay = Overlay::Mask;
             }
+            let camera: &dyn ViewCamera = match &self.walk {
+                Some(walk) => {
+                    settings.ground_level = true;
+                    settings.underwater = walk.underwater;
+                    settings.overlay = Overlay::None;
+                    &walk.camera
+                }
+                None => &self.camera,
+            };
             self.terrain.render(
                 &self.device,
                 &self.queue,
@@ -374,7 +415,7 @@ impl ViewportWidget {
                 &view,
                 *w,
                 *h,
-                &self.camera,
+                camera,
                 &settings,
             );
             self.queue.submit([enc.finish()]);
@@ -419,6 +460,12 @@ impl ViewportWidget {
                 egui::FontId::proportional(16.0),
                 egui::Color32::GRAY,
             );
+        }
+
+        // First person: just the picture; the play code draws its own HUD.
+        if self.walk.is_some() {
+            self.probe = None;
+            return resp;
         }
 
         // Value probe (FR-G4).
@@ -486,7 +533,122 @@ impl ViewportWidget {
             .show(&mut child, |ui| {
                 ui.horizontal(|ui| self.toolbar(ui));
             });
+        self.context_menu(&resp, shown);
         resp
+    }
+
+    /// The right-click menu: opens on a secondary click without a drag (a drag pans). Not
+    /// while a brush or the path editor has the viewport.
+    fn context_menu(&mut self, resp: &egui::Response, shown: bool) {
+        if self.painting || !shown {
+            return;
+        }
+        if resp.secondary_clicked() {
+            self.menu_at = resp.interact_pointer_pos();
+        }
+        let rect = resp.rect;
+        resp.context_menu(|ui| {
+            let point = self.menu_at.and_then(|p| self.pick(p, rect));
+            let why = "Point at the terrain";
+            let on = |ui: &mut egui::Ui, text: &str, hint: &str| {
+                ui.add_enabled(point.is_some(), egui::Button::new(text))
+                    .on_hover_text(hint)
+                    .on_disabled_hover_text(why)
+                    .clicked()
+            };
+            if on(
+                ui,
+                "Play here",
+                "Walk the terrain at eye level from this spot (F5)",
+            ) {
+                self.menu_pick = point.map(ViewportPick::PlayHere);
+                ui.ctx().request_repaint();
+                ui.close();
+            }
+            if on(ui, "Frame here", "Turn the view around this spot") {
+                if let Some(p) = point {
+                    self.camera.target = p;
+                    self.dirty = true;
+                }
+                ui.close();
+            }
+            if on(ui, "Look from here", "A low view from just above this spot") {
+                if let Some(p) = point {
+                    self.look_from(p);
+                }
+                ui.close();
+            }
+            if on(ui, "Copy world position", "Copy x, y and height in metres") {
+                if let (Some(p), Some(s)) = (point, self.surface()) {
+                    let [x, y] = s.world_xz(p);
+                    let h = p.y / self.settings.exaggeration.max(1e-6);
+                    ui.ctx().copy_text(format!("{x:.1}, {y:.1}, {h:.1}"));
+                }
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Reset camera").clicked() {
+                self.reset_camera(self.terrain.extent_m[0]);
+                ui.close();
+            }
+        });
+    }
+
+    /// The ground point under screen point `pos` of the viewport `rect`, viewport frame.
+    pub(crate) fn pick(&self, pos: egui::Pos2, rect: egui::Rect) -> Option<Vec3> {
+        let s = self.surface()?;
+        let nx = (pos.x - rect.left()) / rect.width() * 2.0 - 1.0;
+        let ny = 1.0 - (pos.y - rect.top()) / rect.height() * 2.0;
+        s.pick(
+            &self.camera,
+            [nx, ny],
+            rect.width() / rect.height().max(1.0),
+        )
+    }
+
+    /// Look from just above `p` along the current view direction (orbit camera, 3D).
+    fn look_from(&mut self, p: Vec3) {
+        let c = &mut self.camera;
+        c.two_d = false;
+        let dir = Vec3::new(-c.yaw.cos(), 0.0, -c.yaw.sin());
+        c.distance = 200.0;
+        c.pitch = 0.12;
+        c.target = p + dir * (c.distance * c.pitch.cos());
+        c.target.y = p.y + 25.0 - c.distance * c.pitch.sin();
+        self.dirty = true;
+        self.keep_camera_above_ground();
+    }
+
+    /// The drawn ground for the first-person walker (the mesh exactly), with `water` and the
+    /// sea level setting.
+    pub(crate) fn ground(&self, water: Option<Arc<Field>>) -> Option<Ground> {
+        let s = &self.settings;
+        self.terrain.ground(s.exaggeration, water, s.water_level_m)
+    }
+
+    /// Foliage instances to draw (or none).
+    pub(crate) fn set_foliage(&mut self, bins: Option<Arc<PlantBins>>) {
+        let same = match (self.terrain.foliage(), &bins) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same && !self.device_lost {
+            self.terrain.set_foliage(&self.device, &self.queue, bins);
+            self.dirty = true;
+        }
+    }
+
+    /// Tells shown terrains apart (a new cook is a new field).
+    pub(crate) fn ground_key(&self) -> usize {
+        self.terrain
+            .field
+            .as_ref()
+            .map_or(0, |f| Arc::as_ptr(f) as usize)
+    }
+
+    pub(crate) fn has_foliage(&self) -> bool {
+        self.terrain.foliage().is_some()
     }
 
     /// Copy the whole mask again next frame, even if it looks like the same one: a brush
@@ -520,6 +682,15 @@ impl ViewportWidget {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .button("▶ Play")
+            .on_hover_text("Walk the terrain at eye level (F5). Esc comes back.")
+            .clicked()
+        {
+            self.play_clicked = true;
+            ui.ctx().request_repaint();
+        }
+        ui.separator();
         if ui.selectable_label(!self.camera.two_d, "3D").clicked() {
             self.camera.two_d = false;
             self.dirty = true;
@@ -564,6 +735,16 @@ impl ViewportWidget {
                 .changed()
         {
             self.dirty = true;
+        }
+        if self.has_foliage() {
+            ui.separator();
+            if ui
+                .checkbox(&mut self.settings.show_foliage, "Show foliage")
+                .on_hover_text("Draw the Foliage Scatter's plants and rocks on the terrain.")
+                .changed()
+            {
+                self.dirty = true;
+            }
         }
     }
 }

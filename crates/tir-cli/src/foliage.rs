@@ -163,6 +163,31 @@ fn cook_inputs(
     Ok((height, densities))
 }
 
+/// The instances Foliage Scatter node `scatter` places, its inputs cooked at `res` (the
+/// viewport's foliage and Play here use this; the export below does the same).
+pub fn scatter_instances(
+    graph: &Graph,
+    engine: &Engine,
+    scatter: NodeId,
+    extent: Extent,
+    res: u32,
+    project_dir: Option<&Path>,
+    cancel: &CancelToken,
+) -> Result<Vec<tir_io::foliage::FoliageInstance>> {
+    let node = graph.node(scatter)?;
+    let schema = engine
+        .registry
+        .schema(FOLIAGE_SCATTER)
+        .context("Foliage Scatter is not in the node library")?;
+    let params = schema.normalise_params(&node.params);
+    let (height, densities) =
+        cook_inputs(graph, engine, scatter, extent, res, project_dir, cancel)?;
+    let refs: Vec<Option<&Field>> = densities.iter().map(Option::as_ref).collect();
+    Ok(scatter_from_params(
+        &height, &refs, &params, extent, cancel,
+    )?)
+}
+
 /// Cook the scatter node's inputs and write the bundle into `opts.out`.
 pub fn export_foliage(
     graph: &Graph,

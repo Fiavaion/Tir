@@ -43,10 +43,18 @@ fn toggle(
     );
 }
 
-/// The hook for the next phase's "Play here — walk this node's result from the map centre".
-/// It offers nothing until Play is built.
-fn play_here_entry(_ui: &mut Ui, _node: NodeId) -> Option<Command> {
-    None
+/// "Play here": walk this node's result at eye level from the map centre.
+fn play_here_entry(ui: &mut Ui, node: NodeId) -> Option<Command> {
+    let mut out = None;
+    if ui
+        .button("Play here")
+        .on_hover_text("Walk this node's result at eye level from the map centre (Esc comes back)")
+        .clicked()
+    {
+        out = Some(Command::PlayHere(node));
+        ui.close();
+    }
+    out
 }
 
 /// Node `id`'s menu. Entries that need the full canvas (masking a node) apply themselves;
