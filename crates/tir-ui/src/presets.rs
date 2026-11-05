@@ -407,8 +407,9 @@ impl TirApp {
         let name = name.to_string();
         let engine = crate::picture_engine(self);
         let job = Job::spawn("tir-preset", move |_| {
-            write_preset(&project, from.as_deref(), &root, &name, |p| {
-                render_thumb(&engine, p, &opts)
+            write_preset(&project, from.as_deref(), &root, &name, |p| match &engine {
+                Some(engine) => render_thumb(engine, p, &opts),
+                None => Err(anyhow::anyhow!(crate::NO_PICTURE_WITHOUT_GPU)),
             })
         });
         self.presets.job = Some((label, job));
@@ -923,6 +924,7 @@ mod tests {
     /// does nothing, and nothing is written.
     #[test]
     fn a_preset_needs_a_name() {
+        let _one = crate::test_support::one_app_at_a_time();
         let Some(mut app) = crate::test_app() else {
             eprintln!("no wgpu adapter: skipping the preset name test");
             return;
@@ -949,5 +951,38 @@ mod tests {
         app.save_preset("   ");
         assert!(app.presets.job.is_none(), "nothing is written");
         assert_eq!(app.core.status, NAME_NEEDED);
+    }
+
+    /// With the graphics device stopped, a preset is still saved, without its picture, and a
+    /// notice (a warning, not an error) says why.
+    #[test]
+    fn a_preset_saves_without_its_picture_once_the_device_has_stopped() {
+        let _one = crate::test_support::one_app_at_a_time();
+        let Some(mut app) = crate::test_app() else {
+            eprintln!("no wgpu adapter: skipping the lost device preset test");
+            return;
+        };
+        app.device_lost("a test");
+        app.save_preset("After the reset");
+        let (label, job) = app.presets.job.take().expect("the preset is being written");
+        let r = match crate::jobs::wait(&job) {
+            Poll::Done(r) => r,
+            p => panic!("{p:?}"),
+        };
+        let (msg, saved) = job_outcome(&label, r);
+        let dir = saved.expect("the preset is saved");
+        assert!(dir.join("project.toml").is_file(), "{}", dir.display());
+        assert!(
+            !dir.join(THUMB_FILE).exists(),
+            "no picture without a device"
+        );
+        assert!(msg.contains(crate::NO_PICTURE_WITHOUT_GPU), "{msg}");
+        let n = app
+            .core
+            .notices
+            .get(crate::PICTURE_NOTICE)
+            .expect("a notice");
+        assert_eq!(n.level, crate::notices::Level::Warning);
+        assert!(n.text.contains("restart"), "{}", n.text);
     }
 }

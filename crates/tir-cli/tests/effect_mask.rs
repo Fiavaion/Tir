@@ -4,6 +4,8 @@
 //! as a Layer With Mask, survives a save and load, and CPU and GPU agree within the erosion
 //! parity tolerance.
 
+mod common;
+
 use std::sync::Arc;
 use tir_core::{
     CancelToken, CookCtx, CookError, CookTarget, DataKind, EFFECT_MASK_PIN, Engine, Extent, Field,
@@ -176,7 +178,7 @@ fn masked_blur() -> (Graph, NodeId, NodeId, NodeId) {
 #[test]
 fn an_effect_mask_is_the_layer_with_mask_blend() {
     let (g, hills, blur, lwm) = masked_blur();
-    let engine = tir_cli::make_engine(true);
+    let engine = common::engine(true);
     let t = CookTarget::square(96, Extent::square(4000.0));
     let cook = |n| engine.cook(&g, n, &t, &CancelToken::new(), None).unwrap().0;
     let masked = cook(blur);
@@ -218,7 +220,7 @@ fn a_wired_effect_mask_survives_save_and_load() {
         back.graph.input_wire(pin(blur, 1)),
         p.graph.input_wire(pin(blur, 1))
     );
-    let engine = tir_cli::make_engine(true);
+    let engine = common::engine(true);
     let t = CookTarget::square(64, Extent::square(4000.0));
     let cook = |g: &Graph| {
         engine
@@ -233,7 +235,7 @@ fn a_wired_effect_mask_survives_save_and_load() {
 /// parity tolerance. Without a hardware adapter there is nothing to compare.
 #[test]
 fn a_masked_gpu_node_agrees_with_the_cpu() {
-    if tir_hal::GpuBackend::new().is_err() {
+    if !common::has_gpu() {
         eprintln!("no wgpu adapter: skipping the CPU/GPU parity check");
         return;
     }
@@ -251,7 +253,7 @@ fn a_masked_gpu_node_agrees_with_the_cpu() {
     g.connect(pin(slope, 0), pin(erode, em)).unwrap();
     let t = CookTarget::square(129, Extent::square(4000.0));
     let cook = |cpu: bool| {
-        let (v, _) = tir_cli::make_engine(cpu)
+        let (v, _) = common::engine(cpu)
             .cook(&g, erode, &t, &CancelToken::new(), None)
             .unwrap();
         (**v[0].field().unwrap()).clone()
@@ -281,7 +283,7 @@ fn a_masked_gpu_node_agrees_with_the_cpu() {
 #[test]
 fn change_masks_are_zero_where_the_effect_mask_is_black() {
     let t = CookTarget::square(65, Extent::square(4000.0));
-    let engine = tir_cli::make_engine(true);
+    let engine = common::engine(true);
     // (node, params, outputs that follow the mask, outputs that do not)
     type Case = (
         &'static str,

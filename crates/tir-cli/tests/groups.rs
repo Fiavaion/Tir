@@ -3,6 +3,8 @@
 //! Scene inserted as a group cooks in another project. Bytes are compared within one backend,
 //! never across CPU and GPU.
 
+mod common;
+
 use tir_cli::water::water_check;
 use tir_core::groups::{self, MASK_AFTER_WATER};
 use tir_core::{Action, CancelToken, CookTarget, Engine, Graph, GroupId, NodeId, PinRef, Value};
@@ -52,8 +54,8 @@ fn cooked_bits(engine: &Engine, g: &Graph, p: &Project, res: u32) -> Vec<u32> {
 
 #[test]
 fn every_scene_groups_and_ungroups_without_changing_anything() {
-    let cpu = tir_cli::make_engine(true);
-    let gpu = tir_cli::make_engine(false);
+    let cpu = common::engine(true);
+    let gpu = common::engine(false);
     let reg = tir_nodes::shared_registry();
     for (name, mut p, _dir) in projects() {
         let plain = p.graph.clone();
@@ -174,7 +176,7 @@ fn a_masked_group_is_the_hand_wired_layer_with_mask() {
     }
     let p = Project::new("t");
     for cpu in [true, false] {
-        let engine = tir_cli::make_engine(cpu);
+        let engine = common::engine(cpu);
         let a = cooked_bits(&engine, &masked, &p, 97);
         let b = cooked_bits(&engine, &hand, &p, 97);
         assert!(
@@ -274,7 +276,7 @@ fn river_gorge_inserts_into_a_blank_project_on_a_mountain() {
         pin(mountain, 0)
     );
 
-    let engine = tir_cli::make_engine(true);
+    let engine = common::engine(true);
     let t = CookTarget::square(129, p.meta.extent);
     let (out, _) = engine
         .cook(&p.graph, exit.node, &t, &CancelToken::new(), None)

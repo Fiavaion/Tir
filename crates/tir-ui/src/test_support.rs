@@ -16,6 +16,13 @@ pub(crate) fn test_app() -> Option<TirApp> {
     Some(TirApp::with_render_state(&rs))
 }
 
+/// One app wiring test at a time: the panel, canvas and details tests and every other test
+/// that drives a whole app. Held for the whole test.
+pub(crate) fn one_app_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    one_at_a_time(&ONE, "the app wiring lock")
+}
+
 /// What `tir_cli::make_engine(false)` makes, on the binary's one device: no test makes a
 /// device of its own. Without a hardware adapter, an engine without a backend, as there.
 pub(crate) fn gpu_engine() -> tir_core::Engine {

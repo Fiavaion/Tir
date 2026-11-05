@@ -76,11 +76,28 @@ use std::sync::Arc;
 /// An engine for pictures rendered on a worker (preset thumbnails, the assistant's look), on
 /// the app's own GPU device: a second device made and used beside the window's is not safe on
 /// every driver (on NVIDIA with Vulkan, devices made at the same time hung and crashed). Its
-/// own cache, so the picture never evicts the cook's results. No GPU (lost, or none): no
-/// backend, and the render says so.
-pub(crate) fn picture_engine(app: &TirApp) -> tir_core::Engine {
-    tir_core::Engine::new(app.core.registry.clone()).with_backend(app.engine.backend.clone())
+/// own cache, so the picture never evicts the cook's results. `None` once the device has
+/// stopped (cooking has moved to the processor and the app's engine has no GPU): a picture
+/// needs one to be drawn, so the caller goes on without it, and a notice says why.
+pub(crate) fn picture_engine(app: &mut TirApp) -> Option<tir_core::Engine> {
+    let Some(gpu) = app.engine.backend.clone() else {
+        app.core.notices.set(
+            PICTURE_NOTICE,
+            notices::Level::Warning,
+            "Pictures are not drawn while the graphics device is stopped: presets are saved \
+             without one and the assistant answers without looking. Save your work, then \
+             restart Tír to draw them again.",
+        );
+        return None;
+    };
+    Some(tir_core::Engine::new(app.core.registry.clone()).with_backend(Some(gpu)))
 }
+
+/// The notice [`picture_engine`] sets when a picture cannot be drawn.
+pub(crate) const PICTURE_NOTICE: &str = "pictures";
+
+/// Why a picture was left out, for the preset's message.
+pub(crate) const NO_PICTURE_WITHOUT_GPU: &str = "the graphics device has stopped";
 
 pub fn run() -> anyhow::Result<()> {
     let options = eframe::NativeOptions {

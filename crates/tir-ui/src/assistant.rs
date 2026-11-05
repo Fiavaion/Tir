@@ -224,7 +224,12 @@ fn send(app: &mut TirApp, ctx: &egui::Context) {
     let range = app.height_range();
     let history = app.assistant.history.clone();
     let ctx2 = ctx.clone();
-    let engine = settings.look.then(|| crate::picture_engine(app));
+    // Looking needs a picture; with the graphics device stopped it answers without one.
+    let engine = if settings.look {
+        crate::picture_engine(app)
+    } else {
+        None
+    };
     app.assistant.busy = true;
     app.assistant.rx = Some(Job::spawn("tir-assistant", move |_| {
         let job = tir_ai::Job {
@@ -808,6 +813,7 @@ mod tests {
     /// in the box and was used for requests this session. Esc puts the saved key back.
     #[test]
     fn esc_in_the_key_box_puts_the_saved_key_back() {
+        let _one = crate::test_support::one_app_at_a_time();
         let Some(mut app) = crate::test_app() else {
             eprintln!("no wgpu adapter: skipping the key box test");
             return;

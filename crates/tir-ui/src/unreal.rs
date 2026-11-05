@@ -666,6 +666,7 @@ mod tests {
     /// and the Send to Unreal window shows it as a line a screen reader reads.
     #[test]
     fn a_pull_answer_with_a_warning_reaches_the_status_line_and_the_window() {
+        let _one = crate::test_support::one_app_at_a_time();
         let Some(mut app) = crate::test_app() else {
             eprintln!("no wgpu adapter: skipping the pull wiring test");
             return;
@@ -729,6 +730,7 @@ mod tests {
     /// not counted as sent, and auto-push waits before trying again; a push that works clears it.
     #[test]
     fn a_failed_push_is_visible_and_tried_again() {
+        let _one = crate::test_support::one_app_at_a_time();
         let Some(mut app) = crate::test_app() else {
             eprintln!("no wgpu adapter: skipping the push failure test");
             return;

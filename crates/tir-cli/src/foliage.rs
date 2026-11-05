@@ -85,11 +85,12 @@ fn layer_identity(graph: &Graph, mut from: PinRef, slot: usize) -> (String, Stri
                 None => break,
             },
             FOLIAGE_LAYER => {
-                let kind = match n.params.get("kind") {
+                let p = crate::node_params(crate::library(), n);
+                let kind = match p.get("kind") {
                     Some(ParamValue::Enum(s) | ParamValue::Text(s)) => FoliageKind::parse(s),
                     _ => FoliageKind::Conifer,
                 };
-                let name = match n.params.get("name") {
+                let name = match p.get("name") {
                     Some(ParamValue::Text(s) | ParamValue::Enum(s)) if !s.trim().is_empty() => {
                         s.trim().to_string()
                     }

@@ -356,17 +356,35 @@ pub struct PushReport {
     pub foliage_instances: usize,
 }
 
+/// A node's params as its cook reads them: migrated from an older version, missing ones filled
+/// with their defaults, each clamped. Saved params are only what was there when the project was
+/// saved, so reading them raw misses every setting added since (a path's `falloff_m`, say) and
+/// every migration. A node type the library does not know keeps its saved params.
+pub fn node_params(reg: &tir_core::Registry, n: &tir_core::Node) -> tir_core::Params {
+    match reg.schema(&n.type_id) {
+        Some(s) => s.normalise_params(&n.params),
+        None => n.params.clone(),
+    }
+}
+
+/// The node library, made once, for [`node_params`] where no registry is at hand.
+pub fn library() -> &'static tir_core::Registry {
+    static REG: std::sync::OnceLock<tir_core::Registry> = std::sync::OnceLock::new();
+    REG.get_or_init(tir_nodes::registry)
+}
+
 /// The `send_to_unreal` node's settings, if the graph has one: (layer, resolution).
 pub fn unreal_node_settings(project: &Project) -> Option<(String, u32)> {
     project.graph.nodes.values().find_map(|n| {
         if n.type_id != "send_to_unreal" {
             return None;
         }
-        let layer = match n.params.get("layer") {
+        let p = node_params(library(), n);
+        let layer = match p.get("layer") {
             Some(ParamValue::Text(s)) if !s.is_empty() => s.clone(),
             _ => "Tir".to_string(),
         };
-        let res = tir_nodes::output::landscape_size(n.params.get("resolution"));
+        let res = tir_nodes::output::landscape_size(p.get("resolution"));
         Some((layer, res))
     })
 }
@@ -379,7 +397,7 @@ pub fn send_foliage(project: &Project) -> bool {
         .nodes
         .values()
         .find(|n| n.type_id == "send_to_unreal")
-        .and_then(|n| match n.params.get("send_foliage") {
+        .and_then(|n| match node_params(library(), n).get("send_foliage") {
             Some(ParamValue::Bool(b)) => Some(*b),
             _ => None,
         })

@@ -66,6 +66,7 @@ impl TirApp {
 mod tests {
     #[test]
     fn delete_removes_the_whole_selection_in_one_step() {
+        let _one = crate::test_support::one_app_at_a_time();
         let Some(mut app) = crate::test_app() else {
             eprintln!("no wgpu adapter: skipping the delete wiring test");
             return;
