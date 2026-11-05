@@ -30,6 +30,6 @@ pub use paths::{CurveSample, PATHS_PARAM, Path, PathList, PathPoint, Wander};
 pub use promoted::{Promoted, Section};
 pub use schema::{
     EFFECT_MASK_HELP, EFFECT_MASK_PIN, NodeSchema, ParamKind, ParamSchema, ParamValue, Params,
-    PinSchema, Unit,
+    PinSchema, Unit, next_seed,
 };
 pub use strokes::{BrushSettings, Falloff, Stroke, StrokeList, StrokeMode};

@@ -312,7 +312,7 @@ fn header(app: &mut TirApp, ui: &mut Ui, s: &Shown, schema: &NodeSchema) {
             ui.label(
                 RichText::new("≈ preview")
                     .small()
-                    .color(crate::theme::APPROXIMATE),
+                    .color(crate::theme::NOTICE),
             )
             .on_hover_text("This node's preview differs in detail from a full-resolution build.");
         }

@@ -175,7 +175,7 @@ fn control(
                 .add_enabled(enabled, egui::Button::new("New seed"))
                 .on_hover_text("Another random pattern with the same character");
             if b.clicked() {
-                *i = next_seed(*i);
+                *i = tir_core::next_seed(*i);
                 changed = true;
             }
             (changed, ended(changed, &[&d]))
@@ -238,15 +238,6 @@ fn control(
             (false, false)
         }
     }
-}
-
-/// The next value of a seed's "New seed" button: another seed in 1..=9999, the range new
-/// sliders use.
-pub(crate) fn next_seed(seed: i32) -> i32 {
-    let x = (seed as u32)
-        .wrapping_mul(1_103_515_245)
-        .wrapping_add(12_345);
-    ((x >> 16) % 9999) as i32 + 1
 }
 
 /// Whether the Browse button of the file setting drawn with `id` was clicked. Asking clears it.
@@ -734,15 +725,5 @@ mod tests {
             ParamValue::Float(500.0),
             "drawing the slider does not pull it in"
         );
-    }
-
-    #[test]
-    fn new_seeds_stay_in_the_range_sliders_use() {
-        let mut s = 1;
-        for _ in 0..1000 {
-            s = next_seed(s);
-            assert!((1..=9999).contains(&s), "{s}");
-        }
-        assert_ne!(next_seed(1), next_seed(2));
     }
 }
