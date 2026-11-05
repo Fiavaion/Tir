@@ -105,20 +105,22 @@ pub(crate) fn opens_on_graph(mode: Mode, p: &Project) -> bool {
 }
 
 /// Write `snapshot` into `dir` with the files it reads from its old folder or staging folder,
-/// then remove the recovery copies the save supersedes: those written before it (for an
-/// untitled project, only its own, written since `untitled_since`). Any copy still being
-/// written (`autosave`) is waited for first, so none lands in the middle.
+/// then remove the recovery copies the save supersedes: session `me`'s own copies of the
+/// project (in `dir`, its old folder, or the untitled copies when it was untitled), and the
+/// copy from elsewhere it was `recovered` from with that session's older copies. No other
+/// copy is touched. Any copy still being written (`autosave`) is waited for first, so none
+/// lands in the middle.
 pub(crate) fn save_job(
     mut snapshot: Project,
     dir: PathBuf,
     staging: Option<PathBuf>,
     autosave: Option<Job<anyhow::Result<PathBuf>>>,
-    untitled_since: Option<std::time::SystemTime>,
+    me: &recovery::Session,
+    recovered: Option<recovery::Copy>,
 ) -> Result<Saved, String> {
     if let Some(a) = autosave {
         let _ = a.join();
     }
-    let started = std::time::SystemTime::now();
     let old = snapshot.dir.clone();
     snapshot.save(&dir).map_err(|e| format!("{e:#}"))?;
     let mut warnings = vec![];
@@ -131,11 +133,14 @@ pub(crate) fn save_job(
         warnings.push(format!("the lessons were not copied ({e:#})"));
     }
     // What was unsaved is saved: the copies of it go.
-    let mut tidy = vec![recovery::remove_older_than(Some(&dir), started)];
-    match (old.as_deref(), untitled_since) {
-        (Some(o), _) if o != dir => tidy.push(recovery::remove_older_than(Some(o), started)),
-        (None, Some(since)) => tidy.push(recovery::remove_between(None, since, started)),
+    let mut tidy = vec![recovery::remove_own(Some(&dir), me)];
+    match old.as_deref() {
+        Some(o) if o != dir => tidy.push(recovery::remove_own(Some(o), me)),
+        None => tidy.push(recovery::remove_own(None, me)),
         _ => {}
+    }
+    if let Some(c) = &recovered {
+        tidy.push(recovery::remove_with_older(c));
     }
     for e in tidy.into_iter().filter_map(Result::err) {
         warnings.push(format!("old recovery copies could not be removed ({e})"));
@@ -147,36 +152,44 @@ pub(crate) fn save_job(
     })
 }
 
-/// Read what `r` opens; runs on a worker.
-fn open_job(r: Replace, staging: Option<PathBuf>) -> Opened {
-    let (result, gone) = match &r {
+/// Read what `r` opens, with the unsaved work from elsewhere that session `me` offers for it;
+/// runs on a worker.
+fn open_job(r: Replace, staging: Option<PathBuf>, me: &recovery::Session) -> Opened {
+    let (result, gone, kept) = match &r {
         Replace::Path(d) => match Project::load(d) {
-            Ok(p) => (Ok(p), false),
+            Ok(p) => (Ok(p), false, None),
             Err(e) => (
                 Err(format!("Open failed: {e:#}")),
                 !d.join("project.toml").is_file(),
+                None,
             ),
         },
         Replace::Start(source) => {
             let to = staging.clone().unwrap_or_default();
             match presets::start_from(source, &to) {
-                Ok(p) => (Ok(p), false),
+                Ok(p) => (Ok(p), false, None),
                 Err(e) => {
                     let _ = std::fs::remove_dir_all(&to);
-                    (Err(format!("Could not start a new copy: {e:#}")), false)
+                    (
+                        Err(format!("Could not start a new copy: {e:#}")),
+                        false,
+                        None,
+                    )
                 }
             }
         }
         _ => match open_shipped(&r) {
-            Some((_, Ok(p))) => (Ok(p), false),
-            Some((kind, Err(e))) => (Err(format!("{kind} failed: {e:#}")), false),
-            None => (Err("Nothing to open.".into()), false),
+            Some((_, Ok((p, kept)))) => (Ok(p), false, kept),
+            Some((kind, Err(e))) => (Err(format!("{kind} failed: {e:#}")), false, None),
+            None => (Err("Nothing to open.".into()), false, None),
         },
     };
-    // A copy made from a preset is new: it has no unsaved work of its own yet.
+    // A copy made from a preset is new: it has no unsaved work of its own yet. A shipped
+    // Recipe, Scene or lesson whose folder held copies was kept aside with them: they are
+    // offered from there.
     let found = match (&r, &result) {
         (Replace::Start(_), _) => None,
-        (_, Ok(p)) => p.dir.as_deref().and_then(|d| recovery::find(Some(d))),
+        (_, Ok(p)) => recovery::find(&[kept.as_deref(), p.dir.as_deref(), None], me),
         _ => None,
     };
     Opened {
@@ -227,11 +240,11 @@ impl TirApp {
         let snapshot = self.core.project.clone();
         let staging = self.presets.staging_dir(self.core.load_count);
         let autosave = self.autosave.take_running();
-        let untitled_since = self.core.project.dir.is_none().then_some(self.loaded_at);
+        let (me, recovered) = (self.session.clone(), self.recovered.clone());
         let d = dir.clone();
         self.io = Some(Io::Saving {
             job: Job::spawn("tir-save", move |_| {
-                save_job(snapshot, d, staging, autosave, untitled_since)
+                save_job(snapshot, d, staging, autosave, &me, recovered)
             }),
             dir,
             edits: self.core.begin_save(),
@@ -269,20 +282,22 @@ impl TirApp {
     }
 
     fn start_open(&mut self, r: Replace, staging: Option<PathBuf>) {
+        let me = self.session.clone();
         self.io = Some(Io::Opening(Job::spawn("tir-open", move |_| {
-            open_job(r, staging)
+            open_job(r, staging, &me)
         })));
     }
 
     /// The project is left behind for another. With `discarded` (the student chose Discard
-    /// on "unsaved changes?") the recovery copies of this session's changes go too; otherwise
-    /// every copy stays.
+    /// on "unsaved changes?") this session's own copies of it go too; otherwise every copy
+    /// stays. Copies from elsewhere always stay.
     fn leave_project(&mut self, now: f64, discarded: bool) {
         let running = self.autosave.take_running();
+        self.recovered = None;
         if discarded {
-            let (dir, since) = (self.core.project.dir.clone(), self.loaded_at);
+            let (dir, me) = (self.core.project.dir.clone(), self.session.clone());
             let h = recovery::later(running, move || {
-                let _ = recovery::remove_since(dir.as_deref(), since);
+                let _ = recovery::remove_own(dir.as_deref(), &me);
             });
             self.keep_cleanup(h);
         } else if let Some(j) = running {
@@ -296,7 +311,6 @@ impl TirApp {
     fn new_project(&mut self) {
         self.leave_project(self.now, false);
         self.core.load_project(Project::new("Untitled"));
-        self.loaded_at = std::time::SystemTime::now();
         self.learn.reload(&self.core.project);
         self.show_graph = opens_on_graph(self.core.mode, &self.core.project);
     }
@@ -402,6 +416,8 @@ impl TirApp {
             self.presets.discard_staging(&staging);
         }
         self.autosave.reset(self.now);
+        // The copy from elsewhere it was recovered from went with the save.
+        self.recovered = None;
         self.recent = recent::remember(&dir);
         if let Then::Go(p) = then {
             self.go(p);
@@ -469,7 +485,6 @@ impl TirApp {
         self.reveal_started = None;
         self.apply_project_view();
         self.remember_open_project();
-        self.loaded_at = std::time::SystemTime::now();
         self.offer_recovery(found);
     }
 
@@ -580,31 +595,38 @@ impl TirApp {
         }
     }
 
-    /// "Recover unsaved changes?" for a project that opened with copies newer than its saved
-    /// files: the newest offered, an older one can be picked. Recover, Discard (asked again),
-    /// or put off (Esc, Later): nothing is removed then.
+    /// "Recover unsaved changes?" for unsaved work from elsewhere (see [`crate::recovery`]):
+    /// the newest offered, an older one can be picked. Recover, Discard (asked again), or put
+    /// off (Esc, Later): nothing is removed then.
     pub(crate) fn recovery_modal(&mut self, ctx: &egui::Context) {
         let Some(offer) = &self.recovery_offer else {
             return;
         };
         let name = offer.found.name();
-        let picks: Vec<String> = std::iter::once(offer.found.written)
-            .chain(offer.older.iter().map(|c| c.written))
-            .map(recovery::age)
+        let picks: Vec<String> = std::iter::once(&offer.found.copy)
+            .chain(&offer.older)
+            .map(|c| recovery::age(c.written))
             .collect();
         let mut pick = self.recovery_pick.min(picks.len() - 1);
         let confirming = self.confirm_discard;
         let older = offer.older.len();
+        // Discard takes the picked copy and the older ones of the same run with it.
+        let goes_with = offer.copy(pick).map_or(0, |p| {
+            offer
+                .older
+                .iter()
+                .filter(|c| c.belongs == p.belongs && c.session == p.session && c.seq < p.seq)
+                .count()
+        });
         let (mut recover, mut discard, mut later, mut back) = (false, false, false, false);
         let modal = egui::Modal::new(egui::Id::new("recover-changes")).show(ctx, |ui| {
             ui.set_width(420.0);
             if confirming {
                 ui.heading("Delete these copies?");
                 ui.label(format!(
-                    "The copy from {} and the {} older one(s) will be deleted, and the \
-                     unsaved changes in them are lost. This cannot be undone.",
-                    picks[pick],
-                    older - pick
+                    "The copy from {} and the {} older one(s) kept with it will be deleted, \
+                     and the unsaved changes in them are lost. This cannot be undone.",
+                    picks[pick], goes_with
                 ));
                 ui.horizontal(|ui| {
                     discard = ui.button("Delete the copies").clicked();
@@ -676,35 +698,29 @@ impl TirApp {
         Some(match self.recovery_pick {
             0 => Ok(recovery::Found {
                 project: offer.found.project.clone(),
-                written: offer.found.written,
-                belongs: offer.found.belongs.clone(),
-                source: offer.found.source.clone(),
+                copy: offer.found.copy.clone(),
             }),
-            i => match offer.older.get(i - 1) {
-                Some(c) => recovery::load_copy(offer.found.belongs.as_deref(), c)
-                    .map_err(|e| format!("{e:#}")),
+            i => match offer.copy(i) {
+                Some(c) => recovery::load_copy(c).map_err(|e| format!("{e:#}")),
                 None => Err("that copy is gone".into()),
             },
         })
     }
 
-    /// Discard, confirmed: the picked copy and every older one are deleted (on a worker).
+    /// Discard, confirmed: the picked copy and the older copies of the same session in the same
+    /// folder are deleted (on a worker); no other copy.
     pub(crate) fn discard_recovery(&mut self) {
         let Some(offer) = self.recovery_offer.take() else {
             return;
         };
-        let t = match self.recovery_pick {
-            0 => Some(offer.found.written),
-            i => offer.older.get(i - 1).map(|c| c.written),
-        };
+        let picked = offer.copy(self.recovery_pick).cloned();
         self.recovery_pick = 0;
         self.confirm_discard = false;
-        if let Some(t) = t {
-            let dir = offer.found.belongs.clone();
+        if let Some(c) = picked {
             // A copy of the open project may still be being written: wait for it first.
             let running = self.autosave.take_running();
             let h = recovery::later(running, move || {
-                let _ = recovery::remove_up_to(dir.as_deref(), t);
+                let _ = recovery::remove_with_older(&c);
             });
             self.keep_cleanup(h);
         }
@@ -729,7 +745,8 @@ impl TirApp {
     }
 
     /// Open the recovered copy in place of the saved project, as unsaved changes.
-    /// The copies stay until the recovered work is saved (a save removes the ones before it).
+    /// The copies stay until the recovered work is saved: the save removes the copy and the
+    /// older ones of the same session.
     pub(crate) fn recover(&mut self) {
         let found = match self.picked() {
             None => return,
@@ -743,8 +760,7 @@ impl TirApp {
         let p = found.project;
         let untitled = p.dir.is_none();
         load_shipped(&mut self.core, &mut self.learn, p);
-        // An untitled project's copies from then on are this work's, removed when it is saved.
-        self.loaded_at = found.written;
+        self.recovered = Some(found.copy);
         self.core.mark_changed();
         self.show_graph = opens_on_graph(self.core.mode, &self.core.project);
         self.apply_project_view();
@@ -835,23 +851,61 @@ pub fn refresh_shipped(
     Ok(kept)
 }
 
-/// Write a Scene into ~/Documents/Tir/Scenes/<slug>.tir and load it.
-pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
-    let dir = tir_home().join("Scenes").join(format!("{slug}.tir"));
-    if let Some(kept) = refresh_shipped(&dir, |d| tir_learn::build_scene(slug, d).map(|_| ()))? {
-        // The student's changed copy stays reachable from File > Open Recent and the picker.
-        recent::remember(&kept);
+/// Rebuild the shipped project in `dir` (see [`refresh_shipped`]) and load it; with where the
+/// student's changed copy was kept aside, if it was. That copy stays reachable from File >
+/// Open Recent and the picker.
+fn open_shipped_in(
+    dir: PathBuf,
+    build: impl FnOnce(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<(Project, Option<PathBuf>)> {
+    let kept = refresh_shipped(&dir, build)?;
+    if let Some(k) = &kept {
+        recent::remember(k);
     }
-    Project::load(&dir)
+    Ok((Project::load(&dir)?, kept))
 }
 
+fn scene_dir(slug: &str) -> PathBuf {
+    tir_home().join("Scenes").join(format!("{slug}.tir"))
+}
+
+fn lesson_dir(slug: &str) -> PathBuf {
+    tir_home().join("Lessons").join(format!("{slug}.tir"))
+}
+
+fn recipe_dir(slug: &str) -> PathBuf {
+    tir_home().join("Recipes").join(format!("{slug}.tir"))
+}
+
+/// Write a Scene into ~/Documents/Tir/Scenes/<slug>.tir and load it.
+pub fn open_scene(slug: &str) -> anyhow::Result<Project> {
+    open_shipped_in(scene_dir(slug), |d| {
+        tir_learn::build_scene(slug, d).map(|_| ())
+    })
+    .map(|(p, _)| p)
+}
+
+/// A shipped project loaded, with where the student's changed copy was kept aside, if it was.
+pub(crate) type Shipped = anyhow::Result<(Project, Option<PathBuf>)>;
+
 /// Write out and load what `r` opens when it is a shipped Recipe, Scene or Advanced lesson,
-/// with the word for it in a failure message; `None` for every other replacement.
-pub(crate) fn open_shipped(r: &Replace) -> Option<(&'static str, anyhow::Result<Project>)> {
+/// with the word for it in a failure message and where the student's changed copy was kept
+/// aside; `None` for every other replacement.
+pub(crate) fn open_shipped(r: &Replace) -> Option<(&'static str, Shipped)> {
     match r {
-        Replace::Recipe(slug) => Some(("Recipe", open_recipe(slug))),
-        Replace::Scene(slug) => Some(("Scene", open_scene(slug))),
-        Replace::Lesson(slug) => Some(("Lesson", open_advanced_lesson(slug))),
+        Replace::Recipe(slug) => Some(("Recipe", open_recipe_kept(slug))),
+        Replace::Scene(slug) => Some((
+            "Scene",
+            open_shipped_in(scene_dir(slug), |d| {
+                tir_learn::build_scene(slug, d).map(|_| ())
+            }),
+        )),
+        Replace::Lesson(slug) => Some((
+            "Lesson",
+            open_shipped_in(lesson_dir(slug), |d| {
+                tir_learn::build_advanced_lesson(slug, d).map(|_| ())
+            }),
+        )),
         _ => None,
     }
 }
@@ -865,23 +919,22 @@ pub(crate) fn load_shipped(core: &mut Core, learn: &mut learn::LearnState, p: Pr
 /// Write an Advanced lesson into ~/Documents/Tir/Lessons/<slug>.tir and load it. The shipped
 /// files are compiled in and never written; the student's changed copy is kept as for Scenes.
 pub fn open_advanced_lesson(slug: &str) -> anyhow::Result<Project> {
-    let dir = tir_home().join("Lessons").join(format!("{slug}.tir"));
-    if let Some(kept) = refresh_shipped(&dir, |d| {
+    open_shipped_in(lesson_dir(slug), |d| {
         tir_learn::build_advanced_lesson(slug, d).map(|_| ())
-    })? {
-        recent::remember(&kept);
-    }
-    Project::load(&dir)
+    })
+    .map(|(p, _)| p)
 }
 
 /// Write a Recipe into ~/Documents/Tir/Recipes/<slug>.tir and load it.
 pub fn open_recipe(slug: &str) -> anyhow::Result<Project> {
-    let dir = tir_home().join("Recipes").join(format!("{slug}.tir"));
-    if let Some(kept) = refresh_shipped(&dir, |d| tir_learn::build_recipe(slug, d).map(|_| ()))? {
-        // The student's changed copy stays reachable from File > Open Recent and the picker.
-        recent::remember(&kept);
-    }
-    Project::load(&dir)
+    open_recipe_kept(slug).map(|(p, _)| p)
+}
+
+/// [`open_recipe`], with where the student's changed copy was kept aside, if it was.
+pub(crate) fn open_recipe_kept(slug: &str) -> Shipped {
+    open_shipped_in(recipe_dir(slug), |d| {
+        tir_learn::build_recipe(slug, d).map(|_| ())
+    })
 }
 
 #[cfg(test)]
@@ -971,6 +1024,13 @@ mod tests {
         ));
     }
 
+    /// A copy of `p` with `description`, written in `dir` by the crashed session `s`.
+    fn crash_copy(s: &recovery::Session, p: &Project, dir: Option<&Path>, description: &str) {
+        let mut c = p.clone();
+        c.meta.description = description.into();
+        recovery::write(c, dir, s, 1).unwrap();
+    }
+
     #[test]
     fn unsaved_work_is_offered_back_when_the_project_opens() {
         let Some((_one, mut app)) = app() else {
@@ -980,10 +1040,12 @@ mod tests {
         let dir = tmp.path().join("kept.tir");
         let mut p = Project::new("Kept");
         p.save(&dir).unwrap();
-        let mut changed = p.clone();
-        changed.meta.description = "the unsaved change".into();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        recovery::write(changed, Some(&dir)).unwrap();
+        crash_copy(
+            &recovery::Session::crashed(),
+            &p,
+            Some(&dir),
+            "the unsaved change",
+        );
         app.replace_project(Replace::Path(dir.clone()));
         app.finish_io();
         assert_eq!(app.core.project.meta.name, "Kept");
@@ -1025,17 +1087,15 @@ mod tests {
         assert!(opens_on_graph(Mode::Learning, &Project::new("Untitled")));
     }
 
-    /// A saved project with `n` recovery copies after it (descriptions "copy 0", "copy 1"…,
-    /// oldest first), open in `app` with the offer showing.
+    /// A saved project with `n` copies from a crashed run after it (descriptions "copy 0",
+    /// "copy 1"…, oldest first), open in `app` with the offer showing.
     fn opened_with_copies(app: &mut TirApp, tmp: &Path, n: usize) -> PathBuf {
         let dir = tmp.join("kept.tir");
         let mut p = Project::new("Kept");
         p.save(&dir).unwrap();
+        let crashed = recovery::Session::crashed();
         for i in 0..n {
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            let mut c = p.clone();
-            c.meta.description = format!("copy {i}");
-            recovery::write(c, Some(&dir)).unwrap();
+            crash_copy(&crashed, &p, Some(&dir), &format!("copy {i}"));
         }
         app.replace_project(Replace::Path(dir.clone()));
         app.finish_io();
@@ -1072,9 +1132,20 @@ mod tests {
             .collect()
     }
 
+    /// Everything offered, newest first.
+    fn offered(o: &recovery::Offer) -> Vec<String> {
+        std::iter::once(o.found.project.meta.description.clone())
+            .chain(
+                o.older
+                    .iter()
+                    .map(|c| Project::load(&c.path).unwrap().meta.description),
+            )
+            .collect()
+    }
+
     /// Reviewer's probe: put the offer off (Esc), edit, let an autosave run, close with
-    /// nothing unsaved, open again. The original copy is still there to recover, beside the
-    /// new one: putting off removes or overwrites nothing.
+    /// nothing unsaved, open again. The original copy is still offered: putting off removes or
+    /// overwrites nothing, and this run's own copy is not offered back to it.
     #[test]
     fn putting_the_offer_off_keeps_every_copy_through_autosave_and_a_clean_close() {
         let Some((_one, mut app)) = app() else {
@@ -1103,24 +1174,75 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| app.handle_close(&ui.ctx().clone()));
         out.textures_delta.clear();
         app.finish_cleanup(crate::app::EXIT_CLEANUP);
-        let again = recovery::find(Some(&dir)).expect("offered again on the next open");
-        let all: Vec<String> = std::iter::once(again.found.project.meta.description.clone())
-            .chain(
-                again
-                    .older
-                    .iter()
-                    .map(|c| Project::load(&c.path).unwrap().meta.description),
-            )
-            .collect();
-        assert!(
-            all.contains(&"copy 0".to_string()),
-            "the original copy: {all:?}"
+        let again = recovery::find(&[Some(&dir)], &app.session).expect("offered again");
+        assert_eq!(
+            offered(&again),
+            ["copy 0"],
+            "this run's own copy is its own"
         );
-        assert_eq!(all.len(), 2, "the original and the new autosave");
+        assert_eq!(
+            descriptions(&dir).len(),
+            2,
+            "the original and the new autosave"
+        );
+        // The next run sees both.
+        app.session.end();
+        let next = recovery::Session::start();
+        let all = offered(&recovery::find(&[Some(&dir)], &next).unwrap());
+        assert_eq!(all.len(), 2, "{all:?}");
+    }
+
+    /// Reviewer's probe: Later, then edit and save: the save deleted the crash copy that was
+    /// put off. It deletes only this run's own copies; the crash copy is offered again.
+    #[test]
+    fn later_then_save_keeps_the_put_off_crash_copy() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = opened_with_copies(&mut app, tmp.path(), 1);
+        app.put_off_recovery();
+        app.core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        app.now = 1.0e6;
+        app.tick_autosave();
+        assert_eq!(app.autosave.wait(), None);
+        assert_eq!(descriptions(&dir).len(), 2, "the crash copy and this run's");
+        app.save(false);
+        app.finish_io();
+        assert!(!app.core.is_dirty());
+        assert_eq!(
+            descriptions(&dir),
+            ["copy 0"],
+            "only this run's own copy went"
+        );
+        app.replace_project(Replace::Path(dir.clone()));
+        app.finish_io();
+        let o = app.recovery_offer.as_ref().expect("offered again");
+        assert_eq!(o.found.project.meta.description, "copy 0");
+    }
+
+    /// Discard on "unsaved changes?" deletes this run's own copies of the project, never a
+    /// copy from elsewhere.
+    #[test]
+    fn discarding_unsaved_changes_deletes_only_this_runs_copies() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = opened_with_copies(&mut app, tmp.path(), 1);
+        app.put_off_recovery();
+        app.core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        app.now = 1.0e6;
+        app.tick_autosave();
+        assert_eq!(app.autosave.wait(), None);
+        app.leave_project(app.now, true);
+        app.finish_cleanup(crate::app::EXIT_CLEANUP);
+        assert_eq!(descriptions(&dir), ["copy 0"]);
     }
 
     /// Recover opens the picked copy (here an older one) as unsaved changes; the copies stay
-    /// until that work is saved, and the save removes them.
+    /// until that work is saved, and the save removes it and the older ones of its run (a
+    /// newer one stays, still offered).
     #[test]
     fn recovered_copies_go_only_once_the_work_is_saved() {
         let Some((_one, mut app)) = app() else {
@@ -1144,9 +1266,10 @@ mod tests {
         );
         app.save(false);
         app.finish_io();
-        assert!(
-            recovery::copies(Some(&dir)).is_empty(),
-            "saved: the copies go"
+        assert_eq!(
+            descriptions(&dir),
+            ["copy 2"],
+            "saved: the recovered copy and older go"
         );
     }
 
@@ -1192,12 +1315,9 @@ mod tests {
         let dir = tmp.path().join("kept.tir");
         let mut p = Project::new("Kept");
         p.save(&dir).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let mut c = p.clone();
-        c.meta.description = "readable".into();
-        recovery::write(c, Some(&dir)).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let bad = recovery::write(p.clone(), Some(&dir)).unwrap();
+        let crashed = recovery::Session::crashed();
+        crash_copy(&crashed, &p, Some(&dir), "readable");
+        let bad = recovery::write(p.clone(), Some(&dir), &crashed, 2).unwrap();
         std::fs::write(bad.join("graph.toml"), "nodes = [oops").unwrap();
         app.replace_project(Replace::Path(dir.clone()));
         app.finish_io();
@@ -1217,16 +1337,16 @@ mod tests {
         let dir = tmp.path().join("p.tir");
         let p = Project::new("P");
         p.clone().save(&dir).unwrap();
-        let since = std::time::SystemTime::now();
-        recovery::write(p.clone(), Some(&dir)).unwrap();
-        let d = dir.clone();
+        let me = app.session.clone();
+        recovery::write(p.clone(), Some(&dir), &me, 1).unwrap();
+        let (d, m) = (dir.clone(), me.clone());
         let slow = Job::spawn("t-autosave", move |_| {
             std::thread::sleep(std::time::Duration::from_millis(300));
-            recovery::write(p, Some(&d))
+            recovery::write(p, Some(&d), &m, 2)
         });
         let d = dir.clone();
         let h = recovery::later(Some(slow), move || {
-            let _ = recovery::remove_since(Some(&d), since);
+            let _ = recovery::remove_own(Some(&d), &me);
         });
         app.keep_cleanup(h);
         app.finish_cleanup(crate::app::EXIT_CLEANUP);
@@ -1236,21 +1356,66 @@ mod tests {
         );
     }
 
-    /// A shipped Recipe folder holding recovery copies is never deleted when it is built again.
+    /// A shipped Recipe folder holding recovery copies is never deleted when it is built again;
+    /// one with an empty recovery folder is (reviewer's probe: it was moved aside).
     #[test]
     fn a_shipped_folder_with_recovery_copies_is_kept() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("rolling-hills.tir");
         let build = |d: &Path| tir_learn::build_recipe("rolling-hills", d).map(|_| ());
         refresh_shipped(&dir, build).unwrap();
+        std::fs::create_dir_all(dir.join(recovery::COPIES_DIR)).unwrap();
+        assert_eq!(
+            refresh_shipped(&dir, build).unwrap(),
+            None,
+            "an empty recovery folder is no unsaved work"
+        );
         let p = Project::load(&dir).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        recovery::write(p, Some(&dir)).unwrap();
+        recovery::write(p, Some(&dir), &recovery::Session::crashed(), 1).unwrap();
         let kept = refresh_shipped(&dir, build).unwrap().expect("kept aside");
         assert_eq!(
             recovery::copies(Some(&kept)).len(),
             1,
             "the copy is kept with it"
         );
+    }
+
+    /// Reviewer's probe: after a crash in a shipped Recipe, choosing it again in the picker
+    /// moved its folder aside and offered nothing. The copy is offered from where it was kept.
+    #[test]
+    fn a_crash_in_a_shipped_recipe_is_offered_after_choosing_it_again() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let slug = tir_learn::all_recipes().last().unwrap().slug;
+        app.replace_project(Replace::Recipe(slug.into()));
+        app.finish_io();
+        let dir = app.core.project.dir.clone().expect("written out");
+        app.recovery_offer = None;
+        let p = app.core.project.clone();
+        crash_copy(
+            &recovery::Session::crashed(),
+            &p,
+            Some(&dir),
+            "crashed here",
+        );
+        app.replace_project(Replace::Recipe(slug.into()));
+        app.finish_io();
+        assert_eq!(
+            app.core.project.dir.as_deref(),
+            Some(dir.as_path()),
+            "fresh"
+        );
+        let o = app.recovery_offer.as_ref().expect("offered");
+        assert_eq!(o.found.project.meta.description, "crashed here");
+        let kept = o.found.copy.belongs.clone().expect("the kept folder");
+        assert_ne!(kept, dir, "from the folder kept aside");
+        assert_eq!(o.found.project.dir.as_deref(), Some(kept.as_path()));
+        app.confirm_discard = true;
+        app.discard_recovery();
+        app.finish_cleanup(crate::app::EXIT_CLEANUP);
+        assert!(recovery::copies(Some(&kept)).is_empty());
+        let _ = std::fs::remove_dir_all(&kept);
+        app.recent = recent::forget(&kept);
     }
 }
