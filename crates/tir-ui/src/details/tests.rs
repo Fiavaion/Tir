@@ -598,3 +598,100 @@ fn choosing_a_foliage_kind_refills_its_rules_in_one_undo_step() {
         "one undo puts it all back"
     );
 }
+
+/// A node whose Size, when changed, also sets Half to half of it (a float setting with a
+/// change hook, which no shipped node has yet).
+struct Hooked;
+
+impl NodeImpl for Hooked {
+    fn schema(&self) -> &NodeSchema {
+        static S: OnceLock<NodeSchema> = OnceLock::new();
+        S.get_or_init(|| {
+            NodeSchema::new(
+                "test_hooked",
+                "Hooked",
+                "Test",
+                "A node with a change hook.",
+            )
+            .output(PinSchema::new("height", DataKind::Height))
+            .param(ParamSchema::float(
+                "size",
+                "Size",
+                "",
+                Unit::Metres,
+                0.0,
+                1000.0,
+                100.0,
+            ))
+            .param(ParamSchema::float(
+                "half",
+                "Half",
+                "",
+                Unit::Metres,
+                0.0,
+                500.0,
+                50.0,
+            ))
+            .on_change(|changed, p| {
+                (changed == "size").then(|| {
+                    Params::from([(
+                        "half".to_string(),
+                        ParamValue::Float(p["size"].as_f32() / 2.0),
+                    )])
+                })
+            })
+        })
+    }
+    fn cook(
+        &self,
+        ctx: &CookCtx,
+        _: &[Option<Value>],
+        _: &Params,
+    ) -> Result<Vec<Value>, CookError> {
+        Ok(vec![Value::Height(Arc::new(Field::new(
+            ctx.w, ctx.h, ctx.extent,
+        )))])
+    }
+}
+
+#[test]
+fn a_drag_of_a_setting_with_follow_ups_is_one_undo_step() {
+    let mut reg = tir_nodes::registry();
+    reg.register(Hooked);
+    let mut core = crate::Core::new(
+        tir_project::Project::new("t"),
+        Arc::new(reg),
+        Mode::Standard,
+    );
+    let id = core.add_node("test_hooked", [0.0, 0.0]).unwrap();
+    let registry = core.registry.clone();
+    let size = registry
+        .schema("test_hooked")
+        .unwrap()
+        .param_schema("size")
+        .unwrap();
+    let read = |core: &crate::Core| {
+        let p = &core.graph().nodes[&id].params;
+        (p["size"].as_f32(), p["half"].as_f32())
+    };
+    let steps = core.project.history.undo_depth();
+    // One drag: a value each frame, then let go (the panel seals the step).
+    for v in [120.0, 160.0, 300.0] {
+        commit_param(&mut core, id, size, ParamValue::Float(v));
+    }
+    core.project.history.seal();
+    assert_eq!(read(&core), (300.0, 150.0));
+    assert_eq!(core.project.history.undo_depth(), steps + 1, "one step");
+    // The next drag is a step of its own.
+    commit_param(&mut core, id, size, ParamValue::Float(400.0));
+    core.project.history.seal();
+    assert_eq!(read(&core), (400.0, 200.0));
+    core.undo();
+    assert_eq!(read(&core), (300.0, 150.0));
+    core.undo();
+    assert_eq!(
+        read(&core),
+        (100.0, 50.0),
+        "back to the defaults in one undo"
+    );
+}
