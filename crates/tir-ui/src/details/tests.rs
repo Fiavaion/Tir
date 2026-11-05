@@ -561,3 +561,40 @@ fn the_old_more_settings_list_opens_every_section_of_its_types() {
     assert!(!migrated);
     assert_eq!(back, d.open);
 }
+
+#[test]
+fn choosing_a_foliage_kind_refills_its_rules_in_one_undo_step() {
+    let mut core = crate::Core::new(
+        tir_project::Project::new("t"),
+        tir_nodes::shared_registry(),
+        Mode::Standard,
+    );
+    let id = core.add_node("foliage_layer", [0.0, 0.0]).unwrap();
+    let registry = core.registry.clone();
+    let schema = registry.schema("foliage_layer").unwrap();
+    let kind = schema.param_schema("kind").unwrap();
+    let ParamKind::Enum { options, default } = &kind.kind else {
+        panic!("Kind is a choice");
+    };
+    let before = core.graph().nodes[&id].params.clone();
+    let other = options
+        .iter()
+        .enumerate()
+        .find(|(i, _)| i != default)
+        .unwrap()
+        .1;
+    commit_param(&mut core, id, kind, ParamValue::Enum(other.clone()));
+    let after = core.graph().nodes[&id].params.clone();
+    assert_eq!(after["kind"], ParamValue::Enum(other.clone()));
+    let refilled = after
+        .iter()
+        .filter(|(k, v)| *k != "kind" && before.get(*k) != Some(*v))
+        .count();
+    assert!(refilled > 0, "the rules follow the kind");
+    core.undo();
+    assert_eq!(
+        core.graph().nodes[&id].params,
+        before,
+        "one undo puts it all back"
+    );
+}

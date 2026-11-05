@@ -156,8 +156,9 @@ pos = [1340.0, 100.0]
 
 [nodes.params]
 biome = "volcanic"
-snow_line = 9000
+snow = false
 variation = 1
+sea = true
 sea_level = 0
 
 [[wires]]

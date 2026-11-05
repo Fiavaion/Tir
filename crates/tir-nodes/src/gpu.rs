@@ -394,7 +394,7 @@ fn route_surface(
         extent,
         data: ground,
     };
-    let route = crate::simulate::flow::breached_surface_with(&f, noise);
+    let route = crate::simulate::flow::breached_surface_with(&f, noise, None);
     let lake = route
         .data
         .iter()

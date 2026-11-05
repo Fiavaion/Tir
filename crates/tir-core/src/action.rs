@@ -601,12 +601,11 @@ pub struct LogEntry {
 /// How many steps undo keeps; older ones are let go (the construction log keeps them all).
 pub const MAX_UNDO_STEPS: usize = 500;
 
-/// Undo stack plus append-only construction log.
+/// Undo stack plus construction log.
 ///
-/// The log only grows at its end, and an entry already saved never changes: saving calls
-/// [`Self::mark_log_saved`], which also seals the history so no later edit merges into a saved
-/// entry. A project's save therefore appends [`Self::unsaved_log`] to `history.jsonl` instead of
-/// writing the whole log again, and opening it again goes through [`Self::resume`].
+/// The log only grows at its end (an edit may merge into the last entry, as a drag does). A
+/// project's save writes the whole log to `history.jsonl` atomically, and opening it again
+/// goes through [`Self::resume`].
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct History {
     undo: Vec<Action>,
@@ -617,9 +616,6 @@ pub struct History {
     /// Seconds added to the clock: the last time in a log this history carries on from.
     #[serde(skip)]
     t_offset: f64,
-    /// How many log entries are saved already.
-    #[serde(skip)]
-    saved: usize,
     /// The next action starts its own undo step even if it could merge (see [`Self::seal`]).
     #[serde(skip)]
     sealed: bool,
@@ -642,7 +638,7 @@ impl History {
     }
 
     /// Carry on from a saved construction log (a project opened again): nothing to undo, the
-    /// log counted as saved, and times going on from its last entry so they never run back.
+    /// next edit its own entry, and times going on from its last entry so they never run back.
     pub fn resume(log: Vec<LogEntry>) -> Self {
         let t_offset = log
             .iter()
@@ -650,24 +646,11 @@ impl History {
             .filter(|t| t.is_finite())
             .fold(0.0, f64::max);
         History {
-            saved: log.len(),
             log,
             t_offset,
             sealed: true,
             ..History::new()
         }
-    }
-
-    /// The log entries made since the last [`Self::mark_log_saved`], to append to the file.
-    pub fn unsaved_log(&self) -> &[LogEntry] {
-        &self.log[self.saved.min(self.log.len())..]
-    }
-
-    /// Everything in the log is saved now. Seals the history, so the next edit never merges
-    /// into (changes) an entry already written.
-    pub fn mark_log_saved(&mut self) {
-        self.saved = self.log.len();
-        self.sealed = true;
     }
 
     fn now(&mut self) -> f64 {
@@ -1426,7 +1409,7 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_log_is_only_ever_appended_to() {
+    fn a_resumed_log_carries_on_from_its_end() {
         let mut g = Graph::new();
         let n = g.add_node("t", Params::new(), [0.0; 2]);
         let mut h = History::new();
@@ -1437,26 +1420,19 @@ mod tests {
             new: ParamValue::Float(new),
         };
         h.apply(&mut g, set(0.0, 1.0)).unwrap();
-        assert_eq!(h.unsaved_log().len(), 1);
-        h.mark_log_saved();
-        let saved = h.log.clone();
-        assert!(h.unsaved_log().is_empty());
-        // The drag goes on after a save: a new entry, the saved one untouched.
-        h.apply(&mut g, set(1.0, 2.0)).unwrap();
-        h.apply(&mut g, set(2.0, 3.0)).unwrap();
-        assert_eq!(&h.log[..1], &saved[..]);
-        assert_eq!(h.unsaved_log().len(), 1, "the two merge with each other");
-        h.undo(&mut g).unwrap();
-        assert_eq!(h.unsaved_log().len(), 2);
-        // Opened again: nothing to undo, everything saved, and time carries on.
+        // Opened again: nothing to undo, the next edit is its own entry, and time carries on.
         let mut log = h.log.clone();
         log.last_mut().unwrap().t = 1000.0;
         let mut r = History::resume(log.clone());
-        assert!(!r.can_undo() && r.unsaved_log().is_empty());
-        r.apply(&mut g, set(2.0, 4.0)).unwrap();
+        assert!(!r.can_undo());
+        r.apply(&mut g, set(1.0, 2.0)).unwrap();
         assert_eq!(&r.log[..log.len()], &log[..]);
+        assert_eq!(
+            r.log.len(),
+            log.len() + 1,
+            "never merged into a loaded entry"
+        );
         assert!(r.log.last().unwrap().t >= 1000.0);
-        assert_eq!(r.unsaved_log().len(), 1);
     }
 
     #[test]

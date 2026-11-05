@@ -858,11 +858,49 @@ fn promote_from_menu(app: &mut TirApp, ui: &Ui, id: NodeId, schema: &NodeSchema,
 /// paths is its own step, never merged into a toolbar edit before it; every other change
 /// merges with the drag it is part of.
 pub(crate) fn commit_param(core: &mut crate::Core, id: NodeId, ps: &ParamSchema, v: ParamValue) {
-    if matches!(ps.kind, ParamKind::Strokes | ParamKind::Paths) {
+    // A setting that refills others (a Foliage Layer's Kind) changes them all in one step.
+    if let Some(step) = change_with_follow_ups(core, id, ps, &v) {
+        actions::apply_alone(core, step);
+    } else if matches!(ps.kind, ParamKind::Strokes | ParamKind::Paths) {
         core.set_param_alone(id, &ps.name, v);
     } else {
         core.set_param(id, &ps.name, v);
     }
+}
+
+/// Setting `ps` of node `id` to `v` together with every setting the node's change hook
+/// ([`NodeSchema::params_after_change`]) then sets differently, as one undo step; `None` when
+/// the hook changes nothing else.
+fn change_with_follow_ups(
+    core: &crate::Core,
+    id: NodeId,
+    ps: &ParamSchema,
+    v: &ParamValue,
+) -> Option<tir_core::Action> {
+    let node = core.graph().nodes.get(&id)?;
+    let schema = core.registry.schema(&node.type_id)?;
+    let mut params = node.params.clone();
+    params.insert(ps.name.clone(), v.clone());
+    let after = schema.params_after_change(&ps.name, &params)?;
+    let set = |name: &str, new: &ParamValue| tir_core::Action::SetParam {
+        node: id,
+        name: name.to_string(),
+        old: node.params.get(name).cloned(),
+        new: new.clone(),
+    };
+    let mut actions: Vec<tir_core::Action> = after
+        .iter()
+        .filter(|(k, new)| **k != ps.name && node.params.get(*k) != Some(*new))
+        .map(|(k, new)| set(k, new))
+        .collect();
+    if actions.is_empty() {
+        return None;
+    }
+    actions.insert(0, set(&ps.name, v));
+    Some(tir_core::Action::Group {
+        label: format!("Set {}", ps.label),
+        actions,
+    })
 }
 
 /// Open the file chooser for file setting `param` of `node` on a worker thread; the answer

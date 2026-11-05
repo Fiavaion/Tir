@@ -136,8 +136,9 @@
    "surface_colour",
    {
     "biome": "volcanic",
-    "snow_line": 9000,
+    "snow": false,
     "variation": 1,
+    "sea": true,
     "sea_level": 0
    }
   ]

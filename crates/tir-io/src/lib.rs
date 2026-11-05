@@ -11,6 +11,8 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use tir_core::{ColourField, Extent, Field};
 
+pub mod foliage;
+
 /// Metadata written next to an exported image.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sidecar {
@@ -293,16 +295,18 @@ pub fn import_png(path: &Path, range: HeightRange, extent: Extent) -> Result<(Fi
     };
     let (w, h) = (info.width, info.height);
     let stride = channels * bpc;
-    let mut field = Field::new(w, h, extent);
-    for (i, px) in buf[..info.buffer_size()].chunks_exact(stride).enumerate() {
-        let raw = if bpc == 2 {
-            u16::from_be_bytes([px[0], px[1]])
-        } else {
-            // Spread 8-bit onto the full 16-bit span.
-            px[0] as u16 * 257
-        };
-        field.data[i] = range.decode(raw);
-    }
+    let data = buf[..info.buffer_size()]
+        .chunks_exact(stride)
+        .map(|px| {
+            range.decode(if bpc == 2 {
+                u16::from_be_bytes([px[0], px[1]])
+            } else {
+                // Spread 8-bit onto the full 16-bit span.
+                px[0] as u16 * 257
+            })
+        })
+        .collect();
+    let mut field = Field::from_data(w, h, extent, data)?;
     sanitise(&mut field);
     Ok((field, depth))
 }
@@ -324,11 +328,12 @@ pub fn import_r16(
             bytes.len()
         );
     }
-    let mut field = Field::new(w, h, extent);
     let (pairs, _) = bytes.as_chunks::<2>();
-    for (v, b) in field.data.iter_mut().zip(pairs) {
-        *v = range.decode(u16::from_le_bytes(*b));
-    }
+    let data = pairs
+        .iter()
+        .map(|b| range.decode(u16::from_le_bytes(*b)))
+        .collect();
+    let mut field = Field::from_data(w, h, extent, data)?;
     sanitise(&mut field);
     Ok(field)
 }
@@ -346,9 +351,7 @@ pub fn import_exr(path: &Path, extent: Extent) -> Result<Field> {
         .list
         .first()
         .context("EXR has no channels")?;
-    let mut field = Field::new(w, h, extent);
-    field.data = ch.sample_data.values_as_f32().collect();
-    check_dims(w, h, field.data.len())?;
+    let mut field = Field::from_data(w, h, extent, ch.sample_data.values_as_f32().collect())?;
     sanitise(&mut field);
     Ok(field)
 }

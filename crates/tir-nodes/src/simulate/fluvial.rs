@@ -9,6 +9,7 @@
 
 use crate::shapes::node;
 use crate::simulate::flow::ROUTING_DEFAULT_SEED;
+use crate::simulate::jitter::Jitter;
 use crate::simulate::thermal::thermal_step;
 use crate::util::*;
 use rayon::prelude::*;
@@ -223,6 +224,100 @@ pub(crate) fn receivers_ordered(
     (rcv, dist)
 }
 
+/// [`receivers_ordered`] on the points of `jitter`: `routed` and `key` hold the surfaces at the
+/// points, and every facet is the triangle between the cell's point and two of its neighbours'
+/// at their true positions. The direction of steepest descent over the facet is written as
+/// a·e1 + b·e2 along its two edges; one of the two neighbours is drawn, the second with
+/// probability b / (a + b), so a path's mean heading is the true one (on the square grid this
+/// is Tarboton's tan(α)). Distances are between the points.
+pub(crate) fn receivers_jittered(
+    routed: &[f32],
+    key: &[f32],
+    w: usize,
+    hh: usize,
+    mpp: f32,
+    scatter: Scatter,
+    jitter: &Jitter,
+) -> (Vec<u32>, Vec<f32>) {
+    let mut rcv = vec![0u32; w * hh];
+    let mut dist = vec![mpp; w * hh];
+    rcv.par_chunks_mut(w)
+        .zip(dist.par_chunks_mut(w))
+        .enumerate()
+        .for_each(|(y, (rrow, drow))| {
+            for x in 0..w {
+                let i = y * w + x;
+                let (hc, kc) = (routed[i], key[i]);
+                let before = |j: usize| key[j] < kc || (key[j] == kc && j < i);
+                let at = |k: usize| -> Option<usize> {
+                    let (dx, dy) = NB[k];
+                    let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                    (nx >= 0 && ny >= 0 && nx < w as i64 && ny < hh as i64)
+                        .then(|| ny as usize * w + nx as usize)
+                };
+                let u = hash2(
+                    x as i32 + scatter.origin[0],
+                    y as i32 + scatter.origin[1],
+                    scatter.seed,
+                );
+                // The steepest facet (drop per cell) and the neighbour drawn from it.
+                let mut drawn = None;
+                let mut best_s = 0.0f32;
+                for (k1, k2) in FACETS {
+                    let (Some(j1), Some(j2)) = (at(k1), at(k2)) else {
+                        continue;
+                    };
+                    let (e1, e2) = (jitter.step(i, j1), jitter.step(i, j2));
+                    let (a1, a2) = (hc - routed[j1], hc - routed[j2]);
+                    // Steepest along either edge.
+                    let (s1, s2) = (a1 / e1[0].hypot(e1[1]), a2 / e2[0].hypot(e2[1]));
+                    let (mut s, mut pick) = if s1 >= s2 { (s1, j1) } else { (s2, j2) };
+                    let cross = e1[0] * e2[1] - e1[1] * e2[0];
+                    if cross.abs() > 1e-3 {
+                        // Steepest descent v over the facet: v·e1 = a1, v·e2 = a2.
+                        let v = [
+                            (a1 * e2[1] - a2 * e1[1]) / cross,
+                            (e1[0] * a2 - e2[0] * a1) / cross,
+                        ];
+                        // v = a·e1 + b·e2: inside the facet when both are positive.
+                        let a = (v[0] * e2[1] - v[1] * e2[0]) / cross;
+                        let b = (e1[0] * v[1] - e1[1] * v[0]) / cross;
+                        if a >= 0.0 && b >= 0.0 && a + b > 0.0 {
+                            s = v[0].hypot(v[1]);
+                            pick = if u * (a + b) < b { j2 } else { j1 };
+                        }
+                    }
+                    if s > best_s {
+                        best_s = s;
+                        drawn = Some(pick);
+                    }
+                }
+                let mut best = drawn.filter(|&j| before(j)).unwrap_or(i);
+                if best == i {
+                    // Steepest descent among the neighbours before the cell on `key`.
+                    let mut best_s = f32::NEG_INFINITY;
+                    for k in 0..8 {
+                        let Some(j) = at(k).filter(|&j| before(j)) else {
+                            continue;
+                        };
+                        let s = (hc - routed[j]) / jitter.len(i, j);
+                        if s > best_s {
+                            best_s = s;
+                            best = j;
+                        }
+                    }
+                }
+                rrow[x] = best as u32;
+                drow[x] = if best == i {
+                    mpp
+                } else {
+                    mpp * jitter.len(i, best)
+                };
+            }
+        });
+    (rcv, dist)
+}
+
 /// Ground after a step whose solved heights are `solved`: the change from `before` is
 /// spread with the 3×3 binomial kernel (1 2 1 / 2 4 2 / 1 2 1, renormalised at the map edge).
 ///
@@ -294,7 +389,7 @@ pub const CHANNEL_AREA_M2: f32 = 2.0e4;
 /// included), which each step passes down that step's channel receivers; negative on a
 /// hillslope cell, minus its whole drainage area. See [`area_from_water`].
 pub(crate) fn hillslope_water(key: &[f32], w: usize, hh: usize, mpp: f32) -> Vec<f32> {
-    hillslope_water_with(key, w, hh, mpp, CHANNEL_AREA_M2)
+    hillslope_water_with(key, w, hh, mpp, CHANNEL_AREA_M2, None)
 }
 
 /// [`hillslope_water`] with the drainage area (m²) at which water gathers into a channel.
@@ -306,16 +401,27 @@ pub(crate) fn hillslope_water(key: &[f32], w: usize, hh: usize, mpp: f32) -> Vec
 /// the sort (as integers), each cell's spreading weights (`powf`, most of the cost) and its
 /// steepest lower neighbour. Only the sums run in one thread, in batches whose inflow weights
 /// are computed in parallel just before.
+///
+/// With `jitter`, `key` holds the routing surface at its points, and slopes run between them.
 pub(crate) fn hillslope_water_with(
     key: &[f32],
     w: usize,
     hh: usize,
     mpp: f32,
     channel_area: f32,
+    jitter: Option<&Jitter>,
 ) -> Vec<f32> {
     let n = w * hh;
     let cell_area = mpp * mpp;
     let diag = mpp * std::f32::consts::SQRT_2;
+    // Length (m) of the edge from cell `i` to its neighbour `j` (direction `k`).
+    let length = |i: usize, j: usize, k: usize| -> f32 {
+        match jitter {
+            Some(g) => mpp * g.len(i, j),
+            None if k >= 4 => diag,
+            None => mpp,
+        }
+    };
     // `j` comes before `i` on the routing surface: lower, ties by index.
     let before = |j: usize, i: usize| key[j] < key[i] || (key[j] == key[i] && j < i);
     // The neighbours of a cell on the map, with their direction.
@@ -329,12 +435,8 @@ pub(crate) fn hillslope_water_with(
     };
     // The spreading weight of the edge from cell `i` to its neighbour `j` (direction `k`).
     let weight = |i: usize, j: usize, k: usize| -> f32 {
-        let (d, contour) = if k >= 4 {
-            (diag, MFD_DIAGONAL)
-        } else {
-            (mpp, 1.0)
-        };
-        let s = (key[i] - key[j]) / d;
+        let contour = if k >= 4 { MFD_DIAGONAL } else { 1.0 };
+        let s = (key[i] - key[j]) / length(i, j, k);
         if s > 0.0 {
             contour * s.powf(MFD_EXPONENT)
         } else {
@@ -372,8 +474,7 @@ pub(crate) fn hillslope_water_with(
             let mut best = NO_RECEIVER;
             let mut best_s = f32::NEG_INFINITY;
             for (k, j) in around(i).filter(|&(_, j)| before(j, i)) {
-                let d = if k >= 4 { diag } else { mpp };
-                let s = (key[i] - key[j]) / d;
+                let s = (key[i] - key[j]) / length(i, j, k);
                 if s > best_s {
                     best_s = s;
                     best = k as u8;
@@ -611,6 +712,9 @@ pub struct FluvialExtra<'a> {
     pub edge: EdgeMode,
     /// Closed hollows fill with the sediment their water brings in ([`fill_hollows`]).
     pub fill_hollows: bool,
+    /// The heights stand at these points, not at the cell centres: water is routed and slopes
+    /// and distances are measured between them ([`receivers_jittered`]).
+    pub jitter: Option<&'a Jitter>,
 }
 
 impl Default for FluvialExtra<'_> {
@@ -620,6 +724,7 @@ impl Default for FluvialExtra<'_> {
             channel_area: CHANNEL_AREA_M2,
             edge: EdgeMode::Fixed,
             fill_hollows: false,
+            jitter: None,
         }
     }
 }
@@ -628,9 +733,10 @@ impl Default for FluvialExtra<'_> {
 /// always has a way out. Larger than f32 resolves at any terrain height up to 8 km.
 pub const HOLLOW_FILL_RISE_M: f32 = 1.0e-3;
 
-/// Fills every closed hollow of `h` (on `like`'s grid) to its spill height, rising
-/// [`HOLLOW_FILL_RISE_M`] a cell away from the spill (Priority-Flood + ε, Barnes, Lehman & Mulla
-/// 2014), and adds what it lays down to `deposit`.
+/// Fills every closed hollow of `h` (on `like`'s grid) with sediment as a graded valley floor
+/// that falls towards its spill point at a real grade (`flow::graded_fill`; swells seeded by
+/// world position and `seed`), adds what it lays down to `deposit` and returns which cells it
+/// buried deeper than the routing's low relief (`flow::RELIEF_M`).
 ///
 /// The solve is detachment-limited: what it removes leaves the map, and the breached routing
 /// leads a hollow's water through it along its lowest course out, so nothing fills the hollow
@@ -638,8 +744,13 @@ pub const HOLLOW_FILL_RISE_M: f32 = 1.0e-3;
 /// uplift guide does not rise at all) a hollow is carried for ever, hundreds of metres deep. A
 /// real lake traps the sediment of its catchment until it is full and its river runs over the
 /// fill; over the hundreds of thousands of years Landscape Erosion runs, it is taken as full.
-pub(crate) fn fill_hollows(h: &mut Vec<f32>, like: &Field, deposit: &mut [f32]) {
-    let filled = crate::simulate::flow::fill_sinks(
+pub(crate) fn fill_hollows(
+    h: &mut Vec<f32>,
+    like: &Field,
+    deposit: &mut [f32],
+    seed: u32,
+) -> Vec<bool> {
+    let (filled, _) = crate::simulate::flow::graded_fill(
         &Field {
             w: like.w,
             h: like.h,
@@ -647,11 +758,20 @@ pub(crate) fn fill_hollows(h: &mut Vec<f32>, like: &Field, deposit: &mut [f32]) 
             data: h.clone(),
         },
         HOLLOW_FILL_RISE_M,
+        seed,
     );
-    for ((d, &before), &after) in deposit.iter_mut().zip(h.iter()).zip(&filled.data) {
+    let mut buried = vec![false; h.len()];
+    for (((d, b), &before), &after) in deposit
+        .iter_mut()
+        .zip(&mut buried)
+        .zip(h.iter())
+        .zip(&filled)
+    {
         *d += after - before;
+        *b = after - before > crate::simulate::flow::RELIEF_M;
     }
-    *h = filled.data;
+    *h = filled;
+    buried
 }
 
 /// What the map edge does while the land erodes.
@@ -714,11 +834,12 @@ pub fn fluvial_with(
     let mut lake = vec![0.0f32; n];
     let mut key = vec![0.0f32; n];
     let mut water = vec![0.0f32; n];
-    let noise = crate::simulate::flow::DrainageNoise::new(
+    let mut noise = crate::simulate::flow::DrainageNoise::new_at(
         src.w,
         src.h,
         src.extent,
         crate::simulate::flow::drainage_seed(p.seed),
+        extra.jitter,
     );
     for step in 0..steps {
         tick()?;
@@ -726,7 +847,8 @@ pub fn fluvial_with(
             // Hollows are filled before the water is routed, so the solve and the routing see
             // the same ground: no cell lies under still water the incision cannot reach.
             if extra.fill_hollows {
-                fill_hollows(&mut h, src, &mut deposit);
+                let floor = fill_hollows(&mut h, src, &mut deposit, p.seed);
+                noise.calm(&floor);
             }
             let ground = Field {
                 w: src.w,
@@ -740,22 +862,26 @@ pub fn fluvial_with(
                         &ground,
                         &noise,
                         OUTLET_AREA_M2 / cell_area,
+                        extra.jitter,
                     )
                     .0
                 }
                 EdgeMode::Fixed | EdgeMode::Lowered => {
-                    crate::simulate::flow::breached_surface_with(&ground, &noise)
+                    crate::simulate::flow::breached_surface_with(&ground, &noise, extra.jitter)
                 }
             };
             lake.iter_mut()
                 .zip(route.data.iter().zip(&h))
                 .for_each(|(l, (&f, &hh))| *l = f - hh);
             key = route.data;
-            water = hillslope_water_with(&key, w, hh, mpp, extra.channel_area);
+            water = hillslope_water_with(&key, w, hh, mpp, extra.channel_area, extra.jitter);
         }
         let routed: Vec<f32> = h.iter().zip(&lake).map(|(&v, &l)| v + l).collect();
         let scatter = Scatter::new(src.extent, mpp, step, p.seed);
-        let (rcv, dist) = receivers_ordered(&routed, &key, w, hh, mpp, scatter);
+        let (rcv, dist) = match extra.jitter {
+            Some(g) => receivers_jittered(&routed, &key, w, hh, mpp, scatter, g),
+            None => receivers_ordered(&routed, &key, w, hh, mpp, scatter),
+        };
         let (order, segments) = stack_segments(&rcv);
         // Drainage area: hillslope water spread, channel water down the receivers.
         area_from_water(&water, &rcv, &order, &mut area);
@@ -895,7 +1021,7 @@ pub fn fluvial_with(
     }
     // The steps since the last refresh can leave small hollows: filled as on a refresh.
     if extra.fill_hollows && steps > 0 {
-        fill_hollows(&mut h, src, &mut deposit);
+        fill_hollows(&mut h, src, &mut deposit, p.seed);
     }
     Ok(FluvialResult {
         height: h,
@@ -1096,6 +1222,44 @@ pub(crate) mod tests {
         assert_eq!(rcv, receivers_ordered(&hgt, &hgt, w, h, mpp, scatter).0);
         let other = Scatter::new(Extent::square(960.0), mpp, 6, 1);
         assert_ne!(rcv, receivers_ordered(&hgt, &hgt, w, h, mpp, other).0);
+    }
+
+    #[test]
+    fn flow_between_jittered_points_heads_down_the_true_slope() {
+        let (w, h, mpp) = (96usize, 96usize, 10.0f32);
+        let e = Extent::square(960.0);
+        let jit = Jitter::new(w as u32, h as u32, e, 1);
+        for deg in [4.0f32, 30.0] {
+            let a = deg.to_radians();
+            let hgt: Vec<f32> = (0..w * h)
+                .map(|i| {
+                    let p = jit.pos(i);
+                    1000.0 - 0.3 * mpp * (p[0] * a.cos() + p[1] * a.sin())
+                })
+                .collect();
+            // Paths followed from the left edge over many steps' draws: their mean heading.
+            let (mut sx, mut sy) = (0.0f64, 0.0f64);
+            for step in 0..20 {
+                let scatter = Scatter::new(e, mpp, step, 1);
+                let (rcv, _) = receivers_jittered(&hgt, &hgt, w, h, mpp, scatter, &jit);
+                for y0 in (6..h / 2).step_by(2) {
+                    let mut i = y0 * w + 2;
+                    let start = jit.pos(i);
+                    for _ in 0..50 {
+                        i = rcv[i] as usize;
+                    }
+                    let end = jit.pos(i);
+                    sx += (end[0] - start[0]) as f64;
+                    sy += (end[1] - start[1]) as f64;
+                }
+            }
+            let heading = sy.atan2(sx).to_degrees();
+            eprintln!("fall line {deg}°: mean heading {heading:.2}°");
+            assert!(
+                (heading - deg as f64).abs() < 1.0,
+                "mean heading {heading:.1}°"
+            );
+        }
     }
 
     #[test]

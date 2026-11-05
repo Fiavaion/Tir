@@ -61,6 +61,28 @@ enum Cmd {
         #[arg(long)]
         scale: Option<String>,
     },
+    /// Write the foliage bundle: a density map per layer, the placed instances and
+    /// foliage.json (see docs/foliage/format.md), from the project's Foliage Scatter node.
+    Foliage {
+        project: PathBuf,
+        #[arg(long, default_value_t = 1009)]
+        res: u32,
+        /// Density map size (cells per side); default the same as --res. Up to twice --res
+        /// gives Unreal finer maps to re-scatter from.
+        #[arg(long)]
+        density_res: Option<u32>,
+        #[arg(long, default_value = "out/foliage")]
+        out: PathBuf,
+        /// The Foliage Scatter node's id, when the project has more than one.
+        #[arg(long)]
+        node: Option<u64>,
+        /// Override a parameter: `node.param=value` (repeatable).
+        #[arg(long = "set")]
+        set: Vec<String>,
+        /// Force the CPU reference kernels.
+        #[arg(long)]
+        cpu: bool,
+    },
     /// Build and hand the terrain to a running Unreal editor through the file bridge
     /// (~/Documents/Tir/Bridge/<layer>; run tir_bridge.py in Unreal to receive it).
     Push {
@@ -431,6 +453,55 @@ fn main() -> Result<()> {
                 );
             }
             println!("python  {}", rep.python_path.display());
+        }
+        Cmd::Foliage {
+            project,
+            res,
+            density_res,
+            out,
+            node,
+            set,
+            cpu,
+        } => {
+            let p = Project::load(&project)?;
+            let mut graph = p.graph.clone();
+            for s in &set {
+                let (id, name, v) = parse_override(s)?;
+                graph
+                    .node_mut(id)
+                    .context("override node")?
+                    .params
+                    .insert(name, v);
+            }
+            let mut engine = make_engine(cpu);
+            engine.budget_bytes = 0; // one build per process, as in `build`
+            let rep = tir_cli::foliage::export_foliage(
+                &graph,
+                &engine,
+                p.meta.extent,
+                p.dir.as_deref(),
+                &tir_cli::foliage::FoliageOptions {
+                    res,
+                    density_res,
+                    out,
+                    scatter: node.map(tir_core::NodeId),
+                    ue_scale: p.meta.ue.scale,
+                    edit_layer: p.meta.ue.edit_layer.clone(),
+                },
+                &CancelToken::new(),
+            )?;
+            println!(
+                "foliage {} instances in {} layers ({}), {:.2} s",
+                rep.instance_count,
+                rep.layers.len(),
+                rep.layers.join(", "),
+                rep.seconds
+            );
+            println!("manifest  {}", rep.manifest_path.display());
+            println!("instances {}", rep.instances_path.display());
+            for m in &rep.maps {
+                println!("density   {}", m.display());
+            }
         }
         Cmd::Push {
             project,

@@ -1,0 +1,175 @@
+//! Choosing a tool, adding what it needs, and the brush size keys' effect.
+
+use super::*;
+
+pub(super) fn nodes_of<'a>(core: &'a Core, type_id: &'a str) -> impl Iterator<Item = NodeId> + 'a {
+    core.project
+        .graph
+        .nodes
+        .values()
+        .filter(move |n| n.type_id == type_id)
+        .map(|n| n.id)
+}
+
+pub(super) fn is_type(core: &Core, id: Option<NodeId>, type_id: &str) -> bool {
+    id.and_then(|id| core.project.graph.nodes.get(&id))
+        .is_some_and(|n| n.type_id == type_id)
+}
+
+/// How the status line names node `id`: a Paint Mask by its layer name when it has one.
+pub(crate) fn node_name(core: &Core, id: NodeId) -> String {
+    let Some(n) = core.project.graph.nodes.get(&id) else {
+        return String::new();
+    };
+    let layer = n.params.get("name").map_or("", ParamValue::as_str).trim();
+    if n.type_id == PAINT_MASK && !layer.is_empty() {
+        return layer.to_string();
+    }
+    let label = core
+        .registry
+        .schema(&n.type_id)
+        .map_or(n.type_id.as_str(), |s| s.label.as_str());
+    format!("{label} {}", id.0)
+}
+
+/// Choose `tool` (from its button or its key).
+pub(crate) fn choose(
+    core: &mut Core,
+    paint: &mut PaintState,
+    state: &mut PaletteState,
+    tool: Tool,
+) {
+    if !shown(core) {
+        return;
+    }
+    state.offer = None;
+    let (type_id, last) = match tool {
+        Tool::Select => {
+            if is_type(core, core.selected, PAINT_MASK) || is_type(core, core.selected, PATH) {
+                core.tool_put_away = core.selected;
+            }
+            return;
+        }
+        Tool::Path => (PATH, state.last_path),
+        _ => (PAINT_MASK, state.last_paint),
+    };
+    if let Some(m) = tool.stroke_mode() {
+        paint.tool = m;
+    }
+    if is_type(core, core.selected, type_id) {
+        core.tool_put_away = None;
+        return;
+    }
+    let target = last
+        .filter(|n| is_type(core, Some(*n), type_id))
+        .or_else(|| nodes_of(core, type_id).next());
+    match target {
+        Some(n) => {
+            core.selected = Some(n);
+            core.tool_put_away = None;
+            let several = nodes_of(core, type_id).nth(1).is_some();
+            core.status = format!(
+                "Selected {}.{}",
+                node_name(core, n),
+                if several {
+                    " To use another, click it in the Outliner or on the canvas."
+                } else {
+                    ""
+                }
+            );
+        }
+        None => {
+            state.offer = Some(match tool.stroke_mode() {
+                Some(m) => Offer::PaintMask(m),
+                None => Offer::Path,
+            });
+            core.status = if type_id == PATH {
+                NO_PATH
+            } else {
+                NO_PAINT_MASK
+            }
+            .into();
+        }
+    }
+}
+
+/// Add the node the palette offers, as one undo step, select it, and use its tool.
+pub(crate) fn add_offered(core: &mut Core, paint: &mut PaintState, state: &mut PaletteState) {
+    let Some(offer) = state.offer.take() else {
+        return;
+    };
+    let g = &core.project.graph;
+    let right = g
+        .nodes
+        .values()
+        .map(|n| n.pos[0])
+        .fold(f32::NEG_INFINITY, f32::max);
+    let top = g
+        .nodes
+        .values()
+        .map(|n| n.pos[1])
+        .fold(f32::INFINITY, f32::min);
+    let pos = if right.is_finite() {
+        [right + 260.0, top]
+    } else {
+        [0.0, 0.0]
+    };
+    let (type_id, done) = match offer {
+        Offer::PaintMask(m) => {
+            paint.tool = m;
+            (
+                PAINT_MASK,
+                "Added a Paint Mask. Drag on the terrain to paint it, then wire its Mask output into a Mask pin to use it.",
+            )
+        }
+        Offer::Path => (
+            PATH,
+            "Added a Path. Click the terrain to place its points, then wire its Height or Mask output into the graph.",
+        ),
+    };
+    let before = core.revision;
+    if core.add_node(type_id, pos).is_some() && core.revision != before {
+        core.tool_put_away = None;
+        core.status = done.into();
+    }
+}
+
+/// Make the active brush larger or smaller by one step. The brush is not in the graph, so this
+/// is no undo step; a real change is unsaved until the project is saved, and a step past the
+/// end changes nothing.
+pub(crate) fn step_radius(core: &mut Core, bigger: bool) {
+    let Some(n) = paint_ui::brush_node(core) else {
+        core.status = SIZE_NEEDS_BRUSH.into();
+        return;
+    };
+    if core.project.graph.is_locked(n) {
+        core.status = locked_message(core.mode).into();
+        return;
+    }
+    let mut b = paint_ui::brush_settings(core, n);
+    let max = paint_ui::SLIDER_MAX_RADIUS_M;
+    // A brush already past the keys' range (set before the range was narrowed) stays as it
+    // is: `]` must never make it smaller.
+    if bigger && b.radius_m >= max {
+        core.status = format!("The brush is at its largest, {:.0} m.", b.radius_m);
+        return;
+    }
+    // Whole metres, rounded away from where it was so a small brush still changes.
+    let r = if bigger {
+        (b.radius_m * RADIUS_STEP).ceil()
+    } else {
+        (b.radius_m / RADIUS_STEP).floor()
+    };
+    let r = r.clamp(tir_core::strokes::MIN_RADIUS_M, max);
+    if r == b.radius_m {
+        core.status = if bigger {
+            format!("The brush is at its largest, {r:.0} m.")
+        } else {
+            format!("The brush is at its smallest, {r:.0} m.")
+        };
+        return;
+    }
+    b.radius_m = r;
+    paint_ui::set_brush_settings(core, n, b);
+    core.status = format!("Brush radius {r:.0} m.");
+}

@@ -3,12 +3,13 @@
 //! round, then look once more for the final verdict.
 
 use crate::{
-    ChatMessage, Job, Plan, PlanFormat, Provider, Reply, describe, plan_round, system_prompt_for,
+    ChatMessage, Job, Plan, PlanFormat, Provider, Reply, apply_checked, describe, plan_round,
+    system_prompt_for,
 };
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use std::time::Instant;
-use tir_core::{Action, Graph};
+use tir_core::{Action, Graph, Registry};
 
 /// Graph → PNG of the lit terrain.
 pub type Render<'a> = dyn Fn(&Graph) -> Result<Vec<u8>> + 'a;
@@ -91,12 +92,8 @@ pub fn judge(eye: &dyn Provider, request: &str, changes: &[String], png: &[u8]) 
     parse_verdict(&text)
 }
 
-fn apply_all(graph: &Graph, actions: &[Action]) -> Result<Graph> {
-    let mut g = graph.clone();
-    for a in actions {
-        a.apply(&mut g).map_err(|e| anyhow!("{e:?}"))?;
-    }
-    Ok(g)
+fn apply_all(graph: &Graph, registry: &Registry, actions: &[Action]) -> Result<Graph> {
+    Ok(apply_checked(graph, registry, actions)?.1)
 }
 
 /// Plan, then look and correct at most once. Without an eye or a renderer this is just the
@@ -185,7 +182,7 @@ pub fn run(
         });
     }
     let eye_name = eye.name();
-    let g1 = apply_all(job.graph, &plan.actions)?;
+    let g1 = apply_all(job.graph, job.registry, &plan.actions)?;
     let png1 = match render(&g1) {
         Ok(p) => p,
         Err(e) => {
@@ -283,7 +280,7 @@ pub fn run(
             timings,
         });
     }
-    let g2 = apply_all(&g1, &plan2.actions)?;
+    let g2 = apply_all(&g1, job.registry, &plan2.actions)?;
     let mut all = plan;
     all.actions.extend(plan2.actions);
     all.warnings.extend(plan2.warnings);
