@@ -164,7 +164,7 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 - Everything white on a flat coastal plain = the beach band; keep the plain's relief above
   60 m or the sea a few metres below it.
 - A sea scene with no green: colour bands span the sea floor; set `sea_level` on surface_colour.
-- Dunes that look like plough lines: too high a sun, too little sinuosity; use sun 18–22°.
+- Dunes that look like plough lines: too high a sun, too steady a wind (raise Wind variability); use sun 18–22°.
   Small barchans (260 m) seen across 5 km also read as furrows: shrink the extent or use
   warped ridged_noise for hummocky coastal dunes.
 - A flat featureless basin floor in mountains: `fill_sinks` (max_depth 9000) before erosion on a

@@ -15,7 +15,7 @@
     "wavelength": 1300,
     "height": 120,
     "direction": 20,
-    "sinuosity": 0.6,
+    "wind_spread": 35,
     "form": "linear",
     "seed": 4
    }
@@ -26,7 +26,7 @@
     "wavelength": 420,
     "height": 9,
     "direction": 25,
-    "sinuosity": 0.5,
+    "wind_spread": 30,
     "form": "barchan",
     "seed": 9
    }
