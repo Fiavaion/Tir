@@ -121,44 +121,155 @@ fn wall_slope(src: &Field, s: usize, deep: f32) -> f32 {
 }
 
 /// Lower each bank cell so the ground rises from the river no steeper than `limit[c]` (rise
-/// over run): a chamfer sweep from the cells nearer the river (`dist`, in cells). Ground that
-/// already rises more gently is left alone, so nothing is dug out of gentle land, and nothing
-/// is ever raised.
-fn limit_bank_slope(mut h: Field, limit: &[f32], dist: &[f32], mpp: f32) -> Field {
+/// over run) along any way towards the river (`dist`, the distance to it, does not grow along the
+/// way). Ground that already rises more gently is left alone, so nothing is dug out of gentle
+/// land, and nothing is ever raised.
+///
+/// The slope is limited along the true direction of the way, not along the grid: the lowest
+/// ground that rises from each cell at the limit is found by fast marching (Sethian, "A fast
+/// marching level set method for monotonically advancing fronts", PNAS 93, 1996), the
+/// ground's own height being where each front starts. A chamfer sweep (each cell no higher
+/// than one neighbour plus the limit over the step) does the same along the grid's eight
+/// directions only: the ground it laid back came out as flat facets with straight edges at
+/// 0°, 45° and 90°, streaked along rows and columns, sharper the finer the grid.
+fn limit_bank_slope(mut h: Field, limit: &[f32], dist: &[f32]) -> Field {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
     let (w, hh) = (h.w as usize, h.h as usize);
-    let band: Vec<usize> = (0..w * hh).filter(|&c| limit[c].is_finite()).collect();
-    const STEPS: [(i64, i64, f32); 8] = [
-        (-1, 0, 1.0),
-        (1, 0, 1.0),
-        (0, -1, 1.0),
-        (0, 1, 1.0),
-        (-1, -1, std::f32::consts::SQRT_2),
-        (1, -1, std::f32::consts::SQRT_2),
-        (-1, 1, std::f32::consts::SQRT_2),
-        (1, 1, std::f32::consts::SQRT_2),
-    ];
-    let relax = |c: usize, h: &mut [f32]| {
-        let (x, y) = ((c % w) as i64, (c / w) as i64);
-        for (dx, dy, len) in STEPS {
-            let (nx, ny) = (x + dx, y + dy);
-            if nx < 0 || ny < 0 || nx >= w as i64 || ny >= hh as i64 {
+    let mpp = h.cell_m();
+    let n = w * hh;
+    let near = |c: usize| {
+        let (x, y) = (c % w, c / w);
+        [
+            (x > 0).then(|| c - 1),
+            (x + 1 < w).then(|| c + 1),
+            (y > 0).then(|| c - w),
+            (y + 1 < hh).then(|| c + w),
+        ]
+    };
+    // The bank cells and the cells beside them, where fronts can start.
+    let mut seed = vec![false; n];
+    for c in (0..n).filter(|&c| limit[c].is_finite()) {
+        seed[c] = true;
+        for j in near(c).into_iter().flatten() {
+            seed[j] = true;
+        }
+    }
+    // Ground at `k` can hold `j` down if `k` is no farther from the river: a neighbour along
+    // the river counts too, or where the river runs along the grid every column would be laid
+    // back on its own and streaks would run down the bank. Half a cell keeps out the
+    // neighbours farther away (beyond a ridge, say).
+    let toward = |k: usize, j: usize| dist[k] <= dist[j] + 0.5 && k != j;
+    // Lowest first: the height's bits made to order as the floats do, then the cell.
+    let key = |v: f32, c: usize| {
+        let b = v.to_bits();
+        let ordered = if b & 0x8000_0000 != 0 {
+            !b
+        } else {
+            b | 0x8000_0000
+        };
+        Reverse(((ordered as u64) << 32) | c as u64)
+    };
+    let mut heap: BinaryHeap<_> = (0..n)
+        .filter(|&c| seed[c])
+        .map(|c| key(h.data[c], c))
+        .collect();
+    let mut done = vec![false; n];
+    while let Some(Reverse(k)) = heap.pop() {
+        let c = (k & 0xffff_ffff) as usize;
+        if done[c] {
+            continue;
+        }
+        done[c] = true;
+        for j in near(c).into_iter().flatten() {
+            if done[j] || !limit[j].is_finite() || !toward(c, j) {
                 continue;
             }
-            let nb = ny as usize * w + nx as usize;
-            if dist[nb] < dist[c] {
-                h[c] = h[c].min(h[nb] + limit[c] * len * mpp);
+            // The settled neighbours no farther from the river, across and along the grid.
+            let (x, y) = (j % w, j / w);
+            let from = |a: Option<usize>, b: Option<usize>| {
+                [a, b]
+                    .into_iter()
+                    .flatten()
+                    .filter(|&k| done[k] && toward(k, j))
+                    .map(|k| h.data[k])
+                    .fold(f32::INFINITY, f32::min)
+            };
+            let ux = from((x > 0).then(|| j - 1), (x + 1 < w).then(|| j + 1));
+            let uy = from((y > 0).then(|| j - w), (y + 1 < hh).then(|| j + w));
+            let f = limit[j] * mpp;
+            let (lo, hi) = (ux.min(uy), ux.max(uy));
+            // The plane through both neighbours rising at the limit, or along one of them.
+            let v = if hi - lo < f {
+                0.5 * (lo + hi + (2.0 * f * f - (hi - lo) * (hi - lo)).sqrt())
+            } else {
+                lo + f
+            };
+            if v < h.data[j] {
+                h.data[j] = v;
+                heap.push(key(v, j));
             }
-        }
-    };
-    for _ in 0..2 {
-        for &c in &band {
-            relax(c, &mut h.data);
-        }
-        for &c in band.iter().rev() {
-            relax(c, &mut h.data);
         }
     }
     h
+}
+
+/// Distance (m) over which the settings a cell's carving takes from the river are smoothed
+/// (see [`ProfileSettings`]).
+const PROFILE_SMOOTH_M: f32 = 12.0;
+
+/// What shapes the carving at each cell: the water level, half width, depth, the ground and
+/// how far the level was lowered at the river, and the slope of a cut's walls.
+///
+/// Each is the value at the cell's nearest course cell, smoothed over [`PROFILE_SMOOTH_M`].
+/// Taken plainly from the nearest course cell, they change in a step wherever another course
+/// cell becomes the nearest: straight lines out from the river across its floor and up its
+/// banks and walls, and a straight seam where two reaches of a bend are equally near. A
+/// step of a metre is a soft edge on cells of seven metres but a cliff on cells of under
+/// two, so the carving grew sharper lines as the resolution rose. Smoothed over a fixed
+/// distance, every setting changes gradually across those lines and the carved shape is the
+/// same at any resolution.
+struct ProfileSettings {
+    level: Vec<f32>,
+    half: Vec<f32>,
+    depth: Vec<f32>,
+    ground: Vec<f32>,
+    lowered: Vec<f32>,
+    wall: Vec<f32>,
+}
+
+impl ProfileSettings {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        src: &Field,
+        idx: &[u32],
+        cross: &[f32],
+        half: &[f32],
+        dep: &[f32],
+        level: &[f32],
+        wall: &[f32],
+        fill: f32,
+    ) -> ProfileSettings {
+        let sigma = PROFILE_SMOOTH_M / src.cell_m();
+        let smooth = |at: &(dyn Fn(usize) -> f32 + Sync)| -> Vec<f32> {
+            let f = Field {
+                w: src.w,
+                h: src.h,
+                extent: src.extent,
+                data: (0..idx.len()).into_par_iter().map(at).collect(),
+            };
+            gaussian_blur(&f, sigma).data
+        };
+        let s = |c: usize| idx[c] as usize;
+        ProfileSettings {
+            level: smooth(&|c| cross[c]),
+            half: smooth(&|c| half[s(c)]),
+            depth: smooth(&|c| dep[s(c)]),
+            ground: smooth(&|c| src.data[s(c)]),
+            lowered: smooth(&|c| src.data[s(c)] - dep[s(c)] * (1.0 - fill) - level[s(c)]),
+            wall: smooth(&|c| wall[s(c)]),
+        }
+    }
 }
 
 /// Make the carving end in walls no steeper than a cut's (`WALL_MAX`) instead of in a cliff.
@@ -870,6 +981,48 @@ fn settle_downstream(level: &mut [f32], inside: &[bool], rcv: &[u32], order: &[u
     }
 }
 
+/// Distance (m) downstream over which a course's water level is averaged (see
+/// [`ease_steps_downstream`]).
+const LEVEL_EASE_M: f32 = 3.0 * PROFILE_SMOOTH_M;
+
+/// The water level at each course cell outside a lake, averaged over the course's next
+/// [`LEVEL_EASE_M`] downstream (by distance along it). The settled level runs in flats and
+/// steps (a riffle, a terrace edge, where the ground under the course dips); the average turns
+/// each step into a ramp of a fixed length. Only water downstream is averaged, which never
+/// stands higher, so no level rises and none climbs downstream. A lake keeps its flat level.
+fn ease_steps_downstream(
+    level: &[f32],
+    inside: &[bool],
+    lake: &[u32],
+    rcv: &[u32],
+    w: usize,
+    mpp: f32,
+) -> Vec<f32> {
+    (0..level.len())
+        .into_par_iter()
+        .map(|i| {
+            if !inside[i] || lake[i] != NO_LAKE {
+                return level[i];
+            }
+            let (mut at, mut run, mut sum) = (i, 0.0f32, 0.0f32);
+            while run < LEVEL_EASE_M {
+                let next = rcv[at] as usize;
+                if next == at || !inside[next] {
+                    break;
+                }
+                let dx = (at % w).abs_diff(next % w) as f32;
+                let dy = (at / w).abs_diff(next / w) as f32;
+                let step = (dx.hypot(dy) * mpp).min(LEVEL_EASE_M - run);
+                // The level over the step, taken as a straight run between its ends.
+                sum += step * 0.5 * (level[at] + level[next]);
+                run += step;
+                at = next;
+            }
+            if run > 0.0 { sum / run } else { level[i] }
+        })
+        .collect()
+}
+
 /// Deepest dent in a river's water that [`settle_dents`] fills (metres).
 const DENT_M: f32 = 1.0;
 
@@ -1135,6 +1288,7 @@ pub fn rivers(
         }
     }
     settle_downstream(&mut level, &inside, &rcv, &order);
+    let level = ease_steps_downstream(&level, &inside, &lake, &rcv, w, mpp);
     // Below its spill a hollow can hold several pools; only those the river runs through hold
     // water, so no pond is left standing below a dry sill.
     let mut pool = vec![NO_LAKE; n];
@@ -1222,7 +1376,25 @@ pub fn rivers(
     // top of the banks to the ground, as steep as the land around the cut and no steeper: a
     // gorge among cliffs, a soft-sided cut through grassy hills (a 60° wall there reads as a
     // dug trench). The land's steepness is the slope of the ground across a few cells.
-    let wall_of = |s: usize, deep: f32| wall_slope(src, s, deep);
+    let wall_s: Vec<f32> = (0..n)
+        .into_par_iter()
+        .map(|s| {
+            if inside[s] {
+                wall_slope(src, s, src.data[s] - cross[s])
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut profile = ProfileSettings::new(src, &idx, &cross, &half, &dep, &level, &wall_s, fill);
+    // Smoothing can lift a course's water a little where a steep reach meets a gentle one: a
+    // lake keeps its own level, and no course's water climbs downstream.
+    for i in 0..n {
+        if inside[i] && lake[i] != NO_LAKE {
+            profile.level[i] = level[i];
+        }
+    }
+    settle_downstream(&mut profile.level, &inside, &rcv, &order);
     let mut height = src.data.clone();
     let mut water = vec![0.0f32; n];
     let mut outside = vec![0.0f32; n];
@@ -1234,14 +1406,14 @@ pub fn rivers(
     let mut bank_limit = vec![f32::INFINITY; n];
     let land = gaussian_blur(src, BANK_LAND_BLUR_M / mpp);
     for c in 0..n {
-        let s = idx[c] as usize;
         let d = dist[c] * mpp;
-        let hw = half[s];
-        let lv = cross[c];
-        let bed = lv - dep[s] * fill;
+        let hw = profile.half[c];
+        let lv = profile.level[c];
+        let dp = profile.depth[c];
+        let bed = lv - dp * fill;
         if d <= hw {
             let t = d / hw;
-            height[c] = height[c].min(bed + dep[s] * t * t);
+            height[c] = height[c].min(bed + dp * t * t);
             rmask[c] = 1.0;
         } else {
             // Bank roughness: the valley floor's width and the banks' steepness wander along
@@ -1265,16 +1437,13 @@ pub fn rivers(
             let bank = bank * (1.0 + 0.6 * r1).max(0.4);
             // Only where the level was lowered below the cell's own (out of a hollow, over a
             // rim) is the channel a cut through the ground; a channel as deep as its Depth asks
-            // keeps its own banks. In a cut the banks are no steeper than its walls.
-            let lowered = src.data[s] - dep[s] * (1.0 - fill) - level[s] > 0.5;
-            let wall = if lowered {
-                wall_of(s, src.data[s] - lv)
-            } else {
-                1.0
-            };
-            let bank = if lowered { bank.min(wall) } else { bank };
+            // keeps its own banks. In a cut the banks are no steeper than its walls. The cut
+            // fades in over half a metre of lowering, so its walls do not start at an edge.
+            let lowered = smoothstep(0.25, 0.75, profile.lowered[c]);
+            let wall = profile.wall[c];
+            let bank = bank + (bank.min(wall) - bank) * lowered;
             let top = lv + 0.3 + (vw - hw) * bank;
-            let cut = if lowered { src.data[s] - top } else { 0.0 };
+            let cut = lowered * (profile.ground[c] - top);
             if d < vw {
                 height[c] = height[c].min(lv + 0.3 + (d - hw) * bank);
             } else if cut > 0.0 && d < vw + 1.5 * cut / wall {
@@ -1336,7 +1505,7 @@ pub fn rivers(
         s + (c - s) * m
     });
     let height = zip(&height, &carved, |h, c| h.min(c.max(h - 1.0)));
-    let height = limit_bank_slope(height, &bank_limit, &dist, mpp);
+    let height = limit_bank_slope(height, &bank_limit, &dist);
     // Under the water the blur must not lift the bed: in a narrow cut through steep ground it
     // would dam the channel. The bed there is hidden, so its staircase does not show.
     let mut height = zip3(
@@ -1345,7 +1514,15 @@ pub fn rivers(
         &rmask,
         |h, r, m| if m >= 1.0 { h.min(r) } else { h },
     );
-    taper_carving(&mut height.data, &src.data, &rmask.data, &cross, w, hh, mpp);
+    taper_carving(
+        &mut height.data,
+        &src.data,
+        &rmask.data,
+        &profile.level,
+        w,
+        hh,
+        mpp,
+    );
     // The blur and the bank limit can pull a course cell beside a terrace riser or a deep
     // neighbour below the cell downstream of it: the bed would step up along the river. The bed
     // of a river never rises downstream (water leaving a lake over its sill is left alone), so
@@ -1864,6 +2041,73 @@ mod tests {
                 "{name}: {x:.0} at 20 m cells, {y:.0} at 10 m"
             );
         }
+    }
+
+    /// Bends in a river's floor: |h(i-1) - 2 h(i) + h(i+1)| along x and along y in `r`, at the
+    /// cells of its river mask `on`, largest first. On a smooth surface they shrink as the
+    /// square of the cell, at a crease (a channel's edge) as the cell, and at a step not at all.
+    fn floor_bends(r: &Field, on: &Field) -> Vec<f32> {
+        let (w, h) = (r.w as usize, r.h as usize);
+        let carved = |i: usize| on.data[i] > 0.0;
+        let mut bends: Vec<f32> = (0..r.data.len())
+            .filter(|&i| carved(i))
+            .flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let along_x = (x > 0 && x + 1 < w).then(|| (i - 1, i + 1));
+                let along_y = (y > 0 && y + 1 < h).then(|| (i - w, i + w));
+                [along_x, along_y]
+                    .into_iter()
+                    .flatten()
+                    .filter(move |&(a, b)| carved(a) && carved(b))
+                    .map(move |(a, b)| (r.data[a] - 2.0 * r.data[i] + r.data[b]).abs())
+            })
+            .collect();
+        bends.sort_by(|a, b| b.total_cmp(a));
+        bends
+    }
+
+    #[test]
+    fn a_wide_valley_floor_has_no_steps_that_sharpen_on_a_finer_grid() {
+        // A wide winding canyon floor with broad banks (Wadi Canyon's settings) at 20 m and
+        // 10 m cells. Each cell's carving used to take its level, width and walls from its
+        // nearest course cell alone, so they changed in a step wherever another course cell
+        // became the nearest: straight lines across the floor and up the banks. A step is as
+        // tall on finer cells, so the sharpest bends in the floor barely eased on the finer
+        // grid; on a smooth floor they fall by a half (creases) to three quarters. Measured,
+        // the 99.5th percentile bend: before the fix 20.3 m at 20 m cells and 11.8 m at 10 m
+        // (0.58); after it 12.2 m and 4.4 m (0.36).
+        let size = 2560.0f32;
+        let run = |n: u32| {
+            let e = Extent::square(size);
+            let f = Field::from_fn(n, n, e, |x, y| {
+                let [wx, wy] = e.world_at(x, y, n, n);
+                let floor = 1280.0 + (wx / 300.0).sin() * 260.0;
+                let rough = Fractal {
+                    octaves: 4,
+                    lacunarity: 2.0,
+                    gain: 0.5,
+                    seed: 5,
+                }
+                .fbm(wx / 160.0, wy / 160.0);
+                wx * 0.03 + (wy - floor).abs() * 0.35 + rough * 6.0 + 100.0
+            });
+            let r = rivers(&f, 2.0e5, 3.0, 320.0, 3.0, 0.6, 0.15, 0.0, 0.6, 1, None);
+            floor_bends(&r.height, &r.rivers)
+        };
+        let (coarse, fine) = (run(128), run(256));
+        let at = |s: &[f32], q: f32| s[((1.0 - q) * s.len() as f32) as usize];
+        for q in [0.99, 0.995, 0.999] {
+            eprintln!(
+                "q{q}: {:.2} m at 20 m cells, {:.2} m at 10 m",
+                at(&coarse, q),
+                at(&fine, q)
+            );
+        }
+        let (a, b) = (at(&coarse, 0.995), at(&fine, 0.995));
+        assert!(
+            b < 0.45 * a,
+            "the sharpest bends {a:.2} m at 20 m cells, {b:.2} m at 10 m"
+        );
     }
 
     #[test]
