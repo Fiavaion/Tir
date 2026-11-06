@@ -742,3 +742,32 @@ fn a_dropped_picture_adds_image_in_with_its_file_as_one_undo_step() {
     app.core.undo();
     assert_eq!(nodes(&app), before, "one step takes it all back");
 }
+
+#[test]
+fn a_picture_dropped_before_another_project_opened_is_not_added_to_it() {
+    let Some((_one, mut app)) = app() else {
+        return;
+    };
+    let ctx = ctx();
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let picture = outside.path().join("stencil.png");
+    std::fs::write(&picture, b"not really a png").unwrap();
+    app.core.project.dir = Some(project.path().to_path_buf());
+    let before = app.core.graph().nodes.len();
+    assert!(start_copy_new(
+        &mut app,
+        "image_in",
+        [0.0, 0.0],
+        "path",
+        picture
+    ));
+    // Another project is opened while the copy runs.
+    app.core.load_count += 1;
+    for _ in 0..50 {
+        frame(&mut app, &ctx, vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(app.inspector.browse.is_none(), "the pending file is dropped");
+    assert_eq!(app.core.graph().nodes.len(), before, "nothing was added");
+}
