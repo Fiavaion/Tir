@@ -62,8 +62,8 @@
   "settle": [
    "thermal_erode",
    {
-    "age": 4000,
-    "angle": 31,
+    "age": 300,
+    "angle": 33,
     "rate": 1
    }
   ],

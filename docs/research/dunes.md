@@ -62,14 +62,30 @@ All the code is written from the papers. No GPL code is used.
 
   *Wind variability* swings each wind by up to that many degrees. It replaces the old 0–1
   Sinuosity (migration: 5° + 50° × sinuosity).
-- **Run length.** 320 steps, about three turnovers of a dune's sand.
-- **Output.** Two passes of an edge-preserving (bilateral) smoothing remove the one-slab
-  roughness. The field is sampled with a cubic B-spline, then any face over 33° is laid back.
+- **Grainfall.** A grain carried over a brink drops at the first lee cell it crosses, not where
+  its hop ends, so sand piles at the top of the lee and avalanches into a face at repose.
+  Without it the shadow-zone deposits spread the lee into a 20–25° apron.
+- **Run length.** 320 steps, about three turnovers of a dune's sand. A lift carries a third
+  of a repose rise whatever the slab thickness, so thin slabs mature as fast.
+- **Sand supply** (metres of mean sand depth; 0 = the form's own) sets how much sand there is.
+- **Output.**
+  - Piles under 0.15 spacing across or 0.5 m high are levelled away.
+  - The slabs' roughness is diffused along the crest lines only (across the wind for
+    transverse dunes and barchans, along it for linear ones), so the profile across a crest
+    keeps its shape.
+  - The land is sampled with a cubic B-spline, which rounds the brinks. Each brink is found
+    on the grid where its face starts, and rebuilt at the output's resolution: the windward
+    slope and a 33° face meet in a sharp edge, their heights and distances interpolated between
+    cells so the edge follows the crest smoothly, one or two output cells wide at any
+    resolution. Brink positions are averaged along the crest so they do not step cell by cell.
+  - Any face over 33° (one oblique to the grid) is laid back.
 
 ## Known limits
 
-- The windward toe, where a dune meets bare ground, can stand steeper than a real stoss toe.
-  Slip faces outnumber steep windward cells about 4 to 1 instead of being the only steep cells.
+- Windward backs average about 16° on small transverse dunes, at the steep end of real ones,
+  and some windward toes on bare ground stand steeper still.
+- Star dunes' brinks are found along the nearest grid axis to each of their three winds, so
+  some of their faces show cell-sized steps.
 - Star dunes come out as linked zig-zag ridges with arms, more a star-dune chain than isolated
   pyramids.
 - Large extents of small dunes repeat a patch of 1024 cells.

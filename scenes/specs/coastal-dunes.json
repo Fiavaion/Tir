@@ -102,6 +102,18 @@
     "mode": "multiply"
    }
   ],
+  "zero": [
+   "plane",
+   {
+    "height": 0
+   }
+  ],
+  "inBelt": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
   "sand": [
    "remap",
    {
@@ -205,7 +217,7 @@
    1
   ],
   [
-   "sandy",
+   "inBelt",
    0,
    "sand",
    0
@@ -221,6 +233,24 @@
    1,
    "colour",
    4
+  ],
+  [
+   "zero",
+   0,
+   "inBelt",
+   0
+  ],
+  [
+   "sandy",
+   0,
+   "inBelt",
+   1
+  ],
+  [
+   "where",
+   0,
+   "inBelt",
+   2
   ]
  ],
  "promoted": [

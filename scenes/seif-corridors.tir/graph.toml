@@ -79,7 +79,7 @@ pos = [560.0, 320.0]
 
 [nodes.params]
 age = 300
-angle = 31
+angle = 33
 rate = 1
 
 [[nodes]]

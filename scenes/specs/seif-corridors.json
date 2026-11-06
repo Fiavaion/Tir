@@ -70,7 +70,7 @@
    "thermal_erode",
    {
     "age": 300,
-    "angle": 31,
+    "angle": 33,
     "rate": 1
    }
   ],

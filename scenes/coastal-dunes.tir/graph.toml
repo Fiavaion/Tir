@@ -1,4 +1,4 @@
-next_id = 16
+next_id = 18
 output = 9
 
 [[nodes]]
@@ -115,8 +115,24 @@ mode = "multiply"
 
 [[nodes]]
 id = 13
-type = "remap"
+type = "plane"
 pos = [1080.0, 100.0]
+
+[nodes.params]
+height = 0
+
+[[nodes]]
+id = 14
+type = "blend"
+pos = [1080.0, 320.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 15
+type = "remap"
+pos = [1080.0, 540.0]
 
 [nodes.params]
 low = -1.3
@@ -124,9 +140,9 @@ high = 1.25
 curve = 1.0
 
 [[nodes]]
-id = 14
+id = 16
 type = "surface_colour"
-pos = [1080.0, 320.0]
+pos = [1340.0, 100.0]
 
 [nodes.params]
 biome = "temperate"
@@ -136,9 +152,9 @@ sea = true
 sea_level = 0
 
 [[nodes]]
-id = 15
+id = 17
 type = "normalize"
-pos = [1080.0, 540.0]
+pos = [1340.0, 320.0]
 
 [[wires]]
 [wires.from]
@@ -217,7 +233,7 @@ pin = 0
 node = 9
 pin = 0
 [wires.to]
-node = 14
+node = 16
 pin = 0
 
 [[wires]]
@@ -246,24 +262,48 @@ pin = 1
 
 [[wires]]
 [wires.from]
+node = 14
+pin = 0
+[wires.to]
+node = 15
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 15
+pin = 0
+[wires.to]
+node = 17
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 17
+pin = 1
+[wires.to]
+node = 16
+pin = 4
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 0
+[wires.to]
+node = 14
+pin = 0
+
+[[wires]]
+[wires.from]
 node = 12
 pin = 0
 [wires.to]
-node = 13
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 13
-pin = 0
-[wires.to]
-node = 15
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 15
+node = 14
 pin = 1
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
 [wires.to]
 node = 14
-pin = 4
+pin = 2
