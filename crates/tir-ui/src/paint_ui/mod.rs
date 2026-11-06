@@ -68,7 +68,7 @@ pub(crate) fn start(core: &mut Core, paint: &mut PaintState, id: NodeId) {
     core.tool_put_away = None;
     core.brush_entered = Some(id);
     paint.tool = StrokeMode::Paint;
-    paint.confirm_clear = false;
+    paint.confirm_clear = None;
     let name = crate::palette::node_name(core, id);
     core.status = format!(
         "Painting {name}: drag on the terrain. Hold Shift to erase, [ and ] change the size, Esc stops."

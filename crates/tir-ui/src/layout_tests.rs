@@ -195,7 +195,7 @@ fn a_huge_remembered_or_dragged_panel_never_takes_the_viewport_away() {
             w.app.core.set_mode(mode);
             w.app.show_outliner = true;
             let vp = open_scene(&mut w, slug).expect("the viewport is drawn");
-            let enough = |vp: Rect| vp.width() >= 0.38 * size.x && vp.height() >= 0.1 * size.y;
+            let enough = |vp: Rect| vp.width() >= 0.40 * size.x && vp.height() >= 0.1 * size.y;
             for id in ["inspector", "simple", "outliner", "canvas", "assistant"] {
                 remember_panel_size(&w, id, vec2(5000.0, 5000.0));
             }

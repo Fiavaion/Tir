@@ -1693,6 +1693,7 @@ node!(
     )
     .beginner()
     .migrate(tir_core::migrate::rivers_width)
+    .migrate_slider(tir_core::migrate::rivers_width_slider)
     .synonyms(&[
         "river",
         "stream",

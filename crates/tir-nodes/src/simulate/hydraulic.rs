@@ -379,6 +379,7 @@ node!(
         "Lets rain and rivers carve valleys and lay down sediment in the lowlands. Its maps are in fixed units: Deposits is 1 at 20 m of ground laid down, Wear 1 at 10 m worn away, Sediment 1 where the water carried 5 m of sediment on average, and Flow runs from a trickle (0.1 m² of water a second per metre across) to a torrent (100)."
     )
     .migrate(tir_core::migrate::hydraulic_rain)
+    .migrate_slider(tir_core::migrate::hydraulic_rain_slider)
     .synonyms(&[
         "rain", "water", "river", "erosion", "valley", "carve", "gully", "sediment", "wash",
         "wear", "silt"

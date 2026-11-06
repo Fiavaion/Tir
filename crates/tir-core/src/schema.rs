@@ -684,6 +684,47 @@ impl PartialEq for OnChange {
     }
 }
 
+/// Where a promoted slider that named a replaced param goes: the new param, and how the old
+/// range maps onto the new (`new = offset + scale * old`, so a flipped scale is not supported
+/// here; use a positive one). `unit` replaces the slider's unit when the meaning changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliderRename {
+    pub param: &'static str,
+    pub scale: f32,
+    pub offset: f32,
+    pub unit: Option<Unit>,
+}
+
+impl SliderRename {
+    /// The same range under a new name.
+    pub const fn renamed(param: &'static str) -> Self {
+        Self {
+            param,
+            scale: 1.0,
+            offset: 0.0,
+            unit: None,
+        }
+    }
+}
+
+/// A function that says, for the name of a param this node used to have, where a promoted
+/// slider on it goes now (see [`SliderRename`]); `None` for any other name. Pairs with the
+/// node's [`Migration`]. All hooks compare equal, as [`Migration`]s do.
+#[derive(Clone, Copy)]
+pub struct SliderMigration(pub fn(&str) -> Option<SliderRename>);
+
+impl std::fmt::Debug for SliderMigration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SliderMigration")
+    }
+}
+
+impl PartialEq for SliderMigration {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeSchema {
     /// Stable type id, e.g. "fractal_noise".
@@ -706,6 +747,9 @@ pub struct NodeSchema {
     /// (run by [`NodeSchema::normalise_params`] before defaults are filled in).
     #[serde(skip)]
     pub migrate: Option<Migration>,
+    /// Where promoted sliders on params the `migrate` hook replaced go now.
+    #[serde(skip)]
+    pub migrate_slider: Option<SliderMigration>,
     /// Settings that follow another when it changes (see [`NodeSchema::params_after_change`]).
     #[serde(skip)]
     pub on_change: Option<OnChange>,
@@ -726,12 +770,18 @@ impl NodeSchema {
             fidelity: Fidelity::Exact,
             reach_m: 0.0,
             migrate: None,
+            migrate_slider: None,
             on_change: None,
         }
     }
     /// Set how params saved by an older version of the node are mapped onto this one's.
     pub fn migrate(mut self, f: fn(&Params) -> Params) -> Self {
         self.migrate = Some(Migration(f));
+        self
+    }
+    /// Set where a promoted slider on a param the migration replaced goes (see [`SliderRename`]).
+    pub fn migrate_slider(mut self, f: fn(&str) -> Option<SliderRename>) -> Self {
+        self.migrate_slider = Some(SliderMigration(f));
         self
     }
     /// Set which settings follow another when it changes (see [`OnChange`]).
@@ -870,6 +920,12 @@ impl NodeSchema {
             Some(Migration(f)) => f(params),
             None => params.clone(),
         }
+    }
+
+    /// Where a promoted slider on `old_param` goes now, when the node's migration replaced it.
+    pub fn migrate_slider_for(&self, old_param: &str) -> Option<SliderRename> {
+        let SliderMigration(f) = self.migrate_slider?;
+        f(old_param)
     }
 
     /// The node's whole params after `changed` was set to the value already in `params`: the

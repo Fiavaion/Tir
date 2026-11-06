@@ -52,6 +52,8 @@ impl Rename {
 
 /// A file being chosen for a setting, then brought into the project, on worker threads.
 struct Browse {
+    /// The project load it began in (`Core::load_count`): its answer belongs to that project.
+    load: u64,
     node: Target,
     param: String,
     stage: Stage,
@@ -969,6 +971,7 @@ pub(crate) fn start_browse(app: &mut TirApp, node: NodeId, param: &str) {
     let job = (app.inspector.picker)(&format!("Choose {label}"), extensions);
     app.core.notices.clear(BROWSE_NOTICE);
     app.inspector.browse = Some(Browse {
+        load: app.core.load_count,
         node: Target::Node(node),
         param: param.to_string(),
         stage: Stage::Choosing {
@@ -1013,6 +1016,7 @@ pub(crate) fn start_copy_new(
     };
     app.core.notices.clear(BROWSE_NOTICE);
     app.inspector.browse = Some(Browse {
+        load: app.core.load_count,
         node: Target::New {
             type_id: type_id.to_string(),
             pos,
@@ -1085,6 +1089,11 @@ pub(crate) fn poll_browse(app: &mut TirApp, ctx: &egui::Context) {
     let Some(b) = &mut app.inspector.browse else {
         return;
     };
+    // Another project was opened since: the file was for the old one, so nothing is set or added.
+    if b.load != app.core.load_count {
+        app.inspector.browse = None;
+        return;
+    }
     let answer = match &b.stage {
         Stage::Choosing {
             job,
