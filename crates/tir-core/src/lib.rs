@@ -32,7 +32,7 @@ pub use paths::{CurveSample, PATHS_PARAM, Path, PathList, PathPoint, Wander};
 pub use promoted::{Promoted, Section};
 pub use schema::{
     EFFECT_MASK_HELP, EFFECT_MASK_PIN, NodeSchema, OnChange, ParamKind, ParamSchema, ParamValue,
-    Params, PinSchema, Unit, next_seed,
+    Params, PinSchema, SliderRename, Unit, next_seed,
 };
 pub use strokes::{BrushSettings, Falloff, Stroke, StrokeList, StrokeMode};
 pub use validate::{Invalid, wire_problem};

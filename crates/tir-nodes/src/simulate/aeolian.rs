@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use tir_core::hash::{hash_u32, hash2};
 use tir_core::{
     CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, ParamValue, Params,
-    PinSchema, Unit, Value,
+    PinSchema, SliderRename, Unit, Value,
 };
 
 /// Angle of repose of dry sand.
@@ -844,13 +844,29 @@ fn dune_field(ctx: &CookCtx, form: Form, p: DuneParams) -> Result<Field, CookErr
 
 /// Projects saved before the wind had a variability kept a 0–1 Sinuosity; the crests' wander
 /// now comes from the wind swinging, so it becomes a swing of 5–55°.
+const DUNES_SINUOSITY_BASE_DEG: f32 = 5.0;
+const DUNES_SINUOSITY_DEG: f32 = 50.0;
+
 fn migrate_dunes(old: &Params) -> Params {
     let mut p = old.clone();
     if let Some(s) = p.remove("sinuosity") {
         p.entry("wind_spread".into())
-            .or_insert(ParamValue::Float(5.0 + 50.0 * s.as_f32().clamp(0.0, 1.0)));
+            .or_insert(ParamValue::Float(
+                DUNES_SINUOSITY_BASE_DEG + DUNES_SINUOSITY_DEG * s.as_f32().clamp(0.0, 1.0),
+            ));
     }
     p
+}
+
+/// A promoted Sinuosity slider (0-1) becomes a Wind variability slider over the same 5-55 degrees
+/// the param maps to.
+fn migrate_dunes_slider(old: &str) -> Option<SliderRename> {
+    (old == "sinuosity").then_some(SliderRename {
+        param: "wind_spread",
+        scale: DUNES_SINUOSITY_DEG,
+        offset: DUNES_SINUOSITY_BASE_DEG,
+        unit: None,
+    })
 }
 
 node!(
@@ -939,7 +955,8 @@ node!(
         500.0,
         0.0
     ))
-    .migrate(migrate_dunes),
+    .migrate(migrate_dunes)
+    .migrate_slider(migrate_dunes_slider),
     |ctx, _inputs, p| {
         let form = Form::parse(p_str(p, "form"));
         let params = DuneParams {
@@ -1299,5 +1316,31 @@ mod tests {
             Dunes.schema().migrate_params(&old)["wind_spread"].as_f32(),
             12.0
         );
+    }
+
+    /// A fictional old project: a Dunes node with a promoted Sinuosity slider (0-1) opens with a
+    /// Wind variability slider over the 5-55 degrees the saved value maps to.
+    #[test]
+    fn a_promoted_sinuosity_slider_becomes_a_wind_variability_slider() {
+        let reg = crate::registry();
+        let mut g = tir_core::Graph::new();
+        let mut old = Params::new();
+        old.insert("sinuosity".into(), f(0.5));
+        let id = g.add_node("dunes", old, [0.0, 0.0]);
+        let mut sliders = vec![tir_core::Promoted {
+            node: id,
+            param: "sinuosity".into(),
+            label: "Sinuosity".into(),
+            min: 0.0,
+            max: 1.0,
+            unit: Unit::Ratio,
+            help: String::new(),
+            section: None,
+        }];
+        tir_core::migrate::project(&mut g, &mut sliders, &reg);
+        assert_eq!(sliders[0].param, "wind_spread");
+        assert_eq!((sliders[0].min, sliders[0].max), (5.0, 55.0));
+        assert_eq!(g.nodes[&id].params["wind_spread"].as_f32(), 30.0);
+        assert!(!g.nodes[&id].params.contains_key("sinuosity"));
     }
 }

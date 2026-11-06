@@ -54,29 +54,60 @@ pub fn project(graph: &mut Graph, promoted: &mut [Promoted], registry: &Registry
         }
     }
     for pr in promoted.iter_mut() {
-        let is_rivers = graph
+        let Some(schema) = graph
             .nodes
             .get(&pr.node)
-            .is_some_and(|n| n.type_id == "rivers");
-        if is_rivers && pr.param == "width" {
-            pr.param = RIVERS_WIDTH_SLIDER.into();
-        }
-        let is_hydraulic = graph
-            .nodes
-            .get(&pr.node)
-            .is_some_and(|n| n.type_id == "hydraulic_erode");
-        if is_hydraulic && pr.param == "rain" {
-            pr.param = "rainfall".into();
-            pr.min *= HYDRAULIC_RAIN_MM;
-            pr.max *= HYDRAULIC_RAIN_MM;
-            pr.unit = crate::schema::Unit::MillimetresPerYear;
+            .and_then(|n| registry.schema(&n.type_id))
+        else {
+            continue;
+        };
+        if let Some(r) = schema.migrate_slider_for(&pr.param) {
+            pr.param = r.param.into();
+            pr.min = r.offset + pr.min * r.scale;
+            pr.max = r.offset + pr.max * r.scale;
+            if let Some(u) = r.unit {
+                pr.unit = u;
+            }
         }
     }
+}
+
+/// Where a Rivers slider on the old `width` goes.
+pub fn rivers_width_slider(old: &str) -> Option<crate::schema::SliderRename> {
+    (old == "width").then(|| crate::schema::SliderRename::renamed(RIVERS_WIDTH_SLIDER))
+}
+
+/// Where a Hydraulic Erode slider on the old `rain` goes: rainfall, its range scaled to mm a year.
+pub fn hydraulic_rain_slider(old: &str) -> Option<crate::schema::SliderRename> {
+    (old == "rain").then_some(crate::schema::SliderRename {
+        param: "rainfall",
+        scale: HYDRAULIC_RAIN_MM,
+        offset: 0.0,
+        unit: Some(crate::schema::Unit::MillimetresPerYear),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node::{CookCtx, CookError, NodeImpl};
+    use crate::schema::NodeSchema;
+
+    /// A node of the given type id carrying the real slider hook.
+    struct Stub(NodeSchema);
+    impl NodeImpl for Stub {
+        fn schema(&self) -> &NodeSchema {
+            &self.0
+        }
+        fn cook(
+            &self,
+            _: &CookCtx,
+            _: &[Option<crate::field::Value>],
+            _: &Params,
+        ) -> Result<Vec<crate::field::Value>, CookError> {
+            Ok(vec![])
+        }
+    }
 
     #[test]
     fn hydraulic_rain_strength_becomes_rainfall_and_its_slider_follows() {
@@ -94,10 +125,15 @@ mod tests {
             help: String::new(),
             section: None,
         }];
-        // The params migrate through the node's schema hook (tir-nodes registers it); the
-        // slider is renamed here whatever the registry holds.
-        project(&mut g, &mut sliders, &Registry::new());
-        let p = hydraulic_rain(&g.nodes[&id].params);
+        // The slider follows the node's own slider hook (tir-nodes registers the real node).
+        let mut reg = Registry::new();
+        reg.register(Stub(
+            NodeSchema::new("hydraulic_erode", "H", "Erode", "stub")
+                .migrate(hydraulic_rain)
+                .migrate_slider(hydraulic_rain_slider),
+        ));
+        project(&mut g, &mut sliders, &reg);
+        let p = &g.nodes[&id].params;
         assert!(!p.contains_key("rain"));
         assert!((p["rainfall"].as_f32() - 1000.0).abs() < 1e-2);
         assert_eq!(sliders[0].param, "rainfall");
