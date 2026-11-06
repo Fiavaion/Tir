@@ -850,10 +850,9 @@ const DUNES_SINUOSITY_DEG: f32 = 50.0;
 fn migrate_dunes(old: &Params) -> Params {
     let mut p = old.clone();
     if let Some(s) = p.remove("sinuosity") {
-        p.entry("wind_spread".into())
-            .or_insert(ParamValue::Float(
-                DUNES_SINUOSITY_BASE_DEG + DUNES_SINUOSITY_DEG * s.as_f32().clamp(0.0, 1.0),
-            ));
+        p.entry("wind_spread".into()).or_insert(ParamValue::Float(
+            DUNES_SINUOSITY_BASE_DEG + DUNES_SINUOSITY_DEG * s.as_f32().clamp(0.0, 1.0),
+        ));
     }
     p
 }

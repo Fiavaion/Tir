@@ -1023,7 +1023,7 @@ fn the_clear_question_belongs_to_the_layer_it_was_asked_on() {
     let b = core.add_node(PAINT_MASK, [0.0, 400.0]).unwrap();
     let mut state = PaintState::default();
     let ctx = egui::Context::default();
-    let mut draw = |core: &mut Core, state: &mut PaintState, node: NodeId| {
+    let draw = |core: &mut Core, state: &mut PaintState, node: NodeId| {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             toolbar(ui, state, core, node);
         });
@@ -1031,7 +1031,11 @@ fn the_clear_question_belongs_to_the_layer_it_was_asked_on() {
     };
     state.confirm_clear = Some(a);
     draw(&mut core, &mut state, a);
-    assert_eq!(state.confirm_clear, Some(a), "still asking on its own layer");
+    assert_eq!(
+        state.confirm_clear,
+        Some(a),
+        "still asking on its own layer"
+    );
     draw(&mut core, &mut state, b);
     assert_eq!(state.confirm_clear, None, "not carried to another layer");
     // Taking up another layer's brush also forgets it.

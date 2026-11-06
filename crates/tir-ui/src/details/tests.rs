@@ -768,6 +768,9 @@ fn a_picture_dropped_before_another_project_opened_is_not_added_to_it() {
         frame(&mut app, &ctx, vec![]);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(app.inspector.browse.is_none(), "the pending file is dropped");
+    assert!(
+        app.inspector.browse.is_none(),
+        "the pending file is dropped"
+    );
     assert_eq!(app.core.graph().nodes.len(), before, "nothing was added");
 }
