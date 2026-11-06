@@ -1,43 +1,52 @@
-# Tír status (5 Nov 2026, MVP night 1 built; owner tests at 19:00)
+# Tír status (6 Nov 2026, after the owner's first MVP test)
 
-Read [MORNING-2026-11-05.md](MORNING-2026-11-05.md) first: what changed, what to try, every overnight decision, and what's left. The plan is [MVP-PLAN.md](MVP-PLAN.md).
+What the owner reported on 5 Nov, and what was done about it, is under "Round 2" below. The night-1 notes are in [MORNING-2026-11-05.md](MORNING-2026-11-05.md); the plan is [MVP-PLAN.md](MVP-PLAN.md). Outputs that changed on purpose: [CHANGES-2026-11-06.md](CHANGES-2026-11-06.md).
 
 ## Where things stand
 
-- **Branch `mvp/night-1`**, pushed. It is stacked on `overnight/structural-pass`. **Nothing is on `main`**; it merges only after the owner approves the look.
-- **Last gate:** `pwsh scripts/ci.ps1` | `a12f9a3` | ci: 1084 passed, 0 failed, 15 ignored (48 test runs). fmt, clippy and deny are clean, and river_guide every-landscape passes (276 cases, 0 failing).
-  - `cf43a99` since then changes only a test (the paint brush timing test, rewritten and back in the normal run; 5/5 alone, and it passed in the tir-nodes parallel run).
-- **Unreal plugin:** `scripts/ue-plugin-test.ps1` | `2bce9c9` | PASS on a probe project copy.
-- **App for the owner:** `target\app-mvp\Run Tir MVP.cmd`, a release build of `a12f9a3` with a sandboxed `TIR_HOME`.
-- **Memory soak fails** (`soak::full_soak`, 30 min, `bc53e69`): 1009 MB growth against a 200 MB limit, stepping up on each Coastal Dunes cook. Short soak passes. Open, not diagnosed.
-- **Blockers:** none for the owner's test.
+- **Branch `mvp/night-1`**, pushed. It is stacked on `overnight/structural-pass`. **Nothing is on `main`**; it merges only after the owner approves.
+- **Last full gate:** `pwsh scripts/ci.ps1` | `f1f4646` | ci: 1114 passed, 0 failed, 14 ignored (48 test runs), including river_guide.
+  - `0eeac0a` since then merges the review fixes. Its tree is identical to `fix/review-f1f4646`, where `cargo test -p tir-ui --lib` (380/0/3), `-p tir-core -p tir-nodes --lib` (132/0, 245/0/4), `-p tir-project --lib` (30/0), clippy `-D warnings` and fmt passed.
+- **Memory soak:** `TIR_SOAK_MINUTES=30 soak::full_soak` | `0eeac0a` | PASS: growth 111 MB (limit 200), longest cook wait 25.2 s, no cook panics. Was 1009 MB growth on `15d1bb4`.
+- **Unreal plugin:** `scripts/ue-plugin-test.ps1` | `2bce9c9` | PASS (not re-run; no plugin or bridge changes since).
+- **App for the owner:** `target\app-mvp\Run Tir MVP.cmd`, a release build of `0eeac0a` with a sandboxed `TIR_HOME`. Checked to start and close cleanly.
+- **Blockers:** none.
 
-## Built on night 1 (details in the morning notes)
+## Round 2 (owner's 5 Nov report)
 
-- **Audit and fixes:** a full audit of the core, nodes, simulation, UI, viewport, Unreal, CLI, lessons and AI. Every finding was fixed with a test, or annotated as not a defect (see `audit/mvp-*.md`).
-- **Details panel:** Unreal-style, with folding sections, search, changed markers and reset, a right-click menu on each row, file pickers, settings that refill other settings, and full canvas menus with auto-arrange.
-- **Play here:** first person, walking, flying and swimming, with sky, fog, shadows and foliage.
-- **Foliage:** Layer, Mix and Scatter nodes, exported to Unreal through PCG, with exact instance placement.
-- **Unreal plugin:** a C++ UE 5.8 plugin with a Tír tab, push and pull, foliage, materials and splines. The Python bridge is kept as a fallback.
-- **Recovery:** autosave as per-session timestamped copies (the ownership model, reviewed), plus close confirmation.
-- **Straight rivers:** fixed in three rounds; river_guide went from 25 failing cases to 0.
-- **Erosion maps:** in world units at any resolution.
-- **Height into Mask:** made explicit, with a Normalize node and a migration on load.
-- **Tests:** the parallel test hang and crashes were fixed (shared GPU device, a watchdog, and the Vulkan validation layer turned off).
+- **Details panel width snapped back:** the panel's scroll area sized the panel to its content, and slider rows overflowed by a few points each frame. A dragged width now sticks; value boxes have a fixed width.
+- **Scenes opening with no viewport:** not reproduced (every Scene, every mode, two window sizes, each node selected). Every side and bottom panel is now capped as a share of the window, so the viewport always keeps at least 40% of the width (tested).
+- **Image import and painting:**
+  - Image In takes PNG, JPEG, TIFF and EXR, placed in metres and degrees. Drop a picture onto Tír to add it.
+  - "Paint this…" and "Paint over this…" are in the node menu and the details panel, in every mode, and don't change your mode.
+  - Brush: Shift erases, `[` `]` resize, Done/Esc stop, Clear asks first. Each stroke, clear or drop is one undo step.
+- **Wadi Canyon at 4K (straight lines and errors):** all came from the Rivers node.
+  - The river's settings were taken from the nearest course point, so they jumped between points. They are now smoothed.
+  - Its slope limits worked along the grid's 8 directions; they now work the same in every direction.
+  - The stepped floor, sheared faces, wall streaks, the striped strip and the scalloped banks are gone at 4096.
+- **Dunes not natural:** rebuilt as a sand-and-wind simulation (Werner 1995, Paris et al. 2019), in three rounds.
+  - Crisp crests and slip faces at the angle of repose, with forks, ends and bare ground between dunes.
+  - Barchans in Seif Corridors, crescent ridgelets on the Sand Sea, and star dunes with arms.
+  - Coastal Dunes now uses the Dunes node. New setting: Sand supply.
+- **Memory growth:** graphics-driver memory kept by wgpu's pooled command encoders. Long or cancelled cooks queued many GPU submissions at once; at most two are now in flight.
+- **Review:** a fresh review of all of the above found 6 defects. All are fixed with tests (brush keys outside Advanced, promoted dune slider migration, a drop landing in the wrong project, Clear confirmation per layer, help text, layout test threshold).
 
 ## Open, in order
 
-1. **The owner's 19:00 test**, then their verdicts.
-2. **Memory growth in the long soak:** find what the Coastal Dunes cooks keep (a leak, or allocator high-water), fix, and re-run `full_soak` (see [SOAK.md](SOAK.md)).
-3. **Next look item** (proposal in the morning notes): detail erosion on the broad planar ramps (Alpine Range and Alpine Massif).
-4. **AI benchmark re-baseline** after the overhaul: DeepSeek, then GLM when the Spark owner loads it.
-5. **The owner's own actions:** install the .NET Framework 4.8 SDK; optionally update the Vulkan SDK; merge to `main` when happy.
+1. **The owner's verdicts** on round 2: dunes, Wadi Canyon at 4K, painting, and panel layout.
+2. **Rivers cook time and memory at large sizes:** Wadi Canyon at 4096 takes 228 s (158 s before round 2), because its two fast-marching passes are single-threaded. The node holds about 470 MB extra at 4096 and about 1.9 GB at 8192. Next steps: a bucketed queue, and running the bank pass only on cells that change.
+3. **Dune limits:** star dune faces still show faint striations; windward slopes on small dunes are about 16° (the steep end of real ones); Coastal has no foredunes or blowouts (they need vegetation in the model). Every preview cook runs the full dune simulation.
+4. **Next look item** (proposal in the 5 Nov morning notes): detail erosion on the broad planar ramps (Alpine Range and Alpine Massif).
+5. **AI benchmark re-baseline** after the overhaul: DeepSeek, then GLM when the Spark owner loads it.
+6. **Graphics backend:** `tir-hal/Cargo.toml` says "Direct3D 12 first", but wgpu picks Vulkan on this PC. Decide whether cooking should prefer DX12 on Windows (untested).
+7. **The owner's own actions:** install the .NET Framework 4.8 SDK; optionally update the Vulkan SDK; merge to `main` when happy.
 
 ## Known limits, not defects
 
 - After a graphics-device loss, the 3D view needs a restart (eframe can't swap its device). Cooking moves to the CPU and a notice says so.
 - Recovery copies from another computer that shares a OneDrive folder are labelled "from <computer>" and are never deleted here.
+- Panel widths don't survive a restart (eframe persistence is off).
 
 ## References
 
-[MVP-PLAN.md](MVP-PLAN.md), [audit/](audit/), [../research/](../research/), [SCENE-REBASELINE.md](SCENE-REBASELINE.md), [SCORECARD.md](SCORECARD.md), [../ue/plugin.md](../ue/plugin.md), [../ue/bridge-protocol.md](../ue/bridge-protocol.md), [../foliage/format.md](../foliage/format.md), [ENV.md](ENV.md), [WINDOWS.md](WINDOWS.md)
+[MVP-PLAN.md](MVP-PLAN.md), [audit/](audit/), [../research/](../research/), [../research/dunes.md](../research/dunes.md), [SCENE-REBASELINE.md](SCENE-REBASELINE.md), [SCORECARD.md](SCORECARD.md), [SOAK.md](SOAK.md), [../ue/plugin.md](../ue/plugin.md), [../ue/bridge-protocol.md](../ue/bridge-protocol.md), [../foliage/format.md](../foliage/format.md), [ENV.md](ENV.md), [WINDOWS.md](WINDOWS.md)
