@@ -949,7 +949,11 @@ node!(
     .param(ParamSchema::float(
         "supply",
         "Sand supply",
-        "How much loose sand there is, as its mean depth over the whole field. Little sand makes crescents on bare ground, plenty makes linked ridges. 0 = what the dune form usually has (about 0.4 of the dune height for transverse ridges, 0.1 for barchans).",
+        &format!(
+            "How much loose sand there is, as its mean depth over the whole field. Little sand makes crescents on bare ground, plenty makes linked ridges. 0 = what the dune form usually has (about {} of the dune height for transverse ridges, {} for barchans).",
+            Form::Transverse.supply(),
+            Form::Barchan.supply()
+        ),
         Unit::Metres,
         0.0,
         500.0,
@@ -1342,5 +1346,14 @@ mod tests {
         assert_eq!((sliders[0].min, sliders[0].max), (5.0, 55.0));
         assert_eq!(g.nodes[&id].params["wind_spread"].as_f32(), 30.0);
         assert!(!g.nodes[&id].params.contains_key("sinuosity"));
+    }
+
+    /// The Sand supply help quotes the numbers the code uses.
+    #[test]
+    fn sand_supply_help_quotes_the_forms_supply() {
+        let schema = Dunes.schema();
+        let help = &schema.param_schema("supply").unwrap().help;
+        assert!(help.contains("about 0.25 of the dune height"), "{help}");
+        assert!(help.contains("0.1 for barchans"), "{help}");
     }
 }
