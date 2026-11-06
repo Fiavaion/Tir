@@ -39,7 +39,9 @@ pub(crate) fn choose(
     state: &mut PaletteState,
     tool: Tool,
 ) {
-    if !shown(core) {
+    // The brush tools also work in any mode while a Paint Mask's brush is in use.
+    let brush_in_use = tool.stroke_mode().is_some() && paint_ui::brush_node(core).is_some();
+    if !shown(core) && !brush_in_use {
         return;
     }
     state.offer = None;
