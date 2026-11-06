@@ -85,11 +85,11 @@ impl Form {
     /// regime.
     fn lee_sides(self) -> &'static [f32] {
         const L: f32 = LINEAR_HALF_DEG * std::f32::consts::PI / 180.0;
-        const T: f32 = std::f32::consts::TAU / 3.0;
+        const Q: f32 = std::f32::consts::FRAC_PI_2;
         match self {
             Form::Transverse | Form::Barchan => &[0.0],
             Form::Linear => &[L, -L],
-            Form::Star => &[0.0, T, 2.0 * T],
+            Form::Star => &[0.0, Q, 2.0 * Q, 3.0 * Q],
         }
     }
 
@@ -143,7 +143,7 @@ impl Form {
                 let side = if e.is_multiple_of(2) { 1.0 } else { -1.0 };
                 side * LINEAR_HALF_DEG.to_radians() + j
             }
-            Form::Star => (e % 3) as f32 * std::f32::consts::TAU / 3.0 + j,
+            Form::Star => (e % 4) as f32 * std::f32::consts::FRAC_PI_2 + j,
         }
     }
 }
@@ -286,8 +286,8 @@ fn initial_sand(
             let depth = match form {
                 // Scarce sand: patches about a dune high with bare ground between.
                 Form::Barchan => ((n - 0.05) * 4.0).clamp(0.0, 1.2) * patchy * more,
-                // Mounds a dune high on a thin sheet, for the winds to pull arms out of.
-                Form::Star => mean * 0.4 + ((n + 0.05) * 3.0).clamp(0.0, 0.9) * patchy * more,
+                // Tall mounds on a thin sheet, for the winds from all round to pull arms out of.
+                Form::Star => mean * 0.15 + ((n - 0.05) * 4.0).clamp(0.0, 1.3) * patchy * more,
                 _ => (mean + 0.6 * n).max(0.0),
             };
             *v = (depth * h_slabs + draw(g, i, j, s)).floor() as i32;
@@ -593,43 +593,56 @@ struct Roof {
     rise: f32,
 }
 
-/// Find every brink down the grid axis `(di, dj)` (one of the four unit steps) and record a
-/// [`Roof`] on the cells around it: three upwind and eight down its face. A brink is the
-/// first cell of a slip face going downwind: its downwind neighbour lies more than `drop`
-/// slabs below it, and it does not lie that far below its upwind one. Its exact place is where the windward slope, carried on
-/// through the two cells upwind, meets a face at `repose` slabs a cell through the first face
-/// cell, so the grid's rounding of the top does not lower it. Where two brinks claim a cell
-/// the higher wins.
-fn roofs(h: &[f32], g: &Grid, (di, dj): (i64, i64), drop: f32, repose: f32) -> Vec<Option<Roof>> {
+/// Find every brink down the wind `(ux, uy)` (unit, in grid cells) and record a [`Roof`] on
+/// the cells along the wind around it: three upwind and eight down its face. A brink is the
+/// first cell of a slip face going downwind: the land one cell downwind lies more than `drop`
+/// slabs below it, and it does not lie that far below the land one cell upwind. The land
+/// between cells is read bilinearly, so the wind need not follow a grid axis. Its exact place
+/// is where the windward slope, carried on through the two cells upwind, meets a face at
+/// `repose` slabs a cell through the first face cell, so the grid's rounding of the top does
+/// not lower it. Where two brinks claim a cell the higher wins.
+fn roofs(h: &[f32], g: &Grid, (ux, uy): (f32, f32), drop: f32, repose: f32) -> Vec<Option<Roof>> {
     let (na, nc) = (g.na as i64, g.nc as i64);
     let idx = |i: i64, j: i64| (j.rem_euclid(nc) * na + i.rem_euclid(na)) as usize;
+    let sample = |x: f32, y: f32| {
+        let (i, j) = (x.floor(), y.floor());
+        let (tx, ty) = (x - i, y - j);
+        let (i, j) = (i as i64, j as i64);
+        let a = h[idx(i, j)] * (1.0 - tx) + h[idx(i + 1, j)] * tx;
+        let b = h[idx(i, j + 1)] * (1.0 - tx) + h[idx(i + 1, j + 1)] * tx;
+        a * (1.0 - ty) + b * ty
+    };
     let mut out: Vec<Option<Roof>> = vec![None; h.len()];
     for j in 0..nc {
         for i in 0..na {
-            let at = |o: i64| h[idx(i + o * di, j + o * dj)];
-            let (top, next) = (at(0), at(1));
-            if top - next <= drop || at(-1) - top > drop {
+            let (x, y) = (i as f32, j as f32);
+            let at = |o: f32| sample(x + o * ux, y + o * uy);
+            let (top, next) = (h[idx(i, j)], at(1.0));
+            if top - next <= drop || at(-1.0) - top > drop {
                 continue;
             }
-            let rise = ((at(-1) - at(-3)) / 2.0).max(0.0);
+            let rise = ((at(-1.0) - at(-3.0)) / 2.0).max(0.0);
             // Back: at(−1) + rise·(x + 1); face: next − repose·(x − 1); x in cells from here.
-            let xb = ((next + repose - at(-1) - rise) / (rise + repose)).clamp(-1.0, 1.0);
-            let brink = (at(-1) + rise * (xb + 1.0)).clamp(top, top + repose);
+            let xb = ((next + repose - at(-1.0) - rise) / (rise + repose)).clamp(-1.0, 1.0);
+            let brink = (at(-1.0) + rise * (xb + 1.0)).clamp(top, top + repose);
             for o in -3..=8i64 {
-                let k = idx(i + o * di, j + o * dj);
+                let (ci, cj) = (
+                    (x + o as f32 * ux).round() as i64,
+                    (y + o as f32 * uy).round() as i64,
+                );
+                let k = idx(ci, cj);
+                // The cell's own distance downwind of the brink.
+                let d = (ci - i) as f32 * ux + (cj - j) as f32 * uy - xb;
                 if out[k].is_none_or(|r| r.brink < brink) {
-                    out[k] = Some(Roof {
-                        brink,
-                        d: o as f32 - xb,
-                        rise,
-                    });
+                    out[k] = Some(Roof { brink, d, rise });
                 }
             }
         }
     }
     // The faces start on whole cells, so neighbouring lines' brinks step by a cell; average
-    // each brink with its neighbours along the crest (across the axis) so the edge runs smooth.
-    let (pi, pj) = (dj.abs(), di.abs());
+    // each brink with its neighbours along the crest (across the wind) so the edge runs smooth.
+    let (pi, pj) = ((-uy).round() as i64, ux.round() as i64);
+    let (pi, pj) = if (pi, pj) == (0, 0) { (0, 1) } else { (pi, pj) };
     for pass in 0..3 {
         let prev = out.clone();
         for j in 0..nc {
@@ -641,7 +654,9 @@ fn roofs(h: &[f32], g: &Grid, (di, dj): (i64, i64), drop: f32, repose: f32) -> V
                     if let Some(q) = prev[idx(i + s * pi, j + s * pj)] {
                         n += 1.0;
                         brink += q.brink;
-                        d += q.d;
+                        // Read across to this cell: the neighbour may sit a little up or down
+                        // the wind.
+                        d += q.d - (s * pi) as f32 * ux - (s * pj) as f32 * uy;
                     }
                 }
                 // A brink with no neighbour along the crest is a lone pile's, not a dune's.
@@ -656,16 +671,6 @@ fn roofs(h: &[f32], g: &Grid, (di, dj): (i64, i64), drop: f32, repose: f32) -> V
         }
     }
     out
-}
-
-/// The grid axis step nearest the direction `side` (radians in the grid's frame).
-fn axis_step(side: f32) -> (i64, i64) {
-    let (c, s) = (side.cos(), side.sin());
-    if c.abs() >= s.abs() {
-        (c.signum() as i64, 0)
-    } else {
-        (0, s.signum() as i64)
-    }
 }
 /// Uniform cubic B-spline weights at fraction `t` for the taps at −1, 0, 1 and 2.
 #[inline]
@@ -776,7 +781,7 @@ fn dune_field(ctx: &CookCtx, form: Form, p: DuneParams) -> Result<Field, CookErr
     let sides: Vec<Vec<Option<Roof>>> = form
         .lee_sides()
         .iter()
-        .map(|&s| roofs(&sand, &g, axis_step(s), 0.75 * rep, rep))
+        .map(|&s| roofs(&sand, &g, (s.cos(), s.sin()), 0.75 * rep, rep))
         .collect();
     ctx.cancel.check()?;
     let (na, nc) = (g.na as i64, g.nc as i64);

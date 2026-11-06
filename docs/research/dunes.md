@@ -58,7 +58,7 @@ All the code is written from the papers. No GPL code is used.
   - **Transverse:** one wind, plenty of sand.
   - **Barchan:** one wind, scarce sand in patches.
   - **Linear:** two winds alternating at ±65°.
-  - **Star:** three winds 120° apart, shifting every 3 steps.
+  - **Star:** four winds 90° apart, shifting every 3 steps, over tall mounds of sand.
 
   *Wind variability* swings each wind by up to that many degrees. It replaces the old 0–1
   Sinuosity (migration: 5° + 50° × sinuosity).
@@ -74,20 +74,22 @@ All the code is written from the papers. No GPL code is used.
     transverse dunes and barchans, along it for linear ones), so the profile across a crest
     keeps its shape.
   - The land is sampled with a cubic B-spline, which rounds the brinks. Each brink is found
-    on the grid where its face starts, and rebuilt at the output's resolution: the windward
-    slope and a 33° face meet in a sharp edge, their heights and distances interpolated between
-    cells so the edge follows the crest smoothly, one or two output cells wide at any
-    resolution. Brink positions are averaged along the crest so they do not step cell by cell.
+    on the grid where its face starts, looking down each wind of the regime along its true
+    direction, and rebuilt at the output's resolution: the windward slope and a 33° face meet
+    in a sharp edge, their heights and distances interpolated between cells so the edge follows
+    the crest smoothly, one or two output cells wide at any resolution. Brink positions are
+    averaged along the crest so they do not step cell by cell.
   - Any face over 33° (one oblique to the grid) is laid back.
+- **Scenes.** The dune Scenes wire the summed dune height (over 1 m) into Surface Colour's
+  bare-sand mask, so slip faces are painted as sand rather than as scree and rock. The Erg's
+  small dunes get 6 m of sand supply and no blur, so they form a coherent field of ridgelets.
 
 ## Known limits
 
 - Windward backs average about 16° on small transverse dunes, at the steep end of real ones,
   and some windward toes on bare ground stand steeper still.
-- Star dunes' brinks are found along the nearest grid axis to each of their three winds, so
-  some of their faces show cell-sized steps.
-- Star dunes come out as linked zig-zag ridges with arms, more a star-dune chain than isolated
-  pyramids.
+- Star dunes' faces still show faint cell-sized striations where four winds rebuild
+  overlapping faces.
 - Large extents of small dunes repeat a patch of 1024 cells.
 - Coastal foredunes and blowouts need vegetation (Baas 2002, the DECAL model), which is not in
   the model yet. The Coastal Dunes Scene masks a transverse field to its dune belt.

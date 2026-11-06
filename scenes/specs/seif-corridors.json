@@ -74,6 +74,14 @@
     "rate": 1
    }
   ],
+  "duneSand": [
+   "height_select",
+   {
+    "min": 1,
+    "max": 100000,
+    "softness": 3
+   }
+  ],
   "colour": [
    "surface_colour",
    {
@@ -137,20 +145,105 @@
    0,
    "colour",
    0
+  ],
+  [
+   "sum",
+   0,
+   "duneSand",
+   0
+  ],
+  [
+   "duneSand",
+   0,
+   "colour",
+   4
   ]
  ],
  "sun": {
   "altitude": 18,
   "azimuth": 260,
   "haze": 0.8
- }
-,
+ },
  "promoted": [
-  {"node": "seif", "param": "height", "label": "Dune height", "min": 20, "max": 250, "unit": "Metres", "help": "Height of the long dune ridges."},
-  {"node": "seif", "param": "direction", "label": "Wind direction", "min": 0, "max": 360, "unit": "Degrees", "help": "The overall direction of the winds; the ridges line up along it."},
-  {"node": "seif", "param": "wavelength", "label": "Corridor spacing", "min": 600, "max": 3500, "unit": "Metres", "help": "Distance between the dune ridges."},
-  {"node": "small", "param": "height", "label": "Small dune height", "min": 0.5, "max": 30, "unit": "Metres", "help": "Height of the small dunes in the corridors."},
-  {"node": "seif", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Seif Corridors: dunes along the wind", "steps": [
-  {"kind": "predict", "prompt": "What will happen if you set the long dunes to the transverse form?", "options": ["The ridges vanish", "The ridges turn to lie across the wind instead of along it", "The dunes become star-shaped"], "answer": 1, "explain": "Seif dunes form where the wind blows from two directions at different times of year. The sand is driven along between them, so the ridges grow long and straight along the overall wind. A single steady wind builds ridges across it.", "set": ["seif", "form", "transverse"]},
-  {"kind": "modify", "prompt": "Turn the Wind direction to 110° or more and watch the ridges swing with it.", "hints": ["Wind direction is the Direction on the first Dunes node."], "check": ["seif", "direction", 110, null], "solution": 110}]}}
+  {
+   "node": "seif",
+   "param": "height",
+   "label": "Dune height",
+   "min": 20,
+   "max": 250,
+   "unit": "Metres",
+   "help": "Height of the long dune ridges."
+  },
+  {
+   "node": "seif",
+   "param": "direction",
+   "label": "Wind direction",
+   "min": 0,
+   "max": 360,
+   "unit": "Degrees",
+   "help": "The overall direction of the winds; the ridges line up along it."
+  },
+  {
+   "node": "seif",
+   "param": "wavelength",
+   "label": "Corridor spacing",
+   "min": 600,
+   "max": 3500,
+   "unit": "Metres",
+   "help": "Distance between the dune ridges."
+  },
+  {
+   "node": "small",
+   "param": "height",
+   "label": "Small dune height",
+   "min": 0.5,
+   "max": 30,
+   "unit": "Metres",
+   "help": "Height of the small dunes in the corridors."
+  },
+  {
+   "node": "seif",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Seif Corridors: dunes along the wind",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "What will happen if you set the long dunes to the transverse form?",
+    "options": [
+     "The ridges vanish",
+     "The ridges turn to lie across the wind instead of along it",
+     "The dunes become star-shaped"
+    ],
+    "answer": 1,
+    "explain": "Seif dunes form where the wind blows from two directions at different times of year. The sand is driven along between them, so the ridges grow long and straight along the overall wind. A single steady wind builds ridges across it.",
+    "set": [
+     "seif",
+     "form",
+     "transverse"
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Turn the Wind direction to 110° or more and watch the ridges swing with it.",
+    "hints": [
+     "Wind direction is the Direction on the first Dunes node."
+    ],
+    "check": [
+     "seif",
+     "direction",
+     110,
+     null
+    ],
+    "solution": 110
+   }
+  ]
+ }
+}

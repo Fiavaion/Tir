@@ -292,6 +292,7 @@ pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
             ("form", e("transverse")),
             ("seed", ParamValue::Int(5)),
             ("variation", f(0.3)),
+            ("supply", f(6.0)),
         ],
         "Small crescent ridges climb the backs of the big ones.",
     );
@@ -319,7 +320,7 @@ pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
     b.wire(floor, 0, sum2, 1, "");
     let settle = b.add(
         "thermal_erode",
-        &[("angle", f(31.0)), ("age", f(4000.0)), ("rate", f(1.0))],
+        &[("angle", f(33.0)), ("age", f(300.0)), ("rate", f(1.0))],
         "Where a small dune sits on a big one's slip face the two slopes add up; Thermal Erode lets that sand avalanche back to the angle it rests at.",
     );
     b.wire(sum2, 0, settle, 0, "");
