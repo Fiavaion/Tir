@@ -354,6 +354,8 @@ pub struct Session<'a> {
     bind_groups: HashMap<(String, Vec<u8>, Vec<u64>), wgpu::BindGroup>,
     /// The first wgpu error raised by the session's work, reported by [`Session::read`].
     error: Option<anyhow::Error>,
+    /// The session's newest submission still on the GPU. See [`Session::flush`].
+    in_flight: Option<wgpu::SubmissionIndex>,
 }
 
 /// A GPU storage buffer of f32 (or packed vec2/vec4) elements.
@@ -373,6 +375,7 @@ impl<'a> Session<'a> {
             encoder: Some(gpu.device.create_command_encoder(&Default::default())),
             dispatches: 0,
             bind_groups: HashMap::new(),
+            in_flight: None,
         }
     }
 
@@ -505,13 +508,25 @@ impl<'a> Session<'a> {
             .write_buffer(&buf.buffer, 0, bytemuck::cast_slice(data));
     }
 
+    /// Submit the work recorded so far, then wait for the submission before it: at most two
+    /// of the session's command buffers are on the GPU at once. Without the wait a long
+    /// simulation records far ahead of the GPU, every submission still on it holds a command
+    /// encoder of its own, and wgpu keeps every encoder it ever needed at once, with the
+    /// driver memory it grew (about 18 MB each on an NVIDIA card under Vulkan). Cancelled cooks
+    /// leave their submissions queued, so a run of quick edits piled them up and the app's
+    /// memory grew for good by hundreds of MB.
     fn flush(&mut self) {
         let enc = self.encoder.take().expect("session finished");
         let gpu = self.gpu;
-        let ((), err) = gpu.scoped(|| {
-            gpu.queue.submit([enc.finish()]);
-        });
+        let (index, err) = gpu.scoped(|| gpu.queue.submit([enc.finish()]));
         self.note(err);
+        if let Some(previous) = self.in_flight.replace(index) {
+            // A lost device fails the wait; `read` says so.
+            let _ = gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(previous),
+                timeout: None,
+            });
+        }
         self.encoder = Some(self.gpu.device.create_command_encoder(&Default::default()));
     }
 
@@ -671,6 +686,58 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(
             gpu.run_2d("double", DOUBLE, 20, 10, &params, &[&inp], 1)
                 .is_err()
+        );
+    }
+
+    /// A long session never gets far ahead of the GPU: its submissions wait for the one
+    /// before, so wgpu keeps few command encoders. Each encoder it ever needed at once stays
+    /// (with the driver memory behind it, ~18 MB under Vulkan on an NVIDIA card): unbounded,
+    /// a slow kernel run 3000 times left one per queued submission, and the soak grew by 1 GB.
+    #[test]
+    fn a_long_session_keeps_few_submissions_in_flight() {
+        // A device of its own, so other tests' encoders are not counted.
+        let Some(gpu) = test_support::own_gpu() else {
+            eprintln!("no GPU; skipping");
+            return;
+        };
+        // Slow on purpose: recording outpaces the GPU, as a big simulation's does.
+        const SLOW: &str = r#"
+struct P { w: u32, h: u32, _a: u32, _b: u32 }
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var<storage, read> inp: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(16, 16, 1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= p.w || id.y >= p.h) { return; }
+    let i = id.y * p.w + id.x;
+    var v = inp[i];
+    for (var k = 0u; k < 256u; k++) { v = fract(v * 1.0001 + 0.37); }
+    out[i] = v;
+}
+"#;
+        let n = 1024u32;
+        let params = [n, n, 0, 0].map(u32::to_le_bytes).concat();
+        let encoders = || {
+            gpu.device
+                .get_internal_counters()
+                .hal
+                .command_encoders
+                .read()
+        };
+        let before = encoders();
+        let mut s = Session::new(&gpu);
+        let mut a = s.buffer(&vec![0.5; (n * n) as usize]);
+        let mut b = s.zeros((n * n) as usize);
+        for _ in 0..3000 {
+            s.dispatch("slow", SLOW, n, n, &params, &[&a, &b]);
+            std::mem::swap(&mut a, &mut b);
+        }
+        let out = s.read(&a).expect("the session ran");
+        assert_eq!(out.len(), (n * n) as usize);
+        let grown = encoders() - before;
+        assert!(
+            grown <= 3,
+            "{grown} more command encoders kept after one session"
         );
     }
 }

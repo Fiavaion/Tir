@@ -343,6 +343,8 @@ struct Driver {
     scene: &'static str,
     /// When the cook last finished or nothing was waiting on it.
     settled_at: Instant,
+    /// The last frame's submission, waited for after the next one (as presenting does).
+    last_frame: Option<wgpu::SubmissionIndex>,
 }
 
 impl Driver {
@@ -377,6 +379,19 @@ impl Driver {
             }
         }
         out.textures_delta.clear();
+        // eframe submits each frame's painting (with the texture uploads queued above) and
+        // presents it; presenting waits while the frame before last is still on the GPU (wgpu's
+        // default frame latency of 2), so a busy GPU slows the window rather than letting its
+        // frames queue up. Without that wait here, frames piled up behind long cooks, each
+        // holding a command encoder that wgpu then keeps (with its driver memory) for good, and
+        // the soak measured a growth the app does not have.
+        let submitted = self.rs.queue.submit([]);
+        if let Some(before) = self.last_frame.replace(submitted) {
+            let _ = self.rs.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(before),
+                timeout: None,
+            });
+        }
         let _ = self.rs.device.poll(wgpu::PollType::Poll);
         if self.app.viewport.requested_rev != requested {
             self.report.cooks_requested += 1;
@@ -675,6 +690,7 @@ pub(crate) fn run(plan: &Plan) -> Option<Report> {
         report: Report::default(),
         scene: SCENES[0],
         settled_at: Instant::now(),
+        last_frame: None,
     };
     // Standard mode: the graph, its thumbnails and the node panel are all on screen.
     d.app.core.mode = Mode::Standard;

@@ -17,6 +17,10 @@ bytemuck.workspace = true
 anyhow.workspace = true
 tir-kernels.workspace = true
 
+# wgpu's object counters, for a test that counts the command encoders it keeps.
+[dev-dependencies]
+wgpu = { workspace = true, features = ["counters"] }
+
 # Windows: Direct3D 12 first, Vulkan as a fallback (the workspace default only names Metal).
 [target.'cfg(windows)'.dependencies]
 wgpu = { workspace = true, features = ["dx12", "vulkan"] }
