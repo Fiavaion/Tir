@@ -276,7 +276,7 @@ pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
             ("wavelength", f(1500.0)),
             ("height", f(110.0)),
             ("direction", f(60.0)),
-            ("sinuosity", f(0.5)),
+            ("wind_spread", f(30.0)),
             ("form", e("transverse")),
             ("seed", ParamValue::Int(2)),
         ],
@@ -285,15 +285,15 @@ pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
     let small = b.add_below(
         "dunes",
         &[
-            ("wavelength", f(320.0)),
-            ("height", f(18.0)),
+            ("wavelength", f(400.0)),
+            ("height", f(8.0)),
             ("direction", f(70.0)),
-            ("sinuosity", f(0.6)),
-            ("form", e("barchan")),
+            ("wind_spread", f(35.0)),
+            ("form", e("transverse")),
             ("seed", ParamValue::Int(5)),
-            ("variation", f(0.1)),
+            ("variation", f(0.3)),
         ],
-        "Small crescent dunes climb the backs of the big ones.",
+        "Small crescent ridges climb the backs of the big ones.",
     );
     let soften = b.add(
         "blur",

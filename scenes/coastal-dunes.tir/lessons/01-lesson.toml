@@ -2,34 +2,35 @@ title = "Coastal Dunes: wind, sand and grass"
 
 [[steps]]
 kind = "predict"
-prompt = "Thermal Erode lets loose sand slide until it rests at a stable angle. What will happen if you bypass it?"
+prompt = "The sea wind blows sand inland, up the gentle backs of the dunes and over their crests, where it slides down the steep slip faces. If the wind blew the other way, out to sea, which way would the steep faces turn?"
 options = [
-    "The dune faces become sharper and steeper than dry sand can stand",
-    "The dunes flatten out",
-    "The sea comes in",
+    "Towards the sea, the side the wind blows towards",
+    "Towards the land, the side the wind comes from",
+    "They would not change",
 ]
 answer = 0
-explain = "Dry sand cannot stand steeper than about 32–34°, its angle of repose. Steeper slopes slump, so real dune faces are never steeper than that."
+explain = "Sand avalanches down the side the wind blows towards, so the slip faces always point downwind. Dunes are a record of the wind."
 
 [steps.action]
-op = "set_bypass"
-node = 10
-old = false
-new = true
+op = "set_param"
+node = 6
+name = "direction"
+old = 90
+new = 270.0
 
 [[steps]]
 kind = "modify"
-prompt = "The sea wind blows sand off the beach and marram grass traps it, so the dunes keep growing. Make them taller: Dune height 50 m or more."
+prompt = "The sea wind blows sand off the beach and marram grass traps it, so the dunes keep growing. Make them taller: Dune height 25 m or more."
 hints = [
-    "Dune height is the Height on the Ridged Noise node.",
+    "Dune height is the Height on the Dunes node.",
 ]
 
 [steps.check]
 node = 6
 param = "height"
-min = 50.0
+min = 25.0
 
 [steps.solution]
 node = 6
 param = "height"
-value = 52.0
+value = 28.0

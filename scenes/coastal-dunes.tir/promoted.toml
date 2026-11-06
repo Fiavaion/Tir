@@ -11,22 +11,22 @@ help = "Try another version of this landscape with the same settings."
 node = 6
 param = "height"
 label = "Dune height"
-min = 5.0
-max = 60.0
+min = 4.0
+max = 40.0
 unit = "Metres"
-help = "Height of the dune ridges."
+help = "About how high the blown dunes grow."
 
 [[sliders]]
 node = 6
-param = "scale"
+param = "wavelength"
 label = "Dune spacing"
-min = 150.0
-max = 900.0
+min = 80.0
+max = 600.0
 unit = "Metres"
-help = "Distance between the dune ridges."
+help = "About how far apart the dune crests grow."
 
 [[sliders]]
-node = 8
+node = 7
 param = "max"
 label = "Dune belt"
 min = 5.0
@@ -35,7 +35,7 @@ unit = "Metres"
 help = "Dunes grow on ground up to this height above the sea."
 
 [[sliders]]
-node = 10
+node = 9
 param = "angle"
 label = "Sand slope"
 min = 25.0

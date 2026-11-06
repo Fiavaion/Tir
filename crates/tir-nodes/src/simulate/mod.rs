@@ -4,6 +4,7 @@
 //! (PRD §5.4); their data maps carry absolute quantities through fixed scales ([`maps`]). All
 //! are flagged `approximate`: a grid only converges on the continuous result.
 
+pub mod aeolian;
 pub mod flow;
 pub mod fluvial;
 pub mod hydraulic;
@@ -16,6 +17,7 @@ pub mod thermal;
 use tir_core::{CookCtx, Registry};
 
 pub fn register(r: &mut Registry) {
+    r.register(aeolian::Dunes);
     r.register(thermal::ThermalErode);
     r.register(hydraulic::HydraulicErode);
     r.register(flow::FillSinks);

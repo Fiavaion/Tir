@@ -10,7 +10,7 @@ pos = [40.0, 100.0]
 wavelength = 1700
 height = 260
 direction = 0
-sinuosity = 0.5
+wind_spread = 30
 form = "star"
 seed = 6
 
@@ -20,10 +20,10 @@ type = "dunes"
 pos = [40.0, 320.0]
 
 [nodes.params]
-wavelength = 280
-height = 10
+wavelength = 420
+height = 12
 direction = 120
-sinuosity = 0.6
+wind_spread = 35
 form = "transverse"
 seed = 2
 
