@@ -104,6 +104,10 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
     let refusal = crate::tool_ui::refusal(core, node);
     let locked = refusal.is_some();
     let painted = !strokes_of(&core.project.graph, node).is_empty();
+    // A question asked of another layer is not this one's.
+    if state.confirm_clear.is_some_and(|c| c != node) {
+        state.confirm_clear = None;
+    }
     let shift = ui.input(|i| i.modifiers.shift);
     let now = state.tool_now(shift);
     let mut brush = brush_settings(core, node);
@@ -137,7 +141,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
             .clicked()
         {
             core.tool_put_away = Some(node);
-            state.confirm_clear = false;
+            state.confirm_clear = None;
             core.status = STOPPED_PAINTING.into();
         }
     });
@@ -178,14 +182,14 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
         set_brush_settings(core, node, brush);
     }
     ui.horizontal(|ui| {
-        if state.confirm_clear {
+        if state.confirm_clear == Some(node) {
             ui.label("Wipe everything painted on this layer?");
             if ui.button("Clear").clicked() {
-                state.confirm_clear = false;
+                state.confirm_clear = None;
                 clear_strokes(core, node);
             }
             if ui.button("Keep").clicked() {
-                state.confirm_clear = false;
+                state.confirm_clear = None;
             }
         } else if ui
             .add_enabled(!locked && painted, egui::Button::new("Clear…"))
@@ -195,7 +199,7 @@ pub(crate) fn toolbar(ui: &mut egui::Ui, state: &mut PaintState, core: &mut Core
             .on_disabled_hover_text(refusal.unwrap_or("Nothing is painted yet."))
             .clicked()
         {
-            state.confirm_clear = true;
+            state.confirm_clear = Some(node);
         }
     });
     ui.label(

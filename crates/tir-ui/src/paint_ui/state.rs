@@ -78,8 +78,9 @@ pub(crate) struct PaintState {
     pub(super) swallow: bool,
     /// The project load this state belongs to (`Core::load_count`).
     pub(super) load: u64,
-    /// The toolbar's Clear was pressed once: it asks before wiping the layer.
-    pub confirm_clear: bool,
+    /// The layer whose toolbar Clear was pressed once: it asks before wiping that layer, and
+    /// only on that layer's toolbar.
+    pub confirm_clear: Option<NodeId>,
 }
 
 impl Default for PaintState {
@@ -93,7 +94,7 @@ impl Default for PaintState {
             hover: None,
             swallow: false,
             load: 0,
-            confirm_clear: false,
+            confirm_clear: None,
         }
     }
 }
@@ -248,7 +249,7 @@ impl PaintState {
         // Esc with no stroke under way puts the brush away (choose Paint again to carry on).
         if escape && !self.swallow && !resp.ctx.text_edit_focused() {
             core.tool_put_away = Some(node);
-            self.confirm_clear = false;
+            self.confirm_clear = None;
             core.status = STOPPED_PAINTING.into();
             return out;
         }
