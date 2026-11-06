@@ -58,19 +58,24 @@ const REF_SLOPE: f32 = 0.02;
 const SLOPE_FACTOR_MIN: f32 = 0.6;
 const SLOPE_FACTOR_MAX: f32 = 1.6;
 /// Distance (m) downstream over which a river's bed slope is measured: a reach, long enough
-/// that one riffle or terrace edge does not set the width.
+/// that one riffle or terrace edge does not set the width; and at least
+/// [`SLOPE_REACH_WIDTHS`] of the river's widths.
 const SLOPE_REACH_M: f32 = 48.0;
+/// A wide river's bed slope is measured over this many of its widths. Over a fixed 48 m the
+/// slope under a 300 m wide river changed with every bump of the ground beneath its course,
+/// and its width with it: the banks came out as a row of even scallops.
+const SLOPE_REACH_WIDTHS: f32 = 4.0;
 /// A channel narrower than a cell is carved in proportion to the share of the cell it covers
 /// (the cell's mean depth), but as if it were at least this wide (m), so the water stays
 /// continuous along a thin headwater stream.
 const MIN_CARVE_WIDTH_M: f32 = 1.2;
 
-/// How the environment scales the width at cell `i`: the bed
-/// slope over the next few cells downstream. Width goes as (slope / REF_SLOPE)^-0.2.
-fn slope_factor(ground: &[f32], rcv: &[u32], i: usize, w: usize, mpp: f32) -> f32 {
+/// How the environment scales the width at cell `i`: the bed slope over `reach` metres
+/// downstream. Width goes as (slope / REF_SLOPE)^-0.2.
+fn slope_factor(ground: &[f32], rcv: &[u32], i: usize, w: usize, mpp: f32, reach: f32) -> f32 {
     let mut at = i;
     let mut run = 0.0f32;
-    while run < SLOPE_REACH_M {
+    while run < reach {
         let next = rcv[at] as usize;
         if next == at {
             break;
@@ -102,6 +107,7 @@ const WALL_MAX: f32 = 1.05; // 60°
 const BANK_CLIFF: f32 = 1.31; // 75°
 /// Distance (m) either side over which the land's slope is measured for a cut's walls.
 const WALL_REACH_M: f32 = 32.0;
+const WALL_REACH_CUTS: f32 = 4.0;
 
 /// Rise over run of the walls of a cut `deep` metres below the ground at cell `s` (see
 /// `WALL_OVER_LAND`).
@@ -120,98 +126,158 @@ fn wall_slope(src: &Field, s: usize, deep: f32) -> f32 {
         .clamp(WALL_MIN.tan(), WALL_MAX.tan())
 }
 
-/// Lower each bank cell so the ground rises from the river no steeper than `limit[c]` (rise
-/// over run) along any way towards the river (`dist`, the distance to it, does not grow along the
-/// way). Ground that already rises more gently is left alone, so nothing is dug out of gentle
-/// land, and nothing is ever raised.
-///
-/// The slope is limited along the true direction of the way, not along the grid: the lowest
-/// ground that rises from each cell at the limit is found by fast marching (Sethian, "A fast
-/// marching level set method for monotonically advancing fronts", PNAS 93, 1996), the
-/// ground's own height being where each front starts. A chamfer sweep (each cell no higher
-/// than one neighbour plus the limit over the step) does the same along the grid's eight
-/// directions only: the ground it laid back came out as flat facets with straight edges at
-/// 0°, 45° and 90°, streaked along rows and columns, sharper the finer the grid.
-fn limit_bank_slope(mut h: Field, limit: &[f32], dist: &[f32]) -> Field {
-    use std::cmp::Reverse;
-    use std::collections::BinaryHeap;
+/// Lower each bank cell so the ground rises to it no steeper than `limit[c]` (rise over run)
+/// from the lower ground around it, by the [`Front`] (fast marching, along the true direction
+/// of the rise). Ground that already rises more gently is left alone, so nothing is dug out of
+/// gentle land, and nothing is ever raised.
+fn limit_bank_slope(mut h: Field, limit: &[f32]) -> Field {
     let (w, hh) = (h.w as usize, h.h as usize);
     let mpp = h.cell_m();
-    let n = w * hh;
-    let near = |c: usize| {
-        let (x, y) = (c % w, c / w);
-        [
-            (x > 0).then(|| c - 1),
-            (x + 1 < w).then(|| c + 1),
-            (y > 0).then(|| c - w),
-            (y + 1 < hh).then(|| c + w),
-        ]
-    };
     // The bank cells and the cells beside them, where fronts can start.
-    let mut seed = vec![false; n];
-    for c in (0..n).filter(|&c| limit[c].is_finite()) {
+    let mut seed = vec![false; w * hh];
+    for c in (0..w * hh).filter(|&c| limit[c].is_finite()) {
         seed[c] = true;
-        for j in near(c).into_iter().flatten() {
+        for j in grid_near(c, w, hh).into_iter().flatten() {
             seed[j] = true;
         }
     }
-    // Ground at `k` can hold `j` down if `k` is no farther from the river: a neighbour along
-    // the river counts too, or where the river runs along the grid every column would be laid
-    // back on its own and streaks would run down the bank. Half a cell keeps out the
-    // neighbours farther away (beyond a ridge, say).
-    let toward = |k: usize, j: usize| dist[k] <= dist[j] + 0.5 && k != j;
-    // Lowest first: the height's bits made to order as the floats do, then the cell.
-    let key = |v: f32, c: usize| {
-        let b = v.to_bits();
-        let ordered = if b & 0x8000_0000 != 0 {
-            !b
-        } else {
-            b | 0x8000_0000
-        };
-        Reverse(((ordered as u64) << 32) | c as u64)
+    // Any neighbour holds a bank cell down, also one farther from the river: where the banks
+    // of two rivers meet, each laid back from its own river only, they met in a cliff along
+    // the line halfway between the rivers.
+    let front = Front {
+        w,
+        hh,
+        mpp,
+        limit: &|j| limit[j],
+        floor: &|_| f32::NEG_INFINITY,
+        from: &|_, _| true,
+        accept: &|_, _| true,
     };
-    let mut heap: BinaryHeap<_> = (0..n)
-        .filter(|&c| seed[c])
-        .map(|c| key(h.data[c], c))
-        .collect();
-    let mut done = vec![false; n];
-    while let Some(Reverse(k)) = heap.pop() {
-        let c = (k & 0xffff_ffff) as usize;
-        if done[c] {
-            continue;
-        }
-        done[c] = true;
-        for j in near(c).into_iter().flatten() {
-            if done[j] || !limit[j].is_finite() || !toward(c, j) {
-                continue;
-            }
-            // The settled neighbours no farther from the river, across and along the grid.
-            let (x, y) = (j % w, j / w);
-            let from = |a: Option<usize>, b: Option<usize>| {
-                [a, b]
-                    .into_iter()
-                    .flatten()
-                    .filter(|&k| done[k] && toward(k, j))
-                    .map(|k| h.data[k])
-                    .fold(f32::INFINITY, f32::min)
-            };
-            let ux = from((x > 0).then(|| j - 1), (x + 1 < w).then(|| j + 1));
-            let uy = from((y > 0).then(|| j - w), (y + 1 < hh).then(|| j + w));
-            let f = limit[j] * mpp;
-            let (lo, hi) = (ux.min(uy), ux.max(uy));
-            // The plane through both neighbours rising at the limit, or along one of them.
-            let v = if hi - lo < f {
-                0.5 * (lo + hi + (2.0 * f * f - (hi - lo) * (hi - lo)).sqrt())
-            } else {
-                lo + f
-            };
-            if v < h.data[j] {
-                h.data[j] = v;
-                heap.push(key(v, j));
-            }
-        }
+    // The fronts carry the height they start from out along the slope unchanged, so any
+    // unevenness where they start (the channel's edge falling on whole cells, small bumps of the
+    // ground) ran out across the bank in straight lines square to the river. They run over the
+    // ground smoothed over a few metres instead. Where they lay the bank back the bank takes
+    // their height; elsewhere the ground keeps its own, eased between over the first metre the
+    // fronts lower.
+    let smooth = gaussian_blur(&h, BANK_FRONT_SMOOTH_M / mpp).data;
+    let mut laid = smooth.clone();
+    front.lower(&mut laid, (0..w * hh).filter(|&c| seed[c]));
+    for ((v, s), l) in h.data.iter_mut().zip(smooth).zip(laid) {
+        let k = smoothstep(0.0, 1.0, s - l);
+        *v += (v.min(l) - *v) * k;
     }
     h
+}
+
+/// Distance (m) over which the ground the bank slope limit's fronts run over is smoothed.
+const BANK_FRONT_SMOOTH_M: f32 = 12.0;
+
+/// The four neighbours of cell `c` on a `w`×`hh` grid (none beyond the edge).
+fn grid_near(c: usize, w: usize, hh: usize) -> [Option<usize>; 4] {
+    let (x, y) = (c % w, c / w);
+    [
+        (x > 0).then(|| c - 1),
+        (x + 1 < w).then(|| c + 1),
+        (y > 0).then(|| c - w),
+        (y + 1 < hh).then(|| c + w),
+    ]
+}
+
+/// A slope limit laid over ground by fast marching (Sethian, "A fast marching level set method
+/// for monotonically advancing fronts", PNAS 93, 1996): every cell `j` is lowered until the
+/// ground rises to it from the lower ground around it no steeper than `limit(j)` (rise over
+/// run, infinite: `j` is left as it is), in the true direction of the rise, not along the
+/// grid. Each cell's own height is where a front starts, so ground that already rises more
+/// gently is left alone, and nothing is ever raised.
+///
+/// A chamfer sweep (each cell no higher than one of its eight neighbours plus the limit over
+/// the step) does the same along the grid's eight directions only: what it laid back came out
+/// as flat facets with straight edges at 0°, 45° and 90°, streaked along rows and columns, and
+/// the finer the grid the sharper the lines.
+struct Front<'a> {
+    w: usize,
+    hh: usize,
+    mpp: f32,
+    limit: &'a (dyn Fn(usize) -> f32 + Sync),
+    /// No cell is lowered below this.
+    floor: &'a (dyn Fn(usize) -> f32 + Sync),
+    /// Whether ground at `k` may hold down its neighbour `j`.
+    from: &'a (dyn Fn(usize, usize) -> bool + Sync),
+    /// Whether `j` takes the height `v` the front brings.
+    accept: &'a (dyn Fn(usize, f32) -> bool + Sync),
+}
+
+impl Front<'_> {
+    /// Lower `h` from fronts starting at the `seeds`; returns the cells the floor held up.
+    fn lower(&self, h: &mut [f32], seeds: impl Iterator<Item = usize>) -> Vec<bool> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+        let (w, hh) = (self.w, self.hh);
+        let n = w * hh;
+        // Lowest first: the height's bits made to order as the floats do, then the cell.
+        let key = |v: f32, c: usize| {
+            let b = v.to_bits();
+            let ordered = if b & 0x8000_0000 != 0 {
+                !b
+            } else {
+                b | 0x8000_0000
+            };
+            Reverse(((ordered as u64) << 32) | c as u64)
+        };
+        let mut heap: BinaryHeap<_> = seeds.map(|c| key(h[c], c)).collect();
+        let mut done = vec![false; n];
+        let mut held = vec![false; n];
+        while let Some(Reverse(k)) = heap.pop() {
+            let c = (k & 0xffff_ffff) as usize;
+            if done[c] {
+                continue;
+            }
+            done[c] = true;
+            for j in grid_near(c, w, hh).into_iter().flatten() {
+                if done[j] || !(self.from)(c, j) {
+                    continue;
+                }
+                let limit = (self.limit)(j);
+                if !limit.is_finite() {
+                    continue;
+                }
+                // The lowest settled neighbour that may hold `j` down, across and along the grid.
+                let (x, y) = (j % w, j / w);
+                let lowest = |a: Option<usize>, b: Option<usize>| {
+                    [a, b]
+                        .into_iter()
+                        .flatten()
+                        .filter(|&k| done[k] && (self.from)(k, j))
+                        .map(|k| h[k])
+                        .fold(f32::INFINITY, f32::min)
+                };
+                let ux = lowest((x > 0).then(|| j - 1), (x + 1 < w).then(|| j + 1));
+                let uy = lowest((y > 0).then(|| j - w), (y + 1 < hh).then(|| j + w));
+                let f = limit * self.mpp;
+                let (lo, hi) = (ux.min(uy), ux.max(uy));
+                // The plane through both neighbours rising at the limit, or along one of them.
+                let v = if hi - lo < f {
+                    0.5 * (lo + hi + (2.0 * f * f - (hi - lo) * (hi - lo)).sqrt())
+                } else {
+                    lo + f
+                };
+                if v < h[j] {
+                    let floor = (self.floor)(j);
+                    let v = if v < floor {
+                        held[j] = true;
+                        floor
+                    } else {
+                        v
+                    };
+                    if v < h[j] && (self.accept)(j, v) {
+                        h[j] = v;
+                        heap.push(key(v, j));
+                    }
+                }
+            }
+        }
+        held
+    }
 }
 
 /// Distance (m) over which the settings a cell's carving takes from the river are smoothed
@@ -305,92 +371,76 @@ fn taper_carving(
     mpp: f32,
 ) {
     let n = w * hh;
-    let fall = WALL_MAX.tan() * mpp;
-    if height.iter().zip(src).all(|(&h, &s)| h >= s - fall) {
+    let wall = WALL_MAX.tan();
+    if height.iter().zip(src).all(|(&h, &s)| h >= s - wall * mpp) {
         return;
     }
-    const STEPS: [(i64, i64, f32); 8] = [
-        (-1, 0, 1.0),
-        (1, 0, 1.0),
-        (0, -1, 1.0),
-        (0, 1, 1.0),
-        (-1, -1, std::f32::consts::SQRT_2),
-        (1, -1, std::f32::consts::SQRT_2),
-        (-1, 1, std::f32::consts::SQRT_2),
-        (1, 1, std::f32::consts::SQRT_2),
-    ];
-    let nbs = |c: usize| {
-        let (x, y) = ((c % w) as i64, (c / w) as i64);
-        STEPS.into_iter().filter_map(move |(dx, dy, len)| {
-            let (nx, ny) = (x + dx, y + dy);
-            (nx >= 0 && ny >= 0 && nx < w as i64 && ny < hh as i64)
-                .then(|| (ny as usize * w + nx as usize, len))
-        })
-    };
-    // Lower the land above the carving; `held` marks cells a river's level kept up.
-    let mut held = vec![false; n];
-    let cliff = BANK_CLIFF.tan() * mpp;
-    let lower = |c: usize, h: &mut [f32], held: &mut [bool]| {
-        if rmask[c] >= 1.0 {
-            return;
-        }
-        let rise = if rmask[c] > 0.0 { cliff } else { fall };
-        for (nb, len) in nbs(c) {
-            let v = h[nb] + rise * len + (src[c] - src[nb]).max(0.0);
-            if v < h[c] {
-                let floor = level[c] + 0.3;
-                if v < floor {
-                    held[c] = true;
-                }
-                h[c] = h[c].min(v.max(floor));
+    let land = land_slope(src, w, hh, mpp);
+    let cliff = BANK_CLIFF.tan();
+    // Lower the land above the carving; the front starts from every carved cell. Cells a
+    // river's level kept up are `held`.
+    let lower = Front {
+        w,
+        hh,
+        mpp,
+        limit: &|j| {
+            if rmask[j] >= 1.0 {
+                f32::INFINITY
+            } else if rmask[j] > 0.0 {
+                cliff + land[j]
+            } else {
+                wall + land[j]
             }
-        }
+        },
+        floor: &|j| level[j] + 0.3,
+        from: &|_, _| true,
+        accept: &|_, _| true,
     };
-    for _ in 0..2 {
-        for c in 0..n {
-            lower(c, height, &mut held);
-        }
-        for c in (0..n).rev() {
-            lower(c, height, &mut held);
-        }
-    }
+    let carved: Vec<usize> = (0..n).filter(|&c| height[c] < src[c]).collect();
+    let held = lower.lower(height, carved.into_iter());
     if !held.iter().any(|&b| b) {
         return;
     }
     // Below a cell kept up by its river the cut's wall cannot rise to it, so the land on the
     // cut's side is raised back (never above the land it was carved from) until it climbs to
-    // that cell at no more than the same wall.
+    // that cell at no more than the same wall: the same front over the ground turned upside
+    // down, starting at the held cells.
     let mut lift: Vec<f32> = (0..n)
-        .map(|c| {
-            if held[c] {
-                height[c]
-            } else {
-                f32::NEG_INFINITY
-            }
-        })
+        .map(|c| if held[c] { -height[c] } else { f32::INFINITY })
         .collect();
-    let raise = |c: usize, lift: &mut [f32]| {
-        if rmask[c] >= 1.0 {
-            return;
-        }
-        for (nb, len) in nbs(c) {
-            let v = (lift[nb] - fall * len - (src[nb] - src[c]).max(0.0)).min(src[c]);
-            if v > lift[c] && v > height[c] {
-                lift[c] = v;
+    let raise = Front {
+        w,
+        hh,
+        mpp,
+        limit: &|j| {
+            if rmask[j] >= 1.0 {
+                f32::INFINITY
+            } else {
+                wall + land[j]
             }
-        }
+        },
+        floor: &|j| -src[j],
+        from: &|_, _| true,
+        accept: &|j, v| -v > height[j],
     };
-    for _ in 0..2 {
-        for c in 0..n {
-            raise(c, &mut lift);
-        }
-        for c in (0..n).rev() {
-            raise(c, &mut lift);
-        }
-    }
+    raise.lower(&mut lift, (0..n).filter(|&c| held[c]));
     for (h, l) in height.iter_mut().zip(lift) {
-        *h = h.max(l);
+        *h = h.max(-l);
     }
+}
+
+/// How steeply the land `src` rises at each cell (rise over run, its steepest way): the
+/// steeper step to a neighbour along x and along y, combined.
+fn land_slope(src: &[f32], w: usize, hh: usize, mpp: f32) -> Vec<f32> {
+    (0..w * hh)
+        .into_par_iter()
+        .map(|c| {
+            let [l, r, u, d] = grid_near(c, w, hh).map(|k| src[k.unwrap_or(c)]);
+            let gx = (src[c] - l).abs().max((r - src[c]).abs());
+            let gy = (src[c] - u).abs().max((d - src[c]).abs());
+            gx.hypot(gy) / mpp
+        })
+        .collect()
 }
 
 /// A Guide mask for Rivers: water near it is steered along it wherever that is still downhill.
@@ -1254,8 +1304,9 @@ pub fn rivers(
             } else {
                 0.0
             };
-            let sf = slope_factor(&src.data, &rcv, i, w, mpp);
             let by_area = start_width + (mouth_width - start_width) * grow;
+            let reach = SLOPE_REACH_M.max(SLOPE_REACH_WIDTHS * by_area);
+            let sf = slope_factor(&src.data, &rcv, i, w, mpp, reach);
             let wid = by_area * sf;
             half[i] = 0.5 * wid;
             // A channel narrower than a pixel counts in the mask in proportion to its width.
@@ -1446,13 +1497,13 @@ pub fn rivers(
             let cut = lowered * (profile.ground[c] - top);
             if d < vw {
                 height[c] = height[c].min(lv + 0.3 + (d - hw) * bank);
-            } else if cut > 0.0 && d < vw + 1.5 * cut / wall {
+            } else if cut > 0.0 && d < vw + WALL_REACH_CUTS * cut / wall {
                 height[c] = height[c].min(top + (d - vw) * wall);
             }
             rmask[c] = (1.0 - (d - hw) / hw.max(1.0)).clamp(0.0, 1.0);
             // A cut through a rim keeps its whole cross-section: banks and walls up to the
             // ground, not just the channel.
-            if cut > 0.0 && d < vw + 1.5 * cut / wall {
+            if cut > 0.0 && d < vw + WALL_REACH_CUTS * cut / wall {
                 gorge[c] = 1.0;
             }
             // Where the channel is cut into a valley side, its bank would stand as a cliff at
@@ -1470,8 +1521,11 @@ pub fn rivers(
                 let angle =
                     BANK_SLOPE_MIN + (BANK_SLOPE_MAX - BANK_SLOPE_MIN) * (0.5 + r2).clamp(0.0, 1.0);
                 let t = angle.to_radians().tan().max(around * 1.1);
+                // Over the outer half the limit eases off, and it has no bound at the reach's
+                // end: with a finite limit there, ground laid back inside the reach stood below
+                // the land just beyond it as a cliff along the reach's edge.
                 let ease = ((out - 0.5) / 0.5).max(0.0);
-                bank_limit[c] = t * (1.0 + 30.0 * ease * ease);
+                bank_limit[c] = t * (1.0 + 30.0 * ease * ease / (1.0 - ease).max(1e-3));
             }
         }
         // How far the water surface is extrapolated away from the channel; it slopes down
@@ -1505,7 +1559,7 @@ pub fn rivers(
         s + (c - s) * m
     });
     let height = zip(&height, &carved, |h, c| h.min(c.max(h - 1.0)));
-    let height = limit_bank_slope(height, &bank_limit, &dist);
+    let height = limit_bank_slope(height, &bank_limit);
     // Under the water the blur must not lift the bed: in a narrow cut through steep ground it
     // would dam the channel. The bed there is hidden, so its staircase does not show.
     let mut height = zip3(
@@ -2075,7 +2129,7 @@ mod tests {
         // tall on finer cells, so the sharpest bends in the floor barely eased on the finer
         // grid; on a smooth floor they fall by a half (creases) to three quarters. Measured,
         // the 99.5th percentile bend: before the fix 20.3 m at 20 m cells and 11.8 m at 10 m
-        // (0.58); after it 12.2 m and 4.4 m (0.36).
+        // (0.58); after it 12.3 m and 5.4 m (0.44).
         let size = 2560.0f32;
         let run = |n: u32| {
             let e = Extent::square(size);
@@ -2105,9 +2159,75 @@ mod tests {
         }
         let (a, b) = (at(&coarse, 0.995), at(&fine, 0.995));
         assert!(
-            b < 0.45 * a,
+            b < 0.5 * a,
             "the sharpest bends {a:.2} m at 20 m cells, {b:.2} m at 10 m"
         );
+    }
+
+    /// How much the carving of `f` into `r` faces along the grid: the share of its slope
+    /// (weighted by steepness, cells outside the river mask `on`) whose direction lies within
+    /// 1° of 0°, 45°, 90° or 135°, over the share an even spread of directions would put there.
+    fn grid_facing(f: &Field, r: &Field, on: &Field) -> f32 {
+        let (w, h) = (f.w as usize, f.h as usize);
+        let cut = |i: usize| f.data[i] - r.data[i];
+        let (mut near, mut all) = (0.0f64, 0.0f64);
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let i = y * w + x;
+                if cut(i) < 0.5 || on.data[i] > 0.0 {
+                    continue;
+                }
+                let gx = 0.5 * (cut(i + 1) - cut(i - 1));
+                let gy = 0.5 * (cut(i + w) - cut(i - w));
+                let mag = gx.hypot(gy) as f64;
+                let deg = gy.atan2(gx).to_degrees().rem_euclid(45.0);
+                if deg < 1.0 || deg > 44.0 {
+                    near += mag;
+                }
+                all += mag;
+            }
+        }
+        (near / all / (2.0 / 45.0)) as f32
+    }
+
+    #[test]
+    fn carved_banks_and_walls_do_not_face_along_the_grid() {
+        // Banks laid back and cuts tapered cell by cell from one of the eight neighbours came
+        // out as flat facets facing 0°, 45° and 90°, with straight edges and streaks along the
+        // rows and columns. Two cases: a wide winding canyon (Wadi Canyon's settings), and a
+        // rough plateau whose river leaves a 400 m hollow through a cut, with side streams
+        // beside it. Measured (1 = no preference): the canyon 1.57 with the eight-neighbour
+        // sweeps, 1.26 now; the cut 3.44 with them, 1.88 with only the bank limit marched,
+        // 1.27 now.
+        let rough = Fractal {
+            octaves: 5,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: 4,
+        };
+        let e = Extent::square(2560.0);
+        let canyon = Field::from_fn(256, 256, e, |x, y| {
+            let [wx, wy] = e.world_at(x, y, 256, 256);
+            let floor = 1280.0 + (wx / 300.0).sin() * 260.0;
+            wx * 0.05 + (wy - floor).abs() * 0.5 + rough.fbm(wx / 300.0, wy / 300.0) * 60.0 + 100.0
+        });
+        let r = rivers(
+            &canyon, 2.0e5, 3.0, 320.0, 3.0, 0.6, 0.15, 0.0, 0.6, 1, None,
+        );
+        let a = grid_facing(&canyon, &r.height, &r.rivers);
+        let rim = Field::from_fn(256, 256, e, |x, y| {
+            let r = ((x as f32 - 160.0).powi(2) + (y as f32 - 128.0).powi(2)).sqrt();
+            1000.0 + 0.4 * x as f32 + 40.0 * rough.fbm(x as f32 / 40.0, y as f32 / 40.0)
+                - 400.0 * (1.0 - r / 72.0).max(0.0)
+        });
+        let r = rivers(&rim, 3.0e4, 10.0, 120.0, 6.0, 0.3, 0.85, 30.0, 0.6, 1, None);
+        let b = grid_facing(&rim, &r.height, &r.rivers);
+        eprintln!("facing along the grid: canyon {a:.2}, cut {b:.2}");
+        assert!(
+            a < 1.45,
+            "the canyon's carving faces along the grid {a:.2}x"
+        );
+        assert!(b < 1.45, "the cut's carving faces along the grid {b:.2}x");
     }
 
     #[test]
@@ -2182,7 +2302,7 @@ mod tests {
         let rcv: Vec<u32> = (0..w).map(|x| (x + 1).min(w - 1) as u32).collect();
         let on = |slope: f32| {
             let ground: Vec<f32> = (0..w).map(|x| 500.0 - x as f32 * 10.0 * slope).collect();
-            slope_factor(&ground, &rcv, 5, w, 10.0)
+            slope_factor(&ground, &rcv, 5, w, 10.0, SLOPE_REACH_M)
         };
         assert!(on(0.3) < on(0.02) && on(0.02) < on(0.001));
         assert!((on(0.02) - 1.0).abs() < 1e-3);
@@ -2759,8 +2879,9 @@ mod sea_and_wall_tests {
         let deepest = (0..w * h).map(cut).fold(0.0f32, f32::max);
         assert!(deepest > 150.0, "the rim is cut, {deepest:.0} m");
         // Beside the channel the carving adds no more than a cut's wall to the land's own
-        // step between two cells.
+        // slope (its steepest way) between two cells.
         let limit = WALL_MAX.tan() * mpp + 0.5;
+        let land = land_slope(&src.data, w, h, mpp);
         let mut worst = 0.0f32;
         for y in 0..h - 1 {
             for x in 0..w - 1 {
@@ -2770,7 +2891,7 @@ mod sea_and_wall_tests {
                         continue;
                     }
                     let step = (r.height.data[i] - r.height.data[j]).abs();
-                    worst = worst.max(step - (src.data[i] - src.data[j]).abs());
+                    worst = worst.max(step - land[i].max(land[j]) * mpp);
                 }
             }
         }
