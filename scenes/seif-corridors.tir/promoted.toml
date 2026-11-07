@@ -33,12 +33,3 @@ min = 600.0
 max = 3500.0
 unit = "Metres"
 help = "Distance between the dune ridges."
-
-[[sliders]]
-node = 2
-param = "height"
-label = "Small dune height"
-min = 0.5
-max = 30.0
-unit = "Metres"
-help = "Height of the small dunes in the corridors."

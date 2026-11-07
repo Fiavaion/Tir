@@ -1,66 +1,56 @@
-//! Dunes: wind-blown sand grown by Werner's cellular slab model (B. T. Werner, "Eolian dunes:
-//! computer simulations and attractor interpretation", Geology 23(12), 1995), as extended to
-//! terrain scale by Paris et al. ("Desertscape Simulation", Computer Graphics Forum 38(7),
-//! 2019). Implemented from the papers.
+//! Dunes: a field of sand dunes built from the shapes real dune fields take, as a pure function
+//! of world position, then settled so no face stands steeper than the angle of repose.
 //!
-//! Sand is a stack of slabs on a grid. Each step the wind picks slabs up from sand that is not
-//! in the lee of a crest, carries each one a hop of a few cells downwind and drops it, with a
-//! better chance on sand than on bare ground and always in a crest's wind shadow (the zone
-//! below a 15° line from the crest). Sand steeper than the angle of repose avalanches down. From
-//! these rules alone the dunes get gentle windward backs, sharp brinks, slip faces at the angle
-//! of repose, crests that fork, end and merge, bare interdune flats, and the form the wind
-//! regime and the sand supply call for: barchans where sand is scarce, transverse ridges where
-//! it is plentiful, linear ridges under two winds and star dunes under winds from all round.
+//! Every dune has the profile wind gives sand (Bagnold 1941; Lancaster 1995, "Geomorphology of
+//! Desert Dunes"): a gentle windward back of about 9°, convex near the top, a sharp brink and a
+//! lee slip face at the angle of repose. What differs between forms is where the brinks run
+//! (Wasson & Hyde 1983; Rubin & Hunter 1987):
 //!
-//! The grid is laid out along the mean wind and anchored to world coordinates, its cell set by
-//! the dune spacing alone, so a preview and a build (any resolution) simulate the same sand and
-//! only sample it differently. It wraps round at its edges (a torus), so there is no seam, and
-//! where a large field of small dunes would need too many cells it repeats a smaller patch.
-//! Every random choice hashes the cell's world index, the step and the seed, and slabs move
-//! as integer counts, so the result is the same on any number of threads.
+//! - Transverse: crest lines across the wind, laid out by a phase field. Low-frequency warps
+//!   make them sinuous and vary their spacing, folded segments make them crescentic (cusps
+//!   pointing downwind), and pairs of phase dislocations end crests and fork them into the
+//!   Y-junctions every real field shows (the pattern defects of Werner & Kocurek 1999,
+//!   "Bedform spacing from defect dynamics", Geology 27). Interdunes are smooth and flat.
+//! - Barchan: separate crescents on bare ground, horns pointing downwind.
+//! - Linear (seif): long sharp ridges along the wind with flat corridors between, the slip face
+//!   swapping sides along the crest, and Y-junctions where ridges merge.
+//! - Star: pyramidal peaks with three to five sharp radiating arms.
+//! - Parabolic: vegetated coastal dunes, U-shaped, with a steep nose downwind and arms trailing
+//!   upwind round a blowout hollow (Hesp 2002, "Foredunes and blowouts", Geomorphology 48).
+//!
+//! The pattern is a function of world coordinates and the seed only, so a preview and a build
+//! at any resolution draw the same dunes, neighbouring tiles join, and the result is the same
+//! on any number of threads. The shapes are drawn, not simulated, so a cook takes moments.
 
+use crate::noise::{Fractal, gradient};
 use crate::shapes::{avalanche, node};
 use crate::util::*;
-use rayon::prelude::*;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::f32::consts::{PI, TAU};
 use tir_core::hash::{hash_u32, hash2};
 use tir_core::{
     CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, ParamValue, Params,
     PinSchema, SliderRename, Unit, Value,
 };
 
-/// Angle of repose of dry sand.
+/// Angle of repose of dry sand: the slip faces.
 pub(crate) const REPOSE_DEG: f32 = 33.0;
-/// Slabs in a full-height dune: the slab is cut thin enough for about this many (and at most
-/// a third of a repose slope's rise over one cell, as in Werner 1995), so small dunes on a
-/// coarse grid are as finely layered as big ones.
-const DUNE_SLABS: f32 = 14.0;
-/// The smallest pile of sand kept as a dune: footprint across, in dune spacings, and height,
-/// metres. Smaller ones are blown away.
-const MIN_PILE_SPACINGS: f32 = 0.15;
-const MIN_PILE_M: f32 = 0.5;
-/// The wind shadow below a crest (Werner 1995).
-const SHADOW_DEG: f32 = 15.0;
-/// Chance a hopping slab stops on sand, and on bare ground (Werner 1995).
-const P_SAND: f32 = 0.6;
-const P_BARE: f32 = 0.4;
-/// Chance per step that a cell of sand out of the wind shadow loses a slab.
-const P_LIFT: f32 = 0.45;
-/// Most hops one slab makes before it settles wherever it is.
-const MAX_HOPS: u32 = 24;
-/// Hop length, in grid cells (Werner 1995).
-const HOP_CELLS: f32 = 5.0;
-/// Most grid cells along either side.
-const MAX_SIDE: usize = 1024;
-/// Steps of wind the sand is shaped by: about three turnovers of a dune's sand.
-const STEPS: u32 = 320;
-/// Steps the wind keeps one direction before it shifts.
-const EPOCH: u32 = 8;
-/// Half the angle between the two winds that build linear dunes (Rubin & Hunter 1987:
-/// ridges lie along the resultant when the winds diverge by more than 90°).
-const LINEAR_HALF_DEG: f32 = 65.0;
-/// Avalanche passes per step; the rest of a slide finishes in the steps after.
-const SLIDES_PER_STEP: u32 = 3;
+/// Mean slope of a windward back (Lancaster 1995: 5–15°).
+const BACK_DEG: f32 = 9.0;
+/// A seif ridge's flanks (Lancaster 1995: 10–20°), so its base is 6–10 times its height; the slip
+/// face, on one side at a time, takes about the top `SEIF_SLIP_SHARE` of the ridge.
+const SEIF_FLANK_DEG: f32 = 14.0;
+const SEIF_SLIP_SHARE: f32 = 0.3;
+/// A star dune arm's flanks: steep near its crest (the side away from the slip face), then the
+/// gentle slope of the dune's mass.
+const STAR_FLANK_DEG: f32 = 26.0;
+const STAR_MASS_DEG: f32 = 13.0;
+/// A parabolic dune's vegetated arms: their flanks.
+const ARM_DEG: f32 = 20.0;
+const ARM_IN_DEG: f32 = 14.0;
+/// Side of the cells (dune spacings) that may each hold one pair of crest-ending defects, for
+/// transverse crests and for linear ridges (whose pairs lie further apart).
+const DEFECT_CELL: f32 = 3.0;
+const DEFECT_CELL_LINEAR: f32 = 6.0;
 
 /// The wind regime and sand supply a dune form stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -69,6 +59,7 @@ enum Form {
     Barchan,
     Linear,
     Star,
+    Parabolic,
 }
 
 impl Form {
@@ -77,30 +68,8 @@ impl Form {
             "barchan" => Form::Barchan,
             "linear" => Form::Linear,
             "star" => Form::Star,
+            "parabolic" => Form::Parabolic,
             _ => Form::Transverse,
-        }
-    }
-
-    /// The directions slip faces face, radians from the mean wind: down each wind of the
-    /// regime.
-    fn lee_sides(self) -> &'static [f32] {
-        const L: f32 = LINEAR_HALF_DEG * std::f32::consts::PI / 180.0;
-        const Q: f32 = std::f32::consts::FRAC_PI_2;
-        match self {
-            Form::Transverse | Form::Barchan => &[0.0],
-            Form::Linear => &[L, -L],
-            Form::Star => &[0.0, Q, 2.0 * Q, 3.0 * Q],
-        }
-    }
-
-    /// Passes of the final smoothing along the mean wind and across it: mostly along the
-    /// crest lines, which lie across the wind for transverse dunes and barchans and along it
-    /// for linear ones; star dunes' arms run every way.
-    fn smoothing(self) -> (usize, usize) {
-        match self {
-            Form::Transverse | Form::Barchan => (0, 6),
-            Form::Linear => (6, 0),
-            Form::Star => (2, 2),
         }
     }
 
@@ -112,580 +81,12 @@ impl Form {
             Form::Barchan => 0.1,
             Form::Linear => 0.2,
             Form::Star => 0.3,
-        }
-    }
-
-    /// Grid cells per dune spacing, and the fewest allowed before the grid repeats a patch
-    /// instead of coarsening. A barchan's horns only form when it is some thirty cells
-    /// across, so isolated dunes need a finer grid than ridges.
-    fn cells_per_spacing(self) -> (f32, f32) {
-        match self {
-            Form::Barchan => (80.0, 56.0),
-            _ => (40.0, 24.0),
-        }
-    }
-
-    /// Steps the wind keeps one direction before it shifts: winds from all round shift often.
-    fn epoch(self) -> u32 {
-        match self {
-            Form::Star => 3,
-            _ => EPOCH,
-        }
-    }
-
-    /// The wind's direction for epoch `e`, radians from the mean wind: `jitter` is a uniform
-    /// −1..1 draw, `spread` the variability in radians.
-    fn wind(self, e: u32, jitter: f32, spread: f32) -> f32 {
-        let j = jitter * spread;
-        match self {
-            Form::Transverse | Form::Barchan => j,
-            Form::Linear => {
-                let side = if e.is_multiple_of(2) { 1.0 } else { -1.0 };
-                side * LINEAR_HALF_DEG.to_radians() + j
-            }
-            Form::Star => (e % 4) as f32 * std::f32::consts::FRAC_PI_2 + j,
+            Form::Parabolic => 0.2,
         }
     }
 }
 
-/// The simulation grid: `na` cells along the mean wind, `nc` across it, of `cell` metres,
-/// cell (0, 0) at world index (`i0`, `j0`) in the wind's frame.
-#[derive(Clone, Copy, Debug)]
-struct Grid {
-    na: usize,
-    nc: usize,
-    cell: f32,
-    i0: i64,
-    j0: i64,
-    /// Unit wind vector (towards) in world axes.
-    wa: (f32, f32),
-}
-
-impl Grid {
-    /// The grid for dunes `spacing` apart over `extent`, with the wind towards `(dx, dy)`,
-    /// `(per, least)` cells per spacing wanted and allowed.
-    fn new(
-        extent: tir_core::Extent,
-        spacing: f32,
-        (dx, dy): (f32, f32),
-        (per, least): (f32, f32),
-    ) -> Grid {
-        let [ox, oy] = extent.origin_m;
-        let [sx, sy] = extent.size_m;
-        let corners = [(ox, oy), (ox + sx, oy), (ox, oy + sy), (ox + sx, oy + sy)];
-        let along = |x: f32, y: f32| x * dx + y * dy;
-        let across = |x: f32, y: f32| -x * dy + y * dx;
-        let span = |f: &dyn Fn(f32, f32) -> f32| {
-            corners
-                .iter()
-                .map(|&(x, y)| f(x, y))
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
-                    (lo.min(v), hi.max(v))
-                })
-        };
-        let (a_lo, a_hi) = span(&along);
-        let (c_lo, c_hi) = span(&across);
-        // `per` cells a spacing where MAX_SIDE allows, never fewer than `least` (past that the
-        // grid repeats a patch instead).
-        let longest = (a_hi - a_lo).max(c_hi - c_lo).max(1e-3);
-        let cell = (spacing / per)
-            .max(longest / MAX_SIDE as f32)
-            .min(spacing / least)
-            .max(1e-3);
-        let i0 = (a_lo / cell).floor() as i64;
-        let j0 = (c_lo / cell).floor() as i64;
-        let side =
-            |hi: f32, i0: i64| (((hi / cell).ceil() as i64 - i0 + 1).max(8) as usize).min(MAX_SIDE);
-        Grid {
-            na: side(a_hi, i0),
-            nc: side(c_hi, j0),
-            cell,
-            i0,
-            j0,
-            wa: (dx, dy),
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.na * self.nc
-    }
-
-    /// A world point in grid cells (continuous, cell centres at integers), not yet wrapped.
-    fn at(&self, x: f32, y: f32) -> (f32, f32) {
-        let (dx, dy) = self.wa;
-        let a = x * dx + y * dy;
-        let c = -x * dy + y * dx;
-        (
-            a / self.cell - self.i0 as f32 - 0.5,
-            c / self.cell - self.j0 as f32 - 0.5,
-        )
-    }
-}
-
-/// The random stream for one `purpose` at one `step`: mixed into every draw of that step.
-#[inline]
-fn stream(seed: u32, step: u32, purpose: u32) -> u32 {
-    seed ^ hash_u32(step.wrapping_mul(0x9e37_79b9) ^ purpose)
-}
-
-/// A uniform 0..1 draw for cell (`i`, `j`) in world index, from stream `s`. The hashes are
-/// nested, not XORed side by side, so no two cells or streams share a sequence.
-#[inline]
-fn draw(g: &Grid, i: usize, j: usize, s: u32) -> f32 {
-    let x = (g.i0 + i as i64) as u32;
-    let y = (g.j0 + j as i64) as u32;
-    let h = hash_u32(hash_u32(hash_u32(s) ^ x).wrapping_add(y));
-    (h >> 8) as f32 / 16_777_216.0
-}
-
-/// The starting sand, in slabs: `supply` of the dune height `h_slabs` deep on average, in
-/// mounds about a dune spacing across (drawn out across the wind for transverse dunes and
-/// along it for linear ones, so the wind has less to reorganise), more or less of it across
-/// the field by `var`.
-#[allow(clippy::too_many_arguments)]
-fn initial_sand(
-    g: &Grid,
-    form: Form,
-    supply: f32,
-    spacing: f32,
-    h_slabs: f32,
-    var: f32,
-    seed: u32,
-) -> Vec<i32> {
-    let bumps = crate::noise::Fractal {
-        octaves: 2,
-        lacunarity: 2.0,
-        gain: 0.4,
-        seed: seed ^ 0x5a4d,
-    };
-    let envelope = crate::noise::Fractal {
-        octaves: 2,
-        lacunarity: 2.0,
-        gain: 0.5,
-        seed: seed ^ 0x77,
-    };
-    // How much more (or less) sand than the form's own supply: patches and mounds grow with it.
-    let more = supply / form.supply();
-    // Bump size along and across the wind, in spacings.
-    let (sa, sc) = match form {
-        Form::Transverse => (0.8, 2.0),
-        Form::Linear => (2.5, 0.8),
-        Form::Barchan => (1.0, 1.0),
-        Form::Star => (0.8, 0.8),
-    };
-    let s = stream(seed, u32::MAX, 7);
-    let mut h = vec![0i32; g.len()];
-    h.par_chunks_mut(g.na).enumerate().for_each(|(j, row)| {
-        let c = ((g.j0 + j as i64) as f32 + 0.5) * g.cell;
-        for (i, v) in row.iter_mut().enumerate() {
-            let a = ((g.i0 + i as i64) as f32 + 0.5) * g.cell;
-            let n = bumps.fbm(a / (spacing * sa), c / (spacing * sc));
-            let e = envelope.fbm(a / (spacing * 5.0), c / (spacing * 5.0));
-            let patchy = (1.0 + 1.6 * var * e).max(0.0);
-            let mean = supply * patchy;
-            let depth = match form {
-                // Scarce sand: patches about a dune high with bare ground between.
-                Form::Barchan => ((n - 0.05) * 4.0).clamp(0.0, 1.2) * patchy * more,
-                // Tall mounds on a thin sheet, for the winds from all round to pull arms out of.
-                Form::Star => mean * 0.15 + ((n - 0.05) * 4.0).clamp(0.0, 1.3) * patchy * more,
-                _ => (mean + 0.6 * n).max(0.0),
-            };
-            *v = (depth * h_slabs + draw(g, i, j, s)).floor() as i32;
-        }
-    });
-    h
-}
-
-/// Which cells lie in the lee of a crest when the wind blows along `theta` (radians in the
-/// grid's frame): those below a line falling at `decay` slabs per cell from any cell upwind.
-/// Swept along straight lines of the wind over the torus, each line twice round so the
-/// shadow cast across the wrap is counted.
-fn shadow(h: &[i32], g: &Grid, theta: f32, decay: f32) -> Vec<bool> {
-    let (ux, uy) = (theta.cos(), theta.sin());
-    // Walk along the major axis (the one nearer the wind); the minor index drifts by `t` per cell.
-    let x_major = ux.abs() >= uy.abs();
-    let (nm, nl) = if x_major { (g.na, g.nc) } else { (g.nc, g.na) };
-    let (t, forward) = if x_major {
-        (uy / ux, ux > 0.0)
-    } else {
-        (ux / uy, uy > 0.0)
-    };
-    let fall = decay * (1.0 + t * t).sqrt();
-    let idx = move |m: usize, l: usize| {
-        if x_major { l * g.na + m } else { m * g.na + l }
-    };
-    // Step `k` along a line: its major index and its minor offset.
-    let major = move |k: usize| {
-        let k = k % nm;
-        if forward { k } else { nm - 1 - k }
-    };
-    let offset = move |k: usize| (k as f32 * t).round() as i64;
-    let mut lines = vec![false; nm * nl];
-    lines.par_chunks_mut(nm).enumerate().for_each(|(l, out)| {
-        let mut s = f32::NEG_INFINITY;
-        let mut prev = f32::NEG_INFINITY;
-        for k in 0..2 * nm {
-            let m = major(k);
-            let li = (l as i64 + offset(k)).rem_euclid(nl as i64) as usize;
-            let here = h[idx(m, li)] as f32;
-            s = s.max(prev) - fall;
-            if k >= nm {
-                out[m] = s > here;
-            }
-            prev = here;
-        }
-    });
-    // Back from (line, major) to cells: on the second lap the cell at major `m` and minor `li`
-    // lies on line `li − offset(k)`.
-    let mut out = vec![false; g.len()];
-    out.par_chunks_mut(g.na).enumerate().for_each(|(j, row)| {
-        for (i, v) in row.iter_mut().enumerate() {
-            let (m, li) = if x_major { (i, j) } else { (j, i) };
-            let k = nm + if forward { m } else { nm - 1 - m };
-            let l = (li as i64 - offset(k)).rem_euclid(nl as i64) as usize;
-            *v = lines[l * nm + m];
-        }
-    });
-    out
-}
-
-/// The indices of the eight neighbours of cell (`i`, `j`) over the torus, at offsets
-/// (1, 0), (−1, 0), (0, 1), (0, −1), (1, 1), (−1, −1), (1, −1), (−1, 1): the first four are
-/// the sides, and the opposite of neighbour `d` is `d ^ 1`.
-#[inline]
-fn ring(g: &Grid, i: usize, j: usize) -> [usize; 8] {
-    let me = j * g.na;
-    let up = if j == 0 { g.nc - 1 } else { j - 1 } * g.na;
-    let dn = if j + 1 == g.nc { 0 } else { j + 1 } * g.na;
-    let l = if i == 0 { g.na - 1 } else { i - 1 };
-    let r = if i + 1 == g.na { 0 } else { i + 1 };
-    [
-        me + r,
-        me + l,
-        dn + i,
-        up + i,
-        dn + r,
-        up + l,
-        up + r,
-        dn + l,
-    ]
-}
-
-/// The working buffers of a run, kept across its steps, and its slab rules.
-struct Work {
-    /// Slabs a cell may stand above a side neighbour, and a diagonal one (×√2, rounded down,
-    /// so a diagonal face stands a little gentler), before it avalanches.
-    repose: i32,
-    repose_diag: i32,
-    /// How far the wind shadow falls per cell, slabs.
-    decay: f32,
-    h: Vec<i32>,
-    next: Vec<i32>,
-    /// Per cell, what an avalanche pass sends: `amount << 3 | direction`, 0 for nothing.
-    send: Vec<i32>,
-    delta: Vec<AtomicI32>,
-}
-
-/// One avalanche pass: every cell standing more than the repose rise above a neighbour sends
-/// sand to its steepest such neighbour (ties broken by a hashed draw, so no direction is
-/// favoured). Every cell reads the same heights and gathers what its neighbours send, so the
-/// pass is order-free. Returns how many cells slid.
-fn slide(w: &mut Work, g: &Grid, seed: u32, pass: u32) -> usize {
-    let h = &w.h;
-    let s = stream(seed, pass, 11);
-    let (repose, repose_diag) = (w.repose, w.repose_diag);
-    let moved: usize = w
-        .send
-        .par_chunks_mut(g.na)
-        .enumerate()
-        .map(|(j, row)| {
-            let mut moved = 0;
-            for (i, out) in row.iter_mut().enumerate() {
-                *out = 0;
-                let c = h[j * g.na + i];
-                if c <= repose {
-                    continue;
-                }
-                let n = ring(g, i, j);
-                let hn = n.map(|q| h[q]);
-                if c - hn.iter().copied().min().unwrap_or(c) <= repose {
-                    continue;
-                }
-                // Steepness in thousandths of a slab per cell, times 8, plus a hashed turn of
-                // the direction index so equal slopes are picked without bias.
-                let mut best = (0i64, 0usize, 0i32);
-                let t = (draw(g, i, j, s) * 8.0) as usize;
-                for (d, &hq) in hn.iter().enumerate() {
-                    let drop = c - hq;
-                    let (limit, per) = if d < 4 {
-                        (repose, 1000)
-                    } else {
-                        (repose_diag, 707)
-                    };
-                    if drop <= limit {
-                        continue;
-                    }
-                    let score = (drop as i64 * per) * 8 + ((d + t) % 8) as i64;
-                    if score > best.0 {
-                        best = (score, d, ((drop - limit + 1) / 2).clamp(1, c));
-                    }
-                }
-                if best.0 > 0 {
-                    *out = best.2 << 3 | best.1 as i32;
-                    moved += 1;
-                }
-            }
-            moved
-        })
-        .sum();
-    if moved == 0 {
-        return 0;
-    }
-    let send = &w.send;
-    w.next
-        .par_chunks_mut(g.na)
-        .enumerate()
-        .for_each(|(j, row)| {
-            for (i, v) in row.iter_mut().enumerate() {
-                let k = j * g.na + i;
-                let mut s = h[k] - (send[k] >> 3);
-                for (d, q) in ring(g, i, j).into_iter().enumerate() {
-                    let o = send[q];
-                    if o != 0 && (o & 7) as usize == d ^ 1 {
-                        s += o >> 3;
-                    }
-                }
-                *v = s;
-            }
-        });
-    std::mem::swap(&mut w.h, &mut w.next);
-    moved
-}
-
-/// One step of wind blowing along `theta` (radians in the grid's frame).
-fn blow(w: &mut Work, g: &Grid, theta: f32, seed: u32, step: u32) {
-    let lee = shadow(&w.h, g, theta, w.decay);
-    // A lift carries as much sand as one of Werner's slabs (a third of a repose rise), so a
-    // field cut into thinner slabs matures in the same number of steps.
-    let lift_slabs = (w.repose / 3).max(1);
-    let (hx, hy) = (HOP_CELLS * theta.cos(), HOP_CELLS * theta.sin());
-    let (na, nc) = (g.na as i64, g.nc as i64);
-    let lift = stream(seed, step, 1);
-    let hops: Vec<[u32; 3]> = (0..MAX_HOPS)
-        .map(|k| [0, 1, 2].map(|q| stream(seed, step, 2 + 3 * k + q)))
-        .collect();
-    let (h, delta) = (&w.h, &w.delta);
-    (0..g.nc).into_par_iter().for_each(|j| {
-        for i in 0..g.na {
-            let k = j * g.na + i;
-            if h[k] <= 0 || lee[k] || draw(g, i, j, lift) >= P_LIFT {
-                continue;
-            }
-            let (mut x, mut y) = (i as i64, j as i64);
-            let mut to = k;
-            'hops: for s in &hops {
-                // Hops land on whole cells; rounding up or down by a hashed draw keeps the
-                // mean hop exactly along the wind, whatever its angle to the grid.
-                let (x0, y0) = (x, y);
-                x += (hx + draw(g, i, j, s[0])).floor() as i64;
-                y += (hy + draw(g, i, j, s[1])).floor() as i64;
-                // A grain carried over a brink falls out of the wind at the first cell of the
-                // lee it crosses, at the top of the slip face (grainfall), so faces build up
-                // to the angle of repose instead of spreading over the whole shadow.
-                let cells = (x - x0).abs().max((y - y0).abs()).max(1);
-                for c in 1..=cells {
-                    let cx = x0 + (x - x0) * c / cells;
-                    let cy = y0 + (y - y0) * c / cells;
-                    to = (cy.rem_euclid(nc) * na + cx.rem_euclid(na)) as usize;
-                    if lee[to] {
-                        break 'hops;
-                    }
-                }
-                let stick = if h[to] > 0 { P_SAND } else { P_BARE };
-                if draw(g, i, j, s[2]) < stick {
-                    break;
-                }
-            }
-            if to != k {
-                let n = h[k].min(lift_slabs);
-                delta[k].fetch_sub(n, Ordering::Relaxed);
-                delta[to].fetch_add(n, Ordering::Relaxed);
-            }
-        }
-    });
-    w.h.par_iter_mut().zip(&w.delta).for_each(|(v, d)| {
-        *v += d.swap(0, Ordering::Relaxed);
-    });
-}
-
-/// Smooth the slabs' lumps away: `passes` of linear diffusion over the torus between
-/// neighbours along the mean wind (`along`) or across it. Smoothing along the crest lines
-/// evens out the slabs without rounding the profile a section across the crest shows, so
-/// brinks and slip faces keep their shape, and what is left of the roughness lies across the
-/// wind, as ripples do. Each edge carries one flux, so no sand is made or lost.
-fn smooth(f: &mut Vec<f32>, g: &Grid, along: bool, passes: usize) {
-    // `ring` order: (1, 0), (−1, 0) are along the wind, (0, 1), (0, −1) across it.
-    let pair = if along { 0..2 } else { 2..4 };
-    let mut next = vec![0.0f32; f.len()];
-    for _ in 0..passes {
-        let cur = &*f;
-        next.par_chunks_mut(g.na).enumerate().for_each(|(j, row)| {
-            for (i, v) in row.iter_mut().enumerate() {
-                let c = cur[j * g.na + i];
-                let n = ring(g, i, j);
-                let s: f32 = n[pair.clone()].iter().map(|&q| cur[q] - c).sum();
-                *v = c + 0.25 * s;
-            }
-        });
-        std::mem::swap(f, &mut next);
-    }
-}
-
-/// Blow away piles of sand too small to be dunes: any patch standing more than `sheet` slabs
-/// high whose footprint is under `min_cells` cells, or which stands less than `min_relief`
-/// slabs above the ground round it, is levelled to that ground. Patches are 8-connected over
-/// the torus, found in a fixed order, so the result does not depend on threads.
-fn remove_piles(h: &mut [f32], g: &Grid, sheet: f32, min_cells: usize, min_relief: f32) {
-    let n = h.len();
-    let mut seen = vec![false; n];
-    let mut patch = Vec::new();
-    let mut stack = Vec::new();
-    for start in 0..n {
-        if seen[start] || h[start] <= sheet {
-            continue;
-        }
-        patch.clear();
-        stack.push(start);
-        seen[start] = true;
-        let (mut top, mut ground) = (f32::NEG_INFINITY, f32::INFINITY);
-        while let Some(k) = stack.pop() {
-            patch.push(k);
-            top = top.max(h[k]);
-            for q in ring(g, k % g.na, k / g.na) {
-                if h[q] > sheet {
-                    if !seen[q] {
-                        seen[q] = true;
-                        stack.push(q);
-                    }
-                } else {
-                    ground = ground.min(h[q]);
-                }
-            }
-        }
-        if !ground.is_finite() {
-            continue;
-        }
-        if patch.len() < min_cells || top - ground < min_relief {
-            for &k in &patch {
-                h[k] = ground;
-            }
-        }
-    }
-}
-
-/// Where a crest stands near one simulation cell, for rebuilding its brink sharp at the output's
-/// resolution: the brink's height (slabs), the cell's distance downwind of it (cells, along the
-/// grid axis the face was found on; negative upwind), and the windward slope (slabs per cell).
-#[derive(Clone, Copy)]
-struct Roof {
-    brink: f32,
-    d: f32,
-    rise: f32,
-}
-
-/// Find every brink down the wind `(ux, uy)` (unit, in grid cells) and record a [`Roof`] on
-/// the cells along the wind around it: three upwind and eight down its face. A brink is the
-/// first cell of a slip face going downwind: the land one cell downwind lies more than `drop`
-/// slabs below it, and it does not lie that far below the land one cell upwind. The land
-/// between cells is read bilinearly, so the wind need not follow a grid axis. Its exact place
-/// is where the windward slope, carried on through the two cells upwind, meets a face at
-/// `repose` slabs a cell through the first face cell, so the grid's rounding of the top does
-/// not lower it. Where two brinks claim a cell the higher wins.
-fn roofs(h: &[f32], g: &Grid, (ux, uy): (f32, f32), drop: f32, repose: f32) -> Vec<Option<Roof>> {
-    let (na, nc) = (g.na as i64, g.nc as i64);
-    let idx = |i: i64, j: i64| (j.rem_euclid(nc) * na + i.rem_euclid(na)) as usize;
-    let sample = |x: f32, y: f32| {
-        let (i, j) = (x.floor(), y.floor());
-        let (tx, ty) = (x - i, y - j);
-        let (i, j) = (i as i64, j as i64);
-        let a = h[idx(i, j)] * (1.0 - tx) + h[idx(i + 1, j)] * tx;
-        let b = h[idx(i, j + 1)] * (1.0 - tx) + h[idx(i + 1, j + 1)] * tx;
-        a * (1.0 - ty) + b * ty
-    };
-    let mut out: Vec<Option<Roof>> = vec![None; h.len()];
-    for j in 0..nc {
-        for i in 0..na {
-            let (x, y) = (i as f32, j as f32);
-            let at = |o: f32| sample(x + o * ux, y + o * uy);
-            let (top, next) = (h[idx(i, j)], at(1.0));
-            if top - next <= drop || at(-1.0) - top > drop {
-                continue;
-            }
-            let rise = ((at(-1.0) - at(-3.0)) / 2.0).max(0.0);
-            // Back: at(−1) + rise·(x + 1); face: next − repose·(x − 1); x in cells from here.
-            let xb = ((next + repose - at(-1.0) - rise) / (rise + repose)).clamp(-1.0, 1.0);
-            let brink = (at(-1.0) + rise * (xb + 1.0)).clamp(top, top + repose);
-            for o in -3..=8i64 {
-                let (ci, cj) = (
-                    (x + o as f32 * ux).round() as i64,
-                    (y + o as f32 * uy).round() as i64,
-                );
-                let k = idx(ci, cj);
-                // The cell's own distance downwind of the brink.
-                let d = (ci - i) as f32 * ux + (cj - j) as f32 * uy - xb;
-                if out[k].is_none_or(|r| r.brink < brink) {
-                    out[k] = Some(Roof { brink, d, rise });
-                }
-            }
-        }
-    }
-    // The faces start on whole cells, so neighbouring lines' brinks step by a cell; average
-    // each brink with its neighbours along the crest (across the wind) so the edge runs smooth.
-    let (pi, pj) = ((-uy).round() as i64, ux.round() as i64);
-    let (pi, pj) = if (pi, pj) == (0, 0) { (0, 1) } else { (pi, pj) };
-    for pass in 0..3 {
-        let prev = out.clone();
-        for j in 0..nc {
-            for i in 0..na {
-                let k = idx(i, j);
-                let Some(mut r) = prev[k] else { continue };
-                let (mut n, mut brink, mut d) = (1.0, r.brink, r.d);
-                for s in [-1, 1] {
-                    if let Some(q) = prev[idx(i + s * pi, j + s * pj)] {
-                        n += 1.0;
-                        brink += q.brink;
-                        // Read across to this cell: the neighbour may sit a little up or down
-                        // the wind.
-                        d += q.d - (s * pi) as f32 * ux - (s * pj) as f32 * uy;
-                    }
-                }
-                // A brink with no neighbour along the crest is a lone pile's, not a dune's.
-                if pass == 0 && n < 1.5 {
-                    out[k] = None;
-                    continue;
-                }
-                r.brink = brink / n;
-                r.d = d / n;
-                out[k] = Some(r);
-            }
-        }
-    }
-    out
-}
-/// Uniform cubic B-spline weights at fraction `t` for the taps at −1, 0, 1 and 2.
-#[inline]
-fn bspline(t: f32) -> [f32; 4] {
-    let (t2, t3) = (t * t, t * t * t);
-    let u = 1.0 - t;
-    [
-        u * u * u / 6.0,
-        (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0,
-        (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0,
-        t3 / 6.0,
-    ]
-}
-
-/// What the Dunes node simulates, from its params.
+/// What the Dunes node draws, from its params.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DuneParams {
     pub spacing: f32,
@@ -700,146 +101,534 @@ pub(crate) struct DuneParams {
     pub seed: u32,
 }
 
-/// The sand's height over `ctx`'s extent, metres.
-fn dune_field(ctx: &CookCtx, form: Form, p: DuneParams) -> Result<Field, CookError> {
-    let dir = p.direction.to_radians();
-    let g = Grid::new(
-        ctx.extent,
-        p.spacing.max(1.0),
-        (dir.sin(), -dir.cos()),
-        form.cells_per_spacing(),
-    );
-    // A repose slope's rise over one cell, and how many slabs it is cut into.
-    let rise = g.cell * REPOSE_DEG.to_radians().tan();
-    let repose = (DUNE_SLABS * rise / p.height.max(1e-3))
-        .round()
-        .clamp(3.0, 16.0) as i32;
-    let slab = rise / repose as f32;
-    let h_slabs = (p.height.max(0.0) / slab).min(4000.0);
-    let n = g.len();
-    let mut w = Work {
-        repose,
-        repose_diag: (repose as f32 * std::f32::consts::SQRT_2) as i32,
-        decay: SHADOW_DEG.to_radians().tan() / REPOSE_DEG.to_radians().tan() * repose as f32,
-        h: initial_sand(
-            &g,
+/// Uniform cubic Hermite fall from 1 at 0 to 0 at 1, leaving 1 at a slope of `M0` times the
+/// mean and arriving flat: a windward back, convex below the brink and concave at its toe.
+#[inline]
+fn back(x: f32) -> f32 {
+    const M0: f32 = 0.6;
+    if x <= 0.0 {
+        1.0
+    } else if x >= 1.0 {
+        0.0
+    } else {
+        let (x2, x3) = (x * x, x * x * x);
+        (2.0 * x3 - 3.0 * x2 + 1.0) - M0 * (x3 - 2.0 * x2 + x)
+    }
+}
+
+/// The larger of `a` and `b`, rounded over a blend `k` wide (polynomial smooth maximum), so two
+/// slopes meet without a crease.
+#[inline]
+fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 0.0 {
+        return a.max(b);
+    }
+    let h = (0.5 + 0.5 * (a - b) / k).clamp(0.0, 1.0);
+    b + (a - b) * h + k * h * (1.0 - h)
+}
+
+/// An angle wrapped into −π..π.
+#[inline]
+fn wrap_pi(t: f32) -> f32 {
+    t - TAU * ((t + PI) / TAU).floor()
+}
+
+/// The dune field's shape at any world point: the form, its sizes in metres, and the wind's
+/// frame. Distances along the wind are `a`, across it `c` (both metres).
+struct Sampler {
+    form: Form,
+    /// Dune spacing and height, metres.
+    l: f32,
+    h: f32,
+    /// Unit wind vector (towards), world axes.
+    wa: (f32, f32),
+    seed: u32,
+    var: f32,
+    /// Sand supply over the form's own (1 = usual).
+    more: f32,
+    /// Wind variability, 0..1 of its 90° range.
+    spread: f32,
+    tan_r: f32,
+    /// Horizontal run of a windward back per metre of its height.
+    back_run: f32,
+}
+
+impl Sampler {
+    fn new(form: Form, p: DuneParams) -> Sampler {
+        let dir = p.direction.to_radians();
+        let more = if p.supply > 0.0 {
+            p.supply / p.height.max(1e-3) / form.supply()
+        } else {
+            1.0
+        };
+        Sampler {
             form,
-            if p.supply > 0.0 {
-                p.supply / p.height.max(1e-3)
-            } else {
-                form.supply()
-            },
-            p.spacing,
-            h_slabs,
-            p.variation,
-            p.seed,
-        ),
-        next: vec![0; n],
-        send: vec![0; n],
-        delta: (0..n).map(|_| AtomicI32::new(0)).collect(),
-    };
-    let spread = p.spread.clamp(0.0, 180.0).to_radians();
-    for step in 0..STEPS {
-        if step % 16 == 0 {
-            ctx.cancel.check()?;
+            l: p.spacing.max(1.0),
+            h: p.height.max(0.0),
+            wa: (dir.sin(), -dir.cos()),
+            seed: p.seed,
+            var: p.variation.clamp(0.0, 1.0),
+            more: more.clamp(0.1, 10.0),
+            spread: (p.spread / 90.0).clamp(0.0, 1.0),
+            tan_r: REPOSE_DEG.to_radians().tan(),
+            back_run: more.sqrt().clamp(0.6, 1.8) / BACK_DEG.to_radians().tan(),
         }
-        let e = step / form.epoch();
-        let jitter = 2.0 * hash2(e as i32, 0, p.seed ^ 0x77_696e) - 1.0;
-        blow(&mut w, &g, form.wind(e, jitter, spread), p.seed, step);
-        for pass in 0..SLIDES_PER_STEP {
-            if slide(&mut w, &g, p.seed, step * SLIDES_PER_STEP + pass) == 0 {
-                break;
+    }
+
+    /// A uniform 0..1 draw for cell (`cx`, `cy`) and `purpose`; nested hashes, so no two
+    /// purposes share a sequence.
+    #[inline]
+    fn rnd(&self, cx: i32, cy: i32, purpose: u32) -> f32 {
+        hash2(cx, cy, hash_u32(self.seed ^ hash_u32(purpose)))
+    }
+
+    #[inline]
+    fn noise(&self, x: f32, y: f32, purpose: u32) -> f32 {
+        gradient(x, y, hash_u32(self.seed ^ hash_u32(purpose)))
+    }
+
+    #[inline]
+    fn fbm(&self, x: f32, y: f32, purpose: u32) -> f32 {
+        Fractal {
+            octaves: 2,
+            lacunarity: 2.0,
+            gain: 0.5,
+            seed: hash_u32(self.seed ^ hash_u32(purpose)),
+        }
+        .fbm(x, y)
+    }
+
+    /// Brink height of the crest passing through (`a`, `c`): the dune height, varied smoothly
+    /// along and between crests by Variation.
+    #[inline]
+    fn crest(&self, a: f32, c: f32) -> f32 {
+        let n = self.fbm(a / (3.0 * self.l), c / (3.0 * self.l), 0x51);
+        self.h * (1.0 + self.var * 0.9 * n).clamp(0.3, 1.8)
+    }
+
+    /// A dune's height at `d` metres downwind of its brink, `hb` high: the slip face at repose
+    /// downwind, the windward back upwind.
+    #[inline]
+    fn profile(&self, d: f32, hb: f32) -> f32 {
+        if d >= 0.0 {
+            hb - d * self.tan_r
+        } else {
+            hb * back(-d / (hb * self.back_run).max(1e-3))
+        }
+    }
+
+    /// The phase the crest-ending defects add at (`pa`, `pc`) (spacings along and across the
+    /// wind), and the distance to the nearest defect core. Each defect cell may hold a pair of
+    /// opposite phase dislocations: between them one extra crest runs, ending at both, so the
+    /// crests fork there in a Y. The pair's phase is faded out beyond it (whole turns only
+    /// inside, so nothing jumps). `along`: the pair lies along the wind (linear ridges), else
+    /// across it.
+    fn defects(&self, pa: f32, pc: f32, along: bool) -> (f32, f32) {
+        let chance = (if along { 0.55 } else { 0.35 } + 0.6 * self.spread).min(0.95);
+        let cell = if along {
+            DEFECT_CELL_LINEAR
+        } else {
+            DEFECT_CELL
+        };
+        let (gx, gy) = ((pa / cell).floor() as i32, (pc / cell).floor() as i32);
+        let (mut ph, mut near) = (0.0f32, f32::INFINITY);
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let (cx, cy) = (gx + ox, gy + oy);
+                if self.rnd(cx, cy, 1) >= chance {
+                    continue;
+                }
+                let ma = (cx as f32 + 0.15 + 0.7 * self.rnd(cx, cy, 2)) * cell;
+                let mc = (cy as f32 + 0.15 + 0.7 * self.rnd(cx, cy, 3)) * cell;
+                let r4 = self.rnd(cx, cy, 4);
+                let sep = if along {
+                    3.5 + 3.5 * r4
+                } else {
+                    1.0 + 2.0 * r4
+                };
+                let r = (pa - ma).hypot(pc - mc);
+                // Whole turns inside r0, fading to nothing by r1 (< the cell, so the 3 × 3
+                // cells round a point hold every pair that reaches it).
+                let r0 = 0.5 * sep + 0.5;
+                let r1 = r0 + if along { 1.8 } else { 1.2 };
+                if r >= r1 {
+                    continue;
+                }
+                let beta = (self.rnd(cx, cy, 5) - 0.5) * 0.8;
+                let (da, dc) = if along {
+                    (beta.cos(), beta.sin())
+                } else {
+                    (beta.sin(), beta.cos())
+                };
+                let (a1, c1) = (ma - 0.5 * sep * da, mc - 0.5 * sep * dc);
+                let (a2, c2) = (ma + 0.5 * sep * da, mc + 0.5 * sep * dc);
+                // Angle round a core with its branch cut along the pair's axis, so the two cuts
+                // cancel beyond the second core and the jump lies only between them.
+                let angle = |oa: f32, oc: f32| {
+                    let (va, vc) = (pa - oa, pc - oc);
+                    (-(da * vc - dc * va)).atan2(-(da * va + dc * vc))
+                };
+                let sign = if self.rnd(cx, cy, 6) < 0.5 { 1.0 } else { -1.0 };
+                ph += sign * (1.0 - smoothstep(r0, r1, r)) * (angle(a1, c1) - angle(a2, c2)) / TAU;
+                near = near
+                    .min((pa - a1).hypot(pc - c1))
+                    .min((pa - a2).hypot(pc - c2));
             }
         }
+        (ph, near)
     }
-    // Let the last slides finish.
-    for pass in 0..4 * MAX_SIDE as u32 {
-        if pass % 64 == 0 {
-            ctx.cancel.check()?;
-        }
-        if slide(&mut w, &g, p.seed, u32::MAX - pass) == 0 {
-            break;
-        }
+
+    /// Crest phase of transverse dunes (whole numbers on the brinks, rising downwind), and the
+    /// distance to the nearest defect core, in spacings.
+    fn phase_transverse(&self, a: f32, c: f32) -> (f32, f32) {
+        let (pa, pc) = (a / self.l, c / self.l);
+        // Crests wander across the wind...
+        let wander = self.fbm(pc / 2.5, pa / 5.0, 0x11);
+        // ...fold into crescents whose cusps point downwind (scarce sand folds them more)...
+        let lunate = (0.9 + 0.8 * self.spread) * (1.0 / self.more).clamp(0.7, 2.0);
+        let f = self.noise(
+            pc / 1.2 + 0.35 * self.noise(pa / 3.0, pc / 3.0, 0x13),
+            pa / 2.5,
+            0x12,
+        );
+        let fold = (f * f + 0.002).sqrt();
+        // ...and close up and spread apart.
+        let stretch = self.noise(pa / 4.0, pc / 4.0, 0x14);
+        let (d, near) = self.defects(pa, pc, false);
+        (
+            pa + (0.15 + 0.6 * self.spread) * wander - lunate * fold + 0.2 * stretch + d,
+            near,
+        )
     }
-    let mut sand: Vec<f32> = w.h.iter().map(|&v| v as f32).collect();
-    drop(w);
-    // Piles too small to be dunes blow away; then the slabs' lumps are smoothed.
-    let across = MIN_PILE_SPACINGS * p.spacing / g.cell;
-    remove_piles(
-        &mut sand,
-        &g,
-        (0.1 * h_slabs).max(1.0),
-        (across * across) as usize,
-        MIN_PILE_M / slab,
-    );
-    ctx.cancel.check()?;
-    let (along, across) = form.smoothing();
-    smooth(&mut sand, &g, true, along);
-    smooth(&mut sand, &g, false, across);
-    // The brinks, found on the grid where the slip faces start, down each wind.
-    let rep = repose as f32;
-    let sides: Vec<Vec<Option<Roof>>> = form
-        .lee_sides()
-        .iter()
-        .map(|&s| roofs(&sand, &g, (s.cos(), s.sin()), 0.75 * rep, rep))
-        .collect();
-    ctx.cancel.check()?;
-    let (na, nc) = (g.na as i64, g.nc as i64);
-    let wrap = |i: i64, j: i64| (j.rem_euclid(nc) * na + i.rem_euclid(na)) as usize;
-    let at = |i: i64, j: i64| sand[wrap(i, j)];
-    let out = Field::from_fn(ctx.w, ctx.h, ctx.extent, |px, py| {
-        let [x, y] = ctx.extent.world_at(px, py, ctx.w, ctx.h);
-        let (fa, fc) = g.at(x, y);
-        let (i, j) = (fa.floor(), fc.floor());
-        let (tx, ty) = (fa - i, fc - j);
-        let (i, j) = (i as i64, j as i64);
-        // The land: a cubic B-spline through the grid, smooth between cells and never
-        // overshooting them; it keeps planes plane but rounds the brinks.
-        let (wx, wy) = (bspline(tx), bspline(ty));
-        let mut s = 0.0;
-        for (b, wy) in wy.iter().enumerate() {
-            let row: f32 = (0..4)
-                .map(|a| wx[a] * at(i + a as i64 - 1, j + b as i64 - 1))
-                .sum();
-            s += wy * row;
+
+    /// Crest phase of linear ridges (whole numbers on the crests, rising across the wind).
+    fn phase_linear(&self, a: f32, c: f32) -> (f32, f32) {
+        let (pa, pc) = (a / self.l, c / self.l);
+        let wander = self.fbm(pa / 3.0, pc / 1.5, 0x21);
+        let stretch = self.noise(pa / 6.0, pc / 3.0, 0x22);
+        let (d, near) = self.defects(pa, pc, true);
+        (
+            pc + (0.08 + 0.4 * self.spread) * wander + 0.15 * stretch + d,
+            near,
+        )
+    }
+
+    /// A phase field's value at (`a`, `c`), its gradient's length (per metre) and the nearest
+    /// defect core (spacings).
+    fn phase(&self, a: f32, c: f32, f: impl Fn(f32, f32) -> (f32, f32)) -> (f32, f32, f32) {
+        let (ph, near) = f(a, c);
+        let e = 0.04 * self.l;
+        // Differences are small; a whole turn is a branch cut, not a step.
+        let step = |d: f32| d - d.round();
+        let ga = step(f(a + e, c).0 - ph) / e;
+        let gc = step(f(a, c + e).0 - ph) / e;
+        (ph, ga.hypot(gc).max(0.25 / self.l), near)
+    }
+
+    /// Crests that end taper down towards the end.
+    #[inline]
+    fn core(near: f32) -> f32 {
+        smoothstep(0.0, 1.0, near)
+    }
+
+    fn transverse(&self, a: f32, c: f32) -> f32 {
+        let (ph, g, near) = self.phase(a, c, |a, c| self.phase_transverse(a, c));
+        let f = ph - ph.floor();
+        // Metres downwind of the brink upwind, and upwind of the brink downwind.
+        let (up, dn) = (f / g, (1.0 - f) / g);
+        let lee = self.profile(up, self.crest(a - up, c));
+        let back = self.profile(-dn, self.crest(a + dn, c));
+        lee.max(back).max(0.0) * Self::core(near)
+    }
+
+    fn linear(&self, a: f32, c: f32) -> f32 {
+        let (ph, g, near) = self.phase(a, c, |a, c| self.phase_linear(a, c));
+        let f = ph - ph.floor();
+        let flank = SEIF_FLANK_DEG.to_radians().tan() / self.more.sqrt().clamp(0.6, 1.8);
+        let mut h = 0.0f32;
+        // The crests on either side: metres from each, positive across the wind.
+        for x in [f / g, -(1.0 - f) / g] {
+            let cc = c - x;
+            let hc = self.crest(a, cc);
+            // The sharp crest snakes a little, its slip face on the outside of each bend, so
+            // the face swaps sides along the crest.
+            let wave = |a: f32| self.noise(a / (1.5 * self.l), cc / (2.0 * self.l), 0x24);
+            let e = 0.1 * self.l;
+            let xs = x - 0.12 * self.l * wave(a);
+            // The swap is spread along the bend, so the flanks change shape gradually and no
+            // step forms along the crest.
+            let side = ((wave(a + e) - wave(a - e)) / 0.15).clamp(-1.0, 1.0);
+            let lee = smoothstep(-1.0, 1.0, side * xs.signum());
+            let d = xs.abs();
+            // A triangle: both flanks rise to one sharp crest; on the lee side the top of the
+            // flank is a slip face.
+            // Flanks a little concave, steepest under the crest: base 8 times the height.
+            let plain = hc * (1.0 - d * flank / hc).max(0.0).powf(1.4);
+            // On the lee side the top of the flank is a slip face at repose.
+            let slip =
+                smooth_max(hc - d * self.tan_r, plain - SEIF_SLIP_SHARE * hc, 0.12 * hc).min(plain);
+            let v = plain + (slip - plain) * lee;
+            // The toe meets the corridor floor without a kink.
+            h = h.max(smooth_max(v, 0.0, 0.06 * hc));
         }
-        // Near a brink, the roof it stands on: the windward slope and the face at repose
-        // meeting in a sharp edge. Brink height and distance are interpolated between the
-        // four cells round the point, so the edge follows the crest smoothly, as sharp as
-        // the output's cells.
-        for roof in &sides {
-            let corners = [
-                (roof[wrap(i, j)], (1.0 - tx) * (1.0 - ty)),
-                (roof[wrap(i + 1, j)], tx * (1.0 - ty)),
-                (roof[wrap(i, j + 1)], (1.0 - tx) * ty),
-                (roof[wrap(i + 1, j + 1)], tx * ty),
-            ];
-            let (mut brink, mut d, mut rise, mut have) = (0.0, 0.0, 0.0, 0.0);
-            for (r, w) in corners {
-                if let Some(r) = r {
-                    brink += w * r.brink;
-                    d += w * r.d;
-                    rise += w * r.rise;
-                    have += w;
+        h * smoothstep(0.0, 0.5, near)
+    }
+
+    fn barchan(&self, a: f32, c: f32) -> f32 {
+        let l = self.l;
+        let (gx, gy) = ((a / l).floor() as i32, (c / l).floor() as i32);
+        let chance = (0.45 * self.more).clamp(0.05, 0.95);
+        let mut h = 0.0f32;
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let (cx, cy) = (gx + ox, gy + oy);
+                if self.rnd(cx, cy, 31) >= chance {
+                    continue;
+                }
+                let ma = (cx as f32 + 0.1 + 0.8 * self.rnd(cx, cy, 32)) * l;
+                let mc = (cy as f32 + 0.1 + 0.8 * self.rnd(cx, cy, 33)) * l;
+                let hc = self.h * (1.0 + self.var * 1.2 * (self.rnd(cx, cy, 34) - 0.5)).max(0.2);
+                let w = (12.0 * hc).min(0.8 * l);
+                // Each barchan turns a little with the wind's swing.
+                let turn = (self.rnd(cx, cy, 36) - 0.5) * self.spread * 0.6;
+                let (sn, cs) = turn.sin_cos();
+                let (da, dc) = (a - ma, c - mc);
+                let (da, dc) = (da * cs - dc * sn, da * sn + dc * cs);
+                let u = dc / (0.5 * w);
+                if u.abs() >= 1.0 {
+                    continue;
+                }
+                // One horn a little longer than the other.
+                let skew = 1.0 + 0.4 * (self.rnd(cx, cy, 35) - 0.5) * u.signum();
+                let hb = hc * (1.0 - u * u);
+                // The brink bows downwind towards the horns.
+                let d = da - 0.45 * w * skew * u * u;
+                let v = if d >= 0.0 {
+                    hb - d * self.tan_r
+                } else {
+                    hb * back(-d / (hb * self.back_run).clamp(1e-3, l))
+                };
+                h = h.max(v);
+            }
+        }
+        h
+    }
+
+    fn star(&self, a: f32, c: f32) -> f32 {
+        let l = self.l;
+        let (gx, gy) = ((a / l).floor() as i32, (c / l).floor() as i32);
+        let chance = (0.9 * self.more).clamp(0.2, 1.0);
+        let (flank, mass) = (
+            STAR_FLANK_DEG.to_radians().tan(),
+            STAR_MASS_DEG.to_radians().tan(),
+        );
+        let mut h = 0.0f32;
+        // Arms reach up to a spacing and a half, so stars two cells away still reach here.
+        for oy in -2..=2 {
+            for ox in -2..=2 {
+                let (cx, cy) = (gx + ox, gy + oy);
+                if self.rnd(cx, cy, 41) >= chance {
+                    continue;
+                }
+                let ma = (cx as f32 + 0.15 + 0.7 * self.rnd(cx, cy, 42)) * l;
+                let mc = (cy as f32 + 0.15 + 0.7 * self.rnd(cx, cy, 43)) * l;
+                let (va, vc) = (a - ma, c - mc);
+                let r = va.hypot(vc);
+                if r >= 2.0 * l {
+                    continue;
+                }
+                let hs = (self.h * (1.0 + self.var * (self.rnd(cx, cy, 44) - 0.5)).max(0.3))
+                    .min(0.25 * l);
+                // The mass: a broad pyramid with concave flanks that takes most of the
+                // footprint...
+                let mut s = hs * (1.0 - r / (0.65 * l)).max(0.0).powf(1.5);
+                let theta = vc.atan2(va);
+                let arms = 3 + (self.rnd(cx, cy, 45) * 3.0) as u32;
+                let turn = self.rnd(cx, cy, 46) * TAU;
+                for i in 0..arms {
+                    let k = 50 + 4 * i;
+                    let even = TAU / arms as f32;
+                    let ang = turn + i as f32 * even + (self.rnd(cx, cy, k) - 0.5) * 0.9 * even;
+                    // ...and arms of unequal length that reach out to the neighbours.
+                    let la = l * (0.45 + 0.9 * self.rnd(cx, cy, k + 1));
+                    // Arms curve and snake.
+                    let bend = (self.rnd(cx, cy, k + 2) - 0.5) * (0.6 + 0.8 * self.spread);
+                    let wiggle =
+                        0.25 * self.noise(r / (0.35 * l), (cx * 7 + cy * 13 + i as i32) as f32, 47);
+                    let dt = wrap_pi(theta - ang - bend * r / la - wiggle);
+                    // Along the arm and across it; round its root, the peak.
+                    let along = r * dt.cos();
+                    let (t, x) = if along > 0.0 {
+                        (along / la, r * dt.sin())
+                    } else {
+                        (0.0, r.copysign(dt.sin()))
+                    };
+                    if t >= 1.0 {
+                        continue;
+                    }
+                    let lee = if self.rnd(cx, cy, k + 3) < 0.5 {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    // A sharp crest with a slip face on one side, on the broad gentle flanks of
+                    // the dune's mass.
+                    let tan = if x * lee > 0.0 { self.tan_r } else { flank };
+                    let crest = hs * (1.0 - t).powf(1.2);
+                    let upper = crest - x.abs() * tan;
+                    let lower = 0.65 * crest - x.abs() * mass;
+                    s = s.max(upper.max(lower));
+                }
+                h = smooth_max(h, s, 0.04 * hs);
+            }
+        }
+        h.max(0.0)
+    }
+
+    /// Height, and how bare and active the sand is (0..1): the nose and the blowout are bare,
+    /// the trailing arms grassed over, and some whole dunes stabilised.
+    fn parabolic(&self, a: f32, c: f32) -> (f32, f32) {
+        let l = self.l;
+        let (gx, gy) = ((a / l).floor() as i32, (c / l).floor() as i32);
+        let chance = (0.6 * self.more).clamp(0.1, 1.0);
+        let (arm, arm_in) = (ARM_DEG.to_radians().tan(), ARM_IN_DEG.to_radians().tan());
+        let in_nose = (BACK_DEG + 3.0).to_radians().tan();
+        let (mut h, mut basin, mut bare) = (0.0f32, 0.0f32, 0.0f32);
+        for oy in -1..=1 {
+            // Arms trail up to three spacings upwind, so dunes up to three cells downwind
+            // reach back here.
+            for ox in -1..=3 {
+                let (cx, cy) = (gx + ox, gy + oy);
+                if self.rnd(cx, cy, 61) >= chance {
+                    continue;
+                }
+                let ma = (cx as f32 + 0.1 + 0.8 * self.rnd(cx, cy, 62)) * l;
+                let mc = (cy as f32 + 0.1 + 0.8 * self.rnd(cx, cy, 63)) * l;
+                let hd = (self.h * (1.0 + self.var * (self.rnd(cx, cy, 64) - 0.5)).max(0.3))
+                    .min(0.14 * l);
+                let w = l * (0.3 + 0.35 * self.rnd(cx, cy, 65));
+                let rn = 0.5 * w;
+                // Two to five times longer than wide.
+                let la = (w * (2.0 + 3.0 * self.rnd(cx, cy, 66))).min(2.9 * l);
+                let turn = (self.rnd(cx, cy, 67) - 0.5) * self.spread * 0.8;
+                let (sn, cs) = turn.sin_cos();
+                let (da, dc) = (a - ma, c - mc);
+                // The U's outline wobbles.
+                let k = 0.1 * w;
+                let (da, dc) = (
+                    da * cs - dc * sn + k * self.noise(a / (0.7 * w), c / (0.7 * w), 68),
+                    da * sn + dc * cs + k * self.noise(a / (0.7 * w), c / (0.7 * w), 69),
+                );
+                // Distance outside the U's crest line (a half circle downwind, two arms
+                // trailing upwind) and how far along an arm.
+                let (d, t) = if da >= 0.0 {
+                    (da.hypot(dc) - rn, 0.0)
+                } else {
+                    (dc.abs() - rn, -da / la)
+                };
+                if t >= 1.0 {
+                    continue;
+                }
+                let nose = smoothstep(-1.2 * rn, 0.1 * rn, da);
+                // The active nose stands highest; the trailing arms are low grassed ridges.
+                let hr = hd * (1.0 - t).powf(0.5) * (0.4 + 0.6 * nose);
+                let tan = if d > 0.0 {
+                    arm + (self.tan_r - arm) * nose
+                } else {
+                    arm_in + (in_nose - arm_in) * nose
+                };
+                // Grassed arms are rounded; the active nose is sharp.
+                let round = (1.0 - nose) * 0.2 * hr / tan;
+                let dd = d.hypot(round) - round;
+                let ridge = hr - dd * tan;
+                h = h.max(ridge);
+                // A shallow blowout floor inside the U, deepest just upwind of the nose.
+                if d < 0.0 {
+                    basin = basin.min(-0.06 * hd * smoothstep(0.0, 0.6 * rn, -d) * (1.0 - t));
+                }
+                if ridge > 0.0 || d < 0.0 {
+                    let active = smoothstep(0.25, 1.0, self.rnd(cx, cy, 70) + 0.3 * self.more);
+                    // Grass creeps in patchily from the edges of the bare sand.
+                    let patch = self.noise(a / (0.12 * l), c / (0.12 * l), 71);
+                    let open = active * (1.0 - smoothstep(0.15, 0.4, t));
+                    bare = bare.max((1.5 * open - 0.25 + 0.9 * patch).clamp(0.0, 1.0));
                 }
             }
-            if have < 1e-3 {
-                continue;
-            }
-            let (brink, d, rise) = (brink / have, d / have, rise / have);
-            let roof = brink - (-d * rise).max(d * rep);
-            // Faded in from the edges of the cells that carry the brink, so the rebuilt edge
-            // joins the land round it without a step.
-            let fade = have * smoothstep(-3.0, -1.5, d);
-            s = s.max(s + fade * (roof - s));
         }
-        s * slab
-    });
-    drop(sand);
-    drop(sides);
-    // Any face that ends up steeper than repose (one oblique to the grid axis its brink was
-    // found on) is laid back.
-    Ok(avalanche(&out, REPOSE_DEG.to_radians().tan()))
+        (h + basin, bare)
+    }
+
+    /// Sand height at world (`x`, `y`), metres, and for parabolic dunes how bare it is.
+    fn height(&self, x: f32, y: f32) -> (f32, f32) {
+        if self.h <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let (wx, wy) = self.wa;
+        let a = x * wx + y * wy;
+        let c = -x * wy + y * wx;
+        let h = match self.form {
+            Form::Transverse => self.transverse(a, c),
+            Form::Barchan => self.barchan(a, c),
+            Form::Linear => self.linear(a, c),
+            Form::Star => self.star(a, c),
+            Form::Parabolic => return self.parabolic(a, c),
+        };
+        (h, 1.0)
+    }
+}
+
+/// The sand's height over `ctx`'s extent, metres, inside `area` (white) only, and the bare sand
+/// mask: the dunes, less the grassed-over parts of parabolic ones.
+fn dune_field(
+    ctx: &CookCtx,
+    form: Form,
+    p: DuneParams,
+    area: Option<&Field>,
+) -> Result<(Field, Field), CookError> {
+    let s = Sampler::new(form, p);
+    let n = (ctx.w * ctx.h) as usize;
+    let mut bare = vec![0.0f32; n];
+    let mut raw = Field {
+        w: ctx.w,
+        h: ctx.h,
+        extent: ctx.extent,
+        data: vec![0.0; n],
+    };
+    {
+        use rayon::prelude::*;
+        let w = ctx.w as usize;
+        raw.data
+            .par_chunks_mut(w)
+            .zip(bare.par_chunks_mut(w))
+            .enumerate()
+            .for_each(|(py, (hs, bs))| {
+                for (px, (h, b)) in hs.iter_mut().zip(bs.iter_mut()).enumerate() {
+                    let [x, y] = ctx.extent.world_at(px as u32, py as u32, ctx.w, ctx.h);
+                    let m = area.map_or(1.0, |f| f.get(px as u32, py as u32).clamp(0.0, 1.0));
+                    let (v, act) = s.height(x, y);
+                    *h = v * m;
+                    *b = act * m;
+                }
+            });
+    }
+    ctx.cancel.check()?;
+    // Where shapes meet (crest ends, arms crossing) a face can stand steeper than repose; it
+    // slides back.
+    let out = avalanche(&raw, REPOSE_DEG.to_radians().tan());
+    // Bare where there is sand to speak of.
+    let thin = 0.02 * s.h;
+    let sand = Field {
+        data: out
+            .data
+            .iter()
+            .zip(&bare)
+            .map(|(&h, &b)| b * smoothstep(thin, 4.0 * thin, h.abs()))
+            .collect(),
+        w: out.w,
+        h: out.h,
+        extent: out.extent,
+    };
+    Ok((out, sand))
 }
 
 /// Projects saved before the wind had a variability kept a 0–1 Sinuosity; the crests' wander
@@ -874,14 +663,17 @@ node!(
         "dunes",
         "Dunes",
         "Generate",
-        "A field of sand dunes grown by the wind: gentle windward backs, sharp crests and steep slip faces, with crests that fork, end and merge."
+        "A field of sand dunes shaped by the wind: gentle windward backs, sharp crests and steep slip faces, with crests that wander, fork and end. Wire a mask into Area to grow dunes only there; the Sand output marks the bare sand."
     )
     .beginner()
     .approximate()
     .synonyms(&[
-        "sand", "desert", "erg", "dune sea", "barchan", "seif", "star dune", "aeolian", "wind",
+        "sand", "desert", "erg", "dune sea", "barchan", "seif", "star dune", "parabolic dune",
+        "blowout", "coastal dunes", "aeolian", "wind",
     ])
+    .input(PinSchema::optional("area", DataKind::Mask))
     .output(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("sand", DataKind::Mask))
     .param(
         ParamSchema::float(
             "wavelength",
@@ -929,8 +721,8 @@ node!(
         ParamSchema::enumeration(
             "form",
             "Dune form",
-            "Transverse: plenty of sand and one wind, linked ridges across it. Barchan: little sand, crescents with horns pointing downwind. Linear: two winds from either side, long ridges along their mean. Star: winds from all round, peaks with arms.",
-            &["transverse", "barchan", "linear", "star"],
+            "Transverse: plenty of sand and one wind, linked ridges across it. Barchan: little sand, crescents with horns pointing downwind. Linear: two winds from either side, long ridges along their mean. Star: winds from all round, peaks with arms. Parabolic: coasts where plants hold the sand, U-shaped dunes whose arms trail upwind round a blowout.",
+            &["transverse", "barchan", "linear", "star", "parabolic"],
             0
         )
         .key()
@@ -960,7 +752,7 @@ node!(
     ))
     .migrate(migrate_dunes)
     .migrate_slider(migrate_dunes_slider),
-    |ctx, _inputs, p| {
+    |ctx, inputs, p| {
         let form = Form::parse(p_str(p, "form"));
         let params = DuneParams {
             spacing: p_f32(p, "wavelength").max(1.0),
@@ -971,7 +763,9 @@ node!(
             supply: p_f32(p, "supply").max(0.0),
             seed: p_seed(p, "seed"),
         };
-        Ok(vec![height(dune_field(ctx, form, params)?)])
+        let area = opt_field(inputs, 0).map(|f| &**f);
+        let (land, sand) = dune_field(ctx, form, params, area)?;
+        Ok(vec![height(land), mask(sand)])
     }
 );
 
@@ -985,6 +779,16 @@ mod tests {
     }
 
     fn cook(n: u32, size_m: f32, set: &[(&str, ParamValue)]) -> Field {
+        cook_both(n, size_m, set, None).0
+    }
+
+    /// The land and the Sand mask, with `area` wired in if given.
+    fn cook_both(
+        n: u32,
+        size_m: f32,
+        set: &[(&str, ParamValue)],
+        area: Option<Field>,
+    ) -> (Field, Field) {
         let cancel = CancelToken::new();
         let ctx = CookCtx {
             w: n,
@@ -998,8 +802,12 @@ mod tests {
         for (k, v) in set {
             p.insert((*k).into(), v.clone());
         }
-        let out = Dunes.cook(&ctx, &[], &p).unwrap();
-        (**out[0].field().unwrap()).clone()
+        let inputs = [area.map(|f| Value::Mask(std::sync::Arc::new(f)))];
+        let out = Dunes.cook(&ctx, &inputs, &p).unwrap();
+        (
+            (**out[0].field().unwrap()).clone(),
+            (**out[1].field().unwrap()).clone(),
+        )
     }
 
     /// Transverse dunes 150 m apart and 12 m high with the wind towards `direction`, over
@@ -1045,6 +853,7 @@ mod tests {
             ("barchan", 300.0, 15.0),
             ("linear", 150.0, 15.0),
             ("star", 200.0, 30.0),
+            ("parabolic", 200.0, 14.0),
         ] {
             let fl = cook(
                 384,
@@ -1354,5 +1163,134 @@ mod tests {
         let help = &schema.param_schema("supply").unwrap().help;
         assert!(help.contains("about 0.25 of the dune height"), "{help}");
         assert!(help.contains("0.1 for barchans"), "{help}");
+    }
+
+    /// Parabolic dunes: their steep faces (the noses' slip faces) face downwind, their trailing
+    /// arms are grassed over, so part of the sand is not bare, and the blowouts dip below the
+    /// ground round them.
+    #[test]
+    fn parabolic_noses_face_downwind_with_grassed_arms() {
+        let (fl, sand) = cook_both(
+            400,
+            1200.0,
+            &[
+                ("wavelength", f(200.0)),
+                ("height", f(14.0)),
+                ("direction", f(90.0)),
+                ("form", ParamValue::Enum("parabolic".into())),
+            ],
+            None,
+        );
+        let cell = fl.extent.metres_per_px(fl.w);
+        let steep = 28f32.to_radians().tan();
+        let (mut lee, mut stoss) = (0usize, 0usize);
+        for y in 0..fl.h {
+            for x in 1..fl.w - 1 {
+                let dhdx = (fl.get(x + 1, y) - fl.get(x - 1, y)) / (2.0 * cell);
+                if dhdx < -steep {
+                    lee += 1;
+                } else if dhdx > steep {
+                    stoss += 1;
+                }
+            }
+        }
+        assert!(
+            lee > 3 * stoss.max(1),
+            "{lee} steep lee cells, {stoss} windward"
+        );
+        let dune: Vec<usize> = (0..fl.data.len()).filter(|&k| fl.data[k] > 1.0).collect();
+        let grassed = dune.iter().filter(|&&k| sand.data[k] < 0.5).count();
+        let share = grassed as f32 / dune.len().max(1) as f32;
+        assert!(
+            share > 0.2 && share < 0.9,
+            "{:.0}% of the dunes grassed",
+            100.0 * share
+        );
+        assert!(fl.min_max().0 < -0.5, "no blowout hollows");
+    }
+
+    /// Dunes grow only inside the Area mask, and the Sand mask follows it.
+    #[test]
+    fn dunes_grow_only_inside_the_area() {
+        let n = 128;
+        let area = Field::from_fn(n, n, Extent::square(1200.0), |x, _| f32::from(x < n / 2));
+        let set = [("wavelength", f(150.0)), ("height", f(12.0))];
+        let (fl, sand) = cook_both(n, 1200.0, &set, Some(area));
+        for y in 0..n {
+            for x in n / 2 + 2..n {
+                assert_eq!(fl.get(x, y), 0.0);
+                assert_eq!(sand.get(x, y), 0.0);
+            }
+        }
+        let left: f32 = (0..n).map(|y| fl.get(n / 4, y)).sum();
+        assert!(left > 0.0, "no dunes inside the area");
+        // Without a mask the sand covers the dunes.
+        let (whole, bare) = cook_both(n, 1200.0, &set, None);
+        let k = whole.data.iter().position(|&v| v > 6.0).unwrap();
+        assert!(bare.data[k] > 0.99);
+    }
+
+    /// Neighbouring tiles join: a tile matches the same ground cooked as part of a larger
+    /// field, since the pattern is a function of world position.
+    #[test]
+    fn tiles_join() {
+        let cancel = CancelToken::new();
+        let mut p = Dunes.schema().default_params();
+        p.insert("wavelength".into(), f(150.0));
+        p.insert("height".into(), f(12.0));
+        let at = |extent: Extent, n: u32| {
+            let ctx = CookCtx {
+                w: n,
+                h: n,
+                extent,
+                cancel: &cancel,
+                backend: None,
+                project_dir: None,
+            };
+            (**Dunes.cook(&ctx, &[], &p).unwrap()[0].field().unwrap()).clone()
+        };
+        let whole = at(Extent::square(1200.0), 257);
+        let tile = at(
+            Extent {
+                origin_m: [600.0, 600.0],
+                size_m: [600.0, 600.0],
+            },
+            129,
+        );
+        let (mut diff, mut size) = (0.0f64, 0.0f64);
+        for y in 8..121 {
+            for x in 8..121 {
+                let [wx, wy] = tile.extent.world_at(x, y, tile.w, tile.h);
+                diff += f64::from((whole.sample_world(wx, wy) - tile.get(x, y)).abs());
+                size += f64::from(tile.get(x, y).abs());
+            }
+        }
+        assert!(
+            diff < 0.03 * size,
+            "tiles differ by {:.2}%",
+            100.0 * diff / size
+        );
+    }
+
+    /// Seif ridges are triangles about eight times as wide as they are high, so with 1300 m
+    /// between 100 m ridges about a third of the ground is flat corridor floor.
+    #[test]
+    fn linear_ridges_leave_flat_corridors() {
+        let fl = cook(
+            256,
+            9000.0,
+            &[
+                ("wavelength", f(1300.0)),
+                ("height", f(100.0)),
+                ("variation", f(0.25)),
+                ("form", ParamValue::Enum("linear".into())),
+            ],
+        );
+        let floor = fl.data.iter().filter(|&&v| v < 0.5).count() as f32 / fl.data.len() as f32;
+        assert!(
+            floor > 0.2 && floor < 0.6,
+            "{:.0}% corridor floor",
+            100.0 * floor
+        );
     }
 }

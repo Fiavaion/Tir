@@ -1,8 +1,8 @@
 {
  "name": "Seif Corridors",
- "description": "Long linear seif dunes running with the wind, kilometres long with sharp crests, separated by flat gravel corridors; small barchans drift along the corridors.",
+ "description": "Long linear seif dunes running with the wind, kilometres long, each a sharp-crested ridge with a slip face swapping sides along it, forking now and then; flat gravel corridors between.",
  "extent": 9000,
- "output": "settle",
+ "output": "sum2",
  "camera": {
   "pitch": 16,
   "yaw": 15,
@@ -13,50 +13,20 @@
    "dunes",
    {
     "wavelength": 1300,
-    "height": 120,
+    "height": 100,
     "direction": 20,
     "wind_spread": 35,
     "form": "linear",
-    "seed": 4
-   }
-  ],
-  "small": [
-   "dunes",
-   {
-    "wavelength": 420,
-    "height": 9,
-    "direction": 25,
-    "wind_spread": 30,
-    "form": "barchan",
-    "seed": 9
-   }
-  ],
-  "sum": [
-   "blend",
-   {
-    "mode": "add"
-   }
-  ],
-  "soften": [
-   "blur",
-   {
-    "radius": 12
-   }
-  ],
-  "lowland": [
-   "height_select",
-   {
-    "min": -1000,
-    "max": 20,
-    "softness": 20
+    "seed": 4,
+    "variation": 0.25
    }
   ],
   "sheet": [
    "fractal_noise",
    {
-    "height": 80,
-    "octaves": 3,
-    "scale": 3500,
+    "height": 25,
+    "octaves": 2,
+    "scale": 5000,
     "seed": 3
    }
   ],
@@ -66,20 +36,20 @@
     "mode": "add"
    }
   ],
-  "settle": [
-   "thermal_erode",
-   {
-    "age": 300,
-    "angle": 33,
-    "rate": 1
-   }
-  ],
   "duneSand": [
    "height_select",
    {
     "min": 1,
     "max": 100000,
-    "softness": 3
+    "softness": 2
+   }
+  ],
+  "gravel": [
+   "height_select",
+   {
+    "min": -1000,
+    "max": 0.5,
+    "softness": 1.5
    }
   ],
   "colour": [
@@ -87,43 +57,13 @@
    {
     "biome": "desert",
     "snow": false,
-    "variation": 0.5
+    "variation": 0.6
    }
   ]
  },
  "wires": [
   [
-   "small",
-   0,
-   "soften",
-   0
-  ],
-  [
    "seif",
-   0,
-   "sum",
-   0
-  ],
-  [
-   "soften",
-   0,
-   "sum",
-   1
-  ],
-  [
-   "seif",
-   0,
-   "lowland",
-   0
-  ],
-  [
-   "lowland",
-   0,
-   "sum",
-   2
-  ],
-  [
-   "sum",
    0,
    "sum2",
    0
@@ -137,20 +77,26 @@
   [
    "sum2",
    0,
-   "settle",
-   0
-  ],
-  [
-   "settle",
-   0,
    "colour",
    0
   ],
   [
-   "sum",
+   "seif",
    0,
    "duneSand",
    0
+  ],
+  [
+   "seif",
+   0,
+   "gravel",
+   0
+  ],
+  [
+   "gravel",
+   0,
+   "colour",
+   3
   ],
   [
    "duneSand",
@@ -160,9 +106,9 @@
   ]
  ],
  "sun": {
-  "altitude": 18,
-  "azimuth": 260,
-  "haze": 0.8
+  "altitude": 14,
+  "azimuth": 280,
+  "haze": 0.7
  },
  "promoted": [
   {
@@ -191,15 +137,6 @@
    "max": 3500,
    "unit": "Metres",
    "help": "Distance between the dune ridges."
-  },
-  {
-   "node": "small",
-   "param": "height",
-   "label": "Small dune height",
-   "min": 0.5,
-   "max": 30,
-   "unit": "Metres",
-   "help": "Height of the small dunes in the corridors."
   },
   {
    "node": "seif",

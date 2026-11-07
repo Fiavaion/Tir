@@ -1,10 +1,10 @@
 {
  "name": "Star Dune Field",
- "description": "A field of huge star dunes: pyramid-shaped sand mountains with three or more sharp arms, where the wind comes from several directions; small dunes in between.",
+ "description": "A field of huge star dunes: massive sand pyramids whose three to five sharp, curving arms reach out and join their neighbours, where the wind comes from several directions; lower sand with small dunes between.",
  "extent": 9000,
- "output": "settle",
+ "output": "sum2",
  "camera": {
-  "pitch": 14,
+  "pitch": 16,
   "yaw": 35,
   "distance": 0.7
  },
@@ -17,18 +17,28 @@
     "direction": 0,
     "wind_spread": 30,
     "form": "star",
-    "seed": 6
+    "seed": 6,
+    "variation": 0.5
+   }
+  ],
+  "lowland": [
+   "height_select",
+   {
+    "min": -1000,
+    "max": 15,
+    "softness": 20
    }
   ],
   "small": [
    "dunes",
    {
-    "wavelength": 420,
-    "height": 12,
+    "wavelength": 200,
+    "height": 13,
     "direction": 120,
     "wind_spread": 35,
     "form": "transverse",
-    "seed": 2
+    "seed": 2,
+    "variation": 0.5
    }
   ],
   "sum": [
@@ -37,24 +47,10 @@
     "mode": "add"
    }
   ],
-  "soften": [
-   "blur",
-   {
-    "radius": 12
-   }
-  ],
-  "lowland": [
-   "height_select",
-   {
-    "min": -1000,
-    "max": 30,
-    "softness": 30
-   }
-  ],
   "sheet": [
    "fractal_noise",
    {
-    "height": 60,
+    "height": 40,
     "octaves": 2,
     "scale": 6000,
     "seed": 11
@@ -66,20 +62,12 @@
     "mode": "add"
    }
   ],
-  "settle": [
-   "thermal_erode",
-   {
-    "age": 300,
-    "angle": 33,
-    "rate": 1
-   }
-  ],
   "duneSand": [
    "height_select",
    {
-    "min": 1,
+    "min": -1000,
     "max": 100000,
-    "softness": 3
+    "softness": 1
    }
   ],
   "colour": [
@@ -93,9 +81,15 @@
  },
  "wires": [
   [
-   "small",
+   "star",
    0,
-   "soften",
+   "lowland",
+   0
+  ],
+  [
+   "lowland",
+   0,
+   "small",
    0
   ],
   [
@@ -105,22 +99,10 @@
    0
   ],
   [
-   "soften",
+   "small",
    0,
    "sum",
    1
-  ],
-  [
-   "star",
-   0,
-   "lowland",
-   0
-  ],
-  [
-   "lowland",
-   0,
-   "sum",
-   2
   ],
   [
    "sum",
@@ -137,17 +119,11 @@
   [
    "sum2",
    0,
-   "settle",
-   0
-  ],
-  [
-   "settle",
-   0,
    "colour",
    0
   ],
   [
-   "sum",
+   "sum2",
    0,
    "duneSand",
    0
@@ -160,9 +136,9 @@
   ]
  ],
  "sun": {
-  "altitude": 18,
+  "altitude": 16,
   "azimuth": 250,
-  "haze": 0.8
+  "haze": 0.7
  },
  "promoted": [
   {

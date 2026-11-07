@@ -13,7 +13,7 @@ explain = "Sand avalanches down the side the wind blows towards, so the slip fac
 
 [steps.action]
 op = "set_param"
-node = 6
+node = 15
 name = "direction"
 old = 90
 new = 270.0
@@ -26,11 +26,11 @@ hints = [
 ]
 
 [steps.check]
-node = 6
+node = 15
 param = "height"
 min = 25.0
 
 [steps.solution]
-node = 6
+node = 15
 param = "height"
 value = 28.0

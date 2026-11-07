@@ -578,6 +578,9 @@ struct Palette {
     rock_at: f32,
     /// Patchwork of fields and woods on the lowlands.
     fields: bool,
+    /// Loose sand (dunes and beaches), and the darker, redder sand of slip faces and troughs.
+    sand: [f32; 3],
+    sand_shade: [f32; 3],
 }
 
 fn lin(c: [f32; 3]) -> [f32; 3] {
@@ -623,6 +626,16 @@ fn biome_palette(name: &str) -> Palette {
             [0.28, 0.26, 0.24],
             2.0,
         ),
+        // Coastal dune grassland and heath: dull olive and straw, greener in damp slacks.
+        "coastal" => (
+            [0.40, 0.41, 0.28],
+            [0.48, 0.46, 0.34],
+            [0.55, 0.52, 0.42],
+            ROCK_SRGB,
+            [0.19, 0.18, 0.17],
+            [0.24, 0.30, 0.17],
+            2.0,
+        ),
         "arctic" => (
             [0.55, 0.58, 0.60],
             [0.45, 0.45, 0.44],
@@ -652,11 +665,19 @@ fn biome_palette(name: &str) -> Palette {
         "desert" => (0.1, 0.9),
         _ => (0.15, 0.75),
     };
+    // Desert sand is warm ochre, iron-stained; coastal and other sand pale quartz.
+    let (sand, sand_shade) = match name {
+        "desert" => ([0.86, 0.60, 0.35], [0.68, 0.40, 0.23]),
+        "coastal" => ([0.66, 0.55, 0.37], [0.55, 0.45, 0.30]),
+        _ => (SAND_SRGB, [0.68, 0.60, 0.46]),
+    };
     Palette {
         veg,
         scree_at,
         rock_at,
         fields: matches!(name, "temperate" | "alpine"),
+        sand: lin(sand),
+        sand_shade: lin(sand_shade),
         low: lin(low),
         mid: lin(mid),
         scree: lin(scree),
@@ -770,6 +791,7 @@ impl<'a> SurfaceModel<'a> {
         sea_level_m: Option<f32>,
     ) -> Self {
         let pal = biome_palette(biome);
+        let sand = pal.sand;
         let (lo, hi) = height.min_max();
         // Height bands are measured from the shore when there is a sea: the sea floor is not land.
         let lo = sea_level_m.map_or(lo, |s| lo.max(s).min(hi));
@@ -794,7 +816,7 @@ impl<'a> SurfaceModel<'a> {
         SurfaceModel {
             height,
             pal,
-            sand: lin(SAND_SRGB),
+            sand,
             wet_sand: lin([0.52, 0.44, 0.33]),
             snow: lin(SNOW_SRGB),
             span,
@@ -930,11 +952,15 @@ impl<'a> SurfaceModel<'a> {
             );
             b.mix(SNOW, self.snow, self.snow_cover(x, y, hm, slope, p));
         }
-        // Bare sand where the caller says so (dune crests, blowouts), whatever the biome.
+        // Bare sand where the caller says so (dune crests, blowouts), whatever the biome. Slip
+        // faces and the low ground between dunes are a little darker and redder.
         if let Some(m) = self.bare_sand {
             let s = m.get(x, y).clamp(0.0, 1.0);
-            let tone = 0.92 + 0.16 * n1;
-            let sand = self.sand;
+            let shade = (0.6 * smoothstep(0.35, 0.6, slope)
+                + 0.45 * (1.0 - smoothstep(0.05, 0.5, t)))
+            .clamp(0.0, 1.0);
+            let sand = mix3(self.sand, self.pal.sand_shade, shade);
+            let tone = 0.94 + 0.12 * n1;
             b.mix(SAND, [sand[0] * tone, sand[1] * tone, sand[2] * tone], s);
         }
         if let Some(sea) = self.sea_level_m {
@@ -1128,7 +1154,7 @@ node!(
         "biome",
         "Biome",
         "Which climate the colours come from.",
-        &["temperate", "alpine", "desert", "volcanic", "arctic", "barren"],
+        &["temperate", "alpine", "desert", "volcanic", "arctic", "barren", "coastal"],
         0
     ).key())
     .param(ParamSchema::boolean(
