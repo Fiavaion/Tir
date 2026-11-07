@@ -384,20 +384,16 @@
     "hard_steepen": 36
    }
   ],
-  "scree": [
-   "thermal_erode",
-   {
-    "angle": 35,
-    "age": 600,
-    "rate": 0.5,
-    "hard_steepen": 36,
-    "cliff": 250
-   }
-  ],
   "plain": [
    "blend",
    {
     "mode": "subtract"
+   }
+  ],
+  "drain": [
+   "fill_sinks",
+   {
+    "max_depth": 9000
    }
   ],
   "drain2": [
@@ -406,10 +402,14 @@
     "max_depth": 9000
    }
   ],
-  "drain": [
-   "fill_sinks",
+  "scree": [
+   "thermal_erode",
    {
-    "max_depth": 9000
+    "angle": 35,
+    "age": 600,
+    "rate": 0.5,
+    "hard_steepen": 36,
+    "cliff": 250
    }
   ],
   "detail": [

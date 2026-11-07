@@ -128,23 +128,19 @@ hard_steepen = 36
 
 [[nodes]]
 id = 12
-type = "thermal_erode"
+type = "blend"
 pos = [820.0, 540.0]
 
 [nodes.params]
-angle = 35
-age = 600
-rate = 0.5
-hard_steepen = 36
-cliff = 250
+mode = "subtract"
 
 [[nodes]]
 id = 13
-type = "blend"
+type = "fill_sinks"
 pos = [1080.0, 100.0]
 
 [nodes.params]
-mode = "subtract"
+max_depth = 9000
 
 [[nodes]]
 id = 14
@@ -156,11 +152,15 @@ max_depth = 9000
 
 [[nodes]]
 id = 15
-type = "fill_sinks"
+type = "thermal_erode"
 pos = [1080.0, 540.0]
 
 [nodes.params]
-max_depth = 9000
+angle = 35
+age = 600
+rate = 0.5
+hard_steepen = 36
+cliff = 250
 
 [[nodes]]
 id = 16
@@ -233,7 +233,7 @@ pin = 0
 node = 9
 pin = 0
 [wires.to]
-node = 13
+node = 12
 pin = 0
 
 [[wires]]
@@ -241,7 +241,7 @@ pin = 0
 node = 6
 pin = 0
 [wires.to]
-node = 13
+node = 12
 pin = 1
 
 [[wires]]
@@ -249,7 +249,7 @@ pin = 1
 node = 4
 pin = 0
 [wires.to]
-node = 15
+node = 13
 pin = 0
 
 [[wires]]
@@ -262,7 +262,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 15
+node = 13
 pin = 0
 [wires.to]
 node = 9
@@ -310,7 +310,7 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 12
+node = 15
 pin = 0
 [wires.to]
 node = 16
@@ -369,7 +369,7 @@ pin = 1
 node = 11
 pin = 0
 [wires.to]
-node = 12
+node = 15
 pin = 0
 
 [[wires]]
@@ -377,12 +377,12 @@ pin = 0
 node = 10
 pin = 0
 [wires.to]
-node = 12
+node = 15
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 13
+node = 12
 pin = 0
 [wires.to]
 node = 14

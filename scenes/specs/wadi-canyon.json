@@ -411,20 +411,6 @@
     "mode": "add"
    }
   ],
-  "bed": [
-   "rivers",
-   {
-    "min_area": 1.2,
-    "start_width": 3,
-    "mouth_width": 180,
-    "depth": 3,
-    "valley": 0.6,
-    "fill": 0.15,
-    "lake_depth": 0,
-    "guide_width": 300,
-    "guide_strength": 1.0
-   }
-  ],
   "colour": [
    "surface_colour",
    {
@@ -615,7 +601,7 @@
   "steps": [
    {
     "kind": "predict",
-    "prompt": "The canyon walls are hard sandstone beds between soft shale. What will happen if the hard beds stand no steeper than the shale (Hard rock steepening 0 on Thermal Erode)?",
+    "prompt": "The canyon walls are hard sandstone beds between soft shale. What will happen if the hard beds stand no steeper than the shale (Hard rock steepening 0 on Thermal Erode, under More settings)?",
     "options": [
      "The canyon gets deeper",
      "The cliffs slump into smooth scree slopes",

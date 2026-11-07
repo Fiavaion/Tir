@@ -1,4 +1,4 @@
-next_id = 18
+next_id = 17
 output = 15
 
 [[nodes]]
@@ -163,24 +163,8 @@ mode = "add"
 
 [[nodes]]
 id = 16
-type = "rivers"
-pos = [1340.0, 100.0]
-
-[nodes.params]
-min_area = 1.2
-start_width = 3
-mouth_width = 180
-depth = 3
-valley = 0.6
-fill = 0.15
-lake_depth = 0
-guide_width = 300
-guide_strength = 1.0
-
-[[nodes]]
-id = 17
 type = "surface_colour"
-pos = [1340.0, 320.0]
+pos = [1340.0, 100.0]
 
 [nodes.params]
 biome = "desert"
@@ -321,7 +305,7 @@ pin = 1
 node = 12
 pin = 1
 [wires.to]
-node = 17
+node = 16
 pin = 1
 
 [[wires]]
@@ -329,7 +313,7 @@ pin = 1
 node = 12
 pin = 3
 [wires.to]
-node = 17
+node = 16
 pin = 2
 
 [[wires]]
@@ -353,5 +337,5 @@ pin = 1
 node = 15
 pin = 0
 [wires.to]
-node = 17
+node = 16
 pin = 0

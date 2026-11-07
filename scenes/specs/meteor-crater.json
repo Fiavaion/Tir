@@ -224,7 +224,7 @@
   "steps": [
    {
     "kind": "predict",
-    "prompt": "What will happen if the impact throws out no rock (Ejecta blanket 0 on the Crater)?",
+    "prompt": "What will happen if the impact throws out no rock (Ejecta blanket 0 on the Crater, under More settings)?",
     "options": [
      "The crater fills in",
      "The hummocky blanket of rock around the crater disappears",

@@ -2,7 +2,7 @@ title = "Wadi Canyon: flash floods in the desert"
 
 [[steps]]
 kind = "predict"
-prompt = "The canyon walls are hard sandstone beds between soft shale. What will happen if the hard beds stand no steeper than the shale (Hard rock steepening 0 on Thermal Erode)?"
+prompt = "The canyon walls are hard sandstone beds between soft shale. What will happen if the hard beds stand no steeper than the shale (Hard rock steepening 0 on Thermal Erode, under More settings)?"
 options = [
     "The canyon gets deeper",
     "The cliffs slump into smooth scree slopes",
