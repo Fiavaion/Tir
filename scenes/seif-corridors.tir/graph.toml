@@ -21,7 +21,7 @@ type = "fractal_noise"
 pos = [40.0, 320.0]
 
 [nodes.params]
-height = 25
+height = 12
 octaves = 2
 scale = 5000
 seed = 3
@@ -111,6 +111,14 @@ pin = 0
 [wires.to]
 node = 6
 pin = 3
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 6
+pin = 1
 
 [[wires]]
 [wires.from]

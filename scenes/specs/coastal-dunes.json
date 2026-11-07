@@ -95,8 +95,8 @@
   "sheetDunes": [
    "fractal_noise",
    {
-    "scale": 90,
-    "height": 6,
+    "scale": 120,
+    "height": 9,
     "octaves": 3,
     "seed": 13
    }
@@ -119,12 +119,12 @@
    "dunes",
    {
     "wavelength": 300,
-    "height": 16,
+    "height": 22,
     "direction": 90,
     "wind_spread": 25,
     "form": "parabolic",
     "seed": 8,
-    "variation": 0.5,
+    "variation": 0.8,
     "supply": 5.5
    }
   ],
@@ -145,7 +145,7 @@
     "wind_spread": 25,
     "form": "parabolic",
     "seed": 17,
-    "variation": 0.5,
+    "variation": 0.8,
     "supply": 1.2
    }
   ],
@@ -195,8 +195,8 @@
   "patches": [
    "fractal_noise",
    {
-    "scale": 120,
-    "height": 1.0,
+    "scale": 160,
+    "height": 1.6,
     "octaves": 3,
     "seed": 31
    }

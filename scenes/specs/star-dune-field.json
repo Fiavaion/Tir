@@ -62,13 +62,68 @@
     "mode": "add"
    }
   ],
-  "duneSand": [
+  "panZero": [
+   "plane",
+   {
+    "height": 0
+   }
+  ],
+  "panOne": [
+   "plane",
+   {
+    "height": 1
+   }
+  ],
+  "floor": [
    "height_select",
    {
     "min": -1000,
-    "max": 100000,
-    "softness": 1
+    "max": 6,
+    "softness": 3
    }
+  ],
+  "panNoise": [
+   "fractal_noise",
+   {
+    "scale": 550,
+    "height": 1,
+    "octaves": 3,
+    "seed": 23
+   }
+  ],
+  "panSpots": [
+   "height_select",
+   {
+    "min": 0.47,
+    "max": 10,
+    "softness": 0.06
+   }
+  ],
+  "spots": [
+   "layer_with_mask",
+   {}
+  ],
+  "pan": [
+   "layer_with_mask",
+   {
+    "soften_m": 40
+   }
+  ],
+  "sandMask": [
+   "layer_with_mask",
+   {}
+  ],
+  "smallPan": [
+   "layer_with_mask",
+   {}
+  ],
+  "panMask": [
+   "normalize",
+   {}
+  ],
+  "sandN": [
+   "normalize",
+   {}
   ],
   "colour": [
    "surface_colour",
@@ -99,7 +154,7 @@
    0
   ],
   [
-   "small",
+   "smallPan",
    0,
    "sum",
    1
@@ -123,16 +178,112 @@
    0
   ],
   [
-   "sum2",
+   "sandN",
+   1,
+   "colour",
+   4
+  ],
+  [
+   "star",
    0,
-   "duneSand",
+   "floor",
    0
   ],
   [
-   "duneSand",
+   "panNoise",
    0,
+   "panSpots",
+   0
+  ],
+  [
+   "panZero",
+   0,
+   "spots",
+   0
+  ],
+  [
+   "panOne",
+   0,
+   "spots",
+   1
+  ],
+  [
+   "panSpots",
+   0,
+   "spots",
+   2
+  ],
+  [
+   "panZero",
+   0,
+   "pan",
+   0
+  ],
+  [
+   "spots",
+   0,
+   "pan",
+   1
+  ],
+  [
+   "floor",
+   0,
+   "pan",
+   2
+  ],
+  [
+   "panZero",
+   0,
+   "sandMask",
+   1
+  ],
+  [
+   "panMask",
+   1,
+   "sandMask",
+   2
+  ],
+  [
+   "panMask",
+   1,
    "colour",
-   4
+   2
+  ],
+  [
+   "small",
+   0,
+   "smallPan",
+   0
+  ],
+  [
+   "panZero",
+   0,
+   "smallPan",
+   1
+  ],
+  [
+   "panMask",
+   1,
+   "smallPan",
+   2
+  ],
+  [
+   "panOne",
+   0,
+   "sandMask",
+   0
+  ],
+  [
+   "pan",
+   0,
+   "panMask",
+   0
+  ],
+  [
+   "sandMask",
+   0,
+   "sandN",
+   0
   ]
  ],
  "sun": {
