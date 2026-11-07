@@ -55,6 +55,9 @@ pub(crate) struct PlayState {
     last_time: Option<f64>,
     /// Raw mouse motion has arrived (else the pointer is re-centred and its offset read).
     raw_seen: bool,
+    /// The pointer has been put back in the middle once. Until then its offset from the middle
+    /// is where the user clicked to start Play, not motion, and must not turn the view.
+    centred: bool,
     /// The ground the walker was put on (its field), to notice a new cook under it.
     ground_key: usize,
     /// The viewport's rect last frame (for re-centring the pointer).
@@ -69,6 +72,10 @@ fn heading_of(cam: &Camera) -> f32 {
     let f = cam.target - cam.eye();
     f.z.atan2(f.x)
 }
+
+/// The walker starts looking out toward the horizon, a little below level, whatever the
+/// editing camera's (often steep, downward) pitch was.
+const START_PITCH_DEG: f32 = -5.0;
 
 fn compass_name(deg: f32) -> &'static str {
     const N: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
@@ -136,7 +143,8 @@ impl TirApp {
                 (size[0] * 0.5, size[1] * 0.5)
             }
         };
-        let walker = Walker::spawn(&ground, x, z, heading_of(&cam));
+        let mut walker = Walker::spawn(&ground, x, z, heading_of(&cam));
+        walker.pitch = START_PITCH_DEG.to_radians();
         grab_cursor(ctx, true);
         let_go_of_focus(ctx);
         self.play = Some(PlayState {
@@ -145,6 +153,7 @@ impl TirApp {
             saved_exaggeration,
             last_time: None,
             raw_seen: false,
+            centred: false,
             ground_key: self.viewport.ground_key(),
             rect: None,
         });
@@ -210,9 +219,11 @@ impl TirApp {
             };
             let mut raw = egui::Vec2::ZERO;
             let mut raw_any = false;
+            let mut pointer_moved = false;
             let mut wheel = 0.0;
             for e in &i.events {
                 match e {
+                    egui::Event::PointerMoved(_) => pointer_moved = true,
                     egui::Event::MouseMoved(d) => {
                         raw += *d;
                         raw_any = true;
@@ -234,7 +245,7 @@ impl TirApp {
                 wheel,
                 raw,
                 raw_any,
-                i.pointer.latest_pos(),
+                i.pointer.latest_pos().filter(|_| pointer_moved),
             );
             // Nothing else acts on a key while playing (or types it).
             i.events
@@ -252,9 +263,11 @@ impl TirApp {
             raw
         } else {
             // No raw motion from this platform: the pointer is put back in the middle every
-            // frame, so its offset from there is the motion.
+            // frame, so its offset from there is the motion. Only a pointer that moved this
+            // frame counts, and only once it has been centred: before that it rests where the
+            // user clicked to start Play, which is not motion.
             match (pointer, st.rect) {
-                (Some(p), Some(r)) => p - r.center(),
+                (Some(p), Some(r)) if st.centred => p - r.center(),
                 _ => egui::Vec2::ZERO,
             }
         };
@@ -276,6 +289,7 @@ impl TirApp {
             && let Some(r) = st.rect
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CursorPosition(r.center()));
+            st.centred = true;
         }
         self.place_walk_camera(&ground);
         ctx.request_repaint();
