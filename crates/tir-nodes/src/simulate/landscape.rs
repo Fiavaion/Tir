@@ -229,6 +229,7 @@ pub fn landscape_erosion(
         edge: p.edge,
         fill_hollows: true,
         jitter: Some(&jitter),
+        repose: None,
     };
     let FluvialResult {
         height, area, wear, ..
@@ -724,6 +725,15 @@ node!(
         "Changes which way the rills wander, without changing how much the land wears down.",
         ROUTING_DEFAULT_SEED
     ))
+    .param(ParamSchema::float(
+        "hard_steepen",
+        "Hard rock steepening",
+        "How much steeper than the Scree angle hard rock stands: fully hard rock up to this many degrees steeper (85° at most), softer rock in between, so hard layers keep their cliffs. Needs a hardness input. 0 = hardness only slows the wear.",
+        Unit::Degrees,
+        0.0,
+        60.0,
+        0.0
+    ))
     .reach(100000.0)
     .approximate(),
     |ctx, inputs, p| {
@@ -735,6 +745,14 @@ node!(
         let k = p_f32(p, "strength") * 4e-5;
         let spacing = p_f32(p, "spacing");
         let seed = p_seed_or(p, "seed", ROUTING_DEFAULT_SEED);
+        // The wired hardness sets the talus angle; the rill jitter folded into the rock below
+        // only varies how readily it wears.
+        let repose = crate::simulate::thermal::repose_per_cell(
+            p_f32(p, "talus"),
+            p_f32(p, "hard_steepen"),
+            ctx.cell_m(),
+            hardness.as_ref(),
+        );
         let (k_top, rock) = rill_rock(ctx, k, hardness.as_ref(), spacing, seed);
         let hardness = Some(rock);
         let params = FluvialParams {
@@ -751,7 +769,8 @@ node!(
         // The GPU solver spreads hillslope water up to Erosion's channel area; any other area
         // runs on the CPU reference.
         let gpu = if channel_area == CHANNEL_AREA_M2 {
-            crate::gpu::erosion(ctx, &src, &params, age, steps, hardness.as_ref())
+            let rock = hardness.as_ref();
+            crate::gpu::erosion(ctx, &src, &params, age, steps, rock, repose.as_deref())
         } else {
             None
         };
@@ -765,6 +784,7 @@ node!(
                     edge: EdgeMode::Fixed,
                     fill_hollows: false,
                     jitter: None,
+                    repose: repose.as_deref(),
                 };
                 fluvial_with(
                     &src,

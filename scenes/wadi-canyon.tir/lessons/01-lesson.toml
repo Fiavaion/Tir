@@ -2,35 +2,35 @@ title = "Wadi Canyon: flash floods in the desert"
 
 [[steps]]
 kind = "predict"
-prompt = "This wadi is dry nearly all year. What will happen when a storm sends a flash flood down it (Fill 0.9 on the last Rivers)?"
+prompt = "The canyon walls are hard sandstone beds between soft shale. What will happen if the hard beds stand no steeper than the shale (Hard rock steepening 0 on Thermal Erode)?"
 options = [
     "The canyon gets deeper",
-    "Water fills the canyon floor",
+    "The cliffs slump into smooth scree slopes",
     "The rock layers vanish",
 ]
 answer = 1
-explain = "A rare storm can send a flood down a wadi that rises metres in minutes. These floods cut the steep walls and spread the flat gravel floors."
+explain = "Hard beds stand as cliffs because they resist weathering; the soft shale between them crumbles back to scree. Take that strength away and the wall becomes one even slope."
 
 [steps.action]
 op = "set_param"
-node = 15
-name = "fill"
-old = 0.15
-new = 0.9
+node = 13
+name = "hard_steepen"
+old = 38
+new = 0.0
 
 [[steps]]
 kind = "modify"
-prompt = "Thicker rock layers make taller steps in the canyon walls. Set Rock layer thickness to 60 m or more."
+prompt = "Thicker hard beds make taller cliffs in the canyon walls. Set Cliff band thickness to 25 m or more."
 hints = [
-    "Rock layer thickness is the Thickness on the Strata node.",
+    "Cliff band thickness is the Hard bed thickness on the Strata node.",
 ]
 
 [steps.check]
 node = 11
-param = "thickness"
-min = 60.0
+param = "hard_thickness"
+min = 25.0
 
 [steps.solution]
 node = 11
-param = "thickness"
-value = 65.0
+param = "hard_thickness"
+value = 30.0

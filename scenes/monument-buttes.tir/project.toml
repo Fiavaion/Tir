@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "Isolated buttes and towers of red layered rock standing on a flat desert plain, each with a vertical caprock cliff over a scree skirt."
+description = "A few large buttes and a long mesa of red layered rock standing on a flat desert plain, each a sheer caprock cliff over a straight scree cone."
 grade = "scene"
 
 [extent]
@@ -17,5 +17,8 @@ landscape_size = 2017
 
 [view]
 yaw = 35.0
-pitch = 18.0
-distance = 0.9
+pitch = 12.0
+distance = 0.8
+sun_altitude = 22.0
+sun_azimuth = 250.0
+haze = 0.7

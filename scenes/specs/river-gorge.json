@@ -47,8 +47,8 @@
   "course": [
    "path",
    {
-    "profile": "Valley",
-    "edge_m": 400,
+    "profile": "Channel",
+    "edge_m": 220,
     "roughness": 0.6,
     "roughness_size_m": 600,
     "wander_m": 0.0,
@@ -329,7 +329,7 @@
   "walls": [
    "remap",
    {
-    "low": 320,
+    "low": 480,
     "high": 0,
     "curve": 1.0
    }
@@ -355,7 +355,7 @@
    {
     "age": 500000,
     "strength": 0.5,
-    "smoothing": 0.5,
+    "smoothing": 0.15,
     "talus": 45,
     "detail": 0.8
    }
@@ -364,10 +364,12 @@
    "strata",
    {
     "thickness": 40,
-    "variation": 1.0,
-    "contrast": 0.4,
+    "variation": 0.5,
+    "contrast": 0.9,
     "roughness": 0.3,
-    "seed": 9
+    "seed": 9,
+    "pattern": "alternating",
+    "hard_thickness": 16
    }
   ],
   "erosion": [
@@ -376,15 +378,32 @@
     "age": 20000,
     "strength": 0.5,
     "spacing": 80,
-    "talus": 40,
+    "talus": 36,
     "deposition": 0.4,
-    "detail": 0.6
+    "detail": 0.6,
+    "hard_steepen": 36
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 35,
+    "age": 600,
+    "rate": 0.5,
+    "hard_steepen": 36,
+    "cliff": 250
    }
   ],
   "plain": [
    "blend",
    {
     "mode": "subtract"
+   }
+  ],
+  "drain2": [
+   "fill_sinks",
+   {
+    "max_depth": 9000
    }
   ],
   "drain": [
@@ -448,7 +467,7 @@
    0
   ],
   [
-   "uplands",
+   "landscape",
    0,
    "plain",
    0
@@ -460,7 +479,7 @@
    1
   ],
   [
-   "plain",
+   "uplands",
    0,
    "drain",
    0
@@ -490,13 +509,13 @@
    2
   ],
   [
-   "landscape",
+   "drain2",
    0,
    "strata",
    0
   ],
   [
-   "landscape",
+   "drain2",
    0,
    "erosion",
    0
@@ -508,7 +527,7 @@
    1
   ],
   [
-   "erosion",
+   "scree",
    0,
    "detail",
    0
@@ -548,6 +567,24 @@
    1,
    "streams",
    1
+  ],
+  [
+   "erosion",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "strata",
+   0,
+   "scree",
+   1
+  ],
+  [
+   "plain",
+   0,
+   "drain2",
+   0
   ]
  ],
  "promoted": [

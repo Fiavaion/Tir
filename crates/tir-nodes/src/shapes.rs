@@ -271,10 +271,11 @@ node!(
         "crater",
         "Crater",
         "Generate",
-        "A bowl with a raised rim, like an impact crater."
+        "A bowl with a raised rim, like an impact crater. Give it a Rim cliff for a fresh simple crater: a sheer rock band under the rim, a scree slope and a flat floor, with an ejecta blanket outside."
     )
-    .synonyms(&["bowl", "impact", "caldera", "hole"])
+    .synonyms(&["bowl", "impact", "caldera", "hole", "meteor", "ejecta", "rim"])
     .output(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("hardness", DataKind::Mask))
     .param(
         ParamSchema::float(
             "depth",
@@ -347,11 +348,39 @@ node!(
         1.0,
         0.0
     ))
-    .param(ParamSchema::seed_with("seed", "How this crater strays from the settings.", 1)),
+    .param(ParamSchema::seed_with("seed", "How this crater strays from the settings.", 1))
+    .param(ParamSchema::float(
+        "wall",
+        "Rim cliff",
+        "Height of the sheer rock band just under the rim crest; below it a scree slope runs down to a flat floor. 0 = a smooth bowl.",
+        Unit::Metres,
+        0.0,
+        2000.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "talus",
+        "Scree angle",
+        "Slope of the scree below the rim cliff (with a Rim cliff). It steepens if the crater is too small for it to reach the floor.",
+        Unit::Degrees,
+        20.0,
+        45.0,
+        33.0
+    ))
+    .param(ParamSchema::float(
+        "ejecta",
+        "Ejecta blanket",
+        "Thickness at the rim of the hummocky blanket of rock thrown out by the impact; it thins away to about two and a half radii. 0 = none.",
+        Unit::Metres,
+        0.0,
+        1000.0,
+        0.0
+    )),
     |ctx, inputs, p| {
         let e = ctx.extent;
         let cx = e.origin_m[0] + e.size_m[0] * p_f32(p, "x") / 100.0;
         let cy = e.origin_m[1] + e.size_m[1] * p_f32(p, "y") / 100.0;
+        let seed = p_seed_or(p, "seed", 1);
         let c = CraterShape::new(
             p_f32(p, "depth"),
             p_f32(p, "rim"),
@@ -359,11 +388,25 @@ node!(
             [cx, cy],
             p_f32(p, "variation").clamp(0.0, 1.0),
             p_f32(p, "complexity").clamp(0.0, 1.0),
-            p_seed_or(p, "seed", 1),
+            seed,
+        )
+        .with_wall(
+            p_f32(p, "wall").max(0.0),
+            p_f32(p, "talus"),
+            p_f32(p, "ejecta").max(0.0),
+            ctx.cell_m(),
+            seed,
         );
-        Ok(vec![height(from_world(ctx, |x, y| c.at(x, y)))])
+        let hs = from_world(ctx, |x, y| c.at(x, y));
+        let ks = from_world(ctx, |x, y| c.hardness(x, y));
+        Ok(vec![height(hs), mask(ks)])
     }
 );
+
+/// The steepest a Crater's rim cliff runs, degrees (as Plateau's cliffs).
+const CRATER_FACE_DEG: f32 = 72.0;
+/// Share of the scree slope's drop that eases out onto the floor.
+const CRATER_TOE: f32 = 0.25;
 
 /// One crater's shape, its variation drawn from its centre's world position and the seed.
 struct CraterShape {
@@ -379,6 +422,19 @@ struct CraterShape {
     waves: [(f32, f32, f32, f32, f32); 3],
     complexity: f32,
     peak: f32,
+    /// The rim cliff and scree slope, when the crater has a Rim cliff.
+    wall: Option<Wall>,
+    /// Thickness of the ejecta blanket at the rim (m), and its hummocks.
+    ejecta: f32,
+    hummocks: crate::noise::Fractal,
+}
+
+/// A fresh simple crater's wall below the crest: a cliff `height` m tall over `width` m, then
+/// scree falling at `tan` (eased level over its last [`CRATER_TOE`]) to the floor.
+struct Wall {
+    height: f32,
+    width: f32,
+    tan: f32,
 }
 
 impl CraterShape {
@@ -415,10 +471,36 @@ impl CraterShape {
             waves,
             complexity,
             peak: 0.45 * (1.0 + var * r(6)),
+            wall: None,
+            ejecta: 0.0,
+            hummocks: crate::noise::Fractal {
+                octaves: 3,
+                lacunarity: 2.0,
+                gain: 0.5,
+                seed,
+            },
         }
     }
 
-    fn at(&self, x: f32, y: f32) -> f32 {
+    /// Give the crater a rim cliff `wall` m tall over scree at `talus_deg` (none at 0) and an
+    /// ejecta blanket `ejecta` m thick at the rim, on cells `cell` m across.
+    fn with_wall(mut self, wall: f32, talus_deg: f32, ejecta: f32, cell: f32, seed: u32) -> Self {
+        if wall > 0.0 {
+            let height = wall.min(0.9 * (self.rim + self.depth).max(0.0));
+            let width = (1.5 * height / CRATER_FACE_DEG.to_radians().tan()).max(2.5 * cell);
+            self.wall = Some(Wall {
+                height,
+                width,
+                tan: talus_deg.clamp(5.0, 80.0).to_radians().tan(),
+            });
+        }
+        self.ejecta = ejecta;
+        self.hummocks.seed = seed ^ 0x6a3c_e7a1;
+        self
+    }
+
+    /// Distance from the centre over the radius there, and the radius there (m).
+    fn polar(&self, x: f32, y: f32) -> (f32, f32, f32) {
         let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
         let (mut stretch, mut lift) = (1.0f32, 1.0f32);
         if self.waves.iter().any(|w| w.1 != 0.0 || w.2 != 0.0) {
@@ -428,12 +510,77 @@ impl CraterShape {
                 lift += ah * (k * a + ph).cos();
             }
         }
-        let d = (dx * dx + dy * dy).sqrt() / (self.radius * stretch);
-        let rim = self.rim * lift.max(0.0);
+        let rr = self.radius * stretch;
+        ((dx * dx + dy * dy).sqrt() / rr, rr, lift)
+    }
+
+    /// The ejecta blanket at (`x`, `y`), `d` radii out: hummocky, thinning as d⁻³ (McGetchin
+    /// et al. 1973) to nothing by 2.8 radii; it caps the rim cliff and fades over the face.
+    fn ejecta_at(&self, x: f32, y: f32, d: f32, rr: f32) -> f32 {
+        if self.ejecta <= 0.0 || d > 2.8 {
+            return 0.0;
+        }
+        let face = self.wall.as_ref().map_or(0.05 * rr, |w| w.width);
+        let inner = smoothstep(1.0 - face / rr, 1.0, d);
+        if inner <= 0.0 {
+            return 0.0;
+        }
+        let scale = 0.15 * self.radius;
+        let hum = (0.65 + 0.6 * self.hummocks.fbm(x / scale, y / scale)).max(0.0);
+        let fall = d.max(1.0).powi(-3) * (1.0 - smoothstep(2.0, 2.8, d));
+        self.ejecta * hum * fall * inner
+    }
+
+    /// Height drop below the crest `s` m inside it, and the scree's own share of it, for a
+    /// crater with a rim cliff; `top` is the crest's height, `rr` the radius there.
+    fn wall_drop(&self, w: &Wall, s: f32, top: f32, rr: f32) -> (f32, f32) {
+        let scree = (top + self.depth - w.height).max(0.0);
+        // The scree runs (1 + toe) × its drop / tan; it steepens to leave a floor.
+        let room = (0.85 * rr - 0.5 * w.width).max(1.0);
+        let tan = w.tan.max(scree * (1.0 + CRATER_TOE) / room);
+        let l1 = scree * (1.0 - CRATER_TOE) / tan;
+        let l2 = 2.0 * scree * CRATER_TOE / tan;
+        let u = (s - 0.5 * w.width).max(0.0);
+        let apron = if u < l1 {
+            tan * u
+        } else if u < l1 + l2 {
+            let v = u - l1;
+            scree * (1.0 - CRATER_TOE) + tan * v - tan * v * v / (2.0 * l2)
+        } else {
+            scree
+        };
+        (w.height * smoothstep(0.0, w.width, s) + apron, scree)
+    }
+
+    /// The rock's hardness: the rim cliff and crest hard, the scree, floor and ejecta soft.
+    fn hardness(&self, x: f32, y: f32) -> f32 {
+        let (d, rr, lift) = self.polar(x, y);
         if d >= 1.0 {
-            return rim * (1.0 - smoothstep(1.0, 1.6, d));
+            return 1.0 - smoothstep(1.0, 1.08, d);
+        }
+        match &self.wall {
+            Some(w) => {
+                let (drop, scree) = self.wall_drop(w, (1.0 - d) * rr, self.rim * lift, rr);
+                1.0 - smoothstep(0.8 * w.height, w.height + 0.1 * scree, drop)
+            }
+            None => smoothstep(self.lip, 1.0, d),
+        }
+    }
+
+    fn at(&self, x: f32, y: f32) -> f32 {
+        let (d, rr, lift) = self.polar(x, y);
+        let rim = self.rim * lift.max(0.0);
+        let ejecta = self.ejecta_at(x, y, d, rr);
+        if d >= 1.0 {
+            return rim * (1.0 - smoothstep(1.0, 1.6, d)) + ejecta;
         }
         let c = self.complexity;
+        let peak = c * self.depth * self.peak * (-(d / 0.15).powi(2)).exp();
+        if let Some(w) = &self.wall {
+            // Below the crest: the rim cliff, then scree down to a flat floor.
+            let (drop, _) = self.wall_drop(w, (1.0 - d) * rr, rim, rr);
+            return (rim - drop).max(-self.depth) + peak + ejecta;
+        }
         // A complex crater: a flat floor out to `f0`, then terraced walls.
         let f0 = 0.45 * c;
         let q = ((d - f0) / (1.0 - f0)).max(0.0);
@@ -446,8 +593,7 @@ impl CraterShape {
         };
         let floor = -self.depth * (1.0 - q.powf(self.power));
         let lip = rim * smoothstep(self.lip, 1.0, d);
-        let peak = c * self.depth * self.peak * (-(d / 0.15).powi(2)).exp();
-        floor + lip + peak
+        floor + lip + peak + ejecta
     }
 }
 
@@ -790,6 +936,29 @@ mod tests {
 
     use tir_core::ParamValue;
 
+    /// Every output of `node` cooked at `n` × `n` over `size_m` with `set` over its defaults.
+    fn cook_outputs(
+        node: &dyn NodeImpl,
+        n: u32,
+        size_m: f32,
+        set: &[(&str, ParamValue)],
+    ) -> Vec<Value> {
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: n,
+            h: n,
+            extent: Extent::square(size_m),
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut p = node.schema().default_params();
+        for (k, v) in set {
+            p.insert((*k).into(), v.clone());
+        }
+        node.cook(&ctx, &[], &p).unwrap()
+    }
+
     fn cook_at(
         node: &dyn NodeImpl,
         n: u32,
@@ -893,6 +1062,52 @@ mod tests {
         let (floor, sd0) = ring(&exact, [2400.0, 2400.0], 0.0);
         assert!((floor + 300.0).abs() < 1.0 && sd0 < 1e-3);
         assert!(ring(&exact, [2400.0, 2400.0], 700.0).1 < 0.5);
+    }
+
+    /// A crater with a rim cliff: a steep band under the crest, scree at about the set angle
+    /// below it, a flat floor, a hard rim and soft scree, and an ejecta skirt that thins out.
+    #[test]
+    fn a_rim_cliff_stands_over_scree_and_a_flat_floor() {
+        let size = 4000.0;
+        let n = 400; // 10 m cells
+        let set = [
+            ("radius", f(600.0)),
+            ("depth", f(170.0)),
+            ("rim", f(45.0)),
+            ("variation", f(0.0)),
+            ("wall", f(50.0)),
+            ("talus", f(33.0)),
+            ("ejecta", f(20.0)),
+        ];
+        let outs = cook_outputs(&Crater, n, size, &set);
+        let (hf, kf) = (outs[0].field().unwrap(), outs[1].field().unwrap());
+        let c = [2000.0, 2000.0];
+        let at = |r: f32| ring(hf, c, r).0;
+        // Floor flat and at depth out to a third of the radius.
+        for r in [0.0, 100.0, 200.0] {
+            assert!((at(r) + 170.0).abs() < 2.0, "floor at {r} m: {}", at(r));
+        }
+        // The face just under the crest is steep (over 60° somewhere), the scree below it near
+        // 33° (25..40°), measured 10 m apart.
+        let slope = |r: f32| ((at(r + 5.0) - at(r - 5.0)) / 10.0).atan().to_degrees();
+        let steepest = (540..600).map(|r| slope(r as f32)).fold(0.0f32, f32::max);
+        assert!(steepest > 60.0, "the rim cliff is only {steepest:.0}°");
+        let scree = slope(400.0);
+        assert!(
+            (25.0..40.0).contains(&scree),
+            "the scree slope is {scree:.0}°"
+        );
+        // The rim rock is hard, the scree and floor soft.
+        assert!(ring(kf, c, 590.0).0 > 0.8 && ring(kf, c, 400.0).0 < 0.2);
+        assert!(ring(kf, c, 0.0).0 < 0.2);
+        // Ejecta: thicker near the rim than far out, gone by three radii.
+        let skirt = |r: f32| ring(hf, c, r).0;
+        assert!(skirt(800.0) > skirt(1300.0) + 2.0, "no ejecta skirt");
+        assert!(
+            skirt(1900.0).abs() < 0.5,
+            "ejecta reaches {}",
+            skirt(1900.0)
+        );
     }
 
     /// A complex crater has a central peak standing above its floor.

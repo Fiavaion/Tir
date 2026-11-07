@@ -1,5 +1,5 @@
 [[sliders]]
-node = 4
+node = 1
 param = "seed"
 label = "Pattern"
 min = 1.0
@@ -35,7 +35,16 @@ unit = "Metres"
 help = "How high the rim stands above the plain."
 
 [[sliders]]
-node = 7
+node = 2
+param = "wall"
+label = "Rim cliff"
+min = 0.0
+max = 120.0
+unit = "Metres"
+help = "Height of the sheer rock band under the rim."
+
+[[sliders]]
+node = 5
 param = "age"
 label = "Erosion age"
 min = 0.0

@@ -2,7 +2,7 @@
  "name": "Wadi Canyon",
  "description": "A dry desert canyon: a deep winding gorge with a flat sandy dry riverbed, layered rock walls and a gravel plateau above.",
  "extent": 7000,
- "output": "bed",
+ "output": "detail",
  "camera": {
   "pitch": 22,
   "yaw": 35,
@@ -47,8 +47,8 @@
   "course": [
    "path",
    {
-    "profile": "Valley",
-    "edge_m": 250,
+    "profile": "Channel",
+    "edge_m": 140,
     "roughness": 0.6,
     "roughness_size_m": 500,
     "seed": 7,
@@ -365,11 +365,13 @@
   "strata": [
    "strata",
    {
-    "thickness": 35,
-    "variation": 0.9,
+    "thickness": 30,
+    "variation": 0.4,
     "contrast": 0.9,
-    "roughness": 0.25,
-    "seed": 9
+    "roughness": 0.2,
+    "seed": 9,
+    "pattern": "alternating",
+    "hard_thickness": 14
    }
   ],
   "erosion": [
@@ -378,9 +380,20 @@
     "age": 20000,
     "strength": 0.5,
     "spacing": 80,
-    "talus": 60,
+    "talus": 34,
     "deposition": 0.4,
-    "detail": 0.6
+    "detail": 0.6,
+    "hard_steepen": 38
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 33,
+    "age": 600,
+    "rate": 0.5,
+    "hard_steepen": 38,
+    "cliff": 250
    }
   ],
   "fine": [
@@ -508,7 +521,7 @@
    1
   ],
   [
-   "erosion",
+   "scree",
    0,
    "detail",
    0
@@ -518,24 +531,6 @@
    0,
    "detail",
    1
-  ],
-  [
-   "detail",
-   0,
-   "bed",
-   0
-  ],
-  [
-   "course",
-   1,
-   "bed",
-   1
-  ],
-  [
-   "bed",
-   0,
-   "colour",
-   0
   ],
   [
    "erosion",
@@ -548,18 +543,35 @@
    3,
    "colour",
    2
+  ],
+  [
+   "erosion",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "strata",
+   0,
+   "scree",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "colour",
+   0
   ]
  ],
  "promoted": [
   {
-   "node": "bed",
-   "param": "mouth_width",
-   "label": "Wadi width",
-   "min": 30,
-   "max": 400,
+   "node": "strata",
+   "param": "hard_thickness",
+   "label": "Cliff band thickness",
+   "min": 4,
+   "max": 40,
    "unit": "Metres",
-   "help": "Width of the canyon floor.",
-   "section": "Shape"
+   "help": "Thickness of the hard rock beds that stand as cliffs."
   },
   {
    "node": "strata",
@@ -603,33 +615,33 @@
   "steps": [
    {
     "kind": "predict",
-    "prompt": "This wadi is dry nearly all year. What will happen when a storm sends a flash flood down it (Fill 0.9 on the last Rivers)?",
+    "prompt": "The canyon walls are hard sandstone beds between soft shale. What will happen if the hard beds stand no steeper than the shale (Hard rock steepening 0 on Thermal Erode)?",
     "options": [
      "The canyon gets deeper",
-     "Water fills the canyon floor",
+     "The cliffs slump into smooth scree slopes",
      "The rock layers vanish"
     ],
     "answer": 1,
-    "explain": "A rare storm can send a flood down a wadi that rises metres in minutes. These floods cut the steep walls and spread the flat gravel floors.",
+    "explain": "Hard beds stand as cliffs because they resist weathering; the soft shale between them crumbles back to scree. Take that strength away and the wall becomes one even slope.",
     "set": [
-     "bed",
-     "fill",
-     0.9
+     "scree",
+     "hard_steepen",
+     0
     ]
    },
    {
     "kind": "modify",
-    "prompt": "Thicker rock layers make taller steps in the canyon walls. Set Rock layer thickness to 60 m or more.",
+    "prompt": "Thicker hard beds make taller cliffs in the canyon walls. Set Cliff band thickness to 25 m or more.",
     "hints": [
-     "Rock layer thickness is the Thickness on the Strata node."
+     "Cliff band thickness is the Hard bed thickness on the Strata node."
     ],
     "check": [
      "strata",
-     "thickness",
-     60,
+     "hard_thickness",
+     25,
      null
     ],
-    "solution": 65
+    "solution": 30
    }
   ]
  }

@@ -15,7 +15,7 @@ explain = "Flat-topped mountains such as Table Mountain and the tepuis of Venezu
 op = "set_param"
 node = 7
 name = "cliff"
-old = 0.6
+old = 0.75
 new = 0.1
 
 [[steps]]

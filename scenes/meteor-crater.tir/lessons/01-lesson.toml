@@ -2,20 +2,21 @@ title = "Meteor Crater: an impact in the desert"
 
 [[steps]]
 kind = "predict"
-prompt = "What will happen if you bypass the Ridged Noise around the crater?"
+prompt = "What will happen if the impact throws out no rock (Ejecta blanket 0 on the Crater)?"
 options = [
     "The crater fills in",
-    "The rough blanket of rock thrown out around the crater disappears",
+    "The hummocky blanket of rock around the crater disappears",
     "The rim gets higher",
 ]
 answer = 1
 explain = "An impact blasts rock out of the bowl and drops it as a hummocky blanket around the crater. The rim itself is bedrock bent up and folded back by the blast."
 
 [steps.action]
-op = "set_bypass"
-node = 4
-old = false
-new = true
+op = "set_param"
+node = 2
+name = "ejecta"
+old = 45
+new = 0.0
 
 [[steps]]
 kind = "modify"

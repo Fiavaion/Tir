@@ -1,7 +1,8 @@
 // One isotropic thermal step, gather formulation. Mirrors tir_nodes::simulate::thermal::thermal_step:
 // the excess share of each cell from its downhill Scharr gradient, one flux per 9-point
-// Laplacian edge.
-struct P { w: u32, h: u32, talus: f32, rate: f32, has_hardness: u32, _p0: u32, _p1: u32, _p2: u32 }
+// Laplacian edge. With `per_cell` the hardness buffer carries each cell's repose drop after its
+// w × h hardness values (an edge is judged by its upper end's), else every cell rests at `talus`.
+struct P { w: u32, h: u32, talus: f32, rate: f32, has_hardness: u32, per_cell: u32, _p1: u32, _p2: u32 }
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var<storage, read> hin: array<f32>;
 @group(0) @binding(2) var<storage, read> hardness: array<f32>;
@@ -13,6 +14,13 @@ fn at(x: i32, y: i32) -> f32 {
     let xx = clamp(x, 0, i32(p.w) - 1);
     let yy = clamp(y, 0, i32(p.h) - 1);
     return hin[u32(yy * i32(p.w) + xx)];
+}
+
+fn talus_at(x: i32, y: i32) -> f32 {
+    if (p.per_cell == 0u) { return p.talus; }
+    let xx = clamp(x, 0, i32(p.w) - 1);
+    let yy = clamp(y, 0, i32(p.h) - 1);
+    return hardness[p.w * p.h + u32(yy * i32(p.w) + xx)];
 }
 
 // Neighbour height capped at the centre's: only ground below the cell counts towards its slope.
@@ -32,7 +40,8 @@ fn excess_share(x: i32, y: i32) -> f32 {
         + 10.0 * (dn(x, y + 1, c) - dn(x, y - 1, c))
         + 3.0 * (dn(x + 1, y + 1, c) - dn(x + 1, y - 1, c))) / 32.0;
     let g = 2.0 * sqrt(gx * gx + gy * gy);
-    if (g > p.talus) { return 1.0 - p.talus / g; }
+    let t = talus_at(x, y);
+    if (g > t) { return 1.0 - t / g; }
     return 0.0;
 }
 
@@ -66,10 +75,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let j = u32(ny * w + nx);
         let dh = hin[j] - c;
         var give = soft(i);
-        if (dh > 0.0) { give = soft(j); }
+        var t = talus_at(x, y);
+        if (dh > 0.0) {
+            give = soft(j);
+            t = talus_at(nx, ny);
+        }
         var dist = 1.0;
         if (D8_DX[k] != 0 && D8_DY[k] != 0) { dist = 1.41421354; }
-        let s = max(0.5 * (si + excess_share(nx, ny)), edge_share(dh, p.talus * dist));
+        let s = max(0.5 * (si + excess_share(nx, ny)), edge_share(dh, t * dist));
         flux += WK[k] * s * give * dh;
     }
     hout[i] = c + p.rate * flux;

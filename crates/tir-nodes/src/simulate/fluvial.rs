@@ -11,7 +11,7 @@ use crate::shapes::node;
 use crate::simulate::flow::ROUTING_DEFAULT_SEED;
 use crate::simulate::jitter::Jitter;
 use crate::simulate::maps::{DRAINAGE, MapScale, data_map};
-use crate::simulate::thermal::thermal_step;
+use crate::simulate::thermal::{Talus, repose_per_cell, thermal_step_with};
 use crate::util::*;
 use rayon::prelude::*;
 use tir_core::hash::hash2;
@@ -742,6 +742,9 @@ pub struct FluvialExtra<'a> {
     /// The heights stand at these points, not at the cell centres: water is routed and slopes
     /// and distances are measured between them ([`receivers_jittered`]).
     pub jitter: Option<&'a Jitter>,
+    /// Each cell's talus repose drop (from `thermal::repose_per_cell`), in place of the scree
+    /// angle everywhere; used only with a hardness.
+    pub repose: Option<&'a [f32]>,
 }
 
 impl Default for FluvialExtra<'_> {
@@ -752,6 +755,7 @@ impl Default for FluvialExtra<'_> {
             edge: EdgeMode::Fixed,
             fill_hollows: false,
             jitter: None,
+            repose: None,
         }
     }
 }
@@ -1048,7 +1052,11 @@ pub fn fluvial_with(
                 }
             }
         }
-        // Talus relaxation.
+        // Talus relaxation, each cell at its own repose drop where hardness sets it.
+        let talus = match extra.repose.filter(|_| hardness.is_some()) {
+            Some(r) => Talus::PerCell(r),
+            None => Talus::Uniform(tan_talus * mpp),
+        };
         if p.talus_deg > 0.0 {
             for _ in 0..TALUS_SUBSTEPS {
                 let f = Field {
@@ -1057,7 +1065,7 @@ pub fn fluvial_with(
                     extent: src.extent,
                     data: h,
                 };
-                let out = thermal_step(&f, tan_talus * mpp, 0.5, hardness);
+                let out = thermal_step_with(&f, talus, 0.5, hardness);
                 for i in 0..n {
                     let d = out.data[i] - f.data[i];
                     if d > 0.0 {
@@ -1173,11 +1181,26 @@ node!(
         "Changes which way the small gullies wander, without changing how much the land wears down.",
         ROUTING_DEFAULT_SEED
     ))
+    .param(ParamSchema::float(
+        "hard_steepen",
+        "Hard rock steepening",
+        "How much steeper than the Scree angle hard rock stands: fully hard rock up to this many degrees steeper (85° at most), softer rock in between, so hard layers keep their cliffs. Needs a hardness input. 0 = hardness only slows the wear.",
+        Unit::Degrees,
+        0.0,
+        60.0,
+        0.0
+    ))
     .reach(100000.0)
     .approximate(),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let hardness = opt_field(inputs, 1).map(|m| (**m).clone());
+        let repose = repose_per_cell(
+            p_f32(p, "talus"),
+            p_f32(p, "hard_steepen"),
+            src.cell_m(),
+            hardness.as_ref(),
+        );
         let age = p_f32(p, "age");
         let steps = (20.0 + 100.0 * p_f32(p, "detail")).round() as u32;
         // K scaled so strength 0.5 at m = 0.5 carves a few hundred metres over 100 k years
@@ -1192,12 +1215,20 @@ node!(
             seed: p_seed_or(p, "seed", ROUTING_DEFAULT_SEED),
         };
         let steps = if age > 0.0 { steps } else { 0 };
-        let r = match crate::gpu::erosion(ctx, src, &params, age, steps, hardness.as_ref()) {
+        let hard = hardness.as_ref();
+        let r = match crate::gpu::erosion(ctx, src, &params, age, steps, hard, repose.as_deref())
+        {
             Some(r) => r,
             None => {
                 // No GPU, GPU refused (e.g. buffer too large) or cancelled: CPU reference.
                 ctx.cancel.check()?;
-                fluvial(src, &params, age, steps, hardness.as_ref(), || ctx.cancel.check())?
+                let extra = FluvialExtra {
+                    repose: repose.as_deref(),
+                    ..FluvialExtra::default()
+                };
+                fluvial_with(src, &params, age, steps, hard, &extra, || {
+                    ctx.cancel.check()
+                })?
             }
         };
         let height_out = Field {

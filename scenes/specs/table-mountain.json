@@ -4,9 +4,9 @@
  "extent": 9000,
  "output": "detail",
  "camera": {
-  "pitch": 32,
+  "pitch": 14,
   "yaw": 40,
-  "distance": 1.25
+  "distance": 0.95
  },
  "sun": {
   "altitude": 28,
@@ -48,7 +48,7 @@
   "smooth": [
    "blur",
    {
-    "radius": 150
+    "radius": 70
    }
   ],
   "mask": [
@@ -64,8 +64,10 @@
    {
     "top": 1250,
     "floor": 250,
-    "cliff": 0.6,
-    "apron": 30
+    "cliff": 0.75,
+    "apron": 33,
+    "lip": 0.15,
+    "toe": 0.3
    }
   ],
   "plain": [
@@ -115,9 +117,11 @@
   "scree": [
    "thermal_erode",
    {
-    "angle": 38,
+    "angle": 34,
     "age": 2000,
-    "rate": 0.5
+    "rate": 0.5,
+    "hard_steepen": 50,
+    "cliff": 1200
    }
   ],
   "fine": [

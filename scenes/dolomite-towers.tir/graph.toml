@@ -1,5 +1,5 @@
-next_id = 13
-output = 11
+next_id = 14
+output = 12
 
 [[nodes]]
 id = 1
@@ -39,8 +39,10 @@ pos = [300.0, 100.0]
 [nodes.params]
 top = 1900
 floor = 1100
-cliff = 0.6
+cliff = 0.85
 apron = 34
+lip = 0.15
+toe = 0.3
 
 [[nodes]]
 id = 5
@@ -113,14 +115,27 @@ pos = [820.0, 320.0]
 age = 3000
 strength = 0.3
 spacing = 150
-talus = 50
+talus = 36
 deposition = 0.4
 detail = 0.5
+hard_steepen = 50
 
 [[nodes]]
 id = 12
-type = "surface_colour"
+type = "thermal_erode"
 pos = [820.0, 540.0]
+
+[nodes.params]
+angle = 34
+age = 800
+rate = 0.5
+hard_steepen = 50
+cliff = 1500
+
+[[nodes]]
+id = 13
+type = "surface_colour"
+pos = [1080.0, 100.0]
 
 [nodes.params]
 biome = "alpine"
@@ -229,17 +244,9 @@ pin = 1
 [[wires]]
 [wires.from]
 node = 11
-pin = 0
-[wires.to]
-node = 12
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 11
 pin = 1
 [wires.to]
-node = 12
+node = 13
 pin = 1
 
 [[wires]]
@@ -247,5 +254,29 @@ pin = 1
 node = 11
 pin = 3
 [wires.to]
-node = 12
+node = 13
 pin = 2
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 12
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 1
+[wires.to]
+node = 12
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 0
+[wires.to]
+node = 13
+pin = 0

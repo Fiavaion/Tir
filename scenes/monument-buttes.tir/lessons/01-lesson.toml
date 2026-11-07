@@ -15,7 +15,7 @@ explain = "As its cliffs retreat, a wide mesa narrows to a butte, then a spire, 
 op = "set_param"
 node = 3
 name = "min"
-old = 430
+old = 460
 new = 520.0
 
 [[steps]]
