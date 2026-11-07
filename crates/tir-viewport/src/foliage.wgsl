@@ -190,10 +190,8 @@ fn fs_plant(i: PlantOut, @builtin(front_facing) front: bool) -> @location(0) vec
     let sun = sun_dir();
     let shadow = textureSampleLevel(shadow_tex, csamp, i.tuv, 0.0).r;
     let ndl = max(dot(n, sun), 0.0) * (1.0 - wrap) + wrap * abs(dot(n, sun));
-    let sky_amb = atmos.sky_ambient.rgb * (0.5 + 0.5 * n.y);
-    let ground_amb = atmos.ground_ambient.rgb * (0.5 - 0.5 * n.y);
-    let ambient = (sky_amb + ground_amb) * (0.6 + 1.6 * atmos.sun.w);
-    var col = albedo * (atmos.sun_colour.rgb * ndl * shadow + ambient + shade_fill(n, 1.0, ndl * shadow));
+    // Inside a crown a leaf sees part of the sky.
+    var col = albedo * (atmos.sun_colour.rgb * ndl * shadow + ambient_light(n, 0.8));
     col = apply_fog(col, i.rel);
     return vec4<f32>(to_output(col), 1.0);
 }

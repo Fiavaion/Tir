@@ -8,6 +8,7 @@
   "yaw": 55,
   "distance": 0.85
  },
+ "water": {"colour": [0.36, 0.58, 0.60], "clarity": 1.5, "surf": 0},
  "nodes": {
   "ridges": [
    "ridged_noise",

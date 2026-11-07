@@ -46,6 +46,8 @@ fn fs_slopes(i: FullOut) -> @location(0) vec4<f32> {
     return vec4<f32>((hr - hl) / (2.0 * m.x), (hu - hd) / (2.0 * m.y), 0.0, 1.0);
 }
 
+const SHADOW_SHARPNESS: f32 = 14.0;
+
 // Soft shadow: march towards the sun over the height field (Quilez-style penumbra), in drawn
 // metres, starting half a cell off the surface along its normal.
 @fragment
@@ -68,7 +70,8 @@ fn fs_shadow(i: FullOut) -> @location(0) vec4<f32> {
         if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { break; }
         let d = q.y - height_lin(uv) * ex;
         if (d < 0.0) { return vec4<f32>(0.0); }
-        s = min(s, 6.0 * d / t);
+        // Penumbra width: a narrow one, so shaded faces read as shadow, not a soft smudge.
+        s = min(s, SHADOW_SHARPNESS * d / t);
         t += clamp(d * 0.6, step, step * 24.0);
     }
     return vec4<f32>(clamp(s, 0.0, 1.0));

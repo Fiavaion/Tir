@@ -13,6 +13,7 @@
   "azimuth": 330,
   "haze": 0.7
  },
+ "water": {"colour": [0.08, 0.26, 0.30], "clarity": 5, "surf": 0.8},
  "nodes": {
   "ramp": [
    "slope_ramp",

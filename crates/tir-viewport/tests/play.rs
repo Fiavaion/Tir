@@ -74,7 +74,8 @@ fn close(a: [i32; 3], b: [i32; 3], tol: i32) -> bool {
     (0..3).all(|k| (a[k] - b[k]).abs() <= tol)
 }
 
-/// What the sky alone looks like through `cam`: the same view from far above everything.
+/// What the sky alone looks like through `cam`: the same view from far above everything, with
+/// no ground drawn beyond the map.
 fn sky_only(
     g: &tir_hal::GpuBackend,
     r: &mut TerrainRenderer,
@@ -83,7 +84,11 @@ fn sky_only(
 ) -> Vec<u8> {
     let mut up = *cam;
     up.eye.y += 1.0e7;
-    shot(g, r, &up, s)
+    let s = ViewSettings {
+        map_edge: false,
+        ..s.clone()
+    };
+    shot(g, r, &up, &s)
 }
 
 #[test]
@@ -333,6 +338,7 @@ fn shadowed_slopes_get_sky_and_bounce_light_not_black() {
             // The sky alone: the same view with the terrain far below.
             let mut sky_s = s.clone();
             sky_s.exaggeration = 1e-6;
+            sky_s.map_edge = false;
             let sky = r
                 .render_to_image(&g.device, &g.queue, W, H, cam, &sky_s)
                 .unwrap();
@@ -365,8 +371,10 @@ fn shadowed_slopes_get_sky_and_bounce_light_not_black() {
 }
 
 /// The least a slope in shadow may average (luma 0..255). Without the sky and bounce fill
-/// this view measured 32.6 (near black); with it, about 54.
-const SHADE_FLOOR: f32 = 50.0;
+/// this view measured 32.6 (near black); with the first fill about 54, which left shaded faces
+/// too pale against photos; with skylight cut by the sky the slope sees and light bounced
+/// off the sunlit slopes it sees instead, about 39.
+const SHADE_FLOOR: f32 = 36.0;
 /// The sunlit view and the editor's view before the fill, for comparison.
 const SUNLIT_BEFORE: f32 = 101.0;
 const EDITOR_BEFORE: f32 = 74.9;

@@ -42,6 +42,21 @@ impl SnapshotOptions {
     }
 }
 
+/// Apply a project's air and water (`[view]`) to the viewer's settings: haze, valley fog,
+/// an airless sky, and the water's colour, clarity and surf. What the project leaves out
+/// takes the viewer's default, so one project's water never carries over to the next.
+pub fn apply_air_and_water(view: &tir_project::ViewMeta, s: &mut tir_viewport::ViewSettings) {
+    let d = tir_viewport::ViewSettings::default();
+    s.set_haze(view.haze.unwrap_or(1.0));
+    s.valley_fog_m = view.valley_fog.unwrap_or(d.valley_fog_m).max(0.0);
+    s.airless = view.airless.unwrap_or(d.airless);
+    s.water = tir_viewport::WaterLook {
+        colour: view.water_colour.unwrap_or(d.water.colour),
+        clarity_m: view.water_clarity.unwrap_or(d.water.clarity_m),
+        surf: view.surf.unwrap_or(d.water.surf),
+    };
+}
+
 /// Render `graph` to RGBA8 (`width × height`). Needs an engine with a GPU backend.
 pub fn render_rgba(
     engine: &Engine,
@@ -56,7 +71,7 @@ pub fn render_rgba(
     let distance = o.distance.or(view.distance).unwrap_or(1.1);
     let sun_alt = o.sun_alt.or(view.sun_altitude).unwrap_or(30.0);
     let sun_az = o.sun_az.or(view.sun_azimuth).unwrap_or(300.0);
-    let haze = o.haze.or(view.haze).unwrap_or(1.0);
+    let haze = o.haze.or(view.haze);
     let node = graph.result_node().context("no nodes")?;
     let target = CookTarget::square(o.res, meta.extent);
     let cancel = CancelToken::new();
@@ -168,7 +183,13 @@ pub fn render_rgba(
         textured: !o.no_textures,
         ..Default::default()
     };
-    settings.fog *= haze;
+    apply_air_and_water(
+        &tir_project::ViewMeta {
+            haze,
+            ..view.clone()
+        },
+        &mut settings,
+    );
     if mask.is_some() {
         settings.overlay = tir_viewport::Overlay::Mask;
     }

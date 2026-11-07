@@ -21,7 +21,8 @@ mod prepare;
 pub mod walk;
 
 pub use atmosphere::{
-    AMBIENT, Atmosphere, BACKGROUND_2D, CLEAR_TURBIDITY, FOG_SCALE_HEIGHT_M, sun_direction,
+    AMBIENT, Atmosphere, BACKGROUND_2D, CLEAR_TURBIDITY, FOG_SCALE_HEIGHT_M, MIST_DENSITY,
+    air_mass, sun_direction,
 };
 pub use camera::{
     Camera, CameraFrame, DISTANCE_MAX_M, DISTANCE_MIN_M, FOV_Y_DEG, NEAR_M, ORBIT_RAD_PER_PX,
@@ -36,8 +37,8 @@ pub use material::{
 };
 pub use pick::Surface;
 pub use prepare::{
-    AO_MAX_SIDE, PreparedView, VIEW_BUDGET_BYTES, VIEW_MAX_SIDE, ViewBudget, ViewInputs,
-    ViewLoader, ao_source, average_down, horizon_ao, prepare,
+    AO_MAX_SIDE, EdgeLook, PreparedView, VIEW_BUDGET_BYTES, VIEW_MAX_SIDE, ViewBudget, ViewInputs,
+    ViewLoader, ao_source, average_down, edge_look, horizon_ao, prepare,
 };
 
 use bytemuck::{Pod, Zeroable};
@@ -94,6 +95,12 @@ struct TerrainU {
     base_hole: [f32; 4],
     rings: [[f32; 4]; MAX_RINGS],
     holes: [[f32; 4]; MAX_RINGS],
+    /// Deep water's colour (linear), the depth its bottom fades out at (m).
+    water: [f32; 4],
+    /// Surf (0..1), the height of the ground beyond the map (m), that ground is sea (0/1).
+    shore: [f32; 4],
+    /// Mean colour of the map's border (linear), present (0/1).
+    edge_colour: [f32; 4],
 }
 
 /// Most near-eye rings at ground level.
@@ -312,6 +319,43 @@ pub struct ViewSettings {
     pub underwater: bool,
     /// Draw foliage instances given with [`TerrainRenderer::set_foliage`].
     pub show_foliage: bool,
+    /// No air (a moon): a black sky, no haze and no skylight.
+    pub airless: bool,
+    /// Depth of a low mist lying in the valleys, metres (0 = none).
+    pub valley_fog_m: f32,
+    /// How lakes, rivers and the sea look.
+    pub water: WaterLook,
+    /// In perspective, draw the ground (or sea) beyond the map out to the horizon and the
+    /// map's cut sides; off, the map floats on the sky.
+    pub map_edge: bool,
+}
+
+/// Fog density per metre at the default haze (1).
+pub const DEFAULT_FOG: f32 = 4.0e-5;
+/// How much haze raises the sky's turbidity: haze 1 is a fine day, 2 a hazy one.
+const HAZE_TURBIDITY: f32 = 1.0;
+
+/// How water looks: the colour of deep water, how clear it is, and the surf on its shores.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterLook {
+    /// Colour of deep water (display sRGB, 0..1).
+    pub colour: [f32; 3],
+    /// Depth at which the bottom fades out of sight, metres: about 25 over tropical sand, 1 in
+    /// a muddy estuary.
+    pub clarity_m: f32,
+    /// Surf on the shores: 0 calm, 1 open-ocean breakers.
+    pub surf: f32,
+}
+
+impl Default for WaterLook {
+    /// Temperate water: grey-green, a few metres clear, a little surf.
+    fn default() -> Self {
+        WaterLook {
+            colour: [0.10, 0.24, 0.27],
+            clarity_m: 4.0,
+            surf: 0.3,
+        }
+    }
 }
 
 impl Default for ViewSettings {
@@ -328,7 +372,7 @@ impl Default for ViewSettings {
             snow_line_m: f32::NEG_INFINITY,
             shadows: true,
             ambient_occlusion: true,
-            fog: 0.000012,
+            fog: DEFAULT_FOG,
             fog_scale_height_m: FOG_SCALE_HEIGHT_M,
             fog_base_m: None,
             turbidity: CLEAR_TURBIDITY,
@@ -336,21 +380,46 @@ impl Default for ViewSettings {
             ground_level: false,
             underwater: false,
             show_foliage: true,
+            airless: false,
+            valley_fog_m: 0.0,
+            water: WaterLook::default(),
+            map_edge: true,
         }
     }
 }
 
 impl ViewSettings {
+    /// Haze as a project's `[view]` gives it: 0 clear, 1 the default, 2 thick.
+    pub fn haze(&self) -> f32 {
+        self.fog / DEFAULT_FOG
+    }
+
+    /// Set the haze (0 clear, 1 the default, 2 thick): the fog's density. The sky pales with
+    /// it (see [`Self::atmosphere`]).
+    pub fn set_haze(&mut self, haze: f32) {
+        self.fog = DEFAULT_FOG * haze.max(0.0);
+    }
+
     /// The sky and the fog these settings describe over terrain whose lowest point is
-    /// `lowest_m` (metres). Heights scale with the exaggeration, as the terrain does.
+    /// `lowest_m` (metres). Heights scale with the exaggeration, as the terrain does. Haze
+    /// thickens the fog and pales the sky; valley fog lies on the lowest ground.
     pub fn atmosphere(&self, lowest_m: f32) -> Atmosphere {
         let ex = self.exaggeration;
+        let exs = ex.abs().max(1e-3);
         Atmosphere {
             sun_dir: sun_direction(self.sun_azimuth_deg, self.sun_altitude_deg),
-            turbidity: self.turbidity,
+            turbidity: self.turbidity + HAZE_TURBIDITY * self.haze().max(0.0),
             fog_density: self.fog.max(0.0),
-            fog_scale_height_m: self.fog_scale_height_m * ex.abs().max(1e-3),
+            fog_scale_height_m: self.fog_scale_height_m * exs,
             fog_base_m: self.fog_base_m.unwrap_or(lowest_m) * ex,
+            mist_density: if self.valley_fog_m > 0.0 {
+                MIST_DENSITY
+            } else {
+                0.0
+            },
+            mist_scale_height_m: self.valley_fog_m.max(1.0) * exs,
+            mist_base_m: lowest_m * ex,
+            airless: self.airless,
             ..Atmosphere::default()
         }
     }
@@ -394,6 +463,9 @@ pub struct TerrainRenderer {
     /// The binned instances and their GPU copy (none until [`Self::set_foliage`]).
     foliage: Option<(std::sync::Arc<PlantBins>, wgpu::BindGroup)>,
     water_pipeline: wgpu::RenderPipeline,
+    /// Beyond the map: the ground or sea out to the horizon, and the map's cut sides.
+    backdrop_pipeline: wgpu::RenderPipeline,
+    skirt_pipeline: wgpu::RenderPipeline,
     slope_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     terrain_layout: wgpu::BindGroupLayout,
@@ -432,6 +504,8 @@ pub struct TerrainRenderer {
     pub height_range: (f32, f32),
     pub has_colour: bool,
     pub has_mask: bool,
+    /// The map's border: what the ground beyond it continues.
+    edge: EdgeLook,
     format: wgpu::TextureFormat,
     /// Full-resolution height of the shown view, for the value probe and picking (shared with
     /// whoever cooked it, never copied).
@@ -763,6 +837,33 @@ impl TerrainRenderer {
                 depth: Some((false, wgpu::CompareFunction::Greater)),
             },
         );
+        // Drawn after the terrain, each fragment testing its own depth.
+        let backdrop_pipeline = make_pipeline(
+            device,
+            PipelineSpec {
+                label: "backdrop",
+                module: &terrain_module,
+                layout: &terrain_pl,
+                vs: "vs_sky",
+                fs: "fs_backdrop",
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                depth: Some((true, wgpu::CompareFunction::Greater)),
+            },
+        );
+        let skirt_pipeline = make_pipeline(
+            device,
+            PipelineSpec {
+                label: "skirt",
+                module: &terrain_module,
+                layout: &terrain_pl,
+                vs: "vs_skirt",
+                fs: "fs_skirt",
+                format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                depth: Some((true, wgpu::CompareFunction::Greater)),
+            },
+        );
         let bake = |label: &str, fs: &str, format| {
             make_pipeline(
                 device,
@@ -883,6 +984,8 @@ impl TerrainRenderer {
             foliage_buf,
             foliage: None,
             water_pipeline,
+            backdrop_pipeline,
+            skirt_pipeline,
             slope_pipeline,
             shadow_pipeline,
             terrain_layout,
@@ -916,6 +1019,11 @@ impl TerrainRenderer {
             height_range: (0.0, 1.0),
             has_colour: false,
             has_mask: false,
+            edge: EdgeLook {
+                ground_m: 0.0,
+                sea_m: f32::NEG_INFINITY,
+                colour: None,
+            },
             format,
             field: None,
             display: None,
@@ -978,7 +1086,9 @@ impl TerrainRenderer {
             mask,
             water,
             ao,
+            edge,
         } = view;
+        self.edge = edge;
         let f = &mut self.fields;
         f.height = texture_from(device, queue, &height, wgpu::TextureFormat::R32Float, 4);
         self.has_colour = colour.is_some();
@@ -1379,6 +1489,22 @@ impl TerrainRenderer {
         Some((h, (dx * dx + dy * dy).sqrt().atan().to_degrees()))
     }
 
+    /// The ground beyond the map: its height (metres) and whether it is sea. The sea where the
+    /// border is mostly under water or a sea level is set above the border's low ground;
+    /// otherwise flat ground at the border's low height, so the map's cut sides show.
+    fn beyond(&self, settings: &ViewSettings) -> (f32, bool) {
+        let mut sea = self.edge.sea_m;
+        let level = settings.water_level_m;
+        if level.is_finite() && level > self.edge.ground_m {
+            sea = sea.max(level);
+        }
+        if sea.is_finite() {
+            (sea, true)
+        } else {
+            (self.edge.ground_m, false)
+        }
+    }
+
     /// The lowest and highest drawn height of everything the next frame shows.
     fn scene_bounds(&self, settings: &ViewSettings) -> SceneBounds {
         let ex = settings.exaggeration;
@@ -1518,6 +1644,7 @@ impl TerrainRenderer {
         } else {
             DRY_TEXEL
         };
+        let beyond = self.beyond(settings);
         let terrain = TerrainU {
             extent: [self.extent_m[0], self.extent_m[1], lo, hi],
             place: [
@@ -1547,6 +1674,20 @@ impl TerrainRenderer {
             base_hole: rings.base_hole,
             rings: rings.rings,
             holes: rings.holes,
+            water: {
+                let c = settings.water.colour.map(srgb_to_linear);
+                [c[0], c[1], c[2], settings.water.clarity_m.max(0.05)]
+            },
+            shore: [
+                settings.water.surf.clamp(0.0, 1.0),
+                beyond.0,
+                beyond.1 as u32 as f32,
+                0.0,
+            ],
+            edge_colour: match self.edge.colour {
+                Some(c) => [c[0], c[1], c[2], 1.0],
+                None => [0.0; 4],
+            },
         };
         queue.write_buffer(&self.terrain_buf, 0, bytemuck::bytes_of(&terrain));
         self.bake_shadows(queue, encoder, atmos.sun_dir, settings);
@@ -1624,6 +1765,14 @@ impl TerrainRenderer {
         }
         // The Mask view shows the mask alone: no water surface over lakes and rivers.
         let mask_view = settings.overlay == Overlay::Mask && self.has_mask;
+        // Beyond the map (not seen from above): its cut sides, then the ground or sea out to
+        // the horizon, wherever nothing nearer was drawn.
+        if settings.map_edge && !top_down && !mask_view {
+            pass.set_pipeline(&self.skirt_pipeline);
+            pass.draw(0..4 * nx.max(ny) * 6, 0..1);
+            pass.set_pipeline(&self.backdrop_pipeline);
+            pass.draw(0..3, 0..1);
+        }
         if !mask_view && (settings.water_level_m.is_finite() || self.has_water) {
             pass.set_pipeline(&self.water_pipeline);
             pass.draw_indexed(0..PATCH_INDICES, 0, 0..instances);
@@ -2111,6 +2260,60 @@ mod tests {
             pick_ms / frames as f64
         );
         assert!(per < 20.0, "{per} ms a frame");
+    }
+
+    /// GPU time of a lit frame (sky, terrain, map edge and a sea) at 1600 × 1000 over a 1009²
+    /// map. Run with `cargo test --release -p tir-viewport lit_frame_cost -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore]
+    fn lit_frame_cost_at_1009() {
+        let Some(gpu) = tir_hal::test_support::gpu() else {
+            eprintln!("no GPU; skipping");
+            return;
+        };
+        let extent = Extent::square(4096.0);
+        let res = 1009;
+        let f = Field::from_fn(res, res, extent, |x, y| {
+            ((x as f32 * 0.02).sin() + (y as f32 * 0.015).cos()) * 300.0 + 600.0
+        });
+        let mut r = TerrainRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        r.upload(&gpu.device, &gpu.queue, &f, None, None, None);
+        let (w, h) = (1600, 1000);
+        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: extent3d(w, h),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let mut cam = Camera::for_terrain(4096.0, 600.0);
+        cam.pitch = 0.4;
+        let s = ViewSettings {
+            water_level_m: 450.0,
+            ..Default::default()
+        };
+        let frames = 200;
+        let mut t0 = std::time::Instant::now();
+        for i in 0..frames + 20 {
+            // The first frames bake the shadow and warm up.
+            if i == 20 {
+                t0 = std::time::Instant::now();
+            }
+            cam.yaw = i as f32 * 0.01;
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            r.render(&gpu.device, &gpu.queue, &mut enc, &view, w, h, &cam, &s);
+            gpu.queue.submit([enc.finish()]);
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+        }
+        let per = t0.elapsed().as_secs_f64() * 1e3 / frames as f64;
+        eprintln!("lit frame: {per:.2} ms ({:.0} fps)", 1e3 / per);
     }
 
     /// A texture of `role` filled by `px(x, y)` (RGBA8).
@@ -2682,35 +2885,117 @@ mod tests {
         let (bowl, water) = lake();
         let cam = Camera::for_terrain(2000.0, 150.0);
         let mask = bowl.normalised();
-        let mut shots = vec![];
-        for format in [
-            wgpu::TextureFormat::Rgba8Unorm,
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-        ] {
-            let mut r = TerrainRenderer::new(&gpu.device, format);
-            r.upload(
-                &gpu.device,
-                &gpu.queue,
-                &bowl,
-                None,
-                Some(&mask),
-                Some(&water),
-            );
-            for overlay in [Overlay::None, Overlay::Mask] {
-                let s = ViewSettings {
-                    overlay,
-                    ..ViewSettings::default()
-                };
-                shots.push(
-                    r.render_to_image(&gpu.device, &gpu.queue, 128, 96, &cam, &s)
-                        .unwrap(),
-                );
+        // Without and with the lake's water surface.
+        for (lake, worst) in [(None, 0.6), (Some(&water), 1.5)] {
+            let mut shots = vec![];
+            for format in [
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+            ] {
+                let mut r = TerrainRenderer::new(&gpu.device, format);
+                r.upload(&gpu.device, &gpu.queue, &bowl, None, Some(&mask), lake);
+                for overlay in [Overlay::None, Overlay::Mask] {
+                    let s = ViewSettings {
+                        overlay,
+                        ..ViewSettings::default()
+                    };
+                    shots.push(
+                        r.render_to_image(&gpu.device, &gpu.queue, 128, 96, &cam, &s)
+                            .unwrap(),
+                    );
+                }
+            }
+            // The same bytes up to 8-bit rounding: not encoded twice (which lifts every dark
+            // value by tens). The water's thin reflection blends in linear light on an sRGB
+            // target and in display values on a plain one, a little apart.
+            for k in 0..2 {
+                let d = mean_abs_diff(&shots[k], &shots[k + 2]);
+                assert!(d < worst, "{k}: {d}");
             }
         }
-        // The same bytes up to 8-bit rounding: not encoded twice (which lifts every dark value).
-        for k in 0..2 {
-            let d = mean_abs_diff(&shots[k], &shots[k + 2]);
-            assert!(d < 0.6, "{k}: {d}");
+    }
+
+    #[test]
+    fn clear_shallows_show_the_bottom_and_murky_water_hides_it() {
+        let Some(gpu) = gpu() else { return };
+        let (bowl, water) = lake();
+        let mut r = TerrainRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        r.upload(&gpu.device, &gpu.queue, &bowl, None, None, Some(&water));
+        let mut cam = Camera::for_terrain(2000.0, 100.0);
+        cam.two_d = true;
+        let shot = |r: &mut TerrainRenderer, clarity_m: f32| {
+            let s = ViewSettings {
+                overlay: Overlay::Hillshade,
+                contour_interval_m: 1e6,
+                water: WaterLook {
+                    clarity_m,
+                    ..WaterLook::default()
+                },
+                ..Default::default()
+            };
+            let img = r
+                .render_to_image(&gpu.device, &gpu.queue, 96, 96, &cam, &s)
+                .unwrap();
+            // Mean brightness in the lake's middle, 60–80 m deep.
+            let mut sum = 0.0;
+            for y in 40..56 {
+                for x in 40..56 {
+                    let i = (y * 96 + x) * 4;
+                    sum += f32::from(img[i]) + f32::from(img[i + 1]) + f32::from(img[i + 2]);
+                }
+            }
+            sum / (16.0 * 16.0 * 3.0)
+        };
+        let clear = shot(&mut r, 400.0);
+        let murky = shot(&mut r, 1.0);
+        assert!(clear > murky + 30.0, "clear {clear}, murky {murky}");
+    }
+
+    #[test]
+    fn the_ground_beyond_the_map_fills_the_view_below_the_horizon() {
+        let Some(gpu) = gpu() else { return };
+        // A small flat map seen from above at an angle: below the horizon, around the map,
+        // the ground beyond is drawn, not the sky's backdrop.
+        let f = Field::from_fn(32, 32, Extent::square(1000.0), |_, _| 50.0);
+        let mut r = TerrainRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        r.upload(&gpu.device, &gpu.queue, &f, None, None, None);
+        let (w, h) = (96u32, 64u32);
+        let cam = CameraFrame::look(
+            Vec3::new(500.0, 900.0, -1500.0),
+            Vec3::new(0.0, -0.45, 1.0).normalize(),
+            Vec3::Y,
+            Projection::Perspective {
+                fov_y: FOV_Y_DEG.to_radians(),
+                aspect: w as f32 / h as f32,
+                near: NEAR_M,
+            },
+        );
+        let s = ViewSettings {
+            fog: 0.0,
+            ..Default::default()
+        };
+        let img = r
+            .render_to_image(&gpu.device, &gpu.queue, w, h, &cam, &s)
+            .unwrap();
+        let atmos = s.atmosphere(50.0);
+        let enc = |c: Vec3| [c.x, c.y, c.z].map(|v| srgb_u8(aces(v)));
+        // The bottom corners lie outside the map, looking down.
+        for x in [1, w - 2] {
+            let y = h - 2;
+            let ndc = [
+                (x as f32 + 0.5) / w as f32 * 2.0 - 1.0,
+                1.0 - (y as f32 + 0.5) / h as f32 * 2.0,
+            ];
+            let (_, dir) = cam.ray(ndc);
+            assert!(dir.y < 0.0);
+            let sky = enc(atmos.sky_colour(dir));
+            let i = ((y * w + x) * 4) as usize;
+            let off: f32 = (0..3).map(|c| (f32::from(img[i + c]) - sky[c]).abs()).sum();
+            assert!(
+                off > 20.0,
+                "pixel {x}: {:?} is the sky's {sky:?}",
+                &img[i..i + 3]
+            );
         }
     }
 

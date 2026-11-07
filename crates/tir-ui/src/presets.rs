@@ -416,7 +416,7 @@ impl TirApp {
             distance: Some(cam.distance / size),
             sun_alt: Some(s.sun_altitude_deg),
             sun_az: Some(s.sun_azimuth_deg),
-            haze: Some(s.fog / tir_viewport::ViewSettings::default().fog),
+            haze: Some(s.haze()),
             water: Some(s.water_level_m),
             no_colour: false,
             ..Default::default()

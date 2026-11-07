@@ -8,6 +8,7 @@
   "yaw": 20,
   "distance": 0.7
  },
+ "water": {"colour": [0.10, 0.25, 0.25], "clarity": 4, "surf": 0.6},
  "nodes": {
   "ramp": [
    "slope_ramp",

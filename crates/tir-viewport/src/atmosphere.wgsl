@@ -2,10 +2,12 @@
 // draws into the picture (sky, terrain, water, and later foliage). Prepend this file to a
 // pass's own WGSL. Mirrors atmosphere.rs and camera.rs.
 //
-// Sky: an analytic gradient from the horizon to the zenith plus the sun's glow, both set by
-// turbidity on the CPU. Fog: exponential height fog integrated exactly along the view ray,
-// fading towards the sky's colour in the same direction, so far terrain meets the sky without
-// a band. Output: ACES tone map, then the exact sRGB curve unless the target encodes itself.
+// Sky: an analytic gradient from the horizon to the zenith, a paler band along the horizon,
+// plus the sun's glow, all set by turbidity on the CPU (black for an airless sky). Fog:
+// exponential height fog integrated exactly along the view ray, fading towards the sky's
+// colour in the same direction, so far terrain meets the sky without a band and distant
+// ridges layer into blue-grey; under it, an optional thin valley mist. Output: ACES tone map,
+// then the exact sRGB curve unless the target encodes itself.
 
 struct View {
     view_proj_rel: mat4x4<f32>, // projection × view rotation: takes positions relative to the eye
@@ -25,16 +27,17 @@ fn eye_under_water() -> bool {
 }
 
 struct Atmosphere {
-    sun: vec4<f32>,            // unit direction towards the sun, w = ambient strength
-    sun_colour: vec4<f32>,     // linear, strength included
-    sky_ambient: vec4<f32>,
-    ground_ambient: vec4<f32>,
+    sun: vec4<f32>,            // unit direction towards the sun, w = skylight strength
+    sun_colour: vec4<f32>,     // sunlight at the ground, linear, strength included
     horizon: vec4<f32>,
     zenith: vec4<f32>,
     ground_haze: vec4<f32>,
     glow: vec4<f32>,           // sharp strength, sharp exponent, wide strength, wide exponent
     glow_colour: vec4<f32>,
     fog: vec4<f32>,            // density per metre at the base (0 = off), 1 / scale height, base height (m)
+    mist: vec4<f32>,           // the valley mist, as fog
+    mist_colour: vec4<f32>,
+    air: vec4<f32>,            // 1 = air, 0 = airless; the horizon band's strength
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -51,30 +54,33 @@ fn sun_dir() -> vec3<f32> {
 // Sky radiance (linear) looking along unit `dir`.
 fn sky_colour(dir: vec3<f32>) -> vec3<f32> {
     let up = max(dir.y, 0.0);
-    var c = mix(atmos.horizon.rgb, atmos.zenith.rgb, pow(up, 0.55));
+    let horizon = atmos.horizon.rgb;
+    var c = mix(horizon, atmos.zenith.rgb, pow(up, 0.5));
+    // A paler band along the horizon, where the eye looks through the most air.
+    c = mix(c, horizon * 1.08 + vec3<f32>(0.03), exp(-up * 18.0) * atmos.air.y);
     let sd = max(dot(dir, sun_dir()), 0.0);
     let g = atmos.glow;
     c += atmos.glow_colour.rgb * (pow(sd, g.y) * g.x + pow(sd, g.w) * g.z);
-    // Below the horizon: a neutral ground haze so the slab of terrain sits on something.
+    // Well below the horizon, where no ground is drawn: a dim ground haze.
     if (dir.y < 0.0) {
         c = mix(c, atmos.ground_haze.rgb, clamp(-dir.y * 3.0, 0.0, 1.0));
     }
     return c;
 }
 
-// Fill light for a surface facing `n` (unit) with ambient occlusion `ao` (1 = open), given
-// how much direct sun it gets (`direct`, Lambert × shadow, 0..1): the sky dome's own colour
-// seen from that facing, plus sunlight bounced off the ground around it. Mostly where the sun
-// does not reach, so slopes in shadow read as shaded ground, not black, while sunlit ground
-// keeps its look.
-const SKY_FILL: f32 = 0.7;
-const BOUNCE_ALBEDO: f32 = 0.25;
-fn shade_fill(n: vec3<f32>, ao: f32, direct: f32) -> vec3<f32> {
+// Light from the sky dome and the sunlit ground around on a surface facing `n` (unit) that
+// sees `sky_open` (0..1) of the sky: the dome's own colour seen from that facing, plus
+// sunlight bounced off the ground it sees instead: below it when it is tilted, and the
+// slopes that hide the sky from it in a valley. Gullies and lee faces, which see less sky,
+// darken and take on the ground's warmer light; without air only the bounce is left.
+const BOUNCE_ALBEDO: f32 = 0.22;
+fn ambient_light(n: vec3<f32>, sky_open: f32) -> vec3<f32> {
     let up = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    let sky = mix(atmos.horizon.rgb, atmos.zenith.rgb, up) * up * SKY_FILL;
-    // The lit ground a tilted face sees: more the steeper it is.
-    let bounce = atmos.sun_colour.rgb * max(atmos.sun.y, 0.0) * BOUNCE_ALBEDO * (1.0 - up) * 2.0;
-    return (sky * mix(1.0, ao, 0.4) + bounce) * (1.0 - 0.8 * clamp(direct, 0.0, 1.0));
+    let dome = mix(atmos.horizon.rgb, atmos.zenith.rgb, 0.35 + 0.35 * up);
+    let sky = dome * up * sky_open * atmos.sun.w;
+    let ground_seen = 2.0 * (1.0 - up) + 0.8 * up * (1.0 - sky_open);
+    let bounce = atmos.sun_colour.rgb * max(atmos.sun.y, 0.0) * BOUNCE_ALBEDO * ground_seen;
+    return sky + bounce;
 }
 
 // What fog fades to looking along `dir`: the sky just above the horizon there.
@@ -92,25 +98,37 @@ fn fog_line_factor(x_in: f32) -> f32 {
     return (1.0 - exp(-x)) / x;
 }
 
-// Share of light from a point `rel` away from the eye that reaches it through the fog.
-fn fog_transmittance(rel: vec3<f32>) -> f32 {
-    let d0 = atmos.fog.x;
-    if (d0 <= 0.0) { return 1.0; }
-    let inv_h = atmos.fog.y;
-    let at_eye = exp(clamp(-(view.eye.y - atmos.fog.z) * inv_h, -30.0, 30.0));
-    return exp(-d0 * length(rel) * at_eye * fog_line_factor(rel.y * inv_h));
+// Share of light from a point `rel` away from the eye that reaches it through an exponential
+// layer `f` (density at the base, 1 / scale height, base height).
+fn layer_transmittance(rel: vec3<f32>, f: vec4<f32>) -> f32 {
+    if (f.x <= 0.0) { return 1.0; }
+    let at_eye = exp(clamp(-(view.eye.y - f.z) * f.y, -30.0, 30.0));
+    return exp(-f.x * length(rel) * at_eye * fog_line_factor(rel.y * f.y));
 }
 
-// `col` (linear) seen through the fog from the eye, at `rel` from it.
+// Share of light from a point `rel` away from the eye that reaches it through the fog.
+fn fog_transmittance(rel: vec3<f32>) -> f32 {
+    return layer_transmittance(rel, atmos.fog);
+}
+
+// `col` (linear) seen through the mist and the fog from the eye, at `rel` from it.
 fn apply_fog(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     if (top_down()) { return col; }
     if (eye_under_water()) {
         return mix(UNDERWATER_FOG, col * vec3<f32>(0.55, 0.8, 0.85), exp(-UNDERWATER_DENSITY * length(rel)));
     }
+    var c = col;
+    let tm = layer_transmittance(rel, atmos.mist);
+    if (tm < 1.0) { c = mix(atmos.mist_colour.rgb, c, tm); }
     let t = fog_transmittance(rel);
-    if (t >= 1.0) { return col; }
-    return mix(fog_colour(normalize(rel)), col, t);
+    if (t >= 1.0) { return c; }
+    // Light scattered in over a shorter path is dimmer and bluer than the horizon sky it
+    // tends to: middle-distance ridges layer blue-grey, the farthest meet the sky.
+    let inscatter = fog_colour(normalize(rel)) * mix(vec3<f32>(1.0), AERIAL_TINT, t);
+    return mix(inscatter, c, t);
 }
+
+const AERIAL_TINT: vec3<f32> = vec3<f32>(0.62, 0.74, 0.92);
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
     let a = 2.51; let b = 0.03; let c = 2.43; let d = 0.59; let e = 0.14;
@@ -157,6 +175,11 @@ fn vs_sky(@builtin(vertex_index) vi: u32) -> SkyOut {
     return o;
 }
 
+// The view ray through a point of the screen (normalised device x, y).
+fn view_ray(ndc: vec2<f32>) -> vec3<f32> {
+    return normalize(view.forward.xyz + ndc.x * view.ray_x.xyz + ndc.y * view.ray_y.xyz);
+}
+
 @fragment
 fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     if (top_down()) {
@@ -165,6 +188,5 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     if (eye_under_water()) {
         return vec4<f32>(to_output(UNDERWATER_FOG), 1.0);
     }
-    let dir = normalize(view.forward.xyz + i.ndc.x * view.ray_x.xyz + i.ndc.y * view.ray_y.xyz);
-    return vec4<f32>(to_output(sky_colour(dir)), 1.0);
+    return vec4<f32>(to_output(sky_colour(view_ray(i.ndc))), 1.0);
 }

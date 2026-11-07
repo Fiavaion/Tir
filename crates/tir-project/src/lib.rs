@@ -190,8 +190,8 @@ impl Default for ProjectMeta {
     }
 }
 
-/// How the project likes to be looked at: light and camera. Every field is optional so a
-/// project without a `[view]` table keeps the viewer's defaults.
+/// How the project likes to be looked at: light, air, water and camera. Every field is
+/// optional so a project without a `[view]` table keeps the viewer's defaults.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ViewMeta {
     /// Sun height above the horizon, degrees.
@@ -212,6 +212,21 @@ pub struct ViewMeta {
     /// Camera distance as a multiple of the extent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distance: Option<f32>,
+    /// Depth of a low mist lying in the valleys, metres (0 = none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valley_fog: Option<f32>,
+    /// No air (a moon): a black sky, no haze.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub airless: Option<bool>,
+    /// Colour of deep water, sRGB 0..1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_colour: Option<[f32; 3]>,
+    /// Depth at which the bottom fades out of sight under the water, metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_clarity: Option<f32>,
+    /// Surf on the shores, 0 = calm, 1 = open-ocean breakers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surf: Option<f32>,
 }
 
 impl ViewMeta {
@@ -736,6 +751,28 @@ mod tests {
         m.preview_res = 8192;
         migrate(&mut m).unwrap();
         assert_eq!(m.preview_res, 4096);
+    }
+
+    #[test]
+    fn the_view_keeps_its_air_and_water() {
+        let v: ViewMeta = toml::from_str(
+            "haze = 0.9\nvalley_fog = 80.0\nairless = true\n\
+             water_colour = [0.03, 0.22, 0.42]\nwater_clarity = 25.0\nsurf = 0.9\n",
+        )
+        .unwrap();
+        assert_eq!(v.water_colour, Some([0.03, 0.22, 0.42]));
+        assert_eq!(v.water_clarity, Some(25.0));
+        assert_eq!(
+            (v.surf, v.valley_fog, v.airless),
+            (Some(0.9), Some(80.0), Some(true))
+        );
+        assert_eq!(
+            toml::from_str::<ViewMeta>(&toml::to_string(&v).unwrap()).unwrap(),
+            v
+        );
+        // Left out, they stay out.
+        let plain: ViewMeta = toml::from_str("haze = 1.0\n").unwrap();
+        assert!(!toml::to_string(&plain).unwrap().contains("water"));
     }
 
     fn sample() -> Project {
