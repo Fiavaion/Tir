@@ -1,5 +1,5 @@
-next_id = 9
-output = 6
+next_id = 16
+output = 13
 
 [[nodes]]
 id = 1
@@ -29,8 +29,33 @@ mode = "add"
 
 [[nodes]]
 id = 4
-type = "warp"
+type = "plane"
 pos = [300.0, 100.0]
+
+[nodes.params]
+height = -16
+
+[[nodes]]
+id = 5
+type = "island_falloff"
+pos = [300.0, 320.0]
+
+[nodes.params]
+radius = 1700
+falloff = 300
+
+[[nodes]]
+id = 6
+type = "blend"
+pos = [300.0, 540.0]
+
+[nodes.params]
+mode = "max"
+
+[[nodes]]
+id = 7
+type = "warp"
+pos = [560.0, 100.0]
 
 [nodes.params]
 strength = 300
@@ -38,9 +63,9 @@ scale = 2000
 octaves = 2
 
 [[nodes]]
-id = 5
+id = 8
 type = "fractal_noise"
-pos = [300.0, 320.0]
+pos = [560.0, 320.0]
 
 [nodes.params]
 scale = 1500
@@ -49,26 +74,63 @@ octaves = 4
 seed = 6
 
 [[nodes]]
-id = 6
+id = 9
 type = "blend"
-pos = [300.0, 540.0]
+pos = [560.0, 540.0]
 
 [nodes.params]
 mode = "add"
 
 [[nodes]]
-id = 7
+id = 10
+type = "ridge_line"
+pos = [820.0, 100.0]
+
+[nodes.params]
+height = 100
+width = 300
+angle = 75
+offset = 0
+
+[[nodes]]
+id = 11
+type = "height_select"
+pos = [820.0, 320.0]
+
+[nodes.params]
+min = 75
+max = 9000
+softness = 10
+
+[[nodes]]
+id = 12
+type = "plane"
+pos = [820.0, 540.0]
+
+[nodes.params]
+height = -3
+
+[[nodes]]
+id = 13
+type = "blend"
+pos = [1080.0, 100.0]
+
+[nodes.params]
+mode = "min"
+
+[[nodes]]
+id = 14
 type = "sea"
-pos = [560.0, 100.0]
+pos = [1080.0, 320.0]
 
 [nodes.params]
 level = 0
 shore = 5
 
 [[nodes]]
-id = 8
+id = 15
 type = "surface_colour"
-pos = [560.0, 320.0]
+pos = [1080.0, 540.0]
 
 [nodes.params]
 biome = "tropical"
@@ -98,7 +160,7 @@ pin = 1
 node = 3
 pin = 0
 [wires.to]
-node = 4
+node = 6
 pin = 0
 
 [[wires]]
@@ -107,7 +169,7 @@ node = 4
 pin = 0
 [wires.to]
 node = 6
-pin = 0
+pin = 1
 
 [[wires]]
 [wires.from]
@@ -115,7 +177,7 @@ node = 5
 pin = 0
 [wires.to]
 node = 6
-pin = 1
+pin = 2
 
 [[wires]]
 [wires.from]
@@ -127,8 +189,64 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 6
+node = 7
 pin = 0
 [wires.to]
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
 node = 8
+pin = 0
+[wires.to]
+node = 9
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 13
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 0
+[wires.to]
+node = 13
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 13
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 0
+[wires.to]
+node = 14
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 0
+[wires.to]
+node = 15
 pin = 0

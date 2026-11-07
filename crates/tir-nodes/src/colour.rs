@@ -1168,54 +1168,55 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
             2.0,
         ),
     };
-    // (broadleaf, conifer, shadowed crowns, cover, slope limit)
+    // (broadleaf, conifer, shadowed crowns, cover, slope limit). Canopy albedo is low but not
+    // black: a conifer stand reflects about 4% in green, so even shaded forest reads green.
     let (forest, conifer, forest_dark, forest_cover, forest_slope) = match name {
         "alpine" => (
-            [0.14, 0.24, 0.10],
-            [0.08, 0.15, 0.08],
-            [0.04, 0.08, 0.04],
+            [0.17, 0.27, 0.12],
+            [0.12, 0.21, 0.11],
+            [0.08, 0.14, 0.07],
             0.75,
             0.72,
         ),
         "tropical" => (
-            [0.08, 0.24, 0.06],
-            [0.06, 0.19, 0.07],
-            [0.02, 0.10, 0.03],
+            [0.11, 0.27, 0.08],
+            [0.09, 0.23, 0.09],
+            [0.05, 0.15, 0.05],
             1.0,
             1.0,
         ),
         "volcanic" => (
-            [0.10, 0.22, 0.08],
-            [0.08, 0.17, 0.08],
-            [0.03, 0.09, 0.03],
+            [0.13, 0.25, 0.10],
+            [0.11, 0.21, 0.10],
+            [0.07, 0.14, 0.06],
             0.4,
             0.85,
         ),
         "coastal" => (
-            [0.14, 0.22, 0.10],
-            [0.10, 0.17, 0.09],
-            [0.04, 0.08, 0.04],
+            [0.17, 0.25, 0.12],
+            [0.13, 0.21, 0.11],
+            [0.08, 0.13, 0.07],
             0.12,
             0.6,
         ),
         "moorland" => (
-            [0.14, 0.22, 0.09],
-            [0.08, 0.15, 0.08],
-            [0.04, 0.08, 0.04],
+            [0.17, 0.25, 0.11],
+            [0.12, 0.20, 0.10],
+            [0.08, 0.13, 0.07],
             0.04,
             0.6,
         ),
         "wetland" => (
-            [0.16, 0.25, 0.10],
-            [0.10, 0.17, 0.08],
-            [0.05, 0.10, 0.04],
+            [0.19, 0.28, 0.12],
+            [0.13, 0.21, 0.10],
+            [0.09, 0.15, 0.07],
             0.08,
             0.5,
         ),
         "temperate" | "" => (
-            [0.15, 0.26, 0.09],
-            [0.09, 0.17, 0.08],
-            [0.05, 0.11, 0.04],
+            [0.18, 0.29, 0.11],
+            [0.12, 0.21, 0.10],
+            [0.08, 0.15, 0.06],
             0.45,
             0.8,
         ),
@@ -1306,15 +1307,22 @@ const RIVERBED: usize = 4;
 const SNOW: usize = 5;
 const SAND: usize = 6;
 
-/// Crops of a field parcel (sRGB) and how often each comes up; the rest are woods.
-const CROPS: [([f32; 3], f32); 6] = [
-    ([0.30, 0.40, 0.17], 0.34), // pasture
-    ([0.25, 0.36, 0.14], 0.20), // lush pasture
-    ([0.42, 0.44, 0.24], 0.10), // hay
-    ([0.55, 0.50, 0.36], 0.09), // stubble
-    ([0.40, 0.33, 0.25], 0.08), // ploughed
-    ([0.60, 0.55, 0.32], 0.05), // ripe grain
+/// Crops of a field parcel (sRGB) and how often each comes up; the rest are woods. Seen from
+/// the air farmland is mostly muted, varied greens (pasture), with a minority of muted ochre
+/// and brown arable fields, and little contrast between neighbours.
+const CROPS: [([f32; 3], f32); 7] = [
+    ([0.31, 0.38, 0.20], 0.28), // pasture
+    ([0.28, 0.36, 0.19], 0.18), // lush pasture
+    ([0.34, 0.39, 0.23], 0.12), // rough grazing
+    ([0.36, 0.40, 0.25], 0.08), // hay
+    ([0.44, 0.42, 0.31], 0.07), // stubble
+    ([0.38, 0.34, 0.27], 0.06), // ploughed
+    ([0.46, 0.43, 0.29], 0.04), // ripe grain
 ];
+/// Fields keep to slopes gentler than this (radians, about 8°).
+const FIELD_SLOPE: f32 = 0.14;
+/// Radius (m) of the neighbourhood that tells a valley floor from a ridge, for fields.
+const VALLEY_M: f32 = 700.0;
 
 /// What the surface model does at a pixel: pull the surface `t` of the way towards a layer's
 /// colour, or shade it. The colour brush mixes colours; the weight brush tracks how much of
@@ -1399,6 +1407,9 @@ struct SurfaceModel<'a> {
     hollow: tir_core::Field,
     /// Distance from each cell to the open sea (water joined to the map edge), in metres.
     sea_dist: Option<Vec<f32>>,
+    /// How far each cell stands above what still counts as low ground around it (metres;
+    /// fields only where ≤ 0), so ridges between valleys stay wooded. Only with fields on.
+    ridge: Option<tir_core::Field>,
     deposit: Option<&'a tir_core::Field>,
     wear: Option<&'a tir_core::Field>,
     bare_sand: Option<&'a tir_core::Field>,
@@ -1486,8 +1497,23 @@ impl<'a> SurfaceModel<'a> {
                 .map(|d| d * mpp)
                 .collect()
         });
+        // A ridge stands well above the mean of the ground around it, by more than that ground
+        // varies; gentle swells (farmland's crests) do not count.
+        let ridge = (pal.fields && look.fields).then(|| {
+            let sigma = VALLEY_M / mpp;
+            let mean = crate::util::gaussian_blur(height, sigma);
+            let dev = tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+                (height.get(x, y) - mean.get(x, y)).powi(2)
+            });
+            let var = crate::util::gaussian_blur(&dev, sigma);
+            tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+                let above = height.get(x, y) - mean.get(x, y);
+                above - (0.8 * var.get(x, y).max(0.0).sqrt()).max(40.0)
+            })
+        });
         SurfaceModel {
             height,
+            ridge,
             wet_sand: mix3(pal.sand_shade, lin([0.40, 0.36, 0.30]), 0.5),
             pal,
             snow: lin(SNOW_SRGB),
@@ -1556,16 +1582,20 @@ impl<'a> SurfaceModel<'a> {
         lies * (1.0 - smoothstep(steepest, steepest + 0.08, slope + fine))
     }
 
-    /// Field parcel at a world point: (how farmed, crop colour, hedge strength, woods).
-    /// Parcels are rectangles in rows, turned per farm block, about 140–480 m across. A parcel
-    /// is farmed when the ground at its middle is low, gentle and dry, so whole parcels switch.
-    fn parcel(&self, p: [f32; 2]) -> (f32, [f32; 3], f32, bool) {
+    /// Field parcel at a world point: (how farmed, crop colour, hedge strength, woods, metres
+    /// to the parcel's edge). Parcels are rectangles in rows, about 140–480 m across, turned
+    /// per farm block by a smooth field. A parcel is farmed when the ground at its middle is
+    /// low, gentle and dry, and not on a ridge, so whole parcels switch.
+    fn parcel(&self, p: [f32; 2]) -> (f32, [f32; 3], f32, bool, f32) {
         use tir_core::hash::hash2;
         let seed = self.seed ^ 0xf1e1d;
         const BLOCK_M: f32 = 1800.0;
-        let (bid, _) = crate::noise::cell_id(p[0] / BLOCK_M, p[1] / BLOCK_M, seed, 0.8);
+        let (bid, centre) = crate::noise::cell_point(p[0] / BLOCK_M, p[1] / BLOCK_M, seed, 0.8);
         let (f1, f2) = crate::noise::cells(p[0] / BLOCK_M, p[1] / BLOCK_M, seed, 0.8);
-        let theta = bid * std::f32::consts::PI;
+        // The rows' direction comes from a smooth field sampled at the block's centre, so
+        // neighbouring blocks lie nearly parallel and parcels never fan out where they meet.
+        let turn = crate::noise::gradient(centre[0] * 0.22, centre[1] * 0.22, seed ^ 0x7e);
+        let theta = (hash2(0, 0, seed ^ 0x7f) + 0.15 * turn) * std::f32::consts::PI;
         let (s, c) = theta.sin_cos();
         let (u, v) = (p[0] * c + p[1] * s, -p[0] * s + p[1] * c);
         let block = (bid * 65536.0) as i32;
@@ -1594,9 +1624,12 @@ impl<'a> SurfaceModel<'a> {
         let mfl = self.flow.as_ref().map_or(0.0, |f| f.get(cx, cy));
         let farm_top = (self.tree_line - 600.0).min(1500.0);
         let above_sea = self.sea_level_m.is_none_or(|s| mh > s + 1.5);
-        // Not on crests: farms keep to the lower, sheltered ground.
-        let crest = self.hollow.get(cx, cy) < -4.0;
-        let farmed = f32::from(ms < 0.13 && mh < farm_top && mfl < 0.45 && above_sea && !crest);
+        // Not on crests or ridges: farms keep to the lower, sheltered ground.
+        let crest = self.hollow.get(cx, cy) < -4.0
+            || self.ridge.as_ref().is_some_and(|r| r.get(cx, cy) > 0.0);
+        let farmed = f32::from(
+            ms < FIELD_SLOPE - 0.02 && mh < farm_top && mfl < 0.45 && above_sea && !crest,
+        );
         // Edges in metres: within the parcel, and the farm block's own border.
         let edge = rv
             .min(row_h - rv)
@@ -1609,11 +1642,11 @@ impl<'a> SurfaceModel<'a> {
         for (crop, share) in CROPS {
             acc += share;
             if id < acc {
-                let tone = 0.95 + 0.1 * hash2(k as i32, ri, seed ^ 0x11);
-                return (farmed, scale3(lin(crop), tone), hedge, false);
+                let tone = 0.96 + 0.08 * hash2(k as i32, ri, seed ^ 0x11);
+                return (farmed, scale3(lin(crop), tone), hedge, false, edge);
             }
         }
-        (farmed, [0.0; 3], hedge, true)
+        (farmed, [0.0; 3], hedge, true, edge)
     }
 
     /// The canopy colour at a point: conifers near the tree line, broadleaf lower, with crowns
@@ -1630,7 +1663,7 @@ impl<'a> SurfaceModel<'a> {
         mix3(
             base,
             pal.forest_dark,
-            shadow * 0.7 * self.variation.min(1.5),
+            shadow * 0.5 * self.variation.min(1.5),
         )
     }
 
@@ -1684,13 +1717,22 @@ impl<'a> SurfaceModel<'a> {
         // Fields: crisp parcels with hedgerows on low, gentle, dry ground.
         let mut farmed = 0.0;
         if pal.fields && self.fields {
-            let (f, crop, hedge, woods) = self.parcel(p);
-            // Banks steeper than the parcel's middle stay wild.
-            farmed = f * (1.0 - smoothstep(0.16, 0.24, slope));
+            let (f, crop, hedge, woods, edge) = self.parcel(p);
+            // Banks steeper than about 8° stay wild.
+            farmed = f * (1.0 - smoothstep(FIELD_SLOPE - 0.02, FIELD_SLOPE + 0.02, slope));
             if farmed > 0.0 {
                 let crop = if woods { self.canopy(p, above) } else { crop };
                 b.mix(GRASS, crop, farmed);
-                b.mix(GRASS, pal.forest_dark, hedge * farmed * 0.6);
+                b.mix(GRASS, pal.forest_dark, hedge * farmed * 0.45);
+                // Hedgerow trees: crowns strung along the hedges, with gaps between them.
+                let crowns =
+                    crate::noise::gradient(p[0] / 9.0, p[1] / 9.0, seed ^ 0x4e) * 0.5 + 0.5;
+                let reach = self.mpp.max(4.0);
+                let line = 1.0 - smoothstep(1.5 * reach, 2.5 * reach, edge);
+                let tree = line * smoothstep(0.5, 0.6, crowns) * farmed;
+                if tree > 0.0 && !woods {
+                    b.mix(GRASS, self.canopy(p, above), tree);
+                }
             }
         }
 
@@ -1796,6 +1838,10 @@ impl<'a> SurfaceModel<'a> {
                 self.wet_sand,
                 edge.max(f32::from(d == 0.0)) * low * cliff,
             );
+            // A few metres down the sea floor is clean, pale sand again: shallows (an atoll's
+            // lagoon) read light through clear water.
+            let under = f32::from(d == 0.0) * (1.0 - smoothstep(sea - 3.0, sea - 0.5, hm));
+            b.mix(SAND, pal.sand, under * cliff);
         }
         // Fields keep a flat colour inside; the rest is broken up a little.
         b.shade(0.9 + 0.2 * fine * variation * (1.0 - 0.8 * farmed));

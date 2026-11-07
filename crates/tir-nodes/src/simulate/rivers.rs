@@ -1107,20 +1107,92 @@ fn settle_dents(
     water
 }
 
-/// The Sea's water surface: `level` everywhere, merged with the river water where that stands
-/// higher. Where a river cut below sea level runs into the sea above it, a hole in its banks
-/// would hold the sea below the river beside it: such a hole fills to the river. The sea itself
-/// never rises above its level.
-pub fn sea_water(ground: &Field, river: Option<&Field>, level: f32) -> Field {
+/// What a dry cell of a water surface holds (as the Rivers node writes it).
+const NO_WATER: f32 = -1.0e9;
+
+/// Cells the open sea reaches: ground below `level` joined to the map's border through other
+/// ground below `level` (side neighbours; a river cut below the level counts). Flooded from
+/// the border in a fixed order, so the answer never depends on threads. A hollow below the
+/// level that no such path reaches is enclosed: the sea does not fill it.
+pub fn open_sea(ground: &Field, level: f32) -> Vec<bool> {
+    let (w, h) = (ground.w as usize, ground.h as usize);
+    let low = |i: usize| ground.data[i] < level;
+    let mut open = vec![false; w * h];
+    let mut todo = std::collections::VecDeque::new();
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if (x == 0 || y == 0 || x + 1 == w || y + 1 == h) && low(i) {
+                open[i] = true;
+                todo.push_back(i);
+            }
+        }
+    }
+    while let Some(i) = todo.pop_front() {
+        let (x, y) = (i % w, i / w);
+        let mut visit = |j: usize| {
+            if !open[j] && low(j) {
+                open[j] = true;
+                todo.push_back(j);
+            }
+        };
+        if x > 0 {
+            visit(i - 1);
+        }
+        if x + 1 < w {
+            visit(i + 1);
+        }
+        if y > 0 {
+            visit(i - w);
+        }
+        if y + 1 < h {
+            visit(i + w);
+        }
+    }
+    open
+}
+
+/// Cells the Sea floods: the open sea ([`open_sea`]), or with `hollows` every cell below
+/// `level`.
+pub fn sea_reach(ground: &Field, level: f32, hollows: bool) -> Vec<bool> {
+    if hollows {
+        ground.data.iter().map(|&g| g < level).collect()
+    } else {
+        open_sea(ground, level)
+    }
+}
+
+/// The Sea's water surface: `level` over the open sea and the land, merged with the river
+/// water where that stands higher. Hollows below the level cut off from the border stay dry
+/// (lakes come from the Rivers node) unless `hollows` fills them too. Where a river cut below
+/// sea level runs into the sea above it, a hole in its banks would hold the sea below the river
+/// beside it: such a hole fills to the river. The sea itself never rises above its level.
+pub fn sea_water(ground: &Field, river: Option<&Field>, level: f32, hollows: bool) -> Field {
+    let open = sea_reach(ground, level, hollows);
+    let enclosed = |i: usize| ground.data[i] < level && !open[i];
     let Some(river) = river else {
-        return ground.map(|_| level);
+        let mut out = ground.map(|_| level);
+        for (i, v) in out.data.iter_mut().enumerate() {
+            if enclosed(i) {
+                *v = NO_WATER;
+            }
+        }
+        return out;
     };
-    let merged = river.map(|v| v.max(level));
+    let mut merged = river.map(|v| v.max(level));
+    for (i, v) in merged.data.iter_mut().enumerate() {
+        if enclosed(i) {
+            *v = river.data[i];
+        }
+    }
     let holes = sea_holes(ground, river, level);
     let sea: Vec<bool> = (0..holes.len())
-        .map(|i| ground.data[i] < level && river.data[i] < level && !holes[i])
+        .map(|i| open[i] && river.data[i] < level && !holes[i])
         .collect();
-    settle_dents(merged, ground, &sea, Some(&holes), SEA_DENT_M)
+    // River water in an enclosed hollow below the level no longer ends in the sea there: a
+    // dent it leaves fills to its spill height, as beside a river cut below sea level.
+    let settle: Vec<bool> = (0..holes.len()).map(|i| holes[i] || enclosed(i)).collect();
+    settle_dents(merged, ground, &sea, Some(&settle), SEA_DENT_M)
 }
 
 /// Cells the Sea may lift above its level: small pools of sea (ground below `level`, no river
@@ -2755,7 +2827,7 @@ node!(
         "sea",
         "Sea",
         "Simulate",
-        "Floods everything below a chosen level with a sea the viewport draws, and gives a shore mask for beaches."
+        "Floods the ground below a chosen level that is open to the map's edge with a sea the viewport draws, and gives a shore mask for beaches. Hollows cut off from the edge stay dry."
     )
     .beginner()
     .synonyms(&["ocean", "lake", "sea level", "coast", "shore", "beach", "flood", "water"])
@@ -2781,14 +2853,30 @@ node!(
         0.0,
         500.0,
         20.0
-    ).key()),
+    ).key())
+    .param(ParamSchema::boolean(
+        "hollows",
+        "Fill hollows",
+        "Also flood hollows below the level that are cut off from the map's edge, like a water table filling every dip with a lake.",
+        false
+    )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let level = p_f32(p, "level");
         let shore = p_f32(p, "shore").max(0.01);
-        let water = sea_water(src, opt_field(inputs, 1).map(|f| &**f), level);
-        let shore = src.map(|h| 1.0 - smoothstep(level, level + shore, h));
-        let depth = src.map(|h| ((level - h) / 100.0).clamp(0.0, 1.0));
+        let hollows = p_bool(p, "hollows");
+        let water = sea_water(src, opt_field(inputs, 1).map(|f| &**f), level, hollows);
+        // Enclosed hollows below the level are land unless filled: no shore, no depth.
+        let open = sea_reach(src, level, hollows);
+        let dry = |i: usize| src.data[i] < level && !open[i];
+        let mut shore = src.map(|h| 1.0 - smoothstep(level, level + shore, h));
+        let mut depth = src.map(|h| ((level - h) / 100.0).clamp(0.0, 1.0));
+        for i in 0..src.data.len() {
+            if dry(i) {
+                shore.data[i] = 0.0;
+                depth.data[i] = 0.0;
+            }
+        }
         let _ = ctx;
         Ok(vec![height(water), mask(shore), mask(depth)])
     }
@@ -2824,7 +2912,7 @@ mod sea_and_wall_tests {
             if chan(x, y) { 10.5 } else { -1.0e9 }
         });
         let level = 10.0;
-        let sea = sea_water(&ground, Some(&river), level);
+        let sea = sea_water(&ground, Some(&river), level, false);
         let holes = sea_holes(&ground, &river, level);
         let (mut sea_cells, mut lifted) = (0, 0);
         for (i, &v) in sea.data.iter().enumerate() {
@@ -2841,6 +2929,45 @@ mod sea_and_wall_tests {
         assert!(sea_cells > 1000, "{sea_cells} sea cells");
         assert_eq!(lifted, 9, "the pool beside the river fills to it");
         assert!(sea_cells > 500, "{sea_cells} sea cells");
+    }
+
+    #[test]
+    fn the_sea_floods_only_hollows_open_to_the_border() {
+        // Ground falls from 20 m on the left to -20 m on the right edge (the open sea). A
+        // closed hollow at -5 m sits up on the land, ringed by ground at 10 m: below the sea
+        // level of 0 m but cut off from the border, so it stays dry. A notch at -2 m joins a
+        // second hollow to the sea, which floods it.
+        let (w, h) = (64u32, 64u32);
+        let pond = |x: u32, y: u32| (10..16).contains(&x) && (10..16).contains(&y);
+        let bay = |x: u32, y: u32| (10..16).contains(&x) && (40..46).contains(&y);
+        let notch = |x: u32, y: u32| x >= 16 && (42..44).contains(&y);
+        let ground = Field::from_fn(w, h, Extent::square(640.0), |x, y| {
+            if pond(x, y) || bay(x, y) {
+                -5.0
+            } else if notch(x, y) && x < 40 {
+                -2.0
+            } else {
+                (20.0 - x as f32 * 0.8).min(10.0 + (40.0 - x as f32).max(0.0))
+            }
+        });
+        let level = 0.0;
+        for river in [
+            None,
+            Some(Field::from_fn(w, h, Extent::square(640.0), |_, _| -1.0e9)),
+        ] {
+            let sea = sea_water(&ground, river.as_ref(), level, false);
+            let wet = |x: u32, y: u32| sea.get(x, y) > ground.get(x, y);
+            assert!(!wet(12, 12), "the enclosed hollow stays dry");
+            assert!(wet(12, 42), "the hollow joined to the sea floods");
+            assert_eq!(sea.get(12, 42), level);
+            assert!(wet(30, 42), "the notch floods");
+            assert!(wet(63, 5) && wet(63, 60), "the open sea floods");
+            // Fill hollows: a water table that floods the enclosed hollow too.
+            let table = sea_water(&ground, river.as_ref(), level, true);
+            assert_eq!(table.get(12, 12), level, "Fill hollows floods it");
+        }
+        // Deterministic: the same answer twice.
+        assert_eq!(open_sea(&ground, level), open_sea(&ground, level));
     }
 
     #[test]

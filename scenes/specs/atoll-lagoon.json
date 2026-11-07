@@ -2,7 +2,7 @@
  "name": "Atoll Lagoon",
  "description": "A coral atoll: a thin ring of low sandy land around a shallow turquoise lagoon, open ocean outside.",
  "extent": 7000,
- "output": "sum2",
+ "output": "pass",
  "camera": {
   "pitch": 30,
   "yaw": 30,
@@ -13,7 +13,7 @@
   "azimuth": 300,
   "haze": 0.9
  },
- "water": {"colour": [0.03, 0.22, 0.42], "clarity": 25, "surf": 0.9},
+ "water": {"colour": [0.02, 0.27, 0.45], "clarity": 25, "surf": 0.9},
  "nodes": {
   "base": [
    "plane",
@@ -33,6 +33,25 @@
    "blend",
    {
     "mode": "add"
+   }
+  ],
+  "lift": [
+   "plane",
+   {
+    "height": -16
+   }
+  ],
+  "lagoon": [
+   "island_falloff",
+   {
+    "radius": 1700,
+    "falloff": 300
+   }
+  ],
+  "shallows": [
+   "blend",
+   {
+    "mode": "max"
    }
   ],
   "warp": [
@@ -56,6 +75,35 @@
    "blend",
    {
     "mode": "add"
+   }
+  ],
+  "channel": [
+   "ridge_line",
+   {
+    "height": 100,
+    "width": 300,
+    "angle": 75,
+    "offset": 0
+   }
+  ],
+  "gap": [
+   "height_select",
+   {
+    "min": 75,
+    "max": 9000,
+    "softness": 10
+   }
+  ],
+  "pass_floor": [
+   "plane",
+   {
+    "height": -3
+   }
+  ],
+  "pass": [
+   "blend",
+   {
+    "mode": "min"
    }
   ],
   "sea": [
@@ -92,6 +140,24 @@
   [
    "sum",
    0,
+   "shallows",
+   0
+  ],
+  [
+   "lift",
+   0,
+   "shallows",
+   1
+  ],
+  [
+   "lagoon",
+   0,
+   "shallows",
+   2
+  ],
+  [
+   "shallows",
+   0,
    "warp",
    0
   ],
@@ -108,13 +174,37 @@
    1
   ],
   [
+   "channel",
+   0,
+   "gap",
+   0
+  ],
+  [
    "sum2",
+   0,
+   "pass",
+   0
+  ],
+  [
+   "pass_floor",
+   0,
+   "pass",
+   1
+  ],
+  [
+   "gap",
+   0,
+   "pass",
+   2
+  ],
+  [
+   "pass",
    0,
    "sea",
    0
   ],
   [
-   "sum2",
+   "pass",
    0,
    "colour",
    0

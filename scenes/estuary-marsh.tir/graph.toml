@@ -83,6 +83,7 @@ mouth_width = 100
 depth = 6
 valley = 0.9
 fill = 0.95
+lake_depth = 0
 
 [[nodes]]
 id = 9

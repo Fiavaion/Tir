@@ -6,7 +6,7 @@
 // plus the sun's glow, all set by turbidity on the CPU (black for an airless sky). Fog:
 // exponential height fog integrated exactly along the view ray, fading towards the sky's
 // colour in the same direction, so far terrain meets the sky without a band and distant
-// ridges layer into blue-grey; under it, an optional thin valley mist. Output: ACES tone map,
+// ridges layer into pale blue; under it, an optional thin valley mist. Output: ACES tone map,
 // then the exact sRGB curve unless the target encodes itself.
 
 struct View {
@@ -122,13 +122,13 @@ fn apply_fog(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     if (tm < 1.0) { c = mix(atmos.mist_colour.rgb, c, tm); }
     let t = fog_transmittance(rel);
     if (t >= 1.0) { return c; }
-    // Light scattered in over a shorter path is dimmer and bluer than the horizon sky it
-    // tends to: middle-distance ridges layer blue-grey, the farthest meet the sky.
+    // Light scattered in over a shorter path is a little bluer than the horizon sky it tends
+    // to, never darker: middle-distance ridges layer pale blue, the farthest meet the sky.
     let inscatter = fog_colour(normalize(rel)) * mix(vec3<f32>(1.0), AERIAL_TINT, t);
     return mix(inscatter, c, t);
 }
 
-const AERIAL_TINT: vec3<f32> = vec3<f32>(0.62, 0.74, 0.92);
+const AERIAL_TINT: vec3<f32> = vec3<f32>(0.92, 0.97, 1.03);
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
     let a = 2.51; let b = 0.03; let c = 2.43; let d = 0.59; let e = 0.14;
