@@ -390,6 +390,16 @@ fn a_right_click_on_the_terrain_offers_play_here() {
     h.frame(&mut app, vec![click(false)]);
     h.frame(&mut app, vec![]);
     assert!(app.playing(), "Play here from the viewport menu");
+    // The pointer still sits on the menu entry, away from the viewport's middle. That is where
+    // the user clicked, not mouse motion: the view must not jump (it used to pitch down).
+    h.frame(&mut app, vec![]);
+    h.frame(&mut app, vec![]);
+    let w = &app.play.as_ref().unwrap().walker;
+    assert!(
+        (w.pitch.to_degrees() + 5.0).abs() < 1.0,
+        "pitch jumped to {:.1} degrees",
+        w.pitch.to_degrees()
+    );
 }
 
 #[test]
