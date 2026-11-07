@@ -46,7 +46,7 @@ type = "blur"
 pos = [300.0, 320.0]
 
 [nodes.params]
-radius = 150
+radius = 70
 
 [[nodes]]
 id = 6
@@ -66,8 +66,10 @@ pos = [560.0, 100.0]
 [nodes.params]
 top = 1250
 floor = 250
-cliff = 0.6
-apron = 30
+cliff = 0.75
+apron = 33
+lip = 0.15
+toe = 0.3
 
 [[nodes]]
 id = 8
@@ -129,9 +131,11 @@ type = "thermal_erode"
 pos = [1080.0, 100.0]
 
 [nodes.params]
-angle = 38
+angle = 34
 age = 2000
 rate = 0.5
+hard_steepen = 50
+cliff = 1200
 
 [[nodes]]
 id = 14

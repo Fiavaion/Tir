@@ -9,6 +9,13 @@
 //! Over-steep ground relaxes like non-linear hillslope diffusion, so a step stands for a time
 //! that goes with the cell area ([`years_per_step`]): a cook at twice the resolution runs four
 //! times the steps for the same Age and settles to the same land.
+//!
+//! Rock of different hardness rests at different angles: each cell may carry its own repose
+//! drop ([`Talus::PerCell`], from [`repose_per_cell`]), soft rock at the Repose angle and hard
+//! rock steeper, after the per-material talus angles of Beneš & Forsbach ("Layered data
+//! representation for visual simulation of terrain erosion", SCCG 2001) and Šťava et al.
+//! ("Interactive terrain modeling using hydraulic erosion", SCA 2008). An edge is judged by the
+//! repose of its upper end, the rock that would fall, so the flux stays symmetric.
 
 use crate::shapes::node;
 use crate::simulate::maps::{MapScale, data_map};
@@ -59,6 +66,58 @@ fn excess_share(h: &Field, x: i64, y: i64, talus: f32) -> f32 {
     if g > talus { 1.0 - talus / g } else { 0.0 }
 }
 
+/// The steepest a hard rock face stands, degrees: a cell steeper than this is a wall.
+pub const MAX_REPOSE_DEG: f32 = 85.0;
+
+/// The repose drop of a cell (height drop per cell at its angle of repose).
+#[derive(Clone, Copy)]
+pub enum Talus<'a> {
+    /// Every cell rests at the same drop.
+    Uniform(f32),
+    /// One drop per cell (see [`repose_per_cell`]).
+    PerCell(&'a [f32]),
+}
+
+impl Talus<'_> {
+    fn at(&self, i: usize) -> f32 {
+        match self {
+            Talus::Uniform(t) => *t,
+            Talus::PerCell(v) => v[i],
+        }
+    }
+    /// The drop of the edge from `i` to the neighbour `j` standing `dh` above it: the upper
+    /// end's, the rock that would fall (both ends pick the same cell).
+    fn edge(&self, i: usize, j: usize, dh: f32) -> f32 {
+        self.at(if dh > 0.0 { j } else { i })
+    }
+}
+
+/// The repose drop of every cell on cells `cell` m across: soft rock (hardness 0) rests at
+/// `angle_deg`, fully hard rock (1) up to `steepen_deg` steeper, at most [`MAX_REPOSE_DEG`],
+/// linear in the angle between. `None` with no steepening or no hardness: every cell rests at
+/// tan(angle) × cell, exactly as before hardness set the angle.
+pub fn repose_per_cell(
+    angle_deg: f32,
+    steepen_deg: f32,
+    cell: f32,
+    hardness: Option<&Field>,
+) -> Option<Vec<f32>> {
+    let hd = hardness?;
+    if steepen_deg <= 0.0 || angle_deg <= 0.0 {
+        return None;
+    }
+    let top = MAX_REPOSE_DEG.max(angle_deg);
+    Some(
+        hd.data
+            .par_iter()
+            .map(|&k| {
+                let a = (angle_deg + steepen_deg * k.clamp(0.0, 1.0)).min(top);
+                a.to_radians().tan() * cell
+            })
+            .collect(),
+    )
+}
+
 /// Share of one edge's drop above the repose drop `limit` (talus × edge length), 0 below it.
 fn edge_share(dh: f32, limit: f32) -> f32 {
     let a = dh.abs();
@@ -69,6 +128,11 @@ fn edge_share(dh: f32, limit: f32) -> f32 {
 /// the angle of repose. `rate` (at most 1) is the share of the excess moved per step. A hard
 /// cell (`hardness` 1) gives nothing up but still receives.
 pub fn thermal_step(h: &Field, talus: f32, rate: f32, hardness: Option<&Field>) -> Field {
+    thermal_step_with(h, Talus::Uniform(talus), rate, hardness)
+}
+
+/// [`thermal_step`] with a repose drop per cell.
+pub fn thermal_step_with(h: &Field, talus: Talus, rate: f32, hardness: Option<&Field>) -> Field {
     let (w, hh) = (h.w as i64, h.h as i64);
     let share = shares(h, talus);
     let soft = |i: usize| hardness.map(|m| 1.0 - m.data[i]).unwrap_or(1.0);
@@ -91,7 +155,7 @@ pub fn thermal_step(h: &Field, talus: f32, rate: f32, hardness: Option<&Field>) 
                     let dh = h.data[j] - c;
                     // The higher end of the edge gives; its hardness holds the material back.
                     let give = if dh > 0.0 { soft(j) } else { soft(i) };
-                    let s = edge_coef(share[i], share[j], dh, talus, dx, dy);
+                    let s = edge_coef(share[i], share[j], dh, talus.edge(i, j, dh), dx, dy);
                     flux += wk * s * give * dh;
                 }
                 *v = c + rate * flux;
@@ -101,16 +165,14 @@ pub fn thermal_step(h: &Field, talus: f32, rate: f32, hardness: Option<&Field>) 
 }
 
 /// The excess share of every cell (see [`excess_share`]).
-fn shares(h: &Field, talus: f32) -> Vec<f32> {
+fn shares(h: &Field, talus: Talus) -> Vec<f32> {
     let mut share = vec![0.0f32; h.data.len()];
-    share
-        .par_chunks_mut(h.w as usize)
-        .enumerate()
-        .for_each(|(y, row)| {
-            for (x, v) in row.iter_mut().enumerate() {
-                *v = excess_share(h, x as i64, y as i64, talus);
-            }
-        });
+    let wu = h.w as usize;
+    share.par_chunks_mut(wu).enumerate().for_each(|(y, row)| {
+        for (x, v) in row.iter_mut().enumerate() {
+            *v = excess_share(h, x as i64, y as i64, talus.at(y * wu + x));
+        }
+    });
     share
 }
 
@@ -171,21 +233,27 @@ fn envelope_reach(talus: f32, cliff: f32) -> f32 {
 
 /// One thermal step over rock that carries loose debris. Hardness protects bedrock only: what a
 /// cell has received (`loose`, a thickness in metres, updated in place) moves again at the
-/// normal talus, so a hard cell's outflow is its loose layer plus its soft share of the rest.
-/// Each edge still carries one flux, judged by its upper end, so mass is conserved exactly.
+/// debris' own `talus`, so a hard cell's outflow is its loose layer plus its soft share of the
+/// rest. With `rock` (each cell's bedrock repose drop, see [`repose_per_cell`]) the bedrock
+/// moves at its own repose: an edge carries the loose layer of its upper end at `talus` and its
+/// bedrock at the upper end's repose. Each edge still carries one flux, judged by its upper
+/// end, so mass is conserved exactly.
 pub fn thermal_step_loose(
     h: &Field,
     loose: &mut [f32],
     talus: f32,
+    rock: Option<&[f32]>,
     rate: f32,
     hardness: &Field,
 ) -> Field {
     let (w, hh) = (h.w as i64, h.h as i64);
     let wu = h.w as usize;
-    let share = shares(h, talus);
+    let share = shares(h, Talus::Uniform(talus));
+    let rock_share = rock.map(|r| shares(h, Talus::PerCell(r)));
     // How much of a cell's outflow at full mobility actually leaves: loose first, then the
-    // bedrock's soft share.
-    let mut give = vec![0.0f32; h.data.len()];
+    // bedrock's soft share. With a bedrock repose: the share of the debris outflow its loose
+    // layer fills, and the bedrock's mobility over the rest.
+    let mut give = vec![(0.0f32, 0.0f32); h.data.len()];
     give.par_chunks_mut(wu).enumerate().for_each(|(y, row)| {
         for (x, g) in row.iter_mut().enumerate() {
             let i = y * wu + x;
@@ -204,11 +272,18 @@ pub fn thermal_step_loose(
                 }
             }
             let soft = 1.0 - hardness.data[i];
-            *g = if out > 0.0 {
+            *g = if rock.is_some() {
+                let a = if out > 0.0 {
+                    out.min(loose[i]) / out
+                } else {
+                    0.0
+                };
+                (a, soft * (1.0 - a))
+            } else if out > 0.0 {
                 let m = out.min(loose[i]);
-                (m + soft * (out - m)) / out
+                ((m + soft * (out - m)) / out, 0.0)
             } else {
-                soft
+                (soft, 0.0)
             };
         }
     });
@@ -229,8 +304,15 @@ pub fn thermal_step_loose(
                     }
                     let j = ny as usize * wu + nx as usize;
                     let dh = h.data[j] - c;
-                    let g = if dh > 0.0 { give[j] } else { give[i] };
-                    let f = rate * (wk * edge_coef(share[i], share[j], dh, talus, dx, dy) * g * dh);
+                    let u = if dh > 0.0 { j } else { i };
+                    let cb = edge_coef(share[i], share[j], dh, talus, dx, dy);
+                    let f = match (rock, &rock_share) {
+                        (Some(r), Some(rs)) => {
+                            let cr = edge_coef(rs[i], rs[j], dh, r[u], dx, dy);
+                            rate * (wk * (cb * give[u].0 + cr * give[u].1) * dh)
+                        }
+                        _ => rate * (wk * cb * give[u].0 * dh),
+                    };
                     if f > 0.0 {
                         gained += f;
                     } else {
@@ -292,11 +374,13 @@ pub fn collapse(h: &Field, loose: &mut [f32], talus: f32, cliff: f32) {
 }
 
 /// The CPU reference of Thermal Erode over hard rock: `steps` of [`thermal_step_loose`], with a
-/// [`collapse`] check before every `collapse_every`th.
+/// [`collapse`] check before every `collapse_every`th. `talus` is the repose drop of loose
+/// debris; `repose` (from [`repose_per_cell`]) the bedrock's own, `talus` everywhere if absent.
 #[allow(clippy::too_many_arguments)]
 pub fn thermal_run(
     src: &Field,
     talus: f32,
+    repose: Option<&[f32]>,
     rate: f32,
     steps: u32,
     hardness: &Field,
@@ -311,7 +395,7 @@ pub fn thermal_run(
         if step % collapse_every.max(1) == 0 {
             collapse(&h, &mut loose, talus, cliff);
         }
-        h = thermal_step_loose(&h, &mut loose, talus, rate, hardness);
+        h = thermal_step_loose(&h, &mut loose, talus, repose, rate, hardness);
     }
     Ok(h)
 }
@@ -382,6 +466,15 @@ node!(
         2000.0,
         DEFAULT_CLIFF_M
     ))
+    .param(ParamSchema::float(
+        "hard_steepen",
+        "Hard rock steepening",
+        "How much steeper than the Repose angle hard rock stands: fully hard rock up to this many degrees steeper (85° at most), softer rock in between, so hard layers keep their cliffs while soft ones slump to scree. Needs a hardness input. 0 = hardness only slows the crumbling.",
+        Unit::Degrees,
+        0.0,
+        60.0,
+        0.0
+    ))
     .reach(2000.0)
     .approximate(),
     |ctx, inputs, p| {
@@ -394,6 +487,7 @@ node!(
         let rate = p_f32(p, "rate");
         let cliff = p_f32(p, "cliff");
         let every = collapse_every(cell);
+        let repose = repose_per_cell(p_f32(p, "angle"), p_f32(p, "hard_steepen"), cell, hardness);
         if hardness.is_some() && steps > 0 && envelope_capped(talus, cliff) {
             ctx.cancel.warn(
                 "Thermal Erode: the Cliff height is too tall to check at this resolution; \
@@ -402,15 +496,26 @@ node!(
         }
         let gpu = match hardness {
             Some(hd) => {
-                crate::gpu::thermal_loose(ctx, src, talus, rate, steps, hd, cliff, every)?
+                let rock = repose.as_deref();
+                crate::gpu::thermal_loose(ctx, src, talus, rock, rate, steps, hd, cliff, every)?
             }
-            None => crate::gpu::thermal(ctx, src, talus, rate, steps, None)?,
+            None => crate::gpu::thermal(ctx, src, talus, rate, steps, None, None)?,
         };
         let h = match gpu {
             Some(g) => g,
             // No GPU, or the GPU refused the job (e.g. buffer too large): CPU reference.
             None => match hardness {
-                Some(hd) => thermal_run(src, talus, rate, steps, hd, cliff, every, ctx.cancel)?,
+                Some(hd) => thermal_run(
+                    src,
+                    talus,
+                    repose.as_deref(),
+                    rate,
+                    steps,
+                    hd,
+                    cliff,
+                    every,
+                    ctx.cancel,
+                )?,
                 None => {
                     let mut h = (**src).clone();
                     for _ in 0..steps {
@@ -828,6 +933,7 @@ mod tests {
         thermal_run(
             f,
             1.0,
+            None,
             0.5,
             steps,
             hard,
@@ -872,6 +978,118 @@ mod tests {
             .map(|(x, y)| out.get(x, y))
             .sum();
         assert!(floor > 1000.0, "only {floor:.0} m3 reached the floor");
+    }
+
+    /// Mean drop per cell along x over the cells of `f` where `pick` holds (interior only).
+    fn mean_drop(f: &Field, pick: impl Fn(u32, u32) -> bool) -> f32 {
+        let (mut sum, mut n) = (0.0f32, 0u32);
+        for y in 2..f.h - 2 {
+            for x in 2..f.w - 3 {
+                let d = f.get(x, y) - f.get(x + 1, y);
+                if pick(x, y) && d > 0.05 {
+                    sum += d;
+                    n += 1;
+                }
+            }
+        }
+        sum / n.max(1) as f32
+    }
+
+    /// The node's reference with the bedrock repose set by hardness: soft rock at 33°, fully
+    /// hard rock `steepen` degrees steeper, on 1 m cells; no cliff collapses (one check, at the
+    /// start, against a cliff height nothing reaches).
+    fn run_by_hardness(f: &Field, hard: &Field, steepen: f32, steps: u32) -> Field {
+        let talus = 33f32.to_radians().tan();
+        let repose = repose_per_cell(33.0, steepen, 1.0, Some(hard));
+        thermal_run(
+            f,
+            talus,
+            repose.as_deref(),
+            0.5,
+            steps,
+            hard,
+            1.0e4,
+            u32::MAX,
+            &tir_core::CancelToken::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_hard_layer_keeps_a_steeper_slope_than_a_soft_one() {
+        // The same 72° wall (3 m per 1 m cell) in fairly hard rock (0.8) and fairly soft (0.2).
+        let e = Extent::square(32.0);
+        let f = Field::from_fn(32, 32, e, |x, _| 3.0 * (32 - x) as f32);
+        let rock = |k: f32| Field::from_fn(32, 32, e, |_, _| k);
+        let all = |_: u32, _: u32| true;
+        let (hard, soft) = (rock(0.8), rock(0.2));
+        let (on_hard, on_soft) = (
+            run_by_hardness(&f, &hard, 52.0, 3000),
+            run_by_hardness(&f, &soft, 52.0, 3000),
+        );
+        for out in [&on_hard, &on_soft] {
+            assert!((mass(&f) - mass(out)).abs() < 1.0, "mass changed");
+        }
+        let (hard_drop, soft_drop) = (mean_drop(&on_hard, all), mean_drop(&on_soft, all));
+        // Hard rock at 0.8 rests at 33 + 0.8 × 52 = 74.6°, steeper than the wall: it stands.
+        assert!(
+            hard_drop > 2.7,
+            "the hard wall slumped to {hard_drop:.2} m per cell"
+        );
+        // Soft rock at 0.2 rests at 43.4°: about 0.95 m per cell.
+        assert!(
+            soft_drop < 1.15,
+            "the soft wall still falls {soft_drop:.2} m per cell"
+        );
+        // Without steepening, hardness only slows the crumbling: given time, both slump.
+        let old = mean_drop(&run_by_hardness(&f, &hard, 0.0, 3000), all);
+        assert!(
+            old < 0.6 * hard_drop,
+            "without steepening hard rock still stood at {old:.2} m per cell"
+        );
+    }
+
+    #[test]
+    fn alternating_beds_turn_a_wall_into_cliffs_and_ledges() {
+        // A 72° wall through 8 m soft layers between 4 m hard beds. Soft layers slump back to
+        // talus and leave the hard beds standing as cliffs: a stepped wall.
+        let e = Extent::square(32.0);
+        let f = Field::from_fn(32, 32, e, |x, _| 3.0 * (32 - x) as f32);
+        let bed = |z: f32| z.rem_euclid(12.0) >= 8.0;
+        let hard = Field::from_fn(32, 32, e, |x, _| {
+            if bed(3.0 * (32 - x) as f32) { 1.0 } else { 0.0 }
+        });
+        let out = run_by_hardness(&f, &hard, 52.0, 3000);
+        // Conserved but for f32 rounding over 3000 steps.
+        let moved = (mass(&f) - mass(&out)).abs();
+        assert!(moved < 5e-5 * mass(&f), "mass changed by {moved}");
+        let hard = &hard;
+        let on = |want: bool| move |x: u32, _: u32| (hard.get(x, 16) > 0.5) == want;
+        let (cliff, ledge) = (mean_drop(&out, on(true)), mean_drop(&out, on(false)));
+        assert!(
+            cliff > 2.0 * ledge,
+            "hard beds fall {cliff:.2} m per cell, soft layers {ledge:.2}"
+        );
+        // The profile is not one even slope: drops along a row vary between cliffs and ledges.
+        let drops: Vec<f32> = (4..26)
+            .map(|x| out.get(x, 16) - out.get(x + 1, 16))
+            .collect();
+        let (lo, hi) = drops
+            .iter()
+            .fold((f32::MAX, 0.0f32), |(a, b), &d| (a.min(d), b.max(d)));
+        assert!(hi > 2.5 && lo < 1.0, "drops {lo:.2}..{hi:.2} m per cell");
+    }
+
+    #[test]
+    fn repose_per_cell_is_off_by_default_and_capped() {
+        let e = Extent::square(4.0);
+        let hard = Field::from_fn(4, 1, e, |x, _| x as f32 / 3.0);
+        assert!(repose_per_cell(35.0, 0.0, 2.0, Some(&hard)).is_none());
+        assert!(repose_per_cell(35.0, 40.0, 2.0, None).is_none());
+        let r = repose_per_cell(35.0, 60.0, 2.0, Some(&hard)).unwrap();
+        assert!((r[0] - 35f32.to_radians().tan() * 2.0).abs() < 1e-5);
+        assert!((r[3] - MAX_REPOSE_DEG.to_radians().tan() * 2.0).abs() < 1e-3);
+        assert!(r.windows(2).all(|w| w[1] > w[0]));
     }
 
     #[test]

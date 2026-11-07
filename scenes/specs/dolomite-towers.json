@@ -2,7 +2,7 @@
  "name": "Dolomite Towers",
  "description": "Dolomite-style massifs: sheer pale limestone walls and towers rising from green alpine meadows and scree, flat benches in the cliffs.",
  "extent": 7000,
- "output": "erosion",
+ "output": "scree",
  "camera": {
   "pitch": 16,
   "yaw": 35,
@@ -43,8 +43,10 @@
    {
     "top": 1900,
     "floor": 1100,
-    "cliff": 0.6,
-    "apron": 34
+    "cliff": 0.85,
+    "apron": 34,
+    "lip": 0.15,
+    "toe": 0.3
    }
   ],
   "tops": [
@@ -103,9 +105,20 @@
     "age": 3000,
     "strength": 0.3,
     "spacing": 150,
-    "talus": 50,
+    "talus": 36,
     "deposition": 0.4,
-    "detail": 0.5
+    "detail": 0.5,
+    "hard_steepen": 50
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 34,
+    "age": 800,
+    "rate": 0.5,
+    "hard_steepen": 50,
+    "cliff": 1500
    }
   ],
   "colour": [
@@ -195,12 +208,6 @@
   ],
   [
    "erosion",
-   0,
-   "colour",
-   0
-  ],
-  [
-   "erosion",
    1,
    "colour",
    1
@@ -210,6 +217,24 @@
    3,
    "colour",
    2
+  ],
+  [
+   "erosion",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "massif",
+   1,
+   "scree",
+   1
+  ],
+  [
+   "scree",
+   0,
+   "colour",
+   0
   ]
  ],
  "promoted": [

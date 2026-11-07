@@ -1,18 +1,18 @@
 {
  "name": "Monument Buttes",
- "description": "Isolated buttes and towers of red layered rock standing on a flat desert plain, each with a vertical caprock cliff over a scree skirt.",
+ "description": "A few large buttes and a long mesa of red layered rock standing on a flat desert plain, each a sheer caprock cliff over a straight scree cone.",
  "extent": 6000,
  "output": "detail",
  "camera": {
-  "pitch": 18,
+  "pitch": 12,
   "yaw": 35,
-  "distance": 0.9
+  "distance": 0.8
  },
  "nodes": {
   "cells": [
    "cells",
    {
-    "scale": 1100,
+    "scale": 2000,
     "height": 600,
     "mode": "centres",
     "jitter": 1.0,
@@ -30,18 +30,20 @@
   "mask": [
    "height_select",
    {
-    "min": 430,
+    "min": 460,
     "max": 9000,
-    "softness": 40
+    "softness": 30
    }
   ],
   "butte": [
    "plateau",
    {
-    "top": 320,
+    "top": 400,
     "floor": 60,
-    "cliff": 0.45,
-    "apron": 32
+    "cliff": 0.5,
+    "apron": 33,
+    "lip": 0.15,
+    "toe": 0.3
    }
   ],
   "plain": [
@@ -62,11 +64,13 @@
   "strata": [
    "strata",
    {
-    "thickness": 22,
-    "variation": 0.5,
-    "contrast": 0.3,
-    "roughness": 0.25,
-    "seed": 9
+    "thickness": 6,
+    "variation": 0.4,
+    "contrast": 0.9,
+    "roughness": 0.15,
+    "seed": 9,
+    "pattern": "alternating",
+    "hard_thickness": 30
    }
   ],
   "uplift": [
@@ -91,9 +95,11 @@
   "scree": [
    "thermal_erode",
    {
-    "angle": 45,
-    "age": 2000,
-    "rate": 0.5
+    "angle": 33,
+    "age": 1500,
+    "rate": 0.5,
+    "hard_steepen": 50,
+    "cliff": 500
    }
   ],
   "fine": [
@@ -234,6 +240,12 @@
    2,
    "colour",
    3
+  ],
+  [
+   "butte",
+   1,
+   "strata",
+   1
   ]
  ],
  "promoted": [
@@ -317,5 +329,10 @@
     "solution": 45
    }
   ]
+ },
+ "sun": {
+  "altitude": 22,
+  "azimuth": 250,
+  "haze": 0.7
  }
 }

@@ -1,5 +1,5 @@
-next_id = 17
-output = 15
+next_id = 19
+output = 17
 
 [[nodes]]
 id = 1
@@ -45,8 +45,8 @@ type = "path"
 pos = [300.0, 320.0]
 
 [nodes.params]
-profile = "Valley"
-edge_m = 400
+profile = "Channel"
+edge_m = 220
 roughness = 0.6
 roughness_size_m = 600
 wander_m = 0.0
@@ -62,7 +62,7 @@ type = "remap"
 pos = [300.0, 540.0]
 
 [nodes.params]
-low = 320
+low = 480
 high = 0
 curve = 1.0
 
@@ -94,7 +94,7 @@ pos = [560.0, 540.0]
 [nodes.params]
 age = 500000
 strength = 0.5
-smoothing = 0.5
+smoothing = 0.15
 talus = 45
 detail = 0.8
 
@@ -105,10 +105,12 @@ pos = [820.0, 100.0]
 
 [nodes.params]
 thickness = 40
-variation = 1.0
-contrast = 0.4
+variation = 0.5
+contrast = 0.9
 roughness = 0.3
 seed = 9
+pattern = "alternating"
+hard_thickness = 16
 
 [[nodes]]
 id = 11
@@ -119,9 +121,10 @@ pos = [820.0, 320.0]
 age = 20000
 strength = 0.5
 spacing = 80
-talus = 40
+talus = 36
 deposition = 0.4
 detail = 0.6
+hard_steepen = 36
 
 [[nodes]]
 id = 12
@@ -141,16 +144,36 @@ max_depth = 9000
 
 [[nodes]]
 id = 14
-type = "blend"
+type = "fill_sinks"
 pos = [1080.0, 320.0]
+
+[nodes.params]
+max_depth = 9000
+
+[[nodes]]
+id = 15
+type = "thermal_erode"
+pos = [1080.0, 540.0]
+
+[nodes.params]
+angle = 35
+age = 600
+rate = 0.5
+hard_steepen = 36
+cliff = 250
+
+[[nodes]]
+id = 16
+type = "blend"
+pos = [1340.0, 100.0]
 
 [nodes.params]
 mode = "add"
 
 [[nodes]]
-id = 15
+id = 17
 type = "rivers"
-pos = [1080.0, 540.0]
+pos = [1340.0, 320.0]
 
 [nodes.params]
 min_area = 4
@@ -164,9 +187,9 @@ guide_width = 400
 guide_strength = 1.0
 
 [[nodes]]
-id = 16
+id = 18
 type = "surface_colour"
-pos = [1340.0, 100.0]
+pos = [1340.0, 540.0]
 
 [nodes.params]
 biome = "temperate"
@@ -207,7 +230,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 4
+node = 9
 pin = 0
 [wires.to]
 node = 12
@@ -223,7 +246,7 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 12
+node = 4
 pin = 0
 [wires.to]
 node = 13
@@ -263,7 +286,7 @@ pin = 2
 
 [[wires]]
 [wires.from]
-node = 9
+node = 14
 pin = 0
 [wires.to]
 node = 10
@@ -271,7 +294,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 9
+node = 14
 pin = 0
 [wires.to]
 node = 11
@@ -287,10 +310,10 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 11
+node = 15
 pin = 0
 [wires.to]
-node = 14
+node = 16
 pin = 0
 
 [[wires]]
@@ -298,23 +321,23 @@ pin = 0
 node = 7
 pin = 0
 [wires.to]
-node = 14
+node = 16
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 14
+node = 16
 pin = 0
 [wires.to]
-node = 15
+node = 17
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 15
+node = 17
 pin = 0
 [wires.to]
-node = 16
+node = 18
 pin = 0
 
 [[wires]]
@@ -322,7 +345,7 @@ pin = 0
 node = 11
 pin = 1
 [wires.to]
-node = 16
+node = 18
 pin = 1
 
 [[wires]]
@@ -330,7 +353,7 @@ pin = 1
 node = 11
 pin = 3
 [wires.to]
-node = 16
+node = 18
 pin = 2
 
 [[wires]]
@@ -338,5 +361,29 @@ pin = 2
 node = 5
 pin = 1
 [wires.to]
+node = 17
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 15
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
 node = 15
 pin = 1
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 0
+[wires.to]
+node = 14
+pin = 0

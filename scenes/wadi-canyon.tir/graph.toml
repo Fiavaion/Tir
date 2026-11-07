@@ -45,8 +45,8 @@ type = "path"
 pos = [300.0, 320.0]
 
 [nodes.params]
-profile = "Valley"
-edge_m = 250
+profile = "Channel"
+edge_m = 140
 roughness = 0.6
 roughness_size_m = 500
 seed = 7
@@ -108,11 +108,13 @@ type = "strata"
 pos = [820.0, 320.0]
 
 [nodes.params]
-thickness = 35
-variation = 0.9
+thickness = 30
+variation = 0.4
 contrast = 0.9
-roughness = 0.25
+roughness = 0.2
 seed = 9
+pattern = "alternating"
+hard_thickness = 14
 
 [[nodes]]
 id = 12
@@ -123,14 +125,27 @@ pos = [820.0, 540.0]
 age = 20000
 strength = 0.5
 spacing = 80
-talus = 60
+talus = 34
 deposition = 0.4
 detail = 0.6
+hard_steepen = 38
 
 [[nodes]]
 id = 13
-type = "fractal_noise"
+type = "thermal_erode"
 pos = [1080.0, 100.0]
+
+[nodes.params]
+angle = 33
+age = 600
+rate = 0.5
+hard_steepen = 38
+cliff = 250
+
+[[nodes]]
+id = 14
+type = "fractal_noise"
+pos = [1080.0, 320.0]
 
 [nodes.params]
 height = 5
@@ -139,28 +154,12 @@ scale = 80
 seed = 31
 
 [[nodes]]
-id = 14
-type = "blend"
-pos = [1080.0, 320.0]
-
-[nodes.params]
-mode = "add"
-
-[[nodes]]
 id = 15
-type = "rivers"
+type = "blend"
 pos = [1080.0, 540.0]
 
 [nodes.params]
-min_area = 1.2
-start_width = 3
-mouth_width = 180
-depth = 3
-valley = 0.6
-fill = 0.15
-lake_depth = 0
-guide_width = 300
-guide_strength = 1.0
+mode = "add"
 
 [[nodes]]
 id = 16
@@ -287,43 +286,19 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 12
-pin = 0
-[wires.to]
-node = 14
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 13
 pin = 0
 [wires.to]
+node = 15
+pin = 0
+
+[[wires]]
+[wires.from]
 node = 14
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 14
 pin = 0
 [wires.to]
 node = 15
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 5
 pin = 1
-[wires.to]
-node = 15
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 15
-pin = 0
-[wires.to]
-node = 16
-pin = 0
 
 [[wires]]
 [wires.from]
@@ -340,3 +315,27 @@ pin = 3
 [wires.to]
 node = 16
 pin = 2
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 0
+[wires.to]
+node = 13
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 13
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 15
+pin = 0
+[wires.to]
+node = 16
+pin = 0

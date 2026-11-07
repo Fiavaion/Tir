@@ -36,10 +36,12 @@ pos = [300.0, 100.0]
 
 [nodes.params]
 thickness = 9
-variation = 0.4
-contrast = 0.9
-roughness = 0.3
+variation = 0.3
+contrast = 1.0
+roughness = 0.2
 seed = 4
+pattern = "alternating"
+hard_thickness = 3
 
 [[nodes]]
 id = 5
@@ -73,9 +75,10 @@ pos = [560.0, 100.0]
 age = 60000
 strength = 1.0
 smoothing = 0.03
-talus = 50
+talus = 38
 deposition = 0.1
 detail = 1.0
+hard_steepen = 40
 
 [[nodes]]
 id = 8
@@ -83,9 +86,11 @@ type = "thermal_erode"
 pos = [560.0, 320.0]
 
 [nodes.params]
-angle = 50
-age = 1000
+angle = 35
+age = 400
 rate = 0.5
+hard_steepen = 40
+cliff = 40
 
 [[nodes]]
 id = 9
@@ -251,3 +256,11 @@ pin = 2
 [wires.to]
 node = 11
 pin = 3
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 8
+pin = 1

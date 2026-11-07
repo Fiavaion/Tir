@@ -4,8 +4,8 @@ use crate::shapes::node;
 use crate::util::*;
 use rayon::prelude::*;
 use tir_core::{
-    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
-    Registry, Unit, Value,
+    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, ParamValue, Params,
+    PinSchema, Registry, Unit, Value,
 };
 
 pub fn register(r: &mut Registry) {
@@ -44,13 +44,32 @@ fn boundaries(lo: f32, hi: f32, thickness: f32, variation: f32, seed: u32) -> Ve
     b
 }
 
+/// Strata's layer patterns: random hardness per layer, or hard beds between soft ones.
+const PATTERNS: [&str; 2] = ["random", "alternating"];
+
+/// Hard beds between soft ones, counted in pairs from a datum at sea level so the beds stay put
+/// when the land changes: pair `k` is soft from k × period, then hard for its last
+/// `hard` × (1 ± variation) metres. The layer at height `v`: (index, is it hard).
+fn alternating_at(v: f32, soft: f32, hard: f32, variation: f32, seed: u32) -> (i64, bool) {
+    let period = soft + hard;
+    let k = (v / period).floor();
+    let ki = k as i64;
+    let r = hash01(
+        seed.wrapping_mul(31)
+            .wrapping_add((ki as u32).wrapping_mul(7919)),
+    );
+    let hk = (hard * (1.0 + (r * 2.0 - 1.0) * variation)).clamp(0.15 * hard, period - 0.15 * soft);
+    let hard_here = v - k * period >= period - hk;
+    (2 * ki + hard_here as i64, hard_here)
+}
+
 node!(
     Strata,
     NodeSchema::new(
         "strata",
         "Strata",
         "Modify",
-        "Rock layers of different hardness. Feed the hardness into Erosion and the hard layers stand out as benches and cliffs while the soft ones crumble. Wire an Exposure mask to show the layers only where the rock is bare: a scree apron or soil hides them."
+        "Rock layers of different hardness. Feed the hardness into Thermal Erode or Erosion (with Hard rock steepening) and the hard layers stand as cliffs and ledges while the soft ones slump to scree; the Layer output tells the beds apart for colouring. Wire an Exposure mask to show the layers only where the rock is bare: a scree apron or soil hides them."
     )
     .beginner()
     .synonyms(&["layers", "geology", "sediment", "bedding", "hardness", "stratify", "rock"])
@@ -115,7 +134,27 @@ node!(
         1.0,
         0.3
     ))
-    .param(ParamSchema::seed_with("seed", "Which layers are hard.", 3)),
+    .param(ParamSchema::seed_with("seed", "Which layers are hard.", 3))
+    .param(ParamSchema::enumeration(
+        "pattern",
+        "Pattern",
+        "Random: every layer its own hardness. Alternating: hard beds (cliff formers) between soft ones (slope formers), as in a canyon wall.",
+        &PATTERNS,
+        0
+    ))
+    .param(
+        ParamSchema::float(
+            "hard_thickness",
+            "Hard bed thickness",
+            "In the alternating pattern, how thick each hard bed is; Layer thickness is then the soft layer between two hard beds.",
+            Unit::Metres,
+            1.0,
+            1000.0,
+            15.0
+        )
+        .log()
+        .when("pattern", ParamValue::Enum(PATTERNS[1].into()))
+    ),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         // Where the rock shows: 1 bare layers, 0 buried (scree, soil) and one rock throughout.
@@ -128,6 +167,8 @@ node!(
         let (dx, dy) = (dir.sin(), -dir.cos());
         let rough = p_f32(p, "roughness") * thickness;
         let seed = p_seed(p, "seed");
+        let alternate = p_str(p, "pattern") == PATTERNS[1];
+        let hard_t = p_f32(p, "hard_thickness").max(1.0);
         let (lo, hi) = src.min_max();
         let ext = src.extent;
         let (cx, cy) = (
@@ -136,7 +177,11 @@ node!(
         );
         // Tilt moves the datum across the terrain; allow for that in the boundary range.
         let reach = tilt * (ext.size_m[0].max(ext.size_m[1])) + rough * 2.0;
-        let b = boundaries(lo - reach, hi + reach, thickness, variation, seed);
+        let b = if alternate {
+            Vec::new()
+        } else {
+            boundaries(lo - reach, hi + reach, thickness, variation, seed)
+        };
         let layer_at = |v: f32| -> usize {
             match b.binary_search_by(|x| x.total_cmp(&v)) {
                 Ok(i) => i,
@@ -156,12 +201,18 @@ node!(
                     0.0
                 };
                 let v = src.get(x, y) + tilt * ((pw[0] - cx) * dx + (pw[1] - cy) * dy) + wob;
-                let li = layer_at(v) as u32;
-                let r = hash01(seed.wrapping_mul(977).wrapping_add(li.wrapping_mul(2654435761)));
-                // Most layers middling; a few very hard (caprock) and a few very soft.
-                let bias = (r - 0.5) * 2.0;
                 let shown = exposure.as_ref().map_or(1.0, |m| m.data[i as usize].clamp(0.0, 1.0));
-                let hv = 0.5 + 0.5 * bias.signum() * bias.abs().powf(0.6) * contrast * shown;
+                let (li, bias) = if alternate {
+                    let (k, hard_bed) = alternating_at(v, thickness, hard_t, variation, seed);
+                    (k as u32, if hard_bed { 1.0f32 } else { -1.0 })
+                } else {
+                    let li = layer_at(v) as u32;
+                    let r = hash01(seed.wrapping_mul(977).wrapping_add(li.wrapping_mul(2654435761)));
+                    // Most layers middling; a few very hard (caprock) and a few very soft.
+                    let bias = (r - 0.5) * 2.0;
+                    (li, bias.signum() * bias.abs().powf(0.6))
+                };
+                let hv = 0.5 + 0.5 * bias * contrast * shown;
                 (hv.clamp(0.0, 1.0), hash01(li.wrapping_mul(7).wrapping_add(seed)))
             })
             .collect();
@@ -303,6 +354,24 @@ node!(
         1.0,
         2000.0,
         30.0
+    ))
+    .param(ParamSchema::float(
+        "lip",
+        "Lip rounding",
+        "How much of the cliff face rounds over at its lip and foot. 1 = a soft S-shaped face; lower gives a sheer wall with a crisp edge (0.2 is a fresh caprock).",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        1.0
+    ))
+    .param(ParamSchema::float(
+        "toe",
+        "Apron toe",
+        "How much of the scree apron's drop eases out onto the plain. 1 = the whole apron curves out from the cliff foot; lower gives a straight scree slope at the Apron angle with a short curved toe, like a talus cone.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        1.0
     )),
     |ctx, inputs, p| {
         let m = input_field(inputs, 0, "mask")?;
@@ -316,21 +385,32 @@ node!(
         // The face is a smoothstep (steepest 1.5 × cliff / width) over the apron's own slope;
         // it never runs steeper than MAX_FACE_DEG, nor narrower than three cells.
         let room = (MAX_FACE_DEG.to_radians().tan() - tan_a).max(0.5);
+        // The face: a smoothstep (steepest 1.5 × its mean slope), or with a lip under 1 a
+        // straight face eased in and out over that share of its width (steepest 1 / (1 − lip/2)).
+        let lip = p_f32(p, "lip").clamp(0.0, 1.0);
+        let face = Face::new(lip);
         let cw = p_f32(p, "cliff_width")
             .max(3.0 * mpp)
-            .max(1.5 * cliff_h / room);
+            .max(face.peak * cliff_h / room);
         // The apron is concave: its drop is apron × t(2 − t) over a run `run`, starting at the
-        // apron angle halfway down the cliff and easing out level onto the plain.
+        // apron angle halfway down the cliff and easing out level onto the plain. With a toe
+        // under 1 it runs straight at the apron angle and eases out over that share of its drop.
+        let toe = p_f32(p, "toe").clamp(0.0, 1.0);
         let run = 2.0 * apron_h / tan_a;
         let sd = soft_signed_distance(m, 0.15 * cw / mpp);
         let profile = |s_m: f32| -> (f32, f32) {
-            let c = cliff_h * smoothstep(-0.5 * cw, 0.5 * cw, s_m);
-            let t = if run > 0.0 {
-                (s_m / run).clamp(0.0, 1.0)
+            let c = cliff_h * face.at(s_m, cw);
+            let a = if toe < 1.0 {
+                eased_slope(s_m.max(0.0), apron_h, tan_a, toe)
             } else {
-                0.0
+                let t = if run > 0.0 {
+                    (s_m / run).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                apron_h * t * (2.0 - t)
             };
-            let d = c + apron_h * t * (2.0 - t);
+            let d = c + a;
             // Caprock: hard through the top and the cliff, soft from the cliff foot down.
             let hard = 0.15
                 + 0.85 * (1.0 - smoothstep(0.7 * cliff_h, cliff_h + 0.1 * apron_h, d));
@@ -349,6 +429,61 @@ node!(
 
 /// The steepest a Plateau cliff face runs, degrees.
 const MAX_FACE_DEG: f32 = 72.0;
+
+/// A cliff face's profile across its width: 0 at the lip side, 1 at the foot.
+struct Face {
+    /// Share of the width eased in and out; 1 is the original smoothstep.
+    lip: f32,
+    /// The steepest slope over the mean slope.
+    peak: f32,
+}
+
+impl Face {
+    fn new(lip: f32) -> Self {
+        let peak = if lip >= 1.0 {
+            1.5
+        } else {
+            1.0 / (1.0 - 0.5 * lip)
+        };
+        Face { lip, peak }
+    }
+
+    /// The share of the drop at `s` m from the face's centre line, for a face `w` m wide.
+    fn at(&self, s: f32, w: f32) -> f32 {
+        if self.lip >= 1.0 {
+            return smoothstep(-0.5 * w, 0.5 * w, s);
+        }
+        let t = (s / w + 0.5).clamp(0.0, 1.0);
+        let e = 0.5 * self.lip;
+        if e <= 0.0 {
+            return t;
+        }
+        // Straight at slope `self.peak`, eased by a parabola over the first and last `e`.
+        let k = self.peak;
+        if t < e {
+            k * t * t / (2.0 * e)
+        } else if t > 1.0 - e {
+            1.0 - k * (1.0 - t) * (1.0 - t) / (2.0 * e)
+        } else {
+            k * (t - 0.5 * e)
+        }
+    }
+}
+
+/// Drop `u` m down a slope that falls `drop` m: straight at `tan` over the first 1 − `toe` of
+/// the drop, then eased level (a parabola) over the rest, which takes twice the run.
+fn eased_slope(u: f32, drop: f32, tan: f32, toe: f32) -> f32 {
+    let l1 = drop * (1.0 - toe) / tan;
+    let l2 = 2.0 * drop * toe / tan;
+    if u < l1 {
+        tan * u
+    } else if u < l1 + l2 {
+        let v = u - l1;
+        drop * (1.0 - toe) + tan * v - tan * v * v / (2.0 * l2)
+    } else {
+        drop
+    }
+}
 
 /// Signed distance in cells to the mask's 0.5 contour (negative inside), found to a fraction of
 /// a cell: each cell on the edge places the contour by one Newton step along the mask's
@@ -458,6 +593,46 @@ mod tests {
             .cook(&ctx, &input, &Strata.schema().default_params())
             .unwrap();
         assert_eq!(out.len(), 2);
+    }
+
+    /// The alternating pattern: hard beds of the set thickness between soft layers, fixed in
+    /// height (anchored at sea level), and the hardness is two-valued.
+    #[test]
+    fn alternating_strata_give_hard_beds_between_soft_layers() {
+        let (soft, hard) = (30.0, 10.0);
+        // Exact without variation: hard for the last 10 m of every 40 m.
+        for z in [-75.0f32, -45.0, 5.0, 29.0, 31.0, 39.5, 41.0, 395.0] {
+            let want = (z - (z / 40.0).floor() * 40.0) >= 30.0;
+            assert_eq!(alternating_at(z, soft, hard, 0.0, 3).1, want, "at {z} m");
+        }
+        // Through a ramp the hardness output alternates between two values.
+        let cancel = tir_core::CancelToken::new();
+        let extent = tir_core::Extent::square(400.0);
+        let ctx = CookCtx {
+            w: 64,
+            h: 8,
+            extent,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let ramp = Field::from_fn(64, 8, extent, |x, _| x as f32 * 5.0);
+        let mut p = Strata.schema().default_params();
+        p.insert("pattern".into(), ParamValue::Enum("alternating".into()));
+        p.insert("thickness".into(), ParamValue::Float(soft));
+        p.insert("hard_thickness".into(), ParamValue::Float(hard));
+        p.insert("variation".into(), ParamValue::Float(0.0));
+        p.insert("roughness".into(), ParamValue::Float(0.0));
+        p.insert("contrast".into(), ParamValue::Float(1.0));
+        let out = Strata.cook(&ctx, &[Some(height(ramp)), None], &p).unwrap();
+        let k = out[0].field().unwrap();
+        let row: Vec<f32> = (0..64).map(|x| k.get(x, 0)).collect();
+        assert!(row.iter().all(|&v| v == 0.0 || v == 1.0), "{row:?}");
+        let hard_cells = row.iter().filter(|&&v| v == 1.0).count();
+        // 320 m of ramp: a quarter of it in hard beds.
+        assert!((12..=20).contains(&hard_cells), "{hard_cells} hard cells");
+        let switches = row.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(switches >= 14, "only {switches} bed boundaries");
     }
 
     #[test]
@@ -584,6 +759,99 @@ mod tests {
         // Not locked to the grid: a round mesa's slopes face every way alike.
         let lock = axis_lock(f, 40.0);
         assert!(lock <= 1.15, "axis-lock {lock}");
+    }
+
+    /// With a crisp lip and a short toe the butte is a sheer wall over a straight talus slope:
+    /// most of the wall within a few degrees of 72°, the apron near its angle for most of its
+    /// run, and still no cell over the audit limits.
+    #[test]
+    fn a_crisp_lip_and_short_toe_give_a_wall_over_a_straight_talus() {
+        let extent = Extent::square(PLATEAU_SIZE);
+        let m = Field::from_fn(PLATEAU_N, PLATEAU_N, extent, |x, y| {
+            let p = extent.world_at(x, y, PLATEAU_N, PLATEAU_N);
+            if (p[0] - 3000.0).hypot(p[1] - 3000.0) <= 1200.0 {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: PLATEAU_N,
+            h: PLATEAU_N,
+            extent,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut p = Plateau.schema().default_params();
+        for (k, v) in [
+            ("top", 500.0),
+            ("floor", 100.0),
+            ("cliff", 0.5),
+            ("apron", 33.0),
+        ] {
+            p.insert(k.into(), ParamValue::Float(v));
+        }
+        let soft = Plateau.cook(&ctx, &[Some(mask(m.clone()))], &p).unwrap();
+        p.insert("lip".into(), ParamValue::Float(0.2));
+        p.insert("toe".into(), ParamValue::Float(0.25));
+        let crisp = Plateau.cook(&ctx, &[Some(mask(m))], &p).unwrap();
+        let (fs, fc) = (soft[0].field().unwrap(), crisp[0].field().unwrap());
+        let cell = PLATEAU_SIZE / PLATEAU_N as f32;
+        assert!(pct_steeper_than(fc, 75.0) <= 1.0);
+        assert!(max_step(fc) <= cell * 80f32.to_radians().tan());
+        // A profile outwards along x every 5 m: slope angles.
+        let angles = |f: &Field| -> Vec<f32> {
+            (0..300)
+                .map(|k| {
+                    let x = 3000.0 + 1000.0 + k as f32 * 5.0;
+                    let d = f.sample_world(x, 3000.0) - f.sample_world(x + 5.0, 3000.0);
+                    (d / 5.0).atan().to_degrees()
+                })
+                .collect()
+        };
+        let (a_soft, a_crisp) = (angles(fs), angles(fc));
+        let wall = |a: &[f32]| a.iter().filter(|&&d| d > 60.0).count();
+        assert!(
+            wall(&a_crisp) * 5 < wall(&a_soft) * 6 + 5 && wall(&a_crisp) >= 6,
+            "wall {} m crisp, {} m soft",
+            5 * wall(&a_crisp),
+            5 * wall(&a_soft)
+        );
+        // The crisp face is narrower for the same drop: fewer metres between 45° and 60°.
+        let shoulder = |a: &[f32]| a.iter().filter(|&&d| (40.0..60.0).contains(&d)).count();
+        assert!(
+            shoulder(&a_crisp) < shoulder(&a_soft),
+            "shoulder {} crisp, {} soft",
+            shoulder(&a_crisp),
+            shoulder(&a_soft)
+        );
+        // Talus: more of the apron within 28..36° than on the concave default.
+        let talus = |a: &[f32]| a.iter().filter(|&&d| (28.0..36.0).contains(&d)).count();
+        assert!(
+            talus(&a_crisp) > 2 * talus(&a_soft),
+            "talus run {} m crisp, {} m soft",
+            5 * talus(&a_crisp),
+            5 * talus(&a_soft)
+        );
+    }
+
+    #[test]
+    fn the_face_and_slope_profiles_run_from_zero_to_one() {
+        for lip in [0.0, 0.2, 0.6, 1.0] {
+            let f = Face::new(lip);
+            assert!(f.at(-100.0, 50.0).abs() < 1e-6 && (f.at(100.0, 50.0) - 1.0).abs() < 1e-6);
+            let v: Vec<f32> = (0..=100).map(|k| f.at(k as f32 - 50.0, 80.0)).collect();
+            assert!(v.windows(2).all(|w| w[1] >= w[0] - 1e-6), "lip {lip}");
+            // The steepest step matches `peak` times the mean.
+            let steep = v.windows(2).map(|w| w[1] - w[0]).fold(0.0f32, f32::max) * 80.0;
+            assert!(steep <= f.peak * 1.01, "lip {lip}: {steep} over {}", f.peak);
+        }
+        for toe in [0.0, 0.25, 1.0] {
+            assert!((eased_slope(1e6, 100.0, 0.65, toe) - 100.0).abs() < 1e-3);
+            assert!((eased_slope(1.0, 100.0, 0.65, toe) - 0.65).abs() < 0.01);
+        }
     }
 
     /// Below the cliff the apron is concave, steepest at the cliff foot and easing out onto

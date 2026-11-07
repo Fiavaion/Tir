@@ -8,14 +8,13 @@ unit = "None"
 help = "Try another version of this landscape with the same settings."
 
 [[sliders]]
-node = 15
-param = "mouth_width"
-label = "Wadi width"
-min = 30.0
-max = 400.0
+node = 11
+param = "hard_thickness"
+label = "Cliff band thickness"
+min = 4.0
+max = 40.0
 unit = "Metres"
-help = "Width of the canyon floor."
-section = "shape"
+help = "Thickness of the hard rock beds that stand as cliffs."
 
 [[sliders]]
 node = 11

@@ -44,7 +44,7 @@ unit = "Years"
 help = "How long rain and rivers have worked on the land between the walls."
 
 [[sliders]]
-node = 12
+node = 13
 param = "snow_line"
 label = "Snow line"
 min = 1500.0
