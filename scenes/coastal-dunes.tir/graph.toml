@@ -1,5 +1,5 @@
-next_id = 16
-output = 13
+next_id = 37
+output = 19
 
 [[nodes]]
 id = 1
@@ -96,23 +96,20 @@ type = "height_select"
 pos = [820.0, 320.0]
 
 [nodes.params]
-min = 6
-max = 26
-softness = 4
+min = 5
+max = 11
+softness = 2.5
 
 [[nodes]]
 id = 12
-type = "dunes"
+type = "fractal_noise"
 pos = [820.0, 540.0]
 
 [nodes.params]
-wavelength = 300
-height = 16
-direction = 90
-wind_spread = 25
-form = "parabolic"
-seed = 8
-variation = 0.5
+scale = 90
+height = 6
+octaves = 3
+seed = 13
 
 [[nodes]]
 id = 13
@@ -124,22 +121,205 @@ mode = "add"
 
 [[nodes]]
 id = 14
-type = "sea"
+type = "height_select"
 pos = [1080.0, 320.0]
+
+[nodes.params]
+min = 8
+max = 22
+softness = 4
+
+[[nodes]]
+id = 15
+type = "dunes"
+pos = [1080.0, 540.0]
+
+[nodes.params]
+wavelength = 300
+height = 16
+direction = 90
+wind_spread = 25
+form = "parabolic"
+seed = 8
+variation = 0.5
+supply = 5.5
+
+[[nodes]]
+id = 16
+type = "height_select"
+pos = [1340.0, 100.0]
+
+[nodes.params]
+min = 20
+max = 40
+softness = 4
+
+[[nodes]]
+id = 17
+type = "dunes"
+pos = [1340.0, 320.0]
+
+[nodes.params]
+wavelength = 380
+height = 11
+direction = 90
+wind_spread = 25
+form = "parabolic"
+seed = 17
+variation = 0.5
+supply = 1.2
+
+[[nodes]]
+id = 18
+type = "blend"
+pos = [1340.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 19
+type = "blend"
+pos = [1600.0, 100.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 20
+type = "sea"
+pos = [1600.0, 320.0]
 
 [nodes.params]
 level = 0
 shore = 6
 
 [[nodes]]
-id = 15
+id = 21
+type = "plane"
+pos = [1600.0, 540.0]
+
+[nodes.params]
+height = 0
+
+[[nodes]]
+id = 22
+type = "plane"
+pos = [1860.0, 100.0]
+
+[nodes.params]
+height = 1
+
+[[nodes]]
+id = 23
+type = "height_select"
+pos = [1860.0, 320.0]
+
+[nodes.params]
+min = 1.2
+max = 4.0
+softness = 1
+
+[[nodes]]
+id = 24
+type = "layer_with_mask"
+pos = [1860.0, 540.0]
+
+[[nodes]]
+id = 25
+type = "fractal_noise"
+pos = [2120.0, 100.0]
+
+[nodes.params]
+scale = 120
+height = 1.0
+octaves = 3
+seed = 31
+
+[[nodes]]
+id = 26
+type = "layer_with_mask"
+pos = [2120.0, 320.0]
+
+[[nodes]]
+id = 27
+type = "layer_with_mask"
+pos = [2120.0, 540.0]
+
+[[nodes]]
+id = 28
+type = "layer_with_mask"
+pos = [2380.0, 100.0]
+
+[[nodes]]
+id = 29
+type = "blend"
+pos = [2380.0, 320.0]
+
+[nodes.params]
+mode = "max"
+
+[[nodes]]
+id = 30
+type = "blend"
+pos = [2380.0, 540.0]
+
+[nodes.params]
+mode = "max"
+
+[[nodes]]
+id = 31
+type = "blend"
+pos = [2640.0, 100.0]
+
+[nodes.params]
+mode = "max"
+
+[[nodes]]
+id = 32
+type = "normalize"
+pos = [2640.0, 320.0]
+
+[[nodes]]
+id = 33
+type = "fractal_noise"
+pos = [2640.0, 540.0]
+
+[nodes.params]
+scale = 70
+height = 1
+octaves = 4
+seed = 41
+
+[[nodes]]
+id = 34
+type = "height_select"
+pos = [2900.0, 100.0]
+
+[nodes.params]
+min = 0.55
+max = 10
+softness = 0.15
+
+[[nodes]]
+id = 35
+type = "curvature"
+pos = [2900.0, 320.0]
+
+[nodes.params]
+mode = "valleys"
+radius = 40
+strength = 6
+
+[[nodes]]
+id = 36
 type = "surface_colour"
-pos = [1080.0, 540.0]
+pos = [2900.0, 540.0]
 
 [nodes.params]
 biome = "coastal"
 snow = false
-variation = 1.6
+variation = 1.4
 sea = true
 sea_level = 0
 
@@ -241,14 +421,6 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 11
-pin = 0
-[wires.to]
-node = 12
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 10
 pin = 0
 [wires.to]
@@ -265,7 +437,15 @@ pin = 1
 
 [[wires]]
 [wires.from]
+node = 11
+pin = 0
+[wires.to]
 node = 13
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 5
 pin = 0
 [wires.to]
 node = 14
@@ -273,7 +453,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 13
+node = 14
 pin = 0
 [wires.to]
 node = 15
@@ -281,8 +461,264 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 12
+node = 5
+pin = 0
+[wires.to]
+node = 16
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 16
+pin = 0
+[wires.to]
+node = 17
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 0
+[wires.to]
+node = 18
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 15
+pin = 0
+[wires.to]
+node = 18
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 18
+pin = 0
+[wires.to]
+node = 19
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 17
+pin = 0
+[wires.to]
+node = 19
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 19
+pin = 0
+[wires.to]
+node = 20
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 23
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 21
+pin = 0
+[wires.to]
+node = 24
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 22
+pin = 0
+[wires.to]
+node = 24
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 23
+pin = 0
+[wires.to]
+node = 24
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 21
+pin = 0
+[wires.to]
+node = 26
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 25
+pin = 0
+[wires.to]
+node = 26
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 26
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 21
+pin = 0
+[wires.to]
+node = 27
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 22
+pin = 0
+[wires.to]
+node = 27
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 15
 pin = 1
 [wires.to]
-node = 15
+node = 27
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 21
+pin = 0
+[wires.to]
+node = 28
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 22
+pin = 0
+[wires.to]
+node = 28
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 17
+pin = 1
+[wires.to]
+node = 28
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 24
+pin = 0
+[wires.to]
+node = 29
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 26
+pin = 0
+[wires.to]
+node = 29
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 29
+pin = 0
+[wires.to]
+node = 30
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 27
+pin = 0
+[wires.to]
+node = 30
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 30
+pin = 0
+[wires.to]
+node = 31
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 28
+pin = 0
+[wires.to]
+node = 31
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 19
+pin = 0
+[wires.to]
+node = 35
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 19
+pin = 0
+[wires.to]
+node = 36
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 35
+pin = 0
+[wires.to]
+node = 36
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 33
+pin = 0
+[wires.to]
+node = 34
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 34
+pin = 0
+[wires.to]
+node = 36
+pin = 3
+
+[[wires]]
+[wires.from]
+node = 31
+pin = 0
+[wires.to]
+node = 32
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 32
+pin = 1
+[wires.to]
+node = 36
 pin = 4

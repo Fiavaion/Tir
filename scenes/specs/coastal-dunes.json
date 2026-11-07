@@ -1,8 +1,8 @@
 {
  "name": "Coastal Dunes",
- "description": "A sandy coast: a wide beach, a continuous grassy foredune along it, and behind that a belt of parabolic dunes blown inland from blowouts, their arms trailing back towards the sea, on dune grassland with damp hollows.",
+ "description": "A sandy coast: a wide beach, a continuous foredune with a bare seaward face, a zone of bare blown sand and blowouts behind it, then long parabolic dunes nested inland, their grassy arms trailing back towards the sea, fewer and more grassed over further inland, with damp hollows between.",
  "extent": 3000,
- "output": "sum",
+ "output": "sum2",
  "camera": {
   "pitch": 22,
   "yaw": 90,
@@ -83,11 +83,34 @@
     "mode": "add"
    }
   ],
+  "openZone": [
+   "height_select",
+   {
+    "min": 5,
+    "max": 11,
+    "softness": 2.5
+   }
+  ],
+  "sheetDunes": [
+   "fractal_noise",
+   {
+    "scale": 90,
+    "height": 6,
+    "octaves": 3,
+    "seed": 13
+   }
+  ],
+  "withSheet": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
   "belt": [
    "height_select",
    {
-    "min": 6,
-    "max": 26,
+    "min": 8,
+    "max": 22,
     "softness": 4
    }
   ],
@@ -100,10 +123,38 @@
     "wind_spread": 25,
     "form": "parabolic",
     "seed": 8,
-    "variation": 0.5
+    "variation": 0.5,
+    "supply": 5.5
+   }
+  ],
+  "inland": [
+   "height_select",
+   {
+    "min": 20,
+    "max": 40,
+    "softness": 4
+   }
+  ],
+  "older": [
+   "dunes",
+   {
+    "wavelength": 380,
+    "height": 11,
+    "direction": 90,
+    "wind_spread": 25,
+    "form": "parabolic",
+    "seed": 17,
+    "variation": 0.5,
+    "supply": 1.2
    }
   ],
   "sum": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "sum2": [
    "blend",
    {
     "mode": "add"
@@ -116,12 +167,104 @@
     "shore": 6
    }
   ],
+  "zero": [
+   "plane",
+   {
+    "height": 0
+   }
+  ],
+  "one": [
+   "plane",
+   {
+    "height": 1
+   }
+  ],
+  "seaFace": [
+   "height_select",
+   {
+    "min": 1.2,
+    "max": 4.0,
+    "softness": 1
+   }
+  ],
+  "foreBare": [
+   "layer_with_mask",
+   {}
+  ],
+  "patches": [
+   "fractal_noise",
+   {
+    "scale": 120,
+    "height": 1.0,
+    "octaves": 3,
+    "seed": 31
+   }
+  ],
+  "openBare": [
+   "layer_with_mask",
+   {}
+  ],
+  "crestBare": [
+   "layer_with_mask",
+   {}
+  ],
+  "olderBare": [
+   "layer_with_mask",
+   {}
+  ],
+  "bare1": [
+   "blend",
+   {
+    "mode": "max"
+   }
+  ],
+  "bare2": [
+   "blend",
+   {
+    "mode": "max"
+   }
+  ],
+  "bare": [
+   "blend",
+   {
+    "mode": "max"
+   }
+  ],
+  "bareMask": [
+   "normalize",
+   {}
+  ],
+  "mottle": [
+   "fractal_noise",
+   {
+    "scale": 70,
+    "height": 1,
+    "octaves": 4,
+    "seed": 41
+   }
+  ],
+  "mottled": [
+   "height_select",
+   {
+    "min": 0.55,
+    "max": 10,
+    "softness": 0.15
+   }
+  ],
+  "slacks": [
+   "curvature",
+   {
+    "mode": "valleys",
+    "radius": 40,
+    "strength": 6
+   }
+  ],
   "colour": [
    "surface_colour",
    {
     "biome": "coastal",
     "snow": false,
-    "variation": 1.6,
+    "variation": 1.4,
     "sea": true,
     "sea_level": 0
    }
@@ -197,6 +340,30 @@
   [
    "ground",
    0,
+   "openZone",
+   0
+  ],
+  [
+   "hummocky",
+   0,
+   "withSheet",
+   0
+  ],
+  [
+   "sheetDunes",
+   0,
+   "withSheet",
+   1
+  ],
+  [
+   "openZone",
+   0,
+   "withSheet",
+   2
+  ],
+  [
+   "ground",
+   0,
    "belt",
    0
   ],
@@ -207,7 +374,19 @@
    0
   ],
   [
-   "hummocky",
+   "ground",
+   0,
+   "inland",
+   0
+  ],
+  [
+   "inland",
+   0,
+   "older",
+   0
+  ],
+  [
+   "withSheet",
    0,
    "sum",
    0
@@ -221,17 +400,173 @@
   [
    "sum",
    0,
+   "sum2",
+   0
+  ],
+  [
+   "older",
+   0,
+   "sum2",
+   1
+  ],
+  [
+   "sum2",
+   0,
    "sea",
    0
   ],
   [
-   "sum",
+   "ground",
+   0,
+   "seaFace",
+   0
+  ],
+  [
+   "zero",
+   0,
+   "foreBare",
+   0
+  ],
+  [
+   "one",
+   0,
+   "foreBare",
+   1
+  ],
+  [
+   "seaFace",
+   0,
+   "foreBare",
+   2
+  ],
+  [
+   "zero",
+   0,
+   "openBare",
+   0
+  ],
+  [
+   "patches",
+   0,
+   "openBare",
+   1
+  ],
+  [
+   "openZone",
+   0,
+   "openBare",
+   2
+  ],
+  [
+   "zero",
+   0,
+   "crestBare",
+   0
+  ],
+  [
+   "one",
+   0,
+   "crestBare",
+   1
+  ],
+  [
+   "crests",
+   1,
+   "crestBare",
+   2
+  ],
+  [
+   "zero",
+   0,
+   "olderBare",
+   0
+  ],
+  [
+   "one",
+   0,
+   "olderBare",
+   1
+  ],
+  [
+   "older",
+   1,
+   "olderBare",
+   2
+  ],
+  [
+   "foreBare",
+   0,
+   "bare1",
+   0
+  ],
+  [
+   "openBare",
+   0,
+   "bare1",
+   1
+  ],
+  [
+   "bare1",
+   0,
+   "bare2",
+   0
+  ],
+  [
+   "crestBare",
+   0,
+   "bare2",
+   1
+  ],
+  [
+   "bare2",
+   0,
+   "bare",
+   0
+  ],
+  [
+   "olderBare",
+   0,
+   "bare",
+   1
+  ],
+  [
+   "sum2",
+   0,
+   "slacks",
+   0
+  ],
+  [
+   "sum2",
    0,
    "colour",
    0
   ],
   [
-   "crests",
+   "slacks",
+   0,
+   "colour",
+   1
+  ],
+  [
+   "mottle",
+   0,
+   "mottled",
+   0
+  ],
+  [
+   "mottled",
+   0,
+   "colour",
+   3
+  ],
+  [
+   "bare",
+   0,
+   "bareMask",
+   0
+  ],
+  [
+   "bareMask",
    1,
    "colour",
    4

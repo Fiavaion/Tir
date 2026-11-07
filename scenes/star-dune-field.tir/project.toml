@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A field of huge star dunes: pyramid-shaped sand mountains with three to five sharp, curving arms, where the wind comes from several directions; small dunes on the sand sheet between."
+description = "A field of huge star dunes: massive sand pyramids whose three to five sharp, curving arms reach out and join their neighbours, where the wind comes from several directions; lower sand with small dunes between."
 grade = "scene"
 
 [extent]

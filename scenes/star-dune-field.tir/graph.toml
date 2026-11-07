@@ -22,7 +22,7 @@ pos = [40.0, 320.0]
 
 [nodes.params]
 min = -1000
-max = 25
+max = 15
 softness = 20
 
 [[nodes]]
@@ -31,11 +31,11 @@ type = "dunes"
 pos = [40.0, 540.0]
 
 [nodes.params]
-wavelength = 520
-height = 10
+wavelength = 200
+height = 13
 direction = 120
-wind_spread = 30
-form = "barchan"
+wind_spread = 35
+form = "transverse"
 seed = 2
 variation = 0.5
 

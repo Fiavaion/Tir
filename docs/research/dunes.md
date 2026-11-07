@@ -49,16 +49,21 @@ look like, as a function of world position, and the Scenes and colours were rebu
   dislocations (a winding of +1 and −1 a spacing or two apart across the wind, whole turns
   inside and faded out beyond) end one crest and fork its neighbours in Y-junctions. Brink
   heights vary along and between crests with *Variation*; crests taper to nothing at their ends.
-- **Linear.** The same phase field across the wind. The sharp upper ridge (22° on one side, 33°
-  slip face on the other) snakes inside a broad 8° plinth, its slip face swapping sides along
-  the crest; dislocation pairs along the wind make Y-junctions.
+- **Linear.** The same phase field across the wind. Each ridge is a triangle about eight times
+  as wide as it is high: slightly concave flanks (about 19° under the crest, 14° on average)
+  rising to one sharp crest that snakes gently. The top 30% of one flank is a 33° slip face,
+  swapping sides gradually along the crest. Dislocation pairs along the wind, 3.5–7 spacings
+  apart, make occasional Y-junctions.
 - **Barchan.** One crescent per occupied cell of a jittered grid: brink bowed downwind into the
   horns (one a little longer), height falling towards them, about twelve times as wide as high.
-- **Star.** A broad body and 3–5 curving arms per cell, each arm a sharp crest with a slip face
-  on one side and gentle flanks, on a summed sand sheet so neighbours merge smoothly.
-- **Parabolic.** A U per occupied cell: half circle downwind (steep nose), arms trailing upwind
-  and lowering, a blowout hollow inside. The *Sand* output marks bare sand: noses and blowouts,
-  patchy at their edges; arms and some whole dunes are grassed over.
+- **Star.** A massive pyramid with concave flanks takes most of the footprint, and 3–5 arms
+  rise out of it: unequal in length (0.45–1.35 spacings, so they reach and join neighbouring
+  stars), curving and snaking, each a sharp crest with a slip face on one side and 26° then 13°
+  flanks on the other.
+- **Parabolic.** A U per occupied cell: half circle downwind (steep nose), arms 2–5 times the
+  width trailing upwind as low rounded ridges, a shallow blowout floor inside; neighbours
+  overlap and nest. The *Sand* output marks bare sand: noses and blowouts, patchy at their
+  edges; arms and some whole dunes are grassed over. Sand supply raises density and bareness.
 - **Wind variability** sets crest wander, the crescent folding and how many defects there are
   (and barchan/parabolic scatter, star arm curvature). It replaced the 0–1 Sinuosity
   (migration: 5° + 50° × sinuosity).
@@ -66,27 +71,35 @@ look like, as a function of world position, and the Scenes and colours were rebu
 - **Settling.** One avalanche pass lays back any face steeper than 33° where shapes meet.
 - **Determinism and scale.** Everything is a pure function of world coordinates and the seed:
   previews and builds draw the same dunes, tiles join, and threads do not matter. A 4096 build
-  of a dune Scene takes 8–14 s end to end on the development PC.
+  of a dune Scene takes 12–22 s end to end on the development PC (Star Dune Field the slowest).
 
 ## Scenes
 
 - **Erg Sand Sea:** big crescentic ridges (1.5 km, 110 m) with small transverse dunes multiplied
   by the big dunes' height and kept off their slip faces, so they climb the windward backs only.
-- **Seif Corridors:** linear ridges; small barchans only on the corridor floor (Area); the
-  corridors take Surface Colour's wear mask, so they show as darker gravel.
-- **Star Dune Field:** star dunes with small barchans on the sand sheet between.
-- **Coastal Dunes:** beach, a hummocky foredune ridge along it, and parabolic dunes in a belt
-  behind it (Area), coloured by the new *coastal* biome (dull olive grass, pale beige sand) with
-  the Dunes node's Sand output as the bare-sand mask.
+- **Seif Corridors:** linear ridges 100 m high, 1.3 km apart; the corridors take Surface
+  Colour's wear mask, so they show as darker gravel. (The small corridor barchans were removed:
+  they read as specks.)
+- **Star Dune Field:** star dunes, with small crescentic dunes only on the low sand between them
+  (Area from a Height Select).
+- **Coastal Dunes**, going inland: beach; a hummocky foredune ridge whose seaward face is bare;
+  an open zone of hummocky bare sand; an active belt of dense parabolic dunes; older, sparser and
+  greener parabolics inland. Bare sand is the maximum of the foredune face, the open zone's
+  patches and both Dunes nodes' Sand outputs (each made a height with Layer With Mask, combined
+  with Blend max, then a Normalize mask). The grass is mottled with brown patches (a noise mask
+  into Wear) and darker in damp hollows (Curvature, valleys, into Flow). Colours from the new
+  *coastal* biome: dull olive grass, beige sand.
+- The Sand Sea Recipe matches the Erg Scene, less the slow undulation (a starter Recipe has at
+  most eight nodes).
 - Surface Colour's bare sand is now per biome (desert warm ochre, coastal pale beige) and turns
   darker and redder on slip faces and low ground.
 
 ## Known limits
 
-- Coastal vegetation is an even sward with bare patches; no wet slacks, scrub or a transgressive
-  sand sheet yet. Parabolic noses read a little flat-topped.
-- Seif ridges at 1:11 height to spacing read low from far off; their crests sharpen under a
-  low sun.
-- Star arms are thin blades on the smaller dunes; real star dunes are more massive.
+- Seif Y-junctions come in pairs (one opening upwind, one downwind, a few kilometres apart);
+  real ones mostly open upwind. Where the slip face swaps sides the flank changes shape over a
+  few hundred metres, which shows faintly as panels from above.
+- Coastal parabolic noses read a little flat-topped, and the open zone's bare sand is even in
+  tone.
 - The forms are drawn, not grown: no dune interactions or migration, and no dunes climbing
   terrain. Wire a mask into Area and add the result to the ground.

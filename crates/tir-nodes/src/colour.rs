@@ -668,7 +668,7 @@ fn biome_palette(name: &str) -> Palette {
     // Desert sand is warm ochre, iron-stained; coastal and other sand pale quartz.
     let (sand, sand_shade) = match name {
         "desert" => ([0.86, 0.60, 0.35], [0.68, 0.40, 0.23]),
-        "coastal" => ([0.76, 0.66, 0.47], [0.62, 0.53, 0.38]),
+        "coastal" => ([0.66, 0.55, 0.37], [0.55, 0.45, 0.30]),
         _ => (SAND_SRGB, [0.68, 0.60, 0.46]),
     };
     Palette {

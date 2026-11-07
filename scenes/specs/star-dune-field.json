@@ -1,6 +1,6 @@
 {
  "name": "Star Dune Field",
- "description": "A field of huge star dunes: pyramid-shaped sand mountains with three to five sharp, curving arms, where the wind comes from several directions; small dunes on the sand sheet between.",
+ "description": "A field of huge star dunes: massive sand pyramids whose three to five sharp, curving arms reach out and join their neighbours, where the wind comes from several directions; lower sand with small dunes between.",
  "extent": 9000,
  "output": "sum2",
  "camera": {
@@ -25,18 +25,18 @@
    "height_select",
    {
     "min": -1000,
-    "max": 25,
+    "max": 15,
     "softness": 20
    }
   ],
   "small": [
    "dunes",
    {
-    "wavelength": 520,
-    "height": 10,
+    "wavelength": 200,
+    "height": 13,
     "direction": 120,
-    "wind_spread": 30,
-    "form": "barchan",
+    "wind_spread": 35,
+    "form": "transverse",
     "seed": 2,
     "variation": 0.5
    }

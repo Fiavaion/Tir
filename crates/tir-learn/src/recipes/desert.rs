@@ -268,7 +268,7 @@ pub(super) fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(20.0, 240.0, 0.8, 16.0, 30.0, 0.75);
+    b.view(16.0, 240.0, 0.7, 16.0, 30.0, 0.75);
     b.project.meta.extent = Extent::square(8000.0);
     let big = b.add(
         "dunes",
@@ -279,62 +279,66 @@ pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
             ("wind_spread", f(30.0)),
             ("form", e("transverse")),
             ("seed", ParamValue::Int(2)),
+            ("variation", f(0.45)),
         ],
-        "Big transverse dunes, over a kilometre apart, lined up across the wind.",
+        "Big crescentic dunes, over a kilometre apart, their crests lying across the wind.",
     );
     let small = b.add_below(
         "dunes",
         &[
-            ("wavelength", f(400.0)),
-            ("height", f(8.0)),
-            ("direction", f(70.0)),
+            ("wavelength", f(260.0)),
+            ("height", f(7.0)),
+            ("direction", f(66.0)),
             ("wind_spread", f(35.0)),
             ("form", e("transverse")),
             ("seed", ParamValue::Int(5)),
-            ("variation", f(0.3)),
-            ("supply", f(6.0)),
+            ("variation", f(0.4)),
         ],
-        "Small crescent ridges climb the backs of the big ones.",
+        "Small dunes, to climb the backs of the big ones.",
     );
-    let soften = b.add(
-        "blur",
-        &[("radius", f(12.0))],
-        "Blur rounds the small dunes' crests, so they ride on the big ones instead of scoring them.",
+    let on_big = b.add(
+        "blend",
+        &[("mode", e("multiply"))],
+        "Multiply scales the small dunes by the big dunes' height, so they fade out in the hollows.",
     );
-    b.wire(small, 0, soften, 0, "");
-    let sum = b.add("blend", &[("mode", e("add"))], "Add the two dune fields.");
+    b.wire(small, 0, on_big, 0, "");
+    b.wire(big, 0, on_big, 1, "");
+    let gentle = b.add_below(
+        "slope_select",
+        &[("min", f(0.0)), ("max", f(16.0)), ("softness", f(6.0))],
+        "Gentle ground only: keeps the small dunes off the big dunes' steep slip faces.",
+    );
+    b.wire(big, 0, gentle, 0, "");
+    let sum = b.add(
+        "blend",
+        &[("mode", e("add"))],
+        "Add the small dunes on the big dunes' windward backs.",
+    );
     b.wire(big, 0, sum, 0, "");
-    b.wire(soften, 0, sum, 1, "");
-    let floor = b.add_below(
-        "fractal_noise",
+    b.wire(on_big, 0, sum, 1, "");
+    b.wire(gentle, 0, sum, 2, "");
+    let sand = b.add_below(
+        "height_select",
         &[
-            ("scale", f(4000.0)),
-            ("height", f(60.0)),
-            ("octaves", ParamValue::Int(3)),
-            ("seed", ParamValue::Int(8)),
+            ("min", f(-1000.0)),
+            ("max", f(100000.0)),
+            ("softness", f(1.0)),
         ],
-        "Slow undulation under the whole sand sea.",
+        "All of it is loose sand.",
     );
-    let sum2 = b.add("blend", &[("mode", e("add"))], "");
-    b.wire(sum, 0, sum2, 0, "");
-    b.wire(floor, 0, sum2, 1, "");
-    let settle = b.add(
-        "thermal_erode",
-        &[("angle", f(33.0)), ("age", f(300.0)), ("rate", f(1.0))],
-        "Where a small dune sits on a big one's slip face the two slopes add up; Thermal Erode lets that sand avalanche back to the angle it rests at.",
-    );
-    b.wire(sum2, 0, settle, 0, "");
+    b.wire(sum, 0, sand, 0, "");
     let colour = b.add(
         "surface_colour",
         &{
             let mut p = surface_params("desert", None, None);
-            p.push(("variation", f(0.6)));
+            p.push(("variation", f(0.5)));
             p
         },
-        "Sand colours.",
+        "Sand colours: warm ochre, darker on the slip faces and in the hollows.",
     );
-    b.wire(settle, 0, colour, 0, "");
-    b.output(settle, "");
+    b.wire(sum, 0, colour, 0, "");
+    b.wire(sand, 0, colour, 4, "");
+    b.output(sum, "");
     b.promote(
         big,
         "height",
