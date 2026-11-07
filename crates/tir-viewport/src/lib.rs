@@ -331,7 +331,7 @@ pub struct ViewSettings {
 }
 
 /// Fog density per metre at the default haze (1).
-pub const DEFAULT_FOG: f32 = 4.0e-5;
+pub const DEFAULT_FOG: f32 = 2.2e-5;
 /// How much haze raises the sky's turbidity: haze 1 is a fine day, 2 a hazy one.
 const HAZE_TURBIDITY: f32 = 1.0;
 

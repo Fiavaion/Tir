@@ -13,7 +13,7 @@
   "azimuth": 300,
   "haze": 1.2
  },
- "water": {"colour": [0.40, 0.33, 0.20], "clarity": 0.6, "surf": 0.1},
+ "water": {"colour": [0.30, 0.29, 0.23], "clarity": 0.6, "surf": 0.1},
  "nodes": {
   "valley": [
    "ridge_line",
@@ -79,7 +79,8 @@
     "mouth_width": 100,
     "depth": 6,
     "valley": 0.9,
-    "fill": 0.95
+    "fill": 0.95,
+    "lake_depth": 0
    }
   ],
   "sea": [

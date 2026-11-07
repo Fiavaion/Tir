@@ -1,7 +1,7 @@
 //! The sky and the air: one analytic sky, exponential height fog (aerial perspective) and an
 //! optional low valley mist, shared by every pass (sky, terrain, water, foliage) through
 //! `atmosphere.wgsl`. Fog fades towards the sky's own colour in the same direction, so far
-//! terrain meets the horizon without a band, and distant ridges layer into blue-grey.
+//! terrain meets the horizon without a band, and distant ridges layer into pale blue.
 //!
 //! Everything is in world units: the sun by azimuth and altitude in degrees, fog density per
 //! metre at a base height, thinning by e every scale height (metres). Turbidity is the usual

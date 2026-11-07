@@ -798,6 +798,12 @@ fn shade(i: VsOut) -> vec4<f32> {
     // Sky light reaches gullies and lee faces only through the sky they see (the AO texture's
     // openness, already weighted towards the horizon).
     var col = albedo * (sun_col * ndl_s * shadow + ambient_light(ns, ao));
+    // The floor of a deep valley in shadow is lit by its sunlit walls, rock and snow: more
+    // fill where the ground sees little sky and no sun, so a shaded forest reads dark green,
+    // not black. Sunlit ground keeps its look.
+    let in_shade = 1.0 - clamp(ndl_s * shadow * 3.0, 0.0, 1.0);
+    let wall_fill = sun_col * max(sun.y, 0.0) * BOUNCE_ALBEDO * 0.8 * (1.0 - ao) * in_shade;
+    col += albedo * wall_fill * clamp(ns.y, 0.0, 1.0);
     if (textured) {
         let v = normalize(-i.rel);
         col += sun_col * shadow * sun_specular(ns, v, sun, roughness);
@@ -843,7 +849,9 @@ fn shade(i: VsOut) -> vec4<f32> {
 fn water_extinction() -> vec3<f32> {
     let c = t.water.rgb;
     let m = max(max(c.r, c.g), max(c.b, 1e-4));
-    return (1.7 / max(t.water.w, 0.05)) * (1.3 - 0.6 * c / m);
+    // Strongly selective, as real water is: clear blue water takes the red out within a few
+    // metres while blue goes on, so a sandy floor reads turquoise.
+    return (1.7 / max(t.water.w, 0.05)) * (1.7 - 1.3 * c / m);
 }
 
 // Light scattered back out of deep water.
@@ -897,10 +905,14 @@ fn fs_water(i: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(vec3<f32>(r * 0.06, 1.0, (vnoise(wp.xz * 0.05 + 7.3) - 0.5) * 0.06));
     // The terrain pass already drew the bottom seen through the water; the surface adds the
     // sky's reflection, the sun's glint and the surf, as coverage over it.
-    let fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    // Murky water (an estuary, a silty river) still reads as water: a stronger reflection
+    // and a broad sheen of the sun over its opaque body.
+    let murk = 1.0 - smoothstep(1.0, 6.0, t.water.w);
+    let fres = mix(0.02, 0.06, murk) + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
     let refl = reflect(-v, n);
     let sky = sky_colour(vec3<f32>(refl.x, abs(refl.y), refl.z));
-    let glint = atmos.sun_colour.rgb * pow(max(dot(refl, sun), 0.0), 200.0) * 0.65;
+    let sheen = pow(max(dot(refl, sun), 0.0), 12.0) * 0.18 * murk;
+    let glint = atmos.sun_colour.rgb * (pow(max(dot(refl, sun), 0.0), 200.0) * 0.65 + sheen);
     let foam = surf_foam(depth, wp.xz);
     let foam_col = (atmos.sun_colour.rgb * max(sun.y, 0.0) + ambient_light(vec3<f32>(0.0, 1.0, 0.0), 1.0)) * 0.8;
     let a = clamp(fres + foam + luma(glint), 0.0, 1.0);
@@ -915,28 +927,14 @@ fn fs_water(i: VsOut) -> @location(0) vec4<f32> {
 // Seen in perspective, the map does not float on a void: flat ground at the border's low
 // height (or the sea, where the border is under water) runs out to the horizon and fades into
 // the haze, and the map's sides are drawn as dark cut faces down to it. The ground beyond
-// takes the colour at the nearest point of the border, muted towards the border's mean and
-// darkened a little, so the map's extent stays readable.
+// takes the mean colour of the map's border cells, muted a little, so the map's extent stays
+// readable, and fades into the haze with distance from the map.
 
-// The colour of the ground beyond the map near border point `uv`, `far` map-widths × 3 out:
-// the border's colour blurred along it, fading to the border's mean.
-fn beyond_albedo(uv: vec2<f32>, far: f32) -> vec3<f32> {
+// The colour of the ground beyond the map: the border's mean, a little darker and greyer.
+fn beyond_albedo() -> vec3<f32> {
     var mean = biome(u32(t.look.x), t.extent.z, t.extent.w).low;
     if (t.edge_colour.w > 0.5) { mean = t.edge_colour.rgb; }
-    var near = mean;
-    if (t.params.w > 0.5 && far < 1.0) {
-        // Along the border: x varies on the top and bottom sides, y on the left and right.
-        let along = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), uv.y <= 0.0 || uv.y >= 1.0);
-        var sum = vec3<f32>(0.0);
-        for (var k = -3; k <= 3; k++) {
-            let q = clamp(uv + along * f32(k) * 0.025, vec2<f32>(0.0), vec2<f32>(1.0));
-            sum += textureSampleLevel(colour_tex, csamp, q, 0.0).rgb;
-        }
-        near = sum / 7.0;
-    }
-    let c = mix(near, mean, smoothstep(0.0, 1.0, far));
-    // Muted: a little darker and greyer than the map.
-    return mix(c, vec3<f32>(luma(c)), 0.25) * 0.8;
+    return mix(mean, vec3<f32>(luma(mean)), 0.2) * 0.9;
 }
 
 // Deep, open water out to the horizon, seen along `dir`.
@@ -981,12 +979,17 @@ fn fs_backdrop(i: SkyOut) -> PlaneOut {
         col = open_sea(dir);
     } else {
         let inside = clamp(p.xz, vec2<f32>(0.0), size);
-        let far = length(p.xz - inside) / max(size.x, size.y) * 3.0;
+        // Map widths out from the map's edge.
+        let far = length(p.xz - inside) / max(size.x, size.y);
         let wp = world_pos(p);
-        let alb = beyond_albedo(inside / size, far)
-            * (0.85 + 0.3 * vnoise(wp.xz / 1800.0) + 0.1 * vnoise(wp.xz / 400.0));
+        // Broad, soft patches only: finer noise aliases into stripes at grazing angles.
+        let alb = beyond_albedo() * (0.92 + 0.16 * vnoise(wp.xz / 2500.0));
         let up = vec3<f32>(0.0, 1.0, 0.0);
         col = alb * (atmos.sun_colour.rgb * max(sun_dir().y, 0.0) + ambient_light(up, 1.0));
+        // It fades into the haze away from the map, so it never reads as a slab.
+        if (atmos.air.x > 0.5) {
+            col = mix(fog_colour(dir), col, exp(-far * 2.5));
+        }
     }
     o.colour = vec4<f32>(to_output(apply_fog(col, rel)), 1.0);
     return o;
@@ -1035,7 +1038,7 @@ fn fs_skirt(i: VsOut) -> @location(0) vec4<f32> {
     }
     let wp = world_pos(i.world);
     let grain = 0.85 + 0.3 * vnoise(vec2<f32>(wp.x + wp.z, wp.y * 4.0) * 0.02);
-    let alb = beyond_albedo(i.uv, 1.0) * 0.6 * mix(1.0, 0.65, smoothstep(0.0, 300.0, below)) * grain;
+    let alb = beyond_albedo() * 0.6 * mix(1.0, 0.65, smoothstep(0.0, 300.0, below)) * grain;
     var col = alb * (atmos.sun_colour.rgb * max(dot(nrm, sun_dir()), 0.0) * 0.8 + ambient_light(nrm, 0.7));
     // Below the sea beyond the map, the side is seen through it.
     let h = i.world.y / ex;

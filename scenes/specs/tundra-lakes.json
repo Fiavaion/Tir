@@ -38,7 +38,8 @@
    "sea",
    {
     "level": 55,
-    "shore": 3
+    "shore": 3,
+    "hollows": true
    }
   ],
   "colour": [

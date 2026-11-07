@@ -130,9 +130,20 @@ impl Fractal {
 /// A per-cell random value in [0, 1) for the Worley cell containing (x, y), plus the F1
 /// distance, for patchwork colouring.
 pub fn cell_id(x: f32, y: f32, seed: u32, jitter: f32) -> (f32, f32) {
+    let (id, p) = cell_point(x, y, seed, jitter);
+    (
+        id,
+        ((p[0] - x) * (p[0] - x) + (p[1] - y) * (p[1] - y)).sqrt(),
+    )
+}
+
+/// The Worley cell containing (x, y): its random value in [0, 1) and its feature point (in the
+/// same units as x and y).
+pub fn cell_point(x: f32, y: f32, seed: u32, jitter: f32) -> (f32, [f32; 2]) {
     let (ix, iy) = (x.floor() as i32, y.floor() as i32);
     let mut f1 = f32::INFINITY;
     let mut id = 0.0;
+    let mut at = [x, y];
     for oy in -1..=1 {
         for ox in -1..=1 {
             let (cx, cy) = (ix + ox, iy + oy);
@@ -140,14 +151,15 @@ pub fn cell_id(x: f32, y: f32, seed: u32, jitter: f32) -> (f32, f32) {
             let jy = hash2(cx, cy, seed ^ 0x5bd1e995);
             let px = cx as f32 + 0.5 + (jx - 0.5) * jitter;
             let py = cy as f32 + 0.5 + (jy - 0.5) * jitter;
-            let d = ((px - x) * (px - x) + (py - y) * (py - y)).sqrt();
+            let d = (px - x) * (px - x) + (py - y) * (py - y);
             if d < f1 {
                 f1 = d;
                 id = hash2(cx, cy, seed ^ 0x2545);
+                at = [px, py];
             }
         }
     }
-    (id, f1)
+    (id, at)
 }
 
 /// Cellular (Worley) noise: returns (F1, F2) distances in cell units.
