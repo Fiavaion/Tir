@@ -78,7 +78,8 @@
     "biome": "alpine",
     "snow": true,
     "snow_line": 500,
-    "variation": 0.8
+    "variation": 0.8,
+    "tree_line": 0
    }
   ]
  },

@@ -554,7 +554,7 @@
   "colour": [
    "surface_colour",
    {
-    "biome": "alpine",
+    "biome": "moorland",
     "snow": false,
     "variation": 1.3
    }

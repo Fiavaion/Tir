@@ -99,11 +99,12 @@ type = "surface_colour"
 pos = [820.0, 100.0]
 
 [nodes.params]
-biome = "temperate"
+biome = "wetland"
 snow = false
 variation = 1.3
 sea = true
 sea_level = 2
+beach_width = 150
 
 [[wires]]
 [wires.from]

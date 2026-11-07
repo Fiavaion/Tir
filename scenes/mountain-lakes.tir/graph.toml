@@ -133,8 +133,9 @@ pos = [1080.0, 100.0]
 [nodes.params]
 biome = "alpine"
 snow = true
-snow_line = 1300
+snow_line = 1050
 variation = 1.2
+tree_line = 850
 
 [[wires]]
 [wires.from]

@@ -120,9 +120,10 @@
   "colour": [
    "surface_colour",
    {
-    "biome": "temperate",
+    "biome": "tropical",
     "snow": false,
-    "variation": 1.0
+    "variation": 1.0,
+    "rock": "limestone"
    }
   ]
  },

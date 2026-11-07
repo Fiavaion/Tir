@@ -171,6 +171,7 @@ pos = [1340.0, 100.0]
 biome = "desert"
 snow = false
 variation = 0.9
+rock = "varnished"
 
 [[wires]]
 [wires.from]

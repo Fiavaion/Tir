@@ -67,7 +67,7 @@
   "colour": [
    "surface_colour",
    {
-    "biome": "temperate",
+    "biome": "tropical",
     "snow": false,
     "variation": 1.0,
     "sea": true,

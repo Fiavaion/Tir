@@ -139,7 +139,8 @@
     "snow": false,
     "variation": 1,
     "sea": true,
-    "sea_level": 0
+    "sea_level": 0,
+    "rock": "basalt"
    }
   ]
  },

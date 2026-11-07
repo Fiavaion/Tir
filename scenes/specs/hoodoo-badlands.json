@@ -102,7 +102,7 @@
   "colour": [
    "surface_colour",
    {
-    "biome": "desert",
+    "biome": "red_desert",
     "snow": false,
     "variation": 1.0
    }

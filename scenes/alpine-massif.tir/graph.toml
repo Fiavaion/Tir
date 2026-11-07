@@ -116,6 +116,8 @@ biome = "alpine"
 snow = true
 snow_line = 2400
 variation = 1.0
+tree_line = 1700
+rock = "granite"
 
 [[wires]]
 [wires.from]
