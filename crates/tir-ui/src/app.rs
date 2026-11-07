@@ -63,6 +63,9 @@ pub struct TirApp {
     pub(crate) big_preview: Option<BigPreview>,
     /// When the cook the status bar is waiting for was asked for.
     pub(crate) cook_started: Option<std::time::Instant>,
+    /// The cook for this `cook_rev` was stopped from the status bar; none is asked for again
+    /// until the project changes or "Cook again" is pressed.
+    pub(crate) cook_cancelled: Option<u64>,
     /// The view currently shows the quick low-resolution pass; the full one is still cooking.
     pub(crate) cook_partial: bool,
     pub assistant: assistant::AssistantState,
@@ -247,6 +250,7 @@ impl TirApp {
             preview_res: load_preview_res(),
             big_preview: None,
             cook_started: None,
+            cook_cancelled: None,
             cook_partial: false,
             assistant: assistant::AssistantState::new(),
             unreal: unreal::UnrealState::default(),

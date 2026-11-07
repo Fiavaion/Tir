@@ -1,7 +1,9 @@
-//! Pictures dropped on the window: the first becomes a new Image In node, wired to nothing.
-//! The file is copied into the project's `assets` folder on a worker (the same way the details
-//! panel's file chooser brings one in), and the node is added with it set once the copy is
-//! done, as one undo step.
+//! Pictures dropped on the window: the first becomes a new Image In node. Into an empty graph
+//! it is the only end, so it shows; over a lone start node it takes over as the output;
+//! otherwise it is wired to nothing. The file is copied into the project's `assets` folder on a
+//! worker (the same way the details panel's file chooser brings one in), or into a temporary
+//! folder while the project is not saved yet, and the node is added with it set once the copy
+//! is done, as one undo step.
 
 use crate::TirApp;
 use std::path::{Path, PathBuf};
@@ -66,9 +68,10 @@ impl TirApp {
             );
             return;
         };
-        if crate::details::project_dir(self).is_none() {
+        if crate::details::project_dir(self).is_none() && !self.stage_untitled() {
             self.core.status =
-                "Save the project first: a dropped picture is copied into its folder.".into();
+                "The picture could not be copied anywhere safe yet. Save the project and drop it again."
+                    .into();
             return;
         }
         let pos = beside_graph(&self.core.project.graph);
@@ -83,6 +86,20 @@ impl TirApp {
                 format!("Bringing in {name}…")
             };
         }
+    }
+
+    /// Give a project that has no folder yet a temporary one for its pictures, the same one a
+    /// "Start from this" copy keeps its files in: the first save moves them into the project.
+    /// False when that folder could not be made.
+    fn stage_untitled(&mut self) -> bool {
+        let Ok(dir) = crate::presets::new_staging(&self.session) else {
+            return false;
+        };
+        if let Some(old) = self.presets.take_staging() {
+            self.presets.discard_staging(&old);
+        }
+        self.presets.set_staging(dir, self.core.load_count);
+        true
     }
 
     /// While files are dragged over the window, say what dropping them does.

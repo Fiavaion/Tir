@@ -10,6 +10,19 @@ use std::sync::Arc;
 /// quick one. Before the worker has started on a request there is no count yet, so the bar
 /// is animated with no number.
 fn cook_progress(app: &mut TirApp, ui: &mut Ui) {
+    if app.cook_cancelled == Some(app.core.cook_rev)
+        && (app.cooked_rev != app.core.cook_rev || app.cook_partial)
+    {
+        ui.label("Cook stopped");
+        if ui
+            .button("Cook again")
+            .on_hover_text("Start the cook again for the project as it is.")
+            .clicked()
+        {
+            app.cook_again();
+        }
+        return;
+    }
     let big = app.big_preview.is_some();
     let secs = app.cook_started.map(|t| t.elapsed().as_secs_f32());
     if let Some(secs) = secs.filter(|s| big || *s > 0.4) {
@@ -18,16 +31,27 @@ fn cook_progress(app: &mut TirApp, ui: &mut Ui) {
         } else {
             format!("Cooking {}² preview", app.cook_res())
         };
+        let node = app
+            .worker
+            .current_node()
+            .map(|n| format!(" · {}", crate::names::node_label(&app.core, n)))
+            .unwrap_or_default();
         let bar = match app.worker.progress() {
             Some((done, total)) if total > 0 => egui::ProgressBar::new(done as f32 / total as f32)
-                .text(format!("{what}… {done} / {total} nodes · {secs:.0} s")),
+                .text(format!(
+                    "{what}… {done} / {total} nodes{node} · {secs:.0} s"
+                )),
             _ => egui::ProgressBar::new(0.0)
                 .animate(true)
                 .text(format!("{what}… {secs:.0} s")),
         };
-        ui.add(bar.desired_width(300.0));
-        if big && ui.button("Cancel").clicked() {
-            app.end_big_preview();
+        ui.add(bar.desired_width(420.0));
+        if ui
+            .button("Cancel")
+            .on_hover_text("Stop this cook. Change anything to cook again.")
+            .clicked()
+        {
+            app.cancel_cook();
         }
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));

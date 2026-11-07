@@ -24,6 +24,45 @@ pub struct BuildDialog {
     running: Option<Job<Result<String, String>>>,
     choosing: Option<Job<Option<PathBuf>>>,
     pub last: Option<BuildResult>,
+    /// The project load the size and format above belong to (`Core::load_count`).
+    for_load: Option<u64>,
+}
+
+/// The files a build writes into its folder, by name, for the dialog. Paint layers are named
+/// as they are expected to be; a layer with nothing in it is left out when the build runs.
+pub(crate) fn files_to_write(
+    project: &tir_project::Project,
+    registry: &tir_core::Registry,
+    format: &str,
+) -> Vec<String> {
+    let base = tir_cli::slug(&project.meta.name);
+    let ext = if format == "png16" { "png" } else { format };
+    let mut files = vec![
+        format!("{base}.{ext}  (the height image)"),
+        format!("{base}.json  (its range and size, for Unreal)"),
+        format!("{base}.unreal-import.md  (import notes)"),
+        "tir_import.py  (the Unreal import script)".to_string(),
+    ];
+    let has_colour = project.graph.nodes.values().any(|n| {
+        registry
+            .schema(&n.type_id)
+            .and_then(|s| s.outputs.first())
+            .is_some_and(|o| o.kind == tir_core::DataKind::Colour)
+    });
+    if has_colour {
+        files.push(format!("{base}.colour.png  (a colour preview)"));
+    }
+    let layers: Vec<String> = match &project.materials {
+        Some(m) => m.layers.iter().map(|l| l.name.clone()).collect(),
+        None => tir_core::material::SURFACE_LAYERS
+            .iter()
+            .map(|n| n.to_lowercase())
+            .collect(),
+    };
+    for l in layers {
+        files.push(format!("{base}.layer-{l}.png  (weightmap)"));
+    }
+    files
 }
 
 /// Where a build goes when no folder is chosen: the saved project's `Unreal` folder, else one
@@ -95,9 +134,13 @@ fn report_text(rep: &tir_cli::BuildReport) -> String {
 }
 
 pub fn build_window(app: &mut TirApp, ctx: &egui::Context) {
-    if app.build.res == 0 {
+    // Each project has its own size and format; a different project brings its own.
+    if app.build.for_load != Some(app.core.load_count) {
+        app.build.for_load = Some(app.core.load_count);
         app.build.res = app.core.project.meta.build_res;
-        app.build.format = "png16".into();
+        app.build.format = app.core.project.meta.build_format.clone();
+        app.build.out = None;
+        app.build.last = None;
     }
     poll(app, ctx);
     let mut open = app.build.open;
@@ -146,6 +189,16 @@ fn poll(app: &mut TirApp, ctx: &egui::Context) {
     }
 }
 
+/// Keep the size and format chosen here with the project, so they are saved with it.
+fn remember_choice(app: &mut TirApp) {
+    let meta = &mut app.core.project.meta;
+    if meta.build_res != app.build.res || meta.build_format != app.build.format {
+        meta.build_res = app.build.res;
+        meta.build_format = app.build.format.clone();
+        app.core.mark_changed();
+    }
+}
+
 fn build_panel(app: &mut TirApp, ui: &mut Ui) {
     ui.label(
         "Builds the output node at full resolution and writes a height image, a JSON sidecar \
@@ -176,7 +229,18 @@ fn build_panel(app: &mut TirApp, ui: &mut Ui) {
             app.build.choosing = Some(jobs::pick_folder("Build into this folder"));
         }
     });
+    remember_choice(app);
     crate::unreal::size_control(ui, &mut app.core, "build");
+    ui.collapsing("Files this writes", |ui| {
+        for f in files_to_write(&app.core.project, &app.core.registry, &app.build.format) {
+            ui.label(f);
+        }
+        ui.label(
+            egui::RichText::new("Weightmaps for layers with nothing in them are left out.")
+                .weak()
+                .small(),
+        );
+    });
     memory_note(
         ui,
         &app.core.project.graph,
@@ -191,7 +255,22 @@ fn build_panel(app: &mut TirApp, ui: &mut Ui) {
             .on_disabled_hover_text("A build is running")
             .clicked()
         {
-            start(app, folder);
+            start(app, folder.clone());
+        }
+        let exists = folder.is_dir();
+        if ui
+            .add_enabled(exists, egui::Button::new("Open folder"))
+            .on_hover_text(format!(
+                "Show the folder in {}",
+                crate::platform::FILE_MANAGER
+            ))
+            .on_disabled_hover_text("Nothing has been built into this folder yet")
+            .clicked()
+            && let Err(e) = crate::platform::open_folder(&folder)
+        {
+            app.build.last = Some(BuildResult::Failed(format!(
+                "The folder could not be opened ({e})."
+            )));
         }
         if let Some(job) = &app.build.running {
             ui.spinner();

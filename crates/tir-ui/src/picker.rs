@@ -1,5 +1,6 @@
 //! The scene picker: a grid of every shipped Recipe, Scene and Advanced lesson with a
-//! thumbnail, shown at start-up (unless turned off) and from File ▸ Browse scenes….
+//! thumbnail, shown at start-up (unless turned off) and from File ▸ Browse scenes…. Every Recipe and Scene card makes
+//! an untitled copy of your own (search and chips narrow the list).
 //!
 //! Thumbnails are pre-rendered JPEGs in `scenes/thumbs/`, made by `scripts/scene-thumbs.sh`
 //! and compiled in, so the picker works the same from `cargo run` and the packaged app.
@@ -52,8 +53,6 @@ const CARD_H: f32 = IMAGE_H + 64.0;
 /// What a card opens.
 #[derive(Clone, Copy)]
 enum Choice {
-    Recipe(&'static str),
-    Scene(&'static str),
     Lesson(&'static str),
     StartRecipe(&'static str),
     StartScene(&'static str),
@@ -74,11 +73,62 @@ enum CardAction {
 
 type Decoded = Receiver<(String, egui::ColorImage)>;
 
+/// What the search box and the chips leave showing.
+#[derive(Clone, Copy)]
+struct Filter<'a> {
+    query: &'a str,
+    tag: &'a str,
+}
+
+impl Filter<'_> {
+    #[cfg(test)]
+    const ALL: Filter<'static> = Filter { query: "", tag: "" };
+
+    /// Whether a card in `section` with these words on it is shown: it is in the chosen chip's
+    /// section, and every word typed is found in its words (in any order).
+    fn shows(&self, section: &str, fields: &[&str]) -> bool {
+        if !self.tag.is_empty() && self.tag != section {
+            return false;
+        }
+        let hay = fields.join(" ").to_lowercase();
+        self.query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|w| hay.contains(w))
+    }
+}
+
+const PRESETS_CHIP: &str = "My Presets";
+const RECIPES_CHIP: &str = "Recipes";
+const LESSONS_CHIP: &str = "Advanced lessons";
+
+/// The chips under the search box: every section of the picker that is on offer.
+fn chips(has_presets: bool, lessons: bool) -> Vec<String> {
+    let mut out = vec![];
+    if has_presets {
+        out.push(PRESETS_CHIP.to_string());
+    }
+    out.push(RECIPES_CHIP.to_string());
+    let scenes = tir_learn::all_scenes();
+    for s in &scenes {
+        if !out.iter().any(|g| g == s.group) {
+            out.push(s.group.to_string());
+        }
+    }
+    if lessons {
+        out.push(LESSONS_CHIP.to_string());
+    }
+    out
+}
+
 pub struct PickerState {
     pub open: bool,
     pub show_at_startup: bool,
-    /// Opened from File ▸ New from Scene…: every card starts a new copy.
-    start_from: bool,
+    /// The search box, and the chip chosen under it (empty: all).
+    query: String,
+    tag: String,
+    /// The search box takes the keyboard on the frame the picker opens.
+    focus_search: bool,
     textures: HashMap<String, egui::TextureHandle>,
     decoding: Option<Decoded>,
     started: bool,
@@ -101,7 +151,9 @@ impl PickerState {
         PickerState {
             open: show_at_startup && !scripted,
             show_at_startup,
-            start_from: false,
+            query: String::new(),
+            tag: String::new(),
+            focus_search: false,
             textures: HashMap::new(),
             decoding: None,
             started: false,
@@ -112,12 +164,6 @@ impl PickerState {
             confirm_delete: None,
             trashing: None,
         }
-    }
-
-    /// Open the picker so that choosing a card starts a new untitled copy.
-    pub fn open_to_start_from(&mut self) {
-        self.open = true;
-        self.start_from = true;
     }
 
     /// List My Presets again on a worker; their pictures are decoded once the list is in.
@@ -246,6 +292,7 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
     }
     if !app.picker.was_open {
         app.picker.was_open = true;
+        app.picker.focus_search = true;
         app.picker.rescan_presets(ctx);
     }
     app.picker.start_decoding(ctx);
@@ -255,47 +302,81 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
     let width = modal_width(screen.width());
     let list_h = (screen.height() - 220.0).max(160.0);
     let current = app.core.project.meta.name.clone();
-    let start_mode = app.picker.start_from;
     let mode = app.core.mode;
+    let lessons = lessons_offered(mode);
     let mut choice = None;
     let mut close = false;
 
     let modal = egui::Modal::new(egui::Id::new("scene-picker")).show(ctx, |ui| {
         ui.set_width(width);
         ui.horizontal(|ui| {
-            ui.heading(if start_mode {
-                "Choose a landscape to make a new copy of"
-            } else {
-                "Choose a landscape to start from"
-            });
+            ui.heading("Choose a landscape to start from");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Close").on_hover_text("Close (Esc)").clicked() {
                     close = true;
                 }
             });
         });
-        ui.label(if start_mode {
-            "You get an untitled copy to change and save under your own name; the original \
-             stays as it is."
-        } else if lessons_offered(mode, start_mode) {
+        ui.label(if lessons {
             "Recipes are built step by step and come with lessons. Scenes are finished \
              landscapes to explore and change. Advanced lessons, at the end, teach the \
-             Advanced mode tools. \"Start from this\" makes a copy of your own."
+             Advanced mode tools. \"Make my copy\" gives you an untitled copy to change and \
+             save under your own name; the original stays as it is."
         } else {
             "Recipes are built step by step and come with lessons. Scenes are finished \
-             landscapes to explore and change. \"Start from this\" makes a copy of your own."
+             landscapes to explore and change. \"Make my copy\" gives you an untitled copy \
+             to change and save under your own name; the original stays as it is."
         });
         ui.add_space(4.0);
+        let search = ui.add(
+            egui::TextEdit::singleline(&mut app.picker.query)
+                .hint_text("Search landscapes")
+                .desired_width(280.0),
+        );
+        search.widget_info(|| {
+            egui::WidgetInfo::text_edit(true, "", app.picker.query.as_str(), "Search landscapes")
+        });
+        if std::mem::take(&mut app.picker.focus_search) {
+            search.request_focus();
+        }
+        ui.horizontal_wrapped(|ui| {
+            let all = app.picker.tag.is_empty();
+            if chip(ui, "All", all, "Show every landscape") && !all {
+                app.picker.tag.clear();
+            }
+            for c in chips(!app.picker.presets.is_empty(), lessons) {
+                let on = app.picker.tag == c;
+                if chip(ui, &c, on, &format!("Show only {c}")) {
+                    app.picker.tag = if on { String::new() } else { c };
+                }
+            }
+        });
+        ui.add_space(4.0);
+        let filter = Filter {
+            query: &app.picker.query,
+            tag: &app.picker.tag,
+        };
+        let mut shown = 0usize;
         egui::ScrollArea::vertical()
             .max_height(list_h)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                if !app.picker.presets.is_empty() {
-                    section(ui, "My Presets");
-                    card_row(ui, app.picker.presets.iter().enumerate(), |ui, (i, d)| {
+                let presets: Vec<_> = app
+                    .picker
+                    .presets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| {
+                        filter.shows(PRESETS_CHIP, &[&crate::recent::display_name(d), "preset"])
+                    })
+                    .collect();
+                if !presets.is_empty() {
+                    shown += presets.len();
+                    section(ui, PRESETS_CHIP);
+                    card_row(ui, presets, |ui, (i, d)| {
                         let tex = app.picker.textures.get(&preset_thumb_key(d));
                         let name = crate::recent::display_name(d);
-                        match action_card(ui, tex, &name, "Saved in My Presets", start_mode, true) {
+                        match action_card(ui, tex, &name, "Saved in My Presets", false, true) {
                             Some(CardAction::Open) => choice = Some(Choice::Preset(i)),
                             Some(CardAction::Start) => choice = Some(Choice::StartPreset(i)),
                             Some(CardAction::Delete) => choice = Some(Choice::DeletePreset(i)),
@@ -303,9 +384,19 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
                         }
                     });
                 }
-                if !app.recent.is_empty() && !start_mode {
+                let recent: Vec<_> = app
+                    .recent
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| {
+                        filter.tag.is_empty()
+                            && filter.shows("", &[&crate::recent::display_name(d), "recent"])
+                    })
+                    .collect();
+                if !recent.is_empty() {
+                    shown += recent.len();
                     section(ui, "Recent");
-                    card_row(ui, app.recent.iter().enumerate(), |ui, (i, d)| {
+                    card_row(ui, recent, |ui, (i, d)| {
                         let tex =
                             crate::recent::thumb_key(d).and_then(|k| app.picker.textures.get(&k));
                         let name = crate::recent::display_name(d);
@@ -315,31 +406,53 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
                         }
                     });
                 }
-                section(ui, "Recipes");
-                card_row(ui, tir_learn::all_recipes(), |ui, r| {
-                    let tex = app.picker.textures.get(&recipe_key(r.slug));
-                    match action_card(ui, tex, r.name, r.description, start_mode, false) {
-                        Some(CardAction::Open) => choice = Some(Choice::Recipe(r.slug)),
-                        Some(CardAction::Start) => choice = Some(Choice::StartRecipe(r.slug)),
-                        _ => {}
-                    }
-                });
+                let recipes: Vec<_> = tir_learn::all_recipes()
+                    .into_iter()
+                    .filter(|r| filter.shows(RECIPES_CHIP, &[r.name, r.description, r.grade]))
+                    .collect();
+                if !recipes.is_empty() {
+                    shown += recipes.len();
+                    section(ui, RECIPES_CHIP);
+                    card_row(ui, recipes, |ui, r| {
+                        let tex = app.picker.textures.get(&recipe_key(r.slug));
+                        if let Some(CardAction::Start | CardAction::Open) =
+                            action_card(ui, tex, r.name, r.description, true, false)
+                        {
+                            choice = Some(Choice::StartRecipe(r.slug));
+                        }
+                    });
+                }
                 let scenes = tir_learn::all_scenes();
                 let mut groups: Vec<&str> = scenes.iter().map(|s| s.group).collect();
                 groups.dedup();
                 for g in groups {
+                    let in_group: Vec<_> = scenes
+                        .iter()
+                        .filter(|s| s.group == g)
+                        .filter(|s| filter.shows(g, &[s.name, s.description, s.group]))
+                        .collect();
+                    if in_group.is_empty() {
+                        continue;
+                    }
+                    shown += in_group.len();
                     section(ui, &format!("Scenes: {g}"));
-                    card_row(ui, scenes.iter().filter(|s| s.group == g), |ui, s| {
+                    card_row(ui, in_group, |ui, s| {
                         let tex = app.picker.textures.get(s.slug);
-                        match action_card(ui, tex, s.name, s.description, start_mode, false) {
-                            Some(CardAction::Open) => choice = Some(Choice::Scene(s.slug)),
-                            Some(CardAction::Start) => choice = Some(Choice::StartScene(s.slug)),
-                            _ => {}
+                        if let Some(CardAction::Start | CardAction::Open) =
+                            action_card(ui, tex, s.name, s.description, true, false)
+                        {
+                            choice = Some(Choice::StartScene(s.slug));
                         }
                     });
                 }
-                if let Some(c) = lesson_section(ui, &app.picker.textures, mode, start_mode).1 {
+                let (drawn, picked) = lesson_section(ui, &app.picker.textures, mode, &filter);
+                shown += drawn;
+                if let Some(c) = picked {
                     choice = Some(c);
+                }
+                if shown == 0 {
+                    ui.add_space(8.0);
+                    ui.label("No landscape matches. Clear the search, or choose All.");
                 }
             });
         ui.separator();
@@ -396,7 +509,6 @@ pub fn show(app: &mut TirApp, ctx: &egui::Context) {
     }
     if close {
         app.picker.open = false;
-        app.picker.start_from = false;
     }
 }
 
@@ -409,8 +521,6 @@ fn replace_for(
 ) -> Option<Replace> {
     use crate::presets::Source;
     match c {
-        Choice::Recipe(slug) => Some(Replace::Recipe(slug.into())),
-        Choice::Scene(slug) => Some(Replace::Scene(slug.into())),
         Choice::Lesson(slug) => Some(Replace::Lesson(slug.into())),
         Choice::StartRecipe(slug) => Some(Replace::Start(Source::Recipe(slug.into()))),
         Choice::StartScene(slug) => Some(Replace::Start(Source::Scene(slug.into()))),
@@ -424,9 +534,9 @@ fn replace_for(
 
 /// Whether the picker offers the Advanced lessons: in Learning and Advanced mode, the modes
 /// whose lessons panel shows an Advanced lesson (`learn::lessons_shown`; Standard shows no
-/// lessons), and not when every card makes a new copy, since a lesson opens as it is.
-fn lessons_offered(mode: crate::Mode, start_mode: bool) -> bool {
-    !start_mode && mode != crate::Mode::Standard
+/// lessons).
+fn lessons_offered(mode: crate::Mode) -> bool {
+    mode != crate::Mode::Standard
 }
 
 /// The "Advanced lessons" section when it is offered: (cards drawn, the card clicked).
@@ -434,14 +544,21 @@ fn lesson_section(
     ui: &mut egui::Ui,
     textures: &HashMap<String, egui::TextureHandle>,
     mode: crate::Mode,
-    start_mode: bool,
+    filter: &Filter,
 ) -> (usize, Option<Choice>) {
-    if !lessons_offered(mode, start_mode) {
+    if !lessons_offered(mode) {
         return (0, None);
     }
-    section(ui, "Advanced lessons");
+    let lessons: Vec<_> = tir_learn::all_advanced_lessons()
+        .into_iter()
+        .filter(|l| filter.shows(LESSONS_CHIP, &[l.name, l.description, "lesson"]))
+        .collect();
+    if lessons.is_empty() {
+        return (0, None);
+    }
+    section(ui, LESSONS_CHIP);
     let (mut drawn, mut choice) = (0, None);
-    card_row(ui, tir_learn::all_advanced_lessons(), |ui, l| {
+    card_row(ui, lessons, |ui, l| {
         let tex = textures.get(&lesson_key(l.slug));
         let access = format!("Open Advanced lesson {}", l.name);
         drawn += 1;
@@ -557,51 +674,56 @@ fn card_row<T>(
     }
 }
 
+/// One chip under the search box; true when it was pressed.
+fn chip(ui: &mut egui::Ui, label: &str, on: bool, access: &str) -> bool {
+    let r = ui.add(egui::Button::selectable(on, label));
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, access)
+    });
+    r.clicked()
+}
+
 fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
     ui.label(egui::RichText::new(title).strong().size(15.0));
     ui.add_space(2.0);
 }
 
-/// A card with a row of small buttons under it: "Start from this" (unless every card already
-/// starts a copy) and, for My Presets, "Delete…". Clicking the card itself opens it, or starts
-/// a copy in start mode.
+/// A card with a row of small buttons under it: "Make my copy" and, for My Presets,
+/// "Delete…". Clicking the card itself makes a copy when `copy_on_click`, else opens it (a
+/// My Preset is the student's own).
 fn action_card(
     ui: &mut egui::Ui,
     tex: Option<&egui::TextureHandle>,
     name: &str,
     description: &str,
-    start_mode: bool,
+    copy_on_click: bool,
     deletable: bool,
 ) -> Option<CardAction> {
     let mut out = None;
     ui.vertical(|ui| {
         ui.set_width(CARD_W);
-        let access = if start_mode {
-            format!("Start from {name}")
+        let access = if copy_on_click {
+            format!("Make my copy of {name}")
         } else {
             format!("Open {name}")
         };
         if card(ui, tex, name, description, &access).clicked() {
-            out = Some(if start_mode {
+            out = Some(if copy_on_click {
                 CardAction::Start
             } else {
                 CardAction::Open
             });
         }
-        if start_mode && !deletable {
-            return;
-        }
         ui.horizontal(|ui| {
-            if !start_mode
-                && crate::panels::small_button(
-                    ui,
-                    true,
-                    "Start from this",
-                    &format!("Start from {name}"),
-                )
-                .on_hover_text(format!("{name}: {}", crate::presets::START_HELP))
-                .clicked()
+            if crate::panels::small_button(
+                ui,
+                true,
+                "Make my copy",
+                &format!("Make my copy of {name}"),
+            )
+            .on_hover_text(format!("{name}: {}", crate::presets::START_HELP))
+            .clicked()
             {
                 out = Some(CardAction::Start);
             }
@@ -696,7 +818,7 @@ mod tests {
 
     /// Run the picker's layout (modal, scroll area, card rows) on a screen `screen_w` points
     /// wide and return the screen, the modal's rect and every card's rect.
-    fn layout_at(screen_w: f32, start_mode: bool) -> (egui::Rect, egui::Rect, Vec<egui::Rect>) {
+    fn layout_at(screen_w: f32, copy_on_click: bool) -> (egui::Rect, egui::Rect, Vec<egui::Rect>) {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(screen_w, 1210.0));
         let mut modal_rect = egui::Rect::NOTHING;
@@ -725,7 +847,7 @@ mod tests {
                             for n in [3usize, 9, 14] {
                                 card_row(ui, 0..n, |ui, i| {
                                     let r = ui.scope(|ui| {
-                                        action_card(ui, None, "Name", "Desc", start_mode, i == 0)
+                                        action_card(ui, None, "Name", "Desc", copy_on_click, i == 0)
                                     });
                                     cards.push(r.response.rect);
                                 });
@@ -741,10 +863,10 @@ mod tests {
 
     #[test]
     fn the_picker_fits_the_screen_and_wraps_its_cards() {
-        for start_mode in [false, true] {
+        for copy_on_click in [false, true] {
             for w in [900.0, 1682.0, 2560.0] {
-                let (screen, modal, cards) = layout_at(w, start_mode);
-                let at = format!("width {w}, start_mode {start_mode}");
+                let (screen, modal, cards) = layout_at(w, copy_on_click);
+                let at = format!("width {w}, copy_on_click {copy_on_click}");
                 assert!(
                     modal.left() >= 0.0 && modal.right() <= screen.right(),
                     "{at}: modal {modal:?}"
@@ -801,7 +923,7 @@ mod tests {
 
     /// Draw the lesson section in `mode` for a few frames, clicking the first card when
     /// `click`; returns the cards drawn and the card clicked.
-    fn lessons_at(mode: crate::Mode, start_mode: bool, click: bool) -> (usize, Option<Choice>) {
+    fn lessons_at(mode: crate::Mode, click: bool) -> (usize, Option<Choice>) {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
         let textures = HashMap::new();
@@ -827,7 +949,7 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                let (n, c) = lesson_section(ui, &textures, mode, start_mode);
+                let (n, c) = lesson_section(ui, &textures, mode, &Filter::ALL);
                 drawn = n;
                 clicked = clicked.or(c);
             });
@@ -846,9 +968,7 @@ mod tests {
             (Mode::Standard, false),
             (Mode::Advanced, true),
         ] {
-            assert_eq!(lessons_at(mode, false, false).0, if shown { n } else { 0 });
-            // Never when every card makes a new copy.
-            assert_eq!(lessons_at(mode, true, false).0, 0);
+            assert_eq!(lessons_at(mode, false).0, if shown { n } else { 0 });
             // Offered exactly where the opened lesson shows its panel.
             for l in tir_learn::all_advanced_lessons() {
                 let lesson = tir_learn::Lesson::from_toml(l.lesson_toml).unwrap();
@@ -866,13 +986,13 @@ mod tests {
     fn a_lesson_card_opens_that_lesson() {
         let first = tir_learn::all_advanced_lessons()[0].slug;
         for mode in [crate::Mode::Learning, crate::Mode::Advanced] {
-            let (_, clicked) = lessons_at(mode, false, true);
+            let (_, clicked) = lessons_at(mode, true);
             assert!(
                 matches!(clicked, Some(Choice::Lesson(s)) if s == first),
                 "{mode:?}: the first card is {first}"
             );
         }
-        assert!(lessons_at(crate::Mode::Standard, false, true).1.is_none());
+        assert!(lessons_at(crate::Mode::Standard, true).1.is_none());
         assert!(matches!(
             replace_for(Choice::Lesson(first), None, &[]),
             Some(Replace::Lesson(s)) if s == first
@@ -931,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_card_in_the_picker_opens_it() {
+    fn choosing_a_card_in_the_picker_makes_my_copy_of_it() {
         let Some((_one, mut app)) = app_in(crate::Mode::Learning) else {
             return;
         };
@@ -958,14 +1078,14 @@ mod tests {
         let (scene, card) = tir_learn::all_scenes()
             .into_iter()
             .find_map(|s| {
-                let access = format!("Open {}", s.name);
+                let access = format!("Make my copy of {}", s.name);
                 widgets
                     .iter()
                     .find(|(n, r)| *n == access && r.bottom() < list_bottom)
                     .map(|(_, r)| (s, *r))
             })
             .expect("a Scene card in view");
-        assert_ne!(app.core.project.meta.name, scene.name);
+        assert!(app.core.project.meta.based_on.is_none());
         let at = card.center();
         let press = |pressed| egui::Event::PointerButton {
             pos: at,
@@ -983,11 +1103,86 @@ mod tests {
         // The project is read on a worker; take its answer.
         app.finish_io();
         assert!(!app.picker.open, "the picker closes");
+        let based_on = app.core.project.meta.based_on.as_ref();
         assert_eq!(
-            app.core.project.meta.name, scene.name,
-            "the card's Scene ({})",
+            based_on.map(|b| (b.kind.as_str(), b.slug.as_str())),
+            Some(("scene", scene.slug)),
+            "an untitled copy of the card's Scene ({})",
             app.core.status
         );
+        assert!(app.core.project.dir.is_none(), "untitled until it is saved");
+    }
+
+    #[test]
+    fn the_search_words_and_chips_pick_the_cards_shown() {
+        let all = Filter::ALL;
+        let f = |query, tag| Filter { query, tag };
+        let fields = ["Alpine Massif", "Jagged peaks over a glacier.", "Mountains"];
+        assert!(all.shows("Mountains", &fields));
+        assert!(
+            f("glacier peaks", "").shows("Mountains", &fields),
+            "any order"
+        );
+        assert!(f("ALPINE", "").shows("Mountains", &fields), "any case");
+        assert!(
+            !f("glacier desert", "").shows("Mountains", &fields),
+            "every word"
+        );
+        assert!(f("", "Mountains").shows("Mountains", &fields));
+        assert!(
+            !f("", "Desert").shows("Mountains", &fields),
+            "the chip's section only"
+        );
+        let c = chips(true, true);
+        assert_eq!(c.first().map(String::as_str), Some(PRESETS_CHIP));
+        assert_eq!(c.last().map(String::as_str), Some(LESSONS_CHIP));
+        assert!(c.iter().any(|g| g == "Mountains"));
+        assert!(
+            !chips(false, false)
+                .iter()
+                .any(|g| g == PRESETS_CHIP || g == LESSONS_CHIP)
+        );
+    }
+
+    #[test]
+    fn typing_in_the_picker_search_narrows_the_cards_and_a_chip_limits_them_to_a_section() {
+        let Some((_one, mut app)) = app_in(crate::Mode::Standard) else {
+            return;
+        };
+        app.picker.open = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let scene = &tir_learn::all_scenes()[0];
+        let access = format!("Make my copy of {}", scene.name);
+        let named = |w: &[(String, egui::Rect)], n: &str| w.iter().any(|(l, _)| l == n);
+        let mut widgets = vec![];
+        for _ in 0..8 {
+            widgets = picker_frame(&mut app, &ctx, vec![]);
+        }
+        assert!(named(&widgets, &access), "all cards at first");
+        // A search no card matches leaves none, and says so.
+        app.picker.query = "zzzz-nothing".into();
+        for _ in 0..3 {
+            widgets = picker_frame(&mut app, &ctx, vec![]);
+        }
+        assert!(!named(&widgets, &access));
+        // The scene's own name finds it again; so does the chip of its group.
+        app.picker.query = scene.name.to_lowercase();
+        for _ in 0..3 {
+            widgets = picker_frame(&mut app, &ctx, vec![]);
+        }
+        assert!(named(&widgets, &access));
+        let other = tir_learn::all_scenes()
+            .into_iter()
+            .find(|s| s.group != scene.group)
+            .unwrap();
+        app.picker.query.clear();
+        app.picker.tag = other.group.to_string();
+        for _ in 0..3 {
+            widgets = picker_frame(&mut app, &ctx, vec![]);
+        }
+        assert!(!named(&widgets, &access), "another group's chip hides it");
+        assert!(named(&widgets, &format!("Make my copy of {}", other.name)));
     }
 
     #[test]

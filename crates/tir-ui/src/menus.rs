@@ -201,9 +201,34 @@ pub(crate) fn canvas_menu(
     let mut pick = None;
     ui.set_min_width(260.0);
     ui.label("Add a node");
-    let r = ui.add(egui::TextEdit::singleline(&mut core.search).hint_text("Search nodes"));
+    // Up and Down move the highlighted hit and Enter adds it, while the search has the keyboard.
+    let (search_id, sel_id) = (
+        egui::Id::new("canvas-menu-search"),
+        egui::Id::new("canvas-menu-selected"),
+    );
+    let (down, up, enter) = if ui.memory(|m| m.has_focus(search_id)) {
+        ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            )
+        })
+    } else {
+        (false, false, false)
+    };
+    let r = ui.add(
+        egui::TextEdit::singleline(&mut core.search)
+            .id(search_id)
+            .hint_text("Search nodes"),
+    );
     r.widget_info(|| egui::WidgetInfo::text_edit(true, "", core.search.as_str(), "Search nodes"));
     focus_once(ui, &r);
+    let mut sel = if r.changed() {
+        0
+    } else {
+        ui.data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(0)
+    };
     ui.checkbox(&mut core.beginner_palette, "Beginner palette (★)")
         .on_hover_text("Show only the starred nodes. Off in Standard mode by default.");
     let registry = core.registry.clone();
@@ -213,11 +238,31 @@ pub(crate) fn canvas_menu(
             .weak()
             .small(),
     );
+    let last = hits.len().saturating_sub(1);
+    let moved = (down || up) && !hits.is_empty();
+    if down {
+        sel += 1;
+    }
+    if up {
+        sel = sel.saturating_sub(1);
+    }
+    sel = sel.min(last);
+    ui.data_mut(|d| d.insert_temp(sel_id, sel));
+    if enter && let Some(s) = hits.get(sel) {
+        pick = Some(CanvasPick::Add(s.type_id.clone()));
+        ui.close();
+    }
     egui::ScrollArea::vertical()
         .max_height(320.0)
         .show(ui, |ui| {
-            for s in hits {
-                if ui.button(&s.label).on_hover_text(&s.help).clicked() {
+            for (i, s) in hits.iter().enumerate() {
+                let r = ui
+                    .add(egui::Button::selectable(i == sel, &s.label))
+                    .on_hover_text(&s.help);
+                if moved && i == sel {
+                    r.scroll_to_me(None);
+                }
+                if r.clicked() {
                     pick = Some(CanvasPick::Add(s.type_id.clone()));
                     ui.close();
                 }
@@ -261,4 +306,82 @@ pub(crate) fn canvas_menu(
     entry(ui, c, editing && undo, "Undo", why(undo), Command::Undo);
     entry(ui, c, editing && redo, "Redo", why(redo), Command::Redo);
     pick.or(cmd.map(CanvasPick::Command))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(k: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// One frame of the empty canvas's menu with `events`; what it picked.
+    fn frame(ctx: &egui::Context, core: &mut Core, events: Vec<egui::Event>) -> Option<CanvasPick> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut picked = None;
+        let clip = Clipboard::default();
+        let mut out = ctx.run_ui(input, |ui| {
+            picked = canvas_menu(ui, core, &clip, egui::Pos2::ZERO, false);
+        });
+        out.textures_delta.clear();
+        picked
+    }
+
+    fn added(p: Option<CanvasPick>) -> Option<String> {
+        match p {
+            Some(CanvasPick::Add(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn enter_adds_the_top_hit_and_the_arrows_move_to_another() {
+        let ctx = egui::Context::default();
+        let mut c = Core::new(
+            tir_project::Project::new("Menu"),
+            tir_nodes::shared_registry(),
+            crate::Mode::Standard,
+        );
+        c.search = "noise".into();
+        let hits: Vec<String> = c
+            .registry
+            .search("noise", c.beginner_palette)
+            .iter()
+            .map(|s| s.type_id.clone())
+            .collect();
+        assert!(hits.len() >= 2, "{hits:?}");
+        // The search takes the keyboard when the menu opens; nothing is picked by that.
+        assert!(frame(&ctx, &mut c, vec![]).is_none());
+        assert!(frame(&ctx, &mut c, vec![]).is_none());
+        let picked = added(frame(&ctx, &mut c, vec![key(egui::Key::Enter)]));
+        assert_eq!(
+            picked.as_deref(),
+            Some(hits[0].as_str()),
+            "Enter adds the top hit"
+        );
+        // Down twice, up once: the second hit.
+        for k in [
+            egui::Key::ArrowDown,
+            egui::Key::ArrowDown,
+            egui::Key::ArrowUp,
+        ] {
+            assert!(frame(&ctx, &mut c, vec![key(k)]).is_none());
+        }
+        let picked = added(frame(&ctx, &mut c, vec![key(egui::Key::Enter)]));
+        assert_eq!(picked.as_deref(), Some(hits[1].as_str()));
+    }
 }

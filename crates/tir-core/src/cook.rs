@@ -694,6 +694,7 @@ impl Engine {
             let effect = schema.effect_mask_pin().and_then(|i| inputs[i].clone());
             let inputs = &inputs[..schema.own_inputs()];
             let bypassed = graph.is_bypassed(id);
+            cancel.set_current(id.0);
             let t0 = Instant::now();
             let (node_cancel, raised) = cancel.collecting();
             let values = if bypassed {

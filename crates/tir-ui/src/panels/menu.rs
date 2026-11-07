@@ -41,48 +41,12 @@ fn file_menu(app: &mut TirApp, ui: &mut Ui) {
     }
     if ui
         .button("Browse scenes…")
-        .on_hover_text("Pick a Recipe or Scene from pictures")
+        .on_hover_text("Pick a Recipe or Scene from pictures and make your own copy")
         .clicked()
     {
         app.picker.open = true;
         ui.close();
     }
-    if ui
-        .button("New from Scene…")
-        .on_hover_text(crate::presets::START_HELP)
-        .clicked()
-    {
-        app.picker.open_to_start_from();
-        ui.close();
-    }
-    ui.menu_button("Open Recipe", |ui| {
-        for r in tir_learn::all_recipes() {
-            if ui
-                .button(format!("{}  ({})", r.name, r.grade))
-                .on_hover_text(r.description)
-                .clicked()
-            {
-                app.replace_project(Replace::Recipe(r.slug.into()));
-                ui.close();
-            }
-        }
-    });
-    ui.menu_button("Open Scene", |ui| {
-        let mut group = "";
-        for sc in tir_learn::all_scenes() {
-            if sc.group != group {
-                if !group.is_empty() {
-                    ui.separator();
-                }
-                ui.label(egui::RichText::new(sc.group).small().weak());
-                group = sc.group;
-            }
-            if ui.button(sc.name).on_hover_text(sc.description).clicked() {
-                app.replace_project(Replace::Scene(sc.slug.into()));
-                ui.close();
-            }
-        }
-    });
     if ui.button("Open…").clicked() {
         app.replace_project(Replace::Browse);
         ui.close();

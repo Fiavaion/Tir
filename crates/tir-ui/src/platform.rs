@@ -25,6 +25,21 @@ pub(crate) const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
     "your file manager"
 };
 
+/// Show `dir` in the system's file manager. Returns once it is started; it does not wait.
+pub(crate) fn open_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+}
+
 /// What the start-up error says when no graphics adapter can run Tír.
 pub(crate) const NO_GPU: &str = if cfg!(target_os = "macos") {
     "Tír needs a graphics card that supports Metal, but none was found. Update macOS or try \

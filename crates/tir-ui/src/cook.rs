@@ -403,6 +403,24 @@ impl CookWorker {
             .map(|t| t.progress())
     }
 
+    /// The node the cook in progress is working on now; `None` when nothing has started yet,
+    /// the cook was cancelled, or it is only reading cached results.
+    pub fn current_node(&self) -> Option<NodeId> {
+        lock(&self.current)
+            .as_ref()
+            .filter(|t| !t.is_cancelled())
+            .and_then(|t| t.current())
+            .map(NodeId)
+    }
+
+    /// Stop the cook in progress and forget the request it was for: no answer comes.
+    pub fn cancel(&self) {
+        if let Some(t) = lock(&self.current).as_ref() {
+            t.cancel();
+        }
+        self.waiting.set(None);
+    }
+
     /// The newest answer, if any arrived. A worker that is gone while a request waits is
     /// answered with an error for that request.
     pub fn poll(&self) -> Option<CookResponse> {
