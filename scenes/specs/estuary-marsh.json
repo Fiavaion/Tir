@@ -92,11 +92,12 @@
   "colour": [
    "surface_colour",
    {
-    "biome": "temperate",
+    "biome": "wetland",
     "snow": false,
     "variation": 1.3,
     "sea": true,
-    "sea_level": 2
+    "sea_level": 2,
+    "beach_width": 150
    }
   ]
  },

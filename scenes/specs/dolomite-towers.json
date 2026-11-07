@@ -114,7 +114,9 @@
     "biome": "alpine",
     "snow": true,
     "snow_line": 2400,
-    "variation": 1.2
+    "variation": 1.2,
+    "rock": "limestone",
+    "tree_line": 1800
    }
   ]
  },

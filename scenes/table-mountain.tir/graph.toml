@@ -158,9 +158,10 @@ type = "surface_colour"
 pos = [1340.0, 100.0]
 
 [nodes.params]
-biome = "temperate"
+biome = "tropical"
 snow = false
 variation = 1.0
+rock = "sandstone"
 
 [[wires]]
 [wires.from]

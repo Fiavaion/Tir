@@ -554,6 +554,240 @@ mod tests {
         assert!(!d["snow"].as_bool() && !d["sea"].as_bool());
     }
 
+    /// Surface Colour cooked on `h` with the node defaults plus `set`; masks in pin order.
+    fn paint_with(
+        h: &tir_core::Field,
+        set: &[(&str, tir_core::ParamValue)],
+        masks: [Option<&tir_core::Field>; 4],
+    ) -> (ColourField, Vec<Vec<u8>>) {
+        let mut p = SurfaceColour.schema().default_params();
+        for (k, v) in set {
+            p.insert((*k).into(), v.clone());
+        }
+        let mut inputs = vec![Some(Value::Height(Arc::new(h.clone())))];
+        inputs.extend(masks.map(|m| m.map(|f| Value::Mask(Arc::new(f.clone())))));
+        let out = cook(&SurfaceColour, h.w, h.extent, &inputs, &p);
+        let Value::Colour(c) = &out[0] else {
+            panic!("colour")
+        };
+        ((**c).clone(), surface_layers_for_node(h, &p, masks))
+    }
+
+    fn en(s: &str) -> tir_core::ParamValue {
+        tir_core::ParamValue::Enum(s.into())
+    }
+
+    #[test]
+    fn ground_colour_follows_altitude_in_metres_not_the_maps_height_range() {
+        // Flat ground at 200 m; one far corner rises to 300 m on one map and 3000 m on the
+        // other. Away from the corner the colour is the same: the high map does not turn ochre.
+        let e = tir_core::Extent::square(4000.0);
+        let map = |top: f32| {
+            tir_core::Field::from_fn(
+                48,
+                48,
+                e,
+                move |x, y| if x > 44 && y > 44 { top } else { 200.0 },
+            )
+        };
+        let set = [("biome", en("tundra"))];
+        let (low, _) = paint_with(&map(300.0), &set, [None; 4]);
+        let (high, _) = paint_with(&map(3000.0), &set, [None; 4]);
+        for i in [5 * 48 + 5, 20 * 48 + 30, 30 * 48 + 10] {
+            assert_eq!(low.data[i], high.data[i], "pixel {i}");
+        }
+        // Above the tree line the same flat ground is upland, not the lowland colour.
+        let flat = |m: f32| tir_core::Field::from_fn(16, 16, e, move |_, _| m);
+        let set = [
+            ("biome", en("temperate")),
+            ("fields", tir_core::ParamValue::Bool(false)),
+            ("forest", tir_core::ParamValue::Float(0.0)),
+            ("tree_line", tir_core::ParamValue::Float(1000.0)),
+        ];
+        let (lo, _) = paint_with(&flat(200.0), &set, [None; 4]);
+        let (hi, _) = paint_with(&flat(1800.0), &set, [None; 4]);
+        let (a, b) = (lo.data[8 * 16 + 8], hi.data[8 * 16 + 8]);
+        assert!(
+            b[0] / b[1] > a[0] / a[1] + 0.1,
+            "upland is browner: {a:?} {b:?}"
+        );
+    }
+
+    #[test]
+    fn rainforest_slopes_stay_wooded_where_alpine_ones_above_the_tree_line_are_rock() {
+        // A 42° face.
+        let e = tir_core::Extent::square(1000.0);
+        let rise = 42f32.to_radians().tan() * 1000.0 / 32.0;
+        let face =
+            |base: f32| tir_core::Field::from_fn(32, 32, e, move |x, _| base + x as f32 * rise);
+        let rock = |l: &[Vec<u8>]| {
+            let r = &l[layer("Rock")];
+            r.iter().map(|&v| f32::from(v)).sum::<f32>() / r.len() as f32 / 255.0
+        };
+        let (c, tropical) = paint_with(&face(200.0), &[("biome", en("tropical"))], [None; 4]);
+        let (_, alpine) = paint_with(
+            &face(2600.0),
+            &[
+                ("biome", en("alpine")),
+                ("tree_line", tir_core::ParamValue::Float(1800.0)),
+            ],
+            [None; 4],
+        );
+        assert!(rock(&tropical) < 0.1, "tropical rock {}", rock(&tropical));
+        let bare = |l: &[Vec<u8>]| rock(l) + f32::from(l[layer("Scree")][16 * 32 + 16]) / 255.0;
+        assert!(
+            bare(&alpine) > 0.6,
+            "alpine rock and scree {}",
+            bare(&alpine)
+        );
+        // The canopy is green and dark, and varies from crown to crown.
+        let px = &c.data[16 * 32..17 * 32];
+        assert!(
+            px.iter().all(|p| p[1] > p[0] && p[1] > p[2] && p[1] < 0.2),
+            "{:?}",
+            px[5]
+        );
+        let spread = px.iter().map(|p| p[1]).fold(0.0f32, f32::max)
+            - px.iter().map(|p| p[1]).fold(1.0f32, f32::min);
+        assert!(spread > 0.005, "canopy texture {spread}");
+    }
+
+    #[test]
+    fn fields_are_crisp_parcels_on_low_flat_temperate_ground_and_never_alpine() {
+        let e = tir_core::Extent::square(4000.0);
+        // About 10 m cells, as a render: hedges are a cell wide.
+        let flat = tir_core::Field::from_fn(384, 384, e, |_, _| 100.0);
+        let off = [("fields", tir_core::ParamValue::Bool(false))];
+        let (plain, _) = paint_with(&flat, &off, [None; 4]);
+        let (farmed, _) = paint_with(&flat, &[], [None; 4]);
+        assert_ne!(plain.data, farmed.data);
+        // Parcels are flat colour inside: most neighbours along a row match closely.
+        let row = &farmed.data[192 * 384..193 * 384];
+        let same = row
+            .windows(2)
+            .filter(|w| (0..3).all(|k| (w[0][k] - w[1][k]).abs() < 0.02))
+            .count();
+        assert!(same > 300, "{same} of 383 neighbours match");
+        // And there are several different crops along it.
+        let mut greens: Vec<i32> = row.iter().map(|p| (p[1] * 200.0) as i32).collect();
+        greens.dedup();
+        assert!(greens.len() > 4);
+        let alpine = |f: bool| {
+            paint_with(
+                &flat,
+                &[
+                    ("biome", en("alpine")),
+                    ("fields", tir_core::ParamValue::Bool(f)),
+                ],
+                [None; 4],
+            )
+            .0
+        };
+        assert_eq!(alpine(true).data, alpine(false).data);
+    }
+
+    #[test]
+    fn the_beach_is_a_strip_metres_wide_along_the_open_sea_and_not_round_lakes() {
+        // 2 km square: the sea along the left edge, a flat plain 1 m above it, and an inland
+        // lake in the middle at the same level as the sea.
+        let e = tir_core::Extent::square(2000.0);
+        let h = tir_core::Field::from_fn(100, 100, e, |x, y| {
+            let lake = (x as i32 - 60).pow(2) + (y as i32 - 50).pow(2) < 64;
+            if x < 10 || lake { -2.0 } else { 1.0 }
+        });
+        let set = [
+            ("sea", tir_core::ParamValue::Bool(true)),
+            ("sea_level", tir_core::ParamValue::Float(0.0)),
+            ("beach_width", tir_core::ParamValue::Float(60.0)),
+            ("fields", tir_core::ParamValue::Bool(false)),
+        ];
+        let (_, l) = paint_with(&h, &set, [None; 4]);
+        let sand = |x: usize, y: usize| l[layer("Sand")][y * 100 + x];
+        // 20 m cells: the first cells inland are beach, 200 m inland is not.
+        assert!(sand(11, 20) > 200, "{}", sand(11, 20));
+        assert!(sand(20, 20) < 20, "{}", sand(20, 20));
+        // Next to the lake: no beach.
+        assert!(sand(60, 59) < 20, "{}", sand(60, 59));
+    }
+
+    #[test]
+    fn snow_leaves_steep_faces_bare_and_gathers_in_couloirs() {
+        let e = tir_core::Extent::square(1000.0);
+        let snow_at = |h: &tir_core::Field, x: usize, y: usize| {
+            let l = surface_layers(
+                h,
+                "alpine",
+                Some(2000.0),
+                None,
+                None,
+                None,
+                None,
+                7,
+                0.0,
+                None,
+            );
+            l[layer("Snow")][y * h.w as usize + x]
+        };
+        // A 50° face well above the line sheds its snow.
+        let rise = 50f32.to_radians().tan() * 1000.0 / 64.0;
+        let steep = tir_core::Field::from_fn(64, 64, e, |x, _| 2600.0 + x as f32 * rise);
+        assert!(snow_at(&steep, 32, 32) < 30);
+        // A 25° face 30 m below the line: a gully cut into it holds snow, the face does not.
+        let rise = 25f32.to_radians().tan() * 1000.0 / 64.0;
+        let face = tir_core::Field::from_fn(64, 64, e, |x, y| {
+            let gully = (-((y as f32 - 32.0) / 3.0).powi(2)).exp() * 25.0;
+            1970.0 + (x as f32 - 32.0) * rise - gully
+        });
+        assert!(
+            snow_at(&face, 32, 32) > 200,
+            "gully {}",
+            snow_at(&face, 32, 32)
+        );
+        assert!(
+            snow_at(&face, 32, 10) < 30,
+            "face {}",
+            snow_at(&face, 32, 10)
+        );
+    }
+
+    #[test]
+    fn rock_types_tint_cliffs_and_sand_hue_turns_the_sand() {
+        let e = tir_core::Extent::square(1000.0);
+        let cliff = tir_core::Field::from_fn(32, 32, e, |x, _| x as f32 * 60.0);
+        let lum = |rock: &str| {
+            let (c, _) = paint_with(&cliff, &[("rock", en(rock))], [None; 4]);
+            let p = c.data[16 * 32 + 16];
+            p[0] + p[1] + p[2]
+        };
+        assert!(lum("chalk") > 2.0 * lum("granite"));
+        assert!(lum("granite") > 1.5 * lum("basalt"));
+        let (c, _) = paint_with(&cliff, &[("rock", en("sandstone"))], [None; 4]);
+        let p = c.data[16 * 32 + 16];
+        assert!(p[0] > 1.5 * p[2], "sandstone is red: {p:?}");
+        // Sand hue: redder below zero, yellower above.
+        let warm = [0.84, 0.50, 0.25];
+        let (r, y) = (turn_hue(warm, -15.0), turn_hue(warm, 15.0));
+        assert!(r[1] < warm[1] && y[1] > warm[1], "{r:?} {y:?}");
+        assert_eq!(turn_hue(warm, 0.0), warm);
+        let back = turn_hue(turn_hue(warm, 30.0), -30.0);
+        assert!((0..3).all(|k| (back[k] - warm[k]).abs() < 1e-5));
+    }
+
+    #[test]
+    fn projects_saved_before_the_new_settings_load_with_the_defaults() {
+        use tir_core::ParamValue::Float;
+        let s = SurfaceColour.schema();
+        let mut old = Params::new();
+        old.insert("biome".into(), en("alpine"));
+        old.insert("snow_line".into(), Float(2400.0));
+        let n = s.normalise_params(&old);
+        assert_eq!(n["tree_line"].as_f32(), TREE_LINE_DEFAULT_M);
+        assert_eq!(n["beach_width"].as_f32(), BEACH_DEFAULT_M);
+        assert!(n["fields"].as_bool());
+        assert_eq!(p_str(&n, "rock"), "biome");
+        assert_eq!(p_str(&n, "biome"), "alpine");
+    }
+
     #[test]
     fn ramp_interpolates() {
         let s = palette("greyscale");
@@ -564,127 +798,471 @@ mod tests {
 
 /// Biome palette for `surface_colour`: sRGB colours converted to linear once.
 struct Palette {
-    low: [f32; 3],
-    mid: [f32; 3],
-    scree: [f32; 3],
-    rock: [f32; 3],
-    dark: [f32; 3],
+    /// Ground below the tree line (grass, meadow, sand plain, tundra sedge).
+    ground: [f32; 3],
+    /// Damp hollows, valley floors and lake fringes.
+    lush: [f32; 3],
+    /// Second ground colour laid in patches (dry grass, heather, bracken), and its share.
+    patch: [f32; 3],
+    patch_share: f32,
+    /// Just above the tree line (alpine meadow, heath), and the stony soil higher up.
+    upland: [f32; 3],
+    bare: [f32; 3],
+    /// Canopy: broadleaf, conifer (near the tree line) and the shadowed crowns.
+    forest: [f32; 3],
+    conifer: [f32; 3],
+    forest_dark: [f32; 3],
+    /// Share of the ground below the tree line that is wooded (0 none, 1 all).
+    forest_cover: f32,
+    /// Slope (radians) above which trees thin out.
+    forest_slope: f32,
+    rock: RockColours,
     wet: [f32; 3],
     snow_share: f32,
-    /// Share of the height span over which the low (vegetated/soil) colour fades to the upland colour.
-    veg: (f32, f32),
-    /// Slope (radians) where scree starts and where bare rock starts.
+    /// Slope (radians) where scree starts and where bare rock starts, above the tree line.
+    /// Below it roots hold soil on steeper ground (see `ROOTS_HOLD`).
     scree_at: f32,
     rock_at: f32,
-    /// Patchwork of fields and woods on the lowlands.
+    /// Fields and hedgerows on low, gentle ground.
     fields: bool,
     /// Loose sand (dunes and beaches), and the darker, redder sand of slip faces and troughs.
     sand: [f32; 3],
     sand_shade: [f32; 3],
 }
 
+/// Bare rock, its gullies (dark), its ribs (pale) and its scree, linear.
+#[derive(Clone, Copy)]
+struct RockColours {
+    rock: [f32; 3],
+    dark: [f32; 3],
+    pale: [f32; 3],
+    scree: [f32; 3],
+}
+
+impl RockColours {
+    fn srgb(rock: [f32; 3], dark: [f32; 3], pale: [f32; 3], scree: [f32; 3]) -> Self {
+        RockColours {
+            rock: lin(rock),
+            dark: lin(dark),
+            pale: lin(pale),
+            scree: lin(scree),
+        }
+    }
+}
+
+/// How much steeper vegetated ground below the tree line stays covered than open ground above
+/// it (radians, about 6°).
+const ROOTS_HOLD: f32 = 0.10;
+
+/// Rock colours by rock type (the Surface Colour node's Rock setting); `None` for the biome's own.
+fn rock_type(name: &str) -> Option<RockColours> {
+    Some(match name {
+        "granite" => RockColours::srgb(
+            [0.30, 0.30, 0.30],
+            [0.15, 0.15, 0.16],
+            [0.40, 0.40, 0.39],
+            [0.36, 0.36, 0.35],
+        ),
+        "limestone" => RockColours::srgb(
+            [0.50, 0.49, 0.45],
+            [0.28, 0.27, 0.25],
+            [0.60, 0.59, 0.55],
+            [0.54, 0.53, 0.49],
+        ),
+        "chalk" => RockColours::srgb(
+            [0.86, 0.85, 0.80],
+            [0.62, 0.61, 0.57],
+            [0.94, 0.93, 0.90],
+            [0.82, 0.80, 0.75],
+        ),
+        "basalt" => RockColours::srgb(
+            [0.18, 0.17, 0.17],
+            [0.08, 0.08, 0.08],
+            [0.30, 0.29, 0.28],
+            [0.23, 0.22, 0.21],
+        ),
+        "sandstone" => RockColours::srgb(
+            [0.66, 0.38, 0.24],
+            [0.40, 0.20, 0.13],
+            [0.80, 0.56, 0.38],
+            [0.70, 0.48, 0.32],
+        ),
+        // Desert varnish: dark brown-black skins on dry rock.
+        "varnished" => RockColours::srgb(
+            [0.27, 0.20, 0.16],
+            [0.13, 0.09, 0.07],
+            [0.42, 0.32, 0.24],
+            [0.40, 0.30, 0.22],
+        ),
+        _ => return None,
+    })
+}
+
+/// The Surface Colour node's Rock options.
+const ROCK_TYPES: [&str; 7] = [
+    "biome",
+    "granite",
+    "limestone",
+    "chalk",
+    "basalt",
+    "sandstone",
+    "varnished",
+];
+
+/// The Surface Colour node's Biome options. New biomes go at the end (saved by name).
+const BIOMES: [&str; 12] = [
+    "temperate",
+    "alpine",
+    "desert",
+    "volcanic",
+    "arctic",
+    "barren",
+    "coastal",
+    "tundra",
+    "moorland",
+    "tropical",
+    "wetland",
+    "red_desert",
+];
+
 fn lin(c: [f32; 3]) -> [f32; 3] {
     [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2)]
 }
 
-fn biome_palette(name: &str) -> Palette {
-    let (low, mid, scree, rock, dark, wet, snow_share) = match name {
+/// Turns an sRGB colour's hue by `deg` degrees, keeping its lightness and saturation.
+fn turn_hue(c: [f32; 3], deg: f32) -> [f32; 3] {
+    if deg == 0.0 {
+        return c;
+    }
+    let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    let d = mx - mn;
+    if d < 1e-6 {
+        return c;
+    }
+    let h = if mx == c[0] {
+        ((c[1] - c[2]) / d).rem_euclid(6.0)
+    } else if mx == c[1] {
+        (c[2] - c[0]) / d + 2.0
+    } else {
+        (c[0] - c[1]) / d + 4.0
+    };
+    let h = (h * 60.0 + deg).rem_euclid(360.0) / 60.0;
+    let x = d * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (d, x, 0.0),
+        1 => (x, d, 0.0),
+        2 => (0.0, d, x),
+        3 => (0.0, x, d),
+        4 => (x, 0.0, d),
+        _ => (d, 0.0, x),
+    };
+    [r + mn, g + mn, b + mn]
+}
+
+/// The colours of one biome. Sand turns by `sand_hue_deg`; `rock` overrides the biome's rock.
+fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Palette {
+    // (ground, lush, patch, patch share, upland, bare)
+    type Ground = ([f32; 3], [f32; 3], [f32; 3], f32, [f32; 3], [f32; 3]);
+    let grey = RockColours::srgb(
+        [0.28, 0.27, 0.26],
+        [0.14, 0.14, 0.14],
+        [0.37, 0.36, 0.34],
+        [0.34, 0.33, 0.31],
+    );
+    let (ground, rock_own, wet, snow_share): (Ground, RockColours, [f32; 3], f32) = match name {
         "alpine" => (
-            [0.28, 0.37, 0.16],
-            [0.42, 0.38, 0.24],
-            [0.35, 0.32, 0.28],
-            [0.25, 0.23, 0.21],
-            [0.20, 0.19, 0.18],
+            (
+                [0.29, 0.38, 0.16],
+                [0.23, 0.35, 0.13],
+                [0.36, 0.39, 0.19],
+                0.3,
+                [0.44, 0.44, 0.26],
+                [0.46, 0.43, 0.38],
+            ),
+            grey,
             [0.25, 0.27, 0.22],
             0.74,
         ),
         "desert" => (
-            [0.72, 0.55, 0.36],
-            [0.66, 0.44, 0.27],
-            [0.58, 0.36, 0.22],
-            [0.52, 0.26, 0.15],
-            [0.30, 0.16, 0.11],
-            [0.42, 0.32, 0.22],
+            (
+                [0.76, 0.56, 0.36],
+                [0.62, 0.50, 0.34],
+                [0.68, 0.50, 0.33],
+                0.4,
+                [0.66, 0.47, 0.31],
+                [0.60, 0.43, 0.29],
+            ),
+            RockColours::srgb(
+                [0.56, 0.32, 0.19],
+                [0.30, 0.16, 0.11],
+                [0.70, 0.48, 0.32],
+                [0.62, 0.42, 0.27],
+            ),
+            [0.48, 0.38, 0.27],
+            2.0,
+        ),
+        "red_desert" => (
+            (
+                [0.72, 0.41, 0.23],
+                [0.60, 0.39, 0.25],
+                [0.64, 0.35, 0.20],
+                0.4,
+                [0.66, 0.37, 0.21],
+                [0.58, 0.33, 0.20],
+            ),
+            RockColours::srgb(
+                [0.55, 0.26, 0.15],
+                [0.28, 0.12, 0.08],
+                [0.70, 0.40, 0.25],
+                [0.62, 0.33, 0.19],
+            ),
+            [0.45, 0.30, 0.20],
             2.0,
         ),
         "volcanic" => (
-            [0.22, 0.32, 0.13],
-            [0.27, 0.22, 0.16],
-            [0.24, 0.17, 0.13],
-            [0.14, 0.12, 0.11],
-            [0.07, 0.06, 0.06],
+            (
+                [0.22, 0.32, 0.13],
+                [0.19, 0.31, 0.11],
+                [0.27, 0.30, 0.15],
+                0.3,
+                [0.27, 0.22, 0.16],
+                [0.22, 0.18, 0.15],
+            ),
+            RockColours::srgb(
+                [0.14, 0.12, 0.11],
+                [0.07, 0.06, 0.06],
+                [0.24, 0.21, 0.19],
+                [0.24, 0.17, 0.13],
+            ),
             [0.12, 0.11, 0.09],
             2.0,
         ),
         // Bare regolith: the Moon, Mars, ash plains. No soil, no vegetation, no snow.
         "barren" => (
-            [0.40, 0.38, 0.35],
-            [0.36, 0.34, 0.31],
-            [0.30, 0.28, 0.26],
-            [0.24, 0.22, 0.20],
-            [0.12, 0.11, 0.10],
+            (
+                [0.40, 0.38, 0.35],
+                [0.38, 0.36, 0.33],
+                [0.36, 0.34, 0.31],
+                0.4,
+                [0.38, 0.36, 0.33],
+                [0.36, 0.34, 0.31],
+            ),
+            RockColours::srgb(
+                [0.24, 0.22, 0.20],
+                [0.12, 0.11, 0.10],
+                [0.34, 0.32, 0.29],
+                [0.30, 0.28, 0.26],
+            ),
             [0.28, 0.26, 0.24],
             2.0,
         ),
         // Coastal dune grassland and heath: dull olive and straw, greener in damp slacks.
         "coastal" => (
-            [0.40, 0.41, 0.28],
-            [0.48, 0.46, 0.34],
-            [0.55, 0.52, 0.42],
-            ROCK_SRGB,
-            [0.19, 0.18, 0.17],
+            (
+                [0.40, 0.41, 0.28],
+                [0.24, 0.30, 0.17],
+                [0.48, 0.46, 0.34],
+                0.35,
+                [0.48, 0.46, 0.34],
+                [0.55, 0.52, 0.42],
+            ),
+            grey,
             [0.24, 0.30, 0.17],
             2.0,
         ),
         "arctic" => (
-            [0.55, 0.58, 0.60],
-            [0.45, 0.45, 0.44],
-            [0.40, 0.40, 0.40],
-            [0.28, 0.27, 0.27],
-            [0.15, 0.15, 0.16],
+            (
+                [0.55, 0.58, 0.60],
+                [0.45, 0.47, 0.48],
+                [0.47, 0.47, 0.46],
+                0.35,
+                [0.45, 0.45, 0.44],
+                [0.40, 0.40, 0.40],
+            ),
+            RockColours::srgb(
+                [0.30, 0.29, 0.29],
+                [0.15, 0.15, 0.16],
+                [0.44, 0.44, 0.44],
+                [0.40, 0.40, 0.40],
+            ),
             [0.22, 0.24, 0.26],
             0.15,
         ),
+        // Treeless sedge, moss and lichen: tan and brown, olive where wet.
+        "tundra" => (
+            (
+                [0.50, 0.45, 0.31],
+                [0.37, 0.38, 0.24],
+                [0.46, 0.40, 0.28],
+                0.45,
+                [0.54, 0.50, 0.38],
+                [0.52, 0.49, 0.43],
+            ),
+            grey,
+            [0.26, 0.27, 0.20],
+            0.8,
+        ),
+        // Heather, bracken and rough grass: tan, rust and purple-brown, olive in the wet.
+        "moorland" => (
+            (
+                [0.40, 0.37, 0.26],
+                [0.32, 0.36, 0.20],
+                [0.44, 0.31, 0.21],
+                0.4,
+                [0.36, 0.29, 0.26],
+                [0.42, 0.39, 0.34],
+            ),
+            grey,
+            [0.22, 0.24, 0.17],
+            0.85,
+        ),
+        // Deep, saturated green under unbroken canopy.
+        "tropical" => (
+            (
+                [0.17, 0.33, 0.10],
+                [0.12, 0.31, 0.08],
+                [0.21, 0.37, 0.10],
+                0.3,
+                [0.24, 0.35, 0.14],
+                [0.42, 0.37, 0.28],
+            ),
+            RockColours::srgb(
+                [0.32, 0.28, 0.24],
+                [0.16, 0.14, 0.11],
+                [0.42, 0.38, 0.32],
+                [0.37, 0.33, 0.27],
+            ),
+            [0.16, 0.20, 0.12],
+            2.0,
+        ),
+        // Saltmarsh, fen and reed bed: olive marsh grass, straw reeds, grey mud.
+        "wetland" => (
+            (
+                [0.36, 0.40, 0.24],
+                [0.28, 0.36, 0.20],
+                [0.52, 0.46, 0.31],
+                0.4,
+                [0.44, 0.42, 0.28],
+                [0.45, 0.42, 0.35],
+            ),
+            grey,
+            [0.27, 0.27, 0.23],
+            2.0,
+        ),
         _ => (
-            GRASS_SRGB,
-            [0.40, 0.41, 0.19],
-            [0.47, 0.44, 0.38],
-            ROCK_SRGB,
-            [0.19, 0.18, 0.17],
+            (
+                [0.26, 0.37, 0.14],
+                [0.20, 0.34, 0.11],
+                [0.38, 0.40, 0.20],
+                0.3,
+                [0.42, 0.43, 0.24],
+                [0.45, 0.41, 0.33],
+            ),
+            RockColours::srgb(
+                [0.30, 0.28, 0.26],
+                [0.15, 0.14, 0.13],
+                [0.39, 0.37, 0.34],
+                [0.36, 0.34, 0.31],
+            ),
             [0.18, 0.22, 0.14],
             2.0,
         ),
     };
+    // (broadleaf, conifer, shadowed crowns, cover, slope limit)
+    let (forest, conifer, forest_dark, forest_cover, forest_slope) = match name {
+        "alpine" => (
+            [0.14, 0.24, 0.10],
+            [0.08, 0.15, 0.08],
+            [0.04, 0.08, 0.04],
+            0.75,
+            0.72,
+        ),
+        "tropical" => (
+            [0.08, 0.24, 0.06],
+            [0.06, 0.19, 0.07],
+            [0.02, 0.10, 0.03],
+            1.0,
+            1.0,
+        ),
+        "volcanic" => (
+            [0.10, 0.22, 0.08],
+            [0.08, 0.17, 0.08],
+            [0.03, 0.09, 0.03],
+            0.4,
+            0.85,
+        ),
+        "coastal" => (
+            [0.14, 0.22, 0.10],
+            [0.10, 0.17, 0.09],
+            [0.04, 0.08, 0.04],
+            0.12,
+            0.6,
+        ),
+        "moorland" => (
+            [0.14, 0.22, 0.09],
+            [0.08, 0.15, 0.08],
+            [0.04, 0.08, 0.04],
+            0.04,
+            0.6,
+        ),
+        "wetland" => (
+            [0.16, 0.25, 0.10],
+            [0.10, 0.17, 0.08],
+            [0.05, 0.10, 0.04],
+            0.08,
+            0.5,
+        ),
+        "temperate" | "" => (
+            [0.15, 0.26, 0.09],
+            [0.09, 0.17, 0.08],
+            [0.05, 0.11, 0.04],
+            0.45,
+            0.8,
+        ),
+        // Deserts, ice, tundra and bare rock have no trees.
+        _ => ([0.0; 3], [0.0; 3], [0.0; 3], 0.0, 0.0),
+    };
     let (scree_at, rock_at) = match name {
-        // Volcanic flanks are vegetated at 30°: soil holds on ash.
+        // Soil holds on ash, and rainforest roots hold soil on very steep ground.
         "volcanic" => (0.68f32, 0.88f32),
+        "tropical" => (0.82, 0.95),
+        "temperate" | "moorland" => (0.58, 0.72),
+        "coastal" | "wetland" => (0.55, 0.70),
+        "alpine" => (0.50, 0.64),
+        "desert" | "red_desert" => (0.40, 0.55),
+        "arctic" | "tundra" => (0.45, 0.62),
         _ => (0.42, 0.60),
     };
-    let veg = match name {
-        "volcanic" => (0.25, 0.55),
-        "desert" => (0.1, 0.9),
-        _ => (0.15, 0.75),
-    };
-    // Desert sand is warm ochre, iron-stained; coastal and other sand pale quartz.
+    // Desert sand is warm, saturated, iron-stained ochre; coastal and other sand pale quartz;
+    // wetland "sand" is grey tidal mud.
     let (sand, sand_shade) = match name {
-        "desert" => ([0.86, 0.60, 0.35], [0.68, 0.40, 0.23]),
+        "desert" => ([0.84, 0.50, 0.25], [0.64, 0.34, 0.17]),
+        "red_desert" => ([0.78, 0.38, 0.18], [0.56, 0.24, 0.12]),
         "coastal" => ([0.66, 0.55, 0.37], [0.55, 0.45, 0.30]),
+        "wetland" => ([0.42, 0.39, 0.32], [0.33, 0.31, 0.26]),
         _ => (SAND_SRGB, [0.68, 0.60, 0.46]),
     };
+    let (g, lush, patch, patch_share, upland, bare) = ground;
     Palette {
-        veg,
-        scree_at,
-        rock_at,
-        fields: matches!(name, "temperate" | "alpine"),
-        sand: lin(sand),
-        sand_shade: lin(sand_shade),
-        low: lin(low),
-        mid: lin(mid),
-        scree: lin(scree),
-        rock: lin(rock),
-        dark: lin(dark),
+        ground: lin(g),
+        lush: lin(lush),
+        patch: lin(patch),
+        patch_share,
+        upland: lin(upland),
+        bare: lin(bare),
+        forest: lin(forest),
+        conifer: lin(conifer),
+        forest_dark: lin(forest_dark),
+        forest_cover,
+        forest_slope,
+        rock: rock.unwrap_or(rock_own),
         wet: lin(wet),
         snow_share,
+        scree_at,
+        rock_at,
+        fields: matches!(name, "temperate"),
+        sand: lin(turn_hue(sand, sand_hue_deg)),
+        sand_shade: lin(turn_hue(sand_shade, sand_hue_deg)),
     }
 }
 
@@ -697,9 +1275,13 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     ]
 }
 
-/// Distance at which `snow_cover` compares the ground around a cell with the cell, to find
-/// hollows that hold snow and crests the wind scours (metres).
-const SNOW_HOLLOW_M: f32 = 60.0;
+fn scale3(c: [f32; 3], f: f32) -> [f32; 3] {
+    [c[0] * f, c[1] * f, c[2] * f]
+}
+
+/// Scale (metres) over which the surface model compares the ground around a cell with the
+/// cell itself, to find hollows (gullies, couloirs, cirques) and crests (ribs, ridges).
+const HOLLOW_M: f32 = 40.0;
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
@@ -707,7 +1289,7 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 
 /// Paint layers of the surface model, as Unreal paint-layer (weightmap) names. Every pixel's
-/// weights over these layers sum to 1.
+/// weights over these layers sum to 1. Forest and fields paint into Grass.
 pub const SURFACE_LAYERS: [&str; 7] =
     ["Grass", "Soil", "Scree", "Rock", "Riverbed", "Snow", "Sand"];
 /// Preview colours (sRGB) of the four layers Surface Colour and Splat Mixer both paint, so the
@@ -724,6 +1306,16 @@ const RIVERBED: usize = 4;
 const SNOW: usize = 5;
 const SAND: usize = 6;
 
+/// Crops of a field parcel (sRGB) and how often each comes up; the rest are woods.
+const CROPS: [([f32; 3], f32); 6] = [
+    ([0.30, 0.40, 0.17], 0.34), // pasture
+    ([0.25, 0.36, 0.14], 0.20), // lush pasture
+    ([0.42, 0.44, 0.24], 0.10), // hay
+    ([0.55, 0.50, 0.36], 0.09), // stubble
+    ([0.40, 0.33, 0.25], 0.08), // ploughed
+    ([0.60, 0.55, 0.32], 0.05), // ripe grain
+];
+
 /// What the surface model does at a pixel: pull the surface `t` of the way towards a layer's
 /// colour, or shade it. The colour brush mixes colours; the weight brush tracks how much of
 /// each layer is showing, so paint layers and colours come from one model.
@@ -739,11 +1331,11 @@ impl Brush for ColourBrush {
         self.0 = mix3(self.0, colour, t);
     }
     fn shade(&mut self, f: f32) {
-        self.0 = [self.0[0] * f, self.0[1] * f, self.0[2] * f];
+        self.0 = scale3(self.0, f);
     }
 }
 
-/// Starts as all Grass (the colour brush starts at the low colour).
+/// Starts as all Grass (the colour brush starts at the ground colour).
 struct WeightBrush([f32; SURFACE_LAYERS.len()]);
 
 impl Brush for WeightBrush {
@@ -757,23 +1349,93 @@ impl Brush for WeightBrush {
     fn shade(&mut self, _f: f32) {}
 }
 
-/// The slope / height / wetness surface model, set up once per field.
+/// The Surface Colour settings beyond the biome, snow and sea.
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceLook<'a> {
+    /// Height above which no trees grow (metres).
+    pub tree_line_m: f32,
+    /// Forest cover as a factor of the biome's own (0..2).
+    pub forest: f32,
+    /// Fields and hedgerows where the biome farms.
+    pub fields: bool,
+    /// One of `ROCK_TYPES`; "biome" keeps the biome's rock.
+    pub rock: &'a str,
+    /// Turns the sand's hue (degrees; negative redder, positive yellower).
+    pub sand_hue_deg: f32,
+    /// How far the sandy shore reaches inland from the sea (metres).
+    pub beach_m: f32,
+}
+
+impl Default for SurfaceLook<'_> {
+    fn default() -> Self {
+        SurfaceLook {
+            tree_line_m: TREE_LINE_DEFAULT_M,
+            forest: 1.0,
+            fields: true,
+            rock: "biome",
+            sand_hue_deg: 0.0,
+            beach_m: BEACH_DEFAULT_M,
+        }
+    }
+}
+
+const TREE_LINE_DEFAULT_M: f32 = 2000.0;
+const BEACH_DEFAULT_M: f32 = 60.0;
+
+/// The slope / altitude / wetness surface model, set up once per field.
 struct SurfaceModel<'a> {
     height: &'a tir_core::Field,
     pal: Palette,
-    sand: [f32; 3],
     wet_sand: [f32; 3],
     snow: [f32; 3],
-    span: f32,
-    lo: f32,
     snow_line: f32,
+    tree_line: f32,
+    forest: f32,
+    fields: bool,
+    beach_m: f32,
+    mpp: f32,
     flow: Option<tir_core::Field>,
+    /// How far the ground around lies above each cell, over `HOLLOW_M` (metres; + hollow).
+    hollow: tir_core::Field,
+    /// Distance from each cell to the open sea (water joined to the map edge), in metres.
+    sea_dist: Option<Vec<f32>>,
     deposit: Option<&'a tir_core::Field>,
     wear: Option<&'a tir_core::Field>,
     bare_sand: Option<&'a tir_core::Field>,
     seed: u32,
     variation: f32,
     sea_level_m: Option<f32>,
+}
+
+/// Cells at or below `sea` that join the map edge through other such cells: the open sea, not
+/// lakes or pans inland.
+fn open_sea(height: &tir_core::Field, sea: f32) -> Vec<bool> {
+    let (w, h) = (height.w as usize, height.h as usize);
+    let mut sea_cells = vec![false; w * h];
+    let mut stack: Vec<usize> = (0..w * h)
+        .filter(|&i| {
+            let (x, y) = (i % w, i / w);
+            (x == 0 || y == 0 || x == w - 1 || y == h - 1) && height.data[i] <= sea
+        })
+        .collect();
+    for &i in &stack {
+        sea_cells[i] = true;
+    }
+    while let Some(i) = stack.pop() {
+        let (x, y) = ((i % w) as i64, (i / w) as i64);
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                continue;
+            }
+            let j = ny as usize * w + nx as usize;
+            if !sea_cells[j] && height.data[j] <= sea {
+                sea_cells[j] = true;
+                stack.push(j);
+            }
+        }
+    }
+    sea_cells
 }
 
 impl<'a> SurfaceModel<'a> {
@@ -789,17 +1451,16 @@ impl<'a> SurfaceModel<'a> {
         seed: u32,
         variation: f32,
         sea_level_m: Option<f32>,
+        look: &SurfaceLook,
     ) -> Self {
-        let pal = biome_palette(biome);
-        let sand = pal.sand;
+        let pal = biome_palette(biome, rock_type(look.rock), look.sand_hue_deg);
         let (lo, hi) = height.min_max();
-        // Height bands are measured from the shore when there is a sea: the sea floor is not land.
+        // With no snow line given, the biome's share of the land's height range.
         let lo = sea_level_m.map_or(lo, |s| lo.max(s).min(hi));
-        let span = (hi - lo).max(1.0);
         let snow_line = snow_line_m.unwrap_or(if pal.snow_share > 1.0 {
             1e9
         } else {
-            lo + span * pal.snow_share
+            lo + (hi - lo).max(1.0) * pal.snow_share
         });
         // Flow is a thin line per cell; a 3×3 mean keeps channels continuous at preview resolution.
         let flow = flow.map(|m| {
@@ -813,16 +1474,32 @@ impl<'a> SurfaceModel<'a> {
                 sum / 9.0
             })
         });
+        let mpp = height.extent.metres_per_px(height.w).max(1e-6);
+        let blurred = crate::util::gaussian_blur(height, HOLLOW_M / mpp);
+        let hollow = tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+            (blurred.get(x, y) - height.get(x, y)).clamp(-60.0, 60.0)
+        });
+        let sea_dist = sea_level_m.map(|sea| {
+            let inside = open_sea(height, sea);
+            crate::geology::distance_to(&inside, height.w as usize, height.h as usize)
+                .into_iter()
+                .map(|d| d * mpp)
+                .collect()
+        });
         SurfaceModel {
             height,
+            wet_sand: mix3(pal.sand_shade, lin([0.40, 0.36, 0.30]), 0.5),
             pal,
-            sand,
-            wet_sand: lin([0.52, 0.44, 0.33]),
             snow: lin(SNOW_SRGB),
-            span,
-            lo,
             snow_line,
+            tree_line: look.tree_line_m,
+            forest: look.forest.clamp(0.0, 2.0),
+            fields: look.fields,
+            beach_m: look.beach_m.max(0.0),
+            mpp,
             flow,
+            hollow,
+            sea_dist,
             deposit,
             wear,
             bare_sand,
@@ -832,40 +1509,132 @@ impl<'a> SurfaceModel<'a> {
         }
     }
 
-    /// How much snow lies at a pixel (0..1). The line drops on shaded (north-facing, towards −y)
-    /// faces and in hollows such as cirques, rises a little on sunny faces and crests, and is
-    /// broken into patches below it by noise in world coordinates. The edge itself is a narrow
-    /// band, so snow ends crisply instead of fading out like haze. Steep rock sheds it, less so
-    /// well above the line.
-    fn snow_cover(&self, x: u32, y: u32, hm: f32, slope: f32, p: [f32; 2]) -> f32 {
+    /// Downhill-facing gradient at a pixel (rise per metre along x and y).
+    fn gradient(&self, x: u32, y: u32) -> [f32; 2] {
         let height = self.height;
-        let mpp = height.extent.metres_per_px(height.w).max(1e-6);
         let (xi, yi) = (x as i64, y as i64);
         let at = |dx: i64, dy: i64| height.get_clamped(xi + dx, yi + dy);
-        let gx = (at(1, 0) - at(-1, 0)) / (2.0 * mpp);
-        let gy = (at(0, 1) - at(0, -1)) / (2.0 * mpp);
-        // About sin(slope) on a face turned north, minus that on one turned south.
-        let north = gy / (1.0 + gx * gx + gy * gy).sqrt();
-        // Hollow (+) or crest (−): how far the ground around lies above the cell, in metres.
-        let k = (SNOW_HOLLOW_M / mpp).round().max(1.0) as i64;
-        let hollow = ((at(k, 0) + at(-k, 0) + at(0, k) + at(0, -k)) * 0.25 - hm).clamp(-30.0, 30.0);
-        let seed = self.seed ^ 0x5e0;
-        let patches = (crate::noise::gradient(p[0] / 700.0, p[1] / 700.0, seed) * 0.5
-            + crate::noise::gradient(p[0] / 180.0, p[1] / 180.0, seed ^ 0x51) * 0.3
-            + crate::noise::gradient(p[0] / 45.0, p[1] / 45.0, seed ^ 0x52) * 0.2)
-            * 0.5
-            + 0.5;
-        let v = self.variation;
-        let line = self.snow_line - north.max(0.0) * 300.0 + (-north).max(0.0) * 60.0
-            - hollow * if hollow > 0.0 { 4.0 } else { 2.0 }
-            + v * (40.0 - 220.0 * patches.clamp(0.0, 1.0));
-        let lies = smoothstep(line - 6.0, line + 6.0, hm);
-        let steepest = 0.62 + 0.15 * smoothstep(0.0, 500.0, hm - line);
-        let fine = crate::noise::gradient(p[0] / 25.0, p[1] / 25.0, seed ^ 0x53) * 0.06 * v;
-        lies * (1.0 - smoothstep(steepest, steepest + 0.1, slope + fine))
+        [
+            (at(1, 0) - at(-1, 0)) / (2.0 * self.mpp),
+            (at(0, 1) - at(0, -1)) / (2.0 * self.mpp),
+        ]
     }
 
-    /// One pixel, in painting order. `b` starts at the low (Grass) colour.
+    /// How much snow lies at a pixel (0..1). The line drops on shaded (north-facing, towards −y)
+    /// faces, in hollows such as couloirs and cirques and in gullies where avalanches gather
+    /// snow, and rises on sunny faces and on ribs the wind scours. Only fine noise breaks the
+    /// edge, so the pattern follows the ground. Ground steeper than about 40° sheds snow,
+    /// couloirs a little less.
+    #[allow(clippy::too_many_arguments)]
+    fn snow_cover(
+        &self,
+        hm: f32,
+        slope: f32,
+        p: [f32; 2],
+        grad: [f32; 2],
+        hollow: f32,
+        fl: f32,
+    ) -> f32 {
+        let [gx, gy] = grad;
+        // About sin(slope) on a face turned north, minus that on one turned south.
+        let north = gy / (1.0 + gx * gx + gy * gy).sqrt();
+        let hollow = hollow.clamp(-30.0, 30.0);
+        let gully = smoothstep(0.3, 0.75, fl);
+        let seed = self.seed ^ 0x5e0;
+        let v = self.variation;
+        let ragged = (crate::noise::gradient(p[0] / 140.0, p[1] / 140.0, seed) * 30.0
+            + crate::noise::gradient(p[0] / 35.0, p[1] / 35.0, seed ^ 0x51) * 12.0)
+            * v;
+        let line = self.snow_line - north.max(0.0) * 300.0 + (-north).max(0.0) * 80.0
+            - hollow * if hollow > 0.0 { 9.0 } else { 3.0 }
+            - gully * 150.0
+            + ragged;
+        let lies = smoothstep(line - 6.0, line + 6.0, hm);
+        let couloir = smoothstep(2.0, 12.0, hollow).max(gully);
+        let steepest = 0.66 + 0.06 * smoothstep(0.0, 600.0, hm - line) + 0.08 * couloir;
+        let fine = crate::noise::gradient(p[0] / 25.0, p[1] / 25.0, seed ^ 0x53) * 0.04 * v;
+        lies * (1.0 - smoothstep(steepest, steepest + 0.08, slope + fine))
+    }
+
+    /// Field parcel at a world point: (how farmed, crop colour, hedge strength, woods).
+    /// Parcels are rectangles in rows, turned per farm block, about 140–480 m across. A parcel
+    /// is farmed when the ground at its middle is low, gentle and dry, so whole parcels switch.
+    fn parcel(&self, p: [f32; 2]) -> (f32, [f32; 3], f32, bool) {
+        use tir_core::hash::hash2;
+        let seed = self.seed ^ 0xf1e1d;
+        const BLOCK_M: f32 = 1800.0;
+        let (bid, _) = crate::noise::cell_id(p[0] / BLOCK_M, p[1] / BLOCK_M, seed, 0.8);
+        let (f1, f2) = crate::noise::cells(p[0] / BLOCK_M, p[1] / BLOCK_M, seed, 0.8);
+        let theta = bid * std::f32::consts::PI;
+        let (s, c) = theta.sin_cos();
+        let (u, v) = (p[0] * c + p[1] * s, -p[0] * s + p[1] * c);
+        let block = (bid * 65536.0) as i32;
+        let row_h = 140.0 + 180.0 * hash2(block, 7, seed);
+        let r = (v / row_h).floor();
+        let rv = v - r * row_h;
+        let ri = r as i32;
+        let col_w = 160.0 + 320.0 * hash2(ri, block, seed ^ 0x3);
+        let off = hash2(ri, block, seed ^ 0x5) * col_w;
+        let k = ((u + off) / col_w).floor();
+        let cu = u + off - k * col_w;
+        let id = hash2(k as i32, ri ^ block.wrapping_mul(31), seed ^ 0x9);
+        // Middle of the parcel, back in world coordinates, and the ground there.
+        let (mu, mv) = (k * col_w - off + col_w * 0.5, r * row_h + row_h * 0.5);
+        let mid = [mu * c - mv * s, mu * s + mv * c];
+        let e = self.height.extent;
+        let (w, h) = (self.height.w, self.height.h);
+        let px = ((mid[0] - e.origin_m[0]) / e.size_m[0] * w as f32 - 0.5).round() as i64;
+        let py = ((mid[1] - e.origin_m[1]) / e.size_m[1] * h as f32 - 0.5).round() as i64;
+        let (cx, cy) = (
+            px.clamp(0, w as i64 - 1) as u32,
+            py.clamp(0, h as i64 - 1) as u32,
+        );
+        let mh = self.height.get(cx, cy);
+        let ms = self.height.slope_deg(cx, cy).to_radians();
+        let mfl = self.flow.as_ref().map_or(0.0, |f| f.get(cx, cy));
+        let farm_top = (self.tree_line - 600.0).min(1500.0);
+        let above_sea = self.sea_level_m.is_none_or(|s| mh > s + 1.5);
+        // Not on crests: farms keep to the lower, sheltered ground.
+        let crest = self.hollow.get(cx, cy) < -4.0;
+        let farmed = f32::from(ms < 0.13 && mh < farm_top && mfl < 0.45 && above_sea && !crest);
+        // Edges in metres: within the parcel, and the farm block's own border.
+        let edge = rv
+            .min(row_h - rv)
+            .min(cu)
+            .min(col_w - cu)
+            .min((f2 - f1) * BLOCK_M * 0.5);
+        let hedge = 1.0 - smoothstep(0.5 * self.mpp, 1.3 * self.mpp, edge);
+        // Pick a crop by its share; what is left over is woods.
+        let mut acc = 0.0;
+        for (crop, share) in CROPS {
+            acc += share;
+            if id < acc {
+                let tone = 0.95 + 0.1 * hash2(k as i32, ri, seed ^ 0x11);
+                return (farmed, scale3(lin(crop), tone), hedge, false);
+            }
+        }
+        (farmed, [0.0; 3], hedge, true)
+    }
+
+    /// The canopy colour at a point: conifers near the tree line, broadleaf lower, with crowns
+    /// and clumps of crowns in and out of shadow.
+    fn canopy(&self, p: [f32; 2], above: f32) -> [f32; 3] {
+        let seed = self.seed ^ 0xca70;
+        let pal = &self.pal;
+        let crowns = crate::noise::gradient(p[0] / 11.0, p[1] / 11.0, seed) * 0.5 + 0.5;
+        let clumps = crate::noise::gradient(p[0] / 60.0, p[1] / 60.0, seed ^ 0x1) * 0.5 + 0.5;
+        let stands = crate::noise::gradient(p[0] / 400.0, p[1] / 400.0, seed ^ 0x2) * 0.5 + 0.5;
+        let conifer = smoothstep(-800.0, -200.0, above).max(smoothstep(0.65, 0.8, stands) * 0.6);
+        let base = mix3(pal.forest, pal.conifer, conifer);
+        let shadow = (crowns * 0.55 + clumps * 0.45 - 0.3).clamp(0.0, 1.0);
+        mix3(
+            base,
+            pal.forest_dark,
+            shadow * 0.7 * self.variation.min(1.5),
+        )
+    }
+
+    /// One pixel, in painting order. `b` starts at the ground (Grass) colour.
     fn paint<B: Brush>(&self, x: u32, y: u32, b: &mut B) {
         let (pal, seed, variation) = (&self.pal, self.seed, self.variation);
         let height = self.height;
@@ -873,7 +1642,8 @@ impl<'a> SurfaceModel<'a> {
         let p = height.extent.world_at(x, y, w, h);
         let hm = height.get(x, y);
         let slope = height.slope_deg(x, y).to_radians();
-        let t = (hm - self.lo) / self.span;
+        let grad = self.gradient(x, y);
+        let hollow = self.hollow.get(x, y);
         let n1 = (crate::noise::gradient(p[0] * 0.004, p[1] * 0.004, seed) * 0.6
             + crate::noise::gradient(p[0] * 0.02, p[1] * 0.02, seed ^ 0x9e37) * 0.4)
             * 0.5
@@ -882,107 +1652,157 @@ impl<'a> SurfaceModel<'a> {
         let dep = self.deposit.map(|m| m.get(x, y)).unwrap_or(0.0);
         let wr = self.wear.map(|m| m.get(x, y)).unwrap_or(0.0);
         let fl = self.flow.as_ref().map(|m| m.get(x, y)).unwrap_or(0.0);
+        let v1 = variation.min(1.0);
+        // Height above the tree line, with a ragged edge.
+        let above = hm - (self.tree_line + (n1 - 0.5) * 160.0 * variation);
+
+        // Ground: patches of a second cover, drier crests, meadow then stony soil above the
+        // tree line, lusher in hollows and along water.
+        let pn = (crate::noise::gradient(p[0] / 320.0, p[1] / 320.0, seed ^ 0x7a) * 0.65
+            + crate::noise::gradient(p[0] / 90.0, p[1] / 90.0, seed ^ 0x7b) * 0.35)
+            * 0.5
+            + 0.5;
+        let cut = 1.0 - pal.patch_share;
+        b.mix(
+            GRASS,
+            pal.patch,
+            smoothstep(cut - 0.08, cut + 0.08, pn) * 0.8 * v1,
+        );
+        b.mix(SOIL, pal.upland, smoothstep(3.0, 15.0, -hollow) * 0.35);
+        b.mix(GRASS, pal.upland, smoothstep(-60.0, 250.0, above));
         b.mix(
             SOIL,
-            pal.mid,
-            smoothstep(pal.veg.0, pal.veg.1, t + (n1 - 0.5) * 0.18 * variation),
+            pal.bare,
+            smoothstep(350.0, 900.0, above + (n1 - 0.5) * 300.0 * variation),
         );
-        // Lowland patchwork: fields and woods of slightly different greens and ochres on
-        // gentle ground, with a soft edge so it reads as land use, not tiles.
-        if pal.fields {
-            // Cell edges are softened with a wobble so no straight borders show.
-            let wob = crate::noise::gradient(p[0] / 150.0, p[1] / 150.0, seed ^ 0x5a) * 110.0;
-            // Patch strength saturates: "variation" above 1 breaks up grass, not land use.
-            let variation = variation.min(1.0);
-            let (id, _) =
-                crate::noise::cell_id((p[0] + wob) / 520.0, (p[1] - wob) / 520.0, seed ^ 0x77, 0.9);
-            let (id2, _) = crate::noise::cell_id(
-                (p[0] - wob) / 1500.0,
-                (p[1] + wob) / 1500.0,
-                seed ^ 0x99,
-                0.8,
-            );
-            let gentle = 1.0 - smoothstep(0.25, 0.45, slope);
-            let ochre = lin([0.50, 0.45, 0.22]);
-            let dark = lin([0.15, 0.27, 0.10]);
-            b.shade(0.94 + 0.12 * id * variation);
-            b.mix(
-                GRASS,
-                ochre,
-                smoothstep(0.7, 0.85, id2) * 0.3 * gentle * variation,
-            );
-            b.mix(
-                GRASS,
-                dark,
-                smoothstep(0.8, 0.92, id) * 0.45 * gentle * variation,
-            );
+        let flat = 1.0 - smoothstep(0.25, 0.5, slope);
+        let damp = (smoothstep(0.2, 0.55, fl) + smoothstep(3.0, 15.0, hollow) * 0.5).min(1.0);
+        b.mix(GRASS, pal.lush, damp * flat * 0.7);
+        // Deposits are soil: keep them in the ground colour.
+        b.mix(GRASS, pal.ground, dep * 0.5);
+
+        // Fields: crisp parcels with hedgerows on low, gentle, dry ground.
+        let mut farmed = 0.0;
+        if pal.fields && self.fields {
+            let (f, crop, hedge, woods) = self.parcel(p);
+            // Banks steeper than the parcel's middle stay wild.
+            farmed = f * (1.0 - smoothstep(0.16, 0.24, slope));
+            if farmed > 0.0 {
+                let crop = if woods { self.canopy(p, above) } else { crop };
+                b.mix(GRASS, crop, farmed);
+                b.mix(GRASS, pal.forest_dark, hedge * farmed * 0.6);
+            }
         }
-        // Deposits are soil: keep them in the low colour. Wear exposes rock.
-        b.mix(GRASS, pal.low, dep * 0.6);
+
+        // Forest below the tree line, on slopes that are not too steep. Hollows, valley sides
+        // and damp ground are favoured; dry crests less so.
+        let cover = pal.forest_cover * self.forest;
+        if cover > 0.0 {
+            let stands = (crate::noise::gradient(p[0] / 700.0, p[1] / 700.0, seed ^ 0xf0) * 0.6
+                + crate::noise::gradient(p[0] / 180.0, p[1] / 180.0, seed ^ 0xf1) * 0.4)
+                * 0.5
+                + 0.5
+                + 0.12 * smoothstep(0.0, 12.0, hollow)
+                - 0.08 * smoothstep(0.0, 12.0, -hollow)
+                + 0.08 * damp;
+            let cut = 1.0 - cover.min(1.0);
+            let present = if cover >= 1.0 {
+                1.0
+            } else {
+                smoothstep(cut - 0.05, cut + 0.05, stands)
+            };
+            let below = 1.0 - smoothstep(-220.0, 0.0, above);
+            let gentle = 1.0 - smoothstep(pal.forest_slope - 0.06, pal.forest_slope + 0.08, slope);
+            let channel = smoothstep(0.6, 0.9, fl);
+            let f = present * below * gentle * (1.0 - farmed) * (1.0 - channel);
+            if f > 0.0 {
+                b.mix(GRASS, self.canopy(p, above), f);
+            }
+        }
+
+        // Scree, then bare rock: steeper below the tree line, where roots hold the soil.
+        let roots = (1.0 - smoothstep(-100.0, 200.0, above)) * ROOTS_HOLD;
+        let rk = &pal.rock;
+        let rib = smoothstep(2.0, 14.0, -hollow);
+        let gully = smoothstep(2.0, 14.0, hollow).max(smoothstep(0.35, 0.8, fl));
+        let scree = mix3(mix3(rk.scree, rk.pale, rib * 0.3), rk.dark, gully * 0.2);
         b.mix(
             SCREE,
-            pal.scree,
+            scree,
             smoothstep(
-                pal.scree_at,
-                pal.scree_at + 0.2,
+                pal.scree_at + roots,
+                pal.scree_at + roots + 0.2,
                 slope + (n1 - 0.5) * 0.15 * variation,
             ),
         );
+        // Streaks run down the fall line: noise stretched along the gradient.
+        let gl = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt().max(1e-6);
+        let (dx, dy) = (grad[0] / gl, grad[1] / gl);
+        let along = p[0] * dx + p[1] * dy;
+        let across = -p[0] * dy + p[1] * dx;
+        let streak = crate::noise::gradient(across / 8.0, along / 90.0, seed ^ 0x57) * 0.5 + 0.5;
+        let rock = mix3(mix3(rk.rock, rk.pale, rib * 0.45), rk.dark, gully * 0.65);
+        let rock = scale3(rock, 1.0 + (streak - 0.5) * 0.35 * v1);
         b.mix(
             ROCK,
-            pal.rock,
+            rock,
             smoothstep(
-                pal.rock_at,
-                pal.rock_at + 0.25,
+                pal.rock_at + roots,
+                pal.rock_at + roots + 0.22,
                 slope + ((n1 - 0.5) * 0.25 + (fine - 0.5) * 0.12) * variation,
             ) + wr * 0.5,
         );
-        b.mix(ROCK, pal.dark, smoothstep(0.95, 1.3, slope) * 0.5);
-        // Channels are darker and wetter; valley floors a little lusher.
-        let channel = smoothstep(0.55, 1.0, fl);
-        let floor = smoothstep(0.3, 0.6, fl) * (1.0 - smoothstep(0.3, 0.6, slope));
-        b.mix(GRASS, pal.low, floor * 0.5);
-        b.mix(RIVERBED, pal.wet, channel * 0.6);
+        b.mix(ROCK, rk.dark, smoothstep(0.95, 1.3, slope) * 0.35);
+
+        // Channels are darker and wetter.
+        b.mix(RIVERBED, pal.wet, smoothstep(0.55, 1.0, fl) * 0.6);
         if self.snow_line < 1e8 {
             // Close to and above the line the ground between the snow is stony, not meadow.
             b.mix(
                 SCREE,
-                pal.scree,
+                rk.scree,
                 smoothstep(self.snow_line - 300.0, self.snow_line - 50.0, hm) * 0.7,
             );
-            b.mix(SNOW, self.snow, self.snow_cover(x, y, hm, slope, p));
+            b.mix(
+                SNOW,
+                self.snow,
+                self.snow_cover(hm, slope, p, grad, hollow, fl),
+            );
         }
         // Bare sand where the caller says so (dune crests, blowouts), whatever the biome. Slip
-        // faces and the low ground between dunes are a little darker and redder.
+        // faces and the hollows between dunes are a little darker and redder.
         if let Some(m) = self.bare_sand {
             let s = m.get(x, y).clamp(0.0, 1.0);
-            let shade = (0.6 * smoothstep(0.35, 0.6, slope)
-                + 0.45 * (1.0 - smoothstep(0.05, 0.5, t)))
-            .clamp(0.0, 1.0);
-            let sand = mix3(self.sand, self.pal.sand_shade, shade);
-            let tone = 0.94 + 0.12 * n1;
-            b.mix(SAND, [sand[0] * tone, sand[1] * tone, sand[2] * tone], s);
+            let shade = (0.35 * smoothstep(0.35, 0.6, slope) + 0.3 * smoothstep(1.0, 10.0, hollow))
+                .clamp(0.0, 1.0);
+            let sand = mix3(pal.sand, pal.sand_shade, shade);
+            b.mix(SAND, scale3(sand, 0.94 + 0.12 * n1), s);
         }
-        if let Some(sea) = self.sea_level_m {
-            // Beach: a sand band just above the water, wider on gentle ground; wet at the edge.
-            let gentle = 1.0 - smoothstep(0.15, 0.4, slope);
-            // Scaled by the relief so a flat plain is not all beach.
-            let width = (self.span * 0.006).clamp(2.0, 12.0) * (0.4 + 0.6 * gentle);
-            let beach = smoothstep(sea - 2.0, sea + 1.0, hm)
-                * (1.0 - smoothstep(sea + width, sea + width * 2.0, hm));
-            let bb = beach * (0.4 + 0.6 * gentle);
-            b.mix(SAND, self.sand, bb);
+        if let (Some(sea), Some(dist)) = (self.sea_level_m, &self.sea_dist) {
+            // Beach: a band of sand a set distance inland from the open sea, narrower on
+            // steeper ground and never up a cliff; wet at the water's edge.
+            let d = dist[(y * w + x) as usize];
+            let gentle = 1.0 - smoothstep(0.12, 0.35, slope);
+            let width = self.beach_m
+                * (0.5 + 0.5 * gentle)
+                * (1.0 + crate::noise::gradient(p[0] / 300.0, p[1] / 300.0, seed ^ 0xbe) * 0.4);
+            let band = 1.0 - smoothstep(width * 0.75, width.max(1e-3), d);
+            let low = 1.0 - smoothstep(sea + 3.0 + width * 0.05, sea + 6.0 + width * 0.1, hm);
+            let cliff = 1.0 - smoothstep(0.45, 0.7, slope);
+            b.mix(SAND, pal.sand, band * low * cliff);
+            let edge = 1.0 - smoothstep(width * 0.1, width * 0.3, d);
             b.mix(
                 SAND,
                 self.wet_sand,
-                smoothstep(sea + 3.0, sea - 1.0, hm) * beach,
+                edge.max(f32::from(d == 0.0)) * low * cliff,
             );
         }
-        b.shade(0.9 + 0.2 * fine * variation);
+        // Fields keep a flat colour inside; the rest is broken up a little.
+        b.shade(0.9 + 0.2 * fine * variation * (1.0 - 0.8 * farmed));
     }
 }
 
-/// The slope / height / wetness colour model shared with the viewport's default look.
+/// The slope / altitude / wetness colour model with the default look settings.
 /// `wear`, `deposit`, `flow` are optional 0..1 masks; `snow_line_m` of `None` uses the biome.
 #[allow(clippy::too_many_arguments)]
 pub fn surface_colour(
@@ -1008,9 +1828,15 @@ pub fn surface_colour(
         seed,
         variation,
         sea_level_m,
+        &SurfaceLook::default(),
     );
+    colour_of(&m)
+}
+
+fn colour_of(m: &SurfaceModel) -> ColourField {
+    let height = m.height;
     ColourField::from_fn(height.w, height.h, height.extent, |x, y| {
-        let mut b = ColourBrush(m.pal.low);
+        let mut b = ColourBrush(m.pal.ground);
         m.paint(x, y, &mut b);
         [b.0[0], b.0[1], b.0[2], 1.0]
     })
@@ -1032,8 +1858,6 @@ pub fn surface_layers(
     variation: f32,
     sea_level_m: Option<f32>,
 ) -> Vec<Vec<u8>> {
-    use rayon::prelude::*;
-    const N: usize = SURFACE_LAYERS.len();
     let m = SurfaceModel::new(
         height,
         biome,
@@ -1045,7 +1869,15 @@ pub fn surface_layers(
         seed,
         variation,
         sea_level_m,
+        &SurfaceLook::default(),
     );
+    layers_of(&m)
+}
+
+fn layers_of(m: &SurfaceModel) -> Vec<Vec<u8>> {
+    use rayon::prelude::*;
+    const N: usize = SURFACE_LAYERS.len();
+    let height = m.height;
     let w = height.w as usize;
     let mut px = vec![[0u8; N]; w * height.h as usize];
     px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
@@ -1061,8 +1893,10 @@ pub fn surface_layers(
     (0..N).map(|k| px.iter().map(|p| p[k]).collect()).collect()
 }
 
-/// `surface_colour` node settings: (biome, snow line, seed, variation, sea level).
-fn surface_settings(p: &Params) -> (&str, Option<f32>, u32, f32, Option<f32>) {
+/// `surface_colour` node settings: (biome, snow line, seed, variation, sea level, look).
+type SurfaceSettings<'a> = (&'a str, Option<f32>, u32, f32, Option<f32>, SurfaceLook<'a>);
+
+fn surface_settings(p: &Params) -> SurfaceSettings<'_> {
     // With Snow off the line sits out of reach (the biome default only applies to the
     // viewport's look).
     let snow = Some(if p_bool(p, "snow") {
@@ -1070,12 +1904,35 @@ fn surface_settings(p: &Params) -> (&str, Option<f32>, u32, f32, Option<f32>) {
     } else {
         1.0e9
     });
+    let look = SurfaceLook {
+        tree_line_m: p_f32(p, "tree_line"),
+        forest: p_f32(p, "forest"),
+        fields: p_bool(p, "fields"),
+        rock: p_str(p, "rock"),
+        sand_hue_deg: p_f32(p, "sand_hue"),
+        beach_m: p_f32(p, "beach_width"),
+    };
     (
         p_str(p, "biome"),
         snow,
         p_seed(p, "seed"),
         p_f32(p, "variation"),
         p_bool(p, "sea").then(|| p_f32(p, "sea_level")),
+        look,
+    )
+}
+
+/// The surface model for a node's settings and inputs (masks in pin order: flow, deposit,
+/// wear, sand).
+fn model_for_node<'a>(
+    height: &'a tir_core::Field,
+    p: &'a Params,
+    masks: [Option<&'a tir_core::Field>; 4],
+) -> SurfaceModel<'a> {
+    let (biome, snow, seed, variation, sea, look) = surface_settings(p);
+    let [flow, deposit, wear, sand] = masks;
+    SurfaceModel::new(
+        height, biome, snow, flow, deposit, wear, sand, seed, variation, sea, &look,
     )
 }
 
@@ -1116,11 +1973,7 @@ pub fn surface_layers_for_node(
     p: &Params,
     masks: [Option<&tir_core::Field>; 4],
 ) -> Vec<Vec<u8>> {
-    let (biome, snow, seed, variation, sea) = surface_settings(p);
-    let [flow, deposit, wear, sand] = masks;
-    surface_layers(
-        height, biome, snow, flow, deposit, wear, sand, seed, variation, sea,
-    )
+    layers_of(&model_for_node(height, p, masks))
 }
 
 node!(
@@ -1129,7 +1982,7 @@ node!(
         "surface_colour",
         "Surface Colour",
         "Colour",
-        "Paints the land the way it would look from the air: grass on flats, rock on cliffs, snow up high, darker in the river channels."
+        "Paints the land the way it would look from the air: fields and forest low down, meadow above the tree line, rock on cliffs, snow up high, darker in the river channels."
     )
     .beginner()
     .synonyms(&[
@@ -1141,7 +1994,13 @@ node!(
         "look",
         "biome",
         "material",
-        "realistic"
+        "realistic",
+        "forest",
+        "trees",
+        "fields",
+        "farmland",
+        "beach",
+        "vegetation"
     ])
     .input(PinSchema::new("height", DataKind::Height))
     .input(PinSchema::optional("flow", DataKind::Mask))
@@ -1154,7 +2013,7 @@ node!(
         "biome",
         "Biome",
         "Which climate the colours come from.",
-        &["temperate", "alpine", "desert", "volcanic", "arctic", "barren", "coastal"],
+        &BIOMES,
         0
     ).key())
     .param(ParamSchema::boolean(
@@ -1173,6 +2032,46 @@ node!(
         SNOW_LINE_DEFAULT_M
     ).key())
     .param(ParamSchema::float(
+        "tree_line",
+        "Tree line",
+        "Height above which no trees grow; meadow and then stony ground take over above it.",
+        Unit::Metres,
+        -1000.0,
+        6000.0,
+        TREE_LINE_DEFAULT_M
+    ))
+    .param(ParamSchema::float(
+        "forest",
+        "Forest",
+        "How much of the ground below the tree line is wooded, as a share of what the biome usually has.",
+        Unit::Ratio,
+        0.0,
+        2.0,
+        1.0
+    ))
+    .param(ParamSchema::boolean(
+        "fields",
+        "Fields",
+        "Farm fields with hedgerows on low, gentle ground, in biomes that farm.",
+        true
+    ))
+    .param(ParamSchema::enumeration(
+        "rock",
+        "Rock type",
+        "Colour of bare rock: the biome's own, or a rock type.",
+        &ROCK_TYPES,
+        0
+    ))
+    .param(ParamSchema::float(
+        "sand_hue",
+        "Sand hue",
+        "Turns the colour of the sand: below zero redder, above zero yellower.",
+        Unit::Degrees,
+        -40.0,
+        40.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
         "variation",
         "Variation",
         "How much the colours are broken up by patches and streaks.",
@@ -1185,7 +2084,7 @@ node!(
     .param(ParamSchema::boolean(
         "sea",
         "Sandy shore",
-        "Give the shore a sandy beach just above the sea level.",
+        "Give the shore of the open sea a sandy beach.",
         false
     ))
     .param(ParamSchema::float(
@@ -1196,22 +2095,20 @@ node!(
         -5000.0,
         9000.0,
         0.0
+    ))
+    .param(ParamSchema::float(
+        "beach_width",
+        "Beach width",
+        "How far the sandy shore reaches inland from the sea. Used while Sandy shore is on.",
+        Unit::Metres,
+        0.0,
+        500.0,
+        BEACH_DEFAULT_M
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
-        let (biome, snow, seed, variation, sea) = surface_settings(p);
-        let c = surface_colour(
-            src,
-            biome,
-            snow,
-            opt_field(inputs, 1).map(|f| &**f),
-            opt_field(inputs, 2).map(|f| &**f),
-            opt_field(inputs, 3).map(|f| &**f),
-            opt_field(inputs, 4).map(|f| &**f),
-            seed,
-            variation,
-            sea,
-        );
+        let masks = [1, 2, 3, 4].map(|i| opt_field(inputs, i).map(|f| &**f));
+        let c = colour_of(&model_for_node(src, p, masks));
         Ok(vec![Value::Colour(Arc::new(c))])
     }
 );

@@ -121,6 +121,8 @@ snow = false
 variation = 1.2
 sea = true
 sea_level = 0
+rock = "chalk"
+beach_width = 25
 
 [[wires]]
 [wires.from]

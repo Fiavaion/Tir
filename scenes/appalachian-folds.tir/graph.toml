@@ -248,6 +248,7 @@ pos = [2120.0, 100.0]
 biome = "temperate"
 snow = false
 variation = 1
+forest = 1.8
 
 [[wires]]
 [wires.from]

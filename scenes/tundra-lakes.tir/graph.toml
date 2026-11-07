@@ -40,10 +40,10 @@ type = "surface_colour"
 pos = [300.0, 100.0]
 
 [nodes.params]
-biome = "temperate"
+biome = "tundra"
 snow = false
 variation = 0.6
-sea = true
+sea = false
 sea_level = 55
 
 [[wires]]

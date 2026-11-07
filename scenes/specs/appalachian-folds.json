@@ -209,7 +209,8 @@
    {
     "biome": "temperate",
     "snow": false,
-    "variation": 1
+    "variation": 1,
+    "forest": 1.8
    }
   ]
  },
