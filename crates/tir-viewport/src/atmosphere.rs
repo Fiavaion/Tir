@@ -1,10 +1,12 @@
-//! The sky and the air: one analytic sky and exponential height fog, shared by every pass
-//! (sky, terrain, water, and later foliage) through `atmosphere.wgsl`. Fog fades towards the
-//! sky's own colour in the same direction, so far terrain meets the horizon without a band.
+//! The sky and the air: one analytic sky, exponential height fog (aerial perspective) and an
+//! optional low valley mist, shared by every pass (sky, terrain, water, foliage) through
+//! `atmosphere.wgsl`. Fog fades towards the sky's own colour in the same direction, so far
+//! terrain meets the horizon without a band, and distant ridges layer into blue-grey.
 //!
 //! Everything is in world units: the sun by azimuth and altitude in degrees, fog density per
 //! metre at a base height, thinning by e every scale height (metres). Turbidity is the usual
-//! sky-model haze number: 2 is a clear day, 10 a hazy one.
+//! sky-model haze number: 2 is a clear day, 10 a hazy one. Sunlight reddens through the air
+//! mass of a low sun; an airless sky (a moon) is black, with no haze and no skylight.
 //!
 //! [`Atmosphere::sky_colour`] and [`Atmosphere::transmittance`] are CPU copies of the WGSL, for
 //! tests and for code that needs the same answer outside a shader.
@@ -12,37 +14,45 @@
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 
-/// Sunlight colour (linear) and strength.
+/// Sunlight colour (linear) and strength, above the air.
 pub const SUN_COLOUR: [f32; 3] = [1.0, 0.96, 0.88];
 pub const SUN_INTENSITY: f32 = 2.3;
-/// Skylight on faces turned up and bounce light on faces turned down (linear, pre-scaled).
-pub const SKY_AMBIENT: [f32; 3] = [0.324, 0.45, 0.666];
-pub const GROUND_AMBIENT: [f32; 3] = [0.156, 0.132, 0.102];
-/// Overall ambient strength (0..1).
-pub const AMBIENT: f32 = 0.25;
+/// Skylight strength on open ground under a clear sky (× the sky dome's colour).
+pub const AMBIENT: f32 = 0.7;
+/// Extra skylight at turbidity 10: hazy air scatters more light into the shadows.
+const HAZY_AMBIENT: f32 = 0.6;
 /// Sky at the horizon and the zenith on a clear day, and on a hazy one (linear).
-pub const CLEAR_HORIZON: [f32; 3] = [0.46, 0.58, 0.78];
-pub const CLEAR_ZENITH: [f32; 3] = [0.12, 0.28, 0.62];
-pub const HAZY_HORIZON: [f32; 3] = [0.70, 0.72, 0.74];
-pub const HAZY_ZENITH: [f32; 3] = [0.38, 0.47, 0.62];
-/// What the sky fades to below the horizon, so the slab of terrain sits on something.
-pub const GROUND_HAZE: [f32; 3] = [0.46, 0.52, 0.60];
+pub const CLEAR_HORIZON: [f32; 3] = [0.40, 0.55, 0.78];
+pub const CLEAR_ZENITH: [f32; 3] = [0.07, 0.20, 0.55];
+pub const HAZY_HORIZON: [f32; 3] = [0.66, 0.70, 0.74];
+pub const HAZY_ZENITH: [f32; 3] = [0.30, 0.42, 0.62];
+/// What the sky fades to well below the horizon (where no ground is drawn).
+pub const GROUND_HAZE: [f32; 3] = [0.24, 0.29, 0.36];
 /// Colour of the glow around the sun.
 pub const SUN_GLOW: [f32; 3] = [1.0, 0.85, 0.6];
 /// Turbidity of a clear day; the glow and haze below are tuned for it.
 pub const CLEAR_TURBIDITY: f32 = 2.0;
 /// The default scale height of the fog, metres.
 pub const FOG_SCALE_HEIGHT_M: f32 = 2000.0;
+/// Valley mist density per metre at the lowest ground (visibility about 1 km).
+pub const MIST_DENSITY: f32 = 3.0e-3;
 /// The top-down view's backdrop (display sRGB).
 pub const BACKGROUND_2D: [f32; 3] = [0.11, 0.12, 0.14];
+/// Optical depth of the air straight up, red, green and blue: a low sun is redder.
+const AIR_DEPTH: [f32; 3] = [0.03, 0.07, 0.16];
+/// Air mass of a sun 60° up: sunlight there keeps [`SUN_COLOUR`].
+const REFERENCE_AIR_MASS: f32 = 1.154;
+/// The sun's disc in an airless sky: strength and sharpness.
+const AIRLESS_DISC: [f32; 2] = [3.0, 4000.0];
 
 /// The sky and the fog for one picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Atmosphere {
     /// Unit vector towards the sun (y up, in the viewport's frame).
     pub sun_dir: Vec3,
-    /// Sunlight, linear, strength included.
+    /// Sunlight above the air, linear, strength included.
     pub sun_colour: Vec3,
+    /// Skylight strength under a clear sky.
     pub ambient: f32,
     /// 2 = clear, 10 = hazy.
     pub turbidity: f32,
@@ -52,6 +62,13 @@ pub struct Atmosphere {
     pub fog_scale_height_m: f32,
     /// Height (drawn metres) where the fog has `fog_density`.
     pub fog_base_m: f32,
+    /// Valley mist: density per metre at `mist_base_m` (0 = none), the height over which it
+    /// thins by e, and its base (drawn metres).
+    pub mist_density: f32,
+    pub mist_scale_height_m: f32,
+    pub mist_base_m: f32,
+    /// No air: a black sky, no haze, no skylight, white sunlight.
+    pub airless: bool,
 }
 
 impl Default for Atmosphere {
@@ -64,6 +81,10 @@ impl Default for Atmosphere {
             fog_density: 0.0,
             fog_scale_height_m: FOG_SCALE_HEIGHT_M,
             fog_base_m: 0.0,
+            mist_density: 0.0,
+            mist_scale_height_m: 100.0,
+            mist_base_m: 0.0,
+            airless: false,
         }
     }
 }
@@ -73,6 +94,13 @@ impl Default for Atmosphere {
 pub fn sun_direction(azimuth_deg: f32, altitude_deg: f32) -> Vec3 {
     let (az, alt) = (azimuth_deg.to_radians(), altitude_deg.to_radians());
     Vec3::new(az.cos() * alt.cos(), alt.sin(), -az.sin() * alt.cos()).normalize()
+}
+
+/// Relative air mass towards a sun `altitude_deg` up (Kasten and Young 1989): 1 overhead,
+/// about 38 at the horizon.
+pub fn air_mass(altitude_deg: f32) -> f32 {
+    let a = altitude_deg.max(-1.0);
+    1.0 / (a.to_radians().sin().max(0.0) + 0.50572 * (a + 6.07995).powf(-1.6364))
 }
 
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> Vec3 {
@@ -87,32 +115,78 @@ impl Atmosphere {
 
     /// Sky colour at the horizon: hazier skies are paler; a low sun warms it.
     pub fn horizon(&self) -> Vec3 {
+        if self.airless {
+            return Vec3::ZERO;
+        }
         let warm = 1.0 - smoothstep(0.0, 0.35, self.sun_dir.y);
         mix3(CLEAR_HORIZON, HAZY_HORIZON, self.haze())
             * Vec3::new(1.0, 1.0 - 0.1 * warm, 1.0 - 0.25 * warm)
     }
 
     pub fn zenith(&self) -> Vec3 {
+        if self.airless {
+            return Vec3::ZERO;
+        }
         mix3(CLEAR_ZENITH, HAZY_ZENITH, self.haze())
     }
 
     /// The sun's glow: sharp strength and exponent, wide strength and exponent. Haze widens it.
+    /// Without air only the sun's disc shows.
     pub fn glow(&self) -> [f32; 4] {
+        if self.airless {
+            return [AIRLESS_DISC[0], AIRLESS_DISC[1], 0.0, 1.0];
+        }
         let t = (self.turbidity / CLEAR_TURBIDITY).max(0.25);
         [0.6, 48.0 / t, 0.08 * t, 6.0 / t.sqrt()]
+    }
+
+    /// Sunlight at the ground: reddened and dimmed by the air a low sun shines through, more
+    /// so in haze. A sun 60° up keeps `sun_colour`.
+    pub fn sun_light(&self) -> Vec3 {
+        if self.airless {
+            return self.sun_colour;
+        }
+        let alt = self.sun_dir.y.clamp(-1.0, 1.0).asin().to_degrees();
+        let extra = air_mass(alt) - REFERENCE_AIR_MASS;
+        let k = (self.turbidity / CLEAR_TURBIDITY).max(0.5).sqrt();
+        self.sun_colour * Vec3::from(AIR_DEPTH.map(|d| (-(d * k * extra).min(60.0)).exp()))
+    }
+
+    /// Skylight strength: weaker in clear air, stronger in haze, and fading as the sun sinks
+    /// (a low sun casts deep shadows). None without air.
+    pub fn sky_light(&self) -> f32 {
+        if self.airless {
+            return 0.0;
+        }
+        let day = 0.35 + 0.65 * smoothstep(-0.02, 0.5, self.sun_dir.y);
+        self.ambient * (1.0 + HAZY_AMBIENT * self.haze()) * day
     }
 
     /// Sky radiance (linear) looking along unit `dir`. Mirrors `sky_colour` in atmosphere.wgsl.
     pub fn sky_colour(&self, dir: Vec3) -> Vec3 {
         let up = dir.y.max(0.0);
-        let mut c = self.horizon().lerp(self.zenith(), up.powf(0.55));
+        let horizon = self.horizon();
+        let mut c = horizon.lerp(self.zenith(), up.powf(0.5));
+        // A paler band along the horizon, where the eye looks through the most air.
+        c = c.lerp(
+            horizon * 1.08 + Vec3::splat(0.03),
+            (-up * 18.0).exp() * 0.6 * (!self.airless as u32 as f32),
+        );
         let sd = dir.dot(self.sun_dir).max(0.0);
         let g = self.glow();
         c += Vec3::from(SUN_GLOW) * (sd.powf(g[1]) * g[0] + sd.powf(g[3]) * g[2]);
         if dir.y < 0.0 {
-            c = c.lerp(Vec3::from(GROUND_HAZE), (-dir.y * 3.0).clamp(0.0, 1.0));
+            c = c.lerp(self.ground_haze(), (-dir.y * 3.0).clamp(0.0, 1.0));
         }
         c
+    }
+
+    fn ground_haze(&self) -> Vec3 {
+        if self.airless {
+            Vec3::ZERO
+        } else {
+            Vec3::from(GROUND_HAZE)
+        }
     }
 
     /// The colour fog fades to looking along `dir`: the sky just above the horizon there.
@@ -120,11 +194,16 @@ impl Atmosphere {
         self.sky_colour(Vec3::new(dir.x, dir.y.max(0.0), dir.z).normalize_or(Vec3::X))
     }
 
+    /// The valley mist's colour: pale sky lit by the sun.
+    pub fn mist_colour(&self) -> Vec3 {
+        self.horizon() * 0.85 + self.sun_light() * self.sun_dir.y.max(0.0) * 0.3
+    }
+
     /// Share of light from `p` that reaches `eye` through the height fog. Mirrors
     /// `fog_transmittance` in atmosphere.wgsl: density `d0·exp(−(y − base)/H)` integrated
     /// exactly along the straight line.
     pub fn transmittance(&self, eye: Vec3, p: Vec3) -> f32 {
-        if self.fog_density <= 0.0 {
+        if self.fog_density <= 0.0 || self.airless {
             return 1.0;
         }
         let inv_h = 1.0 / self.fog_scale_height_m.max(1.0);
@@ -138,25 +217,37 @@ impl Atmosphere {
 
     pub(crate) fn uniform(&self, fog_on: bool) -> AtmosphereU {
         let v = |c: Vec3| [c.x, c.y, c.z, 0.0];
-        let inv_h = 1.0 / self.fog_scale_height_m.max(1.0);
+        let on = fog_on && !self.airless;
         AtmosphereU {
-            sun: [self.sun_dir.x, self.sun_dir.y, self.sun_dir.z, self.ambient],
-            sun_colour: v(self.sun_colour),
-            sky_ambient: v(Vec3::from(SKY_AMBIENT)),
-            ground_ambient: v(Vec3::from(GROUND_AMBIENT)),
+            sun: [
+                self.sun_dir.x,
+                self.sun_dir.y,
+                self.sun_dir.z,
+                self.sky_light(),
+            ],
+            sun_colour: v(self.sun_light()),
             horizon: v(self.horizon()),
             zenith: v(self.zenith()),
-            ground_haze: v(Vec3::from(GROUND_HAZE)),
+            ground_haze: v(self.ground_haze()),
             glow: self.glow(),
             glow_colour: v(Vec3::from(SUN_GLOW)),
             fog: [
-                if fog_on {
-                    self.fog_density.max(0.0)
-                } else {
-                    0.0
-                },
-                inv_h,
+                if on { self.fog_density.max(0.0) } else { 0.0 },
+                1.0 / self.fog_scale_height_m.max(1.0),
                 self.fog_base_m,
+                0.0,
+            ],
+            mist: [
+                if on { self.mist_density.max(0.0) } else { 0.0 },
+                1.0 / self.mist_scale_height_m.max(1.0),
+                self.mist_base_m,
+                0.0,
+            ],
+            mist_colour: v(self.mist_colour()),
+            air: [
+                (!self.airless) as u32 as f32,
+                if self.airless { 0.0 } else { 0.6 },
+                0.0,
                 0.0,
             ],
         }
@@ -183,11 +274,10 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub(crate) struct AtmosphereU {
-    /// Direction towards the sun, w = ambient strength.
+    /// Direction towards the sun, w = skylight strength.
     pub sun: [f32; 4],
+    /// Sunlight at the ground.
     pub sun_colour: [f32; 4],
-    pub sky_ambient: [f32; 4],
-    pub ground_ambient: [f32; 4],
     pub horizon: [f32; 4],
     pub zenith: [f32; 4],
     pub ground_haze: [f32; 4],
@@ -196,6 +286,11 @@ pub(crate) struct AtmosphereU {
     pub glow_colour: [f32; 4],
     /// Density per metre at the base (0 = off), 1 / scale height, base height (m).
     pub fog: [f32; 4],
+    /// The valley mist, as `fog`.
+    pub mist: [f32; 4],
+    pub mist_colour: [f32; 4],
+    /// Air (1) or none (0); the horizon band's strength.
+    pub air: [f32; 4],
 }
 
 #[cfg(test)]
@@ -274,5 +369,44 @@ mod tests {
         let sat = |c: Vec3| c.max_element() - c.min_element();
         assert!(sat(hazy.zenith()) < sat(clear.zenith()));
         assert!(hazy.horizon().min_element() > clear.horizon().min_element());
+        // Haze fills the shadows with more skylight.
+        assert!(hazy.sky_light() > clear.sky_light());
+    }
+
+    #[test]
+    fn a_low_sun_is_warmer_dimmer_and_casts_deeper_shadows() {
+        let at = |alt: f32| Atmosphere {
+            sun_dir: sun_direction(0.0, alt),
+            ..Default::default()
+        };
+        let (high, low) = (at(60.0), at(6.0));
+        // 60° up keeps the sun's own colour.
+        assert!((high.sun_light() - high.sun_colour).abs().max_element() < 1e-3);
+        let l = low.sun_light();
+        assert!(l.x < high.sun_light().x, "dimmer");
+        // Red over blue grows as the sun sinks: an orange low sun.
+        assert!(l.x / l.z > 1.6 * (SUN_COLOUR[0] / SUN_COLOUR[2]), "{l}");
+        assert!(low.sky_light() < high.sky_light());
+        // The blue sky over a clear horizon.
+        let z = high.sky_colour(Vec3::Y);
+        assert!(z.z > 2.0 * z.x, "{z}");
+    }
+
+    #[test]
+    fn an_airless_sky_is_black_with_no_haze_or_skylight() {
+        let a = Atmosphere {
+            airless: true,
+            fog_density: 1e-3,
+            turbidity: 6.0,
+            sun_dir: sun_direction(0.0, 5.0),
+            ..Default::default()
+        };
+        let away = Vec3::new(-1.0, 0.2, 0.0).normalize();
+        assert_eq!(a.sky_colour(away), Vec3::ZERO);
+        assert_eq!(a.sky_light(), 0.0);
+        assert_eq!(a.transmittance(Vec3::ZERO, Vec3::splat(1e5)), 1.0);
+        // White sunlight even near the horizon.
+        assert_eq!(a.sun_light(), a.sun_colour);
+        assert_eq!(a.uniform(true).fog[0], 0.0);
     }
 }

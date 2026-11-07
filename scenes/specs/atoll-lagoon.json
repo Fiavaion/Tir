@@ -13,6 +13,7 @@
   "azimuth": 300,
   "haze": 0.9
  },
+ "water": {"colour": [0.03, 0.22, 0.42], "clarity": 25, "surf": 0.9},
  "nodes": {
   "base": [
    "plane",

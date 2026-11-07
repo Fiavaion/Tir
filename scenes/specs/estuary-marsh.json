@@ -13,6 +13,7 @@
   "azimuth": 300,
   "haze": 1.2
  },
+ "water": {"colour": [0.40, 0.33, 0.20], "clarity": 0.6, "surf": 0.1},
  "nodes": {
   "valley": [
    "ridge_line",

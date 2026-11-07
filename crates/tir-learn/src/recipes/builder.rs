@@ -32,6 +32,7 @@ impl Builder {
             yaw: Some(yaw),
             pitch: Some(pitch),
             distance: Some(dist),
+            ..Default::default()
         };
     }
     pub(super) fn new(r: &Recipe) -> Self {

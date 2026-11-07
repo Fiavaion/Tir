@@ -262,7 +262,8 @@
  "sun": {
   "altitude": 16,
   "azimuth": 280,
-  "haze": 0.3
+  "haze": 0.3,
+  "airless": true
  }
 ,
  "promoted": [

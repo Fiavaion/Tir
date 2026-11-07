@@ -2,8 +2,11 @@
 // field.wgsl (height reads). Group 1 is the terrain, group 2 its landscape material; group 3
 // is left free for instanced foliage.
 //
-// Lighting: sun (Lambert × baked soft shadow) + sky ambient (hemisphere, × horizon AO) + ground
-// bounce, height fog, ACES tone map, sRGB output (atmosphere.wgsl). Colour comes from a cooked
+// Lighting: sun (Lambert × baked shadow, reddened by a low sun's air) + skylight (the dome's
+// colour from the face's facing, cut by the sky the horizon AO says it sees) + ground bounce,
+// then aerial perspective, valley mist, ACES tone map, sRGB output (atmosphere.wgsl). Under
+// water the bottom is seen through the water's depth; beyond the map, ground or sea runs to
+// the horizon and the map's sides show as cut faces. Colour comes from a cooked
 // colour field when one exists, otherwise from slope, height, AO and a biome palette, which is
 // the same model as the Surface Colour node. With a landscape material and the textured
 // preview on, each layer's tiled textures replace the colour (material_surface).
@@ -27,6 +30,9 @@ struct Terrain {
     // the next finer ring draws instead (no hole for ring 0).
     rings: array<vec4<f32>, 8>,
     holes: array<vec4<f32>, 8>,
+    water: vec4<f32>,        // deep water's colour (linear), depth its bottom fades out at (m)
+    shore: vec4<f32>,        // surf (0..1), height of the ground beyond the map (m), it is sea (0/1)
+    edge_colour: vec4<f32>,  // mean colour of the map's border (linear), present (0/1)
 };
 @group(1) @binding(0) var<uniform> t: Terrain;
 @group(1) @binding(1) var height_tex: texture_2d<f32>;
@@ -63,9 +69,6 @@ struct Mat {
 const DRY: f32 = -1.0e8;
 // Hollow depth range of the AO texture's second channel (prepare.rs HOLLOW_RANGE_M).
 const HOLLOW_RANGE_M: f32 = 30.0;
-// Ground under water: tinted towards this, fully at this depth (real metres).
-const UNDERWATER_TINT: vec3<f32> = vec3<f32>(0.02, 0.07, 0.10);
-const UNDERWATER_FULL_M: f32 = 60.0;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -792,10 +795,9 @@ fn shade(i: VsOut) -> vec4<f32> {
     let ndl = max(dot(n, sun), 0.0);
     let ndl_s = max(dot(ns, sun), 0.0);
     let sun_col = atmos.sun_colour.rgb;
-    let sky_amb = atmos.sky_ambient.rgb * (0.5 + 0.5 * ns.y);
-    let ground_amb = atmos.ground_ambient.rgb * (0.5 - 0.5 * ns.y);
-    let ambient = (sky_amb + ground_amb) * mix(1.0, ao, 0.9) * (0.6 + 1.6 * atmos.sun.w);
-    var col = albedo * (sun_col * ndl_s * shadow + ambient + shade_fill(ns, ao, ndl_s * shadow));
+    // Sky light reaches gullies and lee faces only through the sky they see (the AO texture's
+    // openness, already weighted towards the horizon).
+    var col = albedo * (sun_col * ndl_s * shadow + ambient_light(ns, ao));
     if (textured) {
         let v = normalize(-i.rel);
         col += sun_col * shadow * sun_specular(ns, v, sun, roughness);
@@ -821,17 +823,54 @@ fn shade(i: VsOut) -> vec4<f32> {
         let line = 1.0 - smoothstep(0.0, wline, min(f, 1.0 - f));
         col = mix(col, vec3<f32>(0.08, 0.08, 0.08), line * 0.6);
     }
-    // Under water: darken with depth (real metres); the water pass draws the surface.
+    // Under water: seen through the water's depth (real metres); the water pass draws the
+    // surface's reflection and surf on top.
     let wl = water_lin(i.uv);
     if (h < wl) {
-        let depth = clamp((wl - h) / UNDERWATER_FULL_M, 0.0, 1.0);
-        col = mix(col, UNDERWATER_TINT, 0.3 + 0.6 * depth);
+        col = through_water(col, wl - h);
     }
     col = apply_fog(col, i.rel);
     return vec4<f32>(to_output(col), 1.0);
 }
 
 // ---------- water ----------
+//
+// The bottom shows through clear shallows and fades into the water's own colour with depth
+// (Beer–Lambert, down and back up): an atoll's sandy lagoon reads pale turquoise, the ocean
+// beyond it deep blue, an estuary's mud brown within a metre. Per channel, water the colour of
+// `t.water` lets that colour through furthest. Clarity is the depth where the bottom fades out.
+
+fn water_extinction() -> vec3<f32> {
+    let c = t.water.rgb;
+    let m = max(max(c.r, c.g), max(c.b, 1e-4));
+    return (1.7 / max(t.water.w, 0.05)) * (1.3 - 0.6 * c / m);
+}
+
+// Light scattered back out of deep water.
+fn water_body() -> vec3<f32> {
+    return t.water.rgb * (atmos.sun_colour.rgb * max(sun_dir().y, 0.0) + ambient_light(vec3<f32>(0.0, 1.0, 0.0), 1.0));
+}
+
+// Lit ground `col` seen from above through `depth` metres of water.
+fn through_water(col: vec3<f32>, depth: f32) -> vec3<f32> {
+    let tr = exp(-water_extinction() * depth * 2.0);
+    return col * tr + water_body() * (1.0 - tr);
+}
+
+// Surf on the shore at `depth` metres: the swash at the water's edge and a line of breakers
+// further out, broken into streaks. Calm water keeps only a thin edge.
+fn surf_foam(depth: f32, q: vec2<f32>) -> f32 {
+    let s = t.shore.x;
+    let band = 0.3 + 2.2 * s;
+    let streak = vnoise(q * 0.06) * 0.55 + vnoise(q * 0.23 + vec2<f32>(5.1, 2.3)) * 0.45;
+    let swash = 1.0 - smoothstep(0.0, band * 0.5, depth);
+    let x = (depth - band) / (0.35 * band);
+    let breaker = exp(-x * x) * s;
+    let f = max(swash * 0.9, breaker * 0.8) * smoothstep(0.3, 0.7, streak + swash * 0.3);
+    return clamp(f, 0.0, 1.0) * (0.35 + 0.65 * s);
+}
+
+// ---------- the water's surface ----------
 
 // The surface: wet vertices at their level, dry ones on the ground, so the triangles always
 // cover the shore; each fragment then decides from the level itself whether it is water.
@@ -856,18 +895,150 @@ fn fs_water(i: VsOut) -> @location(0) vec4<f32> {
     // Small ripples via noise-perturbed normal.
     let r = vnoise(wp.xz * 0.05) - 0.5;
     let n = normalize(vec3<f32>(r * 0.06, 1.0, (vnoise(wp.xz * 0.05 + 7.3) - 0.5) * 0.06));
+    // The terrain pass already drew the bottom seen through the water; the surface adds the
+    // sky's reflection, the sun's glint and the surf, as coverage over it.
     let fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
     let refl = reflect(-v, n);
-    let sky = sky_colour(refl);
-    let deep = vec3<f32>(0.02, 0.09, 0.13);
-    let shallow = vec3<f32>(0.10, 0.32, 0.34);
-    let body = mix(shallow, deep, 1.0 - exp(-depth * 0.08));
-    let spec = pow(max(dot(refl, sun), 0.0), 200.0) * 1.5;
-    var col = mix(body, sky, fres) + vec3<f32>(spec);
-    let alpha = clamp(0.55 + depth * 0.1, 0.55, 0.92);
-    // Shoreline foam.
-    let foam = (1.0 - smoothstep(0.0, 1.5, depth)) * 0.5;
-    col = mix(col, vec3<f32>(0.85), foam);
+    let sky = sky_colour(vec3<f32>(refl.x, abs(refl.y), refl.z));
+    let glint = atmos.sun_colour.rgb * pow(max(dot(refl, sun), 0.0), 200.0) * 0.65;
+    let foam = surf_foam(depth, wp.xz);
+    let foam_col = (atmos.sun_colour.rgb * max(sun.y, 0.0) + ambient_light(vec3<f32>(0.0, 1.0, 0.0), 1.0)) * 0.8;
+    let a = clamp(fres + foam + luma(glint), 0.0, 1.0);
+    if (a <= 1e-4) { discard; }
+    var col = (sky * fres + glint + foam_col * foam) / a;
     col = apply_fog(col, i.rel);
-    return vec4<f32>(to_output(col), select(alpha, 1.0, top_down()));
+    return vec4<f32>(to_output(col), a);
+}
+
+// ---------- beyond the map ----------
+//
+// Seen in perspective, the map does not float on a void: flat ground at the border's low
+// height (or the sea, where the border is under water) runs out to the horizon and fades into
+// the haze, and the map's sides are drawn as dark cut faces down to it. The ground beyond
+// takes the colour at the nearest point of the border, muted towards the border's mean and
+// darkened a little, so the map's extent stays readable.
+
+// The colour of the ground beyond the map near border point `uv`, `far` map-widths × 3 out:
+// the border's colour blurred along it, fading to the border's mean.
+fn beyond_albedo(uv: vec2<f32>, far: f32) -> vec3<f32> {
+    var mean = biome(u32(t.look.x), t.extent.z, t.extent.w).low;
+    if (t.edge_colour.w > 0.5) { mean = t.edge_colour.rgb; }
+    var near = mean;
+    if (t.params.w > 0.5 && far < 1.0) {
+        // Along the border: x varies on the top and bottom sides, y on the left and right.
+        let along = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), uv.y <= 0.0 || uv.y >= 1.0);
+        var sum = vec3<f32>(0.0);
+        for (var k = -3; k <= 3; k++) {
+            let q = clamp(uv + along * f32(k) * 0.025, vec2<f32>(0.0), vec2<f32>(1.0));
+            sum += textureSampleLevel(colour_tex, csamp, q, 0.0).rgb;
+        }
+        near = sum / 7.0;
+    }
+    let c = mix(near, mean, smoothstep(0.0, 1.0, far));
+    // Muted: a little darker and greyer than the map.
+    return mix(c, vec3<f32>(luma(c)), 0.25) * 0.8;
+}
+
+// Deep, open water out to the horizon, seen along `dir`.
+fn open_sea(dir: vec3<f32>) -> vec3<f32> {
+    let v = -dir;
+    let fres = 0.02 + 0.98 * pow(1.0 - max(v.y, 0.0), 5.0);
+    let refl = vec3<f32>(dir.x, abs(dir.y), dir.z);
+    let glint = atmos.sun_colour.rgb * pow(max(dot(refl, sun_dir()), 0.0), 200.0) * 0.65;
+    return mix(water_body(), sky_colour(refl), fres) + glint;
+}
+
+struct PlaneOut {
+    @location(0) colour: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs_backdrop(i: SkyOut) -> PlaneOut {
+    let dir = view_ray(i.ndc);
+    let eye = view.eye.xyz;
+    let y0 = t.shore.y * t.place.z;
+    if (dir.y > -1e-6 || eye.y <= y0 || eye_under_water()) { discard; }
+    let rel = dir * ((y0 - eye.y) / dir.y);
+    let p = eye + rel;
+    let size = t.extent.xy;
+    // A ray that meets the plane's height over the map may still pass under the map's far
+    // edge (where the map lies lower). Its depth is where it leaves the map, so any terrain
+    // on the way wins and only the gap behind takes the ground beyond.
+    var at = rel;
+    if (p.x >= 0.0 && p.z >= 0.0 && p.x <= size.x && p.z <= size.y) {
+        let d = vec2<f32>(dir.x, dir.z);
+        let edge = select(-eye.xz, size - eye.xz, d > vec2<f32>(0.0));
+        let ok = abs(d) > vec2<f32>(1e-9);
+        let far = select(vec2<f32>(1e30), edge / select(vec2<f32>(1.0), d, ok), ok);
+        at = dir * max(min(far.x, far.y), 0.0);
+    }
+    var o: PlaneOut;
+    let clip = view.view_proj_rel * vec4<f32>(at, 1.0);
+    o.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+    var col: vec3<f32>;
+    if (t.shore.z > 0.5) {
+        col = open_sea(dir);
+    } else {
+        let inside = clamp(p.xz, vec2<f32>(0.0), size);
+        let far = length(p.xz - inside) / max(size.x, size.y) * 3.0;
+        let wp = world_pos(p);
+        let alb = beyond_albedo(inside / size, far)
+            * (0.85 + 0.3 * vnoise(wp.xz / 1800.0) + 0.1 * vnoise(wp.xz / 400.0));
+        let up = vec3<f32>(0.0, 1.0, 0.0);
+        col = alb * (atmos.sun_colour.rgb * max(sun_dir().y, 0.0) + ambient_light(up, 1.0));
+    }
+    o.colour = vec4<f32>(to_output(apply_fog(col, rel)), 1.0);
+    return o;
+}
+
+// The map's four cut sides, from its border down to the ground beyond: per side, one quad per
+// mesh cell along it, its top on the mesh's own edge vertices.
+@vertex
+fn vs_skirt(@builtin(vertex_index) vi: u32) -> VsOut {
+    let n = t.grid.xy;
+    let per_side = u32(max(n.x, n.y));
+    let quad = vi / 6u;
+    let side = quad / per_side;
+    let k = quad % per_side;
+    let cells = select(n.x, n.y, side == 1u || side == 3u);
+    if (side > 3u || f32(k) >= cells) { return off_screen(); }
+    let c = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0),
+    )[vi % 6u];
+    let s = (f32(k) + c.x) / cells;
+    var uv: vec2<f32>;
+    switch side {
+        case 0u: { uv = vec2<f32>(s, 0.0); }
+        case 1u: { uv = vec2<f32>(1.0, s); }
+        case 2u: { uv = vec2<f32>(s, 1.0); }
+        default: { uv = vec2<f32>(0.0, s); }
+    }
+    let top = height_lin(uv) * t.place.z;
+    let bottom = min(t.shore.y * t.place.z, top);
+    return vertex_out(uv, select(top, bottom, c.y > 0.5));
+}
+
+@fragment
+fn fs_skirt(i: VsOut) -> @location(0) vec4<f32> {
+    let ex = max(t.place.z, 1e-3);
+    // Metres below the border's top: older, darker rock lower down.
+    let below = height_lin(i.uv) - i.world.y / ex;
+    var nrm = vec3<f32>(1.0, 0.0, 0.0);
+    if (i.uv.y < 1e-4) {
+        nrm = vec3<f32>(0.0, 0.0, -1.0);
+    } else if (i.uv.y > 1.0 - 1e-4) {
+        nrm = vec3<f32>(0.0, 0.0, 1.0);
+    } else if (i.uv.x < 1e-4) {
+        nrm = vec3<f32>(-1.0, 0.0, 0.0);
+    }
+    let wp = world_pos(i.world);
+    let grain = 0.85 + 0.3 * vnoise(vec2<f32>(wp.x + wp.z, wp.y * 4.0) * 0.02);
+    let alb = beyond_albedo(i.uv, 1.0) * 0.6 * mix(1.0, 0.65, smoothstep(0.0, 300.0, below)) * grain;
+    var col = alb * (atmos.sun_colour.rgb * max(dot(nrm, sun_dir()), 0.0) * 0.8 + ambient_light(nrm, 0.7));
+    // Below the sea beyond the map, the side is seen through it.
+    let h = i.world.y / ex;
+    if (t.shore.z > 0.5 && h < t.shore.y) { col = through_water(col, t.shore.y - h); }
+    return vec4<f32>(to_output(apply_fog(col, i.rel)), 1.0);
 }

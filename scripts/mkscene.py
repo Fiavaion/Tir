@@ -11,7 +11,10 @@ spec = {
                                      #   "points": [[x, y, width, height], ...]}, ...] (metres)
   "wires": [["from", out_pin, "to", in_pin], ...],
   "camera": {"pitch": 24, "yaw": 40, "distance": 0.9},     # optional: saved as [view] (the app and snapshots use it)
-  "sun": {"altitude": 30, "azimuth": 300, "haze": 1.0},      # optional: likewise
+  "sun": {"altitude": 30, "azimuth": 300, "haze": 1.0},      # optional: likewise; also
+                                     #   "valley_fog": metres of low mist, "airless": true (a moon)
+  "water": {"colour": [0.1, 0.24, 0.27], "clarity": 4, "surf": 0.3},  # optional: deep water's
+                                     #   sRGB colour, metres the bottom stays visible, surf 0..1
   "promoted": [                                              # Simple-view sliders -> promoted.toml
     {"node": "cone", "param": "height", "label": "Volcano height", "min": 800, "max": 3000,
      "unit": "Metres", "help": "..."}, ...],                 # unit: Metres, Degrees or Years
@@ -85,13 +88,20 @@ size_m = [{ext}.0, {ext}.0]
 edit_layer = "Tir"
 landscape_size = 2017
 ''')
-cam, sun = spec.get("camera", {}), spec.get("sun", {})
+cam, sun, water = spec.get("camera", {}), spec.get("sun", {}), spec.get("water", {})
 view = {"yaw": cam.get("yaw"), "pitch": cam.get("pitch"), "distance": cam.get("distance"),
-        "sun_altitude": sun.get("altitude"), "sun_azimuth": sun.get("azimuth"), "haze": sun.get("haze")}
+        "sun_altitude": sun.get("altitude"), "sun_azimuth": sun.get("azimuth"), "haze": sun.get("haze"),
+        "valley_fog": sun.get("valley_fog"), "airless": sun.get("airless"),
+        "water_colour": water.get("colour"), "water_clarity": water.get("clarity"),
+        "surf": water.get("surf")}
 view = {k: v for k, v in view.items() if v is not None}
+def view_value(v):
+    if isinstance(v, bool): return str(v).lower()
+    if isinstance(v, list): return "[" + ", ".join(repr(float(x)) for x in v) + "]"
+    return repr(float(v))
 if view:
     with open(os.path.join(out, "project.toml"), "a") as f:
-        f.write("\n[view]\n" + "".join(f"{k} = {float(v)!r}\n" for k, v in view.items()))
+        f.write("\n[view]\n" + "".join(f"{k} = {view_value(v)}\n" for k, v in view.items()))
 
 
 def toml_value(v):

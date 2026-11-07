@@ -111,6 +111,75 @@ pub struct PreparedView {
     pub(crate) water: Option<(Texels, f32)>,
     /// Two bytes per cell: openness (255 = open sky) and hollow depth.
     pub(crate) ao: Texels,
+    pub(crate) edge: EdgeLook,
+}
+
+/// What lies along the map's border, for the ground drawn beyond it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeLook {
+    /// A low height of the border (its 10th percentile), metres.
+    pub ground_m: f32,
+    /// The water's level where a quarter or more of the border is under water (its median
+    /// there), else −∞.
+    pub sea_m: f32,
+    /// Mean colour (linear) of the border, when the view has a colour field.
+    pub colour: Option<[f32; 3]>,
+}
+
+/// Indices (x, y) of the cells along the border of a `w` × `h` grid.
+fn border(w: u32, h: u32) -> impl Iterator<Item = (u32, u32)> {
+    let top = (0..w).flat_map(move |x| [(x, 0), (x, h - 1)]);
+    let sides = (1..h.saturating_sub(1)).flat_map(move |y| [(0, y), (w - 1, y)]);
+    top.chain(sides)
+}
+
+/// See [`EdgeLook`].
+pub fn edge_look(height: &Field, colour: Option<&ColourField>, water: Option<&Field>) -> EdgeLook {
+    let mut hs: Vec<f32> = border(height.w, height.h)
+        .map(|(x, y)| height.get(x, y))
+        .collect();
+    hs.sort_by(f32::total_cmp);
+    let ground_m = hs.get(hs.len() / 10).copied().unwrap_or(0.0);
+    let sea_m = water
+        .map(|wf| {
+            let all = border(wf.w, wf.h).count();
+            // Wet: a level standing above the ground there (some fields hold the ground's
+            // own level, or 0, where dry).
+            let ground = |x: u32, y: u32| {
+                let gx = (u64::from(x) * u64::from(height.w) / u64::from(wf.w.max(1))) as u32;
+                let gy = (u64::from(y) * u64::from(height.h) / u64::from(wf.h.max(1))) as u32;
+                height.get(gx.min(height.w - 1), gy.min(height.h - 1))
+            };
+            let mut wet: Vec<f32> = border(wf.w, wf.h)
+                .filter_map(|(x, y)| {
+                    let v = wf.get(x, y);
+                    (v > DRY && v > ground(x, y) + 0.05).then_some(v)
+                })
+                .collect();
+            if wet.is_empty() || wet.len() * 4 < all {
+                return f32::NEG_INFINITY;
+            }
+            wet.sort_by(f32::total_cmp);
+            wet[wet.len() / 2]
+        })
+        .unwrap_or(f32::NEG_INFINITY);
+    let colour = colour.map(|c| {
+        let mut sum = [0.0f64; 3];
+        let mut n = 0.0f64;
+        for (x, y) in border(c.w, c.h) {
+            let p = c.data[(y * c.w + x) as usize];
+            for ch in 0..3 {
+                sum[ch] += f64::from(p[ch]);
+            }
+            n += 1.0;
+        }
+        sum.map(|s| (s / n.max(1.0)) as f32)
+    });
+    EdgeLook {
+        ground_m,
+        sea_m,
+        colour,
+    }
 }
 
 impl PreparedView {
@@ -155,6 +224,7 @@ pub fn prepare(inputs: ViewInputs, budget: ViewBudget) -> PreparedView {
             bytes: TexBytes::Field(a),
         }
     };
+    let edge = edge_look(&height, colour.as_deref(), water.as_deref());
     let colour = colour.map(|c| colour_texels(&c, budget.factor(c.w, c.h, 4)));
     let mask = mask.map(|m| mask_texels(m, budget));
     let water = water.map(|wf| water_texels(&wf, budget.factor(wf.w, wf.h, 4)));
@@ -175,6 +245,7 @@ pub fn prepare(inputs: ViewInputs, budget: ViewBudget) -> PreparedView {
         mask,
         water,
         ao,
+        edge,
     }
 }
 
@@ -651,6 +722,34 @@ mod tests {
         // The whole patch agrees with averaging the whole mask down.
         let a = average_down(&m, 2);
         assert_eq!(v[3], a.get(2, 2));
+    }
+
+    #[test]
+    fn the_border_tells_sea_from_land_beyond_the_map() {
+        let ext = Extent::square(1000.0);
+        // Land rising from 0 m on the left to 90 m on the right.
+        let ground = Field::from_fn(10, 10, ext, |x, _| x as f32 * 10.0);
+        let look = |water: &Field| edge_look(&ground, None, Some(water));
+        // A sea at 25 m covers the left third of the border and more: sea beyond.
+        let sea = Field::from_fn(10, 10, ext, |x, _| if x < 3 { 25.0 } else { -1.0e9 });
+        assert_eq!(look(&sea).sea_m, 25.0);
+        // A field holding the ground's own height where dry is not a sea.
+        let held = Field::from_fn(10, 10, ext, |x, _| x as f32 * 10.0);
+        assert_eq!(look(&held).sea_m, f32::NEG_INFINITY);
+        // One river mouth is not a sea either.
+        let river = Field::from_fn(
+            10,
+            10,
+            ext,
+            |x, y| {
+                if y == 0 && x == 5 { 52.0 } else { -1.0e9 }
+            },
+        );
+        let l = look(&river);
+        assert_eq!(l.sea_m, f32::NEG_INFINITY);
+        // The low ground: the border's 10th percentile.
+        assert_eq!(l.ground_m, 0.0);
+        assert_eq!(l.colour, None);
     }
 
     #[test]

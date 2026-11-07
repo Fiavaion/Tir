@@ -337,9 +337,7 @@ impl TirApp {
         if let Some(a) = v.sun_azimuth {
             s.sun_azimuth_deg = a;
         }
-        if let Some(h) = v.haze {
-            s.fog = tir_viewport::ViewSettings::default().fog * h;
-        }
+        tir_cli::snapshot::apply_air_and_water(v, s);
         let cam = &mut self.viewport.camera;
         if let Some(y) = v.yaw {
             cam.yaw = y.to_radians();
@@ -361,10 +359,15 @@ impl TirApp {
         self.core.project.meta.view = tir_project::ViewMeta {
             sun_altitude: Some(s.sun_altitude_deg),
             sun_azimuth: Some(s.sun_azimuth_deg),
-            haze: Some(s.fog / tir_viewport::ViewSettings::default().fog),
+            haze: Some(s.haze()),
             yaw: Some(cam.yaw.to_degrees()),
             pitch: Some(cam.pitch.to_degrees()),
             distance: Some(cam.distance / size),
+            valley_fog: (s.valley_fog_m > 0.0).then_some(s.valley_fog_m),
+            airless: s.airless.then_some(true),
+            water_colour: Some(s.water.colour),
+            water_clarity: Some(s.water.clarity_m),
+            surf: Some(s.water.surf),
         };
         self.core.mark_changed();
         self.core.status = "Light and camera saved with the project (save to keep them)".into();

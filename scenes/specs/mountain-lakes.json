@@ -13,6 +13,7 @@
   "azimuth": 290,
   "haze": 1.2
  },
+ "water": {"colour": [0.04, 0.17, 0.22], "clarity": 8, "surf": 0},
  "nodes": {
   "ridges": [
    "ridged_noise",
