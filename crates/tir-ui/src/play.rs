@@ -70,6 +70,10 @@ fn heading_of(cam: &Camera) -> f32 {
     f.z.atan2(f.x)
 }
 
+/// The walker starts looking out toward the horizon, a little below level, whatever the
+/// editing camera's (often steep, downward) pitch was.
+const START_PITCH_DEG: f32 = -5.0;
+
 fn compass_name(deg: f32) -> &'static str {
     const N: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
     N[(((deg + 22.5).rem_euclid(360.0)) / 45.0) as usize % 8]
@@ -136,7 +140,8 @@ impl TirApp {
                 (size[0] * 0.5, size[1] * 0.5)
             }
         };
-        let walker = Walker::spawn(&ground, x, z, heading_of(&cam));
+        let mut walker = Walker::spawn(&ground, x, z, heading_of(&cam));
+        walker.pitch = START_PITCH_DEG.to_radians();
         grab_cursor(ctx, true);
         let_go_of_focus(ctx);
         self.play = Some(PlayState {

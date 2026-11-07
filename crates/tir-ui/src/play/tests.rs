@@ -292,6 +292,35 @@ fn g_toggles_flying_and_landing_puts_the_feet_on_the_ground() {
 }
 
 #[test]
+fn play_starts_looking_out_near_level_in_the_orbit_cameras_heading() {
+    let Some((_g, mut app, mut h)) = with_terrain() else {
+        return;
+    };
+    app.viewport.camera.yaw = 0.7;
+    app.viewport.camera.pitch = -1.4; // looking steeply down
+    let want_yaw = heading_of(&app.viewport.camera);
+    for spot in [
+        None,
+        Some(tir_viewport::glam::Vec3::new(300.0, 0.0, 1700.0)),
+    ] {
+        match spot {
+            Some(p) => app.viewport.menu_pick = Some(ViewportPick::PlayHere(p)),
+            None => app.viewport.play_clicked = true,
+        }
+        h.frame(&mut app, vec![]);
+        let w = &app.play.as_ref().expect("playing").walker;
+        assert!(
+            (w.pitch.to_degrees() + 5.0).abs() < 3.0,
+            "pitch {}",
+            w.pitch
+        );
+        assert!((w.yaw - want_yaw).sin().abs() < 1e-4 && (w.yaw - want_yaw).cos() > 0.0);
+        h.frame(&mut app, vec![key(Key::Escape, true)]);
+        assert!(!app.playing());
+    }
+}
+
+#[test]
 fn the_menus_start_a_walk_where_they_say() {
     let Some((_g, mut app, mut h)) = with_terrain() else {
         return;
