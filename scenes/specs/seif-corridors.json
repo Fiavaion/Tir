@@ -1,8 +1,8 @@
 {
  "name": "Seif Corridors",
- "description": "Long linear seif dunes running with the wind, kilometres long with sharp crests, separated by flat gravel corridors; small barchans drift along the corridors.",
+ "description": "Long linear seif dunes running with the wind, kilometres long with sharp sinuous crests that fork and merge, separated by flat gravel corridors; small barchans drift along the corridors.",
  "extent": 9000,
- "output": "settle",
+ "output": "sum2",
  "camera": {
   "pitch": 16,
   "yaw": 15,
@@ -17,14 +17,23 @@
     "direction": 20,
     "wind_spread": 35,
     "form": "linear",
-    "seed": 4
+    "seed": 4,
+    "variation": 0.4
+   }
+  ],
+  "lowland": [
+   "height_select",
+   {
+    "min": -1000,
+    "max": 6,
+    "softness": 6
    }
   ],
   "small": [
    "dunes",
    {
-    "wavelength": 420,
-    "height": 9,
+    "wavelength": 600,
+    "height": 14,
     "direction": 25,
     "wind_spread": 30,
     "form": "barchan",
@@ -37,26 +46,12 @@
     "mode": "add"
    }
   ],
-  "soften": [
-   "blur",
-   {
-    "radius": 12
-   }
-  ],
-  "lowland": [
-   "height_select",
-   {
-    "min": -1000,
-    "max": 20,
-    "softness": 20
-   }
-  ],
   "sheet": [
    "fractal_noise",
    {
-    "height": 80,
-    "octaves": 3,
-    "scale": 3500,
+    "height": 25,
+    "octaves": 2,
+    "scale": 5000,
     "seed": 3
    }
   ],
@@ -66,20 +61,20 @@
     "mode": "add"
    }
   ],
-  "settle": [
-   "thermal_erode",
-   {
-    "age": 300,
-    "angle": 33,
-    "rate": 1
-   }
-  ],
   "duneSand": [
    "height_select",
    {
     "min": 1,
     "max": 100000,
-    "softness": 3
+    "softness": 2
+   }
+  ],
+  "gravel": [
+   "height_select",
+   {
+    "min": -1000,
+    "max": 0.5,
+    "softness": 1.5
    }
   ],
   "colour": [
@@ -87,15 +82,21 @@
    {
     "biome": "desert",
     "snow": false,
-    "variation": 0.5
+    "variation": 0.6
    }
   ]
  },
  "wires": [
   [
-   "small",
+   "seif",
    0,
-   "soften",
+   "lowland",
+   0
+  ],
+  [
+   "lowland",
+   0,
+   "small",
    0
   ],
   [
@@ -105,22 +106,10 @@
    0
   ],
   [
-   "soften",
+   "small",
    0,
    "sum",
    1
-  ],
-  [
-   "seif",
-   0,
-   "lowland",
-   0
-  ],
-  [
-   "lowland",
-   0,
-   "sum",
-   2
   ],
   [
    "sum",
@@ -137,12 +126,6 @@
   [
    "sum2",
    0,
-   "settle",
-   0
-  ],
-  [
-   "settle",
-   0,
    "colour",
    0
   ],
@@ -153,6 +136,18 @@
    0
   ],
   [
+   "sum",
+   0,
+   "gravel",
+   0
+  ],
+  [
+   "gravel",
+   0,
+   "colour",
+   3
+  ],
+  [
    "duneSand",
    0,
    "colour",
@@ -160,9 +155,9 @@
   ]
  ],
  "sun": {
-  "altitude": 18,
-  "azimuth": 260,
-  "haze": 0.8
+  "altitude": 14,
+  "azimuth": 280,
+  "haze": 0.7
  },
  "promoted": [
   {

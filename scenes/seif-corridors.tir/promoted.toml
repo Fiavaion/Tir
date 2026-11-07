@@ -35,7 +35,7 @@ unit = "Metres"
 help = "Distance between the dune ridges."
 
 [[sliders]]
-node = 2
+node = 3
 param = "height"
 label = "Small dune height"
 min = 0.5

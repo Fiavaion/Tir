@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "Long linear seif dunes running with the wind, kilometres long with sharp crests, separated by flat gravel corridors; small barchans drift along the corridors."
+description = "Long linear seif dunes running with the wind, kilometres long with sharp sinuous crests that fork and merge, separated by flat gravel corridors; small barchans drift along the corridors."
 grade = "scene"
 
 [extent]
@@ -19,6 +19,6 @@ landscape_size = 2017
 yaw = 15.0
 pitch = 16.0
 distance = 0.8
-sun_altitude = 18.0
-sun_azimuth = 260.0
-haze = 0.8
+sun_altitude = 14.0
+sun_azimuth = 280.0
+haze = 0.7

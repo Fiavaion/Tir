@@ -26,7 +26,7 @@ unit = "Metres"
 help = "Distance between the star dunes."
 
 [[sliders]]
-node = 2
+node = 3
 param = "direction"
 label = "Wind direction"
 min = 0.0
@@ -35,7 +35,7 @@ unit = "Degrees"
 help = "Which way the wind blows the small dunes; their steep faces are downwind."
 
 [[sliders]]
-node = 2
+node = 3
 param = "height"
 label = "Small dune height"
 min = 0.5
