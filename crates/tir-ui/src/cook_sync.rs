@@ -126,6 +126,25 @@ impl TirApp {
         }
     }
 
+    /// Stop the cook in progress, whatever its size. The 8K preview goes back to the normal
+    /// size; any other cook stays stopped until the project changes or `cook_again`.
+    pub(crate) fn cancel_cook(&mut self) {
+        self.worker.cancel();
+        self.cook_started = None;
+        if self.big_preview.is_some() {
+            self.end_big_preview();
+            return;
+        }
+        self.cook_cancelled = Some(self.core.cook_rev);
+        self.core.status = "Cook stopped. Change anything, or press Cook again.".into();
+    }
+
+    /// Cook again after [`Self::cancel_cook`].
+    pub(crate) fn cook_again(&mut self) {
+        self.cook_cancelled = None;
+        self.force_cook = true;
+    }
+
     pub(crate) fn request_cook(&mut self) {
         self.send_cook(self.core.graph().clone(), false);
     }
@@ -321,6 +340,11 @@ impl TirApp {
             .is_some_and(|b| b.rev != self.core.cook_rev)
         {
             self.big_preview = None;
+        }
+        if self.cook_cancelled != Some(self.core.cook_rev) {
+            self.cook_cancelled = None;
+        } else if !self.force_cook {
+            return;
         }
         let stale = self.cooked_rev != self.core.cook_rev
             || self.force_cook

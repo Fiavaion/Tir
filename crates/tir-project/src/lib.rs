@@ -81,6 +81,9 @@ pub struct ProjectMeta {
     pub preview_res: u32,
     #[serde(default = "default_build")]
     pub build_res: u32,
+    /// The height image format Build / Export last used: "png16", "r16" or "exr".
+    #[serde(default = "default_format", skip_serializing_if = "is_default_format")]
+    pub build_format: String,
     #[serde(default)]
     pub ue: UeTarget,
     #[serde(default)]
@@ -169,6 +172,14 @@ fn default_preview() -> u32 {
 fn default_build() -> u32 {
     2017
 }
+/// The height formats a build can write.
+pub const BUILD_FORMATS: [&str; 3] = ["png16", "r16", "exr"];
+fn default_format() -> String {
+    BUILD_FORMATS[0].into()
+}
+fn is_default_format(f: &String) -> bool {
+    f == BUILD_FORMATS[0]
+}
 
 impl Default for ProjectMeta {
     fn default() -> Self {
@@ -179,6 +190,7 @@ impl Default for ProjectMeta {
             extent: Extent::square(4096.0),
             preview_res: 512,
             build_res: 2017,
+            build_format: default_format(),
             ue: UeTarget::default(),
             attribution: vec![],
             description: String::new(),
@@ -727,6 +739,9 @@ fn migrate(meta: &mut ProjectMeta) -> Result<()> {
     }
     meta.preview_res = meta.preview_res.clamp(16, 4096);
     meta.build_res = meta.build_res.clamp(16, 16384);
+    if !BUILD_FORMATS.contains(&meta.build_format.as_str()) {
+        meta.build_format = default_format();
+    }
     meta.ue.scale = if meta.ue.scale.is_finite() {
         meta.ue.scale.clamp(MIN_UE_SCALE, MAX_UE_SCALE)
     } else {
@@ -891,6 +906,25 @@ mod tests {
         q.save(dir.path()).unwrap();
         let g2 = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
         assert_eq!(g1, g2);
+    }
+
+    #[test]
+    fn the_build_format_and_size_are_kept_with_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = sample();
+        p.meta.build_res = 4033;
+        p.meta.build_format = "exr".into();
+        p.save(dir.path()).unwrap();
+        let q = Project::load(dir.path()).unwrap();
+        assert_eq!(
+            (q.meta.build_res, q.meta.build_format.as_str()),
+            (4033, "exr")
+        );
+        // A project with the default format does not write the line at all.
+        let mut plain = sample();
+        plain.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("project.toml")).unwrap();
+        assert!(!text.contains("build_format"));
     }
 
     #[test]

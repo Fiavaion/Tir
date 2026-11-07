@@ -755,6 +755,11 @@ pub struct NodeSchema {
     pub on_change: Option<OnChange>,
 }
 
+/// Words of a spoken search ("make a lake") that say nothing about which node is wanted.
+const FILLER: [&str; 14] = [
+    "make", "add", "an", "the", "to", "of", "with", "my", "some", "for", "and", "in", "on", "me",
+];
+
 impl NodeSchema {
     pub fn new(type_id: &str, label: &str, family: &str, help: &str) -> Self {
         NodeSchema {
@@ -960,9 +965,31 @@ impl NodeSchema {
             .collect()
     }
 
-    /// Fuzzy search score for the palette (0 = no match).
+    /// Fuzzy search score for the palette (0 = no match). The whole query is tried first; a
+    /// query of several words that matches nowhere as a phrase still matches when every
+    /// word is found in the label, synonyms, family or help text, ranked below any phrase hit.
     pub fn search_score(&self, query: &str) -> u32 {
         let q = query.trim().to_lowercase();
+        let whole = self.phrase_score(&q, true);
+        if whole > 0 {
+            return whole;
+        }
+        let words: Vec<&str> = q
+            .split_whitespace()
+            .filter(|w| w.len() > 1 && !FILLER.contains(w))
+            .collect();
+        if words.is_empty() || q.split_whitespace().count() < 2 {
+            return 0;
+        }
+        let worst = words
+            .iter()
+            .map(|w| self.phrase_score(w, false))
+            .min()
+            .unwrap_or(0);
+        if worst == 0 { 0 } else { 1 + worst * 8 / 100 }
+    }
+
+    fn phrase_score(&self, q: &str, subsequence: bool) -> u32 {
         if q.is_empty() {
             return 1;
         }
@@ -970,20 +997,23 @@ impl NodeSchema {
         if label == q {
             return 100;
         }
-        if label.starts_with(&q) {
+        if label.starts_with(q) {
             return 80;
         }
-        if label.contains(&q) {
+        if label.contains(q) {
             return 60;
         }
-        if self.synonyms.iter().any(|s| s.to_lowercase().contains(&q)) {
+        if self.synonyms.iter().any(|s| s.to_lowercase().contains(q)) {
             return 50;
         }
-        if self.family.to_lowercase().contains(&q) {
+        if self.family.to_lowercase().contains(q) {
             return 30;
         }
-        if self.help.to_lowercase().contains(&q) {
+        if self.help.to_lowercase().contains(q) {
             return 20;
+        }
+        if !subsequence {
+            return 0;
         }
         // subsequence match ("frn" → "fractal noise")
         let mut it = label.chars();
@@ -1110,6 +1140,28 @@ mod tests {
         assert!(s.search_score("rain") > 0);
         assert!(s.search_score("hyd") > s.search_score("rain"));
         assert_eq!(s.search_score("zzz"), 0);
+    }
+
+    #[test]
+    fn search_matches_several_words_across_label_synonyms_and_help() {
+        let s = NodeSchema::new(
+            "hydraulic_erode",
+            "Hydraulic Erode",
+            "Simulate",
+            "Lets water carve valleys.",
+        )
+        .synonyms(&["rain"]);
+        assert!(
+            s.search_score("water valleys") > 0,
+            "both words in the help"
+        );
+        assert!(s.search_score("rain erode") > 0, "synonym and label");
+        assert!(
+            s.search_score("make a valleys") > 0,
+            "filler words are ignored"
+        );
+        assert_eq!(s.search_score("rain zzz"), 0, "every word must be found");
+        assert!(s.search_score("hydraulic erode") > s.search_score("rain erode"));
     }
 
     #[test]

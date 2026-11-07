@@ -774,3 +774,104 @@ fn a_picture_dropped_before_another_project_opened_is_not_added_to_it() {
     );
     assert_eq!(app.core.graph().nodes.len(), before, "nothing was added");
 }
+
+/// A file dropped on the window, as the test hands it over.
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// Drop `picture` on the window for one frame, then let the copy finish; the added Image In.
+fn drop_and_wait(app: &mut crate::TirApp, picture: std::path::PathBuf) -> Option<NodeId> {
+    let ctx = ctx();
+    let input = egui::RawInput {
+        dropped_files: vec![Arc::new(Dropped(picture))],
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| app.take_dropped_pictures(&ui.ctx().clone()));
+    out.textures_delta.clear();
+    for _ in 0..200 {
+        frame(app, &ctx, vec![]);
+        let added = app
+            .core
+            .graph()
+            .nodes
+            .values()
+            .find(|n| n.type_id == "image_in")
+            .map(|n| n.id);
+        if added.is_some() {
+            return added;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    None
+}
+
+#[test]
+fn a_picture_dropped_in_an_unsaved_project_is_staged_and_becomes_the_output() {
+    let Some((_one, mut app)) = app() else {
+        return;
+    };
+    let outside = tempfile::tempdir().unwrap();
+    let picture = outside.path().join("my stencil.png");
+    std::fs::write(&picture, b"not really a png").unwrap();
+    assert!(app.core.project.dir.is_none(), "an unsaved project");
+    assert!(app.core.graph().nodes.is_empty());
+    let id = drop_and_wait(&mut app, picture).expect("the node is added without a save");
+    assert_eq!(app.core.graph().result_node(), Some(id), "it is what shows");
+    let staged = app
+        .presets
+        .staging_dir(app.core.load_count)
+        .expect("a temporary folder holds the picture until the first save");
+    assert!(staged.join("assets/my-stencil.png").is_file());
+    assert!(app.core.status.contains("output"), "{}", app.core.status);
+    assert_eq!(
+        value(&app, id, "path"),
+        ParamValue::Text("assets/my-stencil.png".into())
+    );
+}
+
+#[test]
+fn a_picture_dropped_over_the_lone_start_node_takes_over_the_output_in_one_undo_step() {
+    let Some((_one, mut app)) = app() else {
+        return;
+    };
+    let outside = tempfile::tempdir().unwrap();
+    let picture = outside.path().join("stencil.png");
+    std::fs::write(&picture, b"not really a png").unwrap();
+    let start = app.core.add_node("plane", [0.0, 0.0]).unwrap();
+    assert_eq!(app.core.graph().result_node(), Some(start));
+    let depth = app.core.project.history.undo_depth();
+    let id = drop_and_wait(&mut app, picture).expect("the node is added");
+    assert_eq!(
+        app.core.graph().output,
+        Some(id),
+        "it takes over as the output"
+    );
+    assert_eq!(app.core.project.history.undo_depth(), depth + 1);
+    app.core.undo();
+    assert_eq!(app.core.graph().nodes.len(), 1);
+    assert_eq!(app.core.graph().result_node(), Some(start));
+}
+
+#[test]
+fn a_picture_dropped_into_a_bigger_graph_leaves_the_chosen_output_alone() {
+    let Some((_one, mut app)) = app() else {
+        return;
+    };
+    let outside = tempfile::tempdir().unwrap();
+    let picture = outside.path().join("stencil.png");
+    std::fs::write(&picture, b"not really a png").unwrap();
+    let a = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+    app.core.add_node("plane", [100.0, 0.0]).unwrap();
+    crate::actions::run(&mut app, crate::actions::Command::SetOutput(a));
+    drop_and_wait(&mut app, picture).expect("the node is added");
+    assert_eq!(app.core.graph().output, Some(a));
+}

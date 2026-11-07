@@ -22,6 +22,8 @@ pub(crate) const RECOVERY_NOTICE: &str = "recovery";
 pub(crate) enum Replace {
     Empty,
     Recipe(String),
+    /// A shipped Scene as it is. The picker makes copies now, so only tests open one this way.
+    #[cfg_attr(not(test), allow(dead_code))]
     Scene(String),
     /// A shipped Advanced lesson (`lessons/advanced/`).
     Lesson(String),

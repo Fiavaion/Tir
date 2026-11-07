@@ -451,3 +451,109 @@ fn clicking_a_node_on_the_canvas_selects_it_and_shows_its_details() {
     assert_eq!(app.core.selected, Some(id));
     assert_eq!(app.inspector.tab(Mode::Standard), Tab::Details);
 }
+
+fn status_draw(app: &mut TirApp, ui: &mut Ui) {
+    super::status::status_bar(app, ui);
+}
+
+#[test]
+fn an_ordinary_slow_cook_can_be_cancelled_from_the_status_bar_and_cooked_again() {
+    let Some((_one, mut app)) = app() else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    // A cook that has been going for a while and has not been answered.
+    app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+    app.core.mark_changed();
+    app.core.cook_rev += 1;
+    app.cook_started = Some(std::time::Instant::now() - std::time::Duration::from_secs(5));
+    assert!(app.big_preview.is_none());
+    let seen = frame_with(status_draw, &mut app, &ctx, vec![]);
+    let cancel = find(&seen, "Cancel", "Button");
+    click_with(status_draw, &mut app, &ctx, cancel);
+    assert_eq!(app.cook_cancelled, Some(app.core.cook_rev));
+    assert!(app.cook_started.is_none());
+    // Stopped stays stopped: the next frames do not ask for the cook again.
+    let rev = app.cooked_rev;
+    let ctx2 = egui::Context::default();
+    for _ in 0..3 {
+        app.keep_cook_current(&ctx2);
+    }
+    assert!(!app.force_cook);
+    assert_eq!(app.cooked_rev, rev);
+    // The bar says so and offers to go on.
+    let seen = frame_with(status_draw, &mut app, &ctx, vec![]);
+    assert!(has(&seen, "Cook stopped"));
+    click_with(
+        status_draw,
+        &mut app,
+        &ctx,
+        find(&seen, "Cook again", "Button"),
+    );
+    assert!(app.cook_cancelled.is_none());
+    assert!(app.force_cook, "the cook is asked for again");
+}
+
+#[test]
+fn a_change_after_a_cancelled_cook_cooks_again_by_itself() {
+    let Some((_one, mut app)) = app() else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+    app.cancel_cook();
+    assert_eq!(app.cook_cancelled, Some(app.core.cook_rev));
+    app.core.cook_rev += 1;
+    app.keep_cook_current(&ctx);
+    assert!(
+        app.cook_cancelled.is_none(),
+        "a new revision forgets the stop"
+    );
+}
+
+#[test]
+fn the_build_dialog_lists_its_files_and_keeps_format_and_size_with_the_project() {
+    let Some((_one, mut app)) = app() else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+    app.core.project.meta.name = "Alpine Test".into();
+    app.build.open = true;
+    frame_with(build_draw, &mut app, &ctx, vec![]);
+    let seen = frame_with(build_draw, &mut app, &ctx, vec![]);
+    assert!(has(&seen, "Open folder"), "the button is there");
+    // Choose exr; the project remembers it, and is unsaved until saved.
+    let exr = find(&seen, "exr", "RadioButton");
+    click_with(build_draw, &mut app, &ctx, exr);
+    frame_with(build_draw, &mut app, &ctx, vec![]);
+    assert_eq!(app.core.project.meta.build_format, "exr");
+    assert!(app.core.is_dirty());
+    // The file list names the height image in that format and the weightmaps.
+    let files = super::build::files_to_write(&app.core.project, &app.core.registry, "exr");
+    assert!(
+        files.iter().any(|f| f.starts_with("alpine-test.exr")),
+        "{files:?}"
+    );
+    assert!(files.iter().any(|f| f.starts_with("alpine-test.json")));
+    assert!(files.iter().any(|f| f.starts_with("tir_import.py")));
+    assert!(
+        files
+            .iter()
+            .any(|f| f.contains(".layer-grass.png") && f.contains("weightmap")),
+        "{files:?}"
+    );
+    // Another project brings its own choice.
+    let mut other = tir_project::Project::new("Other");
+    other.meta.build_format = "r16".into();
+    other.meta.build_res = 1009;
+    app.core.load_project(other);
+    frame_with(build_draw, &mut app, &ctx, vec![]);
+    assert_eq!((app.build.res, app.build.format.as_str()), (1009, "r16"));
+}
+
+fn build_draw(app: &mut TirApp, ui: &mut Ui) {
+    super::build::build_window(app, &ui.ctx().clone());
+}

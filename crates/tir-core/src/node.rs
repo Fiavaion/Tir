@@ -4,7 +4,7 @@ use crate::field::{Extent, Value};
 use crate::schema::{NodeSchema, Params};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use thiserror::Error;
 
 #[derive(Clone, Debug, Default)]
@@ -21,6 +21,8 @@ pub struct CancelToken(
 struct CookProgress {
     done: AtomicU32,
     total: AtomicU32,
+    /// The node being cooked now, as its id plus one (0 = none yet).
+    current: AtomicU64,
     /// Plain-language warnings nodes raised while cooking (see [`CancelToken::warn`]).
     warnings: std::sync::Mutex<Vec<String>>,
 }
@@ -36,6 +38,16 @@ impl CancelToken {
     /// The engine finished one node (cooked, cached or held).
     pub fn add_done(&self) {
         self.1.done.fetch_add(1, Ordering::Relaxed);
+    }
+    /// The engine is about to run node `id`'s own cook (not a cache hit).
+    pub fn set_current(&self, id: u64) {
+        self.1
+            .current
+            .store(id.saturating_add(1), Ordering::Relaxed);
+    }
+    /// The id of the node being cooked now, if any has started under this token.
+    pub fn current(&self) -> Option<u64> {
+        self.1.current.load(Ordering::Relaxed).checked_sub(1)
     }
     /// `(nodes done, nodes to cook)` so far under this token.
     pub fn progress(&self) -> (u32, u32) {
@@ -196,6 +208,17 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_node_being_cooked_is_shared_by_clones() {
+        let t = CancelToken::new();
+        assert_eq!(t.current(), None);
+        let c = t.clone();
+        c.set_current(0);
+        assert_eq!(t.current(), Some(0));
+        t.set_current(7);
+        assert_eq!(c.current(), Some(7));
+    }
 
     #[test]
     fn warnings_are_shared_by_clones_and_kept_once_in_order() {

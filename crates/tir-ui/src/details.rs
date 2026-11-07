@@ -1053,17 +1053,46 @@ fn add_with_file(app: &mut TirApp, type_id: &str, pos: [f32; 2], param: &str, re
         locked: false,
         frozen: false,
     };
-    let add = tir_core::Action::AddNode { node };
+    // Into an empty graph the new node is the only end, so it shows; over a lone start node
+    // nothing can be wired into, so it takes over as the output instead.
+    let was_empty = g.nodes.is_empty();
+    let replaces_start = g.nodes.len() == 1
+        && g.wires.is_empty()
+        && g.result_node().is_some_and(|r| {
+            g.nodes
+                .get(&r)
+                .and_then(|n| app.core.registry.schema(&n.type_id))
+                .is_some_and(|s| s.inputs.is_empty())
+        });
+    let mut steps = vec![tir_core::Action::AddNode { node }];
+    if replaces_start {
+        steps.push(tir_core::Action::SetOutput {
+            old: g.output,
+            new: Some(id),
+        });
+    }
+    let add = tir_core::Action::Group {
+        label: format!("Add {}", schema.label),
+        actions: steps,
+    };
+    let in_use = was_empty || replaces_start;
     match crate::groups_ui::place_in_view(g, add, app.canvas.view) {
         Ok(a) => {
             actions::apply_alone(&mut app.core, a);
             if app.core.graph().nodes.contains_key(&id) {
                 app.core.selected = Some(id);
                 app.canvas.selected_group = None;
-                app.core.status = format!(
-                    "Added {} for {rel}. Wire its Height or Mask into the graph.",
-                    schema.label
-                );
+                app.core.status = if in_use {
+                    format!(
+                        "Added {} for {rel}. It is the output, so it shows in the viewport.",
+                        schema.label
+                    )
+                } else {
+                    format!(
+                        "Added {} for {rel}. Wire its Height or Mask into the graph.",
+                        schema.label
+                    )
+                };
             }
         }
         Err(e) => app.core.status = e,
