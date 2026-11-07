@@ -174,7 +174,7 @@ Advanced mode is for students who can already read a graph (after Session 5). It
 
 ### What to teach, in order
 
-1. **Presets.** "Start from this" copies a Recipe or Scene, so students can experiment without fear. **Save as My Preset** lets a student keep a good start and reuse it, or add it to another project as a group (right-click the canvas, **Scenes…**).
+1. **Presets.** "Make my copy" copies a Recipe or Scene, so students can experiment without fear. **Save as My Preset** lets a student keep a good start and reuse it, or add it to another project as a group (right-click the canvas, **Scenes…**).
 2. **Groups.** A group names a job ("the erosion"). Ask students to group a Scene's graph into three or four jobs and name them; the terrain does not change, which is a good check that grouping is only organising.
 3. **Masks.** "Where does this happen?" is the question a mask answers. Start with Height Select (snow, a tree line, a shoreline), then Slope Select (cliffs), then a painted mask. Point out that a mask is a real Layer With Mask node they can open and read.
 4. **The Outliner.** Show is "what does the land look like without this group?"; Solo is "what does this group make on its own?"; Lock protects a finished part. Students who compare Show on and off can explain what each group contributes.
