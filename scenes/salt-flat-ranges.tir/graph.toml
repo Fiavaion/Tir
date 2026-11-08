@@ -127,7 +127,7 @@ type = "clamp"
 pos = [1080.0, 100.0]
 
 [nodes.params]
-min = 345
+min = 505
 max = 9000
 
 [[nodes]]
@@ -136,7 +136,7 @@ type = "sea"
 pos = [1080.0, 320.0]
 
 [nodes.params]
-level = 345
+level = 505
 shore = 2
 
 [[nodes]]
@@ -149,7 +149,7 @@ biome = "desert"
 snow = false
 variation = 0.8
 sea = true
-sea_level = 344
+sea_level = 504
 pan_cover = "salt"
 
 [[nodes]]
@@ -159,7 +159,7 @@ pos = [1340.0, 100.0]
 
 [nodes.params]
 min = -1000
-max = 352
+max = 512
 softness = 3
 
 [[wires]]

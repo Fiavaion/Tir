@@ -113,14 +113,14 @@
   "pan": [
    "clamp",
    {
-    "min": 345,
+    "min": 505,
     "max": 9000
    }
   ],
   "salt": [
    "sea",
    {
-    "level": 345,
+    "level": 505,
     "shore": 2
    }
   ],
@@ -131,7 +131,7 @@
     "snow": false,
     "variation": 0.8,
     "sea": true,
-    "sea_level": 344,
+    "sea_level": 504,
     "pan_cover": "salt"
    }
   ],
@@ -139,7 +139,7 @@
    "height_select",
    {
     "min": -1000,
-    "max": 352,
+    "max": 512,
     "softness": 3
    }
   ]
