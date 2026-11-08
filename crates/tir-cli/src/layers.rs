@@ -125,8 +125,9 @@ pub fn surface_layers(
                 cook_input(id, 3)?,
                 cook_input(id, 4)?,
                 cook_input(id, 5)?,
+                cook_input(id, 6)?,
             ];
-            let refs = [0, 1, 2, 3, 4].map(|i| masks[i].as_deref());
+            let refs = [0, 1, 2, 3, 4, 5].map(|i| masks[i].as_deref());
             let mut l = named(
                 &tir_nodes::colour::SURFACE_LAYERS,
                 tir_nodes::colour::surface_layers_for_node(h, &params, refs),

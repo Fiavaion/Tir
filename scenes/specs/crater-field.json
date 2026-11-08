@@ -1,6 +1,6 @@
 {
  "name": "Crater Field",
- "description": "An airless cratered plain like the Moon: overlapping impact craters of many sizes with raised rims and ejecta, grey dust, no water and no vegetation.",
+ "description": "An airless cratered plain like the Moon: craters of every size from a few tens of metres to kilometres, many small and few big, young ones overprinting old ones softened by billions of years of creeping dust, with no water and no vegetation.",
  "extent": 8000,
  "output": "settle",
  "camera": {
@@ -12,9 +12,9 @@
   "ground": [
    "fractal_noise",
    {
-    "height": 120,
+    "height": 80,
     "octaves": 5,
-    "scale": 2500,
+    "scale": 3000,
     "seed": 21
    }
   ],
@@ -28,7 +28,8 @@
     "y": 58,
     "variation": 0.5,
     "seed": 1,
-    "complexity": 0.7
+    "complexity": 0.7,
+    "ejecta": 40
    }
   ],
   "s1": [
@@ -37,118 +38,23 @@
     "mode": "add"
    }
   ],
-  "c2": [
-   "crater",
+  "field": [
+   "crater_field",
    {
-    "depth": 260,
-    "rim": 90,
-    "radius": 800,
-    "x": 70,
-    "y": 30,
-    "variation": 0.5,
-    "seed": 2,
-    "complexity": 0.35
-   }
-  ],
-  "s2": [
-   "blend",
-   {
-    "mode": "add"
-   }
-  ],
-  "c3": [
-   "crater",
-   {
-    "depth": 160,
-    "rim": 60,
-    "radius": 450,
-    "x": 62,
-    "y": 72,
-    "variation": 0.5,
-    "seed": 3,
-    "complexity": 0
-   }
-  ],
-  "s3": [
-   "blend",
-   {
-    "mode": "add"
-   }
-  ],
-  "c4": [
-   "crater",
-   {
-    "depth": 110,
-    "rim": 40,
-    "radius": 300,
-    "x": 22,
-    "y": 25,
-    "variation": 0.5,
-    "seed": 4,
-    "complexity": 0
-   }
-  ],
-  "s4": [
-   "blend",
-   {
-    "mode": "add"
-   }
-  ],
-  "c5": [
-   "crater",
-   {
-    "depth": 80,
-    "rim": 30,
-    "radius": 220,
-    "x": 48,
-    "y": 40,
-    "variation": 0.5,
-    "seed": 5,
-    "complexity": 0
-   }
-  ],
-  "s5": [
-   "blend",
-   {
-    "mode": "add"
-   }
-  ],
-  "pits": [
-   "cells",
-   {
-    "scale": 500,
-    "height": 15,
-    "mode": "inverted",
-    "jitter": 1,
-    "seed": 6
-   }
-  ],
-  "s6": [
-   "blend",
-   {
-    "mode": "add"
-   }
-  ],
-  "ejecta": [
-   "ridged_noise",
-   {
-    "scale": 300,
-    "height": 40,
-    "octaves": 7,
-    "seed": 9
-   }
-  ],
-  "s7": [
-   "blend",
-   {
-    "mode": "add"
+    "min_diameter": 30,
+    "max_diameter": 2000,
+    "spacing": 90,
+    "slope": 2.0,
+    "age": 2000000000.0,
+    "variation": 0.35,
+    "seed": 5
    }
   ],
   "settle": [
    "thermal_erode",
    {
-    "age": 3000,
-    "angle": 30,
+    "age": 1000,
+    "angle": 32,
     "rate": 0.3
    }
   ],
@@ -177,77 +83,11 @@
   [
    "s1",
    0,
-   "s2",
+   "field",
    0
   ],
   [
-   "c2",
-   0,
-   "s2",
-   1
-  ],
-  [
-   "s2",
-   0,
-   "s3",
-   0
-  ],
-  [
-   "c3",
-   0,
-   "s3",
-   1
-  ],
-  [
-   "s3",
-   0,
-   "s4",
-   0
-  ],
-  [
-   "c4",
-   0,
-   "s4",
-   1
-  ],
-  [
-   "s4",
-   0,
-   "s5",
-   0
-  ],
-  [
-   "c5",
-   0,
-   "s5",
-   1
-  ],
-  [
-   "s5",
-   0,
-   "s6",
-   0
-  ],
-  [
-   "pits",
-   0,
-   "s6",
-   1
-  ],
-  [
-   "s6",
-   0,
-   "s7",
-   0
-  ],
-  [
-   "ejecta",
-   0,
-   "s7",
-   1
-  ],
-  [
-   "s7",
+   "field",
    0,
    "settle",
    0
@@ -257,6 +97,12 @@
    0,
    "colour",
    0
+  ],
+  [
+   "field",
+   2,
+   "colour",
+   3
   ]
  ],
  "sun": {
@@ -264,14 +110,96 @@
   "azimuth": 280,
   "haze": 0.3,
   "airless": true
- }
-,
+ },
  "promoted": [
-  {"node": "c1", "param": "radius", "label": "Big crater radius", "min": 600, "max": 2500, "unit": "Metres", "help": "Size of the largest crater, from its centre to the rim."},
-  {"node": "c1", "param": "depth", "label": "Big crater depth", "min": 100, "max": 800, "unit": "Metres", "help": "Depth of the largest crater's bowl."},
-  {"node": "pits", "param": "height", "label": "Small pit depth", "min": 0, "max": 60, "unit": "Metres", "help": "Depth of the many small pits."},
-  {"node": "settle", "param": "age", "label": "Settling age", "min": 0, "max": 5000, "unit": "Years", "help": "How long loose rock has slid down into the bowls."},
-  {"node": "ground", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Crater Field: a surface with no weather", "steps": [
-  {"kind": "predict", "prompt": "Thermal Erode lets loose rock slide down the crater walls. What will happen if you bypass it?", "options": ["The craters fill in", "The crater walls become sharper and steeper", "New craters appear"], "answer": 1, "explain": "On an airless world there is no rain or wind. Only new impacts and rock slowly sliding downhill change the surface, so craters last for billions of years.", "bypass": "settle"},
-  {"kind": "modify", "prompt": "Fresh small craters are about five times wider than they are deep. The big crater is 3000 m across: make it 600 m deep or more.", "hints": ["Big crater depth is the Depth on the first Crater node."], "check": ["c1", "depth", 600, null], "solution": 600}]}}
+  {
+   "node": "field",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  },
+  {
+   "node": "field",
+   "param": "spacing",
+   "label": "Crater spacing",
+   "min": 40,
+   "max": 400,
+   "unit": "Metres",
+   "help": "Typical distance between neighbouring small craters: smaller packs the plain with more of them."
+  },
+  {
+   "node": "field",
+   "param": "max_diameter",
+   "label": "Largest crater",
+   "min": 300,
+   "max": 5000,
+   "unit": "Metres",
+   "help": "Width of the biggest craters the impacts make, rim to rim."
+  },
+  {
+   "node": "field",
+   "param": "age",
+   "label": "Surface age",
+   "min": 10000000,
+   "max": 4500000000,
+   "unit": "Years",
+   "help": "How long the plain has been hit and worn: on an old surface most small craters are soft dimples."
+  },
+  {
+   "node": "c1",
+   "param": "radius",
+   "label": "Big crater radius",
+   "min": 600,
+   "max": 2500,
+   "unit": "Metres",
+   "help": "Size of the old big crater under the field, from its centre to the rim."
+  },
+  {
+   "node": "c1",
+   "param": "depth",
+   "label": "Big crater depth",
+   "min": 100,
+   "max": 800,
+   "unit": "Metres",
+   "help": "Depth of the old big crater's bowl."
+  }
+ ],
+ "lesson": {
+  "title": "Crater Field: a surface with no weather",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "The Crater Field's Surface age says how long the plain has been hit and how long dust has crept downhill since. What happens to the craters if the surface is 4.5 billion years old instead of 2?",
+    "options": [
+     "They get deeper",
+     "More of them are worn down to soft dimples",
+     "They disappear and leave a smooth plain"
+    ],
+    "answer": 1,
+    "explain": "With no rain or wind, only new impacts and dust slowly creeping downhill change an airless surface. Old small craters fade to shallow dimples while new ones keep forming, so the plain stays pitted, but fewer craters look fresh.",
+    "set": [
+     "field",
+     "age",
+     4500000000.0
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Fresh small craters are about five times wider than they are deep. The big crater is 3000 m across: make it 600 m deep or more.",
+    "hints": [
+     "Big crater depth is the Depth on the Crater node."
+    ],
+    "check": [
+     "c1",
+     "depth",
+     600,
+     null
+    ],
+    "solution": 600
+   }
+  ]
+ }
+}

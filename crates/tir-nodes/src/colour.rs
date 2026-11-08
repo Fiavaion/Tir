@@ -810,7 +810,7 @@ mod tests {
         let one = tir_core::Field::from_fn(16, 16, e, |_, _| 1.0);
         let desert = |cover: &str, pan: Option<&tir_core::Field>| {
             let set = [("biome", en("desert")), ("pan_cover", en(cover))];
-            paint_with(&flat, &set, [None, None, None, Some(&one), pan])
+            paint_with(&flat, &set, [None, None, None, Some(&one), pan, None])
         };
         let (sand, _) = desert("clay", None);
         let (clay, cl) = desert("clay", Some(&one));
@@ -837,6 +837,47 @@ mod tests {
         assert_eq!(zero.data, sand.data);
     }
 
+    /// An ice mask paints white-blue snow and ice on the Snow layer, over bare rock too; where
+    /// the ice steepens (an outlet tongue) it is bluer and crossed by crevasses; no ice wired,
+    /// or a zero mask, changes nothing.
+    #[test]
+    fn ice_paints_snow_and_blue_crevassed_tongues() {
+        let e = tir_core::Extent::square(2000.0);
+        // Left: a gentle 3° dome flank. Right: a 14° icefall. Bottom rows: a 50° rock face.
+        let h = tir_core::Field::from_fn(200, 200, e, |x, y| {
+            if y >= 180 {
+                return 1000.0 + (y - 180) as f32 * 10.0 * 50f32.to_radians().tan();
+            }
+            let slope: f32 = if x < 100 { 3.0 } else { 14.0 };
+            1000.0 + y as f32 * 10.0 * slope.to_radians().tan()
+        });
+        let one = tir_core::Field::from_fn(200, 200, e, |_, _| 1.0);
+        let zero = tir_core::Field::from_fn(200, 200, e, |_, _| 0.0);
+        let set = [("biome", en("arctic"))];
+        let none = [None; SURFACE_MASKS];
+        let (bare, _) = paint_with(&h, &set, none);
+        let (iced, l) = paint_with(&h, &set, [None, None, None, None, None, Some(&one)]);
+        let (unset, _) = paint_with(&h, &set, [None, None, None, None, None, Some(&zero)]);
+        assert_eq!(bare.data, unset.data);
+        for (x, y) in [(50, 50), (150, 50), (100, 190)] {
+            let i = y * 200 + x;
+            assert!(l[layer("Snow")][i] > 240, "({x}, {y}) is not snow");
+            let c = iced.data[i];
+            assert!(c[2] >= c[0] && luma(c) > 2.0 * luma(bare.data[i]), "{c:?}");
+        }
+        // The icefall is bluer on average than the dome, and has dark crevasse lines.
+        let row = |x0: usize| -> Vec<[f32; 4]> {
+            (0..100)
+                .map(|k| iced.data[(20 + k) * 200 + x0 + 10])
+                .collect()
+        };
+        let (dome, tongue) = (row(30), row(130));
+        let blueness = |v: &[[f32; 4]]| v.iter().map(|c| c[2] / c[0]).sum::<f32>() / v.len() as f32;
+        assert!(blueness(&tongue) > blueness(&dome) + 0.02);
+        let darkest = |v: &[[f32; 4]]| v.iter().map(|c| luma(*c)).fold(f32::INFINITY, f32::min);
+        assert!(darkest(&tongue) < 0.8 * darkest(&dome), "no crevasses");
+    }
+
     #[test]
     fn sand_is_lighter_on_crests_redder_on_slip_faces_and_duller_in_troughs() {
         // A dune 30 m tall across x: a gentle windward back, a crest, a 32° slip face and a
@@ -857,7 +898,7 @@ mod tests {
                 ("biome", en("desert")),
                 ("variation", tir_core::ParamValue::Float(0.0)),
             ],
-            [None, None, None, Some(&one), None],
+            [None, None, None, Some(&one), None, None],
         );
         let at = |x: usize| c.data[8 * 160 + x];
         let (crest, slip, trough) = (at(59), at(62), at(68));
@@ -1469,6 +1510,10 @@ pub const SURFACE_LAYERS: [&str; 7] =
 const GRASS_SRGB: [f32; 3] = [0.22, 0.36, 0.12];
 const ROCK_SRGB: [f32; 3] = [0.34, 0.31, 0.28];
 const SNOW_SRGB: [f32; 3] = [0.85, 0.87, 0.92];
+/// Bare glacier ice: a pale blue.
+const ICE_SRGB: [f32; 3] = [0.66, 0.78, 0.90];
+/// Spacing of crevasses across a steepening glacier (m).
+const CREVASSE_M: f32 = 32.0;
 const SAND_SRGB: [f32; 3] = [0.80, 0.72, 0.56];
 const GRASS: usize = 0;
 const SOIL: usize = 1;
@@ -1640,6 +1685,8 @@ struct SurfaceModel<'a> {
     /// Pan mask and what it paints: (layer, colour).
     pan: Option<&'a tir_core::Field>,
     pan_cover: (usize, [f32; 3]),
+    /// Glacier ice mask (an Ice Cap's ice): snow and ice, crevassed where it steepens.
+    ice: Option<&'a tir_core::Field>,
     seed: u32,
     variation: f32,
     sea_level_m: Option<f32>,
@@ -1656,6 +1703,7 @@ impl<'a> SurfaceModel<'a> {
         wear: Option<&'a tir_core::Field>,
         bare_sand: Option<&'a tir_core::Field>,
         pan: Option<&'a tir_core::Field>,
+        ice: Option<&'a tir_core::Field>,
         seed: u32,
         variation: f32,
         sea_level_m: Option<f32>,
@@ -1729,6 +1777,7 @@ impl<'a> SurfaceModel<'a> {
             bare_sand,
             pan,
             pan_cover: pan_cover(look.pan_cover),
+            ice,
             seed,
             variation,
             sea_level_m,
@@ -1780,6 +1829,37 @@ impl<'a> SurfaceModel<'a> {
         let steepest = 0.66 + 0.06 * smoothstep(0.0, 600.0, hm - line) + 0.08 * couloir;
         let fine = crate::noise::gradient(p[0] / 25.0, p[1] / 25.0, seed ^ 0x53) * 0.04 * v;
         lies * (1.0 - smoothstep(steepest, steepest + 0.08, slope + fine))
+    }
+
+    /// Glacier ice where the ice mask is `s`: snow-covered firn on the cap (whose surface slopes
+    /// a few degrees), turning to bluer bare ice where it steepens into an icefall or a
+    /// tongue's snout, crossed there by crevasses across the flow in patches. All of it is the
+    /// Snow paint layer.
+    fn paint_ice<B: Brush>(&self, s: f32, p: [f32; 2], grad: [f32; 2], b: &mut B) {
+        if s <= 0.0 {
+            return;
+        }
+        let gl = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt();
+        // About 7° to 17°: an ice cap's dome is gentler, icefalls and snouts steeper.
+        let steep = smoothstep(0.12, 0.3, gl);
+        let blue = lin(ICE_SRGB);
+        b.mix(SNOW, mix3(self.snow, blue, 0.15 + 0.6 * steep), s);
+        if steep <= 0.0 {
+            return;
+        }
+        let seed = self.seed ^ 0x1ce;
+        let (dx, dy) = (grad[0] / gl, grad[1] / gl);
+        let along = p[0] * dx + p[1] * dy;
+        let across = -p[0] * dy + p[1] * dx;
+        let wobble = crate::noise::gradient(across / 150.0, along / 150.0, seed) * 25.0;
+        let wave = ((along + wobble) / CREVASSE_M * std::f32::consts::TAU).cos();
+        let patch = smoothstep(
+            0.0,
+            0.35,
+            crate::noise::gradient(p[0] / 400.0, p[1] / 400.0, seed ^ 0x9),
+        );
+        let crevasse = smoothstep(0.7, 0.95, wave) * steep * patch;
+        b.mix(SNOW, scale3(blue, 0.45), crevasse * s * 0.8);
     }
 
     /// The parcel of farm block `bid` (feature point `centre`, in block units) under a world
@@ -2092,6 +2172,9 @@ impl<'a> SurfaceModel<'a> {
                 self.snow_cover(hm, slope, p, grad, hollow, fl),
             );
         }
+        if let Some(m) = self.ice {
+            self.paint_ice(m.get(x, y).clamp(0.0, 1.0), p, grad, b);
+        }
         // Bare sand where the caller says so (dune crests, blowouts), whatever the biome. Slip
         // faces are darker and redder, the hollows between dunes duller and browner, and
         // crests and windward backs a little lighter and yellower; broad patches of the field
@@ -2172,6 +2255,7 @@ pub fn surface_colour(
         wear,
         bare_sand,
         None,
+        None,
         seed,
         variation,
         sea_level_m,
@@ -2213,6 +2297,7 @@ pub fn surface_layers(
         deposit,
         wear,
         bare_sand,
+        None,
         None,
         seed,
         variation,
@@ -2272,16 +2357,16 @@ fn surface_settings(p: &Params) -> SurfaceSettings<'_> {
 }
 
 /// The surface model for a node's settings and inputs (masks in pin order: flow, deposit,
-/// wear, sand, pan).
+/// wear, sand, pan, ice).
 fn model_for_node<'a>(
     height: &'a tir_core::Field,
     p: &'a Params,
     masks: [Option<&'a tir_core::Field>; SURFACE_MASKS],
 ) -> SurfaceModel<'a> {
     let (biome, snow, seed, variation, sea, look) = surface_settings(p);
-    let [flow, deposit, wear, sand, pan] = masks;
+    let [flow, deposit, wear, sand, pan, ice] = masks;
     SurfaceModel::new(
-        height, biome, snow, flow, deposit, wear, sand, pan, seed, variation, sea, &look,
+        height, biome, snow, flow, deposit, wear, sand, pan, ice, seed, variation, sea, &look,
     )
 }
 
@@ -2316,10 +2401,10 @@ fn migrate_surface_colour(old: &Params) -> Params {
 const SNOW_LINE_DEFAULT_M: f32 = 3000.0;
 
 /// How many optional mask inputs Surface Colour has (after the height).
-pub const SURFACE_MASKS: usize = 5;
+pub const SURFACE_MASKS: usize = 6;
 
 /// Paint layers for a `surface_colour` node with these parameters and inputs (the node's
-/// optional masks in pin order: flow, deposit, wear, sand, pan).
+/// optional masks in pin order: flow, deposit, wear, sand, pan, ice).
 pub fn surface_layers_for_node(
     height: &tir_core::Field,
     p: &Params,
@@ -2360,6 +2445,7 @@ node!(
     .input(PinSchema::optional("wear", DataKind::Mask))
     .input(PinSchema::optional("sand", DataKind::Mask))
     .input(PinSchema::optional("pan", DataKind::Mask))
+    .input(PinSchema::optional("ice", DataKind::Mask))
     .output(PinSchema::new("colour", DataKind::Colour))
     .migrate(migrate_surface_colour)
     .param(ParamSchema::enumeration(
@@ -2467,7 +2553,7 @@ node!(
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
-        let masks = [1, 2, 3, 4, 5].map(|i| opt_field(inputs, i).map(|f| &**f));
+        let masks = [1, 2, 3, 4, 5, 6].map(|i| opt_field(inputs, i).map(|f| &**f));
         let c = colour_of(&model_for_node(src, p, masks));
         Ok(vec![Value::Colour(Arc::new(c))])
     }

@@ -4,12 +4,14 @@
 
 pub mod colour;
 pub mod combine;
+pub mod craters;
 pub mod dem;
 pub mod direction;
 pub mod foliage;
 pub mod geology;
 pub mod glacial;
 pub mod gpu;
+pub mod icecap;
 pub mod image_in;
 pub mod masks;
 pub mod modify;
@@ -32,6 +34,7 @@ use tir_core::Registry;
 pub fn registry() -> Registry {
     let mut r = Registry::new();
     shapes::register(&mut r);
+    craters::register(&mut r);
     noise_nodes::register(&mut r);
     combine::register(&mut r);
     modify::register(&mut r);
@@ -46,6 +49,7 @@ pub fn registry() -> Registry {
     output::register(&mut r);
     // Phase 1c-B structural nodes.
     glacial::register(&mut r);
+    icecap::register(&mut r);
     // Layered erosion (Phase 1c): Uplift, Landscape Erosion, Surface Erosion.
     simulate::landscape::register(&mut r);
     // Phase 5 foliage: Foliage Layer, Foliage Mix, Foliage Scatter.

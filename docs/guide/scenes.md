@@ -132,9 +132,9 @@ Dolomite-style massifs: sheer pale limestone walls and towers rising from green 
 
 ![Icecap Nunataks](../../scenes/thumbs/icecap-nunataks.jpg)
 
-An ice cap with black rock peaks poking through: smooth snow over everything but the steep summits and ridges.
+An ice cap with black rock peaks poking through: a smooth white dome of ice that fills the valleys, outlet glaciers spilling down to the low ground at its edge, and only the highest summits and ridges standing out as nunataks.
 
-**Notice / try this:** Move the `surface_colour` snow line from 500 m to 1400 m and watch the dark peaks appear through the ice.
+**Notice / try this:** Raise the `ice_cap` Ice edge height from 750 m to 1400 m and watch the ice melt back to uncover the valleys and ridges under it.
 
 #### Mountain Lakes (`mountain-lakes`)
 
@@ -190,9 +190,9 @@ A broad, gently sloping shield volcano meeting the sea, its flanks scored by dee
 
 ![Crater Field](../../scenes/thumbs/crater-field.jpg)
 
-An airless cratered plain like the Moon: overlapping impact craters of many sizes with raised rims and ejecta, grey dust, no water and no vegetation.
+An airless cratered plain like the Moon: craters of every size from a few tens of metres to kilometres, many small and few big, young ones overprinting old ones softened by billions of years of creeping dust, with no water and no vegetation.
 
-**Notice / try this:** Count the `crater` nodes. Each has its own size, depth and place. Add another and wire it into the chain of `blend` nodes.
+**Notice / try this:** On the `crater_field` node, raise Size falloff from 2 to 3: the big craters thin out and the small ones take over. Then lower Surface age to 100 million years and every crater turns crisp.
 
 #### Meteor Crater (`meteor-crater`)
 
