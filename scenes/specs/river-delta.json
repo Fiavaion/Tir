@@ -58,7 +58,7 @@
     "start_width": 3,
     "mouth_width": 80,
     "depth": 5,
-    "valley": 0.3,
+    "valley": 0.8,
     "fill": 0.95
    }
   ],
@@ -67,7 +67,7 @@
    {
     "level": 3,
     "shore": 4,
-    "hollows": true
+    "hollows": false
    }
   ],
   "colour": [
@@ -102,7 +102,7 @@
     "split_angle": 45,
     "width": 110,
     "depth": 3,
-    "top": 2.0,
+    "top": 1.0,
     "min_area": 2
    }
   ]

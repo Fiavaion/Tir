@@ -534,7 +534,11 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
             1.0 - smoothstep(0.45 * land_reach, land_reach, d + wobble)
         } else {
             0.0
-        } * (1.0 - smoothstep(0.9 * r_lobe, 1.15 * r_lobe, r));
+        }
+        // The inner fan is all delta plain: open water there, cut off from the sea beside the
+        // river, would be filled by the Sea in steps.
+        .max(1.0 - smoothstep(0.5 * r_lobe, 0.8 * r_lobe, r))
+            * (1.0 - smoothstep(0.9 * r_lobe, 1.15 * r_lobe, r));
         let plain = sea + p.top * (1.0 - r / r_lobe).clamp(0.12, 1.0);
         // Off the land: a shallow front just below the sea, deepening offshore.
         let front_z = sea - 0.6 - 3.0 * smoothstep(0.9 * r_lobe, 1.3 * r_lobe, r);
@@ -549,7 +553,8 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         let new = if target > h0 {
             h0 + (target - h0) * fan
         } else {
-            h0 + (target - h0) * fan * land.max(ahead * 0.6)
+            // Land is lowered only into the delta plain, never drowned beside it.
+            h0 + (target - h0) * fan * land
         };
         height[c] = new;
         lobe[c] = (land * fan).clamp(0.0, 1.0);

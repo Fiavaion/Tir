@@ -1079,7 +1079,7 @@ const DENT_M: f32 = 1.0;
 /// Least water (m) over the bed of a course cell outside the lakes.
 const COURSE_FILM_M: f32 = 0.1;
 /// Deepest hole beside a river that the sea may leave below the river's water (metres).
-const SEA_DENT_M: f32 = 5.0;
+const SEA_DENT_M: f32 = 8.0;
 
 /// Smoothing the water along a course and holding a lake flat can leave a few wet cells a few
 /// centimetres below every way out (a channel cell just upstream of a lake, a channel cell

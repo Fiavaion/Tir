@@ -176,11 +176,11 @@ pub fn smooth(pts: &[P2], sigma: &[f32]) -> Vec<P2> {
             let s = sigma[i].max(1e-3);
             let k = ((2.5 * s).ceil() as usize).min(i).min(n - 1 - i);
             let (mut x, mut y, mut wsum) = (0.0f64, 0.0f64, 0.0f64);
-            for j in i - k..=i + k {
+            for (j, q) in pts.iter().enumerate().take(i + k + 1).skip(i - k) {
                 let d = j as f32 - i as f32;
                 let wt = (-(d * d) / (2.0 * s * s)).exp() as f64;
-                x += pts[j][0] as f64 * wt;
-                y += pts[j][1] as f64 * wt;
+                x += q[0] as f64 * wt;
+                y += q[1] as f64 * wt;
                 wsum += wt;
             }
             [(x / wsum) as f32, (y / wsum) as f32]
@@ -285,7 +285,9 @@ pub fn nearest_many(
             }
         }
     }
-    let per_row: Vec<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<u32>)> = rows
+    // Per row: distance, position along, side and which line.
+    type Row = (Vec<f32>, Vec<f32>, Vec<f32>, Vec<u32>);
+    let per_row: Vec<Row> = rows
         .par_iter()
         .enumerate()
         .map(|(y, segs)| {

@@ -406,6 +406,7 @@ pub fn meanders(src: &Field, guide: Option<&Guide>, p: &MeanderParams) -> Meande
             .collect();
         let kref = 2.0 * TAU * omega.max(0.2) / (lam_full / bessel_j0(omega).max(0.25));
         let near_ch = nearest(src, &chan.pts, 1.7 * width + 2.0 * mpp);
+        #[allow(clippy::needless_range_loop)]
         for c in 0..n {
             let d = near_ch.d[c];
             if !d.is_finite() {
