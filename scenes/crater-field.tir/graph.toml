@@ -1,5 +1,5 @@
-next_id = 16
-output = 14
+next_id = 7
+output = 5
 
 [[nodes]]
 id = 1
@@ -7,9 +7,9 @@ type = "fractal_noise"
 pos = [40.0, 100.0]
 
 [nodes.params]
-height = 120
+height = 80
 octaves = 5
-scale = 2500
+scale = 3000
 seed = 21
 
 [[nodes]]
@@ -26,6 +26,7 @@ y = 58
 variation = 0.5
 seed = 1
 complexity = 0.7
+ejecta = 40
 
 [[nodes]]
 id = 3
@@ -37,130 +38,32 @@ mode = "add"
 
 [[nodes]]
 id = 4
-type = "crater"
+type = "crater_field"
 pos = [300.0, 100.0]
 
 [nodes.params]
-depth = 260
-rim = 90
-radius = 800
-x = 70
-y = 30
-variation = 0.5
-seed = 2
-complexity = 0.35
+min_diameter = 30
+max_diameter = 2000
+spacing = 90
+slope = 2.0
+age = 2000000000.0
+variation = 0.35
+seed = 5
 
 [[nodes]]
 id = 5
-type = "blend"
+type = "thermal_erode"
 pos = [300.0, 320.0]
 
 [nodes.params]
-mode = "add"
-
-[[nodes]]
-id = 6
-type = "crater"
-pos = [300.0, 540.0]
-
-[nodes.params]
-depth = 160
-rim = 60
-radius = 450
-x = 62
-y = 72
-variation = 0.5
-seed = 3
-complexity = 0
-
-[[nodes]]
-id = 7
-type = "blend"
-pos = [560.0, 100.0]
-
-[nodes.params]
-mode = "add"
-
-[[nodes]]
-id = 8
-type = "crater"
-pos = [560.0, 320.0]
-
-[nodes.params]
-depth = 110
-rim = 40
-radius = 300
-x = 22
-y = 25
-variation = 0.5
-seed = 4
-complexity = 0
-
-[[nodes]]
-id = 9
-type = "blend"
-pos = [560.0, 540.0]
-
-[nodes.params]
-mode = "add"
-
-[[nodes]]
-id = 10
-type = "crater"
-pos = [820.0, 100.0]
-
-[nodes.params]
-depth = 80
-rim = 30
-radius = 220
-x = 48
-y = 40
-variation = 0.5
-seed = 5
-complexity = 0
-
-[[nodes]]
-id = 11
-type = "blend"
-pos = [820.0, 320.0]
-
-[nodes.params]
-mode = "add"
-
-[[nodes]]
-id = 12
-type = "cells"
-pos = [820.0, 540.0]
-
-[nodes.params]
-scale = 500
-height = 8
-mode = "inverted"
-jitter = 1
-seed = 6
-
-[[nodes]]
-id = 13
-type = "blend"
-pos = [1080.0, 100.0]
-
-[nodes.params]
-mode = "add"
-
-[[nodes]]
-id = 14
-type = "thermal_erode"
-pos = [1080.0, 320.0]
-
-[nodes.params]
-age = 3000
-angle = 30
+age = 1000
+angle = 32
 rate = 0.3
 
 [[nodes]]
-id = 15
+id = 6
 type = "surface_colour"
-pos = [1080.0, 540.0]
+pos = [300.0, 540.0]
 
 [nodes.params]
 biome = "barren"
@@ -188,7 +91,7 @@ pin = 1
 node = 3
 pin = 0
 [wires.to]
-node = 5
+node = 4
 pin = 0
 
 [[wires]]
@@ -197,84 +100,20 @@ node = 4
 pin = 0
 [wires.to]
 node = 5
-pin = 1
+pin = 0
 
 [[wires]]
 [wires.from]
 node = 5
 pin = 0
 [wires.to]
-node = 7
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 6
 pin = 0
-[wires.to]
-node = 7
-pin = 1
 
 [[wires]]
 [wires.from]
-node = 7
-pin = 0
+node = 4
+pin = 2
 [wires.to]
-node = 9
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 8
-pin = 0
-[wires.to]
-node = 9
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 9
-pin = 0
-[wires.to]
-node = 11
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 10
-pin = 0
-[wires.to]
-node = 11
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 11
-pin = 0
-[wires.to]
-node = 13
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 12
-pin = 0
-[wires.to]
-node = 13
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 14
-pin = 0
-[wires.to]
-node = 15
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 13
-pin = 0
-[wires.to]
-node = 14
-pin = 0
+node = 6
+pin = 3

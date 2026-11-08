@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "An ice cap with black rock peaks poking through: smooth snow over everything but the steep summits and ridges."
+description = "An ice cap with black rock peaks poking through: a smooth white dome of ice that fills the valleys, outlet glaciers spilling down to the low ground at its edge, and only the highest summits and ridges standing out as nunataks."
 grade = "scene"
 
 [extent]

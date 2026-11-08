@@ -1,5 +1,5 @@
-next_id = 16
-output = 15
+next_id = 13
+output = 11
 
 [[nodes]]
 id = 1
@@ -27,23 +27,40 @@ type = "remap"
 pos = [40.0, 540.0]
 
 [nodes.params]
-low = 400
-high = 1800
-curve = 1.1
+low = 200
+high = 2000
+curve = 2.2
 
 [[nodes]]
 id = 4
-type = "uplift"
+type = "dome"
 pos = [300.0, 100.0]
+
+[nodes.params]
+height = 900
+radius = 5600
+
+[[nodes]]
+id = 5
+type = "blend"
+pos = [300.0, 320.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 6
+type = "uplift"
+pos = [300.0, 540.0]
 
 [nodes.params]
 rate = 800
 hardness = 0.4
 
 [[nodes]]
-id = 5
+id = 7
 type = "landscape_erosion"
-pos = [300.0, 320.0]
+pos = [560.0, 100.0]
 
 [nodes.params]
 age = 200000
@@ -53,29 +70,29 @@ talus = 50
 detail = 0.55
 
 [[nodes]]
-id = 6
+id = 8
 type = "glacial_carve"
-pos = [300.0, 540.0]
+pos = [560.0, 320.0]
 
 [nodes.params]
 width = 1200
-depth = 80
-threshold = 900
-overdeepening = 0.0
+depth = 120
+threshold = 700
+overdeepening = 0.3
 
 [[nodes]]
-id = 7
+id = 9
 type = "crest_sharpen"
-pos = [560.0, 100.0]
+pos = [560.0, 540.0]
 
 [nodes.params]
 width = 160
 amount = 1.0
 
 [[nodes]]
-id = 8
+id = 10
 type = "thermal_erode"
-pos = [560.0, 320.0]
+pos = [820.0, 100.0]
 
 [nodes.params]
 angle = 45
@@ -83,68 +100,29 @@ age = 200
 rate = 0.5
 
 [[nodes]]
-id = 9
-type = "surface_colour"
-pos = [560.0, 540.0]
-
-[nodes.params]
-biome = "alpine"
-snow = true
-snow_line = 500
-variation = 0.8
-tree_line = 0
-
-[[nodes]]
-id = 10
-type = "dome"
-pos = [820.0, 100.0]
-
-[nodes.params]
-height = 650
-radius = 7500
-
-[[nodes]]
 id = 11
-type = "plane"
+type = "ice_cap"
 pos = [820.0, 320.0]
 
 [nodes.params]
-height = 650
+edge = 750
+edge_thickness = 280
+max_thickness = 1200
+outlets = 400
+seed = 3
 
 [[nodes]]
 id = 12
-type = "blend"
+type = "surface_colour"
 pos = [820.0, 540.0]
 
 [nodes.params]
-mode = "add"
-
-[[nodes]]
-id = 13
-type = "fractal_noise"
-pos = [1080.0, 100.0]
-
-[nodes.params]
-scale = 900
-height = 10
-octaves = 3
-seed = 17
-
-[[nodes]]
-id = 14
-type = "blend"
-pos = [1080.0, 320.0]
-
-[nodes.params]
-mode = "add"
-
-[[nodes]]
-id = 15
-type = "blend"
-pos = [1080.0, 540.0]
-
-[nodes.params]
-mode = "max"
+biome = "arctic"
+rock = "basalt"
+snow = true
+snow_line = 900
+variation = 0.3
+tree_line = 0
 
 [[wires]]
 [wires.from]
@@ -167,14 +145,6 @@ pin = 0
 node = 3
 pin = 0
 [wires.to]
-node = 4
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 3
-pin = 0
-[wires.to]
 node = 5
 pin = 0
 
@@ -185,14 +155,6 @@ pin = 0
 [wires.to]
 node = 5
 pin = 1
-
-[[wires]]
-[wires.from]
-node = 4
-pin = 1
-[wires.to]
-node = 5
-pin = 2
 
 [[wires]]
 [wires.from]
@@ -204,43 +166,11 @@ pin = 0
 
 [[wires]]
 [wires.from]
+node = 5
+pin = 0
+[wires.to]
 node = 7
 pin = 0
-[wires.to]
-node = 8
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 15
-pin = 0
-[wires.to]
-node = 9
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 5
-pin = 1
-[wires.to]
-node = 9
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 8
-pin = 1
-[wires.to]
-node = 9
-pin = 2
-
-[[wires]]
-[wires.from]
-node = 5
-pin = 2
-[wires.to]
-node = 9
-pin = 3
 
 [[wires]]
 [wires.from]
@@ -248,6 +178,22 @@ node = 6
 pin = 0
 [wires.to]
 node = 7
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 1
+[wires.to]
+node = 7
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 8
 pin = 0
 
 [[wires]]
@@ -255,7 +201,7 @@ pin = 0
 node = 10
 pin = 0
 [wires.to]
-node = 12
+node = 11
 pin = 0
 
 [[wires]]
@@ -264,36 +210,36 @@ node = 11
 pin = 0
 [wires.to]
 node = 12
-pin = 1
+pin = 0
 
 [[wires]]
 [wires.from]
+node = 7
+pin = 1
+[wires.to]
 node = 12
-pin = 0
-[wires.to]
-node = 14
-pin = 0
+pin = 1
 
 [[wires]]
 [wires.from]
-node = 13
-pin = 0
+node = 11
+pin = 2
 [wires.to]
-node = 14
-pin = 1
+node = 12
+pin = 6
 
 [[wires]]
 [wires.from]
 node = 8
 pin = 0
 [wires.to]
-node = 15
+node = 9
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 14
+node = 9
 pin = 0
 [wires.to]
-node = 15
-pin = 1
+node = 10
+pin = 0

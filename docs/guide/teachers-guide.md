@@ -26,9 +26,10 @@ All parameters are in world units: metres, degrees and years. A student sets ero
 | Closed basins and lakes: water fills a hollow, then spills over the lowest point | `fill_sinks`, `rivers` lake depth, `sea` | Mountain Lakes, Scottish Glen, Tundra Lakes |
 | Deposition: rivers drop sediment where they slow down | `erosion` deposition | River Delta, Estuary Marsh |
 | Sea level and shorelines | `sea`, `surface_colour` sea level | Archipelago, Atoll Lagoon, Chalk Sea Cliffs, Fjord Coast |
-| Glacial shapes: wide flat floors and steep walls | `rivers` with a wide valley floor | Glacial Trough, Scottish Glen, Fjord Coast, Icecap Nunataks |
+| Glacial shapes: wide flat floors and steep walls | `rivers` with a wide valley floor | Glacial Trough, Scottish Glen, Fjord Coast |
+| Ice caps: a smooth ice dome, nunataks and outlet glaciers | `ice_cap` | Icecap Nunataks |
 | Dunes and wind | `dunes` (transverse, barchan, linear, star) | Sand Sea, Erg Sand Sea, Seif Corridors, Star Dune Field |
-| Volcanoes and impacts | `mountain`, `dome`, `crater` | Volcanic Island, Caldera, Shield Volcano Coast, Crater Field, Meteor Crater |
+| Volcanoes and impacts | `mountain`, `dome`, `crater`, `crater_field` | Volcanic Island, Caldera, Shield Volcano Coast, Crater Field, Meteor Crater |
 | Folding and tilt | `ridge_line`, `slope_ramp` | Appalachian Folds, Salt Flat and Ranges |
 | Limestone and karst | `cells`, `plateau` with a steep apron | Karst Towers |
 | Human landscapes | `terrace`, `surface_colour` variation | Terraced Hills, Rolling Farmland |
@@ -141,7 +142,7 @@ Each Scene's lesson, and the sliders it opens with in the Simple view.
 | Caldera | When a volcano collapses | Volcano height, Caldera depth, Caldera radius, Resurgent dome, Erosion age |
 | Chalk Sea Cliffs | The sea cuts back the land | Cliff height, Platform slope, Downland roll, Erosion age |
 | Coastal Dunes | Wind, sand and grass | Dune height, Dune spacing, Dune belt, Sand slope |
-| Crater Field | A surface with no weather | Big crater radius, Big crater depth, Small pit depth, Settling age |
+| Crater Field | A surface with no weather | Crater spacing, Largest crater, Surface age, Big crater radius, Big crater depth |
 | Dolomite Towers | Hard rock walls | Wall top height, Rock layer thickness, Scree slope, Erosion age, Snow line |
 | Drawn River | Water still runs downhill | Hill height, River wander, Guide width, Plain tilt |
 | Erg Sand Sea | Reading the wind | Dune height, Wind direction, Dune spacing, Small dune height |
@@ -149,7 +150,7 @@ Each Scene's lesson, and the sliders it opens with in the Simple view.
 | Glacial Trough | U-shaped valleys | Peak height, Trough width, Snow line, Erosion age |
 | Guided Range | Telling the land which way to run | Peak height, Direction reach, Erosion age, Snow line |
 | Hoodoo Badlands | Soft rock and storms | Relief, Layer thickness, Erosion age, Steepest slope |
-| Icecap Nunataks | Peaks above the ice | Peak height, Lowest ground, Snow line, Erosion age |
+| Icecap Nunataks | Peaks above the ice | Peak height, Ice edge height, Ice thickness, Outlet glaciers |
 | Karst Towers | Rock that dissolves | Tower height, Tower spacing, Foot slope, Erosion age |
 | Meteor Crater | An impact in the desert | Crater radius, Crater depth, Rim height, Erosion age |
 | Monument Buttes | Mesa, butte, spire | Butte height, Rock layer thickness, Scree slope, Erosion age |

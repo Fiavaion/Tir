@@ -1,6 +1,6 @@
 {
  "name": "Icecap Nunataks",
- "description": "An ice cap with black rock peaks poking through: smooth snow over everything but the steep summits and ridges.",
+ "description": "An ice cap with black rock peaks poking through: a smooth white dome of ice that fills the valleys, outlet glaciers spilling down to the low ground at its edge, and only the highest summits and ridges standing out as nunataks.",
  "extent": 8000,
  "output": "ice",
  "camera": {
@@ -33,9 +33,22 @@
   "remap": [
    "remap",
    {
-    "low": 400,
-    "high": 1800,
-    "curve": 1.1
+    "low": 200,
+    "high": 2000,
+    "curve": 2.2
+   }
+  ],
+  "dome": [
+   "dome",
+   {
+    "height": 900,
+    "radius": 5600
+   }
+  ],
+  "lift": [
+   "blend",
+   {
+    "mode": "add"
    }
   ],
   "uplift": [
@@ -59,9 +72,9 @@
    "glacial_carve",
    {
     "width": 1200,
-    "depth": 80,
-    "threshold": 900,
-    "overdeepening": 0.0
+    "depth": 120,
+    "threshold": 700,
+    "overdeepening": 0.3
    }
   ],
   "crests": [
@@ -71,7 +84,7 @@
     "amount": 1.0
    }
   ],
-  "surface": [
+  "bed": [
    "thermal_erode",
    {
     "angle": 45,
@@ -79,54 +92,25 @@
     "rate": 0.5
    }
   ],
+  "ice": [
+   "ice_cap",
+   {
+    "edge": 750,
+    "edge_thickness": 280,
+    "max_thickness": 1200,
+    "outlets": 400,
+    "seed": 3
+   }
+  ],
   "colour": [
    "surface_colour",
    {
-    "biome": "alpine",
+    "biome": "arctic",
+    "rock": "basalt",
     "snow": true,
-    "snow_line": 500,
-    "variation": 0.8,
+    "snow_line": 900,
+    "variation": 0.3,
     "tree_line": 0
-   }
-  ],
-  "sheet": [
-   "dome",
-   {
-    "height": 650,
-    "radius": 7500
-   }
-  ],
-  "base_ice": [
-   "plane",
-   {
-    "height": 650
-   }
-  ],
-  "ice_rise": [
-   "blend",
-   {
-    "mode": "add"
-   }
-  ],
-  "ripple": [
-   "fractal_noise",
-   {
-    "scale": 900,
-    "height": 10,
-    "octaves": 3,
-    "seed": 17
-   }
-  ],
-  "ice_surface": [
-   "blend",
-   {
-    "mode": "add"
-   }
-  ],
-  "ice": [
-   "blend",
-   {
-    "mode": "max"
    }
   ]
  },
@@ -146,11 +130,23 @@
   [
    "remap",
    0,
+   "lift",
+   0
+  ],
+  [
+   "dome",
+   0,
+   "lift",
+   1
+  ],
+  [
+   "lift",
+   0,
    "uplift",
    0
   ],
   [
-   "remap",
+   "lift",
    0,
    "erosion",
    0
@@ -174,9 +170,9 @@
    0
   ],
   [
-   "crests",
+   "bed",
    0,
-   "surface",
+   "ice",
    0
   ],
   [
@@ -192,16 +188,10 @@
    1
   ],
   [
-   "surface",
-   1,
-   "colour",
-   2
-  ],
-  [
-   "erosion",
+   "ice",
    2,
    "colour",
-   3
+   6
   ],
   [
    "glacier",
@@ -210,79 +200,13 @@
    0
   ],
   [
-   "sheet",
+   "crests",
    0,
-   "ice_rise",
+   "bed",
    0
-  ],
-  [
-   "base_ice",
-   0,
-   "ice_rise",
-   1
-  ],
-  [
-   "ice_rise",
-   0,
-   "ice_surface",
-   0
-  ],
-  [
-   "ripple",
-   0,
-   "ice_surface",
-   1
-  ],
-  [
-   "surface",
-   0,
-   "ice",
-   0
-  ],
-  [
-   "ice_surface",
-   0,
-   "ice",
-   1
   ]
  ],
  "promoted": [
-  {
-   "node": "remap",
-   "param": "high",
-   "label": "Peak height",
-   "min": 1000,
-   "max": 2800,
-   "unit": "Metres",
-   "help": "Height of the highest peaks."
-  },
-  {
-   "node": "remap",
-   "param": "low",
-   "label": "Lowest ground",
-   "min": 0,
-   "max": 900,
-   "unit": "Metres",
-   "help": "Height of the lowest ground under the ice."
-  },
-  {
-   "node": "colour",
-   "param": "snow_line",
-   "label": "Snow line",
-   "min": 0,
-   "max": 3000,
-   "unit": "Metres",
-   "help": "Snow and ice cover the ground above this height; only steep rock shows through."
-  },
-  {
-   "node": "erosion",
-   "param": "age",
-   "label": "Erosion age",
-   "min": 30000,
-   "max": 300000,
-   "unit": "Years",
-   "help": "How long rain and rivers have worked on the land."
-  },
   {
    "node": "ridges",
    "param": "seed",
@@ -291,6 +215,42 @@
    "max": 9999,
    "unit": "None",
    "help": "Try another version of this landscape with the same settings."
+  },
+  {
+   "node": "remap",
+   "param": "high",
+   "label": "Peak height",
+   "min": 1200,
+   "max": 3000,
+   "unit": "Metres",
+   "help": "Height of the highest peaks under and through the ice."
+  },
+  {
+   "node": "ice",
+   "param": "edge",
+   "label": "Ice edge height",
+   "min": 0,
+   "max": 2000,
+   "unit": "Metres",
+   "help": "The ice ends where the land drops below this height; raise it and the ice melts back."
+  },
+  {
+   "node": "ice",
+   "param": "edge_thickness",
+   "label": "Ice thickness",
+   "min": 50,
+   "max": 500,
+   "unit": "Metres",
+   "help": "How thick the ice is a kilometre in from its edge; thicker ice buries more of the peaks."
+  },
+  {
+   "node": "ice",
+   "param": "outlets",
+   "label": "Outlet glaciers",
+   "min": 0,
+   "max": 1000,
+   "unit": "Metres",
+   "help": "How far below the ice edge the outlet glaciers reach down the main valleys."
   }
  ],
  "lesson": {
@@ -298,29 +258,33 @@
   "steps": [
    {
     "kind": "predict",
-    "prompt": "An ice sheet buries this land and only the steepest peaks, called nunataks, show through. What will happen if the climate warms and the ice sheet melts away (bypass the Blend that lays the ice over the land)?",
+    "prompt": "An ice cap buries this land and only the highest peaks, called nunataks, show through. What will happen if the climate warms and the ice edge rises to 1400 m?",
     "options": [
      "The peaks get taller",
      "Nothing changes",
      "The ice melts back and the rock and valleys underneath appear"
     ],
     "answer": 2,
-    "explain": "Nunatak is a Greenlandic word for a peak standing out of the ice. When an ice sheet melts it leaves behind the valleys it carved and the bare rock it scraped.",
-    "bypass": "ice"
+    "explain": "Nunatak is a Greenlandic word for a peak standing out of the ice. When an ice cap melts back it leaves behind the valleys it carved and the bare rock it scraped.",
+    "set": [
+     "ice",
+     "edge",
+     1400
+    ]
    },
    {
     "kind": "modify",
-    "prompt": "Raise the Peak height to 2200 m or more so that more summits stand above the ice.",
+    "prompt": "Raise the Peak height to 2600 m or more so that more summits stand above the ice.",
     "hints": [
      "Peak height is the High on the Remap node."
     ],
     "check": [
      "remap",
      "high",
-     2200,
+     2600,
      null
     ],
-    "solution": 2300
+    "solution": 2700
    }
   ]
  }

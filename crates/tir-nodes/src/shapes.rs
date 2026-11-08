@@ -409,11 +409,12 @@ const CRATER_FACE_DEG: f32 = 72.0;
 const CRATER_TOE: f32 = 0.25;
 
 /// One crater's shape, its variation drawn from its centre's world position and the seed.
-struct CraterShape {
+pub(crate) struct CraterShape {
     centre: [f32; 2],
     depth: f32,
     rim: f32,
-    radius: f32,
+    /// Distance from the centre to the rim crest (m), after variation.
+    pub(crate) radius: f32,
     /// Floor exponent: higher is a flatter floor with steeper walls.
     power: f32,
     /// Where the rim starts to rise, as a share of the radius.
@@ -438,7 +439,7 @@ struct Wall {
 }
 
 impl CraterShape {
-    fn new(
+    pub(crate) fn new(
         depth: f32,
         rim: f32,
         radius: f32,
@@ -484,7 +485,14 @@ impl CraterShape {
 
     /// Give the crater a rim cliff `wall` m tall over scree at `talus_deg` (none at 0) and an
     /// ejecta blanket `ejecta` m thick at the rim, on cells `cell` m across.
-    fn with_wall(mut self, wall: f32, talus_deg: f32, ejecta: f32, cell: f32, seed: u32) -> Self {
+    pub(crate) fn with_wall(
+        mut self,
+        wall: f32,
+        talus_deg: f32,
+        ejecta: f32,
+        cell: f32,
+        seed: u32,
+    ) -> Self {
         if wall > 0.0 {
             let height = wall.min(0.9 * (self.rim + self.depth).max(0.0));
             let width = (1.5 * height / CRATER_FACE_DEG.to_radians().tan()).max(2.5 * cell);
@@ -500,7 +508,7 @@ impl CraterShape {
     }
 
     /// Distance from the centre over the radius there, and the radius there (m).
-    fn polar(&self, x: f32, y: f32) -> (f32, f32, f32) {
+    pub(crate) fn polar(&self, x: f32, y: f32) -> (f32, f32, f32) {
         let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
         let (mut stretch, mut lift) = (1.0f32, 1.0f32);
         if self.waves.iter().any(|w| w.1 != 0.0 || w.2 != 0.0) {
@@ -555,6 +563,11 @@ impl CraterShape {
     /// The rock's hardness: the rim cliff and crest hard, the scree, floor and ejecta soft.
     fn hardness(&self, x: f32, y: f32) -> f32 {
         let (d, rr, lift) = self.polar(x, y);
+        self.hardness_radial(d, rr, lift)
+    }
+
+    /// [`CraterShape::hardness`] `d` radii out, where the radius is `rr` and the rim's lift `lift`.
+    pub(crate) fn hardness_radial(&self, d: f32, rr: f32, lift: f32) -> f32 {
         if d >= 1.0 {
             return 1.0 - smoothstep(1.0, 1.08, d);
         }
@@ -569,17 +582,22 @@ impl CraterShape {
 
     fn at(&self, x: f32, y: f32) -> f32 {
         let (d, rr, lift) = self.polar(x, y);
+        self.radial(d, rr, lift) + self.ejecta_at(x, y, d, rr)
+    }
+
+    /// The crater's height `d` radii out, where the radius is `rr` and the rim's lift `lift`,
+    /// without its ejecta blanket.
+    pub(crate) fn radial(&self, d: f32, rr: f32, lift: f32) -> f32 {
         let rim = self.rim * lift.max(0.0);
-        let ejecta = self.ejecta_at(x, y, d, rr);
         if d >= 1.0 {
-            return rim * (1.0 - smoothstep(1.0, 1.6, d)) + ejecta;
+            return rim * (1.0 - smoothstep(1.0, 1.6, d));
         }
         let c = self.complexity;
         let peak = c * self.depth * self.peak * (-(d / 0.15).powi(2)).exp();
         if let Some(w) = &self.wall {
             // Below the crest: the rim cliff, then scree down to a flat floor.
             let (drop, _) = self.wall_drop(w, (1.0 - d) * rr, rim, rr);
-            return (rim - drop).max(-self.depth) + peak + ejecta;
+            return (rim - drop).max(-self.depth) + peak;
         }
         // A complex crater: a flat floor out to `f0`, then terraced walls.
         let f0 = 0.45 * c;
@@ -593,7 +611,7 @@ impl CraterShape {
         };
         let floor = -self.depth * (1.0 - q.powf(self.power));
         let lip = rim * smoothstep(self.lip, 1.0, d);
-        floor + lip + peak + ejecta
+        floor + lip + peak
     }
 }
 

@@ -2,24 +2,25 @@ title = "Icecap Nunataks: peaks above the ice"
 
 [[steps]]
 kind = "predict"
-prompt = "An ice sheet buries this land and only the steepest peaks, called nunataks, show through. What will happen if the climate warms and the ice sheet melts away (bypass the Blend that lays the ice over the land)?"
+prompt = "An ice cap buries this land and only the highest peaks, called nunataks, show through. What will happen if the climate warms and the ice edge rises to 1400 m?"
 options = [
     "The peaks get taller",
     "Nothing changes",
     "The ice melts back and the rock and valleys underneath appear",
 ]
 answer = 2
-explain = "Nunatak is a Greenlandic word for a peak standing out of the ice. When an ice sheet melts it leaves behind the valleys it carved and the bare rock it scraped."
+explain = "Nunatak is a Greenlandic word for a peak standing out of the ice. When an ice cap melts back it leaves behind the valleys it carved and the bare rock it scraped."
 
 [steps.action]
-op = "set_bypass"
-node = 15
-old = false
-new = true
+op = "set_param"
+node = 11
+name = "edge"
+old = 750
+new = 1400.0
 
 [[steps]]
 kind = "modify"
-prompt = "Raise the Peak height to 2200 m or more so that more summits stand above the ice."
+prompt = "Raise the Peak height to 2600 m or more so that more summits stand above the ice."
 hints = [
     "Peak height is the High on the Remap node.",
 ]
@@ -27,9 +28,9 @@ hints = [
 [steps.check]
 node = 3
 param = "high"
-min = 2200.0
+min = 2600.0
 
 [steps.solution]
 node = 3
 param = "high"
-value = 2300.0
+value = 2700.0

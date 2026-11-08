@@ -11,34 +11,34 @@ help = "Try another version of this landscape with the same settings."
 node = 3
 param = "high"
 label = "Peak height"
-min = 1000.0
-max = 2800.0
-unit = "Metres"
-help = "Height of the highest peaks."
-
-[[sliders]]
-node = 3
-param = "low"
-label = "Lowest ground"
-min = 0.0
-max = 900.0
-unit = "Metres"
-help = "Height of the lowest ground under the ice."
-
-[[sliders]]
-node = 9
-param = "snow_line"
-label = "Snow line"
-min = 0.0
+min = 1200.0
 max = 3000.0
 unit = "Metres"
-help = "Snow and ice cover the ground above this height; only steep rock shows through."
+help = "Height of the highest peaks under and through the ice."
 
 [[sliders]]
-node = 5
-param = "age"
-label = "Erosion age"
-min = 30000.0
-max = 300000.0
-unit = "Years"
-help = "How long rain and rivers have worked on the land."
+node = 11
+param = "edge"
+label = "Ice edge height"
+min = 0.0
+max = 2000.0
+unit = "Metres"
+help = "The ice ends where the land drops below this height; raise it and the ice melts back."
+
+[[sliders]]
+node = 11
+param = "edge_thickness"
+label = "Ice thickness"
+min = 50.0
+max = 500.0
+unit = "Metres"
+help = "How thick the ice is a kilometre in from its edge; thicker ice buries more of the peaks."
+
+[[sliders]]
+node = 11
+param = "outlets"
+label = "Outlet glaciers"
+min = 0.0
+max = 1000.0
+unit = "Metres"
+help = "How far below the ice edge the outlet glaciers reach down the main valleys."

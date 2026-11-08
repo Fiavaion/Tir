@@ -2,26 +2,27 @@ title = "Crater Field: a surface with no weather"
 
 [[steps]]
 kind = "predict"
-prompt = "Thermal Erode lets loose rock slide down the crater walls. What will happen if you bypass it?"
+prompt = "The Crater Field's Surface age says how long the plain has been hit and how long dust has crept downhill since. What happens to the craters if the surface is 4.5 billion years old instead of 2?"
 options = [
-    "The craters fill in",
-    "The crater walls become sharper and steeper",
-    "New craters appear",
+    "They get deeper",
+    "More of them are worn down to soft dimples",
+    "They disappear and leave a smooth plain",
 ]
 answer = 1
-explain = "On an airless world there is no rain or wind. Only new impacts and rock slowly sliding downhill change the surface, so craters last for billions of years."
+explain = "With no rain or wind, only new impacts and dust slowly creeping downhill change an airless surface. Old small craters fade to shallow dimples while new ones keep forming, so the plain stays pitted, but fewer craters look fresh."
 
 [steps.action]
-op = "set_bypass"
-node = 14
-old = false
-new = true
+op = "set_param"
+node = 4
+name = "age"
+old = 2000000000.0
+new = 4500000000.0
 
 [[steps]]
 kind = "modify"
 prompt = "Fresh small craters are about five times wider than they are deep. The big crater is 3000 m across: make it 600 m deep or more."
 hints = [
-    "Big crater depth is the Depth on the first Crater node.",
+    "Big crater depth is the Depth on the Crater node.",
 ]
 
 [steps.check]
