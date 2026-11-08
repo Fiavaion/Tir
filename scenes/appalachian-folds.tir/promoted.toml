@@ -35,7 +35,7 @@ unit = "Years"
 help = "How long rivers have worn the ridges down."
 
 [[sliders]]
-node = 24
+node = 25
 param = "mouth_width"
 label = "River width"
 min = 10.0

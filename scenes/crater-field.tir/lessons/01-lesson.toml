@@ -13,7 +13,7 @@ explain = "On an airless world there is no rain or wind. Only new impacts and ro
 
 [steps.action]
 op = "set_bypass"
-node = 16
+node = 14
 old = false
 new = true
 

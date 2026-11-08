@@ -1,4 +1,4 @@
-next_id = 15
+next_id = 17
 output = 13
 
 [[nodes]]
@@ -50,7 +50,7 @@ type = "blur"
 pos = [300.0, 320.0]
 
 [nodes.params]
-radius = 35
+radius = 20
 
 [[nodes]]
 id = 6
@@ -112,8 +112,8 @@ type = "thermal_erode"
 pos = [820.0, 320.0]
 
 [nodes.params]
-angle = 55
-age = 500
+angle = 60
+age = 150
 rate = 0.5
 
 [[nodes]]
@@ -146,6 +146,24 @@ snow = false
 variation = 1.0
 rock = "limestone"
 
+[[nodes]]
+id = 15
+type = "remap"
+pos = [1080.0, 540.0]
+
+[nodes.params]
+low = 260
+high = -600
+curve = 1.5
+
+[[nodes]]
+id = 16
+type = "blend"
+pos = [1340.0, 100.0]
+
+[nodes.params]
+mode = "add"
+
 [[wires]]
 [wires.from]
 node = 1
@@ -172,7 +190,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 4
+node = 16
 pin = 0
 [wires.to]
 node = 5
@@ -305,3 +323,35 @@ pin = 2
 [wires.to]
 node = 14
 pin = 3
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 15
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 0
+[wires.to]
+node = 16
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 15
+pin = 0
+[wires.to]
+node = 16
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 16
+pin = 2

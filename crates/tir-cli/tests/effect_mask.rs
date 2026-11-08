@@ -15,9 +15,10 @@ use tir_core::{
 /// The nodes that carry an Effect mask. Rivers and Sea lay water (masking them leaves water
 /// standing at the mask's edge, as masking a group after the water would); Plateau and Invert
 /// have no land coming in; combiners and selectors already take a mask or choose by one.
-const EFFECT_NODES: [&str; 13] = [
+const EFFECT_NODES: [&str; 14] = [
     "blur",
     "clamp",
+    "crest_sharpen",
     "erode_min",
     "erosion",
     "fill_sinks",

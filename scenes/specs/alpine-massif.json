@@ -30,14 +30,14 @@
    "remap",
    {
     "low": 200,
-    "high": 2200,
+    "high": 2800,
     "curve": 1.0
    }
   ],
   "tilt": [
    "dome",
    {
-    "height": 1300,
+    "height": 700,
     "radius": 6500
    }
   ],
@@ -59,9 +59,9 @@
    {
     "age": 1000000,
     "strength": 1.0,
-    "smoothing": 0.3,
-    "talus": 38,
-    "detail": 0.15,
+    "smoothing": 0.03,
+    "talus": 45,
+    "detail": 0.5,
     "edge": "fixed"
    }
   ],
@@ -74,11 +74,18 @@
     "overdeepening": 0.1
    }
   ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 150,
+    "amount": 1.0
+   }
+  ],
   "surface": [
    "thermal_erode",
    {
-    "angle": 40,
-    "age": 2000,
+    "angle": 44,
+    "age": 200,
     "rate": 0.5
    }
   ],
@@ -99,7 +106,7 @@
    {
     "biome": "alpine",
     "snow": true,
-    "snow_line": 2400,
+    "snow_line": 2100,
     "variation": 1.0,
     "tree_line": 1700,
     "rock": "granite"
@@ -162,7 +169,7 @@
    0
   ],
   [
-   "glacier",
+   "crests",
    0,
    "surface",
    0
@@ -196,11 +203,17 @@
    2,
    "colour",
    3
+  ],
+  [
+   "glacier",
+   0,
+   "crests",
+   0
   ]
  ],
  "sun": {
-  "altitude": 30,
-  "azimuth": 330,
+  "altitude": 20,
+  "azimuth": 20,
   "haze": 1.1
  },
  "promoted": [

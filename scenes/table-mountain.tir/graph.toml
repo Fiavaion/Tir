@@ -132,7 +132,7 @@ pos = [1080.0, 100.0]
 
 [nodes.params]
 angle = 34
-age = 2000
+age = 300
 rate = 0.5
 hard_steepen = 50
 cliff = 1200

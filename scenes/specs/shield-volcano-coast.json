@@ -9,11 +9,19 @@
   "distance": 0.85
  },
  "sun": {
-  "altitude": 32,
-  "azimuth": 300,
+  "altitude": 20,
+  "azimuth": 180,
   "haze": 1
  },
- "water": {"colour": [0.03, 0.18, 0.36], "clarity": 18, "surf": 0.9},
+ "water": {
+  "colour": [
+   0.03,
+   0.18,
+   0.36
+  ],
+  "clarity": 18,
+  "surf": 0.9
+ },
  "nodes": {
   "shield": [
    "mountain",
@@ -23,13 +31,435 @@
     "sharpness": 0.3
    }
   ],
+  "spokes": [
+   "path",
+   {
+    "profile": "Ridge",
+    "edge_m": 200,
+    "roughness": 0.5,
+    "roughness_size_m": 400,
+    "falloff_m": 1500,
+    "seed": 2,
+    "paths": [
+     {
+      "name": "Spoke 1",
+      "points": [
+       [
+        4897.8,
+        4458.2,
+        100,
+        100
+       ],
+       [
+        9671.5,
+        3956.5,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 2",
+      "points": [
+       [
+        4875.7,
+        4637.2,
+        100,
+        100
+       ],
+       [
+        9384.5,
+        6283.6,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 3",
+      "points": [
+       [
+        4863.4,
+        4667.1,
+        100,
+        100
+       ],
+       [
+        9224.7,
+        6671.8,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 4",
+      "points": [
+       [
+        4779.4,
+        4786.3,
+        100,
+        100
+       ],
+       [
+        8131.8,
+        8221.5,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 5",
+      "points": [
+       [
+        4709.1,
+        4841.0,
+        100,
+        100
+       ],
+       [
+        7218.2,
+        8933.0,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 6",
+      "points": [
+       [
+        4607.3,
+        4885.3,
+        100,
+        100
+       ],
+       [
+        5894.7,
+        9509.5,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 7",
+      "points": [
+       [
+        4489.4,
+        4899.9,
+        100,
+        100
+       ],
+       [
+        4362.7,
+        9698.2,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 8",
+      "points": [
+       [
+        4423.8,
+        4892.7,
+        100,
+        100
+       ],
+       [
+        3509.0,
+        9604.7,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 9",
+      "points": [
+       [
+        4312.5,
+        4853.3,
+        100,
+        100
+       ],
+       [
+        2062.8,
+        9093.5,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 10",
+      "points": [
+       [
+        4214.8,
+        4780.5,
+        100,
+        100
+       ],
+       [
+        792.7,
+        8146.3,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 11",
+      "points": [
+       [
+        4135.6,
+        4664.9,
+        100,
+        100
+       ],
+       [
+        -237.7,
+        6643.3,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 12",
+      "points": [
+       [
+        4107.5,
+        4577.3,
+        100,
+        100
+       ],
+       [
+        -601.9,
+        5505.2,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 13",
+      "points": [
+       [
+        4100.9,
+        4526.9,
+        100,
+        100
+       ],
+       [
+        -688.3,
+        4849.3,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 14",
+      "points": [
+       [
+        4126.4,
+        4357.0,
+        100,
+        100
+       ],
+       [
+        -356.5,
+        2641.4,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 15",
+      "points": [
+       [
+        4167.6,
+        4277.5,
+        100,
+        100
+       ],
+       [
+        178.5,
+        1607.8,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 16",
+      "points": [
+       [
+        4213.7,
+        4220.6,
+        100,
+        100
+       ],
+       [
+        778.5,
+        868.1,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 17",
+      "points": [
+       [
+        4331.7,
+        4137.1,
+        100,
+        100
+       ],
+       [
+        2312.5,
+        -217.5,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 18",
+      "points": [
+       [
+        4391.2,
+        4115.1,
+        100,
+        100
+       ],
+       [
+        3085.0,
+        -503.8,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 19",
+      "points": [
+       [
+        4512.1,
+        4100.2,
+        100,
+        100
+       ],
+       [
+        4657.0,
+        -697.6,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 20",
+      "points": [
+       [
+        4589.1,
+        4110.1,
+        100,
+        100
+       ],
+       [
+        5658.4,
+        -569.3,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 21",
+      "points": [
+       [
+        4718.6,
+        4165.0,
+        100,
+        100
+       ],
+       [
+        7341.6,
+        145.1,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 22",
+      "points": [
+       [
+        4786.1,
+        4220.5,
+        100,
+        100
+       ],
+       [
+        8219.9,
+        866.4,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 23",
+      "points": [
+       [
+        4853.0,
+        4311.8,
+        100,
+        100
+       ],
+       [
+        9088.4,
+        2053.2,
+        100,
+        100
+       ]
+      ]
+     },
+     {
+      "name": "Spoke 24",
+      "points": [
+       [
+        4884.6,
+        4390.0,
+        100,
+        100
+       ],
+       [
+        9499.4,
+        3069.5,
+        100,
+        100
+       ]
+      ]
+     }
+    ]
+   }
+  ],
   "ribs": [
    "ridged_noise",
    {
     "scale": 1500,
     "height": 520,
     "octaves": 5,
-    "seed": 7
+    "seed": 7,
+    "stretch": 6
    }
   ],
   "sum": [
@@ -84,9 +514,9 @@
    {
     "age": 150000,
     "strength": 0.6,
-    "smoothing": 0.2,
+    "smoothing": 0.05,
     "talus": 34,
-    "detail": 0.25,
+    "detail": 0.5,
     "edge": "lowered",
     "cell": 40
    }
@@ -95,7 +525,7 @@
    "thermal_erode",
    {
     "angle": 34,
-    "age": 300,
+    "age": 150,
     "rate": 0.5
    }
   ],
@@ -143,6 +573,22 @@
     "sea_level": 0,
     "rock": "basalt"
    }
+  ],
+  "summit": [
+   "crater",
+   {
+    "depth": 160,
+    "rim": 30,
+    "radius": 800,
+    "wall": 90,
+    "talus": 34
+   }
+  ],
+  "with_crater": [
+   "blend",
+   {
+    "mode": "add"
+   }
   ]
  },
  "wires": [
@@ -159,7 +605,7 @@
    1
   ],
   [
-   "sum",
+   "with_crater",
    0,
    "sum2",
    0
@@ -265,15 +711,106 @@
    1,
    "colour",
    2
+  ],
+  [
+   "spokes",
+   2,
+   "ribs",
+   0
+  ],
+  [
+   "sum",
+   0,
+   "with_crater",
+   0
+  ],
+  [
+   "summit",
+   0,
+   "with_crater",
+   1
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "shield", "param": "height", "label": "Volcano height", "min": 400, "max": 2500, "unit": "Metres", "help": "Height of the volcano above its base."},
-  {"node": "shield", "param": "radius", "label": "Volcano radius", "min": 2000, "max": 6000, "unit": "Metres", "help": "How far the volcano spreads from its centre."},
-  {"node": "drop", "param": "height", "label": "Island base", "min": -400, "max": -50, "unit": "Metres", "help": "The level the island is built on. Lower means it has sunk further into the sea."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 20000, "max": 400000, "unit": "Years", "help": "How long rain has cut valleys into the flanks."},
-  {"node": "ribs", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Shield Volcano Coast: runny lava, heavy rain", "steps": [
-  {"kind": "predict", "prompt": "What will happen if the rain works for 400 000 years instead of 150 000 (Duration on Landscape Erosion)?", "options": ["The volcano grows taller", "The coast becomes a beach all round", "Rain cuts deeper, wider valleys into the flanks"], "answer": 2, "explain": "In Hawaii the old island of Kauai is cut by deep valleys, while the young Big Island is still smooth. Rain needs time.", "set": ["erosion", "age", 400000]},
-  {"kind": "modify", "prompt": "Shield volcanoes are built of runny basalt lava that flows a long way before it sets, so they are broad and gentle. Make the volcano wider: Volcano radius 5500 m or more.", "hints": ["Volcano radius is the Radius on the big Mountain node."], "check": ["shield", "radius", 5500, null], "solution": 5600}]}}
+  {
+   "node": "shield",
+   "param": "height",
+   "label": "Volcano height",
+   "min": 400,
+   "max": 2500,
+   "unit": "Metres",
+   "help": "Height of the volcano above its base."
+  },
+  {
+   "node": "shield",
+   "param": "radius",
+   "label": "Volcano radius",
+   "min": 2000,
+   "max": 6000,
+   "unit": "Metres",
+   "help": "How far the volcano spreads from its centre."
+  },
+  {
+   "node": "drop",
+   "param": "height",
+   "label": "Island base",
+   "min": -400,
+   "max": -50,
+   "unit": "Metres",
+   "help": "The level the island is built on. Lower means it has sunk further into the sea."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 20000,
+   "max": 400000,
+   "unit": "Years",
+   "help": "How long rain has cut valleys into the flanks."
+  },
+  {
+   "node": "ribs",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Shield Volcano Coast: runny lava, heavy rain",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "What will happen if the rain works for 400 000 years instead of 150 000 (Duration on Landscape Erosion)?",
+    "options": [
+     "The volcano grows taller",
+     "The coast becomes a beach all round",
+     "Rain cuts deeper, wider valleys into the flanks"
+    ],
+    "answer": 2,
+    "explain": "In Hawaii the old island of Kauai is cut by deep valleys, while the young Big Island is still smooth. Rain needs time.",
+    "set": [
+     "erosion",
+     "age",
+     400000
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Shield volcanoes are built of runny basalt lava that flows a long way before it sets, so they are broad and gentle. Make the volcano wider: Volcano radius 5500 m or more.",
+    "hints": [
+     "Volcano radius is the Radius on the big Mountain node."
+    ],
+    "check": [
+     "shield",
+     "radius",
+     5500,
+     null
+    ],
+    "solution": 5600
+   }
+  ]
+ }
+}

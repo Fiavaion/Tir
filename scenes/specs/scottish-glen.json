@@ -9,8 +9,8 @@
   "distance": 0.8
  },
  "sun": {
-  "altitude": 24,
-  "azimuth": 280,
+  "altitude": 18,
+  "azimuth": 120,
   "haze": 1.3
  },
  "nodes": {
@@ -42,7 +42,7 @@
    "path",
    {
     "profile": "Valley",
-    "edge_m": 400,
+    "edge_m": 500,
     "roughness": 0.4,
     "roughness_size_m": 700,
     "wander_m": 0.0,
@@ -251,7 +251,7 @@
   "tilt": [
    "slope_ramp",
    {
-    "rise": 160,
+    "rise": 400,
     "angle": 24
    }
   ],
@@ -293,9 +293,9 @@
    {
     "age": 1000000,
     "strength": 0.8,
-    "smoothing": 0.5,
+    "smoothing": 0.1,
     "talus": 34,
-    "detail": 0.15,
+    "detail": 0.4,
     "edge": "outlets"
    }
   ],
@@ -308,9 +308,9 @@
   "ice": [
    "glacial_carve",
    {
-    "width": 1100,
+    "width": 1200,
     "depth": 200,
-    "overdeepening": 0.15,
+    "overdeepening": 0.3,
     "hanging": true,
     "seed": 4,
     "paths": [
@@ -518,7 +518,7 @@
    "thermal_erode",
    {
     "angle": 36,
-    "age": 500,
+    "age": 200,
     "rate": 0.5
    }
   ],
@@ -540,7 +540,7 @@
   "glen": [
    "rivers",
    {
-    "min_area": 1.5,
+    "min_area": 0.5,
     "start_width": 2,
     "mouth_width": 60,
     "depth": 1.5,
@@ -565,7 +565,7 @@
     "sinuosity": 2.0,
     "width": 45,
     "floodplain": 900,
-    "max_slope": 2.0,
+    "max_slope": 3.0,
     "depth": 2.5,
     "oxbows": 1.0,
     "min_area": 3,

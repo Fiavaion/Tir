@@ -4,13 +4,13 @@
  "extent": 9000,
  "output": "detail",
  "camera": {
-  "pitch": 14,
+  "pitch": 10,
   "yaw": 40,
-  "distance": 0.95
+  "distance": 0.75
  },
  "sun": {
-  "altitude": 28,
-  "azimuth": 290,
+  "altitude": 18,
+  "azimuth": 100,
   "haze": 1.3
  },
  "nodes": {
@@ -118,7 +118,7 @@
    "thermal_erode",
    {
     "angle": 34,
-    "age": 2000,
+    "age": 300,
     "rate": 0.5,
     "hard_steepen": 50,
     "cliff": 1200

@@ -1,5 +1,5 @@
-next_id = 11
-output = 9
+next_id = 12
+output = 10
 
 [[nodes]]
 id = 1
@@ -7,7 +7,7 @@ type = "fractal_noise"
 pos = [40.0, 100.0]
 
 [nodes.params]
-scale = 1400
+scale = 700
 height = 1000
 octaves = 6
 roughness = 0.55
@@ -30,7 +30,7 @@ pos = [40.0, 540.0]
 [nodes.params]
 low = 0
 high = 1000
-curve = 1.6
+curve = 1.15
 keep_range = true
 
 [[nodes]]
@@ -50,26 +50,35 @@ pos = [300.0, 320.0]
 [nodes.params]
 age = 300000
 strength = 0.8
-smoothing = 0.05
+smoothing = 0.03
 talus = 40
-detail = 0.2
+detail = 0.5
 edge = "outlets"
 cell = 30
 
 [[nodes]]
 id = 6
-type = "thermal_erode"
+type = "crest_sharpen"
 pos = [300.0, 540.0]
 
 [nodes.params]
-angle = 40
-age = 500
-rate = 0.5
+width = 120
+amount = 1.0
 
 [[nodes]]
 id = 7
-type = "fractal_noise"
+type = "thermal_erode"
 pos = [560.0, 100.0]
+
+[nodes.params]
+angle = 45
+age = 150
+rate = 0.5
+
+[[nodes]]
+id = 8
+type = "fractal_noise"
+pos = [560.0, 320.0]
 
 [nodes.params]
 height = 4
@@ -78,17 +87,17 @@ scale = 120
 seed = 31
 
 [[nodes]]
-id = 8
+id = 9
 type = "blend"
-pos = [560.0, 320.0]
+pos = [560.0, 540.0]
 
 [nodes.params]
 mode = "add"
 
 [[nodes]]
-id = 9
+id = 10
 type = "rivers"
-pos = [560.0, 540.0]
+pos = [820.0, 100.0]
 
 [nodes.params]
 min_area = 0.48
@@ -100,9 +109,9 @@ fill = 0.9
 lake_depth = 2
 
 [[nodes]]
-id = 10
+id = 11
 type = "surface_colour"
-pos = [820.0, 100.0]
+pos = [820.0, 320.0]
 
 [nodes.params]
 biome = "tropical"
@@ -159,18 +168,10 @@ pin = 2
 
 [[wires]]
 [wires.from]
-node = 5
-pin = 0
-[wires.to]
-node = 6
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 6
 pin = 0
 [wires.to]
-node = 8
+node = 7
 pin = 0
 
 [[wires]]
@@ -178,8 +179,8 @@ pin = 0
 node = 7
 pin = 0
 [wires.to]
-node = 8
-pin = 1
+node = 9
+pin = 0
 
 [[wires]]
 [wires.from]
@@ -187,7 +188,7 @@ node = 8
 pin = 0
 [wires.to]
 node = 9
-pin = 0
+pin = 1
 
 [[wires]]
 [wires.from]
@@ -199,18 +200,26 @@ pin = 0
 
 [[wires]]
 [wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
 node = 5
 pin = 1
 [wires.to]
-node = 10
+node = 11
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 6
+node = 7
 pin = 1
 [wires.to]
-node = 10
+node = 11
 pin = 2
 
 [[wires]]
@@ -218,5 +227,13 @@ pin = 2
 node = 5
 pin = 2
 [wires.to]
-node = 10
+node = 11
 pin = 3
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 6
+pin = 0

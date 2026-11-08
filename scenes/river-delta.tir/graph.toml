@@ -1,4 +1,4 @@
-next_id = 8
+next_id = 10
 output = 5
 
 [[nodes]]
@@ -76,6 +76,22 @@ variation = 1.4
 sea = true
 sea_level = 3
 
+[[nodes]]
+id = 8
+type = "plane"
+pos = [560.0, 320.0]
+
+[nodes.params]
+height = -38
+
+[[nodes]]
+id = 9
+type = "blend"
+pos = [560.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
 [[wires]]
 [wires.from]
 node = 1
@@ -94,7 +110,7 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 3
+node = 9
 pin = 0
 [wires.to]
 node = 4
@@ -147,3 +163,19 @@ pin = 3
 [wires.to]
 node = 7
 pin = 2
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 9
+pin = 1

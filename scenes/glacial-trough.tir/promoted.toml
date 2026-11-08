@@ -27,7 +27,7 @@ help = "Width of the trough the glacier carved, from wall to wall."
 section = "shape"
 
 [[sliders]]
-node = 17
+node = 18
 param = "snow_line"
 label = "Snow line"
 min = 600.0

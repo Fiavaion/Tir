@@ -33,46 +33,38 @@ curve = 1.5
 
 [[nodes]]
 id = 4
-type = "fill_sinks"
-pos = [300.0, 100.0]
-
-[nodes.params]
-max_depth = 9000
-
-[[nodes]]
-id = 5
 type = "uplift"
-pos = [300.0, 320.0]
+pos = [300.0, 100.0]
 
 [nodes.params]
 rate = 800
 hardness = 0.5
 
 [[nodes]]
-id = 6
+id = 5
 type = "landscape_erosion"
-pos = [300.0, 540.0]
+pos = [300.0, 320.0]
 
 [nodes.params]
 age = 1000000
 strength = 1.0
-smoothing = 0.3
+smoothing = 0.04
 talus = 38
-detail = 0.15
+detail = 0.5
 edge = "fixed"
 
 [[nodes]]
-id = 7
+id = 6
 type = "fill_sinks"
-pos = [560.0, 100.0]
+pos = [300.0, 540.0]
 
 [nodes.params]
 max_depth = 20
 
 [[nodes]]
-id = 8
+id = 7
 type = "glacial_carve"
-pos = [560.0, 320.0]
+pos = [560.0, 100.0]
 
 [nodes.params]
 width = 1000
@@ -83,13 +75,22 @@ hanging = true
 seed = 4
 
 [[nodes]]
+id = 8
+type = "crest_sharpen"
+pos = [560.0, 320.0]
+
+[nodes.params]
+width = 150
+amount = 1.0
+
+[[nodes]]
 id = 9
 type = "thermal_erode"
 pos = [560.0, 540.0]
 
 [nodes.params]
-angle = 40
-age = 500
+angle = 42
+age = 200
 rate = 0.5
 
 [[nodes]]
@@ -158,14 +159,6 @@ pin = 0
 node = 3
 pin = 0
 [wires.to]
-node = 5
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 3
-pin = 0
-[wires.to]
 node = 4
 pin = 0
 
@@ -174,39 +167,31 @@ pin = 0
 node = 4
 pin = 0
 [wires.to]
-node = 6
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 5
-pin = 0
-[wires.to]
-node = 6
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 5
+node = 4
 pin = 1
 [wires.to]
-node = 6
+node = 5
 pin = 2
 
 [[wires]]
 [wires.from]
-node = 6
+node = 5
 pin = 0
 [wires.to]
-node = 7
+node = 6
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 7
+node = 6
 pin = 0
 [wires.to]
-node = 8
+node = 7
 pin = 0
 
 [[wires]]
@@ -251,7 +236,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 6
+node = 5
 pin = 1
 [wires.to]
 node = 13
@@ -264,3 +249,19 @@ pin = 1
 [wires.to]
 node = 13
 pin = 2
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 5
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 8
+pin = 0

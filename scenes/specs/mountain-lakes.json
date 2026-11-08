@@ -9,11 +9,19 @@
   "distance": 0.85
  },
  "sun": {
-  "altitude": 28,
-  "azimuth": 290,
+  "altitude": 20,
+  "azimuth": 350,
   "haze": 1.2
  },
- "water": {"colour": [0.04, 0.17, 0.22], "clarity": 8, "surf": 0},
+ "water": {
+  "colour": [
+   0.04,
+   0.17,
+   0.22
+  ],
+  "clarity": 8,
+  "surf": 0
+ },
  "nodes": {
   "ridges": [
    "ridged_noise",
@@ -39,12 +47,6 @@
     "curve": 1.5
    }
   ],
-  "drain": [
-   "fill_sinks",
-   {
-    "max_depth": 9000
-   }
-  ],
   "uplift": [
    "uplift",
    {
@@ -57,9 +59,9 @@
    {
     "age": 1000000,
     "strength": 1.0,
-    "smoothing": 0.3,
+    "smoothing": 0.04,
     "talus": 38,
-    "detail": 0.15,
+    "detail": 0.5,
     "edge": "fixed"
    }
   ],
@@ -80,11 +82,18 @@
     "seed": 4
    }
   ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 150,
+    "amount": 1.0
+   }
+  ],
   "scree": [
    "thermal_erode",
    {
-    "angle": 40,
-    "age": 500,
+    "angle": 42,
+    "age": 200,
     "rate": 0.5
    }
   ],
@@ -146,18 +155,6 @@
    0
   ],
   [
-   "remap",
-   0,
-   "drain",
-   0
-  ],
-  [
-   "drain",
-   0,
-   "landscape",
-   0
-  ],
-  [
    "uplift",
    0,
    "landscape",
@@ -182,7 +179,7 @@
    0
   ],
   [
-   "ice",
+   "crests",
    0,
    "scree",
    0
@@ -222,6 +219,18 @@
    1,
    "colour",
    2
+  ],
+  [
+   "remap",
+   0,
+   "landscape",
+   0
+  ],
+  [
+   "ice",
+   0,
+   "crests",
+   0
   ]
  ],
  "promoted": [

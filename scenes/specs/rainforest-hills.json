@@ -9,15 +9,15 @@
   "distance": 0.8
  },
  "sun": {
-  "altitude": 40,
-  "azimuth": 300,
+  "altitude": 22,
+  "azimuth": 340,
   "haze": 1.6
  },
  "nodes": {
   "noise": [
    "fractal_noise",
    {
-    "scale": 1400,
+    "scale": 700,
     "height": 1000,
     "octaves": 6,
     "roughness": 0.55,
@@ -36,7 +36,7 @@
    {
     "low": 0,
     "high": 1000,
-    "curve": 1.6,
+    "curve": 1.15,
     "keep_range": true
    }
   ],
@@ -52,18 +52,25 @@
    {
     "age": 300000,
     "strength": 0.8,
-    "smoothing": 0.05,
+    "smoothing": 0.03,
     "talus": 40,
-    "detail": 0.2,
+    "detail": 0.5,
     "edge": "outlets",
     "cell": 30
+   }
+  ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 120,
+    "amount": 1.0
    }
   ],
   "scree": [
    "thermal_erode",
    {
-    "angle": 40,
-    "age": 500,
+    "angle": 45,
+    "age": 150,
     "rate": 0.5
    }
   ],
@@ -141,7 +148,7 @@
    2
   ],
   [
-   "erosion",
+   "crests",
    0,
    "scree",
    0
@@ -187,15 +194,90 @@
    2,
    "colour",
    3
+  ],
+  [
+   "erosion",
+   0,
+   "crests",
+   0
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "noise", "param": "height", "label": "Hill height", "min": 200, "max": 1200, "unit": "Metres", "help": "Height from the valley floors to the hilltops."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 600000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "rivers", "param": "mouth_width", "label": "River width", "min": 4, "max": 40, "unit": "Metres", "help": "Width of the rivers."},
-  {"node": "rivers", "param": "depth", "label": "River depth", "min": 1, "max": 10, "unit": "Metres", "help": "Depth of the river channels."},
-  {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Rainforest Hills: heavy rain", "steps": [
-  {"kind": "modify", "prompt": "Give the rain longer: Erosion age 450 000 years or more.", "hints": ["Erosion age is the Duration on the Landscape Erosion node."], "check": ["erosion", "age", 450000, null], "solution": 500000},
-  {"kind": "predict", "prompt": "What will happen if you bypass Landscape Erosion?", "options": ["The forest turns to desert", "The sharp ridges and steep valleys vanish, leaving smooth lumps", "The hills get taller"], "answer": 1, "explain": "Tropical rain falls hard and often. It runs off in many small streams that cut a dense net of steep valleys between knife-edge ridges.", "bypass": "erosion"}]}}
+  {
+   "node": "noise",
+   "param": "height",
+   "label": "Hill height",
+   "min": 200,
+   "max": 1200,
+   "unit": "Metres",
+   "help": "Height from the valley floors to the hilltops."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 50000,
+   "max": 600000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "rivers",
+   "param": "mouth_width",
+   "label": "River width",
+   "min": 4,
+   "max": 40,
+   "unit": "Metres",
+   "help": "Width of the rivers."
+  },
+  {
+   "node": "rivers",
+   "param": "depth",
+   "label": "River depth",
+   "min": 1,
+   "max": 10,
+   "unit": "Metres",
+   "help": "Depth of the river channels."
+  },
+  {
+   "node": "noise",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Rainforest Hills: heavy rain",
+  "steps": [
+   {
+    "kind": "modify",
+    "prompt": "Give the rain longer: Erosion age 450 000 years or more.",
+    "hints": [
+     "Erosion age is the Duration on the Landscape Erosion node."
+    ],
+    "check": [
+     "erosion",
+     "age",
+     450000,
+     null
+    ],
+    "solution": 500000
+   },
+   {
+    "kind": "predict",
+    "prompt": "What will happen if you bypass Landscape Erosion?",
+    "options": [
+     "The forest turns to desert",
+     "The sharp ridges and steep valleys vanish, leaving smooth lumps",
+     "The hills get taller"
+    ],
+    "answer": 1,
+    "explain": "Tropical rain falls hard and often. It runs off in many small streams that cut a dense net of steep valleys between knife-edge ridges.",
+    "bypass": "erosion"
+   }
+  ]
+ }
+}

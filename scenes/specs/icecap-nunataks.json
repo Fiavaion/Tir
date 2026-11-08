@@ -2,15 +2,15 @@
  "name": "Icecap Nunataks",
  "description": "An ice cap with black rock peaks poking through: smooth snow over everything but the steep summits and ridges.",
  "extent": 8000,
- "output": "surface",
+ "output": "ice",
  "camera": {
   "pitch": 20,
   "yaw": 40,
   "distance": 0.85
  },
  "sun": {
-  "altitude": 22,
-  "azimuth": 300,
+  "altitude": 18,
+  "azimuth": 100,
   "haze": 0.9
  },
  "nodes": {
@@ -50,9 +50,9 @@
    {
     "age": 200000,
     "strength": 0.6,
-    "smoothing": 0.1,
+    "smoothing": 0.03,
     "talus": 50,
-    "detail": 0.3
+    "detail": 0.55
    }
   ],
   "glacier": [
@@ -64,11 +64,18 @@
     "overdeepening": 0.0
    }
   ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 160,
+    "amount": 1.0
+   }
+  ],
   "surface": [
    "thermal_erode",
    {
-    "angle": 40,
-    "age": 2000,
+    "angle": 45,
+    "age": 200,
     "rate": 0.5
    }
   ],
@@ -80,6 +87,46 @@
     "snow_line": 500,
     "variation": 0.8,
     "tree_line": 0
+   }
+  ],
+  "sheet": [
+   "dome",
+   {
+    "height": 650,
+    "radius": 7500
+   }
+  ],
+  "base_ice": [
+   "plane",
+   {
+    "height": 650
+   }
+  ],
+  "ice_rise": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "ripple": [
+   "fractal_noise",
+   {
+    "scale": 900,
+    "height": 10,
+    "octaves": 3,
+    "seed": 17
+   }
+  ],
+  "ice_surface": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "ice": [
+   "blend",
+   {
+    "mode": "max"
    }
   ]
  },
@@ -127,13 +174,13 @@
    0
   ],
   [
-   "glacier",
+   "crests",
    0,
    "surface",
    0
   ],
   [
-   "surface",
+   "ice",
    0,
    "colour",
    0
@@ -155,6 +202,48 @@
    2,
    "colour",
    3
+  ],
+  [
+   "glacier",
+   0,
+   "crests",
+   0
+  ],
+  [
+   "sheet",
+   0,
+   "ice_rise",
+   0
+  ],
+  [
+   "base_ice",
+   0,
+   "ice_rise",
+   1
+  ],
+  [
+   "ice_rise",
+   0,
+   "ice_surface",
+   0
+  ],
+  [
+   "ripple",
+   0,
+   "ice_surface",
+   1
+  ],
+  [
+   "surface",
+   0,
+   "ice",
+   0
+  ],
+  [
+   "ice_surface",
+   0,
+   "ice",
+   1
   ]
  ],
  "promoted": [
@@ -209,7 +298,7 @@
   "steps": [
    {
     "kind": "predict",
-    "prompt": "An ice sheet buries this land and only the steepest peaks, called nunataks, show through. What will happen if the climate warms and the snow line rises to 2500 m?",
+    "prompt": "An ice sheet buries this land and only the steepest peaks, called nunataks, show through. What will happen if the climate warms and the ice sheet melts away (bypass the Blend that lays the ice over the land)?",
     "options": [
      "The peaks get taller",
      "Nothing changes",
@@ -217,11 +306,7 @@
     ],
     "answer": 2,
     "explain": "Nunatak is a Greenlandic word for a peak standing out of the ice. When an ice sheet melts it leaves behind the valleys it carved and the bare rock it scraped.",
-    "set": [
-     "colour",
-     "snow_line",
-     2500
-    ]
+    "bypass": "ice"
    },
    {
     "kind": "modify",

@@ -35,7 +35,7 @@ unit = "Metres"
 help = "Depth of the many small pits."
 
 [[sliders]]
-node = 16
+node = 14
 param = "age"
 label = "Settling age"
 min = 0.0
