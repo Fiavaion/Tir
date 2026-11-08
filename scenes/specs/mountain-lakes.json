@@ -54,6 +54,12 @@
     "hardness": 0.5
    }
   ],
+  "drain": [
+   "fill_sinks",
+   {
+    "max_depth": 9000
+   }
+  ],
   "landscape": [
    "landscape_erosion",
    {
@@ -221,15 +227,21 @@
    2
   ],
   [
-   "remap",
-   0,
-   "landscape",
-   0
-  ],
-  [
    "ice",
    0,
    "crests",
+   0
+  ],
+  [
+   "remap",
+   0,
+   "drain",
+   0
+  ],
+  [
+   "drain",
+   0,
+   "landscape",
    0
   ]
  ],

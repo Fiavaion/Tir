@@ -17,7 +17,7 @@ unit = "Metres"
 help = "Height of the highest peaks."
 
 [[sliders]]
-node = 13
+node = 14
 param = "snow_line"
 label = "Snow line"
 min = 700.0
@@ -26,7 +26,7 @@ unit = "Metres"
 help = "Snow lies above this height."
 
 [[sliders]]
-node = 5
+node = 6
 param = "age"
 label = "Erosion age"
 min = 300000.0
