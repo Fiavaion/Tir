@@ -20,17 +20,17 @@ new = 12.0
 
 [[steps]]
 kind = "modify"
-prompt = "Near the sea the channel widens as the tide floods in and out. Make the River width 150 m or more."
+prompt = "Twice a day the tide floods the marsh through its creeks and drains out again, and the creeks branch finer and finer to reach every part of it. Make the creeks denser: set Creeks per km on Tidal Creeks to 15 or more."
 hints = [
-    "River width is the Mouth width on the Rivers node.",
+    "Creeks per km is on the Tidal Creeks node (named creeks).",
 ]
 
 [steps.check]
-node = 8
-param = "mouth_width"
-min = 150.0
+node = 11
+param = "density"
+min = 15.0
 
 [steps.solution]
-node = 8
-param = "mouth_width"
-value = 160.0
+node = 11
+param = "density"
+value = 16.0

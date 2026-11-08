@@ -16,6 +16,7 @@ pub mod meanders;
 pub mod planform;
 pub mod rivers;
 pub mod thermal;
+pub mod tidal;
 
 use tir_core::{CookCtx, Registry};
 
@@ -28,6 +29,7 @@ pub fn register(r: &mut Registry) {
     r.register(meanders::Meanders);
     r.register(channels::BraidedRiver);
     r.register(channels::Delta);
+    r.register(tidal::TidalCreeks);
     r.register(rivers::Rivers);
     r.register(rivers::Sea);
 }

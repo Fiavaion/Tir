@@ -86,6 +86,83 @@ fn water_never_runs_uphill_or_lies_on_a_hillside() {
     );
 }
 
+/// A plain rising `rise` metres over 8 km with low hills, a channel node of type `ty` on it
+/// (with `params`) and Rivers after it, the channel node's Water (if it has one) wired into
+/// Rivers' Water.
+fn channel_project(ty: &str, rise: f32, params: &[(&str, ParamValue)]) -> Project {
+    let reg = tir_nodes::registry();
+    let add = |g: &mut tir_core::Graph, t: &str, ps: &[(&str, ParamValue)]| {
+        let mut p = reg.schema(t).unwrap().default_params();
+        for (k, v) in ps {
+            p.insert((*k).into(), v.clone());
+        }
+        g.add_node(t, p, [0.0, 0.0])
+    };
+    let pin = |node, pin| PinRef { node, pin };
+    let mut g = tir_core::Graph::new();
+    let ramp = add(&mut g, "slope_ramp", &[("rise", ParamValue::Float(rise))]);
+    let hills = add(
+        &mut g,
+        "fractal_noise",
+        &[
+            ("height", ParamValue::Float(40.0)),
+            ("scale", ParamValue::Float(2500.0)),
+            ("seed", ParamValue::Int(3)),
+        ],
+    );
+    let land = add(&mut g, "blend", &[("mode", ParamValue::Enum("add".into()))]);
+    let chan = add(&mut g, ty, params);
+    let rivers = add(&mut g, "rivers", &[("min_area", ParamValue::Float(2.0))]);
+    g.connect(pin(ramp, 0), pin(land, 0)).unwrap();
+    g.connect(pin(hills, 0), pin(land, 1)).unwrap();
+    g.connect(pin(land, 0), pin(chan, 0)).unwrap();
+    g.connect(pin(chan, 0), pin(rivers, 0)).unwrap();
+    if reg.schema(ty).unwrap().outputs[1].name == "water" {
+        g.connect(pin(chan, 1), pin(rivers, 2)).unwrap();
+    }
+    g.output = Some(rivers);
+    let mut p = Project::new(ty);
+    p.meta.extent = tir_core::Extent::square(8000.0);
+    p.graph = g;
+    p
+}
+
+/// Meanders' oxbow lakes and Braided River's side channels, laid in through Rivers' Water,
+/// never run uphill or lie on a hillside (Delta and Tidal Creeks are covered by the River Delta
+/// and Estuary Marsh Scenes).
+#[test]
+fn channel_nodes_keep_water_downhill() {
+    let engine = tir_cli::make_engine(true);
+    let cases = [
+        channel_project(
+            "meanders",
+            30.0,
+            &[
+                ("width", ParamValue::Float(60.0)),
+                ("oxbows", ParamValue::Float(1.5)),
+                ("min_area", ParamValue::Float(4.0)),
+            ],
+        ),
+        channel_project(
+            "braided_river",
+            300.0,
+            &[
+                ("width", ParamValue::Float(700.0)),
+                ("min_area", ParamValue::Float(4.0)),
+            ],
+        ),
+    ];
+    for p in cases {
+        let r = water_check(&engine, &p, RES).unwrap().unwrap();
+        assert!(r.wet > 100, "{}: water", p.meta.name);
+        assert!(
+            r.uphill == 0 && r.climbs == 0 && r.sheet as f32 <= SHEET_SHARE * r.wet as f32,
+            "{}: {r}",
+            p.meta.name
+        );
+    }
+}
+
 #[test]
 fn shipped_graphs_put_rivers_last() {
     let reg = tir_nodes::shared_registry();
