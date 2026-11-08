@@ -251,7 +251,7 @@
   "tilt": [
    "slope_ramp",
    {
-    "rise": 400,
+    "rise": 160,
     "angle": 24
    }
   ],
@@ -308,9 +308,9 @@
   "ice": [
    "glacial_carve",
    {
-    "width": 900,
+    "width": 1100,
     "depth": 200,
-    "overdeepening": 0.6,
+    "overdeepening": 0.15,
     "hanging": true,
     "seed": 4,
     "paths": [
@@ -558,6 +558,19 @@
     "snow": false,
     "variation": 1.3
    }
+  ],
+  "meanders": [
+   "meanders",
+   {
+    "sinuosity": 2.0,
+    "width": 45,
+    "floodplain": 900,
+    "max_slope": 2.0,
+    "depth": 2.5,
+    "oxbows": 1.0,
+    "min_area": 3,
+    "guide_width": 500
+   }
   ]
  },
  "wires": [
@@ -672,8 +685,26 @@
   [
    "detail",
    0,
+   "meanders",
+   0
+  ],
+  [
+   "course",
+   1,
+   "meanders",
+   1
+  ],
+  [
+   "meanders",
+   0,
    "glen",
    0
+  ],
+  [
+   "meanders",
+   1,
+   "glen",
+   2
   ],
   [
    "course",

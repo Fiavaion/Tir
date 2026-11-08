@@ -11,6 +11,8 @@ pub mod hydraulic;
 pub mod jitter;
 pub mod landscape;
 pub mod maps;
+pub mod meanders;
+pub mod planform;
 pub mod rivers;
 pub mod thermal;
 
@@ -22,6 +24,7 @@ pub fn register(r: &mut Registry) {
     r.register(hydraulic::HydraulicErode);
     r.register(flow::FillSinks);
     r.register(fluvial::Erosion);
+    r.register(meanders::Meanders);
     r.register(rivers::Rivers);
     r.register(rivers::Sea);
 }

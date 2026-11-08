@@ -26,7 +26,7 @@ const BANK_SEED: u32 = 0x6261_6e6b;
 
 /// (drainage noise, bank noise) seeds for a Rivers `seed`; at [`ROUTING_DEFAULT_SEED`] they are
 /// the fixed seeds Rivers used before it had a seed parameter.
-fn stream_seeds(seed: u32) -> (u32, u32) {
+pub(crate) fn stream_seeds(seed: u32) -> (u32, u32) {
     (
         drainage_seed(seed),
         tir_core::hash::derive_seed(BANK_SEED, seed, ROUTING_DEFAULT_SEED),
@@ -1108,7 +1108,7 @@ fn settle_dents(
 }
 
 /// What a dry cell of a water surface holds (as the Rivers node writes it).
-const NO_WATER: f32 = -1.0e9;
+pub(crate) const NO_WATER: f32 = -1.0e9;
 
 /// Cells the open sea reaches: ground below `level` joined to the map's border through other
 /// ground below `level` (side neighbours; a river cut below the level counts). Flooded from
@@ -1292,8 +1292,73 @@ pub fn rivers(
     seed: u32,
     guide: Option<&Guide>,
 ) -> RiverResult {
-    let guide = guide.filter(|g| g.strength > 0.0);
     let (drainage, bank_seed) = stream_seeds(seed);
+    let (w, hh) = (src.w as usize, src.h as usize);
+    let n = w * hh;
+    let mpp = src.cell_m();
+    let a0 = min_area_m2.max(mpp * mpp);
+    let Courses {
+        filled,
+        rcv,
+        order,
+        area,
+        inside,
+    } = route_courses(src, a0, drainage, guide);
+    let none = Field {
+        w: src.w,
+        h: src.h,
+        extent: src.extent,
+        data: vec![-1.0e9; n],
+    };
+    if !inside.iter().any(|&b| b) {
+        return RiverResult {
+            height: src.clone(),
+            water: none,
+            rivers: Field::new(src.w, src.h, src.extent),
+            depth: Field::new(src.w, src.h, src.extent),
+            channel: vec![false; n],
+            course: inside,
+            receiver: rcv,
+            lake: vec![false; n],
+        };
+    }
+    rivers_on_courses(
+        src,
+        RiverCourses {
+            filled,
+            rcv,
+            order,
+            area,
+            inside,
+            a0,
+        },
+        start_width,
+        mouth_width,
+        depth,
+        valley,
+        fill,
+        lake_depth,
+        bank_noise,
+        bank_seed,
+    )
+}
+
+/// The river courses Rivers routes on `src`: each cell's downstream neighbour, the topological
+/// order (receivers first), drainage areas and the river cells (area at least `a0`), and the
+/// plainly filled surface hollows are measured on. `drainage` is the routing seed
+/// ([`stream_seeds`]). Meanders, Delta and the other channel nodes find the same rivers the
+/// Rivers node after them will draw.
+pub(crate) struct Courses {
+    pub filled: Field,
+    pub rcv: Vec<u32>,
+    pub order: Vec<u32>,
+    pub area: Vec<f32>,
+    pub inside: Vec<bool>,
+}
+
+/// See [`Courses`].
+pub(crate) fn route_courses(src: &Field, a0: f32, drainage: u32, guide: Option<&Guide>) -> Courses {
+    let guide = guide.filter(|g| g.strength > 0.0);
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
     let mpp = src.cell_m();
@@ -1303,7 +1368,6 @@ pub fn rivers(
     let filled = fill_sinks(src, 0.0);
     let route = breached_surface(src, drainage);
     let (steepest, _) = receivers(&route.data, w, hh, mpp);
-    let a0 = min_area_m2.max(mpp * mpp);
     // Courses run down smooth ground at its true angle instead of ruling grid lines; where that
     // would leave a river standing high on a hillside, the steepest way down stands.
     // Into, across and out of hollows (where lakes lie) the courses stay as the breached routing
@@ -1333,24 +1397,52 @@ pub fn rivers(
         rcv = keep_off_benches(src, &rcv, steered, mpp, a0);
     }
     let (order, area, inside) = drain(&rcv, mpp, a0);
-    let none = Field {
-        w: src.w,
-        h: src.h,
-        extent: src.extent,
-        data: vec![-1.0e9; n],
-    };
-    if !inside.iter().any(|&b| b) {
-        return RiverResult {
-            height: src.clone(),
-            water: none,
-            rivers: Field::new(src.w, src.h, src.extent),
-            depth: Field::new(src.w, src.h, src.extent),
-            channel: vec![false; n],
-            course: inside,
-            receiver: rcv,
-            lake: vec![false; n],
-        };
+    debug_assert_eq!(inside.len(), n);
+    Courses {
+        filled,
+        rcv,
+        order,
+        area,
+        inside,
     }
+}
+
+/// [`Courses`] with the catchment that starts a river.
+struct RiverCourses {
+    filled: Field,
+    rcv: Vec<u32>,
+    order: Vec<u32>,
+    area: Vec<f32>,
+    inside: Vec<bool>,
+    a0: f32,
+}
+
+/// The channels, banks and water of [`rivers`] on courses already routed (at least one river
+/// cell).
+#[allow(clippy::too_many_arguments)]
+fn rivers_on_courses(
+    src: &Field,
+    courses: RiverCourses,
+    start_width: f32,
+    mouth_width: f32,
+    depth: f32,
+    valley: f32,
+    fill: f32,
+    lake_depth: f32,
+    bank_noise: f32,
+    bank_seed: u32,
+) -> RiverResult {
+    let RiverCourses {
+        filled,
+        rcv,
+        order,
+        area,
+        inside,
+        a0,
+    } = courses;
+    let (w, hh) = (src.w as usize, src.h as usize);
+    let n = w * hh;
+    let mpp = src.cell_m();
     let (lake, surface) = lakes(&filled.data, &src.data, &inside, lake_depth, w, hh);
     // Per river cell: half width, channel depth and water level. The level sits below the
     // ground at the cell and below the lowest bank across the channel, so the banks hold the
@@ -1732,6 +1824,31 @@ pub fn rivers(
 /// Depth map: 1 at this much water (m), a deep river or a lake.
 pub const DEPTH_FULL_M: f32 = 20.0;
 
+/// Rivers' water with the water of a channel node before it (Meanders' oxbow lakes, Braided
+/// River's side channels) laid in: `extra` counts where it stood above the ground Rivers was
+/// `given` and above Rivers' own water, off Rivers' own channel (where the river's water
+/// stands). Rivers only lowers the ground, so such water still lies on it; the channel nodes
+/// make it flat (a lake) or falling downstream (a channel), so it never runs uphill. Returns the
+/// water and its depth map.
+pub fn merge_water(r: &RiverResult, given: &Field, extra: &Field) -> (Field, Field) {
+    let mut water = r.water.clone();
+    for (c, v) in water.data.iter_mut().enumerate() {
+        let e = extra.data[c];
+        if !r.channel[c] && e > given.data[c] + 0.05 && e > *v {
+            *v = e;
+        }
+    }
+    let depth = zip(&water, &r.height, |w, h| (w - h).max(0.0));
+    let depth = data_map(
+        given.w,
+        given.h,
+        given.extent,
+        &depth.data,
+        MapScale::Linear { full: DEPTH_FULL_M },
+    );
+    (water, depth)
+}
+
 /// [`rivers`] with a Rivers node's parameters (filled in to their defaults) and the mask wired
 /// into its Guide, if any.
 pub fn rivers_with(src: &Field, guide: Option<&Field>, p: &Params) -> RiverResult {
@@ -1761,7 +1878,7 @@ node!(
         "rivers",
         "Rivers",
         "Simulate",
-        "Carves river channels where enough land drains through, and gives them a water surface the viewport can draw. A Guide mask leads them along a line you drew, where the land lets water flow along it. The Depth map is in fixed units: 1 at 20 m of water."
+        "Carves river channels where enough land drains through, and gives them a water surface the viewport can draw. A Guide mask leads them along a line you drew, where the land lets water flow along it. Wire the Water of a Meanders or Braided River node before it into Water to keep their oxbow lakes and side channels. The Depth map is in fixed units: 1 at 20 m of water."
     )
     .beginner()
     .migrate(tir_core::migrate::rivers_width)
@@ -1782,6 +1899,7 @@ node!(
     ])
     .input(PinSchema::new("height", DataKind::Height))
     .input(PinSchema::optional_mask_only("guide"))
+    .input(PinSchema::optional("water", DataKind::Height))
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("water", DataKind::Height))
     .output(PinSchema::new("rivers", DataKind::Mask))
@@ -1888,7 +2006,11 @@ node!(
         let src = input_field(inputs, 0, "height")?;
         let r = rivers_with(src, opt_field(inputs, 1).map(|f| &**f), p);
         let _ = ctx;
-        Ok(vec![height(r.height), height(r.water), mask(r.rivers), mask(r.depth)])
+        let (water, depth) = match opt_field(inputs, 2) {
+            Some(extra) => merge_water(&r, src, extra),
+            None => (r.water, r.depth),
+        };
+        Ok(vec![height(r.height), height(water), mask(r.rivers), mask(depth)])
     }
 );
 
