@@ -7,8 +7,8 @@ type = "dunes"
 pos = [40.0, 100.0]
 
 [nodes.params]
-wavelength = 1700
-height = 260
+wavelength = 2500
+height = 300
 direction = 0
 wind_spread = 30
 form = "star"
@@ -155,6 +155,7 @@ pos = [1340.0, 540.0]
 biome = "desert"
 snow = false
 variation = 0.5
+pan_cover = "clay"
 
 [[wires]]
 [wires.from]
@@ -306,7 +307,7 @@ node = 16
 pin = 1
 [wires.to]
 node = 18
-pin = 2
+pin = 5
 
 [[wires]]
 [wires.from]
