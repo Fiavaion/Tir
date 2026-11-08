@@ -8,7 +8,7 @@ Everything here is measured in the real world: brush sizes and path widths in me
 
 Any Recipe, Scene or project of your own can be the start of something new.
 
-- In the start picker, press **Start from this** under a Recipe or Scene. Tír makes an untitled copy for you, so the original is never changed.
+- In the start picker (File → Browse scenes…), press **Make my copy** on a Recipe or Scene card. Type in the search box or pick a chip to narrow the list. Tír makes an untitled copy for you, so the original is never changed.
 - **File ▸ Save as My Preset…** keeps the project you are working on as a preset of your own, with a picture of it. It appears in the **My Presets** row of the start picker.
 
 ## 2. Groups

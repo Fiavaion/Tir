@@ -132,7 +132,8 @@
    {
     "biome": "desert",
     "snow": false,
-    "variation": 0.5
+    "variation": 0.5,
+    "pan_cover": "clay"
    }
   ]
  },
@@ -261,7 +262,7 @@
    "panMask",
    1,
    "colour",
-   2
+   5
   ],
   [
    "panOne",

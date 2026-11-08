@@ -1,4 +1,4 @@
-next_id = 16
+next_id = 17
 output = 13
 
 [[nodes]]
@@ -150,6 +150,17 @@ snow = false
 variation = 0.8
 sea = true
 sea_level = 344
+pan_cover = "salt"
+
+[[nodes]]
+id = 16
+type = "height_select"
+pos = [1340.0, 100.0]
+
+[nodes.params]
+min = -1000
+max = 352
+softness = 3
 
 [[wires]]
 [wires.from]
@@ -294,6 +305,22 @@ pin = 2
 [wires.to]
 node = 15
 pin = 3
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 0
+[wires.to]
+node = 16
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 16
+pin = 0
+[wires.to]
+node = 15
+pin = 5
 
 [[wires]]
 [wires.from]

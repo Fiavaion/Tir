@@ -131,7 +131,16 @@
     "snow": false,
     "variation": 0.8,
     "sea": true,
-    "sea_level": 344
+    "sea_level": 344,
+    "pan_cover": "salt"
+   }
+  ],
+  "saltPan": [
+   "height_select",
+   {
+    "min": -1000,
+    "max": 352,
+    "softness": 3
    }
   ]
  },
@@ -243,6 +252,18 @@
    2,
    "colour",
    3
+  ],
+  [
+   "pan",
+   0,
+   "saltPan",
+   0
+  ],
+  [
+   "saltPan",
+   0,
+   "colour",
+   5
   ],
   [
    "erosion",

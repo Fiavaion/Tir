@@ -57,7 +57,8 @@
    {
     "biome": "desert",
     "snow": false,
-    "variation": 0.6
+    "variation": 0.6,
+    "pan_cover": "gravel"
    }
   ]
  },
@@ -93,22 +94,16 @@
    0
   ],
   [
-   "gravel",
-   0,
-   "colour",
-   3
-  ],
-  [
-   "gravel",
-   0,
-   "colour",
-   1
-  ],
-  [
    "duneSand",
    0,
    "colour",
    4
+  ],
+  [
+   "gravel",
+   0,
+   "colour",
+   5
   ]
  ],
  "sun": {

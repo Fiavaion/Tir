@@ -12,8 +12,8 @@
   "star": [
    "dunes",
    {
-    "wavelength": 1700,
-    "height": 260,
+    "wavelength": 2500,
+    "height": 300,
     "direction": 0,
     "wind_spread": 30,
     "form": "star",
@@ -130,7 +130,8 @@
    {
     "biome": "desert",
     "snow": false,
-    "variation": 0.5
+    "variation": 0.5,
+    "pan_cover": "clay"
    }
   ]
  },
@@ -247,7 +248,7 @@
    "panMask",
    1,
    "colour",
-   2
+   5
   ],
   [
    "small",

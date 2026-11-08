@@ -355,7 +355,7 @@ mod tests {
         // The node's default snow line (9000) means no snow at all.
         let reg = crate::registry();
         let p = reg.schema("surface_colour").unwrap().default_params();
-        let none = surface_layers_for_node(&h, &p, [None; 4]);
+        let none = surface_layers_for_node(&h, &p, [None; SURFACE_MASKS]);
         assert!(none[layer("Snow")].iter().all(|&v| v == 0));
     }
 
@@ -558,7 +558,7 @@ mod tests {
     fn paint_with(
         h: &tir_core::Field,
         set: &[(&str, tir_core::ParamValue)],
-        masks: [Option<&tir_core::Field>; 4],
+        masks: [Option<&tir_core::Field>; SURFACE_MASKS],
     ) -> (ColourField, Vec<Vec<u8>>) {
         let mut p = SurfaceColour.schema().default_params();
         for (k, v) in set {
@@ -591,8 +591,8 @@ mod tests {
             )
         };
         let set = [("biome", en("tundra"))];
-        let (low, _) = paint_with(&map(300.0), &set, [None; 4]);
-        let (high, _) = paint_with(&map(3000.0), &set, [None; 4]);
+        let (low, _) = paint_with(&map(300.0), &set, [None; SURFACE_MASKS]);
+        let (high, _) = paint_with(&map(3000.0), &set, [None; SURFACE_MASKS]);
         for i in [5 * 48 + 5, 20 * 48 + 30, 30 * 48 + 10] {
             assert_eq!(low.data[i], high.data[i], "pixel {i}");
         }
@@ -604,8 +604,8 @@ mod tests {
             ("forest", tir_core::ParamValue::Float(0.0)),
             ("tree_line", tir_core::ParamValue::Float(1000.0)),
         ];
-        let (lo, _) = paint_with(&flat(200.0), &set, [None; 4]);
-        let (hi, _) = paint_with(&flat(1800.0), &set, [None; 4]);
+        let (lo, _) = paint_with(&flat(200.0), &set, [None; SURFACE_MASKS]);
+        let (hi, _) = paint_with(&flat(1800.0), &set, [None; SURFACE_MASKS]);
         let (a, b) = (lo.data[8 * 16 + 8], hi.data[8 * 16 + 8]);
         assert!(
             b[0] / b[1] > a[0] / a[1] + 0.1,
@@ -624,14 +624,18 @@ mod tests {
             let r = &l[layer("Rock")];
             r.iter().map(|&v| f32::from(v)).sum::<f32>() / r.len() as f32 / 255.0
         };
-        let (c, tropical) = paint_with(&face(200.0), &[("biome", en("tropical"))], [None; 4]);
+        let (c, tropical) = paint_with(
+            &face(200.0),
+            &[("biome", en("tropical"))],
+            [None; SURFACE_MASKS],
+        );
         let (_, alpine) = paint_with(
             &face(2600.0),
             &[
                 ("biome", en("alpine")),
                 ("tree_line", tir_core::ParamValue::Float(1800.0)),
             ],
-            [None; 4],
+            [None; SURFACE_MASKS],
         );
         assert!(rock(&tropical) < 0.1, "tropical rock {}", rock(&tropical));
         let bare = |l: &[Vec<u8>]| rock(l) + f32::from(l[layer("Scree")][16 * 32 + 16]) / 255.0;
@@ -658,8 +662,8 @@ mod tests {
         // About 10 m cells, as a render: hedges are a cell wide.
         let flat = tir_core::Field::from_fn(384, 384, e, |_, _| 100.0);
         let off = [("fields", tir_core::ParamValue::Bool(false))];
-        let (plain, _) = paint_with(&flat, &off, [None; 4]);
-        let (farmed, _) = paint_with(&flat, &[], [None; 4]);
+        let (plain, _) = paint_with(&flat, &off, [None; SURFACE_MASKS]);
+        let (farmed, _) = paint_with(&flat, &[], [None; SURFACE_MASKS]);
         assert_ne!(plain.data, farmed.data);
         // Parcels are flat colour inside: most neighbours along a row match closely.
         let row = &farmed.data[192 * 384..193 * 384];
@@ -679,7 +683,7 @@ mod tests {
                     ("biome", en("alpine")),
                     ("fields", tir_core::ParamValue::Bool(f)),
                 ],
-                [None; 4],
+                [None; SURFACE_MASKS],
             )
             .0
         };
@@ -701,7 +705,7 @@ mod tests {
             ("beach_width", tir_core::ParamValue::Float(60.0)),
             ("fields", tir_core::ParamValue::Bool(false)),
         ];
-        let (_, l) = paint_with(&h, &set, [None; 4]);
+        let (_, l) = paint_with(&h, &set, [None; SURFACE_MASKS]);
         let sand = |x: usize, y: usize| l[layer("Sand")][y * 100 + x];
         // 20 m cells: the first cells inland are beach, 200 m inland is not.
         assert!(sand(11, 20) > 200, "{}", sand(11, 20));
@@ -755,13 +759,13 @@ mod tests {
         let e = tir_core::Extent::square(1000.0);
         let cliff = tir_core::Field::from_fn(32, 32, e, |x, _| x as f32 * 60.0);
         let lum = |rock: &str| {
-            let (c, _) = paint_with(&cliff, &[("rock", en(rock))], [None; 4]);
+            let (c, _) = paint_with(&cliff, &[("rock", en(rock))], [None; SURFACE_MASKS]);
             let p = c.data[16 * 32 + 16];
             p[0] + p[1] + p[2]
         };
         assert!(lum("chalk") > 2.0 * lum("granite"));
         assert!(lum("granite") > 1.5 * lum("basalt"));
-        let (c, _) = paint_with(&cliff, &[("rock", en("sandstone"))], [None; 4]);
+        let (c, _) = paint_with(&cliff, &[("rock", en("sandstone"))], [None; SURFACE_MASKS]);
         let p = c.data[16 * 32 + 16];
         assert!(p[0] > 1.5 * p[2], "sandstone is red: {p:?}");
         // Sand hue: redder below zero, yellower above.
@@ -793,6 +797,147 @@ mod tests {
         let s = palette("greyscale");
         assert_eq!(ramp(&s, 0.5), [0.5; 3]);
         assert_eq!(ramp(&s, 2.0), [1.0; 3]);
+    }
+
+    fn luma(c: [f32; 4]) -> f32 {
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    }
+
+    #[test]
+    fn pans_paint_pale_clay_white_salt_or_dark_gravel_over_the_sand() {
+        let e = tir_core::Extent::square(1000.0);
+        let flat = tir_core::Field::from_fn(16, 16, e, |_, _| 10.0);
+        let one = tir_core::Field::from_fn(16, 16, e, |_, _| 1.0);
+        let desert = |cover: &str, pan: Option<&tir_core::Field>| {
+            let set = [("biome", en("desert")), ("pan_cover", en(cover))];
+            paint_with(&flat, &set, [None, None, None, Some(&one), pan])
+        };
+        let (sand, _) = desert("clay", None);
+        let (clay, cl) = desert("clay", Some(&one));
+        let (salt, _) = desert("salt", Some(&one));
+        let (gravel, gl) = desert("gravel", Some(&one));
+        let at = |c: &ColourField| c.data[8 * 16 + 8];
+        // Clay is near-white buff, well above the sand; salt whiter still and nearly grey-free.
+        assert!(luma(at(&clay)) > 2.0 * luma(at(&sand)), "{:?}", at(&clay));
+        assert!(luma(at(&salt)) > luma(at(&clay)));
+        let s = at(&salt);
+        assert!(s[0] - s[2] < 0.05, "salt is white: {s:?}");
+        // Gravel is darker than the sand and red-grey: red above blue, less saturated.
+        let (g, d) = (at(&gravel), at(&sand));
+        assert!(luma(g) < 0.6 * luma(d), "{g:?} {d:?}");
+        assert!(g[0] > g[2] && g[2] / g[0] > d[2] / d[0], "{g:?} {d:?}");
+        // The pan is a paint layer of its own: soil for clay, scree for gravel.
+        assert!(cl[layer("Soil")][8 * 16 + 8] > 240 && cl[layer("Sand")][8 * 16 + 8] < 15);
+        assert!(gl[layer("Scree")][8 * 16 + 8] > 240);
+        // No pan wired changes nothing.
+        let (zero, _) = desert(
+            "salt",
+            Some(&tir_core::Field::from_fn(16, 16, e, |_, _| 0.0)),
+        );
+        assert_eq!(zero.data, sand.data);
+    }
+
+    #[test]
+    fn sand_is_lighter_on_crests_redder_on_slip_faces_and_duller_in_troughs() {
+        // A dune 30 m tall across x: a gentle windward back, a crest, a 32° slip face and a
+        // flat trough.
+        let e = tir_core::Extent::square(1600.0);
+        let h = tir_core::Field::from_fn(160, 16, e, |x, _| {
+            let xm = x as f32 * 10.0;
+            if xm < 600.0 {
+                30.0 * (xm / 600.0).powf(0.7)
+            } else {
+                (30.0 - (xm - 600.0) * 0.62).max(0.0)
+            }
+        });
+        let one = tir_core::Field::from_fn(160, 16, e, |_, _| 1.0);
+        let (c, _) = paint_with(
+            &h,
+            &[
+                ("biome", en("desert")),
+                ("variation", tir_core::ParamValue::Float(0.0)),
+            ],
+            [None, None, None, Some(&one), None],
+        );
+        let at = |x: usize| c.data[8 * 160 + x];
+        let (crest, slip, trough) = (at(59), at(62), at(68));
+        assert!(luma(crest) > luma(trough), "{crest:?} {trough:?}");
+        let red = |p: [f32; 4]| p[0] / p[1];
+        assert!(red(slip) > red(crest), "{slip:?} {crest:?}");
+    }
+
+    #[test]
+    fn ground_under_the_sea_is_sand_even_on_a_reef_wall() {
+        // The open sea along the left; a 70° reef wall rising from -60 m to just under the
+        // surface, then a flat reef top at -1 m out to the right.
+        let e = tir_core::Extent::square(800.0);
+        let h = tir_core::Field::from_fn(80, 80, e, |x, _| {
+            (-60.0 + (x as f32 - 20.0) * 10.0 * 70f32.to_radians().tan()).clamp(-60.0, -1.0)
+        });
+        let set = [
+            ("biome", en("tropical")),
+            ("sea", tir_core::ParamValue::Bool(true)),
+            ("sea_level", tir_core::ParamValue::Float(0.0)),
+        ];
+        let (_, l) = paint_with(&h, &set, [None; SURFACE_MASKS]);
+        let wall = 40 * 80 + 21;
+        assert!(h.slope_deg(21, 40) > 45.0, "{}", h.slope_deg(21, 40));
+        assert!(
+            l[layer("Rock")][wall] < 10,
+            "rock {}",
+            l[layer("Rock")][wall]
+        );
+        assert!(l[layer("Sand")][wall] > 240);
+    }
+
+    #[test]
+    fn the_shore_floods_the_same_open_sea_as_the_sea_node() {
+        // Ground exactly at sea level is dry for the Sea node, so it is no sea floor here.
+        let e = tir_core::Extent::square(1000.0);
+        let level = tir_core::Field::from_fn(16, 16, e, |x, _| if x < 4 { -1.0 } else { 0.0 });
+        let p = {
+            let mut p = SurfaceColour.schema().default_params();
+            p.insert("sea".into(), tir_core::ParamValue::Bool(true));
+            p
+        };
+        let m = model_for_node(&level, &p, [None; SURFACE_MASKS]);
+        let dist = m.sea_dist.as_ref().unwrap();
+        let sea = crate::simulate::rivers::open_sea(&level, 0.0);
+        for (i, (&d, &s)) in dist.iter().zip(&sea).enumerate() {
+            assert_eq!(d == 0.0, s, "cell {i}");
+        }
+        assert!(sea[0] && !sea[8]);
+    }
+
+    #[test]
+    fn field_parcels_leave_no_slivers_at_farm_block_borders() {
+        // Every parcel wholly inside a 5 km square, sampled every 8 m, is at least about 60 m
+        // across somewhere: its deepest point lies 25 m or more from its edge.
+        let e = tir_core::Extent::square(5000.0);
+        let flat = tir_core::Field::from_fn(64, 64, e, |_, _| 50.0);
+        let p = SurfaceColour.schema().default_params();
+        let m = model_for_node(&flat, &p, [None; SURFACE_MASKS]);
+        let mut deepest: std::collections::HashMap<(i32, i32, i32), (f32, bool)> =
+            std::collections::HashMap::new();
+        let n = 600;
+        for j in 0..n {
+            for i in 0..n {
+                let q = [
+                    e.origin_m[0] + 100.0 + i as f32 * 8.0,
+                    e.origin_m[1] + 100.0 + j as f32 * 8.0,
+                ];
+                let key = m.owner(q).0.key;
+                let (_, _, _, _, edge) = m.parcel(q);
+                let border = i == 0 || j == 0 || i == n - 1 || j == n - 1;
+                let d = deepest.entry(key).or_insert((0.0, false));
+                d.0 = d.0.max(edge);
+                d.1 |= border;
+            }
+        }
+        let inside: Vec<_> = deepest.values().filter(|d| !d.1).collect();
+        assert!(inside.len() > 50, "{} parcels", inside.len());
+        let thin = inside.iter().filter(|d| d.0 < 25.0).count();
+        assert_eq!(thin, 0, "{thin} slivers of {}", inside.len());
     }
 }
 
@@ -828,6 +973,10 @@ struct Palette {
     /// Loose sand (dunes and beaches), and the darker, redder sand of slip faces and troughs.
     sand: [f32; 3],
     sand_shade: [f32; 3],
+    /// Sand on crests and windward backs (lighter, yellower) and in the troughs between dunes
+    /// (duller, browner).
+    sand_crest: [f32; 3],
+    sand_trough: [f32; 3],
 }
 
 /// Bare rock, its gullies (dark), its ribs (pale) and its scree, linear.
@@ -908,6 +1057,20 @@ const ROCK_TYPES: [&str; 7] = [
     "sandstone",
     "varnished",
 ];
+
+/// The Surface Colour node's Pan cover options.
+const PAN_COVERS: [&str; 3] = ["clay", "salt", "gravel"];
+
+/// What a pan of this cover paints: (layer, linear colour). Dry clay pans are near-white
+/// buff, salt crust whiter still, and desert gravel (reg, serir) a dark red-grey well below
+/// the sand.
+fn pan_cover(name: &str) -> (usize, [f32; 3]) {
+    match name {
+        "salt" => (SOIL, lin([0.94, 0.94, 0.92])),
+        "gravel" => (SCREE, lin([0.47, 0.33, 0.25])),
+        _ => (SOIL, lin([0.88, 0.84, 0.78])),
+    }
+}
 
 /// The Surface Colour node's Biome options. New biomes go at the end (saved by name).
 const BIOMES: [&str; 12] = [
@@ -1173,8 +1336,8 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
     let (forest, conifer, forest_dark, forest_cover, forest_slope) = match name {
         "alpine" => (
             [0.17, 0.27, 0.12],
-            [0.12, 0.21, 0.11],
-            [0.08, 0.14, 0.07],
+            [0.14, 0.24, 0.12],
+            [0.10, 0.17, 0.08],
             0.75,
             0.72,
         ),
@@ -1215,8 +1378,8 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
         ),
         "temperate" | "" => (
             [0.18, 0.29, 0.11],
-            [0.12, 0.21, 0.10],
-            [0.08, 0.15, 0.06],
+            [0.14, 0.24, 0.11],
+            [0.10, 0.17, 0.07],
             0.45,
             0.8,
         ),
@@ -1237,8 +1400,8 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
     // Desert sand is warm, saturated, iron-stained ochre; coastal and other sand pale quartz;
     // wetland "sand" is grey tidal mud.
     let (sand, sand_shade) = match name {
-        "desert" => ([0.84, 0.50, 0.25], [0.64, 0.34, 0.17]),
-        "red_desert" => ([0.78, 0.38, 0.18], [0.56, 0.24, 0.12]),
+        "desert" => ([0.86, 0.49, 0.21], [0.66, 0.32, 0.14]),
+        "red_desert" => ([0.80, 0.37, 0.15], [0.58, 0.23, 0.10]),
         "coastal" => ([0.66, 0.55, 0.37], [0.55, 0.45, 0.30]),
         "wetland" => ([0.42, 0.39, 0.32], [0.33, 0.31, 0.26]),
         _ => (SAND_SRGB, [0.68, 0.60, 0.46]),
@@ -1264,6 +1427,14 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
         fields: matches!(name, "temperate"),
         sand: lin(turn_hue(sand, sand_hue_deg)),
         sand_shade: lin(turn_hue(sand_shade, sand_hue_deg)),
+        sand_crest: lin(turn_hue(
+            scale3(sand, 1.05).map(|v| v.min(1.0)),
+            sand_hue_deg + 5.0,
+        )),
+        sand_trough: lin(turn_hue(
+            mix3(sand_shade, [0.55, 0.47, 0.40], 0.3),
+            sand_hue_deg,
+        )),
     }
 }
 
@@ -1319,6 +1490,56 @@ const CROPS: [([f32; 3], f32); 7] = [
     ([0.38, 0.34, 0.27], 0.06), // ploughed
     ([0.46, 0.43, 0.29], 0.04), // ripe grain
 ];
+/// How far a wood among fields is lifted from the forest canopy towards pasture.
+const WOODLAND_LIFT: f32 = 0.5;
+/// Size of a farm block (m): parcels in one block share a row direction.
+const PARCEL_BLOCK_M: f32 = 1800.0;
+
+/// One field parcel of a farm block's grid.
+#[derive(Clone, Copy)]
+struct Plot {
+    /// (block, column, row): which parcel.
+    key: (i32, i32, i32),
+    /// Its middle, in world metres.
+    mid: [f32; 2],
+    /// Distance from the point asked about to the parcel's nearest side (m).
+    edge: f32,
+    /// Distances to each side: below and above along the rows' cross axis, then before and
+    /// after along the rows.
+    sides: [f32; 4],
+    /// The rows' direction (cos, sin).
+    rot: [f32; 2],
+}
+
+impl Plot {
+    /// The parcel's nearest side, leaving out the side a walk from the point in direction `d`
+    /// leaves it by.
+    fn edge_except_towards(&self, d: [f32; 2]) -> f32 {
+        let [c, s] = self.rot;
+        let (du, dv) = (d[0] * c + d[1] * s, -d[0] * s + d[1] * c);
+        let tu = if du > 0.0 {
+            self.sides[3] / du
+        } else {
+            self.sides[2] / -du
+        };
+        let tv = if dv > 0.0 {
+            self.sides[1] / dv
+        } else {
+            self.sides[0] / -dv
+        };
+        let skip = match (tu < tv, du > 0.0, dv > 0.0) {
+            (true, true, _) => 3,
+            (true, false, _) => 2,
+            (false, _, true) => 1,
+            (false, _, false) => 0,
+        };
+        (0..4)
+            .filter(|&k| k != skip)
+            .map(|k| self.sides[k])
+            .fold(f32::INFINITY, f32::min)
+    }
+}
+
 /// Fields keep to slopes gentler than this (radians, about 8°).
 const FIELD_SLOPE: f32 = 0.14;
 /// Radius (m) of the neighbourhood that tells a valley floor from a ridge, for fields.
@@ -1372,6 +1593,8 @@ pub struct SurfaceLook<'a> {
     pub sand_hue_deg: f32,
     /// How far the sandy shore reaches inland from the sea (metres).
     pub beach_m: f32,
+    /// One of `PAN_COVERS`: what the pan mask paints.
+    pub pan_cover: &'a str,
 }
 
 impl Default for SurfaceLook<'_> {
@@ -1383,6 +1606,7 @@ impl Default for SurfaceLook<'_> {
             rock: "biome",
             sand_hue_deg: 0.0,
             beach_m: BEACH_DEFAULT_M,
+            pan_cover: "clay",
         }
     }
 }
@@ -1413,40 +1637,12 @@ struct SurfaceModel<'a> {
     deposit: Option<&'a tir_core::Field>,
     wear: Option<&'a tir_core::Field>,
     bare_sand: Option<&'a tir_core::Field>,
+    /// Pan mask and what it paints: (layer, colour).
+    pan: Option<&'a tir_core::Field>,
+    pan_cover: (usize, [f32; 3]),
     seed: u32,
     variation: f32,
     sea_level_m: Option<f32>,
-}
-
-/// Cells at or below `sea` that join the map edge through other such cells: the open sea, not
-/// lakes or pans inland.
-fn open_sea(height: &tir_core::Field, sea: f32) -> Vec<bool> {
-    let (w, h) = (height.w as usize, height.h as usize);
-    let mut sea_cells = vec![false; w * h];
-    let mut stack: Vec<usize> = (0..w * h)
-        .filter(|&i| {
-            let (x, y) = (i % w, i / w);
-            (x == 0 || y == 0 || x == w - 1 || y == h - 1) && height.data[i] <= sea
-        })
-        .collect();
-    for &i in &stack {
-        sea_cells[i] = true;
-    }
-    while let Some(i) = stack.pop() {
-        let (x, y) = ((i % w) as i64, (i / w) as i64);
-        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            let (nx, ny) = (x + dx, y + dy);
-            if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
-                continue;
-            }
-            let j = ny as usize * w + nx as usize;
-            if !sea_cells[j] && height.data[j] <= sea {
-                sea_cells[j] = true;
-                stack.push(j);
-            }
-        }
-    }
-    sea_cells
 }
 
 impl<'a> SurfaceModel<'a> {
@@ -1459,6 +1655,7 @@ impl<'a> SurfaceModel<'a> {
         deposit: Option<&'a tir_core::Field>,
         wear: Option<&'a tir_core::Field>,
         bare_sand: Option<&'a tir_core::Field>,
+        pan: Option<&'a tir_core::Field>,
         seed: u32,
         variation: f32,
         sea_level_m: Option<f32>,
@@ -1491,7 +1688,8 @@ impl<'a> SurfaceModel<'a> {
             (blurred.get(x, y) - height.get(x, y)).clamp(-60.0, 60.0)
         });
         let sea_dist = sea_level_m.map(|sea| {
-            let inside = open_sea(height, sea);
+            // The same open sea the Sea node floods: ground below the level joined to the edge.
+            let inside = crate::simulate::rivers::open_sea(height, sea);
             crate::geology::distance_to(&inside, height.w as usize, height.h as usize)
                 .into_iter()
                 .map(|d| d * mpp)
@@ -1529,6 +1727,8 @@ impl<'a> SurfaceModel<'a> {
             deposit,
             wear,
             bare_sand,
+            pan,
+            pan_cover: pan_cover(look.pan_cover),
             seed,
             variation,
             sea_level_m,
@@ -1582,16 +1782,12 @@ impl<'a> SurfaceModel<'a> {
         lies * (1.0 - smoothstep(steepest, steepest + 0.08, slope + fine))
     }
 
-    /// Field parcel at a world point: (how farmed, crop colour, hedge strength, woods, metres
-    /// to the parcel's edge). Parcels are rectangles in rows, about 140–480 m across, turned
-    /// per farm block by a smooth field. A parcel is farmed when the ground at its middle is
-    /// low, gentle and dry, and not on a ridge, so whole parcels switch.
-    fn parcel(&self, p: [f32; 2]) -> (f32, [f32; 3], f32, bool, f32) {
+    /// The parcel of farm block `bid` (feature point `centre`, in block units) under a world
+    /// point. Parcels are rectangles in rows, about 140–480 m across, turned per farm block by
+    /// a smooth field.
+    fn plot(&self, p: [f32; 2], bid: f32, centre: [f32; 2]) -> Plot {
         use tir_core::hash::hash2;
         let seed = self.seed ^ 0xf1e1d;
-        const BLOCK_M: f32 = 1800.0;
-        let (bid, centre) = crate::noise::cell_point(p[0] / BLOCK_M, p[1] / BLOCK_M, seed, 0.8);
-        let (f1, f2) = crate::noise::cells(p[0] / BLOCK_M, p[1] / BLOCK_M, seed, 0.8);
         // The rows' direction comes from a smooth field sampled at the block's centre, so
         // neighbouring blocks lie nearly parallel and parcels never fan out where they meet.
         let turn = crate::noise::gradient(centre[0] * 0.22, centre[1] * 0.22, seed ^ 0x7e);
@@ -1607,10 +1803,86 @@ impl<'a> SurfaceModel<'a> {
         let off = hash2(ri, block, seed ^ 0x5) * col_w;
         let k = ((u + off) / col_w).floor();
         let cu = u + off - k * col_w;
-        let id = hash2(k as i32, ri ^ block.wrapping_mul(31), seed ^ 0x9);
-        // Middle of the parcel, back in world coordinates, and the ground there.
         let (mu, mv) = (k * col_w - off + col_w * 0.5, r * row_h + row_h * 0.5);
-        let mid = [mu * c - mv * s, mu * s + mv * c];
+        let sides = [rv, row_h - rv, cu, col_w - cu];
+        Plot {
+            key: (block, k as i32, ri),
+            mid: [mu * c - mv * s, mu * s + mv * c],
+            edge: sides.into_iter().fold(f32::INFINITY, f32::min),
+            sides,
+            rot: [c, s],
+        }
+    }
+
+    /// The parcel that owns a world point, the parcel its nearest farm block draws there, and
+    /// the point's distance to the border between its two nearest blocks (metres; the border's
+    /// normal points from the nearest block to the next). A parcel belongs whole to the block
+    /// holding its middle: where a block's rows run past its border, the piece cut off (a
+    /// sliver whose middle lies across the border) joins the parcel a neighbouring block draws
+    /// there instead, the first of them that is at home. A piece no neighbour claims either
+    /// joins the parcel at home a little way back into its own block, with no hedge between.
+    fn owner(&self, p: [f32; 2]) -> (Plot, Plot, f32, [f32; 2]) {
+        let seed = self.seed ^ 0xf1e1d;
+        let q = [p[0] / PARCEL_BLOCK_M, p[1] / PARCEL_BLOCK_M];
+        let blocks = crate::noise::three_cells(q[0], q[1], seed, 0.8);
+        let [(_, ca), (_, cb), _] = blocks;
+        let (dx, dy) = (cb[0] - ca[0], cb[1] - ca[1]);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-6);
+        let n = [dx / len, dy / len];
+        let half = [(ca[0] + cb[0]) * 0.5, (ca[1] + cb[1]) * 0.5];
+        let border = -((q[0] - half[0]) * n[0] + (q[1] - half[1]) * n[1]) * PARCEL_BLOCK_M;
+        let home = |pl: &Plot, id: f32| {
+            let m = [pl.mid[0] / PARCEL_BLOCK_M, pl.mid[1] / PARCEL_BLOCK_M];
+            crate::noise::cell_point(m[0], m[1], seed, 0.8).0 == id
+        };
+        let a = self.plot(p, blocks[0].0, ca);
+        if let Some((own, _)) = blocks
+            .iter()
+            .enumerate()
+            .map(|(k, &(id, c))| (if k == 0 { a } else { self.plot(p, id, c) }, id))
+            .find(|(pl, id)| home(pl, *id))
+        {
+            return (own, a, border, n);
+        }
+        // Back into the nearest block first, then on into the next one.
+        let back = [-n[0], -n[1]];
+        let walks = [(back, blocks[0]), (n, blocks[1])];
+        for step in [40.0, 90.0, 140.0, 200.0, 260.0, 330.0] {
+            for (d, (id, c)) in walks {
+                let z = self.plot([p[0] + d[0] * step, p[1] + d[1] * step], id, c);
+                if home(&z, id) {
+                    let joined = Plot {
+                        edge: a.edge_except_towards(d),
+                        ..z
+                    };
+                    return (joined, joined, border, n);
+                }
+            }
+        }
+        (a, a, border, n)
+    }
+
+    /// Field parcel at a world point: (how farmed, crop colour, hedge strength, woods, metres
+    /// to the parcel's edge). A parcel is farmed when the ground at its middle is low, gentle
+    /// and dry, and not on a ridge, so whole parcels switch.
+    fn parcel(&self, p: [f32; 2]) -> (f32, [f32; 3], f32, bool, f32) {
+        use tir_core::hash::hash2;
+        let seed = self.seed ^ 0xf1e1d;
+        let (own, near, border, n) = self.owner(p);
+        // Edges in metres: the parcel's own sides; a merged sliver keeps the sides it had in
+        // its first block; the block border counts only where the land across it belongs to
+        // another parcel.
+        let mut edge = own.edge.min(near.edge);
+        if border < 4.0 * self.mpp.max(4.0) {
+            let step = border + 0.5 * self.mpp;
+            let across = self.owner([p[0] + n[0] * step, p[1] + n[1] * step]).0;
+            if across.key != own.key {
+                edge = edge.min(border.max(0.0));
+            }
+        }
+        let (block, k, ri) = own.key;
+        let id = hash2(k, ri ^ block.wrapping_mul(31), seed ^ 0x9);
+        let mid = own.mid;
         let e = self.height.extent;
         let (w, h) = (self.height.w, self.height.h);
         let px = ((mid[0] - e.origin_m[0]) / e.size_m[0] * w as f32 - 0.5).round() as i64;
@@ -1630,19 +1902,13 @@ impl<'a> SurfaceModel<'a> {
         let farmed = f32::from(
             ms < FIELD_SLOPE - 0.02 && mh < farm_top && mfl < 0.45 && above_sea && !crest,
         );
-        // Edges in metres: within the parcel, and the farm block's own border.
-        let edge = rv
-            .min(row_h - rv)
-            .min(cu)
-            .min(col_w - cu)
-            .min((f2 - f1) * BLOCK_M * 0.5);
         let hedge = 1.0 - smoothstep(0.5 * self.mpp, 1.3 * self.mpp, edge);
         // Pick a crop by its share; what is left over is woods.
         let mut acc = 0.0;
         for (crop, share) in CROPS {
             acc += share;
             if id < acc {
-                let tone = 0.96 + 0.08 * hash2(k as i32, ri, seed ^ 0x11);
+                let tone = 0.96 + 0.08 * hash2(k, ri, seed ^ 0x11);
                 return (farmed, scale3(lin(crop), tone), hedge, false, edge);
             }
         }
@@ -1659,11 +1925,13 @@ impl<'a> SurfaceModel<'a> {
         let stands = crate::noise::gradient(p[0] / 400.0, p[1] / 400.0, seed ^ 0x2) * 0.5 + 0.5;
         let conifer = smoothstep(-800.0, -200.0, above).max(smoothstep(0.65, 0.8, stands) * 0.6);
         let base = mix3(pal.forest, pal.conifer, conifer);
+        // Crowns in each other's shadow, kept light: the renderer shades the canopy again,
+        // and a stand already in a valley's shadow must still read green, not black.
         let shadow = (crowns * 0.55 + clumps * 0.45 - 0.3).clamp(0.0, 1.0);
         mix3(
             base,
             pal.forest_dark,
-            shadow * 0.5 * self.variation.min(1.5),
+            shadow * 0.4 * self.variation.min(1.5),
         )
     }
 
@@ -1721,17 +1989,30 @@ impl<'a> SurfaceModel<'a> {
             // Banks steeper than about 8° stay wild.
             farmed = f * (1.0 - smoothstep(FIELD_SLOPE - 0.02, FIELD_SLOPE + 0.02, slope));
             if farmed > 0.0 {
-                let crop = if woods { self.canopy(p, above) } else { crop };
+                // Small woods among fields are seen from above as sunlit crowns, a little
+                // lighter than a forest's mass, so they sit in the patchwork instead of
+                // reading as holes.
+                let crop = if woods {
+                    mix3(self.canopy(p, above), lin(CROPS[1].0), WOODLAND_LIFT)
+                } else {
+                    crop
+                };
                 b.mix(GRASS, crop, farmed);
                 b.mix(GRASS, pal.forest_dark, hedge * farmed * 0.45);
-                // Hedgerow trees: crowns strung along the hedges, with gaps between them.
-                let crowns =
-                    crate::noise::gradient(p[0] / 9.0, p[1] / 9.0, seed ^ 0x4e) * 0.5 + 0.5;
+                // Hedgerow trees: a soft, continuous line of crowns along the hedges, a pixel
+                // or two wide, thinning a little in places. The thinning is no finer than a
+                // few pixels, so it never breaks into specks at preview resolution.
                 let reach = self.mpp.max(4.0);
-                let line = 1.0 - smoothstep(1.5 * reach, 2.5 * reach, edge);
-                let tree = line * smoothstep(0.5, 0.6, crowns) * farmed;
+                let thin = crate::noise::gradient(
+                    p[0] / (6.0 * reach).max(40.0),
+                    p[1] / (6.0 * reach).max(40.0),
+                    seed ^ 0x4e,
+                ) * 0.5
+                    + 0.5;
+                let line = 1.0 - smoothstep(0.6 * reach, 2.2 * reach, edge);
+                let tree = line * (0.55 + 0.45 * smoothstep(0.25, 0.65, thin)) * farmed;
                 if tree > 0.0 && !woods {
-                    b.mix(GRASS, self.canopy(p, above), tree);
+                    b.mix(GRASS, mix3(pal.forest, pal.forest_dark, 0.35), tree);
                 }
             }
         }
@@ -1812,13 +2093,30 @@ impl<'a> SurfaceModel<'a> {
             );
         }
         // Bare sand where the caller says so (dune crests, blowouts), whatever the biome. Slip
-        // faces and the hollows between dunes are a little darker and redder.
+        // faces are darker and redder, the hollows between dunes duller and browner, and
+        // crests and windward backs a little lighter and yellower; broad patches of the field
+        // vary a little in tone too.
         if let Some(m) = self.bare_sand {
             let s = m.get(x, y).clamp(0.0, 1.0);
-            let shade = (0.35 * smoothstep(0.35, 0.6, slope) + 0.3 * smoothstep(1.0, 10.0, hollow))
-                .clamp(0.0, 1.0);
-            let sand = mix3(pal.sand, pal.sand_shade, shade);
-            b.mix(SAND, scale3(sand, 0.94 + 0.12 * n1), s);
+            let slip = smoothstep(0.35, 0.6, slope);
+            let trough = smoothstep(1.0, 10.0, hollow) * (1.0 - slip);
+            let crest = smoothstep(1.0, 8.0, -hollow) * (1.0 - slip);
+            let sand = mix3(pal.sand, pal.sand_crest, crest * 0.6);
+            let sand = mix3(sand, pal.sand_trough, trough * 0.45);
+            let sand = mix3(sand, pal.sand_shade, slip * 0.4);
+            let broad =
+                crate::noise::gradient(p[0] / 1500.0, p[1] / 1500.0, seed ^ 0x5a) * 0.5 + 0.5;
+            let tone = 0.95 + 0.1 * n1 + (broad - 0.5) * 0.12 * v1;
+            b.mix(SAND, scale3(sand, tone), s);
+        }
+        // Pans (clay, salt or gravel) where the caller marks them, over sand and ground. A
+        // little mottling: clay and salt crusts are even, gravel patchier.
+        if let Some(m) = self.pan {
+            let s = m.get(x, y).clamp(0.0, 1.0);
+            let (layer, colour) = self.pan_cover;
+            let mottle = if layer == SCREE { 0.18 } else { 0.06 };
+            let tone = 1.0 + ((n1 - 0.5) * 0.7 + (fine - 0.5) * 0.3) * mottle * 2.0 * v1;
+            b.mix(layer, scale3(colour, tone), s);
         }
         if let (Some(sea), Some(dist)) = (self.sea_level_m, &self.sea_dist) {
             // Beach: a band of sand a set distance inland from the open sea, narrower on
@@ -1839,9 +2137,11 @@ impl<'a> SurfaceModel<'a> {
                 edge.max(f32::from(d == 0.0)) * low * cliff,
             );
             // A few metres down the sea floor is clean, pale sand again: shallows (an atoll's
-            // lagoon) read light through clear water.
+            // lagoon) read light through clear water. Steep ground under water (a reef wall, a
+            // pass through the reef) is reef and sand too, a little darker, never bare rock.
             let under = f32::from(d == 0.0) * (1.0 - smoothstep(sea - 3.0, sea - 0.5, hm));
-            b.mix(SAND, pal.sand, under * cliff);
+            let reef = mix3(pal.sand, pal.sand_shade, 0.6 * (1.0 - cliff));
+            b.mix(SAND, reef, under);
         }
         // Fields keep a flat colour inside; the rest is broken up a little.
         b.shade(0.9 + 0.2 * fine * variation * (1.0 - 0.8 * farmed));
@@ -1871,6 +2171,7 @@ pub fn surface_colour(
         deposit,
         wear,
         bare_sand,
+        None,
         seed,
         variation,
         sea_level_m,
@@ -1912,6 +2213,7 @@ pub fn surface_layers(
         deposit,
         wear,
         bare_sand,
+        None,
         seed,
         variation,
         sea_level_m,
@@ -1957,6 +2259,7 @@ fn surface_settings(p: &Params) -> SurfaceSettings<'_> {
         rock: p_str(p, "rock"),
         sand_hue_deg: p_f32(p, "sand_hue"),
         beach_m: p_f32(p, "beach_width"),
+        pan_cover: p_str(p, "pan_cover"),
     };
     (
         p_str(p, "biome"),
@@ -1969,16 +2272,16 @@ fn surface_settings(p: &Params) -> SurfaceSettings<'_> {
 }
 
 /// The surface model for a node's settings and inputs (masks in pin order: flow, deposit,
-/// wear, sand).
+/// wear, sand, pan).
 fn model_for_node<'a>(
     height: &'a tir_core::Field,
     p: &'a Params,
-    masks: [Option<&'a tir_core::Field>; 4],
+    masks: [Option<&'a tir_core::Field>; SURFACE_MASKS],
 ) -> SurfaceModel<'a> {
     let (biome, snow, seed, variation, sea, look) = surface_settings(p);
-    let [flow, deposit, wear, sand] = masks;
+    let [flow, deposit, wear, sand, pan] = masks;
     SurfaceModel::new(
-        height, biome, snow, flow, deposit, wear, sand, seed, variation, sea, &look,
+        height, biome, snow, flow, deposit, wear, sand, pan, seed, variation, sea, &look,
     )
 }
 
@@ -2012,12 +2315,15 @@ fn migrate_surface_colour(old: &Params) -> Params {
 /// The snow line a Surface Colour node starts with (used once Snow is switched on).
 const SNOW_LINE_DEFAULT_M: f32 = 3000.0;
 
+/// How many optional mask inputs Surface Colour has (after the height).
+pub const SURFACE_MASKS: usize = 5;
+
 /// Paint layers for a `surface_colour` node with these parameters and inputs (the node's
-/// optional masks in pin order: flow, deposit, wear, sand).
+/// optional masks in pin order: flow, deposit, wear, sand, pan).
 pub fn surface_layers_for_node(
     height: &tir_core::Field,
     p: &Params,
-    masks: [Option<&tir_core::Field>; 4],
+    masks: [Option<&tir_core::Field>; SURFACE_MASKS],
 ) -> Vec<Vec<u8>> {
     layers_of(&model_for_node(height, p, masks))
 }
@@ -2053,6 +2359,7 @@ node!(
     .input(PinSchema::optional("deposit", DataKind::Mask))
     .input(PinSchema::optional("wear", DataKind::Mask))
     .input(PinSchema::optional("sand", DataKind::Mask))
+    .input(PinSchema::optional("pan", DataKind::Mask))
     .output(PinSchema::new("colour", DataKind::Colour))
     .migrate(migrate_surface_colour)
     .param(ParamSchema::enumeration(
@@ -2150,10 +2457,17 @@ node!(
         0.0,
         500.0,
         BEACH_DEFAULT_M
+    ))
+    .param(ParamSchema::enumeration(
+        "pan_cover",
+        "Pan cover",
+        "What covers the ground the Pan mask marks: pale dry clay, white salt crust, or dark desert gravel.",
+        &PAN_COVERS,
+        0
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
-        let masks = [1, 2, 3, 4].map(|i| opt_field(inputs, i).map(|f| &**f));
+        let masks = [1, 2, 3, 4, 5].map(|i| opt_field(inputs, i).map(|f| &**f));
         let c = colour_of(&model_for_node(src, p, masks));
         Ok(vec![Value::Colour(Arc::new(c))])
     }
