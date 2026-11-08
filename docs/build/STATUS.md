@@ -1,33 +1,28 @@
 # Tír status
 
-**Last updated:** 8 Nov 2026. The overnight look and landform run was paused while the laptop moved home. Resume with "go".
+**Last updated:** 8 Nov 2026. The look and landform run is finished and its phase gate passed.
 
 ## Where things stand
 
-- **Branch:** `mvp/night-1` is pushed at `3f560ca`. Nothing is on `main`; merging needs the owner's approval.
-- **Phase:** the MVP look pass, driven by a graded comparison of all 32 starter Scenes with real photos and other tools.
-  - The look rounds are merged.
-  - Round 4 (new landform generators) is merged.
-  - Still to do: the river-fix merge and the phase gate (full CI, soak, app build).
+- **Branch:** `mvp/night-1` is pushed. Nothing is on `main`; merging needs the owner's approval.
+- **Phase:** the MVP look pass is done. It was driven by a graded comparison of all 32 starter Scenes with real photos and other tools.
+  - Merged: the look rounds, round 4 (new landform generators) and the River Delta apex fix.
+  - The phase gate passed: full CI, the soak and the app build.
+  - Waiting on the owner's verdicts (see "Decisions" below).
 - **Re-grade against the references:** mean 1.88 → 2.75, with 25 Scenes up, 7 the same and 0 down. No Scene reaches 4 yet; each reads as its landform but is clearly CG.
   - Erg Sand Sea and Salt Flat and Ranges were fixed after grading and not re-graded.
   - Private review page (guides this phase only; the reference images never ship): https://claude.ai/artifact/GYZjSmScsotDAFiwzXwRVQ
-- **In flight:**
-  - Branch `look/r4-rivers-fix` (`2bef0ef`, pushed, built on `627298a`) fixes a stray sheet-water cell at the River Delta apex.
-  - Its `river_guide` gate was running in worktree `.claude/worktrees/agent-af51704bd9fb0ea54` when the laptop went to standby.
-
 ## Build and test status
 
-- **Last targeted gate** | `c04e4b5` | all passed except river_guide:
-  - `cargo clippy --workspace --all-targets -D warnings`: 0 warnings
-  - `tir-nodes --lib`: 286/0/4
-  - `tir-learn`: 15/0
-  - `tir-cli --test lessons|effect_mask|cli|water`: 5/6/7/3, 0 failed
-- **Since c04e4b5 (Scene specs only):** `cargo test -p tir-learn` 15/0 and `-p tir-cli --test lessons` 5/0 | `942f391`
-- **river_guide** | `c04e4b5` | 0 passed, 1 failed: `scene:mountain-lakes ring 1200 m wide @1009`, new sheet 2. Fixed by `34fdb46` (the fill before Landscape Erosion is restored); not yet re-run.
-- **Last full CI:** `pwsh scripts/ci.ps1` | `f1f4646` | ci: 1114 passed, 0 failed, 14 ignored. This is stale; everything above has merged since.
-- **Last soak:** `TIR_SOAK_MINUTES=30 soak::full_soak` | `0eeac0a` | PASS, growth 111 MB. Also stale.
-- **App:** `target\app-mvp\Run Tir MVP.cmd` is built from `7e847c0` (7 Nov), before this run's merges.
+- **Full CI:** `pwsh scripts/ci.ps1 -SkipSlow` | `7afa92a` | ci: 1176 passed, 0 failed, 14 ignored (51 test runs).
+- **river_guide:** `cargo test --release -p tir-cli --test river_guide` | `2bef0ef` | 13 passed, 0 failed, 1 ignored.
+  - This covers the Mountain Lakes case that failed at `c04e4b5` and the River Delta apex.
+  - Since `2bef0ef`, only thumbnails, two Scenes without Rivers (Erg, Salt Flat) and docs have changed, so the record holds for `7afa92a`.
+- **Soak:** `TIR_SOAK_MINUTES=30 soak::full_soak` | `7afa92a` | PASS:
+  - growth −60 MB (limit 200)
+  - no cook panics
+  - longest cook wait 48.9 s (was 25.2 s at `0eeac0a`; heavier Scenes)
+- **App:** `target\app-mvp\Run Tir MVP.cmd`, a release build of `7afa92a`. Checked to start and close cleanly (exit code 0).
 
 ## What landed this run (8 Nov, on `mvp/night-1`)
 
@@ -69,9 +64,7 @@
 
 ## Gaps
 
-**Real defects:**
-- The River Delta apex sheet cell. The fix is on `look/r4-rivers-fix` and still needs its gate.
-- The Mountain Lakes river_guide case. Fixed; still needs a confirming run.
+**Real defects:** none open. The River Delta apex sheet cell and the Mountain Lakes river_guide case are both fixed, and their fixes are covered by the river_guide record above.
 
 **Logged look gaps, most common first** (from the re-grade):
 1. Rock and ground surfaces are smooth and one colour: no crags, streaks, gullies or talus (19 Scenes).
@@ -93,12 +86,12 @@
 
 ## Next, in order
 
-1. Confirm or rerun `cargo test --release -p tir-cli --test river_guide` on `look/r4-rivers-fix` merged with `mvp/night-1` (about 75 min, save the full log). Then merge it, re-render River Delta, and redo its thumbnail with `scripts/scene-thumbs.ps1 river-delta`.
-2. Run the phase gate:
-   - `pwsh scripts/ci.ps1` (full, with river_guide)
-   - the 30-minute soak
-   - `cargo build --release -p tir-app --target-dir target/app-mvp`, then update the comment in `Run Tir MVP.cmd`
-3. Get the owner's verdicts on the decisions above. Then the next look round, aimed at the top gaps: surface detail and rock colour variation, land cover that follows the landform, and breaking up regular patterns.
+1. **The owner tries the new build** (`target\app-mvp\Run Tir MVP.cmd`) and gives verdicts on the decisions above.
+2. **The next look round**, aimed at the top gaps:
+   - surface detail and rock colour variation;
+   - land cover that follows the landform;
+   - breaking up regular patterns.
+3. **Rivers build time at 4096:** a bucketed queue, and a bank pass that only touches cells that change.
 
 Carried over, not started:
 - Re-baseline the AI benchmark after the overhaul: DeepSeek, then GLM when the Spark owner loads it.
