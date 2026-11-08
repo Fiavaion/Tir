@@ -202,6 +202,49 @@ fn crest_sharpen_narrows_a_rounded_ridge_and_keeps_its_top_and_floor() {
         drop(&sharp),
         drop(&src)
     );
+    // Where the rounded top meets the straight flank (300 m out) the cut fades away instead
+    // of stopping dead, which left a groove beside every crest: no cell of the flank is cut
+    // more than 15 m (0.15 of a 100 m cell) deeper or shallower than its neighbour.
+    let cut = |x: u32| sharp.get(x, 16) - src.get(x, 16);
+    for x in 18..32 {
+        let step = (cut(x + 1) - cut(x)).abs();
+        assert!(
+            step <= 15.0 + 1e-3,
+            "cut changes {step} m between {x} and {}",
+            x + 1
+        );
+    }
+}
+
+#[test]
+fn crest_sharpen_leaves_a_bend_in_a_long_flank_alone() {
+    // A long west-facing flank whose slope eases from 1.0 to 0.5 through a rounded bend 200 m
+    // wide: convex, but no crest (the land keeps rising beyond the bend). Cutting there laid
+    // steps along every flank, parallel to the ridges.
+    let flank = |x: u32, _y: u32| {
+        let d = x as f32 * 100.0 - 1600.0;
+        if d < -100.0 {
+            d + 12.5
+        } else if d > 100.0 {
+            0.5 * d + 12.5
+        } else {
+            0.75 * d - d * d / 800.0
+        }
+    };
+    let src = hf(flank);
+    let sharp = out(
+        "crest_sharpen",
+        &[Some(src.clone())],
+        &[("width", f(500.0)), ("amount", f(1.0))],
+    );
+    let src = src.field().unwrap().clone();
+    let worst = sharp
+        .data
+        .iter()
+        .zip(&src.data)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 2.0, "the flank was cut {worst} m");
 }
 
 #[test]

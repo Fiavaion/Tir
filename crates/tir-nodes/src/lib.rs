@@ -4,6 +4,7 @@
 
 pub mod colour;
 pub mod combine;
+pub mod crags;
 pub mod craters;
 pub mod dem;
 pub mod direction;
@@ -57,6 +58,8 @@ pub fn registry() -> Registry {
     foliage::register(&mut r);
     // Landforms erosion does not make on its own: Tower Karst, Hoodoos.
     landforms::register(&mut r);
+    // Rock detail on steep ground: gullies, ledges, crags and talus.
+    crags::register(&mut r);
     r
 }
 

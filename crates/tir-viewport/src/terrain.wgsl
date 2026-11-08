@@ -783,8 +783,21 @@ fn shade(i: VsOut) -> vec4<f32> {
     // looking brushed. Real textures are projected onto cliffs from the side instead.
     if (!textured) {
         let steep = smoothstep(0.55, 1.1, acos(clamp(n_look.y, 0.0, 1.0)));
-        let band = vnoise(vec2<f32>(h * 0.11, (wp.x + wp.z) * 0.006)) * 0.5
-                 + vnoise(vec2<f32>(h * 0.35, (wp.x - wp.z) * 0.02)) * 0.5;
+        // The bands are bent by slow warps, so they dip and wander from face to face and
+        // their spacing changes, never ruler-straight lines repeated over every ridge; and
+        // each set fades where one band would be under about three pixels tall, before it
+        // aliases into fine stripes and swirls.
+        let hb = h + (vnoise(wp.xz * 0.0021) - 0.5) * 70.0
+                   + (vnoise(wp.xz * 0.0093 + vec2<f32>(7.3, 1.9)) - 0.5) * 16.0;
+        let n0b = normalize(vec3<f32>(-sl.x, 1.0, -sl.y));
+        let facing_b = max(abs(dot(n0b, i.rel)) / max(dist, 1e-3), 0.15);
+        // Metres of height a pixel spans on this face.
+        let px_h = dist * PIXEL_ANGLE / facing_b * g0 / sqrt(1.0 + g0 * g0);
+        let fade_c = 1.0 - smoothstep(0.1, 0.3, px_h * 0.11);
+        let fade_f = 1.0 - smoothstep(0.1, 0.3, px_h * 0.35);
+        let band = 0.5
+            + (vnoise(vec2<f32>(hb * 0.11 + vnoise(wp.xz * 0.003) * 1.7, (wp.x + wp.z) * 0.006)) - 0.5) * 0.5 * fade_c
+            + (vnoise(vec2<f32>(hb * 0.35, (wp.x - wp.z) * 0.02)) - 0.5) * 0.5 * fade_f;
         let grain = tri_noise(wp, n_look, 0.09);
         // Bedding shows in patches, not everywhere, or every cliff reads as brushed metal.
         let bedding = smoothstep(0.35, 0.75, vnoise(wp.xz * 0.0025 + vec2<f32>(h * 0.001, 0.0)));
