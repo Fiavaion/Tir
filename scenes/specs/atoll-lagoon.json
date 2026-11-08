@@ -89,7 +89,7 @@
    "ridge_line",
    {
     "height": 100,
-    "width": 300,
+    "width": 170,
     "angle": 75,
     "offset": 0
    }
@@ -97,15 +97,15 @@
   "gap": [
    "height_select",
    {
-    "min": 75,
+    "min": 128,
     "max": 9000,
-    "softness": 10
+    "softness": 45
    }
   ],
   "pass_floor": [
    "plane",
    {
-    "height": -8
+    "height": -6.5
    }
   ],
   "pass": [
@@ -129,6 +129,54 @@
     "variation": 1.0,
     "sea": true,
     "sea_level": 0
+   }
+  ],
+  "pass_bend": [
+   "warp",
+   {
+    "strength": 650,
+    "scale": 2200,
+    "octaves": 2,
+    "seed": 11
+   }
+  ],
+  "pass_wiggle": [
+   "warp",
+   {
+    "strength": 240,
+    "scale": 300,
+    "octaves": 3,
+    "seed": 17
+   }
+  ],
+  "pass_rough": [
+   "fractal_noise",
+   {
+    "scale": 230,
+    "height": 95,
+    "octaves": 5,
+    "seed": 23
+   }
+  ],
+  "pass_shape": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "floor_rough": [
+   "fractal_noise",
+   {
+    "scale": 160,
+    "height": 4,
+    "octaves": 3,
+    "seed": 31
+   }
+  ],
+  "floor_sum": [
+   "blend",
+   {
+    "mode": "add"
    }
   ]
  },
@@ -182,22 +230,10 @@
    1
   ],
   [
-   "channel",
-   0,
-   "gap",
-   0
-  ],
-  [
    "sum2",
    0,
    "pass",
    0
-  ],
-  [
-   "pass_floor",
-   0,
-   "pass",
-   1
   ],
   [
    "gap",
@@ -216,6 +252,54 @@
    0,
    "colour",
    0
+  ],
+  [
+   "channel",
+   0,
+   "pass_bend",
+   0
+  ],
+  [
+   "pass_bend",
+   0,
+   "pass_wiggle",
+   0
+  ],
+  [
+   "pass_wiggle",
+   0,
+   "pass_shape",
+   0
+  ],
+  [
+   "pass_rough",
+   0,
+   "pass_shape",
+   1
+  ],
+  [
+   "pass_shape",
+   0,
+   "gap",
+   0
+  ],
+  [
+   "pass_floor",
+   0,
+   "floor_sum",
+   0
+  ],
+  [
+   "floor_rough",
+   0,
+   "floor_sum",
+   1
+  ],
+  [
+   "floor_sum",
+   0,
+   "pass",
+   1
   ]
  ],
  "promoted": [

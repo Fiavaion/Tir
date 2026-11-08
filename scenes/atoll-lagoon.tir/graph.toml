@@ -1,4 +1,4 @@
-next_id = 16
+next_id = 22
 output = 13
 
 [[nodes]]
@@ -88,7 +88,7 @@ pos = [820.0, 100.0]
 
 [nodes.params]
 height = 100
-width = 300
+width = 170
 angle = 75
 offset = 0
 
@@ -98,9 +98,9 @@ type = "height_select"
 pos = [820.0, 320.0]
 
 [nodes.params]
-min = 75
+min = 128
 max = 9000
-softness = 10
+softness = 45
 
 [[nodes]]
 id = 12
@@ -108,7 +108,7 @@ type = "plane"
 pos = [820.0, 540.0]
 
 [nodes.params]
-height = -8
+height = -6.5
 
 [[nodes]]
 id = 13
@@ -138,6 +138,66 @@ snow = false
 variation = 1.0
 sea = true
 sea_level = 0
+
+[[nodes]]
+id = 16
+type = "warp"
+pos = [1340.0, 100.0]
+
+[nodes.params]
+strength = 650
+scale = 2200
+octaves = 2
+seed = 11
+
+[[nodes]]
+id = 17
+type = "warp"
+pos = [1340.0, 320.0]
+
+[nodes.params]
+strength = 240
+scale = 300
+octaves = 3
+seed = 17
+
+[[nodes]]
+id = 18
+type = "fractal_noise"
+pos = [1340.0, 540.0]
+
+[nodes.params]
+scale = 230
+height = 95
+octaves = 5
+seed = 23
+
+[[nodes]]
+id = 19
+type = "blend"
+pos = [1600.0, 100.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 20
+type = "fractal_noise"
+pos = [1600.0, 320.0]
+
+[nodes.params]
+scale = 160
+height = 4
+octaves = 3
+seed = 31
+
+[[nodes]]
+id = 21
+type = "blend"
+pos = [1600.0, 540.0]
+
+[nodes.params]
+mode = "add"
 
 [[wires]]
 [wires.from]
@@ -205,27 +265,11 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 10
-pin = 0
-[wires.to]
-node = 11
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 9
 pin = 0
 [wires.to]
 node = 13
 pin = 0
-
-[[wires]]
-[wires.from]
-node = 12
-pin = 0
-[wires.to]
-node = 13
-pin = 1
 
 [[wires]]
 [wires.from]
@@ -250,3 +294,67 @@ pin = 0
 [wires.to]
 node = 15
 pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 16
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 16
+pin = 0
+[wires.to]
+node = 17
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 17
+pin = 0
+[wires.to]
+node = 19
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 18
+pin = 0
+[wires.to]
+node = 19
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 19
+pin = 0
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 0
+[wires.to]
+node = 21
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 20
+pin = 0
+[wires.to]
+node = 21
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 21
+pin = 0
+[wires.to]
+node = 13
+pin = 1
