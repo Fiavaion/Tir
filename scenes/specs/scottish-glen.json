@@ -558,6 +558,19 @@
     "snow": false,
     "variation": 1.3
    }
+  ],
+  "meanders": [
+   "meanders",
+   {
+    "sinuosity": 2.0,
+    "width": 45,
+    "floodplain": 900,
+    "max_slope": 3.0,
+    "depth": 2.5,
+    "oxbows": 1.0,
+    "min_area": 3,
+    "guide_width": 500
+   }
   ]
  },
  "wires": [
@@ -672,8 +685,26 @@
   [
    "detail",
    0,
+   "meanders",
+   0
+  ],
+  [
+   "course",
+   1,
+   "meanders",
+   1
+  ],
+  [
+   "meanders",
+   0,
    "glen",
    0
+  ],
+  [
+   "meanders",
+   1,
+   "glen",
+   2
   ],
   [
    "course",

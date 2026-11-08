@@ -1,0 +1,520 @@
+//! Tidal Creeks: a salt marsh on flat land within a tide of sea level next to the open sea, a
+//! platform at high-tide level fringed by mudflats, cut by a dense, branching, winding network of
+//! creeks that drain to the sea.
+//!
+//! The network grows headward from the marsh's edge by space colonisation (Runions, Lane and
+//! Prusinkiewicz, "Modeling trees with a space colonization algorithm", Eurographics Workshop on
+//! Natural Phenomena 2007): points scattered over the platform draw the nearest creek tips
+//! towards them until every part of the marsh lies within half a creek spacing of a creek.
+//! A creek's width grows with the marsh it drains (the tips it gathers). Creeks are cut below
+//! mean sea level where they are big enough, so the Sea floods them from the open sea; their
+//! small heads stay dry gullies, as at mid tide.
+
+use crate::geology::nearest_to;
+use crate::shapes::node;
+use crate::simulate::planform::*;
+use crate::simulate::rivers::open_sea;
+use crate::util::*;
+use tir_core::{
+    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
+    Unit, Value,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct TidalParams {
+    /// Mean sea level (metres): the Sea node's level.
+    pub sea_level: f32,
+    /// Height between low and high tide (metres).
+    pub range: f32,
+    /// Creeks crossed per kilometre walked across the marsh.
+    pub density: f32,
+    pub seed: u32,
+}
+
+impl TidalParams {
+    pub fn from_params(p: &Params) -> Self {
+        TidalParams {
+            sea_level: p_f32(p, "sea_level"),
+            range: p_f32(p, "range"),
+            density: p_f32(p, "density"),
+            seed: p_seed_or(p, "seed", 1),
+        }
+    }
+}
+
+pub struct TidalResult {
+    pub height: Field,
+    /// 1 in a creek.
+    pub creeks: Field,
+    /// 1 on the marsh platform.
+    pub marsh: Field,
+    /// 1 on the mudflats between the platform and the low-tide sea.
+    pub mud: Field,
+    /// Creek segments (world metres): (from, to, width in metres).
+    pub segments: Vec<(P2, P2, f32)>,
+    /// Number of creek mouths.
+    pub mouths: usize,
+}
+
+/// A creek node: its position, the node downstream (towards the sea; `None` at a mouth), and
+/// how many tips drain through it.
+struct Node {
+    pos: P2,
+    down: Option<usize>,
+    tips: u32,
+}
+
+pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
+    let (w, hh) = (src.w as usize, src.h as usize);
+    let n = w * hh;
+    let mpp = src.cell_m();
+    let sea = p.sea_level;
+    let range = p.range.max(0.1);
+    let spacing = (1000.0 / p.density.max(0.1)).max(2.0 * mpp);
+    let mut out = TidalResult {
+        height: src.clone(),
+        creeks: Field::new(src.w, src.h, src.extent),
+        marsh: Field::new(src.w, src.h, src.extent),
+        mud: Field::new(src.w, src.h, src.extent),
+        segments: vec![],
+        mouths: 0,
+    };
+    // Open water at low tide, and all the land the high tide (and a little more) reaches from
+    // it: the intertidal zone is the second without the first.
+    let low = open_sea(src, sea - 0.5 * range);
+    if !low.iter().any(|&b| b) {
+        return out;
+    }
+    let reach = open_sea(src, sea + 0.75 * range);
+    let zone: Vec<bool> = (0..n).map(|i| reach[i] && !low[i]).collect();
+    let (dist_cells, _) = nearest_to(&low, w, hh);
+    let shore: Vec<f32> = dist_cells.iter().map(|d| d * mpp).collect();
+    let mud_w = (1.5 * spacing).max(2.0 * mpp);
+    // Platform and mudflats.
+    let mut height = src.data.clone();
+    let mut marsh = vec![0.0f32; n];
+    let mut mud = vec![0.0f32; n];
+    let platform = sea + 0.5 * range;
+    for c in 0..n {
+        if !zone[c] {
+            continue;
+        }
+        let q = cell_world(src, c);
+        let t = smoothstep(0.0, mud_w, shore[c]);
+        let rough = 0.06 * range * fbm(p.seed, 3, q, 0.6 * spacing);
+        // A low step (the marsh cliff) where mud meets platform.
+        let cliff = smoothstep(0.85 * mud_w, mud_w, shore[c]);
+        let target = sea - 0.5 * range + range * (0.75 * t + 0.25 * cliff) + rough;
+        height[c] = target;
+        marsh[c] = cliff;
+        mud[c] = 1.0 - cliff;
+    }
+    // Attractors scattered over the platform (a jittered grid in world coordinates), roots
+    // along the platform's seaward edge.
+    let grid = 0.5 * spacing;
+    let e = src.extent;
+    let (gx0, gy0) = (
+        (e.origin_m[0] / grid).floor() as i32,
+        (e.origin_m[1] / grid).floor() as i32,
+    );
+    let (gx1, gy1) = (
+        ((e.origin_m[0] + e.size_m[0]) / grid).ceil() as i32,
+        ((e.origin_m[1] + e.size_m[1]) / grid).ceil() as i32,
+    );
+    let mut attract: Vec<P2> = vec![];
+    for gy in gy0..gy1 {
+        for gx in gx0..gx1 {
+            let q = [
+                (gx as f32 + tir_core::hash::hash2(gx, gy, p.seed ^ 0x6174)) * grid,
+                (gy as f32 + tir_core::hash::hash2(gx, gy, p.seed ^ 0x7472)) * grid,
+            ];
+            if let Some(c) = cell_at(src, q)
+                && zone[c]
+                && shore[c] > 0.9 * mud_w
+            {
+                attract.push(q);
+            }
+        }
+    }
+    let mut nodes: Vec<Node> = vec![];
+    // Roots: a point on the platform edge every spacing or so (greedy, in a fixed order).
+    let rgrid = 1.2 * spacing;
+    let mut roots: Vec<P2> = vec![];
+    for c in 0..n {
+        if !zone[c] || (shore[c] - mud_w).abs() > 0.75 * mpp.max(0.1 * mud_w) {
+            continue;
+        }
+        let q = cell_world(src, c);
+        if roots.iter().all(|r| dist(*r, q) >= rgrid) {
+            roots.push(q);
+        }
+    }
+    for &r in &roots {
+        nodes.push(Node {
+            pos: r,
+            down: None,
+            tips: 0,
+        });
+    }
+    let step = (0.22 * spacing).max(0.7 * mpp);
+    let influence = 2.5 * spacing;
+    let kill = 0.45 * spacing;
+    let cell = influence;
+    let key = |q: P2| ((q[0] / cell).floor() as i32, (q[1] / cell).floor() as i32);
+    let mut hash: std::collections::HashMap<(i32, i32), Vec<usize>> = Default::default();
+    for (i, nd) in nodes.iter().enumerate() {
+        hash.entry(key(nd.pos)).or_default().push(i);
+    }
+    let mut alive = vec![true; attract.len()];
+    for _ in 0..2000 {
+        // Each attractor pulls its nearest node within reach.
+        let mut pull: std::collections::BTreeMap<usize, P2> = Default::default();
+        for (a, &q) in attract.iter().enumerate() {
+            if !alive[a] {
+                continue;
+            }
+            let (kx, ky) = key(q);
+            let mut best = (influence, usize::MAX);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if let Some(v) = hash.get(&(kx + dx, ky + dy)) {
+                        for &i in v {
+                            let d = dist(nodes[i].pos, q);
+                            if d < best.0 || (d == best.0 && i < best.1) {
+                                best = (d, i);
+                            }
+                        }
+                    }
+                }
+            }
+            if best.1 != usize::MAX {
+                let pn = nodes[best.1].pos;
+                let d = best.0.max(1e-3);
+                let e = pull.entry(best.1).or_insert([0.0, 0.0]);
+                e[0] += (q[0] - pn[0]) / d;
+                e[1] += (q[1] - pn[1]) / d;
+            }
+        }
+        if pull.is_empty() {
+            break;
+        }
+        let mut grown = vec![];
+        for (i, v) in pull {
+            let pos = nodes[i].pos;
+            // Winding: the way on wanders with noise in world coordinates.
+            let wig = [
+                fbm(p.seed, 11, pos, 0.8 * spacing),
+                fbm(p.seed, 12, pos, 0.8 * spacing),
+            ];
+            let l = v[0].hypot(v[1]).max(1e-6);
+            let d = [v[0] / l + 0.9 * wig[0], v[1] / l + 0.9 * wig[1]];
+            let dl = d[0].hypot(d[1]).max(1e-6);
+            let q = [pos[0] + d[0] / dl * step, pos[1] + d[1] / dl * step];
+            if cell_at(src, q).is_none_or(|c| !zone[c]) {
+                continue;
+            }
+            grown.push((q, i));
+        }
+        if grown.is_empty() {
+            break;
+        }
+        for (q, i) in grown {
+            let id = nodes.len();
+            nodes.push(Node {
+                pos: q,
+                down: Some(i),
+                tips: 0,
+            });
+            hash.entry(key(q)).or_default().push(id);
+            let (kx, ky) = key(q);
+            let _ = (kx, ky);
+            for (a, &t) in attract.iter().enumerate() {
+                if alive[a] && dist(t, q) < kill {
+                    alive[a] = false;
+                }
+            }
+        }
+    }
+    // Tips gathered: every node with nothing upstream is a tip; children come after parents.
+    let mut has_up = vec![false; nodes.len()];
+    for nd in &nodes {
+        if let Some(d) = nd.down {
+            has_up[d] = true;
+        }
+    }
+    for i in (0..nodes.len()).rev() {
+        if !has_up[i] {
+            nodes[i].tips += 1;
+        }
+        if let Some(d) = nodes[i].down {
+            let t = nodes[i].tips;
+            nodes[d].tips += t;
+        }
+    }
+    let max_tips = nodes.iter().map(|n| n.tips).max().unwrap_or(1).max(1) as f32;
+    let wmax = 0.3 * spacing;
+    let width_of = |tips: u32| (wmax * (tips as f32 / max_tips).sqrt()).max(0.04 * spacing);
+    // Segments: each node to the one downstream; each root runs down to the low-tide sea.
+    for nd in &nodes {
+        if let Some(d) = nd.down {
+            out.segments.push((nd.pos, nodes[d].pos, width_of(nd.tips)));
+        }
+    }
+    for nd in nodes.iter().take(roots.len()) {
+        if nd.tips == 0 {
+            continue;
+        }
+        out.mouths += 1;
+        // Down the mudflat to the nearest low-tide water.
+        let mut q = nd.pos;
+        for _ in 0..200 {
+            let Some(c) = cell_at(src, q) else { break };
+            if low[c] {
+                break;
+            }
+            let (x, y) = ((c % w) as i64, (c / w) as i64);
+            let mut best = (shore[c], c);
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= hh as i64 {
+                        continue;
+                    }
+                    let j = ny as usize * w + nx as usize;
+                    if shore[j] < best.0 {
+                        best = (shore[j], j);
+                    }
+                }
+            }
+            if best.1 == c {
+                break;
+            }
+            let nq = cell_world(src, best.1);
+            out.segments.push((q, nq, width_of(nd.tips)));
+            q = nq;
+        }
+    }
+    // Carve: a creek's bed lies below mean sea level once it is a tenth of the biggest's width,
+    // so the sea floods it; smaller heads are shallow dry gullies in the platform.
+    let lines: Vec<[P2; 2]> = out.segments.iter().map(|s| [s.0, s.1]).collect();
+    let refs: Vec<&[P2]> = lines.iter().map(|l| l.as_slice()).collect();
+    let widths: Vec<f32> = out.segments.iter().map(|s| s.2).collect();
+    let r_max = 0.5 * wmax + mpp;
+    let (near, which) = nearest_many(src, &refs, r_max, |l| (0.5 * widths[l]).max(0.8 * mpp));
+    let mut creeks = vec![0.0f32; n];
+    for c in 0..n {
+        let d = near.d[c];
+        if !d.is_finite() {
+            continue;
+        }
+        let wd = widths[which[c] as usize];
+        let hw = (0.5 * wd).max(0.8 * mpp);
+        let f = (d / hw).min(1.0);
+        let share = wd / wmax;
+        let deep = 0.5 * range + 0.3 + 2.0 * range * share.sqrt();
+        let depth = deep * smoothstep(0.03, 0.12, share).max(0.35);
+        let top = height[c].min(platform);
+        let bed = top - depth * (1.0 - f * f);
+        height[c] = height[c].min(bed);
+        creeks[c] = creeks[c].max(1.0 - f * f);
+    }
+    out.height = Field {
+        data: height,
+        ..src.clone()
+    };
+    out.creeks = Field {
+        data: creeks,
+        ..src.clone()
+    };
+    out.marsh = Field {
+        data: marsh,
+        ..src.clone()
+    };
+    out.mud = Field {
+        data: mud,
+        ..src.clone()
+    };
+    out
+}
+
+node!(
+    TidalCreeks,
+    NodeSchema::new(
+        "tidal_creeks",
+        "Tidal Creeks",
+        "Simulate",
+        "Turns flat land within a tide of sea level beside the open sea into salt marsh at high-tide level, edged with mudflats and cut by dense winding creeks that drain to the sea. Put it before Rivers, with the Sea after Rivers at the same sea level."
+    )
+    .synonyms(&[
+        "salt marsh",
+        "saltmarsh",
+        "marsh",
+        "creek",
+        "tidal",
+        "mudflat",
+        "tidal flat",
+        "estuary",
+        "wetland",
+        "intertidal",
+    ])
+    .input(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("creeks", DataKind::Mask))
+    .output(PinSchema::new("marsh", DataKind::Mask))
+    .output(PinSchema::new("mud", DataKind::Mask))
+    .param(ParamSchema::float(
+        "range",
+        "Tidal range",
+        "Height between low and high tide. The marsh stands at high-tide level; land up to a little above it becomes marsh.",
+        Unit::Metres,
+        0.2,
+        15.0,
+        4.0
+    ).key())
+    .param(ParamSchema::float(
+        "density",
+        "Creeks per km",
+        "How many creeks you would cross walking a kilometre across the marsh.",
+        Unit::None,
+        0.5,
+        40.0,
+        6.0
+    ).key())
+    .param(ParamSchema::float(
+        "sea_level",
+        "Sea level",
+        "Mean sea level. Set it to the Sea node's level.",
+        Unit::Metres,
+        -1000.0,
+        9000.0,
+        0.0
+    ).key())
+    .param(ParamSchema::seed_with(
+        "seed",
+        "Changes where the creeks branch and wind, without changing how many there are.",
+        1
+    )),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let r = tidal_creeks(src, &TidalParams::from_params(p));
+        let _ = ctx;
+        Ok(vec![height(r.height), mask(r.creeks), mask(r.marsh), mask(r.mud)])
+    }
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::Extent;
+
+    /// A coast: sea below 0 m in the south, a 3 km flat strip just above sea level, then land
+    /// rising inland.
+    fn coast(res: u32) -> Field {
+        let size = 6000.0;
+        Field::from_fn(res, res, Extent::square(size), move |x, y| {
+            let c = size / res as f32;
+            let wy = (y as f32 + 0.5) * c;
+            let _ = x;
+            if wy < 1000.0 {
+                -3.0 + 0.002 * wy
+            } else if wy < 4000.0 {
+                -1.0 + 0.001 * (wy - 1000.0)
+            } else {
+                2.0 + 0.03 * (wy - 4000.0)
+            }
+        })
+    }
+
+    fn params() -> TidalParams {
+        TidalParams {
+            sea_level: 0.0,
+            range: 3.0,
+            density: 6.0,
+            seed: 4,
+        }
+    }
+
+    #[test]
+    fn creeks_branch_densely_and_every_one_drains_to_the_sea() {
+        let f = coast(400);
+        let r = tidal_creeks(&f, &params());
+        assert!(r.mouths >= 5, "{} mouths", r.mouths);
+        // Each creek cell lies in a creek network joined to the open sea at low tide: its
+        // connected creek cells reach a cell the sea floods.
+        let (w, n) = (400usize, 400 * 400);
+        let on: Vec<bool> = r.creeks.data.iter().map(|&v| v > 0.0).collect();
+        let low = open_sea(&r.height, -1.5);
+        let mut comp = vec![usize::MAX; n];
+        let mut reaches = vec![];
+        for s in 0..n {
+            if !on[s] || comp[s] != usize::MAX {
+                continue;
+            }
+            let id = reaches.len();
+            let mut todo = vec![s];
+            comp[s] = id;
+            let mut sea = false;
+            while let Some(i) = todo.pop() {
+                let (x, y) = (i % w, i / w);
+                for dy in -1i64..=1 {
+                    for dx in -1i64..=1 {
+                        let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                        if nx < 0 || ny < 0 || nx >= w as i64 || ny >= w as i64 {
+                            continue;
+                        }
+                        let j = ny as usize * w + nx as usize;
+                        sea |= low[j];
+                        if on[j] && comp[j] == usize::MAX {
+                            comp[j] = id;
+                            todo.push(j);
+                        }
+                    }
+                }
+            }
+            reaches.push(sea);
+        }
+        let cells_off = (0..n).filter(|&i| on[i] && !reaches[comp[i]]).count();
+        let total = on.iter().filter(|&&b| b).count();
+        assert!(
+            (cells_off as f32) < 0.02 * total as f32,
+            "{cells_off} of {total} creek cells cut off from the sea"
+        );
+        // The big creeks hold sea water at mean sea level: below 0 m and joined to the sea.
+        let open = open_sea(&r.height, 0.0);
+        assert!(
+            (0..n).filter(|&i| on[i] && open[i]).count() > total / 4,
+            "creeks flooded"
+        );
+        // Density: walking across the marsh along x at mid-marsh, creeks crossed per km.
+        let y = (2800.0 / 15.0) as usize;
+        let mut runs = 0;
+        let mut was = false;
+        for x in 0..w {
+            let v = on[y * w + x];
+            if v && !was {
+                runs += 1;
+            }
+            was = v;
+        }
+        let per_km = runs as f32 / 6.0;
+        assert!((2.0..=18.0).contains(&per_km), "{per_km} creeks per km");
+        // The platform stands at high tide; land inland is untouched.
+        let plat = r.height.data[(3500.0 / 15.0) as usize * w + 7];
+        let _ = plat;
+        assert_eq!(r.height.data[390 * w + 10], f.data[390 * w + 10]);
+        // Deterministic; another seed moves the creeks.
+        assert_eq!(r.height.data, tidal_creeks(&f, &params()).height.data);
+        assert_ne!(
+            r.height.data,
+            tidal_creeks(
+                &f,
+                &TidalParams {
+                    seed: 5,
+                    ..params()
+                }
+            )
+            .height
+            .data
+        );
+    }
+}

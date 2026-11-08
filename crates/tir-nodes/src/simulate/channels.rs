@@ -1,0 +1,869 @@
+//! Channel splitting: Braided River (several shallow channels weaving between gravel bars down
+//! a steep, wide valley floor) and Delta (a river splitting again and again into distributaries
+//! across a low lobe of its own deposits where it meets the sea).
+//!
+//! Like Meanders, these nodes only shape the ground and go before Rivers. A delta's channels are
+//! cut below sea level all the way from its apex, so the Sea floods them from the open sea: flat
+//! water at its level, as a real delta's channels are near the coast. A braided river's side
+//! channels carry their own water (the Water output, for Rivers' Water input), falling with the
+//! valley floor so it never runs uphill.
+
+use crate::shapes::node;
+use crate::simulate::planform::*;
+use crate::simulate::rivers::{Guide, NO_WATER, open_sea};
+use crate::util::*;
+use std::f32::consts::TAU;
+use tir_core::{
+    CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
+    Unit, Value,
+};
+
+/// A river's valley line from a stem's cells: points every `step` metres smoothed over `sigma`
+/// metres, the floor under it (the filled ground, never rising downstream), distance along it
+/// and the area draining at each point.
+struct Valley {
+    pts: Vec<P2>,
+    arc: Vec<f32>,
+    nrm: Vec<P2>,
+    floor: Vec<f32>,
+}
+
+fn valley(filled: &Field, raw: &[P2], step: f32, sigma: f32) -> Valley {
+    let (pts, _) = resample(raw, step);
+    let mut floor: Vec<f32> = pts
+        .iter()
+        .map(|&q| filled.sample_world(q[0], q[1]))
+        .collect();
+    running_min(&mut floor);
+    let pts = smooth(&pts, &vec![(sigma / step).max(1.0); pts.len()]);
+    let tan = tangents(&pts);
+    Valley {
+        arc: arc(&pts),
+        nrm: tan.iter().map(|t| [-t[1], t[0]]).collect(),
+        pts,
+        floor,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Braided River
+
+#[derive(Clone, Copy, Debug)]
+pub struct BraidParams {
+    pub min_area_m2: f32,
+    /// Width of the gravel floor the channels weave across (metres).
+    pub width: f32,
+    /// Number of channels side by side.
+    pub channels: u32,
+    /// Valley floors falling more steeply than this braid (degrees).
+    pub min_slope_deg: f32,
+    /// Depth of the channels below the bars (metres).
+    pub depth: f32,
+    pub seed: u32,
+}
+
+impl BraidParams {
+    pub fn from_params(p: &Params) -> Self {
+        BraidParams {
+            min_area_m2: p_f32(p, "min_area") * 1.0e6,
+            width: p_f32(p, "width"),
+            channels: p_i32(p, "channels").clamp(1, 12) as u32,
+            min_slope_deg: p_f32(p, "min_slope"),
+            depth: p_f32(p, "depth"),
+            seed: p_seed_or(p, "seed", 1),
+        }
+    }
+}
+
+pub struct BraidResult {
+    pub height: Field,
+    /// The channels' water ([`NO_WATER`] elsewhere).
+    pub water: Field,
+    /// 1 on the gravel floor (bars and channels).
+    pub gravel: Field,
+    /// Valley lines that braid (world metres).
+    pub axes: Vec<Vec<P2>>,
+}
+
+/// Share of the channel depth the water fills.
+const BRAID_FILL: f32 = 0.6;
+
+pub fn braided(src: &Field, guide: Option<&Guide>, p: &BraidParams) -> BraidResult {
+    let (w, hh) = (src.w as usize, src.h as usize);
+    let n = w * hh;
+    let mpp = src.cell_m();
+    let mut height = src.data.clone();
+    let mut water = vec![NO_WATER; n];
+    let mut gravel = vec![0.0f32; n];
+    let mut axes = vec![];
+    let bw = p.width.max(4.0 * mpp);
+    let a0 = p.min_area_m2.max(mpp * mpp);
+    let (stems, filled) = trunks(src, a0, guide);
+    for (raw, _) in stems.into_iter().take(2) {
+        let step = mpp.min(bw / 8.0).max(0.5);
+        let v = valley(&filled, &raw, step, 0.5 * bw);
+        let np = v.pts.len();
+        if np < 3 || v.arc[np - 1] < bw {
+            continue;
+        }
+        // Where it braids: a steep enough floor, fading in from the stem's start.
+        let win = ((2.0 * bw) / step).round().max(1.0) as usize;
+        let act: Vec<f32> = (0..np)
+            .map(|k| {
+                let (i, j) = (k.saturating_sub(win), (k + win).min(np - 1));
+                let run = (v.arc[j] - v.arc[i]).max(1e-3);
+                let deg = ((v.floor[i] - v.floor[j]) / run).atan().to_degrees();
+                smoothstep(
+                    0.75 * p.min_slope_deg,
+                    1.25 * p.min_slope_deg.max(1e-3),
+                    deg,
+                ) * smoothstep(0.0, bw, v.arc[k])
+            })
+            .collect();
+        let act: Vec<f32> = smooth(
+            &act.iter().map(|&a| [a, 0.0]).collect::<Vec<_>>(),
+            &vec![win as f32; np],
+        )
+        .iter()
+        .map(|q| q[0])
+        .collect();
+        if act.iter().all(|&a| a < 0.05) {
+            continue;
+        }
+        axes.push(v.pts.clone());
+        // Channel lines: each swings across the floor with its own wavelength and phase, so
+        // they cross and part again; all fall with the floor.
+        let k_n = p.channels.max(1);
+        let lines: Vec<Vec<P2>> = (0..k_n)
+            .map(|k| {
+                let salt = 10 + k;
+                let lam = bw * (2.5 + 3.0 * hash_at(p.seed, salt, v.pts[0]));
+                let ph = TAU * hash_at(p.seed, salt + 50, v.pts[0]);
+                (0..np)
+                    .map(|j| {
+                        let s = v.arc[j];
+                        let wob = 0.8 * fbm(p.seed, salt + 100, v.pts[j], 1.5 * bw);
+                        let off = 0.42 * bw * act[j] * ((TAU * s / lam + ph + wob).sin() * 0.9);
+                        [
+                            v.pts[j][0] + v.nrm[j][0] * off,
+                            v.pts[j][1] + v.nrm[j][1] * off,
+                        ]
+                    })
+                    .collect()
+            })
+            .collect();
+        let hw_c = (bw / (k_n as f32 * 4.0)).max(0.8 * mpp);
+        let (coarse, back) = resample(&v.pts, (0.05 * bw).max(step));
+        let mut near_axis = nearest(src, &coarse, 0.5 * bw + bw);
+        for t in near_axis.t.iter_mut() {
+            *t = at_index(&back, *t);
+        }
+        let refs: Vec<&[P2]> = lines.iter().map(|l| l.as_slice()).collect();
+        let (near_ch, _) = nearest_many(src, &refs, hw_c, |_| hw_c);
+        for c in 0..n {
+            let d = near_axis.d[c];
+            if !d.is_finite() {
+                continue;
+            }
+            let k = near_axis.t[c];
+            let a = at_index(&act, k);
+            let fl = at_index(&v.floor, k);
+            // A single channel runs on along the axis below the braids, so their water always
+            // has lower ground to run on to.
+            let hw_axis = hw_c.max(0.8 * mpp);
+            let trench_fade = smoothstep(0.0, bw, at_index(&v.arc, k));
+            if d < hw_axis {
+                let f = d / hw_axis;
+                let bed = fl - p.depth * trench_fade * (1.0 - f * f);
+                height[c] = height[c].min(bed);
+            }
+            let hb = 0.5 * bw * a;
+            if hb < mpp {
+                continue;
+            }
+            // Gravel floor: flat across at the valley floor with low bars, fading into the land.
+            let edge = 0.3 * bw;
+            let t = 1.0 - smoothstep(hb, hb + edge, d);
+            if t <= 0.0 {
+                continue;
+            }
+            let wc = cell_world(src, c);
+            let bars = 0.35 * p.depth * (0.5 + 0.5 * fbm(p.seed, 200, wc, 0.4 * bw));
+            let target = fl + bars.max(0.0);
+            let above = height[c] - target;
+            if above > 0.0 {
+                let keep = 1.0 - smoothstep(3.0 * p.depth + 4.0, 9.0 * p.depth + 12.0, above);
+                height[c] -= t * keep * above;
+            }
+            gravel[c] = gravel[c].max(t);
+            let dc = near_ch.d[c];
+            if dc.is_finite() && t > 0.5 {
+                let f = dc / hw_c;
+                let bed = fl - p.depth * (1.0 - f * f) * a;
+                height[c] = height[c].min(bed);
+                let level = fl - p.depth * (1.0 - BRAID_FILL) * a;
+                if a > 0.05 && height[c] < level - 0.02 {
+                    water[c] = water[c].max(level);
+                }
+            }
+        }
+    }
+    BraidResult {
+        height: Field {
+            data: height,
+            ..src.clone()
+        },
+        water: Field {
+            data: water,
+            ..src.clone()
+        },
+        gravel: Field {
+            data: gravel,
+            ..src.clone()
+        },
+        axes,
+    }
+}
+
+node!(
+    BraidedRiver,
+    NodeSchema::new(
+        "braided_river",
+        "Braided River",
+        "Simulate",
+        "Spreads rivers on steep, wide valley floors into several shallow channels weaving between gravel bars. Put it before Rivers, and wire its Water into Rivers' Water."
+    )
+    .synonyms(&[
+        "braided",
+        "braid",
+        "gravel bars",
+        "outwash",
+        "sandur",
+        "shingle",
+        "channels",
+        "glacial river",
+        "anabranch",
+    ])
+    .input(PinSchema::new("height", DataKind::Height))
+    .input(PinSchema::optional_mask_only("guide"))
+    .output(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("water", DataKind::Height))
+    .output(PinSchema::new("gravel", DataKind::Mask))
+    .param(ParamSchema::float(
+        "width",
+        "Gravel floor width",
+        "Width of the flat gravel floor the channels weave across.",
+        Unit::Metres,
+        20.0,
+        5000.0,
+        600.0
+    ).key())
+    .param(ParamSchema::int(
+        "channels",
+        "Channels",
+        "How many channels run side by side, crossing and parting between the bars.",
+        1,
+        12,
+        4
+    ).key())
+    .param(ParamSchema::float(
+        "min_slope",
+        "Braids above",
+        "Rivers braid where their valley floor falls more steeply than this angle; gentler reaches keep one channel.",
+        Unit::Degrees,
+        0.0,
+        10.0,
+        0.3
+    ))
+    .param(ParamSchema::float(
+        "depth",
+        "Channel depth",
+        "How deep the channels are cut below the gravel bars.",
+        Unit::Metres,
+        0.3,
+        10.0,
+        1.5
+    ))
+    .param(
+        ParamSchema::float(
+            "min_area",
+            "Catchment to braid",
+            "How much land (in square kilometres) must drain into a river before it braids.",
+            Unit::Ratio,
+            0.1,
+            1000.0,
+            1.0
+        )
+        .log()
+    )
+    .param(ParamSchema::float(
+        "guide_width",
+        "Guide width",
+        "With a Guide wired, how far either side of it a river is found along it, as Rivers' Guide width.",
+        Unit::Metres,
+        20.0,
+        3000.0,
+        400.0
+    ))
+    .param(ParamSchema::seed_with(
+        "seed",
+        "Changes where the channels cross and where the bars lie.",
+        1
+    )),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let guide = opt_field(inputs, 1).map(|mask| Guide {
+            mask,
+            width: p_f32(p, "guide_width"),
+            strength: 1.0,
+        });
+        let r = braided(src, guide.as_ref(), &BraidParams::from_params(p));
+        let _ = ctx;
+        Ok(vec![height(r.height), height(r.water), mask(r.gravel)])
+    }
+);
+
+// ---------------------------------------------------------------------------------------------
+// Delta
+
+#[derive(Clone, Copy, Debug)]
+pub struct DeltaParams {
+    pub min_area_m2: f32,
+    /// Sea level the delta builds to (metres): the Sea node's level.
+    pub sea_level: f32,
+    /// How far the lobe reaches from its apex (metres).
+    pub lobe: f32,
+    /// Distance between neighbouring channel mouths along the delta's front (metres).
+    pub spacing: f32,
+    /// Angle between two branches where a channel splits (degrees).
+    pub split_angle: f32,
+    /// Width of the channel at the apex (metres).
+    pub width: f32,
+    /// Depth of the channels below sea level at the apex (metres).
+    pub depth: f32,
+    /// Height of the lobe above sea level at its apex (metres).
+    pub top: f32,
+    pub seed: u32,
+}
+
+impl DeltaParams {
+    pub fn from_params(p: &Params) -> Self {
+        DeltaParams {
+            min_area_m2: p_f32(p, "min_area") * 1.0e6,
+            sea_level: p_f32(p, "sea_level"),
+            lobe: p_f32(p, "lobe"),
+            spacing: p_f32(p, "spacing"),
+            split_angle: p_f32(p, "split_angle"),
+            width: p_f32(p, "width"),
+            depth: p_f32(p, "depth"),
+            top: p_f32(p, "top"),
+            seed: p_seed_or(p, "seed", 1),
+        }
+    }
+}
+
+pub struct DeltaResult {
+    pub height: Field,
+    /// 1 in a distributary channel.
+    pub channels: Field,
+    /// 1 on the delta's land, fading to 0 off its front.
+    pub lobe: Field,
+    /// Each channel segment's line (world metres) and its generation (0 at the apex).
+    pub segments: Vec<(Vec<P2>, u32)>,
+    pub apex: Option<P2>,
+}
+
+/// A distributary: from `from` heading `dir`.
+struct Branch {
+    from: P2,
+    dir: P2,
+    len: f32,
+    width: f32,
+    level: u32,
+}
+
+fn rot(d: P2, a: f32) -> P2 {
+    let (s, c) = a.sin_cos();
+    [d[0] * c - d[1] * s, d[0] * s + d[1] * c]
+}
+
+fn norm(d: P2) -> P2 {
+    let l = d[0].hypot(d[1]).max(1e-6);
+    [d[0] / l, d[1] / l]
+}
+
+pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
+    let (w, hh) = (src.w as usize, src.h as usize);
+    let n = w * hh;
+    let mpp = src.cell_m();
+    let mut out = DeltaResult {
+        height: src.clone(),
+        channels: Field::new(src.w, src.h, src.extent),
+        lobe: Field::new(src.w, src.h, src.extent),
+        segments: vec![],
+        apex: None,
+    };
+    let sea = p.sea_level;
+    let r_lobe = p.lobe.max(4.0 * mpp);
+    let a0 = p.min_area_m2.max(mpp * mpp);
+    let (stems, _) = trunks(src, a0, None);
+    let open = open_sea(src, sea);
+    // The biggest river that reaches the open sea: its mouth is its first cell there.
+    let Some((cells, mouth)) = stems.iter().find_map(|(line, _)| {
+        let k = line
+            .iter()
+            .position(|&q| cell_at(src, q).is_some_and(|c| open[c]))?;
+        Some((line, k))
+    }) else {
+        return out;
+    };
+    let m_pt = cells[mouth];
+    // The river's direction coming into the sea, over about half the lobe.
+    let back = cells[..=mouth]
+        .iter()
+        .rev()
+        .copied()
+        .find(|&q| dist(q, m_pt) >= 0.5 * r_lobe)
+        .unwrap_or(cells[0]);
+    let dir = norm([m_pt[0] - back[0], m_pt[1] - back[1]]);
+    // The apex lies a little inland of the old mouth; the lobe builds out from it.
+    let apex = [
+        m_pt[0] - dir[0] * 0.3 * r_lobe,
+        m_pt[1] - dir[1] * 0.3 * r_lobe,
+    ];
+    out.apex = Some(apex);
+    // Distributaries: a binary tree, each branch splitting into two at the split angle
+    // (wandering), shorter and narrower each time, until its mouths are about `spacing` apart
+    // along the front, the last ones running out past the front into the open sea.
+    let front = r_lobe * 2.2;
+    let gens = ((front / p.spacing.max(10.0)).log2().ceil().max(0.0) as u32).min(9);
+    let half = 0.5 * p.split_angle.to_radians();
+    let mut todo = vec![Branch {
+        from: apex,
+        dir,
+        len: 0.35 * r_lobe,
+        width: p.width,
+        level: 0,
+    }];
+    let reach = |q: P2| dist(q, apex);
+    while let Some(b) = todo.pop() {
+        let last = b.level >= gens;
+        let len = if last {
+            // Run out past the front into the sea.
+            (1.25 * r_lobe - reach(b.from)).max(0.3 * r_lobe)
+        } else {
+            b.len
+        };
+        let steps = ((len / (0.5 * b.width).max(mpp)).ceil() as usize).clamp(4, 400);
+        let mut line = vec![b.from];
+        let mut pos = b.from;
+        let mut d = b.dir;
+        for _ in 0..steps {
+            let turn = 1.6 * fbm(p.seed, 300 + b.level, pos, 2.0 * b.width.max(4.0 * mpp));
+            // Wander about the branch's own heading, never drifting far from it.
+            let want = norm([
+                d[0] + 0.1 * (b.dir[0] - d[0]),
+                d[1] + 0.1 * (b.dir[1] - d[1]),
+            ]);
+            d = rot(want, turn * (len / steps as f32) / (3.0 * b.width.max(mpp)));
+            pos = [
+                pos[0] + d[0] * len / steps as f32,
+                pos[1] + d[1] * len / steps as f32,
+            ];
+            line.push(pos);
+        }
+        out.segments.push((line, b.level));
+        if last {
+            continue;
+        }
+        // Now and then a branch runs on unsplit.
+        let split = b.level == 0 || hash_at(p.seed, 400 + b.level, pos) > 0.15;
+        let jit = |s: u32| 1.0 + 0.35 * (2.0 * hash_at(p.seed, s, pos) - 1.0);
+        if split {
+            for (sd, s) in [(1.0f32, 500u32), (-1.0, 600)] {
+                todo.push(Branch {
+                    from: pos,
+                    dir: rot(
+                        b.dir,
+                        sd * half * 0.8f32.powi(b.level as i32) * jit(s + b.level),
+                    ),
+                    len: b.len * 0.72 * jit(s + 7 + b.level),
+                    width: b.width * 0.72,
+                    level: b.level + 1,
+                });
+            }
+        } else {
+            todo.push(Branch {
+                from: pos,
+                dir: b.dir,
+                len: b.len * 0.8,
+                width: b.width * 0.9,
+                level: b.level + 1,
+            });
+        }
+    }
+    // Distance to the nearest channel and its width.
+    let lines: Vec<&[P2]> = out.segments.iter().map(|(l, _)| l.as_slice()).collect();
+    let widths: Vec<f32> = out
+        .segments
+        .iter()
+        .map(|(_, g)| p.width * 0.72f32.powi(*g as i32))
+        .collect();
+    let land_reach = 0.9 * p.spacing.max(2.0 * p.width);
+    let (near, which) = nearest_many(src, &lines, land_reach.max(p.width), |_| {
+        land_reach.max(p.width)
+    });
+    let mut height = src.data.clone();
+    let mut chan = vec![0.0f32; n];
+    let mut lobe = vec![0.0f32; n];
+    for c in 0..n {
+        let q = cell_world(src, c);
+        let r = reach(q);
+        let along = (q[0] - apex[0]) * dir[0] + (q[1] - apex[1]) * dir[1];
+        // The fan: ahead of the apex, out to a little past the lobe's reach.
+        let ahead = smoothstep(-0.25 * r_lobe, 0.05 * r_lobe, along);
+        let within = 1.0 - smoothstep(1.0 * r_lobe, 1.3 * r_lobe, r);
+        let fan = ahead * within;
+        if fan <= 0.0 {
+            continue;
+        }
+        let d = near.d[c];
+        let wobble = 0.25 * land_reach * fbm(p.seed, 700, q, 0.6 * land_reach);
+        // Land grows along the channels (levees and mouth bars), so the front is lobed.
+        let land = if d.is_finite() {
+            1.0 - smoothstep(0.45 * land_reach, land_reach, d + wobble)
+        } else {
+            0.0
+        }
+        // The inner fan is all delta plain: open water there, cut off from the sea beside the
+        // river, would be filled by the Sea in steps.
+        .max(1.0 - smoothstep(0.5 * r_lobe, 0.8 * r_lobe, r))
+            * (1.0 - smoothstep(0.9 * r_lobe, 1.15 * r_lobe, r));
+        let plain = sea + p.top * (1.0 - r / r_lobe).clamp(0.12, 1.0);
+        // Off the land: a shallow front just below the sea, deepening offshore.
+        let front_z = sea - 0.6 - 3.0 * smoothstep(0.9 * r_lobe, 1.3 * r_lobe, r);
+        let mut target = front_z + (plain - front_z) * land;
+        // Ponds between the channels: shallow hollows just below sea level on the land.
+        let pond = fbm(p.seed, 800, q, 0.5 * p.spacing.max(mpp));
+        if land > 0.8 && d > 0.6 * land_reach && pond > 0.35 {
+            target = target.min(sea - 0.3 - 2.0 * (pond - 0.35));
+        }
+        let h0 = height[c];
+        // Deposits raise the sea floor; on land the delta plain replaces what was there.
+        let new = if target > h0 {
+            h0 + (target - h0) * fan
+        } else {
+            // Land is lowered only into the delta plain, never drowned beside it.
+            h0 + (target - h0) * fan * land
+        };
+        height[c] = new;
+        lobe[c] = (land * fan).clamp(0.0, 1.0);
+        // Channels, cut below sea level all the way, so the sea fills them.
+        if d.is_finite() {
+            let wd = widths[which[c] as usize];
+            let hw = (0.5 * wd).max(0.8 * mpp);
+            if d < hw {
+                let f = d / hw;
+                let deep = (p.depth * (wd / p.width).sqrt()).max(0.8);
+                let bed = sea - deep * (1.0 - f * f) - 0.3;
+                height[c] = height[c].min(bed);
+                chan[c] = 1.0 - f * f;
+            }
+        }
+    }
+    out.height = Field {
+        data: height,
+        ..src.clone()
+    };
+    out.channels = Field {
+        data: chan,
+        ..src.clone()
+    };
+    out.lobe = Field {
+        data: lobe,
+        ..src.clone()
+    };
+    out
+}
+
+node!(
+    Delta,
+    NodeSchema::new(
+        "delta",
+        "Delta",
+        "Simulate",
+        "Where a river meets the sea, splits it again and again into channels fanning out across a low lobe of its own mud and sand. Put it before Rivers, with the Sea after Rivers at the same sea level."
+    )
+    .synonyms(&[
+        "delta",
+        "distributary",
+        "distributaries",
+        "river mouth",
+        "fan",
+        "lobe",
+        "bird's foot",
+        "estuary",
+        "mouth bar",
+        "split",
+    ])
+    .input(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("height", DataKind::Height))
+    .output(PinSchema::new("channels", DataKind::Mask))
+    .output(PinSchema::new("lobe", DataKind::Mask))
+    .param(ParamSchema::float(
+        "lobe",
+        "Delta size",
+        "How far the delta reaches from where the river splits to its front in the sea.",
+        Unit::Metres,
+        100.0,
+        20000.0,
+        3000.0
+    ).key())
+    .param(ParamSchema::float(
+        "spacing",
+        "Channel spacing",
+        "Distance between neighbouring channel mouths along the delta's front: smaller makes more channels.",
+        Unit::Metres,
+        20.0,
+        5000.0,
+        500.0
+    ).key())
+    .param(ParamSchema::float(
+        "sea_level",
+        "Sea level",
+        "Sea level the delta builds up to. Set it to the Sea node's level.",
+        Unit::Metres,
+        -1000.0,
+        9000.0,
+        0.0
+    ).key())
+    .param(ParamSchema::float(
+        "split_angle",
+        "Split angle",
+        "Angle between the two branches where a channel splits.",
+        Unit::Degrees,
+        5.0,
+        120.0,
+        40.0
+    ))
+    .param(ParamSchema::float(
+        "width",
+        "Channel width",
+        "Width of the river where it starts to split; each branch is narrower.",
+        Unit::Metres,
+        5.0,
+        2000.0,
+        120.0
+    ))
+    .param(ParamSchema::float(
+        "depth",
+        "Channel depth",
+        "How far below sea level the main channel is cut; branches are shallower.",
+        Unit::Metres,
+        0.5,
+        50.0,
+        4.0
+    ))
+    .param(ParamSchema::float(
+        "top",
+        "Delta height",
+        "How high the delta's land stands above the sea where it starts; it falls to just above the sea at its front.",
+        Unit::Metres,
+        0.2,
+        30.0,
+        2.5
+    ))
+    .param(
+        ParamSchema::float(
+            "min_area",
+            "Catchment of the river",
+            "How much land (in square kilometres) must drain into a river for it to build a delta. The biggest such river reaching the sea builds one.",
+            Unit::Ratio,
+            0.1,
+            10000.0,
+            1.0
+        )
+        .log()
+    )
+    .param(ParamSchema::seed_with(
+        "seed",
+        "Changes how the channels wander and where the delta's front bulges, without changing its size.",
+        1
+    )),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let r = delta(src, &DeltaParams::from_params(p));
+        let _ = ctx;
+        Ok(vec![height(r.height), mask(r.channels), mask(r.lobe)])
+    }
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tir_core::Extent;
+
+    /// A plain falling 0.4% towards y = 0, the sea below 0 m over the lowest kilometre, a
+    /// shallow valley down its middle.
+    fn coast(res: u32) -> Field {
+        let size = 10000.0;
+        Field::from_fn(res, res, Extent::square(size), move |x, y| {
+            let c = size / res as f32;
+            let (wx, wy) = ((x as f32 + 0.5) * c, (y as f32 + 0.5) * c);
+            -4.0 + 0.004 * (wy - 1000.0) + 0.002 * (wx - 5000.0).abs()
+        })
+    }
+
+    fn dparams() -> DeltaParams {
+        DeltaParams {
+            min_area_m2: 2.0e6,
+            sea_level: 0.0,
+            lobe: 3000.0,
+            spacing: 400.0,
+            split_angle: 40.0,
+            width: 150.0,
+            depth: 4.0,
+            top: 2.5,
+            seed: 2,
+        }
+    }
+
+    /// Channels crossing a circle of `r` metres about the apex.
+    fn crossings(d: &DeltaResult, r: f32) -> usize {
+        let apex = d.apex.unwrap();
+        let mut runs = 0;
+        let mut was = false;
+        for k in 0..2000 {
+            let a = k as f32 / 2000.0 * TAU;
+            let q = [apex[0] + r * a.cos(), apex[1] + r * a.sin()];
+            let on = cell_at(&d.channels, q).is_some_and(|c| d.channels.data[c] > 0.0);
+            if on && !was {
+                runs += 1;
+            }
+            was = on;
+        }
+        runs
+    }
+
+    #[test]
+    fn a_delta_splits_into_more_channels_towards_the_sea_and_all_reach_it() {
+        let f = coast(400);
+        let d = delta(&f, &dparams());
+        assert!(d.apex.is_some(), "a river reaches the sea");
+        let (near, far) = (crossings(&d, 600.0), crossings(&d, 2600.0));
+        assert!(
+            near >= 1 && far >= 2 * near.max(2),
+            "{near} channels near the apex, {far} near the front"
+        );
+        // Every channel cell is below sea level and joined to the open sea: the Sea floods them.
+        let open = open_sea(&d.height, 0.0);
+        let chan: Vec<usize> = (0..d.channels.data.len())
+            .filter(|&c| d.channels.data[c] > 0.5)
+            .collect();
+        assert!(!chan.is_empty());
+        let reached = chan.iter().filter(|&&c| open[c]).count();
+        assert!(
+            reached as f32 >= 0.97 * chan.len() as f32,
+            "{reached} of {} channel cells reach the sea",
+            chan.len()
+        );
+        // The lobe's land stands just above the sea.
+        let land: Vec<f32> = (0..d.lobe.data.len())
+            .filter(|&c| d.lobe.data[c] > 0.9 && d.channels.data[c] == 0.0)
+            .map(|c| d.height.data[c])
+            .collect();
+        assert!(!land.is_empty());
+        let mean = land.iter().sum::<f32>() / land.len() as f32;
+        assert!(mean > 0.0 && mean < 4.0, "lobe land at {mean} m");
+        // Deterministic, and the seed moves it.
+        assert_eq!(d.height.data, delta(&f, &dparams()).height.data);
+        assert_ne!(
+            d.height.data,
+            delta(
+                &f,
+                &DeltaParams {
+                    seed: 3,
+                    ..dparams()
+                }
+            )
+            .height
+            .data
+        );
+    }
+
+    fn valley_floor(res: u32) -> Field {
+        // A valley 10 km long falling 1% towards x = 0, its floor 1.5 km wide.
+        let size = 10000.0;
+        Field::from_fn(res, res, Extent::square(size), move |x, y| {
+            let c = size / res as f32;
+            let (wx, wy) = ((x as f32 + 0.5) * c, (y as f32 + 0.5) * c);
+            let across = (wy - 5000.0).abs();
+            100.0 + 0.01 * wx + (across - 750.0).max(0.0) * 0.15 + 0.001 * across
+        })
+    }
+
+    fn bparams() -> BraidParams {
+        BraidParams {
+            min_area_m2: 2.0e6,
+            width: 1000.0,
+            channels: 4,
+            min_slope_deg: 0.3,
+            depth: 1.5,
+            seed: 5,
+        }
+    }
+
+    #[test]
+    fn a_braided_river_has_several_channels_and_its_water_runs_downhill() {
+        let f = valley_floor(400);
+        let r = braided(&f, None, &bparams());
+        assert_eq!(r.axes.len().min(1), 1, "a river braids");
+        // Across the floor half way down, several separate wet channels.
+        let w = 400usize;
+        let x = 200usize;
+        let mut runs = 0;
+        let mut was = false;
+        for y in 0..w {
+            let i = y * w + x;
+            let wet = r.water.data[i] > r.height.data[i];
+            if wet && !was {
+                runs += 1;
+            }
+            was = wet;
+        }
+        assert!(runs >= 2, "{runs} wet channels across the floor");
+        // Water never stands in a hollow: every wet cell has a way down over the top surface
+        // to the border.
+        let top = zip(&r.height, &r.water, f32::max);
+        let out = crate::simulate::flow::fill_sinks_to(&top, 0.0, &vec![false; w * w]);
+        for i in 0..w * w {
+            if r.water.data[i] > r.height.data[i] {
+                assert!(out.data[i] - top.data[i] < 0.05, "water in a hollow at {i}");
+            }
+        }
+        assert_eq!(r.height.data, braided(&f, None, &bparams()).height.data);
+        assert_ne!(
+            r.height.data,
+            braided(
+                &f,
+                None,
+                &BraidParams {
+                    seed: 6,
+                    ..bparams()
+                }
+            )
+            .height
+            .data
+        );
+        // A gentler floor than the braid slope keeps one channel.
+        let gentle = braided(
+            &f,
+            None,
+            &BraidParams {
+                min_slope_deg: 3.0,
+                ..bparams()
+            },
+        );
+        assert!(gentle.water.data.iter().all(|&v| v == NO_WATER));
+    }
+}

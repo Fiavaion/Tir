@@ -1,4 +1,4 @@
-next_id = 10
+next_id = 11
 output = 5
 
 [[nodes]]
@@ -63,6 +63,7 @@ pos = [300.0, 540.0]
 [nodes.params]
 level = 3
 shore = 4
+hollows = false
 
 [[nodes]]
 id = 7
@@ -75,6 +76,7 @@ snow = false
 variation = 1.4
 sea = true
 sea_level = 3
+beach_width = 20
 
 [[nodes]]
 id = 8
@@ -91,6 +93,21 @@ pos = [560.0, 540.0]
 
 [nodes.params]
 mode = "add"
+
+[[nodes]]
+id = 10
+type = "delta"
+pos = [820.0, 100.0]
+
+[nodes.params]
+lobe = 2800
+spacing = 280
+sea_level = 3
+split_angle = 45
+width = 110
+depth = 3
+top = 1.0
+min_area = 2
 
 [[wires]]
 [wires.from]
@@ -119,6 +136,14 @@ pin = 0
 [[wires]]
 [wires.from]
 node = 4
+pin = 0
+[wires.to]
+node = 10
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
 pin = 0
 [wires.to]
 node = 5

@@ -5,14 +5,18 @@
 //! are flagged `approximate`: a grid only converges on the continuous result.
 
 pub mod aeolian;
+pub mod channels;
 pub mod flow;
 pub mod fluvial;
 pub mod hydraulic;
 pub mod jitter;
 pub mod landscape;
 pub mod maps;
+pub mod meanders;
+pub mod planform;
 pub mod rivers;
 pub mod thermal;
+pub mod tidal;
 
 use tir_core::{CookCtx, Registry};
 
@@ -22,6 +26,10 @@ pub fn register(r: &mut Registry) {
     r.register(hydraulic::HydraulicErode);
     r.register(flow::FillSinks);
     r.register(fluvial::Erosion);
+    r.register(meanders::Meanders);
+    r.register(channels::BraidedRiver);
+    r.register(channels::Delta);
+    r.register(tidal::TidalCreeks);
     r.register(rivers::Rivers);
     r.register(rivers::Sea);
 }

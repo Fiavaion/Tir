@@ -66,7 +66,8 @@
    "sea",
    {
     "level": 3,
-    "shore": 4
+    "shore": 4,
+    "hollows": false
    }
   ],
   "colour": [
@@ -76,7 +77,8 @@
     "snow": false,
     "variation": 1.4,
     "sea": true,
-    "sea_level": 3
+    "sea_level": 3,
+    "beach_width": 20
    }
   ],
   "lower": [
@@ -89,6 +91,19 @@
    "blend",
    {
     "mode": "add"
+   }
+  ],
+  "delta": [
+   "delta",
+   {
+    "lobe": 2800,
+    "spacing": 280,
+    "sea_level": 3,
+    "split_angle": 45,
+    "width": 110,
+    "depth": 3,
+    "top": 1.0,
+    "min_area": 2
    }
   ]
  },
@@ -113,6 +128,12 @@
   ],
   [
    "erosion",
+   0,
+   "delta",
+   0
+  ],
+  [
+   "delta",
    0,
    "rivers",
    0
@@ -233,17 +254,17 @@
    },
    {
     "kind": "modify",
-    "prompt": "The deposits block the channels, so the river splits into branches that spread across the delta. Make the Channel width 120 m or more.",
+    "prompt": "The river drops its mud and sand where it slows at the sea, blocks its own channel and splits into branches, again and again, that fan out across the delta. Make it split more often: set Channel spacing on Delta to 180 m or less.",
     "hints": [
-     "Channel width is the Mouth width on the Rivers node."
+     "Channel spacing is on the Delta node: the distance between neighbouring channel mouths."
     ],
     "check": [
-     "rivers",
-     "mouth_width",
-     120,
-     null
+     "delta",
+     "spacing",
+     null,
+     180
     ],
-    "solution": 130
+    "solution": 160
    }
   ]
  }
