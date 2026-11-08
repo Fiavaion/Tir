@@ -238,18 +238,20 @@ pub fn meanders(src: &Field, guide: Option<&Guide>, p: &MeanderParams) -> Meande
     let a0 = p.min_area_m2.max(mpp * mpp);
     let (stems, filled) = trunks(src, a0, guide);
     let mut done = 0;
-    for (cells, area) in stems {
+    for (raw, area) in stems {
         if done >= MAX_RIVERS {
             break;
         }
-        let raw: Vec<P2> = cells.iter().map(|&i| cell_world(src, i)).collect();
         if length(&raw) < MIN_WAVELENGTHS * lam_full {
             continue;
         }
         // A stem running down another's floodplain (several outlets of one wide floor) joins
         // that river's belt instead of winding beside it.
-        let shared = cells.iter().filter(|&&c| plain[c] > 0.5).count();
-        if shared * 4 > cells.len() {
+        let shared = raw
+            .iter()
+            .filter(|&&q| cell_at(src, q).is_some_and(|c| plain[c] > 0.5))
+            .count();
+        if shared * 4 > raw.len() {
             continue;
         }
         done += 1;
@@ -350,7 +352,13 @@ pub fn meanders(src: &Field, guide: Option<&Guide>, p: &MeanderParams) -> Meande
             *wd = STEEP_WIND + (*wd - STEEP_WIND).max(0.0) * f[0];
         }
         let chan = sine_curve(&axis, omega, p.seed, 0, belt, 0.0, ds);
-        let near_axis = nearest(src, &axis.pts, half_plain + edge);
+        // The floodplain is wide: its distance is measured to a coarser copy of the axis (a few
+        // metres off on its bends), indexed back onto the axis's own points.
+        let (coarse, back) = resample(&axis.pts, (0.05 * half_plain).max(step));
+        let mut near_axis = nearest(src, &coarse, half_plain + edge);
+        for t in near_axis.t.iter_mut() {
+            *t = at_index(&back, *t);
+        }
         for c in 0..n {
             let d = near_axis.d[c];
             if !d.is_finite() {

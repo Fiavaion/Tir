@@ -60,15 +60,37 @@ pub fn hash_at(seed: u32, salt: u32, p: P2) -> f32 {
     )
 }
 
-/// A river's main stem: its cells, upstream first, and the area draining through each (m²).
-pub type Stem = (Vec<usize>, Vec<f32>);
+/// A river's main stem: its line (world metres, cell by cell), upstream first, and the area
+/// draining through each point (m²).
+pub type Stem = (Vec<P2>, Vec<f32>);
+
+/// Stems are found on a grid at most this many cells across: only their line is needed, and
+/// routing a full 4096 build again would double its time.
+pub const ROUTE_MAX_CELLS: u32 = 1024;
 
 /// The main stems of the rivers on `src`, as Rivers routes them (at its default seed, with the
 /// guide if one is given): for every river reaching the border or a sink with at least `a0` m²
 /// draining through it, the cells from where it starts (the upstream branch that drains most at
 /// every confluence) down to its mouth. Biggest river first. Also the ground with its hollows
-/// filled to their spill (a lake's surface), the level a valley floor's profile is read from.
+/// filled to their spill (a lake's surface), the level a valley floor's profile is read from
+/// (at most [`ROUTE_MAX_CELLS`] across; sample it in world coordinates).
 pub fn trunks(src: &Field, a0: f32, guide: Option<&Guide>) -> (Vec<Stem>, Field) {
+    let big = src.w.max(src.h);
+    if big > ROUTE_MAX_CELLS {
+        let s = ROUTE_MAX_CELLS as f32 / big as f32;
+        let (w, h) = (
+            ((src.w as f32 * s).round() as u32).max(1),
+            ((src.h as f32 * s).round() as u32).max(1),
+        );
+        let small = src.resampled(w, h);
+        let mask = guide.map(|g| g.mask.resampled(w, h));
+        let g = guide.zip(mask.as_ref()).map(|(g, m)| Guide {
+            mask: m,
+            width: g.width,
+            strength: g.strength,
+        });
+        return trunks(&small, a0, g.as_ref());
+    }
     let (drainage, _) = stream_seeds(ROUTING_DEFAULT_SEED);
     let c = route_courses(src, a0, drainage, guide);
     let n = c.rcv.len();
@@ -99,7 +121,7 @@ pub fn trunks(src: &Field, a0: f32, guide: Option<&Guide>) -> (Vec<Stem>, Field)
             }
             chain.reverse();
             let area = chain.iter().map(|&i| c.area[i]).collect();
-            (chain, area)
+            (chain.iter().map(|&i| cell_world(src, i)).collect(), area)
         })
         .collect();
     (stems, c.filled)

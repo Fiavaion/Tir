@@ -28,9 +28,8 @@ struct Valley {
     floor: Vec<f32>,
 }
 
-fn valley(src: &Field, filled: &Field, cells: &[usize], step: f32, sigma: f32) -> Valley {
-    let raw: Vec<P2> = cells.iter().map(|&i| cell_world(src, i)).collect();
-    let (pts, _) = resample(&raw, step);
+fn valley(filled: &Field, raw: &[P2], step: f32, sigma: f32) -> Valley {
+    let (pts, _) = resample(raw, step);
     let mut floor: Vec<f32> = pts
         .iter()
         .map(|&q| filled.sample_world(q[0], q[1]))
@@ -100,9 +99,9 @@ pub fn braided(src: &Field, guide: Option<&Guide>, p: &BraidParams) -> BraidResu
     let bw = p.width.max(4.0 * mpp);
     let a0 = p.min_area_m2.max(mpp * mpp);
     let (stems, filled) = trunks(src, a0, guide);
-    for (cells, _) in stems.into_iter().take(2) {
+    for (raw, _) in stems.into_iter().take(2) {
         let step = mpp.min(bw / 8.0).max(0.5);
-        let v = valley(src, &filled, &cells, step, 0.5 * bw);
+        let v = valley(&filled, &raw, step, 0.5 * bw);
         let np = v.pts.len();
         if np < 3 || v.arc[np - 1] < bw {
             continue;
@@ -154,7 +153,11 @@ pub fn braided(src: &Field, guide: Option<&Guide>, p: &BraidParams) -> BraidResu
             })
             .collect();
         let hw_c = (bw / (k_n as f32 * 4.0)).max(0.8 * mpp);
-        let near_axis = nearest(src, &v.pts, 0.5 * bw + bw);
+        let (coarse, back) = resample(&v.pts, (0.05 * bw).max(step));
+        let mut near_axis = nearest(src, &coarse, 0.5 * bw + bw);
+        for t in near_axis.t.iter_mut() {
+            *t = at_index(&back, *t);
+        }
         let refs: Vec<&[P2]> = lines.iter().map(|l| l.as_slice()).collect();
         let (near_ch, _) = nearest_many(src, &refs, hw_c, |_| hw_c);
         for c in 0..n {
@@ -406,20 +409,22 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
     let (stems, _) = trunks(src, a0, None);
     let open = open_sea(src, sea);
     // The biggest river that reaches the open sea: its mouth is its first cell there.
-    let Some((cells, mouth)) = stems.iter().find_map(|(cells, _)| {
-        let k = cells.iter().position(|&c| open[c])?;
-        Some((cells, k))
+    let Some((cells, mouth)) = stems.iter().find_map(|(line, _)| {
+        let k = line
+            .iter()
+            .position(|&q| cell_at(src, q).is_some_and(|c| open[c]))?;
+        Some((line, k))
     }) else {
         return out;
     };
-    let m_pt = cell_world(src, cells[mouth]);
+    let m_pt = cells[mouth];
     // The river's direction coming into the sea, over about half the lobe.
     let back = cells[..=mouth]
         .iter()
         .rev()
-        .map(|&c| cell_world(src, c))
+        .copied()
         .find(|&q| dist(q, m_pt) >= 0.5 * r_lobe)
-        .unwrap_or_else(|| cell_world(src, cells[0]));
+        .unwrap_or(cells[0]);
     let dir = norm([m_pt[0] - back[0], m_pt[1] - back[1]]);
     // The apex lies a little inland of the old mouth; the lobe builds out from it.
     let apex = [
