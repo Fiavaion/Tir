@@ -11,6 +11,7 @@ pub mod geology;
 pub mod glacial;
 pub mod gpu;
 pub mod image_in;
+pub mod landforms;
 pub mod masks;
 pub mod modify;
 pub mod noise;
@@ -50,6 +51,8 @@ pub fn registry() -> Registry {
     simulate::landscape::register(&mut r);
     // Phase 5 foliage: Foliage Layer, Foliage Mix, Foliage Scatter.
     foliage::register(&mut r);
+    // Landforms erosion does not make on its own: Tower Karst, Hoodoos.
+    landforms::register(&mut r);
     r
 }
 

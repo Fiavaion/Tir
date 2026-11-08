@@ -1,5 +1,5 @@
 [[sliders]]
-node = 1
+node = 8
 param = "seed"
 label = "Pattern"
 min = 1.0
@@ -8,37 +8,37 @@ unit = "None"
 help = "Try another version of this landscape with the same settings."
 
 [[sliders]]
-node = 1
+node = 8
 param = "height"
-label = "Relief"
-min = 100.0
-max = 700.0
+label = "Hoodoo height"
+min = 8.0
+max = 60.0
 unit = "Metres"
-help = "Height from the lowest gully floor to the highest ridge."
+help = "How tall the hoodoos stand above the gullies between them."
 
 [[sliders]]
-node = 4
+node = 8
+param = "spacing"
+label = "Hoodoo spacing"
+min = 6.0
+max = 30.0
+unit = "Metres"
+help = "Distance between neighbouring hoodoos along a fin."
+
+[[sliders]]
+node = 5
 param = "thickness"
 label = "Layer thickness"
 min = 3.0
-max = 40.0
+max = 30.0
 unit = "Metres"
-help = "Thickness of the soft and hard bands."
+help = "Thickness of the soft bands between the hard ones."
 
 [[sliders]]
-node = 7
+node = 6
 param = "age"
 label = "Erosion age"
-min = 30000.0
-max = 400000.0
+min = 20000.0
+max = 200000.0
 unit = "Years"
 help = "How long storms have cut the gullies."
-
-[[sliders]]
-node = 7
-param = "talus"
-label = "Steepest slope"
-min = 30.0
-max = 70.0
-unit = "Degrees"
-help = "The steepest the gullied rock can stand."

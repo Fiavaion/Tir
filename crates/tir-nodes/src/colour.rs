@@ -657,6 +657,40 @@ mod tests {
     }
 
     #[test]
+    fn steepest_plants_keeps_a_steep_wall_wooded_and_zero_keeps_the_biome() {
+        // A 65° wall, as on a karst tower.
+        let e = tir_core::Extent::square(1000.0);
+        let rise = 65f32.to_radians().tan() * 1000.0 / 32.0;
+        let wall = tir_core::Field::from_fn(32, 32, e, move |x, _| 100.0 + x as f32 * rise);
+        let bare = |l: &[Vec<u8>]| {
+            let r = &l[layer("Rock")];
+            r.iter().map(|&v| f32::from(v)).sum::<f32>() / r.len() as f32 / 255.0
+        };
+        let tropical = ("biome", en("tropical"));
+        let (_, own) = paint_with(
+            &wall,
+            std::slice::from_ref(&tropical),
+            [None; SURFACE_MASKS],
+        );
+        let (_, zero) = paint_with(
+            &wall,
+            &[
+                tropical.clone(),
+                ("plant_slope", tir_core::ParamValue::Float(0.0)),
+            ],
+            [None; SURFACE_MASKS],
+        );
+        let (_, clinging) = paint_with(
+            &wall,
+            &[tropical, ("plant_slope", tir_core::ParamValue::Float(76.0))],
+            [None; SURFACE_MASKS],
+        );
+        assert_eq!(own, zero);
+        assert!(bare(&own) > 0.3, "biome's own {}", bare(&own));
+        assert!(bare(&clinging) < 0.1, "clinging {}", bare(&clinging));
+    }
+
+    #[test]
     fn fields_are_crisp_parcels_on_low_flat_temperate_ground_and_never_alpine() {
         let e = tir_core::Extent::square(4000.0);
         // About 10 m cells, as a render: hedges are a cell wide.
@@ -968,6 +1002,8 @@ struct Palette {
     /// Below it roots hold soil on steeper ground (see `ROOTS_HOLD`).
     scree_at: f32,
     rock_at: f32,
+    /// Slope (radians) from which faces darken towards shadowed rock.
+    dark_at: f32,
     /// Fields and hedgerows on low, gentle ground.
     fields: bool,
     /// Loose sand (dunes and beaches), and the darker, redder sand of slip faces and troughs.
@@ -1424,6 +1460,7 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
         snow_share,
         scree_at,
         rock_at,
+        dark_at: 0.95,
         fields: matches!(name, "temperate"),
         sand: lin(turn_hue(sand, sand_hue_deg)),
         sand_shade: lin(turn_hue(sand_shade, sand_hue_deg)),
@@ -1595,6 +1632,8 @@ pub struct SurfaceLook<'a> {
     pub beach_m: f32,
     /// One of `PAN_COVERS`: what the pan mask paints.
     pub pan_cover: &'a str,
+    /// Steepest slope plants still cover (degrees); 0 keeps the biome's own.
+    pub plant_slope_deg: f32,
 }
 
 impl Default for SurfaceLook<'_> {
@@ -1607,6 +1646,7 @@ impl Default for SurfaceLook<'_> {
             sand_hue_deg: 0.0,
             beach_m: BEACH_DEFAULT_M,
             pan_cover: "clay",
+            plant_slope_deg: 0.0,
         }
     }
 }
@@ -1661,7 +1701,16 @@ impl<'a> SurfaceModel<'a> {
         sea_level_m: Option<f32>,
         look: &SurfaceLook,
     ) -> Self {
-        let pal = biome_palette(biome, rock_type(look.rock), look.sand_hue_deg);
+        let mut pal = biome_palette(biome, rock_type(look.rock), look.sand_hue_deg);
+        if look.plant_slope_deg > 0.0 {
+            // Plants cling up to the chosen slope (tropical karst is wooded on 70° walls);
+            // scree and bare rock start there, bare rock on the steepest faces only.
+            let s = look.plant_slope_deg.to_radians();
+            pal.forest_slope = s;
+            pal.scree_at = s - 0.12;
+            pal.rock_at = s - 0.08;
+            pal.dark_at = pal.dark_at.max(s - 0.08);
+        }
         let (lo, hi) = height.min_max();
         // With no snow line given, the biome's share of the land's height range.
         let lo = sea_level_m.map_or(lo, |s| lo.max(s).min(hi));
@@ -2075,7 +2124,11 @@ impl<'a> SurfaceModel<'a> {
                 slope + ((n1 - 0.5) * 0.25 + (fine - 0.5) * 0.12) * variation,
             ) + wr * 0.5,
         );
-        b.mix(ROCK, rk.dark, smoothstep(0.95, 1.3, slope) * 0.35);
+        b.mix(
+            ROCK,
+            rk.dark,
+            smoothstep(pal.dark_at, pal.dark_at + 0.35, slope) * 0.35,
+        );
 
         // Channels are darker and wetter.
         b.mix(RIVERBED, pal.wet, smoothstep(0.55, 1.0, fl) * 0.6);
@@ -2260,6 +2313,7 @@ fn surface_settings(p: &Params) -> SurfaceSettings<'_> {
         sand_hue_deg: p_f32(p, "sand_hue"),
         beach_m: p_f32(p, "beach_width"),
         pan_cover: p_str(p, "pan_cover"),
+        plant_slope_deg: p_f32(p, "plant_slope"),
     };
     (
         p_str(p, "biome"),
@@ -2464,6 +2518,15 @@ node!(
         "What covers the ground the Pan mask marks: pale dry clay, white salt crust, or dark desert gravel.",
         &PAN_COVERS,
         0
+    ))
+    .param(ParamSchema::float(
+        "plant_slope",
+        "Steepest plants",
+        "The steepest slope plants and trees still cover; steeper faces are bare rock. 0 uses the biome's own (rainforest clings to steeper ground than alpine meadow).",
+        Unit::Degrees,
+        0.0,
+        89.0,
+        0.0
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;

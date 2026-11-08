@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "Tower karst: a forest of steep, rounded limestone towers rising from a flat green plain, like Guilin, with narrow gaps between them."
+description = "Tower karst: steep limestone towers and clustered cones of every size rising sheer from a flat green plain, with a river winding between them, like Guilin and the Li River."
 grade = "scene"
 
 [extent]
@@ -17,8 +17,11 @@ landscape_size = 2017
 
 [view]
 yaw = 40.0
-pitch = 16.0
-distance = 0.75
-sun_altitude = 20.0
-sun_azimuth = 100.0
-haze = 1.2
+pitch = 14.0
+distance = 0.7
+sun_altitude = 24.0
+sun_azimuth = 120.0
+haze = 1.6
+water_colour = [0.16, 0.3, 0.26]
+water_clarity = 2.0
+surf = 0.0

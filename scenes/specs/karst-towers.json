@@ -1,111 +1,153 @@
 {
  "name": "Karst Towers",
- "description": "Tower karst: a forest of steep, rounded limestone towers rising from a flat green plain, like Guilin, with narrow gaps between them.",
+ "description": "Tower karst: steep limestone towers and clustered cones of every size rising sheer from a flat green plain, with a river winding between them, like Guilin and the Li River.",
  "extent": 5000,
  "output": "detail",
  "camera": {
-  "pitch": 16,
+  "pitch": 14,
   "yaw": 40,
-  "distance": 0.75
+  "distance": 0.7
  },
  "nodes": {
-  "cells": [
-   "cells",
-   {
-    "scale": 380,
-    "height": 600,
-    "mode": "centres",
-    "jitter": 1.0,
-    "seed": 11
-   }
-  ],
-  "warp": [
-   "warp",
-   {
-    "strength": 80,
-    "scale": 400,
-    "octaves": 3
-   }
-  ],
-  "mask": [
-   "height_select",
-   {
-    "min": -9000,
-    "max": 200,
-    "softness": 40
-   }
-  ],
-  "tower": [
-   "plateau",
-   {
-    "top": 240,
-    "floor": 0,
-    "cliff": 0.55,
-    "apron": 50
-   }
-  ],
-  "round": [
-   "blur",
-   {
-    "radius": 20
-   }
-  ],
   "plain": [
    "fractal_noise",
    {
-    "height": 110,
+    "height": 3,
     "octaves": 4,
-    "scale": 1400,
+    "scale": 900,
     "seed": 3
    }
   ],
-  "sum": [
+  "base": [
+   "plane",
+   {
+    "height": 3
+   }
+  ],
+  "ground": [
    "blend",
    {
     "mode": "add"
    }
   ],
-  "strata": [
-   "strata",
+  "river": [
+   "path",
    {
-    "thickness": 40,
-    "variation": 0.4,
-    "contrast": 0.5,
+    "profile": "Channel",
+    "edge_m": 30,
     "roughness": 0.3,
-    "seed": 5
+    "roughness_size_m": 300,
+    "wander_m": 120.0,
+    "seed": 4,
+    "paths": [
+     {
+      "name": "River",
+      "points": [
+       [
+        -100,
+        1500,
+        120,
+        7
+       ],
+       [
+        400,
+        1900,
+        120,
+        7
+       ],
+       [
+        900,
+        1600,
+        120,
+        7
+       ],
+       [
+        1400,
+        1300,
+        120,
+        7
+       ],
+       [
+        1900,
+        1700,
+        120,
+        7
+       ],
+       [
+        2200,
+        2400,
+        120,
+        7
+       ],
+       [
+        2700,
+        2800,
+        120,
+        7
+       ],
+       [
+        3300,
+        2500,
+        120,
+        7
+       ],
+       [
+        3800,
+        2700,
+        120,
+        7
+       ],
+       [
+        4100,
+        3300,
+        120,
+        7
+       ],
+       [
+        4600,
+        3600,
+        120,
+        7
+       ],
+       [
+        5100,
+        3400,
+        120,
+        7
+       ]
+      ]
+     }
+    ]
    }
   ],
-  "uplift": [
-   "uplift",
+  "valley": [
+   "blend",
    {
-    "rate": 150,
-    "hardness": 0.3
+    "mode": "add"
    }
   ],
-  "landscape": [
-   "landscape_erosion",
-   {
-    "age": 100000,
-    "strength": 0.4,
-    "smoothing": 0.05,
-    "talus": 50,
-    "cell": 30,
-    "edge": "outlets",
-    "detail": 0.9
-   }
+  "banks": [
+   "invert",
+   {}
   ],
-  "scree": [
-   "thermal_erode",
+  "karst": [
+   "tower_karst",
    {
-    "angle": 60,
-    "age": 150,
-    "rate": 0.5
+    "spacing": 260,
+    "min_height": 50,
+    "max_height": 280,
+    "flank": 74,
+    "crown": 0.3,
+    "clustering": 0.7,
+    "merging": 0.35,
+    "roughness": 0.8,
+    "seed": 11
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 3,
+    "height": 1.5,
     "octaves": 4,
     "scale": 60,
     "seed": 31
@@ -117,117 +159,69 @@
     "mode": "add"
    }
   ],
+  "sea": [
+   "sea",
+   {
+    "level": 0,
+    "shore": 5
+   }
+  ],
   "colour": [
    "surface_colour",
    {
     "biome": "tropical",
     "snow": false,
     "variation": 1.0,
-    "rock": "limestone"
-   }
-  ],
-  "crown": [
-   "remap",
-   {
-    "low": 260,
-    "high": -600,
-    "curve": 1.5
-   }
-  ],
-  "crowned": [
-   "blend",
-   {
-    "mode": "add"
+    "rock": "limestone",
+    "plant_slope": 77
    }
   ]
  },
  "wires": [
   [
-   "cells",
-   0,
-   "warp",
-   0
-  ],
-  [
-   "warp",
-   0,
-   "mask",
-   0
-  ],
-  [
-   "mask",
-   0,
-   "tower",
-   0
-  ],
-  [
-   "crowned",
-   0,
-   "round",
-   0
-  ],
-  [
-   "round",
-   0,
-   "sum",
-   0
-  ],
-  [
    "plain",
    0,
-   "sum",
+   "ground",
+   0
+  ],
+  [
+   "base",
+   0,
+   "ground",
    1
   ],
   [
-   "sum",
+   "ground",
    0,
-   "strata",
+   "valley",
    0
   ],
   [
-   "round",
+   "river",
    0,
-   "uplift",
-   0
+   "valley",
+   1
   ],
   [
-   "tower",
+   "river",
    1,
-   "uplift",
-   1
-  ],
-  [
-   "sum",
-   0,
-   "landscape",
+   "banks",
    0
   ],
   [
-   "uplift",
+   "valley",
    0,
-   "landscape",
-   1
-  ],
-  [
-   "uplift",
-   1,
-   "landscape",
-   2
-  ],
-  [
-   "landscape",
-   0,
-   "scree",
+   "karst",
    0
   ],
   [
-   "strata",
+   "banks",
    0,
-   "scree",
+   "karst",
    1
   ],
   [
-   "scree",
+   "karst",
    0,
    "detail",
    0
@@ -241,96 +235,66 @@
   [
    "detail",
    0,
+   "sea",
+   0
+  ],
+  [
+   "detail",
+   0,
    "colour",
    0
   ],
   [
-   "landscape",
+   "river",
    1,
    "colour",
    1
-  ],
-  [
-   "scree",
-   1,
-   "colour",
-   2
-  ],
-  [
-   "landscape",
-   2,
-   "colour",
-   3
-  ],
-  [
-   "warp",
-   0,
-   "crown",
-   0
-  ],
-  [
-   "tower",
-   0,
-   "crowned",
-   0
-  ],
-  [
-   "crown",
-   0,
-   "crowned",
-   1
-  ],
-  [
-   "mask",
-   0,
-   "crowned",
-   2
   ]
  ],
  "sun": {
-  "altitude": 20,
-  "azimuth": 100,
-  "haze": 1.2
+  "altitude": 24,
+  "azimuth": 120,
+  "haze": 1.6
+ },
+ "water": {
+  "colour": [
+   0.16,
+   0.3,
+   0.26
+  ],
+  "clarity": 2,
+  "surf": 0.0
  },
  "promoted": [
   {
-   "node": "tower",
-   "param": "top",
-   "label": "Tower height",
-   "min": 80,
+   "node": "karst",
+   "param": "max_height",
+   "label": "Tallest towers",
+   "min": 100,
    "max": 450,
    "unit": "Metres",
-   "help": "Height of the towers above the plain."
+   "help": "Height of the tallest towers above the plain."
   },
   {
-   "node": "cells",
-   "param": "scale",
+   "node": "karst",
+   "param": "spacing",
    "label": "Tower spacing",
-   "min": 200,
-   "max": 900,
+   "min": 150,
+   "max": 700,
    "unit": "Metres",
-   "help": "Distance between the towers."
+   "help": "Distance between neighbouring towers."
   },
   {
-   "node": "tower",
-   "param": "apron",
-   "label": "Foot slope",
-   "min": 30,
-   "max": 60,
+   "node": "karst",
+   "param": "flank",
+   "label": "Flank angle",
+   "min": 50,
+   "max": 85,
    "unit": "Degrees",
-   "help": "How steep the ground is at the foot of each tower."
+   "help": "How steep the walls at the foot of each tower are."
   },
   {
-   "node": "landscape",
-   "param": "age",
-   "label": "Erosion age",
-   "min": 10000,
-   "max": 200000,
-   "unit": "Years",
-   "help": "How long rain and rivers have worked on the land."
-  },
-  {
-   "node": "cells",
+   "node": "karst",
    "param": "seed",
    "label": "Pattern",
    "min": 1,
@@ -344,33 +308,33 @@
   "steps": [
    {
     "kind": "predict",
-    "prompt": "What will happen if the slope at the foot of each tower drops to 20° (Apron on Plateau)?",
+    "prompt": "What will happen if Clustering on Tower Karst drops to 0?",
     "options": [
-     "Each tower sits on a broad, gentle cone of rubble",
-     "The towers get taller",
-     "The plain floods"
+     "The towers spread out evenly over the whole plain, with no open fields between groups",
+     "The towers all become the same height",
+     "The river dries up"
     ],
     "answer": 0,
-    "explain": "Limestone dissolves in rainwater, which is a weak acid. The rock is carried away in solution instead of piling up as rubble, so karst towers rise steeply straight out of the plain. A gentle apron is what a rock that crumbles would leave.",
+    "explain": "Rainwater is a weak acid and dissolves limestone fastest where it gathers: along cracks and in hollows. Where cracks are close together the rock is eaten into clusters of cones joined at their feet; where the plain has been dissolved right down to the water table only isolated towers are left. Clustering sets how patchy that is.",
     "set": [
-     "tower",
-     "apron",
-     20
+     "karst",
+     "clustering",
+     0
     ]
    },
    {
     "kind": "modify",
-    "prompt": "In a warm, wet climate the plain between the towers can be dissolved away faster than the towers themselves, so they stand ever taller. Raise the Tower height to 300 m or more.",
+    "prompt": "In a warm, wet climate the plain between the towers is dissolved away faster than the towers themselves, so they stand ever taller. Raise the Tallest towers to 350 m or more.",
     "hints": [
-     "Tower height is the Top on the Plateau node."
+     "Tallest towers is on the Tower Karst node."
     ],
     "check": [
-     "tower",
-     "top",
-     300,
+     "karst",
+     "max_height",
+     350,
      null
     ],
-    "solution": 300
+    "solution": 350
    }
   ]
  }

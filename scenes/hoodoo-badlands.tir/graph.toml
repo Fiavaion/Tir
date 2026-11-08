@@ -1,25 +1,25 @@
-next_id = 12
+next_id = 14
 output = 10
 
 [[nodes]]
 id = 1
-type = "fractal_noise"
+type = "slope_ramp"
 pos = [40.0, 100.0]
 
 [nodes.params]
-scale = 1200
-height = 350
-octaves = 6
-seed = 3
+rise = 700
+angle = 90
 
 [[nodes]]
 id = 2
-type = "slope_ramp"
+type = "fractal_noise"
 pos = [40.0, 320.0]
 
 [nodes.params]
-rise = 60
-angle = 300
+scale = 650
+height = 320
+octaves = 5
+seed = 3
 
 [[nodes]]
 id = 3
@@ -31,66 +31,67 @@ mode = "add"
 
 [[nodes]]
 id = 4
-type = "strata"
+type = "clamp"
 pos = [300.0, 100.0]
 
 [nodes.params]
-thickness = 9
-variation = 0.3
-contrast = 1.0
-roughness = 0.2
-seed = 4
-pattern = "alternating"
-hard_thickness = 3
+min = 180
+max = 470
 
 [[nodes]]
 id = 5
-type = "uplift"
+type = "strata"
 pos = [300.0, 320.0]
 
 [nodes.params]
-rate = 1500
-hardness = 0.3
+thickness = 7
+variation = 0.4
+contrast = 1.0
+roughness = 0.1
+seed = 4
+pattern = "alternating"
+hard_thickness = 1.5
 
 [[nodes]]
 id = 6
-type = "landscape_erosion"
+type = "erosion"
 pos = [300.0, 540.0]
 
 [nodes.params]
-age = 250000
+age = 40000
 strength = 1.0
-smoothing = 0.0
-talus = 50
-cell = 30
-edge = "outlets"
-detail = 1.0
+smoothing = 0.02
+talus = 40
+deposition = 0.1
+detail = 0.3
+hard_steepen = 40
 
 [[nodes]]
 id = 7
-type = "erosion"
+type = "thermal_erode"
 pos = [560.0, 100.0]
 
 [nodes.params]
-age = 60000
-strength = 1.0
-smoothing = 0.03
-talus = 38
-deposition = 0.1
-detail = 1.0
-hard_steepen = 40
-
-[[nodes]]
-id = 8
-type = "thermal_erode"
-pos = [560.0, 320.0]
-
-[nodes.params]
-angle = 35
-age = 400
+angle = 38
+age = 30
 rate = 0.5
 hard_steepen = 40
 cliff = 40
+
+[[nodes]]
+id = 8
+type = "hoodoos"
+pos = [560.0, 320.0]
+
+[nodes.params]
+spacing = 11
+height = 30
+caprock = 3
+taper = 0.45
+fins = 0.45
+direction = 0
+min_slope = 16
+seed = 7
 
 [[nodes]]
 id = 9
@@ -98,9 +99,9 @@ type = "fractal_noise"
 pos = [560.0, 540.0]
 
 [nodes.params]
-height = 3
+height = 0.6
 octaves = 4
-scale = 80
+scale = 25
 seed = 31
 
 [[nodes]]
@@ -113,13 +114,38 @@ mode = "add"
 
 [[nodes]]
 id = 11
-type = "surface_colour"
+type = "slope_select"
 pos = [820.0, 320.0]
+
+[nodes.params]
+min = 18
+max = 90
+
+[[nodes]]
+id = 12
+type = "strata"
+pos = [820.0, 540.0]
+
+[nodes.params]
+thickness = 7
+variation = 0.4
+contrast = 0.7
+roughness = 0.1
+seed = 4
+pattern = "alternating"
+hard_thickness = 1.5
+
+[[nodes]]
+id = 13
+type = "surface_colour"
+pos = [1080.0, 100.0]
 
 [nodes.params]
 biome = "red_desert"
 snow = false
 variation = 1.0
+rock = "sandstone"
+pan_cover = "clay"
 
 [[wires]]
 [wires.from]
@@ -147,7 +173,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 1
+node = 4
 pin = 0
 [wires.to]
 node = 5
@@ -158,14 +184,6 @@ pin = 0
 node = 4
 pin = 0
 [wires.to]
-node = 5
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 3
-pin = 0
-[wires.to]
 node = 6
 pin = 0
 
@@ -176,14 +194,6 @@ pin = 0
 [wires.to]
 node = 6
 pin = 1
-
-[[wires]]
-[wires.from]
-node = 5
-pin = 1
-[wires.to]
-node = 6
-pin = 2
 
 [[wires]]
 [wires.from]
@@ -195,7 +205,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 4
+node = 5
 pin = 0
 [wires.to]
 node = 7
@@ -230,37 +240,53 @@ pin = 1
 node = 10
 pin = 0
 [wires.to]
-node = 11
+node = 13
 pin = 0
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 1
+[wires.to]
+node = 13
+pin = 1
 
 [[wires]]
 [wires.from]
 node = 7
 pin = 1
 [wires.to]
-node = 11
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 8
-pin = 1
-[wires.to]
-node = 11
+node = 13
 pin = 2
 
 [[wires]]
 [wires.from]
-node = 6
-pin = 2
-[wires.to]
-node = 11
-pin = 3
-
-[[wires]]
-[wires.from]
-node = 4
+node = 10
 pin = 0
 [wires.to]
-node = 8
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 12
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 12
 pin = 1
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 0
+[wires.to]
+node = 13
+pin = 5

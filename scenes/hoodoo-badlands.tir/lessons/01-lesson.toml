@@ -1,40 +1,36 @@
-title = "Hoodoo Badlands: soft rock and storms"
+title = "Hoodoo Badlands: soft rock and frost"
 
 [[steps]]
 kind = "predict"
-prompt = "Strata tells Erosion which bands are hard and which are soft. What will happen if you disconnect Strata from Erosion?"
+prompt = "What will happen if Fin joining on Hoodoos goes up to 1?"
 options = [
-    "The land becomes flat",
-    "The hard caps and ledges vanish and the slopes wear evenly",
-    "Rivers fill the gullies",
+    "The pillars join up into long unbroken walls of rock running down the slope",
+    "The hoodoos get taller",
+    "The amphitheatre fills with sand",
 ]
-answer = 1
-explain = "Hoodoos stand where a hard cap shelters the soft rock beneath from the rain. With every band equally soft, no caps are left."
+answer = 0
+explain = "Rain runs down the escarpment in parallel gullies and leaves thin walls of rock, called fins, between them. Frost wedging in the cracks across a fin then breaks it into a row of separate pillars. Each pillar lasts while its hard cap shelters the soft rock below from the rain."
 
 [steps.action]
-op = "disconnect"
-
-[steps.action.wire.from]
-node = 4
-pin = 0
-
-[steps.action.wire.to]
-node = 7
-pin = 1
+op = "set_param"
+node = 8
+name = "fins"
+old = 0.45
+new = 1.0
 
 [[steps]]
 kind = "modify"
-prompt = "Badlands form in soft clay and mudstone with few plants to hold it, and every storm cuts the gullies deeper. Give the storms longer: Erosion age 300 000 years or more."
+prompt = "Where the soft rock is thick and the cap holds, hoodoos can stand as tall as a ten-storey building. Make them 40 m tall or more."
 hints = [
-    "Erosion age is the Age on the Erosion node.",
+    "Pillar height is on the Hoodoos node.",
 ]
 
 [steps.check]
-node = 7
-param = "age"
-min = 300000.0
+node = 8
+param = "height"
+min = 40.0
 
 [steps.solution]
-node = 7
-param = "age"
-value = 300000.0
+node = 8
+param = "height"
+value = 40.0
