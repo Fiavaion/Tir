@@ -392,6 +392,12 @@ fn norm(d: P2) -> P2 {
     [d[0] / l, d[1] / l]
 }
 
+/// The delta plain at its apex stands up to this much above Delta height where the land the
+/// river comes across is that high (metres).
+const APEX_RISE_M: f32 = 6.0;
+/// Fall of the delta plain towards its nearest channel (rise over run).
+const PLAIN_FALL: f32 = 0.006;
+
 pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
@@ -432,6 +438,10 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         m_pt[1] - dir[1] * 0.3 * r_lobe,
     ];
     out.apex = Some(apex);
+    // The plain starts at the height of the land the river brings it across, so the river does
+    // not stand above its own delta there (Rivers would cut its banks below the sea beside its
+    // water), and falls to just above the sea at the front.
+    let top = (src.sample_world(apex[0], apex[1]) - sea).clamp(p.top, p.top + APEX_RISE_M);
     // Distributaries: a binary tree, each branch splitting into two at the split angle
     // (wandering), shorter and narrower each time, until its mouths are about `spacing` apart
     // along the front, the last ones running out past the front into the open sea.
@@ -539,9 +549,13 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         // river, would be filled by the Sea in steps.
         .max(1.0 - smoothstep(0.5 * r_lobe, 0.8 * r_lobe, r))
             * (1.0 - smoothstep(0.9 * r_lobe, 1.15 * r_lobe, r));
-        let plain = sea + p.top * (1.0 - r / r_lobe).clamp(0.12, 1.0);
+        let plain = sea + top * (1.0 - r / r_lobe).clamp(0.12, 1.0);
         // Off the land: a shallow front just below the sea, deepening offshore.
         let front_z = sea - 0.6 - 3.0 * smoothstep(0.9 * r_lobe, 1.3 * r_lobe, r);
+        // The plain falls gently to its nearest channel (as a backswamp drains to the levees'
+        // gaps), so water on the lobe runs a short way into a channel the sea floods instead
+        // of gathering into a river across the plain.
+        let plain = plain + PLAIN_FALL * d.min(land_reach);
         let mut target = front_z + (plain - front_z) * land;
         // Ponds between the channels: shallow hollows just below sea level on the land.
         let pond = fbm(p.seed, 800, q, 0.5 * p.spacing.max(mpp));
@@ -789,6 +803,45 @@ mod tests {
             .height
             .data
         );
+    }
+
+    /// The plain never stands below the land the river brings in at the apex (Rivers would
+    /// cut the river's banks below the sea beside its water, and the Sea fill the cut in a
+    /// step: a sheet), and it falls towards its channels so the lobe drains into them.
+    #[test]
+    fn the_delta_plain_meets_the_river_at_the_apex_and_drains_to_its_channels() {
+        let f = coast(400);
+        let p = dparams();
+        let d = delta(&f, &p);
+        let apex = d.apex.unwrap();
+        let at = |q: P2| d.height.sample_world(q[0], q[1]);
+        let land = f.sample_world(apex[0], apex[1]).max(p.sea_level + p.top);
+        // Just beside the apex, off the channel, the plain is no lower than that land.
+        let beside = [apex[0] + 3.0 * p.width, apex[1]];
+        assert!(
+            at(beside) >= land - 0.3,
+            "{} at the apex, land {land}",
+            at(beside)
+        );
+        // On the land of the lobe, cells further from a channel stand higher.
+        let lines: Vec<&[P2]> = d.segments.iter().map(|(l, _)| l.as_slice()).collect();
+        let (near, _) = nearest_many(&d.height, &lines, 400.0, |_| 400.0);
+        let (mut close, mut far) = ((0.0f64, 0usize), (0.0f64, 0usize));
+        for c in 0..near.d.len() {
+            if d.lobe.data[c] < 0.95 || d.channels.data[c] > 0.0 || !near.d[c].is_finite() {
+                continue;
+            }
+            let side = if near.d[c] < 120.0 {
+                &mut close
+            } else {
+                &mut far
+            };
+            side.0 += d.height.data[c] as f64;
+            side.1 += 1;
+        }
+        assert!(close.1 > 0 && far.1 > 0);
+        let (c, f) = (close.0 / close.1 as f64, far.0 / far.1 as f64);
+        assert!(f > c + 0.2, "plain near channels {c:.2} m, away {f:.2} m");
     }
 
     fn valley_floor(res: u32) -> Field {
