@@ -738,7 +738,7 @@ mod tests {
         let mut p = SurfaceColour.schema().default_params();
         p.insert("fields".into(), tir_core::ParamValue::Bool(true));
         let m = model_for_node(&flat, &p, [None; SURFACE_MASKS]);
-        let mut area: std::collections::HashMap<(i32, i32, u8), u32> =
+        let mut area: std::collections::HashMap<(i32, i32, i32), u32> =
             std::collections::HashMap::new();
         for j in 0..250 {
             for i in 0..250 {
@@ -1025,7 +1025,7 @@ mod tests {
         let mut p = SurfaceColour.schema().default_params();
         p.insert("fields".into(), tir_core::ParamValue::Bool(true));
         let m = model_for_node(&flat, &p, [None; SURFACE_MASKS]);
-        let mut deepest: std::collections::HashMap<(i32, i32, u8), (f32, bool)> =
+        let mut deepest: std::collections::HashMap<(i32, i32, i32), (f32, bool)> =
             std::collections::HashMap::new();
         let n = 600;
         for j in 0..n {
@@ -1549,6 +1549,11 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
     }
 }
 
+/// Luminance of a linear colour.
+fn lum3(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     [
@@ -1607,20 +1612,20 @@ const CROPS: [([f32; 3], f32); 7] = [
 ];
 /// How far a wood among fields is lifted from the forest canopy towards pasture.
 const WOODLAND_LIFT: f32 = 0.5;
-/// Spacing (m) of the large field parcels: about 8 ha on average (cells vary a good deal).
-const PARCEL_M: f32 = 340.0;
-/// How strongly height pulls on the parcel layout (m of layout per metre of height): parcel
-/// edges lean along contours instead of crossing them.
-const PARCEL_CONTOUR: f32 = 14.0;
-/// Radius (m) over which the height that steers the parcels is smoothed.
-const PARCEL_SMOOTH_M: f32 = 70.0;
+/// How strongly the height pulls the long hedges round (m of hedge position per metre of
+/// height): on slopes they run along the contours.
+const CONTOUR_PULL: f32 = 6.0;
+/// Width (m) of the wooded and lush belt along a river.
+const RIPARIAN_M: f32 = 70.0;
+/// Radius (m) over which the height that steers hedge directions is smoothed.
+const PARCEL_SMOOTH_M: f32 = 120.0;
 
 /// One field parcel.
 #[derive(Clone, Copy)]
 struct Parcel {
-    /// Which parcel (large cell x, y; which piece of it). Tests tell parcels apart by it.
+    /// Which parcel (district, strip, first cut). Tests tell parcels apart by it.
     #[allow(dead_code)]
-    key: (i32, i32, u8),
+    key: (i32, i32, i32),
     /// How farmed (0 or 1): the ground at its middle is low, gentle and dry.
     farmed: f32,
     /// Crop index into `CROPS`, or `None` for woods.
@@ -1632,6 +1637,8 @@ struct Parcel {
     edge: f32,
     /// Metres to the nearest hedged side.
     hedge_edge: f32,
+    /// Metres to the nearest lane (a track along a strip's side).
+    lane_edge: f32,
     /// Direction of the crop rows (cos, sin).
     rows: [f32; 2],
     /// Metres between crop rows.
@@ -1739,6 +1746,8 @@ struct SurfaceModel<'a> {
     ridge: Option<tir_core::Field>,
     /// The height smoothed over `PARCEL_SMOOTH_M`, which steers the parcels. Fields only.
     smooth_h: Option<tir_core::Field>,
+    /// How near water each cell is (0..1): the flow mask blurred over `RIPARIAN_M`.
+    near_water: Option<tir_core::Field>,
     deposit: Option<&'a tir_core::Field>,
     wear: Option<&'a tir_core::Field>,
     bare_sand: Option<&'a tir_core::Field>,
@@ -1828,10 +1837,18 @@ impl<'a> SurfaceModel<'a> {
         });
         let smooth_h = (pal.fields && look.fields)
             .then(|| crate::util::gaussian_blur(height, PARCEL_SMOOTH_M / mpp));
+        // Flow is a thin line; blurred and rescaled it becomes a belt along the water.
+        let near_water = flow.as_ref().map(|f| {
+            let sigma = RIPARIAN_M / mpp;
+            let blur = crate::util::gaussian_blur(f, sigma);
+            let k = sigma * 2.5066;
+            tir_core::Field::from_fn(f.w, f.h, f.extent, |x, y| (blur.get(x, y) * k).min(1.0))
+        });
         SurfaceModel {
             height,
             ridge,
             smooth_h,
+            near_water,
             wet_sand: mix3(pal.sand_shade, lin([0.40, 0.36, 0.30]), 0.5),
             pal,
             snow: lin(SNOW_SRGB),
@@ -1934,147 +1951,153 @@ impl<'a> SurfaceModel<'a> {
         b.mix(SNOW, scale3(blue, 0.45), crevasse * s * 0.8);
     }
 
-    /// How far the layout pushes a world point sideways: a slow swirl, so parcel sides bend
-    /// and no side runs straight for long.
-    fn swirl(p: [f32; 2], seed: u32) -> [f32; 2] {
-        let g = crate::noise::gradient;
-        [
-            g(p[0] / 420.0, p[1] / 420.0, seed ^ 0x51) * 55.0
-                + g(p[0] / 130.0, p[1] / 130.0, seed ^ 0x53) * 24.0,
-            g(p[0] / 420.0 + 7.3, p[1] / 420.0 + 3.1, seed ^ 0x52) * 55.0
-                + g(p[0] / 130.0 + 1.7, p[1] / 130.0 + 5.9, seed ^ 0x54) * 24.0,
-        ]
-    }
-
-    /// The layout point of a ground point: its swirled position and, as a third coordinate,
-    /// its smoothed height, so parcel sides lean along contours.
-    fn layout(&self, p: [f32; 2]) -> [f32; 3] {
-        let w = Self::swirl(p, self.seed ^ 0xf1e1d);
-        [p[0] + w[0], p[1] + w[1], self.layout_z(p)]
-    }
-
-    fn layout_z(&self, p: [f32; 2]) -> f32 {
-        self.smooth_h
-            .as_ref()
-            .map_or(0.0, |f| f.sample_world(p[0], p[1]))
-            * PARCEL_CONTOUR
-    }
-
-    /// A layout point at the ground under layout position `q` (one step back through the
-    /// slow swirl is close enough).
-    fn on_ground(&self, q: [f32; 2]) -> [f32; 3] {
-        let w = Self::swirl(q, self.seed ^ 0xf1e1d);
-        let g = [q[0] - w[0], q[1] - w[1]];
-        [q[0], q[1], self.layout_z(g)]
-    }
-
-    /// The jittered site of lattice cell `(i, j)`, standing on the ground.
-    fn site(&self, i: i32, j: i32) -> [f32; 3] {
+    /// The enclosure coordinates of a ground point: (F, G). Hedges lie along whole values of
+    /// F (long lines) and G (cross cuts). Both are the ground's own coordinates pushed about
+    /// by slow noise, so the long hedges bend and change direction from one neighbourhood
+    /// to the next, and F also follows the height, so on slopes they run along the contours.
+    fn enclosure(&self, p: [f32; 2], seed: u32) -> [f32; 2] {
         use tir_core::hash::hash2;
-        let seed = self.seed ^ 0xf1e1d;
-        self.on_ground([
-            (i as f32 + 0.5 + 0.55 * (hash2(i, j, seed ^ 0x1) - 0.5)) * PARCEL_M,
-            (j as f32 + 0.5 + 0.55 * (hash2(i, j, seed ^ 0x2) - 0.5)) * PARCEL_M,
-        ])
+        let g = crate::noise::gradient;
+        let ang = hash2(1, 2, seed ^ 0x3) * std::f32::consts::PI;
+        let (s, c) = ang.sin_cos();
+        let (u, v) = (p[0] * c + p[1] * s, -p[0] * s + p[1] * c);
+        let h = self
+            .smooth_h
+            .as_ref()
+            .map_or(0.0, |f| f.sample_world(p[0], p[1]));
+        let f = v
+            + 650.0 * g(p[0] / 2600.0, p[1] / 2600.0, seed ^ 0x51)
+            + 110.0 * g(p[0] / 800.0, p[1] / 800.0, seed ^ 0x53)
+            + 12.0 * g(p[0] / 150.0, p[1] / 150.0, seed ^ 0x55)
+            + CONTOUR_PULL * h;
+        let gg = u
+            + 500.0 * g(p[0] / 2200.0 + 4.1, p[1] / 2200.0 + 8.3, seed ^ 0x52)
+            + 90.0 * g(p[0] / 700.0 + 1.7, p[1] / 700.0 + 5.9, seed ^ 0x54)
+            + 12.0 * g(p[0] / 140.0 + 3.3, p[1] / 140.0 + 2.2, seed ^ 0x56);
+        [f, gg]
     }
 
-    /// The nearest of `sites` to `q`, how far (m, measured sideways across the ground) `q` is
-    /// from the nearest bisector with any other site, and that other site's index. Measured
-    /// across the ground, so a side that leans steeply is not mistaken for a near one.
-    fn nearest(q: [f32; 3], sites: &[[f32; 3]]) -> (usize, f32, usize) {
-        let d2 = |s: &[f32; 3]| (0..3).map(|k| (s[k] - q[k]).powi(2)).sum::<f32>();
-        let best = (0..sites.len())
-            .min_by(|&a, &b| d2(&sites[a]).total_cmp(&d2(&sites[b])))
-            .unwrap_or(0);
-        let s0 = sites[best];
-        let (mut edge, mut nb) = (f32::INFINITY, best);
-        for (j, sj) in sites.iter().enumerate() {
-            if j == best {
-                continue;
-            }
-            let n = [sj[0] - s0[0], sj[1] - s0[1], sj[2] - s0[2]];
-            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
-            let across = (0..3)
-                .map(|k| ((sj[k] + s0[k]) * 0.5 - q[k]) * n[k])
-                .sum::<f32>()
-                / len;
-            let flat = (n[0] * n[0] + n[1] * n[1]).sqrt() / len;
-            let d = across.max(0.0) / flat.max(0.3);
-            if d < edge {
-                (edge, nb) = (d, j);
-            }
-        }
-        (best, edge, nb)
-    }
-
-    /// The field parcel at a world point. Large parcels (about 1-15 ha) come from a jittered
-    /// lattice bent by the warp and the height; over half of them are split into two or three
-    /// wedges, which makes the small ones (about 0.5-4 ha). A parcel is farmed when the ground
-    /// at its middle is low, gentle and dry, so whole parcels switch. Not every side carries a
-    /// hedge.
+    /// The parcel at a world point: strips between whole values of F of mixed widths, cut
+    /// across by hedges that run on through several strips (strips in a run share their cuts)
+    /// and are missing in places, so parcels are long rectangles and wedges of many sizes.
     fn parcel(&self, p: [f32; 2]) -> Parcel {
         use tir_core::hash::hash2;
         let seed = self.seed ^ 0xf1e1d;
-        let q = self.layout(p);
-        let c = (
-            (q[0] / PARCEL_M).floor() as i32,
-            (q[1] / PARCEL_M).floor() as i32,
+        let d = 6.0;
+        let [f0, g0] = self.enclosure(p, seed);
+        let [fx, gx] = self.enclosure([p[0] + d, p[1]], seed);
+        let [fy, gy] = self.enclosure([p[0], p[1] + d], seed);
+        // Jacobian of (F, G) with respect to the ground.
+        let j = [
+            [(fx - f0) / d, (fy - f0) / d],
+            [(gx - g0) / d, (gy - g0) / d],
+        ];
+        let (nf, ng) = (
+            (j[0][0] * j[0][0] + j[0][1] * j[0][1]).sqrt().max(0.3),
+            (j[1][0] * j[1][0] + j[1][1] * j[1][1]).sqrt().max(0.3),
         );
-        let mut cells = Vec::with_capacity(9);
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                cells.push(((c.0 + dx, c.1 + dy), self.site(c.0 + dx, c.1 + dy)));
+        let (f, gc) = (f0, g0);
+        // Strips: sides near multiples of the strip width, nudged either way.
+        let sw = 190.0;
+        let edge_f = |n: i32| (n as f32 + 0.5 * (hash2(n, 3, seed ^ 0x6) - 0.5)) * sw;
+        let n0 = (f / sw).floor() as i32;
+        let n = if edge_f(n0 + 1) <= f {
+            n0 + 1
+        } else if edge_f(n0) <= f {
+            n0
+        } else {
+            n0 - 1
+        };
+        let (fa, fb) = (edge_f(n), edge_f(n + 1));
+        // Strips with the same run number share their cross cuts.
+        let run = ((crate::noise::gradient((fa + fb) * 0.5 / 560.0, 0.37, seed ^ 0x7) * 0.5 + 0.5)
+            * 4.0)
+            .floor() as i32;
+        let cl = 280.0 + 120.0 * hash2(run, 5, seed ^ 0x8);
+        let off = hash2(run, 6, seed ^ 0x9) * cl;
+        let cut = |m: i32| (m as f32 + 0.5 * (hash2(m, run, seed ^ 0xa) - 0.5)) * cl - off;
+        let present = |m: i32| hash2(m, run, seed ^ 0xb) < 0.72;
+        let m0 = ((gc + off) / cl).floor() as i32;
+        let m = if cut(m0 + 1) <= gc {
+            m0 + 1
+        } else if cut(m0) <= gc {
+            m0
+        } else {
+            m0 - 1
+        };
+        // The parcel runs from the nearest cut that is present behind to the one ahead.
+        let mut back = m;
+        while !present(back) && back > m - 4 {
+            back -= 1;
+        }
+        let mut fore = m + 1;
+        while !present(fore) && fore < m + 5 {
+            fore += 1;
+        }
+        let (ga, gb) = (cut(back), cut(fore));
+        // Metres to each side: below, above (the strips' long sides), behind, ahead.
+        let sides = [(f - fa) / nf, (fb - f) / nf, (gc - ga) / ng, (gb - gc) / ng];
+        let long_hedge = |a: i32| hash2(a, 8, seed ^ 0xc) < 0.9;
+        let lane = |a: i32| hash2(a, 9, seed ^ 0xd) < 0.06;
+        let hedged = [long_hedge(n), long_hedge(n + 1), true, true];
+        let edge = sides.into_iter().fold(f32::INFINITY, f32::min);
+        let hedge_edge = (0..4)
+            .filter(|&i| hedged[i])
+            .map(|i| sides[i])
+            .fold(f32::INFINITY, f32::min);
+        let lane_edge = [(lane(n), sides[0]), (lane(n + 1), sides[1])]
+            .into_iter()
+            .filter(|l| l.0)
+            .map(|l| l.1)
+            .fold(f32::INFINITY, f32::min);
+        // The parcel's middle on the ground: two Newton steps from here.
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        let det = if det.abs() < 0.05 { 0.05 } else { det };
+        let target = [(fa + fb) * 0.5, (ga + gb) * 0.5];
+        let (df, dg) = (target[0] - f0, target[1] - g0);
+        let mid = [
+            p[0] + (j[1][1] * df - j[0][1] * dg) / det,
+            p[1] + (-j[1][0] * df + j[0][0] * dg) / det,
+        ];
+        let id = hash2(back, n, seed ^ 0xe);
+        let pc = n ^ back.wrapping_mul(31);
+        // Tone: lighter or darker, a touch warmer or greener.
+        let tone = 0.86 + 0.28 * hash2(pc, 1, seed ^ 0x11);
+        let warm = 0.93 + 0.14 * hash2(pc, 2, seed ^ 0x12);
+        // Crop rows run along the strip.
+        let (rows_x, rows_y) = (-j[0][1] / nf, j[0][0] / nf);
+        let mut parcel = Parcel {
+            key: (n, back, 0),
+            farmed: self.farmed_at(mid),
+            crop: None,
+            colour: [0.0; 3],
+            edge,
+            hedge_edge,
+            lane_edge,
+            rows: [rows_x, rows_y],
+            row_gap: 7.0 + 8.0 * hash2(pc, 3, seed ^ 0x14),
+            copse: hash2(pc, 4, seed ^ 0x15) < 0.35,
+        };
+        // Pick a crop by its share; what is left over is woods.
+        let mut acc = 0.0;
+        for (i, (crop, share)) in CROPS.into_iter().enumerate() {
+            acc += share;
+            if id < acc {
+                let l = lin(crop);
+                parcel.crop = Some(i);
+                parcel.colour = scale3([l[0] * warm, l[1], l[2] / warm], tone);
+                break;
             }
         }
-        let pos: Vec<[f32; 3]> = cells.iter().map(|s| s.1).collect();
-        let (i, edge_a, nb_a) = Self::nearest(q, &pos);
-        let (k, mid_q) = cells[i];
-        let hedged = |a: (i32, i32), b: (i32, i32), keep: f32| {
-            hash2(a.0 + b.0, a.1 + b.1, seed ^ 0x77) < keep
-        };
-        let mut edge = edge_a;
-        let mut hedge_edge = if hedged(k, cells[nb_a].0, 0.85) {
-            edge_a
-        } else {
-            f32::INFINITY
-        };
-        // Split into wedges round the large parcel's middle.
-        let kk = k.1;
-        let h0 = hash2(k.0, kk, seed ^ 0x61);
-        let pieces = if h0 < 0.4 {
-            1
-        } else if h0 < 0.72 {
-            2
-        } else {
-            3
-        };
-        let mut piece = 0u8;
-        let mut mid = mid_q;
-        if pieces > 1 {
-            let a0 = hash2(k.0, kk, seed ^ 0x62) * std::f32::consts::TAU;
-            let reach = PARCEL_M * (0.16 + 0.08 * hash2(k.1, k.0, seed ^ 0x63));
-            let subs: Vec<[f32; 3]> = (0..pieces)
-                .map(|m| {
-                    let a = a0 + m as f32 * std::f32::consts::TAU / pieces as f32;
-                    self.on_ground([mid_q[0] + reach * a.cos(), mid_q[1] + reach * a.sin()])
-                })
-                .collect();
-            let (j, edge_s, _) = Self::nearest(q, &subs);
-            piece = j as u8 + 1;
-            mid = subs[j];
-            edge = edge.min(edge_s);
-            if hash2(k.0 ^ 0x5, kk.wrapping_add(j as i32), seed ^ 0x78) < 0.55 {
-                hedge_edge = hedge_edge.min(edge_s);
-            }
-        }
-        // Back to the ground for the parcel's middle (the warp is slow, so one step will do).
-        let mid_w = [mid[0] - (q[0] - p[0]), mid[1] - (q[1] - p[1])];
-        let pc = i32::from(piece);
-        let id = hash2(k.0, kk ^ pc, seed ^ 0x9);
+        parcel
+    }
+
+    /// Whether ground at a world point is farmed (1) or not (0): low, gentle, dry, not a crest.
+    fn farmed_at(&self, mid: [f32; 2]) -> f32 {
         let e = self.height.extent;
         let (iw, ih) = (self.height.w, self.height.h);
-        let px = ((mid_w[0] - e.origin_m[0]) / e.size_m[0] * iw as f32 - 0.5).round() as i64;
-        let py = ((mid_w[1] - e.origin_m[1]) / e.size_m[1] * ih as f32 - 0.5).round() as i64;
+        let px = ((mid[0] - e.origin_m[0]) / e.size_m[0] * iw as f32 - 0.5).round() as i64;
+        let py = ((mid[1] - e.origin_m[1]) / e.size_m[1] * ih as f32 - 0.5).round() as i64;
         let (cx, cy) = (
             px.clamp(0, iw as i64 - 1) as u32,
             py.clamp(0, ih as i64 - 1) as u32,
@@ -2087,39 +2110,7 @@ impl<'a> SurfaceModel<'a> {
         // Not on crests or ridges: farms keep to the lower, sheltered ground.
         let crest = self.hollow.get(cx, cy) < -4.0
             || self.ridge.as_ref().is_some_and(|r| r.get(cx, cy) > 0.0);
-        let farmed = f32::from(
-            ms < FIELD_SLOPE - 0.02 && mh < farm_top && mfl < 0.45 && above_sea && !crest,
-        );
-        let ang = hash2(k.0, k.1 ^ pc, seed ^ 0x13) * std::f32::consts::PI;
-        let (rs, rc) = ang.sin_cos();
-        let base = Parcel {
-            key: (k.0, k.1, piece),
-            farmed,
-            crop: None,
-            colour: [0.0; 3],
-            edge,
-            hedge_edge,
-            rows: [rc, rs],
-            row_gap: 7.0 + 8.0 * hash2(k.1, k.0 ^ pc, seed ^ 0x14),
-            copse: hash2(k.0 ^ pc, k.1, seed ^ 0x15) < 0.4,
-        };
-        // Pick a crop by its share; what is left over is woods.
-        let mut acc = 0.0;
-        for (n, (crop, share)) in CROPS.into_iter().enumerate() {
-            acc += share;
-            if id < acc {
-                // Each parcel is its own tone: lighter or darker, a touch warmer or greener.
-                let tone = 0.88 + 0.24 * hash2(k.0 ^ pc, k.1, seed ^ 0x11);
-                let warm = 0.94 + 0.12 * hash2(k.1, k.0 ^ pc, seed ^ 0x12);
-                let c = lin(crop);
-                return Parcel {
-                    crop: Some(n),
-                    colour: scale3([c[0] * warm, c[1], c[2] / warm], tone),
-                    ..base
-                };
-            }
-        }
-        base
+        f32::from(ms < FIELD_SLOPE - 0.02 && mh < farm_top && mfl < 0.45 && above_sea && !crest)
     }
 
     /// The canopy colour at a point: conifers near the tree line, broadleaf lower, with crowns
@@ -2171,11 +2162,43 @@ impl<'a> SurfaceModel<'a> {
             * 0.5
             + 0.5;
         let cut = 1.0 - pal.patch_share;
-        b.mix(
-            GRASS,
-            pal.patch,
-            smoothstep(cut - 0.08, cut + 0.08, pn) * 0.8 * v1,
-        );
+        // Where it is wet (along water, in hollows, over a broad moisture drift) the ground is
+        // lush and where it is dry (exposed crests, the dry side of the drift) it turns to the
+        // second cover; the change is gradual, never an edge.
+        let river = self.near_water.as_ref().map_or(0.0, |f| f.get(x, y));
+        let drift = crate::noise::gradient(p[0] / 1300.0, p[1] / 1300.0, seed ^ 0x7c) * 0.5 + 0.5;
+        let wet = (0.55 * drift + 0.5 * river + 0.25 * smoothstep(0.0, 12.0, hollow)).min(1.0);
+        let dry = smoothstep(2.0, 12.0, -hollow) * (1.0 - wet);
+        // Only land that grows woods gets this treatment; marsh, moor and shore keep their own.
+        let wooded = pal.forest_cover >= 0.3;
+        if wooded {
+            b.mix(
+                GRASS,
+                pal.patch,
+                (smoothstep(cut - 0.3, cut + 0.3, pn) * 0.55 + dry * 0.5).min(0.8) * v1,
+            );
+            b.mix(GRASS, pal.lush, smoothstep(0.55, 1.0, wet) * 0.35 * v1);
+        } else {
+            b.mix(
+                GRASS,
+                pal.patch,
+                smoothstep(cut - 0.08, cut + 0.08, pn) * 0.8 * v1,
+            );
+        }
+        if wooded {
+            // Vegetated ground is muted: olive and ochre rather than lawn green, with tone
+            // changing at every scale (patches of tens of metres, mottle of a few).
+            let grey = lum3(pal.ground);
+            let olive = mix3([grey, grey, grey], pal.patch, 0.45);
+            b.mix(GRASS, olive, 0.3);
+            // Meadow and pasture differ field to field: lighter and darker tones at two scales.
+            let tone = crate::noise::gradient(p[0] / 230.0, p[1] / 230.0, seed ^ 0x7f) * 0.6
+                + crate::noise::gradient(p[0] / 75.0, p[1] / 75.0, seed ^ 0x80) * 0.4;
+            b.shade(1.0 + 0.16 * tone * v1);
+            let mott = crate::noise::gradient(p[0] / 40.0, p[1] / 40.0, seed ^ 0x7d) * 0.5
+                + crate::noise::gradient(p[0] / 11.0, p[1] / 11.0, seed ^ 0x7e) * 0.5;
+            b.shade(1.0 + 0.1 * mott * v1);
+        }
         b.mix(SOIL, pal.upland, smoothstep(3.0, 15.0, -hollow) * 0.35);
         b.mix(GRASS, pal.upland, smoothstep(-60.0, 250.0, above));
         b.mix(
@@ -2244,18 +2267,16 @@ impl<'a> SurfaceModel<'a> {
                     }
                 };
                 b.mix(GRASS, crop, farmed);
-                b.mix(GRASS, pal.forest_dark, hedge * farmed * 0.32);
-                // Hedgerow trees: a soft, continuous line of crowns along the hedges, a pixel
-                // or two wide, thinning a little in places. The thinning is no finer than a
-                // few pixels, so it never breaks into specks at preview resolution.
-                let thin = crate::noise::gradient(
-                    p[0] / (6.0 * reach).max(40.0),
-                    p[1] / (6.0 * reach).max(40.0),
-                    seed ^ 0x4e,
-                ) * 0.5
-                    + 0.5;
-                let line = 1.0 - smoothstep(0.6 * reach, 2.2 * reach, hedge_edge);
-                let tree = line * whole * (0.55 + 0.45 * smoothstep(0.25, 0.65, thin)) * farmed;
+                b.mix(GRASS, pal.forest_dark, hedge * farmed * 0.4);
+                // A few lanes: a pale track between hedges.
+                let lane = 1.0 - smoothstep(0.5 * reach, 1.4 * reach, parcel.lane_edge + wobble);
+                b.mix(SOIL, lin([0.47, 0.42, 0.32]), lane * farmed * 0.8);
+                // Hedgerow trees: crowns dotted along the hedges, a few pixels across.
+                let dots = (3.0 * reach).max(16.0);
+                let thin =
+                    crate::noise::gradient(p[0] / dots, p[1] / dots, seed ^ 0x4e) * 0.5 + 0.5;
+                let line = 1.0 - smoothstep(0.8 * reach, 2.4 * reach, hedge_edge);
+                let tree = line * whole * smoothstep(0.5, 0.7, thin) * farmed;
                 if tree > 0.0 && parcel.crop.is_some() {
                     b.mix(GRASS, mix3(pal.forest, pal.forest_dark, 0.35), tree);
                 }
@@ -2270,19 +2291,47 @@ impl<'a> SurfaceModel<'a> {
                 + crate::noise::gradient(p[0] / 180.0, p[1] / 180.0, seed ^ 0xf1) * 0.4)
                 * 0.5
                 + 0.5
-                + 0.12 * smoothstep(0.0, 12.0, hollow)
-                - 0.08 * smoothstep(0.0, 12.0, -hollow)
+                + 0.12 * crate::noise::gradient(p[0] / 55.0, p[1] / 55.0, seed ^ 0xf4);
+            // Landform: woods gather along water and in hollows, on steep and shaded slopes;
+            // gentle open ground stays meadow and exposed crests stay open.
+            let river = self.near_water.as_ref().map_or(0.0, |f| f.get(x, y));
+            let steep = smoothstep(0.12, 0.45, slope);
+            let shaded = smoothstep(0.0, 0.25, grad[1]) * smoothstep(0.05, 0.25, slope);
+            let density = stands
+                + 0.4 * river
+                + 0.18 * smoothstep(0.0, 12.0, hollow)
+                + 0.3 * steep
+                + 0.15 * shaded
+                - 0.22 * smoothstep(2.0, 12.0, -hollow) * (1.0 - steep)
                 + 0.08 * damp;
             let cut = 1.0 - cover.min(1.0);
+            // Sparse woods (marsh, moor) keep a narrow band.
+            let soft = 0.05 + 0.25 * (cover / 0.45).min(1.0);
+            // How wooded the ground is here, 0..1: a gradual change, so woods thin out
+            // into scattered trees before they give way to open ground.
             let present = if cover >= 1.0 {
                 1.0
             } else {
-                smoothstep(cut - 0.05, cut + 0.05, stands)
+                smoothstep(cut - soft, cut + soft, density)
             };
+            // Crowns stand where the crown noise clears a bar that rises as the wood thins:
+            // closed canopy inside, scattered single trees and clumps at the edge.
+            let crown_m = (16.0f32).max(3.0 * self.mpp);
+            let crown = (crate::noise::gradient(p[0] / crown_m, p[1] / crown_m, seed ^ 0xf2)
+                * 0.65
+                + crate::noise::gradient(
+                    p[0] / (crown_m * 0.45),
+                    p[1] / (crown_m * 0.45),
+                    seed ^ 0xf3,
+                ) * 0.35)
+                * 0.5
+                + 0.5;
+            let bar = 1.0 - present * 1.1;
+            let trees = smoothstep(bar - 0.06, bar + 0.06, crown);
             let below = 1.0 - smoothstep(-220.0, 0.0, above);
             let gentle = 1.0 - smoothstep(pal.forest_slope - 0.06, pal.forest_slope + 0.08, slope);
             let channel = smoothstep(0.6, 0.9, fl);
-            let f = present * below * gentle * (1.0 - farmed) * (1.0 - channel);
+            let f = trees * below * gentle * (1.0 - farmed) * (1.0 - channel);
             if f > 0.0 {
                 b.mix(GRASS, self.canopy(p, above), f);
             }
