@@ -1,4 +1,4 @@
-next_id = 19
+next_id = 10
 output = 7
 
 [[nodes]]
@@ -76,89 +76,23 @@ mode = "add"
 
 [[nodes]]
 id = 8
-type = "plane"
-pos = [560.0, 320.0]
-
-[nodes.params]
-height = 0
-
-[[nodes]]
-id = 9
-type = "plane"
-pos = [560.0, 540.0]
-
-[nodes.params]
-height = 1
-
-[[nodes]]
-id = 10
-type = "height_select"
-pos = [820.0, 100.0]
-
-[nodes.params]
-min = -1000
-max = 1.5
-softness = 3
-
-[[nodes]]
-id = 11
-type = "fractal_noise"
-pos = [820.0, 320.0]
-
-[nodes.params]
-scale = 400
-height = 1
-octaves = 3
-seed = 19
-
-[[nodes]]
-id = 12
-type = "height_select"
-pos = [820.0, 540.0]
-
-[nodes.params]
-min = 0.6
-max = 10
-softness = 0.06
-
-[[nodes]]
-id = 13
-type = "layer_with_mask"
-pos = [1080.0, 100.0]
-
-[[nodes]]
-id = 14
-type = "layer_with_mask"
-pos = [1080.0, 320.0]
-
-[nodes.params]
-soften_m = 40
-
-[[nodes]]
-id = 15
-type = "layer_with_mask"
-pos = [1080.0, 540.0]
-
-[[nodes]]
-id = 16
-type = "normalize"
-pos = [1340.0, 100.0]
-
-[[nodes]]
-id = 17
-type = "normalize"
-pos = [1340.0, 320.0]
-
-[[nodes]]
-id = 18
 type = "surface_colour"
-pos = [1340.0, 540.0]
+pos = [560.0, 320.0]
 
 [nodes.params]
 biome = "desert"
 snow = false
 variation = 0.5
-pan_cover = "clay"
+
+[[nodes]]
+id = 9
+type = "slope_select"
+pos = [560.0, 540.0]
+
+[nodes.params]
+min = 0
+max = 90
+softness = 1
 
 [[wires]]
 [wires.from]
@@ -229,125 +163,21 @@ pin = 1
 node = 7
 pin = 0
 [wires.to]
-node = 18
+node = 8
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 17
-pin = 1
+node = 7
+pin = 0
 [wires.to]
-node = 18
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 8
 pin = 4
-
-[[wires]]
-[wires.from]
-node = 1
-pin = 0
-[wires.to]
-node = 10
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 11
-pin = 0
-[wires.to]
-node = 12
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 8
-pin = 0
-[wires.to]
-node = 13
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 9
-pin = 0
-[wires.to]
-node = 13
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 12
-pin = 0
-[wires.to]
-node = 13
-pin = 2
-
-[[wires]]
-[wires.from]
-node = 8
-pin = 0
-[wires.to]
-node = 14
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 13
-pin = 0
-[wires.to]
-node = 14
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 10
-pin = 0
-[wires.to]
-node = 14
-pin = 2
-
-[[wires]]
-[wires.from]
-node = 8
-pin = 0
-[wires.to]
-node = 15
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 16
-pin = 1
-[wires.to]
-node = 15
-pin = 2
-
-[[wires]]
-[wires.from]
-node = 16
-pin = 1
-[wires.to]
-node = 18
-pin = 5
-
-[[wires]]
-[wires.from]
-node = 9
-pin = 0
-[wires.to]
-node = 15
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 14
-pin = 0
-[wires.to]
-node = 16
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 15
-pin = 0
-[wires.to]
-node = 17
-pin = 0

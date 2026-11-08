@@ -68,72 +68,20 @@
     "mode": "add"
    }
   ],
-  "panZero": [
-   "plane",
-   {
-    "height": 0
-   }
-  ],
-  "panOne": [
-   "plane",
-   {
-    "height": 1
-   }
-  ],
-  "floor": [
-   "height_select",
-   {
-    "min": -1000,
-    "max": 1.5,
-    "softness": 3
-   }
-  ],
-  "panNoise": [
-   "fractal_noise",
-   {
-    "scale": 400,
-    "height": 1,
-    "octaves": 3,
-    "seed": 19
-   }
-  ],
-  "panSpots": [
-   "height_select",
-   {
-    "min": 0.6,
-    "max": 10,
-    "softness": 0.06
-   }
-  ],
-  "spots": [
-   "layer_with_mask",
-   {}
-  ],
-  "pan": [
-   "layer_with_mask",
-   {
-    "soften_m": 40
-   }
-  ],
-  "sandMask": [
-   "layer_with_mask",
-   {}
-  ],
-  "panMask": [
-   "normalize",
-   {}
-  ],
-  "sandN": [
-   "normalize",
-   {}
-  ],
   "colour": [
    "surface_colour",
    {
     "biome": "desert",
     "snow": false,
-    "variation": 0.5,
-    "pan_cover": "clay"
+    "variation": 0.5
+   }
+  ],
+  "allSand": [
+   "slope_select",
+   {
+    "min": 0,
+    "max": 90,
+    "softness": 1
    }
   ]
  },
@@ -193,94 +141,16 @@
    0
   ],
   [
-   "sandN",
-   1,
+   "sum2",
+   0,
+   "allSand",
+   0
+  ],
+  [
+   "allSand",
+   0,
    "colour",
    4
-  ],
-  [
-   "big",
-   0,
-   "floor",
-   0
-  ],
-  [
-   "panNoise",
-   0,
-   "panSpots",
-   0
-  ],
-  [
-   "panZero",
-   0,
-   "spots",
-   0
-  ],
-  [
-   "panOne",
-   0,
-   "spots",
-   1
-  ],
-  [
-   "panSpots",
-   0,
-   "spots",
-   2
-  ],
-  [
-   "panZero",
-   0,
-   "pan",
-   0
-  ],
-  [
-   "spots",
-   0,
-   "pan",
-   1
-  ],
-  [
-   "floor",
-   0,
-   "pan",
-   2
-  ],
-  [
-   "panZero",
-   0,
-   "sandMask",
-   1
-  ],
-  [
-   "panMask",
-   1,
-   "sandMask",
-   2
-  ],
-  [
-   "panMask",
-   1,
-   "colour",
-   5
-  ],
-  [
-   "panOne",
-   0,
-   "sandMask",
-   0
-  ],
-  [
-   "pan",
-   0,
-   "panMask",
-   0
-  ],
-  [
-   "sandMask",
-   0,
-   "sandN",
-   0
   ]
  ],
  "sun": {
@@ -340,7 +210,7 @@
   "steps": [
    {
     "kind": "predict",
-    "prompt": "The wind pushes sand up the gentle back of a dune; at the crest it avalanches down the steep slip face. What will happen if the wind turns right round (Direction 240° on the big Dunes)?",
+    "prompt": "The wind pushes sand up the gentle back of a dune; at the crest it avalanches down the steep slip face. What will happen if the wind turns right round (Direction 240\u00c2\u00b0 on the big Dunes)?",
     "options": [
      "The steep faces flip to the other side of every crest",
      "The dunes grow taller",
