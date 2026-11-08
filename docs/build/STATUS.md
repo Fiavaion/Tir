@@ -1,5 +1,30 @@
 # Tír status (6 Nov 2026, after the owner's first MVP test)
 
+## Paused 8 Nov 2026 (laptop moved home); resume with "go"
+
+Overnight look and landform rounds are merged on `mvp/night-1` (pushed, `942f391`). The full write-up of this round replaces this section when the run finishes.
+
+- **Done and pushed:**
+  - look round 1 (colour, light, haze), dunes rebuilt, cliffs, colour round 2, detail and Scene fixes (Crest Sharpen);
+  - round 4 landform nodes: Crater Field, Ice Cap, Tower Karst, Hoodoos, Meanders, Braided River, Delta, Tidal Creeks;
+  - the usability top 5, the Play here camera fix, regenerated picker thumbnails, and the Salt Flat and Erg Sand Sea fixes.
+- **Re-grade against the references:** the mean went from 1.88 to 2.75 (25 Scenes up, 7 the same, 0 down). Private review page: https://claude.ai/artifact/GYZjSmScsotDAFiwzXwRVQ
+- **In flight:**
+  - Branch `look/r4-rivers-fix` (`2bef0ef`, pushed, from `627298a`) fixes a stray sheet-water cell at the River Delta apex.
+  - When the laptop went to standby, its `river_guide` gate was running in worktree `.claude/worktrees/agent-af51704bd9fb0ea54`.
+  - At `c04e4b5`, river_guide failed in one case: mountain-lakes, ring guide at 1009. `34fdb46` (fill restored) should fix it; it is not confirmed yet.
+- **Gates so far:**
+  - `cargo clippy -D warnings`, `tir-nodes --lib` 286/0, `tir-learn` 15/0, and the cli lessons, effect_mask, cli and water tests all pass | `c04e4b5`
+  - `tir-learn` 15/0 and `lessons` 5/0 | `942f391`
+- **Next, in order:**
+  1. Finish or rerun `cargo test --release -p tir-cli --test river_guide` on `look/r4-rivers-fix` merged with `mvp/night-1`, and merge it.
+  2. Re-render river-delta and redo its thumbnail.
+  3. Full `pwsh scripts/ci.ps1`.
+  4. 30-minute soak.
+  5. Rebuild the app into `target\app-mvp`.
+  6. Write the full STATUS.md.
+- **Known flake:** `paint::tests::the_largest_smooth_brush_costs_about_what_a_small_one_does` fails under heavy machine load and passes when run alone.
+
 What the owner reported on 5 Nov, and what was done about it, is under "Round 2" below. The night-1 notes are in [MORNING-2026-11-05.md](MORNING-2026-11-05.md); the plan is [MVP-PLAN.md](MVP-PLAN.md). Outputs that changed on purpose: [CHANGES-2026-11-06.md](CHANGES-2026-11-06.md).
 
 ## Where things stand
