@@ -2,7 +2,7 @@ title = "Karst Towers: rock that dissolves"
 
 [[steps]]
 kind = "predict"
-prompt = "What will happen if Clustering on Tower Karst drops to 0?"
+prompt = "What will happen if Clustering on Tower Karst (under More settings) drops to 0?"
 options = [
     "The towers spread out evenly over the whole plain, with no open fields between groups",
     "The towers all become the same height",

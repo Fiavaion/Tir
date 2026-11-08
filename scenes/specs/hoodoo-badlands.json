@@ -297,7 +297,7 @@
   "steps": [
    {
     "kind": "predict",
-    "prompt": "What will happen if Fin joining on Hoodoos goes up to 1?",
+    "prompt": "What will happen if Fin joining on Hoodoos (under More settings) goes up to 1?",
     "options": [
      "The pillars join up into long unbroken walls of rock running down the slope",
      "The hoodoos get taller",
