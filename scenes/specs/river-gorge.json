@@ -9,8 +9,8 @@
   "distance": 0.7
  },
  "sun": {
-  "altitude": 28,
-  "azimuth": 290,
+  "altitude": 20,
+  "azimuth": 120,
   "haze": 1.0
  },
  "nodes": {
@@ -421,7 +421,7 @@
   "streams": [
    "rivers",
    {
-    "min_area": 4,
+    "min_area": 2.0,
     "start_width": 3,
     "mouth_width": 150,
     "depth": 1.5,

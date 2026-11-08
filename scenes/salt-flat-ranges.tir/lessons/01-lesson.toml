@@ -13,7 +13,7 @@ explain = "In a dry basin with no outlet, water evaporates and leaves its salt b
 
 [steps.action]
 op = "set_bypass"
-node = 12
+node = 13
 old = false
 new = true
 

@@ -26,12 +26,12 @@ hints = [
 ]
 
 [steps.check]
-node = 11
+node = 12
 param = "snow_line"
 min = 2600.0
 
 [steps.solution]
-node = 11
+node = 12
 param = "snow_line"
 value = 2700.0
 

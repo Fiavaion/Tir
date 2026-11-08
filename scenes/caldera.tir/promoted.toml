@@ -30,12 +30,12 @@ node = 7
 param = "radius"
 label = "Caldera radius"
 min = 600.0
-max = 2500.0
+max = 3500.0
 unit = "Metres"
 help = "Size of the collapsed bowl, from its centre to the rim."
 
 [[sliders]]
-node = 9
+node = 8
 param = "height"
 label = "Resurgent dome"
 min = 0.0

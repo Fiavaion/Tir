@@ -9,8 +9,8 @@
   "distance": 0.85
  },
  "sun": {
-  "altitude": 22,
-  "azimuth": 300,
+  "altitude": 18,
+  "azimuth": 100,
   "haze": 0.9
  },
  "nodes": {
@@ -63,9 +63,9 @@
    {
     "age": 200000,
     "strength": 0.6,
-    "smoothing": 0.1,
+    "smoothing": 0.03,
     "talus": 50,
-    "detail": 0.3
+    "detail": 0.55
    }
   ],
   "glacier": [
@@ -77,11 +77,18 @@
     "overdeepening": 0.3
    }
   ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 160,
+    "amount": 1.0
+   }
+  ],
   "bed": [
    "thermal_erode",
    {
-    "angle": 42,
-    "age": 2000,
+    "angle": 45,
+    "age": 200,
     "rate": 0.5
    }
   ],
@@ -163,12 +170,6 @@
    0
   ],
   [
-   "glacier",
-   0,
-   "bed",
-   0
-  ],
-  [
    "bed",
    0,
    "ice",
@@ -191,6 +192,18 @@
    2,
    "colour",
    6
+  ],
+  [
+   "glacier",
+   0,
+   "crests",
+   0
+  ],
+  [
+   "crests",
+   0,
+   "bed",
+   0
   ]
  ],
  "promoted": [

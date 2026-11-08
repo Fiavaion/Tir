@@ -16,7 +16,7 @@ pos = [40.0, 320.0]
 
 [nodes.params]
 depth = 8
-rim = 50
+rim = 44
 radius = 2200
 
 [[nodes]]

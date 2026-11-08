@@ -8,7 +8,15 @@
   "yaw": 180,
   "distance": 0.85
  },
- "water": {"colour": [0.29, 0.30, 0.24], "clarity": 1, "surf": 0.2},
+ "water": {
+  "colour": [
+   0.29,
+   0.3,
+   0.24
+  ],
+  "clarity": 1,
+  "surf": 0.2
+ },
  "nodes": {
   "tilt": [
    "slope_ramp",
@@ -70,6 +78,18 @@
     "sea": true,
     "sea_level": 3
    }
+  ],
+  "lower": [
+   "plane",
+   {
+    "height": -38
+   }
+  ],
+  "lowered": [
+   "blend",
+   {
+    "mode": "add"
+   }
   ]
  },
  "wires": [
@@ -86,7 +106,7 @@
    1
   ],
   [
-   "sum",
+   "lowered",
    0,
    "erosion",
    0
@@ -126,20 +146,105 @@
    3,
    "colour",
    2
+  ],
+  [
+   "sum",
+   0,
+   "lowered",
+   0
+  ],
+  [
+   "lower",
+   0,
+   "lowered",
+   1
   ]
  ],
  "sun": {
-  "altitude": 35,
-  "azimuth": 300,
+  "altitude": 22,
+  "azimuth": 240,
   "haze": 1.0
- }
-,
+ },
  "promoted": [
-  {"node": "tilt", "param": "rise", "label": "Land slope", "min": 30, "max": 150, "unit": "Metres", "help": "How much the plain rises from the sea to the far edge, 8 km inland."},
-  {"node": "noise", "param": "height", "label": "Bumps", "min": 10, "max": 100, "unit": "Metres", "help": "Height of the low bumps on the plain."},
-  {"node": "rivers", "param": "mouth_width", "label": "Channel width", "min": 20, "max": 200, "unit": "Metres", "help": "Width of the river channels."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 10000, "max": 150000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "River Delta: where a river meets the sea", "steps": [
-  {"kind": "predict", "prompt": "A delta is very flat. What will happen if the plain rises only 20 m over 8 km instead of 70 m (Rise on Slope Ramp)?", "options": ["The rivers dry up", "The delta grows into hills", "The sea spreads far inland over the low plain"], "answer": 2, "explain": "A river slows as it reaches the sea and drops its sand and mud, building land only just above sea level. That is why deltas such as the Nile and the Ganges flood so easily when the sea rises.", "set": ["tilt", "rise", 20]},
-  {"kind": "modify", "prompt": "The deposits block the channels, so the river splits into branches that spread across the delta. Make the Channel width 120 m or more.", "hints": ["Channel width is the Mouth width on the Rivers node."], "check": ["rivers", "mouth_width", 120, null], "solution": 130}]}}
+  {
+   "node": "tilt",
+   "param": "rise",
+   "label": "Land slope",
+   "min": 30,
+   "max": 150,
+   "unit": "Metres",
+   "help": "How much the plain rises from the sea to the far edge, 8 km inland."
+  },
+  {
+   "node": "noise",
+   "param": "height",
+   "label": "Bumps",
+   "min": 10,
+   "max": 100,
+   "unit": "Metres",
+   "help": "Height of the low bumps on the plain."
+  },
+  {
+   "node": "rivers",
+   "param": "mouth_width",
+   "label": "Channel width",
+   "min": 20,
+   "max": 200,
+   "unit": "Metres",
+   "help": "Width of the river channels."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 10000,
+   "max": 150000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "noise",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "River Delta: where a river meets the sea",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "A delta is very flat. What will happen if the plain rises only 20 m over 8 km instead of 70 m (Rise on Slope Ramp)?",
+    "options": [
+     "The rivers dry up",
+     "The delta grows into hills",
+     "The sea spreads far inland over the low plain"
+    ],
+    "answer": 2,
+    "explain": "A river slows as it reaches the sea and drops its sand and mud, building land only just above sea level. That is why deltas such as the Nile and the Ganges flood so easily when the sea rises.",
+    "set": [
+     "tilt",
+     "rise",
+     20
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "The deposits block the channels, so the river splits into branches that spread across the delta. Make the Channel width 120 m or more.",
+    "hints": [
+     "Channel width is the Mouth width on the Rivers node."
+    ],
+    "check": [
+     "rivers",
+     "mouth_width",
+     120,
+     null
+    ],
+    "solution": 130
+   }
+  ]
+ }
+}

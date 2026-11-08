@@ -1,5 +1,5 @@
-next_id = 12
-output = 10
+next_id = 13
+output = 11
 
 [[nodes]]
 id = 1
@@ -65,9 +65,9 @@ pos = [560.0, 100.0]
 [nodes.params]
 age = 200000
 strength = 0.6
-smoothing = 0.1
+smoothing = 0.03
 talus = 50
-detail = 0.3
+detail = 0.55
 
 [[nodes]]
 id = 8
@@ -82,18 +82,27 @@ overdeepening = 0.3
 
 [[nodes]]
 id = 9
-type = "thermal_erode"
+type = "crest_sharpen"
 pos = [560.0, 540.0]
 
 [nodes.params]
-angle = 42
-age = 2000
-rate = 0.5
+width = 160
+amount = 1.0
 
 [[nodes]]
 id = 10
-type = "ice_cap"
+type = "thermal_erode"
 pos = [820.0, 100.0]
+
+[nodes.params]
+angle = 45
+age = 200
+rate = 0.5
+
+[[nodes]]
+id = 11
+type = "ice_cap"
+pos = [820.0, 320.0]
 
 [nodes.params]
 edge = 750
@@ -103,9 +112,9 @@ outlets = 400
 seed = 3
 
 [[nodes]]
-id = 11
+id = 12
 type = "surface_colour"
-pos = [820.0, 320.0]
+pos = [820.0, 540.0]
 
 [nodes.params]
 biome = "arctic"
@@ -189,6 +198,38 @@ pin = 0
 
 [[wires]]
 [wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 12
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 1
+[wires.to]
+node = 12
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 2
+[wires.to]
+node = 12
+pin = 6
+
+[[wires]]
+[wires.from]
 node = 8
 pin = 0
 [wires.to]
@@ -202,27 +243,3 @@ pin = 0
 [wires.to]
 node = 10
 pin = 0
-
-[[wires]]
-[wires.from]
-node = 10
-pin = 0
-[wires.to]
-node = 11
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 7
-pin = 1
-[wires.to]
-node = 11
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 10
-pin = 2
-[wires.to]
-node = 11
-pin = 6

@@ -17,7 +17,7 @@ unit = "Metres"
 help = "Height of the highest peaks under and through the ice."
 
 [[sliders]]
-node = 10
+node = 11
 param = "edge"
 label = "Ice edge height"
 min = 0.0
@@ -26,7 +26,7 @@ unit = "Metres"
 help = "The ice ends where the land drops below this height; raise it and the ice melts back."
 
 [[sliders]]
-node = 10
+node = 11
 param = "edge_thickness"
 label = "Ice thickness"
 min = 50.0
@@ -35,7 +35,7 @@ unit = "Metres"
 help = "How thick the ice is a kilometre in from its edge; thicker ice buries more of the peaks."
 
 [[sliders]]
-node = 10
+node = 11
 param = "outlets"
 label = "Outlet glaciers"
 min = 0.0

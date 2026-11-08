@@ -4,13 +4,13 @@
  "extent": 12000,
  "output": "rivers",
  "camera": {
-  "pitch": 35,
+  "pitch": 22,
   "yaw": 120,
-  "distance": 1.0
+  "distance": 0.85
  },
  "sun": {
-  "altitude": 28,
-  "azimuth": 300,
+  "altitude": 20,
+  "azimuth": 180,
   "haze": 1.0
  },
  "nodes": {
@@ -148,9 +148,9 @@
    {
     "age": 300000,
     "strength": 0.8,
-    "smoothing": 0.05,
+    "smoothing": 0.03,
     "talus": 45,
-    "detail": 0.4
+    "detail": 0.6
    }
   ],
   "glacier": [
@@ -162,11 +162,18 @@
     "overdeepening": 0.1
    }
   ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 180,
+    "amount": 1.0
+   }
+  ],
   "surface": [
    "thermal_erode",
    {
-    "angle": 40,
-    "age": 2000,
+    "angle": 44,
+    "age": 200,
     "rate": 0.5
    }
   ],
@@ -280,7 +287,7 @@
    0
   ],
   [
-   "glacier",
+   "crests",
    0,
    "surface",
    0
@@ -314,6 +321,12 @@
    2,
    "colour",
    3
+  ],
+  [
+   "glacier",
+   0,
+   "crests",
+   0
   ]
  ],
  "promoted": [
