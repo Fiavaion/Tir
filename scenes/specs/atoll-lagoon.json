@@ -9,11 +9,19 @@
   "distance": 0.9
  },
  "sun": {
-  "altitude": 45,
-  "azimuth": 300,
+  "altitude": 25,
+  "azimuth": 90,
   "haze": 0.9
  },
- "water": {"colour": [0.02, 0.27, 0.45], "clarity": 25, "surf": 0.9},
+ "water": {
+  "colour": [
+   0.02,
+   0.27,
+   0.45
+  ],
+  "clarity": 25,
+  "surf": 0.9
+ },
  "nodes": {
   "base": [
    "plane",
@@ -25,7 +33,7 @@
    "crater",
    {
     "depth": 8,
-    "rim": 50,
+    "rim": 44,
     "radius": 2200
    }
   ],
@@ -209,14 +217,87 @@
    "colour",
    0
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "ring", "param": "radius", "label": "Atoll size", "min": 1200, "max": 3000, "unit": "Metres", "help": "Radius of the ring of reef around the lagoon."},
-  {"node": "ring", "param": "rim", "label": "Reef height", "min": 30, "max": 100, "unit": "Metres", "help": "How high the reef stands above the sea floor around it."},
-  {"node": "base", "param": "height", "label": "Sea floor", "min": -150, "max": -10, "unit": "Metres", "help": "Depth of the sea floor. Lower means the old volcano has sunk further."},
-  {"node": "warp", "param": "strength", "label": "Reef wiggle", "min": 0, "max": 800, "unit": "Metres", "help": "How far the reef is bent out of a perfect circle."},
-  {"node": "warp", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Atoll Lagoon: a volcano that sank", "steps": [
-  {"kind": "predict", "prompt": "An atoll starts as a coral reef round a volcanic island. The island slowly sinks while the coral grows up. What will happen if the sea floor sinks 38 m more and the coral does not keep up?", "options": ["The reef islands go under and only a ring of shallows is left", "The lagoon dries out", "The atoll gets wider"], "answer": 0, "explain": "Reef coral only grows in sunlit water near the surface. If the island sinks faster than the reef grows, the atoll drowns. Charles Darwin worked out this story in 1842.", "set": ["base", "height", -80]},
-  {"kind": "modify", "prompt": "Living coral builds the reef upwards as the island sinks. Make the reef taller: Reef height 70 m or more.", "hints": ["Reef height is the Rim on the Crater node."], "check": ["ring", "rim", 70, null], "solution": 75}]}}
+  {
+   "node": "ring",
+   "param": "radius",
+   "label": "Atoll size",
+   "min": 1200,
+   "max": 3000,
+   "unit": "Metres",
+   "help": "Radius of the ring of reef around the lagoon."
+  },
+  {
+   "node": "ring",
+   "param": "rim",
+   "label": "Reef height",
+   "min": 30,
+   "max": 100,
+   "unit": "Metres",
+   "help": "How high the reef stands above the sea floor around it."
+  },
+  {
+   "node": "base",
+   "param": "height",
+   "label": "Sea floor",
+   "min": -150,
+   "max": -10,
+   "unit": "Metres",
+   "help": "Depth of the sea floor. Lower means the old volcano has sunk further."
+  },
+  {
+   "node": "warp",
+   "param": "strength",
+   "label": "Reef wiggle",
+   "min": 0,
+   "max": 800,
+   "unit": "Metres",
+   "help": "How far the reef is bent out of a perfect circle."
+  },
+  {
+   "node": "warp",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Atoll Lagoon: a volcano that sank",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "An atoll starts as a coral reef round a volcanic island. The island slowly sinks while the coral grows up. What will happen if the sea floor sinks 38 m more and the coral does not keep up?",
+    "options": [
+     "The reef islands go under and only a ring of shallows is left",
+     "The lagoon dries out",
+     "The atoll gets wider"
+    ],
+    "answer": 0,
+    "explain": "Reef coral only grows in sunlit water near the surface. If the island sinks faster than the reef grows, the atoll drowns. Charles Darwin worked out this story in 1842.",
+    "set": [
+     "base",
+     "height",
+     -80
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Living coral builds the reef upwards as the island sinks. Make the reef taller: Reef height 70 m or more.",
+    "hints": [
+     "Reef height is the Rim on the Crater node."
+    ],
+    "check": [
+     "ring",
+     "rim",
+     70,
+     null
+    ],
+    "solution": 75
+   }
+  ]
+ }
+}

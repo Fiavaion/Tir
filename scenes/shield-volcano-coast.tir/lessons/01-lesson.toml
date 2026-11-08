@@ -13,7 +13,7 @@ explain = "In Hawaii the old island of Kauai is cut by deep valleys, while the y
 
 [steps.action]
 op = "set_param"
-node = 10
+node = 11
 name = "age"
 old = 150000
 new = 400000.0

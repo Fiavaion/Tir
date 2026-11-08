@@ -159,6 +159,52 @@ fn sharpen_exaggerates_a_bump_and_amount_zero_changes_nothing() {
 }
 
 #[test]
+fn crest_sharpen_narrows_a_rounded_ridge_and_keeps_its_top_and_floor() {
+    // A rounded east-west ridge 300 m high: a parabolic top over straight 30° flanks.
+    let ridge = |x: u32, _y: u32| {
+        let d = (x as f32 - 16.0).abs() * 100.0;
+        if d < 300.0 {
+            300.0 - d * d / 1000.0
+        } else {
+            (300.0 - 90.0 - (d - 300.0) * 0.6).max(0.0)
+        }
+    };
+    let h = hf(ridge);
+    let same = out(
+        "crest_sharpen",
+        &[Some(h.clone())],
+        &[("width", f(500.0)), ("amount", f(0.0))],
+    );
+    let src = h.field().unwrap().clone();
+    assert_eq!(same.data, src.data, "amount 0 changes nothing");
+    let sharp = out(
+        "crest_sharpen",
+        &[Some(h)],
+        &[("width", f(500.0)), ("amount", f(1.0))],
+    );
+    assert!(
+        (sharp.get(16, 16) - 300.0).abs() < 1e-3,
+        "the crest keeps its height"
+    );
+    assert_eq!(
+        sharp.get(1, 16),
+        src.get(1, 16),
+        "the valley floor is untouched"
+    );
+    for (a, b) in sharp.data.iter().zip(&src.data) {
+        assert!(*a <= b + 1e-3, "nothing rises: {a} > {b}");
+    }
+    // The shoulders are cut back: the first step off the crest drops much further.
+    let drop = |f: &tir_core::Field| f.get(16, 16) - f.get(17, 16);
+    assert!(
+        drop(&sharp) > 2.0 * drop(&src),
+        "{} vs {}",
+        drop(&sharp),
+        drop(&src)
+    );
+}
+
+#[test]
 fn erode_by_min_shrinks_a_spike_and_max_widens_it() {
     let h = hf(|x, y| if (x, y) == (16, 16) { 100.0 } else { 0.0 });
     let r = [("radius", f(200.0))];

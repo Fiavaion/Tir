@@ -1,5 +1,5 @@
-next_id = 18
-output = 16
+next_id = 16
+output = 14
 
 [[nodes]]
 id = 1
@@ -134,7 +134,7 @@ pos = [820.0, 540.0]
 
 [nodes.params]
 scale = 500
-height = 15
+height = 8
 mode = "inverted"
 jitter = 1
 seed = 6
@@ -149,27 +149,8 @@ mode = "add"
 
 [[nodes]]
 id = 14
-type = "ridged_noise"
-pos = [1080.0, 320.0]
-
-[nodes.params]
-scale = 300
-height = 40
-octaves = 7
-seed = 9
-
-[[nodes]]
-id = 15
-type = "blend"
-pos = [1080.0, 540.0]
-
-[nodes.params]
-mode = "add"
-
-[[nodes]]
-id = 16
 type = "thermal_erode"
-pos = [1340.0, 100.0]
+pos = [1080.0, 320.0]
 
 [nodes.params]
 age = 3000
@@ -177,9 +158,9 @@ angle = 30
 rate = 0.3
 
 [[nodes]]
-id = 17
+id = 15
 type = "surface_colour"
-pos = [1340.0, 320.0]
+pos = [1080.0, 540.0]
 
 [nodes.params]
 biome = "barren"
@@ -284,32 +265,16 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 13
-pin = 0
-[wires.to]
-node = 15
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 14
 pin = 0
 [wires.to]
 node = 15
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 15
-pin = 0
-[wires.to]
-node = 16
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 16
+node = 13
 pin = 0
 [wires.to]
-node = 17
+node = 14
 pin = 0

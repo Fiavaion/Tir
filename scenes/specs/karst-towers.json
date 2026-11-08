@@ -47,7 +47,7 @@
   "round": [
    "blur",
    {
-    "radius": 35
+    "radius": 20
    }
   ],
   "plain": [
@@ -97,8 +97,8 @@
   "scree": [
    "thermal_erode",
    {
-    "angle": 55,
-    "age": 500,
+    "angle": 60,
+    "age": 150,
     "rate": 0.5
    }
   ],
@@ -125,6 +125,20 @@
     "variation": 1.0,
     "rock": "limestone"
    }
+  ],
+  "crown": [
+   "remap",
+   {
+    "low": 260,
+    "high": -600,
+    "curve": 1.5
+   }
+  ],
+  "crowned": [
+   "blend",
+   {
+    "mode": "add"
+   }
   ]
  },
  "wires": [
@@ -147,7 +161,7 @@
    0
   ],
   [
-   "tower",
+   "crowned",
    0,
    "round",
    0
@@ -247,11 +261,35 @@
    2,
    "colour",
    3
+  ],
+  [
+   "warp",
+   0,
+   "crown",
+   0
+  ],
+  [
+   "tower",
+   0,
+   "crowned",
+   0
+  ],
+  [
+   "crown",
+   0,
+   "crowned",
+   1
+  ],
+  [
+   "mask",
+   0,
+   "crowned",
+   2
   ]
  ],
  "sun": {
-  "altitude": 32,
-  "azimuth": 300,
+  "altitude": 20,
+  "azimuth": 100,
   "haze": 1.2
  },
  "promoted": [

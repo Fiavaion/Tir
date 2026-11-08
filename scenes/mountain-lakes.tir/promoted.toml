@@ -26,7 +26,7 @@ unit = "Metres"
 help = "Snow lies above this height."
 
 [[sliders]]
-node = 6
+node = 5
 param = "age"
 label = "Erosion age"
 min = 300000.0

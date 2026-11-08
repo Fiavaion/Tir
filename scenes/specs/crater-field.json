@@ -117,28 +117,13 @@
    "cells",
    {
     "scale": 500,
-    "height": 15,
+    "height": 8,
     "mode": "inverted",
     "jitter": 1,
     "seed": 6
    }
   ],
   "s6": [
-   "blend",
-   {
-    "mode": "add"
-   }
-  ],
-  "ejecta": [
-   "ridged_noise",
-   {
-    "scale": 300,
-    "height": 40,
-    "octaves": 7,
-    "seed": 9
-   }
-  ],
-  "s7": [
    "blend",
    {
     "mode": "add"
@@ -235,27 +220,15 @@
    1
   ],
   [
-   "s6",
-   0,
-   "s7",
-   0
-  ],
-  [
-   "ejecta",
-   0,
-   "s7",
-   1
-  ],
-  [
-   "s7",
-   0,
-   "settle",
-   0
-  ],
-  [
    "settle",
    0,
    "colour",
+   0
+  ],
+  [
+   "s6",
+   0,
+   "settle",
    0
   ]
  ],
@@ -264,14 +237,83 @@
   "azimuth": 280,
   "haze": 0.3,
   "airless": true
- }
-,
+ },
  "promoted": [
-  {"node": "c1", "param": "radius", "label": "Big crater radius", "min": 600, "max": 2500, "unit": "Metres", "help": "Size of the largest crater, from its centre to the rim."},
-  {"node": "c1", "param": "depth", "label": "Big crater depth", "min": 100, "max": 800, "unit": "Metres", "help": "Depth of the largest crater's bowl."},
-  {"node": "pits", "param": "height", "label": "Small pit depth", "min": 0, "max": 60, "unit": "Metres", "help": "Depth of the many small pits."},
-  {"node": "settle", "param": "age", "label": "Settling age", "min": 0, "max": 5000, "unit": "Years", "help": "How long loose rock has slid down into the bowls."},
-  {"node": "ground", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Crater Field: a surface with no weather", "steps": [
-  {"kind": "predict", "prompt": "Thermal Erode lets loose rock slide down the crater walls. What will happen if you bypass it?", "options": ["The craters fill in", "The crater walls become sharper and steeper", "New craters appear"], "answer": 1, "explain": "On an airless world there is no rain or wind. Only new impacts and rock slowly sliding downhill change the surface, so craters last for billions of years.", "bypass": "settle"},
-  {"kind": "modify", "prompt": "Fresh small craters are about five times wider than they are deep. The big crater is 3000 m across: make it 600 m deep or more.", "hints": ["Big crater depth is the Depth on the first Crater node."], "check": ["c1", "depth", 600, null], "solution": 600}]}}
+  {
+   "node": "c1",
+   "param": "radius",
+   "label": "Big crater radius",
+   "min": 600,
+   "max": 2500,
+   "unit": "Metres",
+   "help": "Size of the largest crater, from its centre to the rim."
+  },
+  {
+   "node": "c1",
+   "param": "depth",
+   "label": "Big crater depth",
+   "min": 100,
+   "max": 800,
+   "unit": "Metres",
+   "help": "Depth of the largest crater's bowl."
+  },
+  {
+   "node": "pits",
+   "param": "height",
+   "label": "Small pit depth",
+   "min": 0,
+   "max": 60,
+   "unit": "Metres",
+   "help": "Depth of the many small pits."
+  },
+  {
+   "node": "settle",
+   "param": "age",
+   "label": "Settling age",
+   "min": 0,
+   "max": 5000,
+   "unit": "Years",
+   "help": "How long loose rock has slid down into the bowls."
+  },
+  {
+   "node": "ground",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Crater Field: a surface with no weather",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "Thermal Erode lets loose rock slide down the crater walls. What will happen if you bypass it?",
+    "options": [
+     "The craters fill in",
+     "The crater walls become sharper and steeper",
+     "New craters appear"
+    ],
+    "answer": 1,
+    "explain": "On an airless world there is no rain or wind. Only new impacts and rock slowly sliding downhill change the surface, so craters last for billions of years.",
+    "bypass": "settle"
+   },
+   {
+    "kind": "modify",
+    "prompt": "Fresh small craters are about five times wider than they are deep. The big crater is 3000 m across: make it 600 m deep or more.",
+    "hints": [
+     "Big crater depth is the Depth on the first Crater node."
+    ],
+    "check": [
+     "c1",
+     "depth",
+     600,
+     null
+    ],
+    "solution": 600
+   }
+  ]
+ }
+}

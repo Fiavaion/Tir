@@ -9,8 +9,8 @@
   "distance": 0.8
  },
  "sun": {
-  "altitude": 40,
-  "azimuth": 300,
+  "altitude": 22,
+  "azimuth": 95,
   "haze": 0.7
  },
  "nodes": {
@@ -383,7 +383,8 @@
     "talus": 34,
     "deposition": 0.4,
     "detail": 0.6,
-    "hard_steepen": 38
+    "hard_steepen": 38,
+    "channel_area": 5000
    }
   ],
   "scree": [

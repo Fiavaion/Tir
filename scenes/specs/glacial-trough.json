@@ -4,11 +4,19 @@
  "extent": 9000,
  "output": "river",
  "camera": {
-  "pitch": 22,
-  "yaw": 55,
-  "distance": 0.85
+  "pitch": 16,
+  "yaw": 332,
+  "distance": 0.7
  },
- "water": {"colour": [0.36, 0.58, 0.60], "clarity": 1.5, "surf": 0},
+ "water": {
+  "colour": [
+   0.36,
+   0.58,
+   0.6
+  ],
+  "clarity": 1.5,
+  "surf": 0
+ },
  "nodes": {
   "ridges": [
    "ridged_noise",
@@ -314,9 +322,9 @@
    {
     "age": 1000000,
     "strength": 1.0,
-    "smoothing": 0.3,
+    "smoothing": 0.04,
     "talus": 38,
-    "detail": 0.15,
+    "detail": 0.5,
     "edge": "outlets"
    }
   ],
@@ -553,11 +561,18 @@
     ]
    }
   ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 180,
+    "amount": 1.0
+   }
+  ],
   "scree": [
    "thermal_erode",
    {
-    "angle": 40,
-    "age": 500,
+    "angle": 42,
+    "age": 200,
     "rate": 0.5
    }
   ],
@@ -688,7 +703,7 @@
    0
   ],
   [
-   "trough",
+   "crests",
    0,
    "scree",
    0
@@ -734,6 +749,12 @@
    1,
    "colour",
    2
+  ],
+  [
+   "trough",
+   0,
+   "crests",
+   0
   ]
  ],
  "promoted": [
@@ -814,5 +835,10 @@
     "solution": 800
    }
   ]
+ },
+ "sun": {
+  "altitude": 20,
+  "azimuth": 32,
+  "haze": 1.0
  }
 }

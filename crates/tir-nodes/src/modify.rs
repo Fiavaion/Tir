@@ -13,6 +13,7 @@ pub fn register(r: &mut Registry) {
     r.register(Clamp);
     r.register(Blur);
     r.register(Sharpen);
+    r.register(CrestSharpen);
     r.register(ErodeByMin);
     r.register(Transform);
     r.register(NormalizeToMetres);
@@ -245,6 +246,114 @@ node!(
         let amount = p_f32(p, "amount");
         let b = gaussian_blur(src, sigma);
         Ok(vec![height(zip(src, &b, |v, bv| v + (v - bv) * amount))])
+    }
+);
+
+/// How far below its own height Crest Sharpen cuts a point near a rounded crest, in metres
+/// (zero or negative), at amount 1. `s` is the slope and `k` the curvature (1/m, positive when
+/// convex) across the crest, `w` the crest width. Near a rounded top the ground lies `x = s / k`
+/// from the crest line. The cut `−m·x·(1 − x/w)²` with `m = k·w/2` meets the crest line with a
+/// slope of `m`, so the top becomes an edge, and fades out with zero slope at `x = w`, so the
+/// flank below has no step. The crest line itself, straight flanks and hollows are left alone:
+/// summits keep their height and nothing rises.
+fn crest_cut(s: f32, k: f32, w: f32) -> f32 {
+    if k <= 0.0 {
+        return 0.0;
+    }
+    let x = s / k;
+    if x >= w {
+        return 0.0;
+    }
+    let u = 1.0 - x / w;
+    -0.5 * k * w * x * u * u
+}
+
+node!(
+    CrestSharpen,
+    NodeSchema::new(
+        "crest_sharpen",
+        "Crest Sharpen",
+        "Modify",
+        "Turns rounded ridge tops into sharp crests and knife-edge ridges by cutting back their shoulders; summits and valley floors keep their height."
+    )
+    .synonyms(&[
+        "arete",
+        "sharpen ridges",
+        "knife edge",
+        "crest",
+        "ridge line",
+        "horn",
+        "jagged",
+        "peaks"
+    ])
+    .input(PinSchema::new("height", DataKind::Height))
+    .effect_mask()
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(
+        ParamSchema::float(
+            "width",
+            "Crest width",
+            "How wide the rounded ridge tops are that get sharpened. Wider reaches further down the flanks.",
+            Unit::Metres,
+            10.0,
+            2000.0,
+            150.0
+        )
+        .key()
+        .log()
+    )
+    .param(
+        ParamSchema::float(
+            "amount",
+            "Amount",
+            "How sharp the crests become: 1 cuts a rounded top to a straight-sided edge, 2 cuts the shoulders back further (0 leaves the land as it is).",
+            Unit::Ratio,
+            0.0,
+            2.0,
+            1.0
+        )
+        .key()
+    )
+    .reach(2000.0),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let amount = p_f32(p, "amount").clamp(0.0, 2.0);
+        let r = (p_f32(p, "width") * ctx.px_per_metre()).round() as i64;
+        if amount <= 0.0 || r < 1 {
+            return Ok(vec![Value::Height(src.clone())]);
+        }
+        // Slope and curvature from a copy smoothed to a quarter of the width, so the crest's
+        // shape is measured and not the small bumps on it; the cut goes onto the full detail.
+        let width = p_f32(p, "width");
+        let b = gaussian_blur(src, r as f32 / 4.0);
+        let d = ctx.metres_per_px().max(1e-3);
+        let (w, h) = (b.w as i64, b.h as i64);
+        let at = |x: i64, y: i64| b.get(x.clamp(0, w - 1) as u32, y.clamp(0, h - 1) as u32);
+        let cut = Field::from_fn(b.w, b.h, b.extent, |x, y| {
+            let (x, y) = (x as i64, y as i64);
+            let c = at(x, y);
+            let gx = (at(x + 1, y) - at(x - 1, y)) / (2.0 * d);
+            let gy = (at(x, y + 1) - at(x, y - 1)) / (2.0 * d);
+            let hxx = (at(x + 1, y) - 2.0 * c + at(x - 1, y)) / (d * d);
+            let hyy = (at(x, y + 1) - 2.0 * c + at(x, y - 1)) / (d * d);
+            let hxy = (at(x + 1, y + 1) - at(x + 1, y - 1) - at(x - 1, y + 1)
+                + at(x - 1, y - 1))
+                / (4.0 * d * d);
+            // The most convex principal curvature and the direction across the crest.
+            let (m, r) = (0.5 * (hxx + hyy), (0.25 * (hxx - hyy).powi(2) + hxy * hxy).sqrt());
+            let k1 = m - r;
+            let (ex, ey) = if hxy.abs() > 1e-12 {
+                (hxy, k1 - hxx)
+            } else if hxx <= hyy {
+                (1.0, 0.0)
+            } else {
+                (0.0, 1.0)
+            };
+            let n = (ex * ex + ey * ey).sqrt().max(1e-12);
+            let across = ((gx * ex + gy * ey) / n).abs();
+            amount * crest_cut(across, -k1, width)
+        });
+        Ok(vec![height(zip(src, &cut, |v, c| v + c))])
     }
 );
 

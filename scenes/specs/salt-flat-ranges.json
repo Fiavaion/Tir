@@ -4,13 +4,13 @@
  "extent": 12000,
  "output": "pan",
  "camera": {
-  "pitch": 18,
-  "yaw": 90,
-  "distance": 0.8
+  "pitch": 12,
+  "yaw": 60,
+  "distance": 0.7
  },
  "sun": {
-  "altitude": 30,
-  "azimuth": 300,
+  "altitude": 18,
+  "azimuth": 120,
   "haze": 0.8
  },
  "nodes": {
@@ -42,7 +42,7 @@
    "ridged_noise",
    {
     "scale": 2500,
-    "height": 500,
+    "height": 800,
     "octaves": 6,
     "seed": 14
    }
@@ -71,20 +71,27 @@
   "erosion": [
    "landscape_erosion",
    {
-    "age": 150000,
-    "strength": 0.6,
-    "smoothing": 0.1,
+    "age": 200000,
+    "strength": 0.8,
+    "smoothing": 0.03,
     "talus": 38,
-    "detail": 0.25,
+    "detail": 0.5,
     "edge": "fixed",
     "cell": 40
+   }
+  ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 200,
+    "amount": 1.0
    }
   ],
   "scree": [
    "thermal_erode",
    {
-    "angle": 36,
-    "age": 500,
+    "angle": 38,
+    "age": 200,
     "rate": 0.5
    }
   ],
@@ -184,7 +191,7 @@
    2
   ],
   [
-   "erosion",
+   "crests",
    0,
    "scree",
    0
@@ -236,15 +243,90 @@
    2,
    "colour",
    3
+  ],
+  [
+   "erosion",
+   0,
+   "crests",
+   0
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "r1", "param": "height", "label": "First range height", "min": 400, "max": 2500, "unit": "Metres", "help": "Height of the first mountain range."},
-  {"node": "r2", "param": "height", "label": "Second range height", "min": 400, "max": 2500, "unit": "Metres", "help": "Height of the second mountain range."},
-  {"node": "noise", "param": "height", "label": "Ruggedness", "min": 100, "max": 900, "unit": "Metres", "help": "Height of the rough peaks along the ranges."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Salt Flat and Ranges: a basin with no way out", "steps": [
-  {"kind": "predict", "prompt": "Water runs into this basin from the ranges but has no outlet. What will happen if you bypass the Clamp that levels the basin floor?", "options": ["The ranges get taller", "The basin drains away", "The uneven basin floor lies below the salt level and floods as a shallow lake"], "answer": 2, "explain": "In a dry basin with no outlet, water evaporates and leaves its salt behind. Each flood spreads a thin layer of mud and salt over the lowest ground, filling it up into a dead-flat floor. The Clamp stands in for that filling.", "bypass": "pan"},
-  {"kind": "modify", "prompt": "Streams from the ranges drop their gravel where they reach the basin, building fans. Give them longer: Erosion age 300 000 years or more.", "hints": ["Erosion age is the Duration on the Landscape Erosion node."], "check": ["erosion", "age", 300000, null], "solution": 300000}]}}
+  {
+   "node": "r1",
+   "param": "height",
+   "label": "First range height",
+   "min": 400,
+   "max": 2500,
+   "unit": "Metres",
+   "help": "Height of the first mountain range."
+  },
+  {
+   "node": "r2",
+   "param": "height",
+   "label": "Second range height",
+   "min": 400,
+   "max": 2500,
+   "unit": "Metres",
+   "help": "Height of the second mountain range."
+  },
+  {
+   "node": "noise",
+   "param": "height",
+   "label": "Ruggedness",
+   "min": 100,
+   "max": 900,
+   "unit": "Metres",
+   "help": "Height of the rough peaks along the ranges."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 50000,
+   "max": 400000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "noise",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Salt Flat and Ranges: a basin with no way out",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "Water runs into this basin from the ranges but has no outlet. What will happen if you bypass the Clamp that levels the basin floor?",
+    "options": [
+     "The ranges get taller",
+     "The basin drains away",
+     "The uneven basin floor lies below the salt level and floods as a shallow lake"
+    ],
+    "answer": 2,
+    "explain": "In a dry basin with no outlet, water evaporates and leaves its salt behind. Each flood spreads a thin layer of mud and salt over the lowest ground, filling it up into a dead-flat floor. The Clamp stands in for that filling.",
+    "bypass": "pan"
+   },
+   {
+    "kind": "modify",
+    "prompt": "Streams from the ranges drop their gravel where they reach the basin, building fans. Give them longer: Erosion age 300 000 years or more.",
+    "hints": [
+     "Erosion age is the Duration on the Landscape Erosion node."
+    ],
+    "check": [
+     "erosion",
+     "age",
+     300000,
+     null
+    ],
+    "solution": 300000
+   }
+  ]
+ }
+}

@@ -35,7 +35,7 @@ unit = "Years"
 help = "How long rivers and frost have worked on the ranges."
 
 [[sliders]]
-node = 14
+node = 15
 param = "snow_line"
 label = "Snow line"
 min = 1000.0

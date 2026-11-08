@@ -46,9 +46,9 @@ pos = [300.0, 320.0]
 
 [nodes.params]
 top = 150
-floor = -40
-cliff = 0.9
-apron = 15
+floor = -8
+cliff = 0.88
+apron = 5
 
 [[nodes]]
 id = 6
@@ -75,9 +75,9 @@ type = "erosion"
 pos = [560.0, 320.0]
 
 [nodes.params]
-age = 40000
-strength = 0.3
-smoothing = 0.35
+age = 80000
+strength = 0.6
+smoothing = 0.15
 talus = 60
 deposition = 0.4
 detail = 0.6
@@ -122,7 +122,7 @@ variation = 1.2
 sea = true
 sea_level = 0
 rock = "chalk"
-beach_width = 25
+beach_width = 150
 
 [[wires]]
 [wires.from]

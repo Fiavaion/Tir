@@ -2,7 +2,7 @@ title = "Icecap Nunataks: peaks above the ice"
 
 [[steps]]
 kind = "predict"
-prompt = "An ice sheet buries this land and only the steepest peaks, called nunataks, show through. What will happen if the climate warms and the snow line rises to 2500 m?"
+prompt = "An ice sheet buries this land and only the steepest peaks, called nunataks, show through. What will happen if the climate warms and the ice sheet melts away (bypass the Blend that lays the ice over the land)?"
 options = [
     "The peaks get taller",
     "Nothing changes",
@@ -12,11 +12,10 @@ answer = 2
 explain = "Nunatak is a Greenlandic word for a peak standing out of the ice. When an ice sheet melts it leaves behind the valleys it carved and the bare rock it scraped."
 
 [steps.action]
-op = "set_param"
-node = 8
-name = "snow_line"
-old = 500
-new = 2500.0
+op = "set_bypass"
+node = 15
+old = false
+new = true
 
 [[steps]]
 kind = "modify"

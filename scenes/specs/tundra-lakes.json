@@ -9,16 +9,16 @@
   "distance": 0.85
  },
  "sun": {
-  "altitude": 18,
-  "azimuth": 320,
+  "altitude": 15,
+  "azimuth": 100,
   "haze": 1.0
  },
  "nodes": {
   "noise": [
    "fractal_noise",
    {
-    "scale": 2500,
-    "height": 120,
+    "scale": 450,
+    "height": 8,
     "octaves": 5,
     "seed": 2
    }
@@ -26,7 +26,7 @@
   "erosion": [
    "erosion",
    {
-    "age": 80000,
+    "age": 20000,
     "strength": 0.3,
     "smoothing": 0.6,
     "talus": 30,
@@ -37,8 +37,8 @@
   "lakes": [
    "sea",
    {
-    "level": 55,
-    "shore": 3,
+    "level": 3.6,
+    "shore": 0.5,
     "hollows": true
    }
   ],
@@ -49,7 +49,7 @@
     "snow": false,
     "variation": 0.6,
     "sea": false,
-    "sea_level": 55
+    "sea_level": 3.6
    }
   ]
  },
@@ -84,13 +84,81 @@
    "colour",
    2
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "noise", "param": "height", "label": "Relief", "min": 40, "max": 300, "unit": "Metres", "help": "Height from the lowest hollows to the highest knolls."},
-  {"node": "noise", "param": "scale", "label": "Hollow size", "min": 800, "max": 5000, "unit": "Metres", "help": "Width of the hollows and knolls."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 10000, "max": 300000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Tundra Lakes: water with nowhere to go", "steps": [
-  {"kind": "predict", "prompt": "What will happen if the land is flatter (Height 70 on Fractal Noise)?", "options": ["The lakes spread and join into a maze of water", "The lakes dry up", "Nothing changes"], "answer": 0, "explain": "Under the tundra the ground is frozen all year round (permafrost), so water cannot soak away, and the uneven ground left by the ice sheets has few rivers to drain it. The flatter the land, the more of it is lake.", "set": ["noise", "height", 70]},
-  {"kind": "modify", "prompt": "Make the land hillier: Relief 200 m or more. Only the deepest hollows still hold water.", "hints": ["Relief is the Height on the Fractal Noise node."], "check": ["noise", "height", 200, null], "solution": 200}]}}
+  {
+   "node": "noise",
+   "param": "height",
+   "label": "Relief",
+   "min": 3,
+   "max": 40,
+   "unit": "Metres",
+   "help": "Height from the lowest hollows to the highest knolls."
+  },
+  {
+   "node": "noise",
+   "param": "scale",
+   "label": "Hollow size",
+   "min": 300,
+   "max": 3000,
+   "unit": "Metres",
+   "help": "Width of the hollows and knolls."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 10000,
+   "max": 300000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "noise",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Tundra Lakes: water with nowhere to go",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "What will happen if the land is flatter (Height 4 on Fractal Noise)?",
+    "options": [
+     "The lakes spread and join into a maze of water",
+     "The lakes dry up",
+     "Nothing changes"
+    ],
+    "answer": 0,
+    "explain": "Under the tundra the ground is frozen all year round (permafrost), so water cannot soak away, and the uneven ground left by the ice sheets has few rivers to drain it. The flatter the land, the more of it is lake.",
+    "set": [
+     "noise",
+     "height",
+     4
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Make the land hillier: Relief 20 m or more. Only the deepest hollows still hold water.",
+    "hints": [
+     "Relief is the Height on the Fractal Noise node."
+    ],
+    "check": [
+     "noise",
+     "height",
+     20,
+     null
+    ],
+    "solution": 20
+   }
+  ]
+ },
+ "water": {
+  "surf": 0
+ }
+}
