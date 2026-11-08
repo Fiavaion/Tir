@@ -91,6 +91,7 @@
    {
     "biome": "temperate",
     "snow": false,
+    "fields": true,
     "variation": 1.6
    }
   ]

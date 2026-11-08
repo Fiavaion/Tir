@@ -74,6 +74,7 @@
    {
     "biome": "temperate",
     "snow": false,
+    "fields": true,
     "variation": 2.0
    }
   ]
