@@ -1,57 +1,110 @@
 {
  "name": "Monument Buttes",
- "description": "A few large buttes and a long mesa of red layered rock standing on a flat desert plain, each a sheer caprock cliff over a straight scree cone.",
+ "description": "Flat-topped buttes and spires of red sandstone standing alone on a wide, flat sandy desert floor: each a sheer cliff under a level caprock, over a concave apron of softer red shale. The blocks are what is left of a plateau broken along its joints.",
  "extent": 6000,
  "output": "detail",
  "camera": {
-  "pitch": 12,
-  "yaw": 35,
-  "distance": 0.8
+  "pitch": 5,
+  "yaw": 150,
+  "distance": 0.45
+ },
+ "sun": {
+  "altitude": 28,
+  "azimuth": 240,
+  "haze": 0.6
  },
  "nodes": {
-  "cells": [
+  "joints": [
    "cells",
    {
-    "scale": 2000,
-    "height": 600,
-    "mode": "centres",
-    "jitter": 1.0,
+    "scale": 850,
+    "height": 2000,
+    "mode": "edges",
+    "jitter": 0.9,
     "seed": 5
    }
   ],
-  "warp": [
+  "jwarp": [
    "warp",
    {
-    "strength": 200,
-    "scale": 900,
+    "strength": 50,
+    "scale": 500,
     "octaves": 3
+   }
+  ],
+  "keep": [
+   "fractal_noise",
+   {
+    "scale": 2600,
+    "height": 1180,
+    "octaves": 3,
+    "seed": 8
+   }
+  ],
+  "blocks": [
+   "blend",
+   {
+    "mode": "min"
+   }
+  ],
+  "spjoints": [
+   "cells",
+   {
+    "scale": 700,
+    "height": 780,
+    "mode": "inverted",
+    "jitter": 1.0,
+    "seed": 12
+   }
+  ],
+  "spkeep": [
+   "fractal_noise",
+   {
+    "scale": 1600,
+    "height": 1130,
+    "octaves": 3,
+    "seed": 21
+   }
+  ],
+  "spires": [
+   "blend",
+   {
+    "mode": "min"
+   }
+  ],
+  "remnants": [
+   "blend",
+   {
+    "mode": "max"
    }
   ],
   "mask": [
    "height_select",
    {
-    "min": 460,
+    "min": 700,
     "max": 9000,
-    "softness": 30
+    "softness": 15
    }
   ],
   "butte": [
    "plateau",
    {
-    "top": 400,
-    "floor": 60,
-    "cliff": 0.5,
-    "apron": 33,
-    "lip": 0.15,
-    "toe": 0.3
+    "top": 420,
+    "floor": 0,
+    "cliff": 0.55,
+    "apron": 30,
+    "cliff_width": 30,
+    "lip": 0.1,
+    "toe": 0.35,
+    "max_face": 78
    }
   ],
   "plain": [
    "fractal_noise",
    {
-    "height": 40,
-    "octaves": 4,
-    "scale": 1500,
+    "height": 30,
+    "octaves": 5,
+    "scale": 1800,
     "seed": 3
    }
   ],
@@ -61,53 +114,37 @@
     "mode": "add"
    }
   ],
-  "strata": [
-   "strata",
+  "crags": [
+   "crags",
    {
-    "thickness": 6,
-    "variation": 0.4,
-    "contrast": 0.9,
-    "roughness": 0.15,
-    "seed": 9,
-    "pattern": "alternating",
-    "hard_thickness": 30
+    "size": 90,
+    "depth": 20,
+    "ledge": 12,
+    "blocks": 12,
+    "min_slope": 28,
+    "talus": 18,
+    "talus_angle": 33,
+    "seed": 4
    }
   ],
-  "uplift": [
-   "uplift",
+  "erosion": [
+   "erosion",
    {
-    "rate": 120,
-    "hardness": 0.3
-   }
-  ],
-  "landscape": [
-   "landscape_erosion",
-   {
-    "age": 200000,
-    "strength": 0.5,
-    "smoothing": 0.1,
-    "talus": 40,
-    "cell": 30,
-    "edge": "outlets",
-    "detail": 0.9
-   }
-  ],
-  "scree": [
-   "thermal_erode",
-   {
-    "angle": 33,
-    "age": 1500,
-    "rate": 0.5,
-    "hard_steepen": 50,
-    "cliff": 500
+    "age": 10000,
+    "strength": 0.15,
+    "smoothing": 0,
+    "talus": 45,
+    "deposition": 0.1,
+    "detail": 0.6,
+    "hard_steepen": 45
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 3,
+    "height": 2.5,
     "octaves": 4,
-    "scale": 60,
+    "scale": 40,
     "seed": 31
    }
   ],
@@ -122,19 +159,78 @@
    {
     "biome": "red_desert",
     "snow": false,
-    "variation": 0.8
+    "variation": 0.45,
+    "rock": "biome"
+   }
+  ],
+  "bare": [
+   "slope_select",
+   {
+    "min": 12,
+    "max": 90
+   }
+  ],
+  "ribs": [
+   "ridged_noise",
+   {
+    "scale": 350,
+    "height": 7,
+    "octaves": 4,
+    "seed": 17
+   }
+  ],
+  "floor": [
+   "blend",
+   {
+    "mode": "add"
    }
   ]
  },
  "wires": [
   [
-   "cells",
+   "joints",
    0,
-   "warp",
+   "jwarp",
    0
   ],
   [
-   "warp",
+   "jwarp",
+   0,
+   "blocks",
+   0
+  ],
+  [
+   "keep",
+   0,
+   "blocks",
+   1
+  ],
+  [
+   "spjoints",
+   0,
+   "spires",
+   0
+  ],
+  [
+   "spkeep",
+   0,
+   "spires",
+   1
+  ],
+  [
+   "blocks",
+   0,
+   "remnants",
+   0
+  ],
+  [
+   "spires",
+   0,
+   "remnants",
+   1
+  ],
+  [
+   "remnants",
    0,
    "mask",
    0
@@ -152,64 +248,10 @@
    0
   ],
   [
-   "plain",
-   0,
-   "sum",
-   1
-  ],
-  [
-   "sum",
-   0,
-   "strata",
-   0
-  ],
-  [
-   "butte",
-   0,
-   "uplift",
-   0
-  ],
-  [
    "butte",
    1,
-   "uplift",
+   "erosion",
    1
-  ],
-  [
-   "sum",
-   0,
-   "landscape",
-   0
-  ],
-  [
-   "uplift",
-   0,
-   "landscape",
-   1
-  ],
-  [
-   "uplift",
-   1,
-   "landscape",
-   2
-  ],
-  [
-   "landscape",
-   0,
-   "scree",
-   0
-  ],
-  [
-   "strata",
-   0,
-   "scree",
-   1
-  ],
-  [
-   "scree",
-   0,
-   "detail",
-   0
   ],
   [
    "fine",
@@ -224,27 +266,57 @@
    0
   ],
   [
-   "landscape",
+   "erosion",
    1,
    "colour",
    1
   ],
   [
-   "scree",
-   1,
-   "colour",
-   2
+   "sum",
+   0,
+   "erosion",
+   0
   ],
   [
-   "landscape",
-   2,
+   "erosion",
+   0,
+   "crags",
+   0
+  ],
+  [
+   "crags",
+   0,
+   "detail",
+   0
+  ],
+  [
+   "detail",
+   0,
+   "bare",
+   0
+  ],
+  [
+   "bare",
+   0,
    "colour",
    3
   ],
   [
-   "butte",
-   1,
-   "strata",
+   "plain",
+   0,
+   "floor",
+   0
+  ],
+  [
+   "ribs",
+   0,
+   "floor",
+   1
+  ],
+  [
+   "floor",
+   0,
+   "sum",
    1
   ]
  ],
@@ -253,40 +325,40 @@
    "node": "butte",
    "param": "top",
    "label": "Butte height",
-   "min": 150,
+   "min": 200,
    "max": 600,
    "unit": "Metres",
-   "help": "Height of the butte tops."
+   "help": "Height of the butte tops above the desert floor."
   },
   {
-   "node": "strata",
-   "param": "thickness",
-   "label": "Rock layer thickness",
-   "min": 5,
-   "max": 80,
-   "unit": "Metres",
-   "help": "Thickness of the hard and soft rock layers."
+   "node": "butte",
+   "param": "max_face",
+   "label": "Cliff steepness",
+   "min": 55,
+   "max": 78,
+   "unit": "Degrees",
+   "help": "How sheer the caprock cliffs stand."
   },
   {
    "node": "butte",
    "param": "apron",
-   "label": "Scree slope",
+   "label": "Apron slope",
    "min": 20,
    "max": 45,
    "unit": "Degrees",
-   "help": "Angle of the scree slopes below the cliffs."
+   "help": "Angle of the shale apron below the cliffs."
   },
   {
-   "node": "landscape",
-   "param": "age",
-   "label": "Erosion age",
-   "min": 30000,
-   "max": 400000,
-   "unit": "Years",
-   "help": "How long rain and rivers have worked on the land."
+   "node": "crags",
+   "param": "depth",
+   "label": "Gully depth",
+   "min": 0,
+   "max": 40,
+   "unit": "Metres",
+   "help": "How deep the gullies cut into the cliff faces."
   },
   {
-   "node": "cells",
+   "node": "joints",
    "param": "seed",
    "label": "Pattern",
    "min": 1,
@@ -300,39 +372,34 @@
   "steps": [
    {
     "kind": "predict",
-    "prompt": "Each butte is what is left of an old plateau, kept flat by a hard caprock while its cliffs retreat. What will happen if the cliffs retreat further (Min 520 m on Height Select)?",
+    "prompt": "Each butte is what is left of an old plateau, kept flat by a hard caprock while its cliffs retreat. What will happen if the cliffs retreat further (From 760 on Height Select)?",
     "options": [
      "The buttes get taller",
      "The plain rises",
      "The buttes shrink to narrow towers and some disappear"
     ],
     "answer": 2,
-    "explain": "As its cliffs retreat, a wide mesa narrows to a butte, then a spire, then nothing. Monument Valley shows every stage.",
+    "explain": "As its cliffs retreat, a wide mesa narrows to a butte, then a spire, then nothing. Real desert valleys show every stage side by side.",
     "set": [
      "mask",
      "min",
-     520
+     760
     ]
    },
    {
     "kind": "modify",
-    "prompt": "Thicker rock layers give fewer, taller cliff bands. Set Rock layer thickness to 40 m or more.",
+    "prompt": "Hard sandstone stands in sheer walls; softer rock slumps back. Make the cliffs gentler: set the Steepest face on the Plateau node to 65° or less.",
     "hints": [
-     "Rock layer thickness is the Thickness on the Strata node."
+     "Steepest face is on the Plateau node named butte."
     ],
     "check": [
-     "strata",
-     "thickness",
-     40,
-     null
+     "butte",
+     "max_face",
+     null,
+     65
     ],
-    "solution": 45
+    "solution": 62
    }
   ]
- },
- "sun": {
-  "altitude": 22,
-  "azimuth": 250,
-  "haze": 0.7
  }
 }

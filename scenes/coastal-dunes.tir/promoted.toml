@@ -32,7 +32,7 @@ label = "Dune belt"
 min = 10.0
 max = 35.0
 unit = "Metres"
-help = "Blown dunes grow on ground up to this height above the sea."
+help = "How far inland the bare blown sand spreads: higher lets it cover more of the land."
 
 [[sliders]]
 node = 7

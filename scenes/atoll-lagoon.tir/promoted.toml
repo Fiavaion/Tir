@@ -1,5 +1,5 @@
 [[sliders]]
-node = 7
+node = 28
 param = "seed"
 label = "Pattern"
 min = 1.0
@@ -35,7 +35,7 @@ unit = "Metres"
 help = "Depth of the sea floor. Lower means the old volcano has sunk further."
 
 [[sliders]]
-node = 7
+node = 28
 param = "strength"
 label = "Reef wiggle"
 min = 0.0

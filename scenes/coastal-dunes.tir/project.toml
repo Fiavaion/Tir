@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A sandy coast: a wide beach, a hummocky grassed foredune, then a broad belt of bare blown sand whose wandering crests face inland, with small dunes on their backs and islands of scrub; behind it older grassed parabolic dunes, woods and damp hollows."
+description = "A sandy coast: a beach, a hummocky grassed foredune, grassy dunes torn by bare sandy blowouts, then a sprawling sheet of bare blown sand whose crests face inland, with islands of scrub; behind it older grassed dunes, woods and damp hollows."
 grade = "scene"
 
 [extent]

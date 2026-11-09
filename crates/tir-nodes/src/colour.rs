@@ -1046,6 +1046,27 @@ mod tests {
     }
 
     #[test]
+    fn rock_beds_fade_where_one_cell_spans_more_height_than_a_bed() {
+        // 3.125 m cells. On gentle ground the beds change from one cell to the next; on a wall
+        // where one cell spans about 18 m of height they would be sampled at random (and drawn
+        // down the wall as vertical streaks), so they are left to the viewport, which draws
+        // them per pixel.
+        let e = tir_core::Extent::square(400.0);
+        let flat = tir_core::Field::from_fn(128, 128, e, |_, _| 0.0);
+        let mut p = SurfaceColour.schema().default_params();
+        p.insert("rock".into(), en("sandstone"));
+        let m = model_for_node(&flat, &p, [None; SURFACE_MASKS]);
+        let spread = |slope: f32| {
+            let v: Vec<f32> = (0..400)
+                .map(|k| m.strata([37.0, 81.0], k as f32 * 0.5, slope))
+                .collect();
+            v.iter().fold(0.0f32, |a, b| a.max(b.abs()))
+        };
+        assert!(spread(0.05) > 0.3, "gentle {}", spread(0.05));
+        assert!(spread(1.4) < 0.02, "wall {}", spread(1.4));
+    }
+
+    #[test]
     fn dense_rainforest_shows_scars_on_steep_ground_and_none_on_flat() {
         let e = tir_core::Extent::square(1000.0);
         let soil = |h: &tir_core::Field| {
@@ -2328,16 +2349,22 @@ impl<'a> SurfaceModel<'a> {
     }
 
     /// Layered rock bands of irregular thickness (roughly 4 to 25 m), warped by slow noise so
-    /// the beds are not level: -1..1.
-    fn strata(&self, p: [f32; 2], hm: f32) -> f32 {
+    /// the beds are not level: -1..1. `slope` (radians) sets how many metres of height one
+    /// cell spans: each set of bands fades out where a band would span under about three
+    /// cells, as the viewport's bedding does per pixel. Sampled any coarser, a wall only a few
+    /// cells wide picks band values at random and the renderer draws them down the wall as
+    /// vertical streaks (a smeared, stretched texture).
+    fn strata(&self, p: [f32; 2], hm: f32, slope: f32) -> f32 {
         use crate::noise::gradient as g;
         let seed = self.seed ^ 0x57a7;
+        let step = slope.min(1.55).tan() * self.mpp;
+        let seen = |period: f32| 1.0 - smoothstep(0.1, 0.3, step / period);
         let z = hm
             + g(p[0] / 230.0, p[1] / 230.0, seed) * 14.0
             + g(p[0] / 60.0, p[1] / 60.0, seed ^ 1) * 3.0;
-        ((g(z / 22.0, 3.7, seed ^ 2) * 0.5
-            + g(z / 9.0, 9.1, seed ^ 3) * 0.3
-            + g(z / 4.0, 1.3, seed ^ 4) * 0.2)
+        ((g(z / 22.0, 3.7, seed ^ 2) * 0.5 * seen(22.0)
+            + g(z / 9.0, 9.1, seed ^ 3) * 0.3 * seen(9.0)
+            + g(z / 4.0, 1.3, seed ^ 4) * 0.2 * seen(4.0))
             * 1.6)
             .clamp(-1.0, 1.0)
     }
@@ -2367,7 +2394,7 @@ impl<'a> SurfaceModel<'a> {
         let mut c = mix3(mix3(rk.rock, rk.pale, rib * 0.45), rk.dark, gully * 0.65);
         let steep = smoothstep(0.5, 1.0, slope);
         // Beds: lighter and darker, warm and grey, of uneven thickness.
-        let band = self.strata(p, hm);
+        let band = self.strata(p, hm, slope);
         let seen = (0.4 + 0.6 * steep) * self.bedding;
         let warm = [c[0] * 1.14, c[1] * 1.02, c[2] * 0.82];
         c = mix3(c, warm, smoothstep(0.05, 0.5, band) * 0.8 * v * seen);
@@ -2817,7 +2844,7 @@ impl<'a> SurfaceModel<'a> {
         let roots = (1.0 - smoothstep(-100.0, 200.0, above)) * ROOTS_HOLD;
         let held = if self.clings {
             0.3 * smoothstep(1.0, 10.0, hollow)
-                .max(smoothstep(0.1, 0.55, self.strata(p, hm)))
+                .max(smoothstep(0.1, 0.55, self.strata(p, hm, slope)))
                 .max(0.5 * smoothstep(0.35, 0.8, fl))
                 // Planted runs down the face break the bare band into vertical streaks, so no
                 // ring of bare rock circles a tower at one slope.

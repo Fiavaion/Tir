@@ -2,7 +2,7 @@
  "name": "Atoll Lagoon",
  "description": "A coral atoll: a thin ring of low sandy land around a shallow turquoise lagoon, open ocean outside.",
  "extent": 7000,
- "output": "pass",
+ "output": "motu",
  "camera": {
   "pitch": 30,
   "yaw": 30,
@@ -19,8 +19,8 @@
    0.27,
    0.45
   ],
-  "clarity": 25,
-  "surf": 0.9
+  "clarity": 16,
+  "surf": 0.45
  },
  "nodes": {
   "base": [
@@ -43,17 +43,159 @@
     "mode": "add"
    }
   ],
+  "wobble": [
+   "fractal_noise",
+   {
+    "scale": 1500,
+    "height": 14,
+    "octaves": 4,
+    "seed": 6
+   }
+  ],
+  "ringw": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "sink": [
+   "plane",
+   {
+    "height": -2
+   }
+  ],
+  "ringw2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "edge_noise": [
+   "fractal_noise",
+   {
+    "scale": 400,
+    "height": 7,
+    "octaves": 3,
+    "seed": 19
+   }
+  ],
+  "edge": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "flat_zone": [
+   "height_select",
+   {
+    "min": -1.5,
+    "max": 9000,
+    "softness": 1.5
+   }
+  ],
+  "flat_base": [
+   "plane",
+   {
+    "height": -5.5
+   }
+  ],
+  "flat_noise": [
+   "fractal_noise",
+   {
+    "scale": 220,
+    "height": 3,
+    "octaves": 4,
+    "seed": 27
+   }
+  ],
+  "flat_top": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "reef_flat": [
+   "blend",
+   {
+    "mode": "max"
+   }
+  ],
+  "open_sea": [
+   "invert",
+   {}
+  ],
+  "deep": [
+   "plane",
+   {
+    "height": -40
+   }
+  ],
+  "front": [
+   "blend",
+   {
+    "mode": "min"
+   }
+  ],
   "lift": [
    "plane",
    {
-    "height": -16
+    "height": -14
+   }
+  ],
+  "bed": [
+   "fractal_noise",
+   {
+    "scale": 1100,
+    "height": 11,
+    "octaves": 3,
+    "seed": 9
+   }
+  ],
+  "lagoon_bed": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "knoll_base": [
+   "plane",
+   {
+    "height": -58
+   }
+  ],
+  "knoll_noise": [
+   "fractal_noise",
+   {
+    "scale": 260,
+    "height": 80,
+    "octaves": 4,
+    "seed": 12
+   }
+  ],
+  "knolls": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "knoll_tops": [
+   "clamp",
+   {
+    "min": -5000,
+    "max": -5.5
+   }
+  ],
+  "floor": [
+   "blend",
+   {
+    "mode": "max"
    }
   ],
   "lagoon": [
    "island_falloff",
    {
-    "radius": 1700,
-    "falloff": 300
+    "radius": 2000,
+    "falloff": 350
    }
   ],
   "shallows": [
@@ -70,48 +212,37 @@
     "octaves": 2
    }
   ],
-  "wobble": [
+  "lobes": [
+   "warp",
+   {
+    "strength": 230,
+    "scale": 650,
+    "octaves": 3,
+    "seed": 5
+   }
+  ],
+  "hoa_noise": [
    "fractal_noise",
    {
-    "scale": 1500,
-    "height": 14,
+    "scale": 420,
+    "height": 1,
     "octaves": 4,
-    "seed": 6
+    "seed": 23
    }
   ],
-  "sum2": [
-   "blend",
-   {
-    "mode": "add"
-   }
-  ],
-  "channel": [
-   "ridge_line",
-   {
-    "height": 100,
-    "width": 170,
-    "angle": 75,
-    "offset": 0
-   }
-  ],
-  "gap": [
+  "hoa": [
    "height_select",
    {
-    "min": 128,
+    "min": 0.58,
     "max": 9000,
-    "softness": 45
+    "softness": 0.06
    }
   ],
-  "pass_floor": [
-   "plane",
+  "motu": [
+   "clamp",
    {
-    "height": -6.5
-   }
-  ],
-  "pass": [
-   "blend",
-   {
-    "mode": "min"
+    "min": -5000,
+    "max": -2.2
    }
   ],
   "sea": [
@@ -129,54 +260,6 @@
     "variation": 1.0,
     "sea": true,
     "sea_level": 0
-   }
-  ],
-  "pass_bend": [
-   "warp",
-   {
-    "strength": 650,
-    "scale": 2200,
-    "octaves": 2,
-    "seed": 11
-   }
-  ],
-  "pass_wiggle": [
-   "warp",
-   {
-    "strength": 240,
-    "scale": 300,
-    "octaves": 3,
-    "seed": 17
-   }
-  ],
-  "pass_rough": [
-   "fractal_noise",
-   {
-    "scale": 230,
-    "height": 95,
-    "octaves": 5,
-    "seed": 23
-   }
-  ],
-  "pass_shape": [
-   "blend",
-   {
-    "mode": "add"
-   }
-  ],
-  "floor_rough": [
-   "fractal_noise",
-   {
-    "scale": 160,
-    "height": 4,
-    "octaves": 3,
-    "seed": 31
-   }
-  ],
-  "floor_sum": [
-   "blend",
-   {
-    "mode": "add"
    }
   ]
  },
@@ -196,11 +279,149 @@
   [
    "sum",
    0,
+   "ringw",
+   0
+  ],
+  [
+   "wobble",
+   0,
+   "ringw",
+   1
+  ],
+  [
+   "ringw",
+   0,
+   "ringw2",
+   0
+  ],
+  [
+   "sink",
+   0,
+   "ringw2",
+   1
+  ],
+  [
+   "ringw2",
+   0,
+   "edge",
+   0
+  ],
+  [
+   "edge_noise",
+   0,
+   "edge",
+   1
+  ],
+  [
+   "edge",
+   0,
+   "flat_zone",
+   0
+  ],
+  [
+   "flat_base",
+   0,
+   "flat_top",
+   0
+  ],
+  [
+   "flat_noise",
+   0,
+   "flat_top",
+   1
+  ],
+  [
+   "ringw2",
+   0,
+   "reef_flat",
+   0
+  ],
+  [
+   "flat_top",
+   0,
+   "reef_flat",
+   1
+  ],
+  [
+   "flat_zone",
+   0,
+   "reef_flat",
+   2
+  ],
+  [
+   "lift",
+   0,
+   "lagoon_bed",
+   0
+  ],
+  [
+   "bed",
+   0,
+   "lagoon_bed",
+   1
+  ],
+  [
+   "knoll_base",
+   0,
+   "knolls",
+   0
+  ],
+  [
+   "knoll_noise",
+   0,
+   "knolls",
+   1
+  ],
+  [
+   "knolls",
+   0,
+   "knoll_tops",
+   0
+  ],
+  [
+   "lagoon_bed",
+   0,
+   "floor",
+   0
+  ],
+  [
+   "knoll_tops",
+   0,
+   "floor",
+   1
+  ],
+  [
+   "flat_zone",
+   0,
+   "open_sea",
+   0
+  ],
+  [
+   "reef_flat",
+   0,
+   "front",
+   0
+  ],
+  [
+   "deep",
+   0,
+   "front",
+   1
+  ],
+  [
+   "open_sea",
+   0,
+   "front",
+   2
+  ],
+  [
+   "front",
+   0,
    "shallows",
    0
   ],
   [
-   "lift",
+   "floor",
    0,
    "shallows",
    1
@@ -218,88 +439,40 @@
    0
   ],
   [
-   "warp",
+   "hoa_noise",
    0,
-   "sum2",
+   "hoa",
    0
   ],
   [
-   "wobble",
+   "warp",
    0,
-   "sum2",
+   "lobes",
+   0
+  ],
+  [
+   "lobes",
+   0,
+   "motu",
+   0
+  ],
+  [
+   "hoa",
+   0,
+   "motu",
    1
   ],
   [
-   "sum2",
-   0,
-   "pass",
-   0
-  ],
-  [
-   "gap",
-   0,
-   "pass",
-   2
-  ],
-  [
-   "pass",
+   "motu",
    0,
    "sea",
    0
   ],
   [
-   "pass",
+   "motu",
    0,
    "colour",
    0
-  ],
-  [
-   "channel",
-   0,
-   "pass_bend",
-   0
-  ],
-  [
-   "pass_bend",
-   0,
-   "pass_wiggle",
-   0
-  ],
-  [
-   "pass_wiggle",
-   0,
-   "pass_shape",
-   0
-  ],
-  [
-   "pass_rough",
-   0,
-   "pass_shape",
-   1
-  ],
-  [
-   "pass_shape",
-   0,
-   "gap",
-   0
-  ],
-  [
-   "pass_floor",
-   0,
-   "floor_sum",
-   0
-  ],
-  [
-   "floor_rough",
-   0,
-   "floor_sum",
-   1
-  ],
-  [
-   "floor_sum",
-   0,
-   "pass",
-   1
   ]
  ],
  "promoted": [
