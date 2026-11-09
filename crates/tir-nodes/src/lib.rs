@@ -4,6 +4,7 @@
 
 pub mod colour;
 pub mod combine;
+pub mod crags;
 pub mod craters;
 pub mod dem;
 pub mod direction;
@@ -57,6 +58,8 @@ pub fn registry() -> Registry {
     foliage::register(&mut r);
     // Landforms erosion does not make on its own: Tower Karst, Hoodoos.
     landforms::register(&mut r);
+    // Rock detail on steep ground: gullies, ledges, crags and talus.
+    crags::register(&mut r);
     r
 }
 
@@ -324,6 +327,10 @@ mod tests {
                         ],
                     }])),
                 );
+            }
+            // Crags carve only steep ground; the test slope is gentle, so let them carve it.
+            if schema.type_id == "crags" {
+                params.insert("min_slope".into(), ParamValue::Float(5.0));
             }
             let base = bits(&imp.cook(&ctx, &inputs, &params).unwrap());
             params.insert(name, ParamValue::Int(default as i32 + 1));

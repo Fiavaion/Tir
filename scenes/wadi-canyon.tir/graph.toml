@@ -1,4 +1,4 @@
-next_id = 17
+next_id = 18
 output = 15
 
 [[nodes]]
@@ -172,6 +172,19 @@ snow = false
 variation = 0.9
 rock = "varnished"
 
+[[nodes]]
+id = 17
+type = "crags"
+pos = [1340.0, 320.0]
+
+[nodes.params]
+size = 120.0
+depth = 15.0
+ledge = 0.0
+blocks = 0.0
+talus = 15.0
+min_slope = 40.0
+
 [[wires]]
 [wires.from]
 node = 1
@@ -286,7 +299,7 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 13
+node = 17
 pin = 0
 [wires.to]
 node = 15
@@ -338,4 +351,12 @@ node = 15
 pin = 0
 [wires.to]
 node = 16
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 0
+[wires.to]
+node = 17
 pin = 0

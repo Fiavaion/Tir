@@ -199,6 +199,17 @@
     "tree_line": 1300,
     "rock": "granite"
    }
+  ],
+  "crags": [
+   "crags",
+   {
+    "size": 140.0,
+    "depth": 30.0,
+    "ledge": 0.0,
+    "blocks": 12.0,
+    "talus": 15.0,
+    "min_slope": 33.0
+   }
   ]
  },
  "wires": [
@@ -293,7 +304,7 @@
    0
   ],
   [
-   "surface",
+   "crags",
    0,
    "rivers",
    0
@@ -326,6 +337,12 @@
    "glacier",
    0,
    "crests",
+   0
+  ],
+  [
+   "surface",
+   0,
+   "crags",
    0
   ]
  ],

@@ -615,6 +615,17 @@
     "tree_line": 1200,
     "rock": "granite"
    }
+  ],
+  "crags": [
+   "crags",
+   {
+    "size": 150.0,
+    "depth": 30.0,
+    "ledge": 0.0,
+    "blocks": 10.0,
+    "talus": 12.0,
+    "min_slope": 30.0
+   }
   ]
  },
  "wires": [
@@ -709,7 +720,7 @@
    0
   ],
   [
-   "scree",
+   "crags",
    0,
    "detail",
    0
@@ -754,6 +765,12 @@
    "trough",
    0,
    "crests",
+   0
+  ],
+  [
+   "scree",
+   0,
+   "crags",
    0
   ]
  ],

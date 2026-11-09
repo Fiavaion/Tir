@@ -116,6 +116,17 @@
     "rock": "chalk",
     "beach_width": 150
    }
+  ],
+  "crags": [
+   "crags",
+   {
+    "size": 60.0,
+    "depth": 15.0,
+    "ledge": 0.0,
+    "blocks": 4.0,
+    "talus": 6.0,
+    "min_slope": 35.0
+   }
   ]
  },
  "wires": [
@@ -162,7 +173,7 @@
    0
   ],
   [
-   "erosion",
+   "crags",
    0,
    "detail",
    0
@@ -202,6 +213,12 @@
    0,
    "sum",
    2
+  ],
+  [
+   "erosion",
+   0,
+   "crags",
+   0
   ]
  ],
  "sun": {

@@ -2,6 +2,7 @@
 
 use crate::shapes::node;
 use crate::util::*;
+use rayon::prelude::*;
 use tir_core::{
     CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
     Registry, Unit, Value,
@@ -268,6 +269,44 @@ fn crest_cut(s: f32, k: f32, w: f32) -> f32 {
     -0.5 * k * w * x * u * u
 }
 
+/// The cuts `raw` (zero or negative) kept as they are on the cells marked `true`, and spread
+/// over the rest so that the cut never changes by more than `step` metres a cell (√2 `step` on
+/// a diagonal): the lowest of each fixed cut plus `step` per cell of distance, never above
+/// zero. Two chamfer sweeps, so the result is exact for that metric and deterministic.
+fn lipschitz_fade(w: u32, h: u32, raw: &[(f32, bool)], step: f32) -> Vec<f32> {
+    let (w, h) = (w as usize, h as usize);
+    let mut e: Vec<f32> = raw
+        .iter()
+        .map(|&(c, fixed)| if fixed { c.min(0.0) } else { 0.0 })
+        .collect();
+    let diag = step * std::f32::consts::SQRT_2;
+    let back = [
+        (-1i64, 0i64, step),
+        (-1, -1, diag),
+        (0, -1, step),
+        (1, -1, diag),
+    ];
+    for pass in 0..2 {
+        for k in 0..w * h {
+            let i = if pass == 0 { k } else { w * h - 1 - k };
+            if raw[i].1 {
+                continue;
+            }
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            let mut v = e[i];
+            for &(dx, dy, c) in &back {
+                let (dx, dy) = if pass == 0 { (dx, dy) } else { (-dx, -dy) };
+                let (nx, ny) = (x + dx, y + dy);
+                if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                    v = v.min(e[ny as usize * w + nx as usize] + c);
+                }
+            }
+            e[i] = v.min(0.0);
+        }
+    }
+    e
+}
+
 node!(
     CrestSharpen,
     NodeSchema::new(
@@ -329,11 +368,25 @@ node!(
         let d = ctx.metres_per_px().max(1e-3);
         let (w, h) = (b.w as i64, b.h as i64);
         let at = |x: i64, y: i64| b.get(x.clamp(0, w - 1) as u32, y.clamp(0, h - 1) as u32);
-        let cut = Field::from_fn(b.w, b.h, b.extent, |x, y| {
+        let grad_x = Field::from_fn(b.w, b.h, b.extent, |x, y| {
+            let (x, y) = (x as i64, y as i64);
+            (at(x + 1, y) - at(x - 1, y)) / (2.0 * d)
+        });
+        let grad_y = Field::from_fn(b.w, b.h, b.extent, |x, y| {
+            let (x, y) = (x as i64, y as i64);
+            (at(x, y + 1) - at(x, y - 1)) / (2.0 * d)
+        });
+        // The cut, and whether each cell lies on a rounded top within reach of its crest.
+        let raw: Vec<(f32, bool)> = (0..(b.w * b.h) as usize)
+            .into_par_iter()
+            .map(|i| {
+            let (x, y) = ((i % b.w as usize) as u32, (i / b.w as usize) as u32);
+            // Pixel centres, as `Field::sample` takes them.
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
             let (x, y) = (x as i64, y as i64);
             let c = at(x, y);
-            let gx = (at(x + 1, y) - at(x - 1, y)) / (2.0 * d);
-            let gy = (at(x, y + 1) - at(x, y - 1)) / (2.0 * d);
+            let gx = grad_x.get(x as u32, y as u32);
+            let gy = grad_y.get(x as u32, y as u32);
             let hxx = (at(x + 1, y) - 2.0 * c + at(x - 1, y)) / (d * d);
             let hyy = (at(x, y + 1) - 2.0 * c + at(x, y - 1)) / (d * d);
             let hxy = (at(x + 1, y + 1) - at(x + 1, y - 1) - at(x - 1, y + 1)
@@ -350,9 +403,33 @@ node!(
                 (0.0, 1.0)
             };
             let n = (ex * ex + ey * ey).sqrt().max(1e-12);
-            let across = ((gx * ex + gy * ey) / n).abs();
-            amount * crest_cut(across, -k1, width)
-        });
+            let (ex, ey) = (ex / n, ey / n);
+            let signed = gx * ex + gy * ey;
+            let across = signed.abs();
+            let cut = crest_cut(across, -k1, width);
+            if cut == 0.0 {
+                return (0.0, k1 < 0.0 && across < 1e-6);
+            }
+            // Only a real crest: where the rounded top this point seems to lie below is, the
+            // slope across it must have died away. A convex bend in a long flank (the land
+            // rises on beyond it) curves like a crest but has none, and cutting it laid steps
+            // along every flank, parallel to the ridges.
+            let x_px = across / -k1 / d;
+            let s = signed.signum();
+            let (cx, cy) = (px + s * ex * x_px, py + s * ey * x_px);
+            let at_crest = (grad_x.sample(cx, cy) * ex + grad_y.sample(cx, cy) * ey).abs();
+            let real = 1.0 - smoothstep(0.2, 0.5, at_crest / across.max(1e-6));
+            // A doubtful crest is not held at its own cut: the fade below decides it.
+            (amount * cut * real, real >= 0.5)
+        })
+        .collect();
+        ctx.cancel.check()?;
+        // Where the rounded top gives way to a straight flank the curvature, and with it the
+        // cut, stops within a cell or two, which left a groove beside every crest. Beyond the
+        // rounded tops the cut fades out instead, rising at most `FADE` metres per metre.
+        const FADE: f32 = 0.15;
+        let cut = lipschitz_fade(b.w, b.h, &raw, FADE * d);
+        let cut = Field::from_data(b.w, b.h, b.extent, cut).expect("same size");
         Ok(vec![height(zip(src, &cut, |v, c| v + c))])
     }
 );

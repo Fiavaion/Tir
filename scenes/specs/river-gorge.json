@@ -439,6 +439,17 @@
     "snow": false,
     "variation": 1.0
    }
+  ],
+  "crags": [
+   "crags",
+   {
+    "size": 160.0,
+    "depth": 45.0,
+    "ledge": 25.0,
+    "blocks": 10.0,
+    "talus": 0.0,
+    "min_slope": 30.0
+   }
   ]
  },
  "wires": [
@@ -527,7 +538,7 @@
    1
   ],
   [
-   "scree",
+   "crags",
    0,
    "detail",
    0
@@ -584,6 +595,12 @@
    "plain",
    0,
    "drain2",
+   0
+  ],
+  [
+   "scree",
+   0,
+   "crags",
    0
   ]
  ],

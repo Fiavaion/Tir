@@ -1,4 +1,4 @@
-next_id = 12
+next_id = 13
 output = 10
 
 [[nodes]]
@@ -118,6 +118,19 @@ biome = "tropical"
 snow = false
 variation = 1.0
 
+[[nodes]]
+id = 12
+type = "crags"
+pos = [820.0, 540.0]
+
+[nodes.params]
+size = 90.0
+depth = 25.0
+ledge = 0.0
+blocks = 8.0
+talus = 0.0
+min_slope = 26.0
+
 [[wires]]
 [wires.from]
 node = 1
@@ -176,7 +189,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 7
+node = 12
 pin = 0
 [wires.to]
 node = 9
@@ -236,4 +249,12 @@ node = 5
 pin = 0
 [wires.to]
 node = 6
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 12
 pin = 0

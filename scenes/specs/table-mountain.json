@@ -147,6 +147,17 @@
     "variation": 1.0,
     "rock": "sandstone"
    }
+  ],
+  "crags": [
+   "crags",
+   {
+    "size": 150.0,
+    "depth": 35.0,
+    "ledge": 0.0,
+    "blocks": 5.0,
+    "talus": 60.0,
+    "min_slope": 40.0
+   }
   ]
  },
  "wires": [
@@ -253,7 +264,7 @@
    1
   ],
   [
-   "scree",
+   "crags",
    0,
    "detail",
    0
@@ -287,6 +298,12 @@
    2,
    "colour",
    3
+  ],
+  [
+   "scree",
+   0,
+   "crags",
+   0
   ]
  ],
  "promoted": [
