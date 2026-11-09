@@ -12,13 +12,16 @@
   "star": [
    "dunes",
    {
-    "wavelength": 2500,
-    "height": 300,
+    "wavelength": 1500,
+    "height": 240,
     "direction": 0,
     "wind_spread": 30,
     "form": "star",
     "seed": 6,
-    "variation": 0.5
+    "variation": 0.6,
+    "arm_length": 650,
+    "small_height": 14,
+    "small_spacing": 260
    }
   ],
   "lowland": [
@@ -32,8 +35,8 @@
   "small": [
    "dunes",
    {
-    "wavelength": 200,
-    "height": 13,
+    "wavelength": 320,
+    "height": 6,
     "direction": 120,
     "wind_spread": 35,
     "form": "transverse",
@@ -78,7 +81,7 @@
    "height_select",
    {
     "min": -1000,
-    "max": 6,
+    "max": 4,
     "softness": 3
    }
   ],
@@ -94,7 +97,7 @@
   "panSpots": [
    "height_select",
    {
-    "min": 0.47,
+    "min": 0.62,
     "max": 10,
     "softness": 0.06
    }
@@ -306,10 +309,19 @@
    "node": "star",
    "param": "wavelength",
    "label": "Dune spacing",
-   "min": 800,
+   "min": 600,
    "max": 3500,
    "unit": "Metres",
    "help": "Distance between the star dunes."
+  },
+  {
+   "node": "star",
+   "param": "arm_length",
+   "label": "Arm length",
+   "min": 100,
+   "max": 2000,
+   "unit": "Metres",
+   "help": "How far the arms reach out from each peak; shorter arms make compact pyramids."
   },
   {
    "node": "small",
@@ -371,6 +383,20 @@
      null
     ],
     "solution": 380
+   },
+   {
+    "kind": "modify",
+    "prompt": "Where one wind is much stronger than the others, a star dune's arms stay short and the dune is mostly a pyramid. Make the Arm length 350 m or less.",
+    "hints": [
+     "Arm length is on the first Dunes node."
+    ],
+    "check": [
+     "star",
+     "arm_length",
+     null,
+     350
+    ],
+    "solution": 300
    }
   ]
  }

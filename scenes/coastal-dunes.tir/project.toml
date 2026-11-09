@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A sandy coast: a wide beach, a continuous foredune with a bare seaward face, a zone of bare blown sand and blowouts behind it, then long parabolic dunes nested inland, their grassy arms trailing back towards the sea, fewer and more grassed over further inland, with damp hollows between."
+description = "A sandy coast: a wide beach, a hummocky grassed foredune, then a broad belt of bare blown sand whose wandering crests face inland, with small dunes on their backs and islands of scrub; behind it older grassed parabolic dunes, woods and damp hollows."
 grade = "scene"
 
 [extent]
@@ -20,7 +20,7 @@ yaw = 90.0
 pitch = 22.0
 distance = 0.72
 sun_altitude = 20.0
-sun_azimuth = 330.0
+sun_azimuth = 245.0
 haze = 0.7
 water_colour = [0.08, 0.26, 0.3]
 water_clarity = 5.0
