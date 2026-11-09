@@ -76,7 +76,8 @@ snow = false
 variation = 1.4
 sea = true
 sea_level = 3
-beach_width = 20
+beach_width = 6
+fields = false
 
 [[nodes]]
 id = 8
@@ -101,11 +102,11 @@ pos = [820.0, 100.0]
 
 [nodes.params]
 lobe = 2800
-spacing = 280
+spacing = 230
 sea_level = 3
 split_angle = 45
 width = 110
-depth = 3
+depth = 5
 top = 1.0
 min_area = 2
 
