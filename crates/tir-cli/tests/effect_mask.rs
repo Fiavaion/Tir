@@ -119,8 +119,10 @@ fn the_effect_mask_is_on_the_land_changing_nodes_and_comes_last() {
     );
 }
 
-/// Every shipped Scene and Recipe cooks to the same bytes, under the same cache keys, as
-/// with nodes that have no Effect mask at all.
+/// Every shipped Scene and Recipe that leaves its Effect masks unwired cooks to the same bytes,
+/// under the same cache keys, as with nodes that have no Effect mask at all. A graph that wires
+/// one on purpose (Shield Volcano Coast's summit) cannot be loaded without the pin, so it is
+/// left out here; the wired mask is covered by the blend tests below.
 #[test]
 fn unwired_effect_masks_leave_every_shipped_graph_byte_identical() {
     let with = Engine::new(tir_nodes::shared_registry());
@@ -137,7 +139,14 @@ fn unwired_effect_masks_leave_every_shipped_graph_byte_identical() {
         let p = tir_learn::build_recipe(r.slug, &dir.path().join("p.tir")).unwrap();
         builds.push((format!("recipe:{}", r.slug), p, dir));
     }
-    for (name, p, _dir) in &builds {
+    let reg = tir_nodes::registry();
+    let wires_a_mask = |g: &Graph| {
+        g.wires.iter().any(|w| {
+            reg.schema(&g.nodes[&w.to.node].type_id)
+                .is_some_and(|s| s.effect_mask_pin() == Some(w.to.pin as usize))
+        })
+    };
+    for (name, p, _dir) in builds.iter().filter(|(_, p, _)| !wires_a_mask(&p.graph)) {
         let out = p.graph.result_node().unwrap();
         let t = CookTarget::square(64, p.meta.extent);
         assert_eq!(
