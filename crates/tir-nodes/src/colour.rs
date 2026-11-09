@@ -1017,6 +1017,50 @@ mod tests {
     }
 
     #[test]
+    fn rock_faces_vary_in_beds_and_stains_and_the_variation_setting_scales_it() {
+        // A 62° limestone wall rising 600 m: many beds, streaks and blotches across it.
+        let e = tir_core::Extent::square(400.0);
+        let wall = tir_core::Field::from_fn(128, 128, e, |_, y| 1000.0 + y as f32 * 6.0);
+        let spread = |variation: f32| {
+            let (c, _) = paint_with(
+                &wall,
+                &[
+                    ("biome", en("alpine")),
+                    ("rock", en("limestone")),
+                    ("variation", tir_core::ParamValue::Float(variation)),
+                ],
+                [None; SURFACE_MASKS],
+            );
+            // The middle of the wall: its edges and its clamped gradient are not rock beds.
+            let l: Vec<f32> = (32..96usize)
+                .flat_map(|y| (32..96usize).map(move |x| (x, y)))
+                .map(|(x, y)| luma(c.data[y * 128 + x]))
+                .collect();
+            let mean = l.iter().sum::<f32>() / l.len() as f32;
+            let var = l.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / l.len() as f32;
+            var.sqrt() / mean
+        };
+        let (flat, rich) = (spread(0.0), spread(1.0));
+        assert!(rich > 0.1, "rock tone varies by {rich}");
+        assert!(rich > flat * 1.5, "variation 1 {rich} against 0 {flat}");
+    }
+
+    #[test]
+    fn dense_rainforest_shows_scars_on_steep_ground_and_none_on_flat() {
+        let e = tir_core::Extent::square(1000.0);
+        let soil = |h: &tir_core::Field| {
+            let (_, l) = paint_with(h, &[("biome", en("tropical"))], [None; SURFACE_MASKS]);
+            l[layer("Soil")].iter().map(|&v| f32::from(v)).sum::<f32>()
+                / (255.0 * l[0].len() as f32)
+        };
+        let rise = 40f32.to_radians().tan() * 1000.0 / 128.0;
+        let steep = tir_core::Field::from_fn(128, 128, e, move |x, _| 200.0 + x as f32 * rise);
+        let flat = tir_core::Field::from_fn(128, 128, e, |_, _| 200.0);
+        assert!(soil(&steep) > 0.02, "steep scars {}", soil(&steep));
+        assert!(soil(&flat) < 0.005, "flat soil {}", soil(&flat));
+    }
+
+    #[test]
     fn field_parcels_leave_no_slivers_at_farm_block_borders() {
         // Every parcel wholly inside a 5 km square, sampled every 8 m, is at least about 60 m
         // across somewhere: its deepest point lies 25 m or more from its edge.
@@ -1087,6 +1131,12 @@ struct Palette {
     /// (duller, browner).
     sand_crest: [f32; 3],
     sand_trough: [f32; 3],
+    /// How much moss and lichen tint shaded, damp rock (0 none, 1 rainforest).
+    moss: f32,
+    /// Lava flows: lobes of lighter, weathered flow running down the fall line (0 none, 1 full).
+    lava: f32,
+    /// Desert ground: stony pavement and drifting tone instead of one colour.
+    arid: bool,
 }
 
 /// Bare rock, its gullies (dark), its ribs (pale) and its scree, linear.
@@ -1249,7 +1299,7 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
                 [0.23, 0.35, 0.13],
                 [0.36, 0.39, 0.19],
                 0.3,
-                [0.44, 0.44, 0.26],
+                [0.36, 0.42, 0.22],
                 [0.46, 0.43, 0.38],
             ),
             grey,
@@ -1298,8 +1348,8 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
                 [0.19, 0.31, 0.11],
                 [0.27, 0.30, 0.15],
                 0.3,
-                [0.27, 0.22, 0.16],
-                [0.22, 0.18, 0.15],
+                [0.22, 0.21, 0.14],
+                [0.15, 0.13, 0.12],
             ),
             RockColours::srgb(
                 [0.14, 0.12, 0.11],
@@ -1546,6 +1596,14 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
             mix3(sand_shade, [0.55, 0.47, 0.40], 0.3),
             sand_hue_deg,
         )),
+        moss: match name {
+            "tropical" => 0.9,
+            "temperate" | "" | "moorland" | "wetland" | "coastal" | "tundra" => 0.6,
+            "alpine" | "volcanic" => 0.5,
+            _ => 0.0,
+        },
+        lava: f32::from(name == "volcanic"),
+        arid: matches!(name, "desert" | "red_desert"),
     }
 }
 
@@ -1651,6 +1709,25 @@ struct Parcel {
 const FIELD_SLOPE: f32 = 0.14;
 /// Radius (m) of the neighbourhood that tells a valley floor from a ridge, for fields.
 const VALLEY_M: f32 = 700.0;
+
+/// How the ground lies at a point, for colouring what stands on it: the shaded (north) side,
+/// crests and hollows (each 0..1).
+#[derive(Clone, Copy)]
+struct Land {
+    shaded: f32,
+    crest: f32,
+    gully: f32,
+}
+
+/// Level ground with no aspect, for places that colour a canopy without the ground's shape.
+const FLAT_LAND: Land = Land {
+    shaded: 0.0,
+    crest: 0.0,
+    gully: 0.0,
+};
+
+/// Moss and lichen on damp rock (sRGB).
+const MOSS_SRGB: [f32; 3] = [0.27, 0.33, 0.15];
 
 /// What the surface model does at a pixel: pull the surface `t` of the way towards a layer's
 /// colour, or shade it. The colour brush mixes colours; the weight brush tracks how much of
@@ -1759,6 +1836,11 @@ struct SurfaceModel<'a> {
     seed: u32,
     variation: f32,
     sea_level_m: Option<f32>,
+    /// Plants cling to steep walls (the Steepest plants setting is on).
+    clings: bool,
+    /// How strongly rock shows beds (1 sedimentary and flow rock, 0 granite and other
+    /// crystalline rock).
+    bedding: f32,
 }
 
 impl<'a> SurfaceModel<'a> {
@@ -1870,6 +1952,15 @@ impl<'a> SurfaceModel<'a> {
             seed,
             variation,
             sea_level_m,
+            clings: look.plant_slope_deg > 0.0,
+            bedding: match look.rock {
+                "limestone" | "chalk" | "sandstone" | "basalt" | "varnished" => 1.0,
+                "granite" => 0.0,
+                _ => match biome {
+                    "desert" | "red_desert" | "volcanic" => 0.8,
+                    _ => 0.0,
+                },
+            },
         }
     }
 
@@ -2113,24 +2204,154 @@ impl<'a> SurfaceModel<'a> {
         f32::from(ms < FIELD_SLOPE - 0.02 && mh < farm_top && mfl < 0.45 && above_sea && !crest)
     }
 
-    /// The canopy colour at a point: conifers near the tree line, broadleaf lower, with crowns
-    /// and clumps of crowns in and out of shadow.
-    fn canopy(&self, p: [f32; 2], above: f32) -> [f32; 3] {
+    /// The canopy colour at a point: conifers near the tree line, broadleaf lower, in patches of
+    /// species of different hue (yellower, bluer), with crowns and clumps of crowns in and out
+    /// of shadow, the odd gap where a tree has fallen, darker on the shaded side and in
+    /// gullies and lighter on crests.
+    fn canopy(&self, p: [f32; 2], above: f32, land: Land) -> [f32; 3] {
+        use crate::noise::gradient as g;
         let seed = self.seed ^ 0xca70;
         let pal = &self.pal;
-        let crowns = crate::noise::gradient(p[0] / 11.0, p[1] / 11.0, seed) * 0.5 + 0.5;
-        let clumps = crate::noise::gradient(p[0] / 60.0, p[1] / 60.0, seed ^ 0x1) * 0.5 + 0.5;
-        let stands = crate::noise::gradient(p[0] / 400.0, p[1] / 400.0, seed ^ 0x2) * 0.5 + 0.5;
+        let v = self.variation.min(1.5);
+        let crown_m = 11.0f32.max(2.2 * self.mpp);
+        let crowns = g(p[0] / crown_m, p[1] / crown_m, seed) * 0.5 + 0.5;
+        let small = g(p[0] / (crown_m * 0.5), p[1] / (crown_m * 0.5), seed ^ 0x5) * 0.5 + 0.5;
+        let clumps = g(p[0] / 60.0, p[1] / 60.0, seed ^ 0x1) * 0.5 + 0.5;
+        let stands = g(p[0] / 400.0, p[1] / 400.0, seed ^ 0x2) * 0.5 + 0.5;
         let conifer = smoothstep(-800.0, -200.0, above).max(smoothstep(0.65, 0.8, stands) * 0.6);
-        let base = mix3(pal.forest, pal.conifer, conifer);
+        let mut base = mix3(pal.forest, pal.conifer, conifer);
+        // Species patches: a yellower broadleaf or regrowth, a bluer-green stand.
+        let yellow = smoothstep(0.0, 0.5, g(p[0] / 170.0, p[1] / 170.0, seed ^ 0x3));
+        let blue = smoothstep(0.05, 0.55, g(p[0] / 300.0, p[1] / 300.0, seed ^ 0x4));
+        base = mix3(
+            base,
+            [base[0] * 1.9, base[1] * 1.25, base[2] * 0.6],
+            yellow * 0.85 * v.min(1.2),
+        );
+        base = mix3(
+            base,
+            [base[0] * 0.6, base[1] * 0.95, base[2] * 1.7],
+            blue * 0.7 * v.min(1.2),
+        );
+        // Whole stands are lighter or darker than their neighbours.
+        base = scale3(
+            base,
+            1.0 + 0.3 * g(p[0] / 260.0, p[1] / 260.0, seed ^ 0x7) * v.min(1.2),
+        );
         // Crowns in each other's shadow, kept light: the renderer shades the canopy again,
         // and a stand already in a valley's shadow must still read green, not black.
         let shadow = (crowns * 0.55 + clumps * 0.45 - 0.3).clamp(0.0, 1.0);
-        mix3(
-            base,
+        let mut c = mix3(base, pal.forest_dark, shadow * 0.4 * v);
+        // Crown texture: bright rounded tops against dark gaps between them.
+        let tex = crowns * 0.5 + small * 0.3 + clumps * 0.2 - 0.5;
+        c = scale3(c, 1.0 + tex * 0.9 * v);
+        // Gaps: a fallen tree opens a patch of low, light regrowth.
+        let gap = smoothstep(
+            0.72,
+            0.86,
+            g(p[0] / 27.0, p[1] / 27.0, seed ^ 0x6) * 0.5 + 0.5,
+        );
+        c = mix3(c, scale3(pal.lush, 1.5), gap * 0.4 * v);
+        // The shaded side and the gullies are darker, crests lighter.
+        c = mix3(
+            c,
             pal.forest_dark,
-            shadow * 0.4 * self.variation.min(1.5),
-        )
+            (land.shaded * 0.3 + land.gully * 0.3).min(0.5) * v,
+        );
+        scale3(c, 1.0 + 0.2 * land.crest * v)
+    }
+
+    /// Layered rock bands of irregular thickness (roughly 4 to 25 m), warped by slow noise so
+    /// the beds are not level: -1..1.
+    fn strata(&self, p: [f32; 2], hm: f32) -> f32 {
+        use crate::noise::gradient as g;
+        let seed = self.seed ^ 0x57a7;
+        let z = hm
+            + g(p[0] / 230.0, p[1] / 230.0, seed) * 14.0
+            + g(p[0] / 60.0, p[1] / 60.0, seed ^ 1) * 3.0;
+        ((g(z / 22.0, 3.7, seed ^ 2) * 0.5
+            + g(z / 9.0, 9.1, seed ^ 3) * 0.3
+            + g(z / 4.0, 1.3, seed ^ 4) * 0.2)
+            * 1.6)
+            .clamp(-1.0, 1.0)
+    }
+
+    /// Bare rock at a point: beds of different tone and warmth, crags at several scales,
+    /// dark water and varnish streaks down steep faces, lighter fresh rock on the steepest
+    /// faces and darker weathered rock on the ledges, moss and lichen on the shaded, damp
+    /// faces, pale ribs and dark gullies. `fall` is (along, across) the fall line.
+    #[allow(clippy::too_many_arguments)]
+    fn rock_colour(
+        &self,
+        p: [f32; 2],
+        hm: f32,
+        slope: f32,
+        grad: [f32; 2],
+        hollow: f32,
+        fl: f32,
+        fall: [f32; 2],
+    ) -> [f32; 3] {
+        use crate::noise::gradient as g;
+        let (pal, v) = (&self.pal, self.variation.min(1.5));
+        let rk = &pal.rock;
+        let seed = self.seed ^ 0x40c;
+        let [along, across] = fall;
+        let rib = smoothstep(2.0, 14.0, -hollow);
+        let gully = smoothstep(2.0, 14.0, hollow).max(smoothstep(0.35, 0.8, fl));
+        let mut c = mix3(mix3(rk.rock, rk.pale, rib * 0.45), rk.dark, gully * 0.65);
+        let steep = smoothstep(0.5, 1.0, slope);
+        // Beds: lighter and darker, warm and grey, of uneven thickness.
+        let band = self.strata(p, hm);
+        let seen = (0.4 + 0.6 * steep) * self.bedding;
+        let warm = [c[0] * 1.14, c[1] * 1.02, c[2] * 0.82];
+        c = mix3(c, warm, smoothstep(0.05, 0.5, band) * 0.8 * v * seen);
+        c = scale3(c, 1.0 + 0.3 * band * v * seen);
+        // Crags and blotches at three scales.
+        let crag = g(p[0] / 55.0, p[1] / 55.0, seed) * 0.5
+            + g(p[0] / 17.0, p[1] / 17.0, seed ^ 1) * 0.3
+            + g(p[0] / 5.5, p[1] / 5.5, seed ^ 2) * 0.2;
+        c = scale3(c, 1.0 + 0.18 * crag * v);
+        // Streaks run down the fall line: noise stretched along the gradient.
+        let streak = g(across / 8.0, along / 90.0, self.seed ^ 0x57) * 0.5 + 0.5;
+        c = scale3(c, 1.0 + (streak - 0.5) * 0.35 * v.min(1.0));
+        // Water and varnish stains: narrow dark runs down steep faces.
+        let run = g(across / 4.5, along / 160.0, self.seed ^ 0x5a1) * 0.5 + 0.5;
+        let stain = smoothstep(0.55, 0.8, run) * smoothstep(0.5, 1.0, slope);
+        c = mix3(c, scale3(rk.dark, 0.85), stain * 0.7 * v);
+        // Fresh pale rock where it is steepest, weathered dark rock on the ledges.
+        let fresh = smoothstep(0.9, 1.3, slope);
+        c = mix3(c, rk.pale, fresh * 0.2 * v.min(1.0));
+        c = mix3(
+            c,
+            rk.dark,
+            (1.0 - smoothstep(0.6, 1.0, slope)) * 0.2 * v.min(1.0),
+        );
+        // Moss and lichen gather on the shaded and the damp faces, not on fresh rock.
+        if pal.moss > 0.0 {
+            let shaded = smoothstep(0.0, 0.3, grad[1]);
+            let damp = (smoothstep(0.0, 12.0, hollow) * 0.6 + fl).min(1.0);
+            let blot = g(p[0] / 24.0, p[1] / 24.0, seed ^ 0x3055) * 0.6
+                + g(p[0] / 6.5, p[1] / 6.5, seed ^ 0x3056) * 0.4;
+            let moss = smoothstep(0.15, 0.6, blot + 0.45 * shaded + 0.4 * damp - 0.15)
+                * pal.moss
+                * (1.0 - 0.7 * fresh);
+            c = mix3(c, lin(MOSS_SRGB), moss * 0.55 * v.min(1.0));
+        }
+        c
+    }
+
+    /// Scree and talus: a little lighter and greyer than the rock it falls from, lighter again
+    /// at the feet of walls, and speckled.
+    fn scree_colour(&self, p: [f32; 2], hollow: f32, fl: f32) -> [f32; 3] {
+        let (rk, v) = (&self.pal.rock, self.variation.min(1.5));
+        let rib = smoothstep(2.0, 14.0, -hollow);
+        let gully = smoothstep(2.0, 14.0, hollow).max(smoothstep(0.35, 0.8, fl));
+        let c = mix3(mix3(rk.scree, rk.pale, rib * 0.3), rk.dark, gully * 0.2);
+        let l = lum3(c) * 1.1;
+        let c = mix3(c, [l, l, l], 0.2);
+        let foot = smoothstep(0.0, 10.0, hollow);
+        let speck = crate::noise::gradient(p[0] / 4.5, p[1] / 4.5, self.seed ^ 0x5c1);
+        scale3(c, 1.0 + 0.1 * foot + 0.14 * speck * v)
     }
 
     /// One pixel, in painting order. `b` starts at the ground (Grass) colour.
@@ -2143,6 +2364,11 @@ impl<'a> SurfaceModel<'a> {
         let slope = height.slope_deg(x, y).to_radians();
         let grad = self.gradient(x, y);
         let hollow = self.hollow.get(x, y);
+        // Coordinates along and across the fall line.
+        let gl = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt().max(1e-6);
+        let (dx, dy) = (grad[0] / gl, grad[1] / gl);
+        let along = p[0] * dx + p[1] * dy;
+        let across = -p[0] * dy + p[1] * dx;
         let n1 = (crate::noise::gradient(p[0] * 0.004, p[1] * 0.004, seed) * 0.6
             + crate::noise::gradient(p[0] * 0.02, p[1] * 0.02, seed ^ 0x9e37) * 0.4)
             * 0.5
@@ -2190,7 +2416,23 @@ impl<'a> SurfaceModel<'a> {
             // changing at every scale (patches of tens of metres, mottle of a few).
             let grey = lum3(pal.ground);
             let olive = mix3([grey, grey, grey], pal.patch, 0.45);
-            b.mix(GRASS, olive, 0.3);
+            b.mix(GRASS, olive, 0.4);
+            // Dry, yellowish straw on sunny (south-facing) convex ground; the hollows keep
+            // their lush colour.
+            let sunny = smoothstep(0.0, 0.2, -grad[1])
+                * (0.4 + 0.6 * smoothstep(0.0, 8.0, -hollow))
+                * (1.0 - smoothstep(0.35, 0.6, slope));
+            let straw = mix3(pal.patch, lin([0.60, 0.54, 0.32]), 0.45);
+            b.mix(GRASS, straw, sunny * 0.45 * v1);
+            // Broad drift between drier straw-olive and lusher green, at two scales.
+            let hue = crate::noise::gradient(p[0] / 520.0, p[1] / 520.0, seed ^ 0x90) * 0.6
+                + crate::noise::gradient(p[0] / 150.0, p[1] / 150.0, seed ^ 0x91) * 0.4;
+            b.mix(
+                GRASS,
+                straw,
+                smoothstep(0.05, 0.45, hue) * 0.5 * v1 * (1.0 - 0.5 * wet),
+            );
+            b.mix(GRASS, pal.lush, smoothstep(0.05, 0.45, -hue) * 0.35 * v1);
             // Meadow and pasture differ field to field: lighter and darker tones at two scales.
             let tone = crate::noise::gradient(p[0] / 230.0, p[1] / 230.0, seed ^ 0x7f) * 0.6
                 + crate::noise::gradient(p[0] / 75.0, p[1] / 75.0, seed ^ 0x80) * 0.4;
@@ -2199,6 +2441,21 @@ impl<'a> SurfaceModel<'a> {
                 + crate::noise::gradient(p[0] / 11.0, p[1] / 11.0, seed ^ 0x7e) * 0.5;
             b.shade(1.0 + 0.1 * mott * v1);
         }
+        if pal.arid {
+            // Desert ground drifts between darker, browner stony pavement and paler sand at
+            // several scales, flecked with gravel.
+            let drift = crate::noise::gradient(p[0] / 600.0, p[1] / 600.0, seed ^ 0xa1) * 0.5
+                + crate::noise::gradient(p[0] / 160.0, p[1] / 160.0, seed ^ 0xa2) * 0.35
+                + crate::noise::gradient(p[0] / 35.0, p[1] / 35.0, seed ^ 0xa3) * 0.15;
+            b.mix(GRASS, pal.bare, smoothstep(0.0, 0.4, drift) * 0.55 * v1);
+            b.mix(
+                GRASS,
+                lin([0.86, 0.72, 0.52]),
+                smoothstep(0.0, 0.4, -drift) * 0.4 * v1,
+            );
+            let fleck = crate::noise::gradient(p[0] / 5.0, p[1] / 5.0, seed ^ 0xa4);
+            b.shade(1.0 + 0.1 * fleck * v1);
+        }
         b.mix(SOIL, pal.upland, smoothstep(3.0, 15.0, -hollow) * 0.35);
         b.mix(GRASS, pal.upland, smoothstep(-60.0, 250.0, above));
         b.mix(
@@ -2206,6 +2463,23 @@ impl<'a> SurfaceModel<'a> {
             pal.bare,
             smoothstep(350.0, 900.0, above + (n1 - 0.5) * 300.0 * variation),
         );
+        // Meadow above the tree line is not one colour: drier brown, lush green and stony
+        // patches at several scales.
+        let grassy = smoothstep(-60.0, 250.0, above)
+            * (1.0 - smoothstep(350.0, 900.0, above + (n1 - 0.5) * 300.0 * variation));
+        if grassy > 0.0 {
+            let blot = crate::noise::gradient(p[0] / 130.0, p[1] / 130.0, seed ^ 0x8a) * 0.6
+                + crate::noise::gradient(p[0] / 37.0, p[1] / 37.0, seed ^ 0x8b) * 0.4;
+            let dry = mix3(pal.upland, lin([0.34, 0.30, 0.22]), 0.5);
+            b.mix(GRASS, dry, grassy * smoothstep(0.0, 0.4, blot) * 0.65 * v1);
+            b.mix(
+                GRASS,
+                pal.lush,
+                grassy * smoothstep(0.1, 0.45, -blot) * 0.45 * v1,
+            );
+            let mott = crate::noise::gradient(p[0] / 11.0, p[1] / 11.0, seed ^ 0x8c);
+            b.shade(1.0 + grassy * 0.14 * (blot * 0.6 + mott * 0.4) * v1);
+        }
         let flat = 1.0 - smoothstep(0.25, 0.5, slope);
         let damp = (smoothstep(0.2, 0.55, fl) + smoothstep(3.0, 15.0, hollow) * 0.5).min(1.0);
         b.mix(GRASS, pal.lush, damp * flat * 0.7);
@@ -2236,7 +2510,8 @@ impl<'a> SurfaceModel<'a> {
                 // Small woods among fields are seen from above as sunlit crowns, a little
                 // lighter than a forest's mass, so they sit in the patchwork instead of
                 // reading as holes.
-                let wood = |amount: f32| mix3(self.canopy(p, above), lin(CROPS[1].0), amount);
+                let wood =
+                    |amount: f32| mix3(self.canopy(p, above, FLAT_LAND), lin(CROPS[1].0), amount);
                 let crop = match parcel.crop {
                     None => wood(WOODLAND_LIFT),
                     Some(n) => {
@@ -2327,53 +2602,107 @@ impl<'a> SurfaceModel<'a> {
                 * 0.5
                 + 0.5;
             let bar = 1.0 - present * 1.1;
-            let trees = smoothstep(bar - 0.06, bar + 0.06, crown);
+            let trees = smoothstep(bar - 0.1, bar + 0.1, crown);
             let below = 1.0 - smoothstep(-220.0, 0.0, above);
             let gentle = 1.0 - smoothstep(pal.forest_slope - 0.06, pal.forest_slope + 0.08, slope);
             let channel = smoothstep(0.6, 0.9, fl);
             let f = trees * below * gentle * (1.0 - farmed) * (1.0 - channel);
             if f > 0.0 {
-                b.mix(GRASS, self.canopy(p, above), f);
+                let land = Land {
+                    shaded,
+                    crest: smoothstep(2.0, 12.0, -hollow),
+                    gully: smoothstep(2.0, 12.0, hollow),
+                };
+                b.mix(GRASS, self.canopy(p, above, land), f);
+            }
+        }
+
+        // Dense rainforest on steep ground is not unbroken: landslide scars of bare brown earth
+        // run down the fall line and crags of rock stand through the canopy.
+        if pal.forest_cover >= 0.9 && !self.clings {
+            let steep = smoothstep(0.45, 0.8, slope);
+            if steep > 0.0 {
+                let s_n =
+                    crate::noise::gradient(across / 30.0, along / 120.0, seed ^ 0x5ca) * 0.5 + 0.5;
+                let scar = smoothstep(0.62, 0.76, s_n) * steep;
+                let earth = mix3(pal.bare, pal.rock.rock, 0.3);
+                let tone =
+                    1.0 + 0.25 * crate::noise::gradient(p[0] / 9.0, p[1] / 9.0, seed ^ 0x5cb);
+                b.mix(SOIL, scale3(earth, tone), scar * 0.8 * v1);
+                let c_n =
+                    crate::noise::gradient(p[0] / 55.0, p[1] / 55.0, seed ^ 0x0c1) * 0.5 + 0.5;
+                let crag = smoothstep(0.72, 0.84, c_n) * steep;
+                if crag > 0.0 {
+                    let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, [along, across]);
+                    b.mix(ROCK, rock, crag * 0.8 * v1);
+                }
             }
         }
 
         // Scree, then bare rock: steeper below the tree line, where roots hold the soil.
+        // Where plants cling to near-vertical walls they hold the ledges (horizontal beds that
+        // stand back) and the gullies, so bare faces are the convex, steepest parts and the
+        // foot of a wall (concave) stays planted.
         let roots = (1.0 - smoothstep(-100.0, 200.0, above)) * ROOTS_HOLD;
-        let rk = &pal.rock;
-        let rib = smoothstep(2.0, 14.0, -hollow);
-        let gully = smoothstep(2.0, 14.0, hollow).max(smoothstep(0.35, 0.8, fl));
-        let scree = mix3(mix3(rk.scree, rk.pale, rib * 0.3), rk.dark, gully * 0.2);
+        let held = if self.clings {
+            0.3 * smoothstep(1.0, 10.0, hollow)
+                .max(smoothstep(0.1, 0.55, self.strata(p, hm)))
+                .max(0.5 * smoothstep(0.35, 0.8, fl))
+                // Planted runs down the face break the bare band into vertical streaks, so no
+                // ring of bare rock circles a tower at one slope.
+                .max(
+                    0.9 * (1.0
+                        - smoothstep(
+                            0.35,
+                            0.6,
+                            crate::noise::gradient(across / 14.0, along / 80.0, seed ^ 0xc1) * 0.5
+                                + 0.5,
+                        )),
+                )
+        } else {
+            0.0
+        };
+        let bare_slope = slope - held;
         b.mix(
             SCREE,
-            scree,
+            self.scree_colour(p, hollow, fl),
             smoothstep(
                 pal.scree_at + roots,
                 pal.scree_at + roots + 0.2,
-                slope + (n1 - 0.5) * 0.15 * variation,
-            ),
+                bare_slope + (n1 - 0.5) * 0.15 * variation,
+            ) * if self.clings { 0.3 } else { 1.0 },
         );
-        // Streaks run down the fall line: noise stretched along the gradient.
-        let gl = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt().max(1e-6);
-        let (dx, dy) = (grad[0] / gl, grad[1] / gl);
-        let along = p[0] * dx + p[1] * dy;
-        let across = -p[0] * dy + p[1] * dx;
-        let streak = crate::noise::gradient(across / 8.0, along / 90.0, seed ^ 0x57) * 0.5 + 0.5;
-        let rock = mix3(mix3(rk.rock, rk.pale, rib * 0.45), rk.dark, gully * 0.65);
-        let rock = scale3(rock, 1.0 + (streak - 0.5) * 0.35 * v1);
+        let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, [along, across]);
         b.mix(
             ROCK,
             rock,
             smoothstep(
                 pal.rock_at + roots,
                 pal.rock_at + roots + 0.22,
-                slope + ((n1 - 0.5) * 0.25 + (fine - 0.5) * 0.12) * variation,
+                bare_slope + ((n1 - 0.5) * 0.25 + (fine - 0.5) * 0.12) * variation,
             ) + wr * 0.5,
         );
         b.mix(
             ROCK,
-            rk.dark,
-            smoothstep(pal.dark_at, pal.dark_at + 0.35, slope) * 0.35,
+            pal.rock.dark,
+            smoothstep(pal.dark_at, pal.dark_at + 0.35, slope) * 0.15,
         );
+
+        // Lava flows: lobes of lighter, weathered flow run down the fall line over the upper
+        // slopes, the old ground and its plants showing between them.
+        if pal.lava > 0.0 {
+            let lobes = smoothstep(
+                0.44,
+                0.62,
+                crate::noise::gradient(across / 70.0, along / 500.0, seed ^ 0x1a7) * 0.5
+                    + 0.5
+                    + 0.12 * crate::noise::gradient(p[0] / 60.0, p[1] / 60.0, seed ^ 0x1a8),
+            );
+            let high = 0.25 + 0.75 * smoothstep(-900.0, -100.0, above);
+            let tone = 1.0 + 0.2 * crate::noise::gradient(p[0] / 14.0, p[1] / 14.0, seed ^ 0x1a9);
+            let flow_rock = scale3(mix3(pal.rock.rock, pal.rock.pale, 0.85), tone);
+            b.mix(ROCK, flow_rock, lobes * high * 0.8 * v1 * pal.lava);
+        }
 
         // Channels are darker and wetter.
         b.mix(RIVERBED, pal.wet, smoothstep(0.55, 1.0, fl) * 0.6);
@@ -2381,7 +2710,7 @@ impl<'a> SurfaceModel<'a> {
             // Close to and above the line the ground between the snow is stony, not meadow.
             b.mix(
                 SCREE,
-                rk.scree,
+                pal.rock.scree,
                 smoothstep(self.snow_line - 300.0, self.snow_line - 50.0, hm) * 0.7,
             );
             b.mix(

@@ -106,7 +106,7 @@
    {
     "biome": "tropical",
     "snow": false,
-    "variation": 0.5
+    "variation": 1.0
    }
   ]
  },

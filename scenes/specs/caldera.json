@@ -127,7 +127,9 @@
    {
     "biome": "volcanic",
     "snow": false,
-    "variation": 1
+    "variation": 1.3,
+    "tree_line": 800,
+    "rock": "basalt"
    }
   ],
   "collapse": [

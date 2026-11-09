@@ -97,7 +97,7 @@ pos = [560.0, 540.0]
 [nodes.params]
 biome = "desert"
 snow = false
-variation = 0.7
+variation = 1.2
 
 [[wires]]
 [wires.from]
