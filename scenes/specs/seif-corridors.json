@@ -76,6 +76,10 @@
     "height": 0
    }
   ],
+  "gravelN": [
+   "normalize",
+   {}
+  ],
   "gravel": [
    "layer_with_mask",
    {
@@ -170,6 +174,12 @@
   [
    "gravel",
    0,
+   "gravelN",
+   0
+  ],
+  [
+   "gravelN",
+   1,
    "colour",
    5
   ]

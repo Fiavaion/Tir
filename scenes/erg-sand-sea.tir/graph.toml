@@ -1,4 +1,4 @@
-next_id = 12
+next_id = 13
 output = 5
 
 [[nodes]]
@@ -87,16 +87,21 @@ height = 0
 
 [[nodes]]
 id = 9
-type = "layer_with_mask"
+type = "normalize"
 pos = [560.0, 540.0]
+
+[[nodes]]
+id = 10
+type = "layer_with_mask"
+pos = [820.0, 100.0]
 
 [nodes.params]
 strength = 0.9
 
 [[nodes]]
-id = 10
+id = 11
 type = "slope_select"
-pos = [820.0, 100.0]
+pos = [820.0, 320.0]
 
 [nodes.params]
 min = 0
@@ -104,9 +109,9 @@ max = 90
 softness = 1
 
 [[nodes]]
-id = 11
+id = 12
 type = "surface_colour"
-pos = [820.0, 320.0]
+pos = [820.0, 540.0]
 
 [nodes.params]
 biome = "desert"
@@ -151,7 +156,7 @@ pin = 1
 node = 5
 pin = 0
 [wires.to]
-node = 11
+node = 12
 pin = 0
 
 [[wires]]
@@ -159,15 +164,15 @@ pin = 0
 node = 5
 pin = 0
 [wires.to]
-node = 10
+node = 11
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 10
+node = 11
 pin = 0
 [wires.to]
-node = 11
+node = 12
 pin = 4
 
 [[wires]]
@@ -183,7 +188,7 @@ pin = 0
 node = 8
 pin = 0
 [wires.to]
-node = 9
+node = 10
 pin = 0
 
 [[wires]]
@@ -191,7 +196,7 @@ pin = 0
 node = 6
 pin = 0
 [wires.to]
-node = 9
+node = 10
 pin = 1
 
 [[wires]]
@@ -199,13 +204,21 @@ pin = 1
 node = 7
 pin = 0
 [wires.to]
-node = 9
+node = 10
 pin = 2
 
 [[wires]]
 [wires.from]
-node = 9
+node = 10
 pin = 0
 [wires.to]
-node = 11
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 1
+[wires.to]
+node = 12
 pin = 5
