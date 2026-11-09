@@ -568,10 +568,12 @@
    {
     "biome": "volcanic",
     "snow": false,
-    "variation": 1,
+    "variation": 1.2,
     "sea": true,
     "sea_level": 0,
-    "rock": "basalt"
+    "rock": "basalt",
+    "tree_line": 260,
+    "forest": 1.3
    }
   ],
   "summit": [

@@ -172,8 +172,9 @@
     "biome": "tropical",
     "snow": false,
     "variation": 1.0,
+    "forest": 0.55,
     "rock": "limestone",
-    "plant_slope": 77
+    "plant_slope": 68
    }
   ]
  },
