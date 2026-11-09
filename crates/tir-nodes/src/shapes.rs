@@ -271,9 +271,13 @@ node!(
         "crater",
         "Crater",
         "Generate",
-        "A bowl with a raised rim, like an impact crater. Give it a Rim cliff for a fresh simple crater: a sheer rock band under the rim, a scree slope and a flat floor, with an ejecta blanket outside."
+        "A bowl with a raised rim, like an impact crater. Give it a Rim cliff for a fresh simple crater: a sheer rock band under the rim, a scree slope and a flat floor, with an ejecta blanket outside. Wire land into Ground to sink a volcano's caldera into it: a level floor, a sheer scarp that curves out into a scree apron (Wall flare), collapse benches and a long outline."
     )
-    .synonyms(&["bowl", "impact", "caldera", "hole", "meteor", "ejecta", "rim"])
+    .synonyms(&[
+        "bowl", "impact", "caldera", "hole", "meteor", "ejecta", "rim", "pit", "collapse",
+        "summit crater",
+    ])
+    .input(PinSchema::optional("ground", DataKind::Height))
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("hardness", DataKind::Mask))
     .param(
@@ -333,7 +337,7 @@ node!(
     .param(ParamSchema::float(
         "variation",
         "Variation",
-        "How far this crater strays from the settings, up to about ±20% at 0.2: its depth, rim, size, floor shape and a rim that is not a perfect circle. 0 = exactly as set.",
+        "How far this crater strays from the settings, up to about ±20% at 0.2: its depth, rim, size, floor shape and a rim that is not a perfect circle (with a Wall flare, scalloped where blocks slumped in). 0 = exactly as set.",
         Unit::Ratio,
         0.0,
         1.0,
@@ -375,12 +379,49 @@ node!(
         0.0,
         1000.0,
         0.0
+    ))
+    .param(ParamSchema::float(
+        "flare",
+        "Wall flare",
+        "With a Rim cliff: how far out from the cliff foot the scree apron runs before it lies flat on the floor. The wall then curves, sheer at the top and easing out onto the floor, like a volcano's caldera. 0 = a straight scree slope.",
+        Unit::Metres,
+        0.0,
+        5000.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "bench",
+        "Bench width",
+        "With a Rim cliff: width of a ledge part way down the wall where an outer ring of the floor slumped less, as in a caldera's nested collapses. It is wide on some sides and gone on others. 0 = none.",
+        Unit::Metres,
+        0.0,
+        5000.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "elongation",
+        "Elongation",
+        "How many times longer than wide the crater is, along Long axis. 1 = round.",
+        Unit::None,
+        1.0,
+        4.0,
+        1.0
+    ))
+    .param(ParamSchema::float(
+        "axis",
+        "Long axis",
+        "Direction of the crater's long axis (with an Elongation over 1), as Ridge Line's Angle.",
+        Unit::Degrees,
+        0.0,
+        180.0,
+        0.0
     )),
     |ctx, inputs, p| {
         let e = ctx.extent;
         let cx = e.origin_m[0] + e.size_m[0] * p_f32(p, "x") / 100.0;
         let cy = e.origin_m[1] + e.size_m[1] * p_f32(p, "y") / 100.0;
         let seed = p_seed_or(p, "seed", 1);
+        let ground = opt_field(inputs, 0).map(|g| fit(ctx, g));
         let c = CraterShape::new(
             p_f32(p, "depth"),
             p_f32(p, "rim"),
@@ -396,9 +437,23 @@ node!(
             p_f32(p, "ejecta").max(0.0),
             ctx.cell_m(),
             seed,
+        )
+        .with_caldera(
+            p_f32(p, "flare").max(0.0),
+            p_f32(p, "bench").max(0.0),
+            p_f32(p, "elongation"),
+            p_f32(p, "axis"),
         );
-        let hs = from_world(ctx, |x, y| c.at(x, y));
         let ks = from_world(ctx, |x, y| c.hardness(x, y));
+        let Some(g) = ground else {
+            let hs = from_world(ctx, |x, y| c.at(x, y));
+            return Ok(vec![height(hs), mask(ks)]);
+        };
+        let floor = c.floor_in(&g);
+        let hs = Field::from_fn(ctx.w, ctx.h, e, |i, j| {
+            let q = e.world_at(i, j, ctx.w, ctx.h);
+            c.sunk_into(&g, g.get(i, j), q[0], q[1], floor)
+        });
         Ok(vec![height(hs), mask(ks)])
     }
 );
@@ -407,6 +462,8 @@ node!(
 const CRATER_FACE_DEG: f32 = 72.0;
 /// Share of the scree slope's drop that eases out onto the floor.
 const CRATER_TOE: f32 = 0.25;
+/// Share of a caldera wall's drop above its collapse bench.
+const CRATER_BENCH_SHARE: f32 = 0.4;
 
 /// One crater's shape, its variation drawn from its centre's world position and the seed.
 pub(crate) struct CraterShape {
@@ -428,14 +485,31 @@ pub(crate) struct CraterShape {
     /// Thickness of the ejecta blanket at the rim (m), and its hummocks.
     ejecta: f32,
     hummocks: crate::noise::Fractal,
+    /// Widest collapse bench (m; 0 = none) and the phases of how it widens and narrows round
+    /// the wall.
+    bench: f32,
+    bench_phase: [f32; 2],
+    /// How many times longer than wide (1 = round), and the long axis as a unit vector.
+    elong: f32,
+    axis: [f32; 2],
+    /// A caldera's slump scallops round the rim: (k, amplitude of the radius, phase); flat
+    /// until it has a Wall flare.
+    scallops: [(f32, f32, f32); 2],
+    /// The Variation the shape was made with.
+    var: f32,
 }
 
 /// A fresh simple crater's wall below the crest: a cliff `height` m tall over `width` m, then
-/// scree falling at `tan` (eased level over its last [`CRATER_TOE`]) to the floor.
+/// scree falling at `tan` (eased level over its last [`CRATER_TOE`]) to the floor. With a
+/// `flare` (m) the wall is a caldera's instead: the cliff is sheer (`face`, a tangent) at the
+/// crest and eases to the scree's angle at its foot, and the scree apron curves out over
+/// `flare` m until it lies level on the floor.
 struct Wall {
     height: f32,
     width: f32,
     tan: f32,
+    flare: f32,
+    face: f32,
 }
 
 impl CraterShape {
@@ -480,6 +554,15 @@ impl CraterShape {
                 gain: 0.5,
                 seed,
             },
+            bench: 0.0,
+            bench_phase: [std::f32::consts::PI * r(30), std::f32::consts::PI * r(31)],
+            elong: 1.0,
+            axis: [1.0, 0.0],
+            scallops: [
+                (6.0, 0.0, std::f32::consts::PI * r(32)),
+                (9.0, 0.0, std::f32::consts::PI * r(33)),
+            ],
+            var,
         }
     }
 
@@ -500,6 +583,8 @@ impl CraterShape {
                 height,
                 width,
                 tan: talus_deg.clamp(5.0, 80.0).to_radians().tan(),
+                flare: 0.0,
+                face: 0.0,
             });
         }
         self.ejecta = ejecta;
@@ -507,9 +592,36 @@ impl CraterShape {
         self
     }
 
-    /// Distance from the centre over the radius there, and the radius there (m).
-    pub(crate) fn polar(&self, x: f32, y: f32) -> (f32, f32, f32) {
-        let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
+    /// Make it a caldera: with a rim cliff, a wall that curves out over a scree apron `flare` m
+    /// wide (0 = the straight scree) and a collapse bench up to `bench` m wide (0 = none); and
+    /// an outline `elong` times longer than wide along `axis_deg`.
+    pub(crate) fn with_caldera(
+        mut self,
+        flare: f32,
+        bench: f32,
+        elong: f32,
+        axis_deg: f32,
+    ) -> Self {
+        if let Some(w) = self.wall.as_mut() {
+            if flare > 0.0 {
+                w.flare = flare;
+                // Over the cliff's width the slope eases linearly from `face` to the scree's,
+                // so the cliff drops its height there: (face + tan) / 2 × width.
+                w.face = (2.0 * w.height / w.width - w.tan).max(w.tan);
+                // A caldera's rim is scalloped by the arcs of the blocks that slumped in.
+                self.scallops[0].1 = self.var * 0.25;
+                self.scallops[1].1 = self.var * 0.15;
+            }
+            self.bench = bench;
+        }
+        self.elong = elong.clamp(1.0, 4.0);
+        let a = axis_deg.to_radians();
+        self.axis = [a.cos(), a.sin()];
+        self
+    }
+
+    /// The radius (m) and the rim's lift towards (`dx`, `dy`) from the centre.
+    fn ray(&self, dx: f32, dy: f32) -> (f32, f32) {
         let (mut stretch, mut lift) = (1.0f32, 1.0f32);
         if self.waves.iter().any(|w| w.1 != 0.0 || w.2 != 0.0) {
             let a = dy.atan2(dx);
@@ -518,8 +630,41 @@ impl CraterShape {
                 lift += ah * (k * a + ph).cos();
             }
         }
-        let rr = self.radius * stretch;
+        if self.scallops.iter().any(|s| s.1 != 0.0) {
+            // Arcs slumped in between cusps: |cos| peaks sharply where two arcs meet.
+            let a = dy.atan2(dx);
+            for &(k, amp, ph) in &self.scallops {
+                stretch += amp * ((0.5 * k * a + ph).cos().abs() - std::f32::consts::FRAC_2_PI);
+            }
+        }
+        let mut rr = self.radius * stretch;
+        let len = (dx * dx + dy * dy).sqrt();
+        if self.elong != 1.0 && len > 0.0 {
+            // An ellipse √e radii long and 1/√e wide.
+            let along = (dx * self.axis[0] + dy * self.axis[1]) / len;
+            let across = (dy * self.axis[0] - dx * self.axis[1]) / len;
+            rr /= (along * along / self.elong + across * across * self.elong).sqrt();
+        }
+        (rr, lift)
+    }
+
+    /// Distance from the centre over the radius there, and the radius there (m).
+    pub(crate) fn polar(&self, x: f32, y: f32) -> (f32, f32, f32) {
+        let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
+        let (rr, lift) = self.ray(dx, dy);
         ((dx * dx + dy * dy).sqrt() / rr, rr, lift)
+    }
+
+    /// The collapse bench's width (m) towards (`x`, `y`): wide on some sides, gone on others;
+    /// `None` without one.
+    fn bench_at(&self, x: f32, y: f32) -> Option<f32> {
+        if self.bench <= 0.0 || self.wall.is_none() {
+            return None;
+        }
+        let a = (y - self.centre[1]).atan2(x - self.centre[0]);
+        let [p1, p2] = self.bench_phase;
+        let m = 0.5 + 0.35 * (a + p1).cos() + 0.25 * (2.0 * a + p2).cos();
+        Some(self.bench * smoothstep(0.45, 0.85, m))
     }
 
     /// The ejecta blanket at (`x`, `y`), `d` radii out: hummocky, thinning as d⁻³ (McGetchin
@@ -540,9 +685,53 @@ impl CraterShape {
     }
 
     /// Height drop below the crest `s` m inside it, and the scree's own share of it, for a
-    /// crater with a rim cliff; `top` is the crest's height, `rr` the radius there.
-    fn wall_drop(&self, w: &Wall, s: f32, top: f32, rr: f32) -> (f32, f32) {
-        let scree = (top + self.depth - w.height).max(0.0);
+    /// crater with a rim cliff; `total` is the crest's height over the floor, `rr` the radius
+    /// there and `bench` the collapse bench's width there, if it has one.
+    fn wall_drop(&self, w: &Wall, s: f32, total: f32, rr: f32, bench: Option<f32>) -> (f32, f32) {
+        let Some(bench) = bench else {
+            return self.wall_profile(w, s, total, rr);
+        };
+        // An outer ring slumped only the top share of the drop: its own scarp, a level bench,
+        // then the main wall below it.
+        let hb = CRATER_BENCH_SHARE * total;
+        let outer = if w.flare > 0.0 {
+            let wb = 2.0 * hb / w.face.max(1e-3);
+            let t = (1.0 - s / wb.max(1e-3)).clamp(0.0, 1.0);
+            hb * (1.0 - t * t)
+        } else {
+            hb * smoothstep(0.0, w.width * hb / w.height.max(1e-3), s)
+        };
+        let off = if w.flare > 0.0 {
+            2.0 * hb / w.face.max(1e-3)
+        } else {
+            w.width * hb / w.height.max(1e-3)
+        } + bench;
+        let (inner, scree) = self.wall_profile(w, s - off, total - hb, (rr - off).max(1.0));
+        (outer + inner, scree)
+    }
+
+    /// The wall's drop `s` m inside its crest, `total` m down to the floor (see [`Wall`]).
+    fn wall_profile(&self, w: &Wall, s: f32, total: f32, rr: f32) -> (f32, f32) {
+        if w.flare > 0.0 {
+            let h = w.height.min(total.max(0.0));
+            let scree = (total - h).max(0.0);
+            let wc = 2.0 * h / (w.face + w.tan);
+            let cliff = if s <= 0.0 {
+                0.0
+            } else if s < wc {
+                w.face * s - (w.face - w.tan) * s * s / (2.0 * wc)
+            } else {
+                h
+            };
+            // The apron leaves the cliff at the scree's angle and flattens as (1 - u)ⁿ onto the
+            // floor; it steepens (n = 1, straight) where the crater is too small for its flare.
+            let room = (0.85 * rr - wc).max(1.0);
+            let len = w.flare.max(scree / w.tan).min(room).max(1e-3);
+            let n = (w.tan * len / scree.max(1e-6)).max(1.0);
+            let u = ((s - wc) / len).clamp(0.0, 1.0);
+            return (cliff + scree * (1.0 - (1.0 - u).powf(n)), scree);
+        }
+        let scree = (total - w.height).max(0.0);
         // The scree runs (1 + toe) × its drop / tan; it steepens to leave a floor.
         let room = (0.85 * rr - 0.5 * w.width).max(1.0);
         let tan = w.tan.max(scree * (1.0 + CRATER_TOE) / room);
@@ -563,17 +752,22 @@ impl CraterShape {
     /// The rock's hardness: the rim cliff and crest hard, the scree, floor and ejecta soft.
     fn hardness(&self, x: f32, y: f32) -> f32 {
         let (d, rr, lift) = self.polar(x, y);
-        self.hardness_radial(d, rr, lift)
+        self.hardness_benched(d, rr, lift, self.bench_at(x, y))
     }
 
     /// [`CraterShape::hardness`] `d` radii out, where the radius is `rr` and the rim's lift `lift`.
     pub(crate) fn hardness_radial(&self, d: f32, rr: f32, lift: f32) -> f32 {
+        self.hardness_benched(d, rr, lift, None)
+    }
+
+    fn hardness_benched(&self, d: f32, rr: f32, lift: f32, bench: Option<f32>) -> f32 {
         if d >= 1.0 {
             return 1.0 - smoothstep(1.0, 1.08, d);
         }
         match &self.wall {
             Some(w) => {
-                let (drop, scree) = self.wall_drop(w, (1.0 - d) * rr, self.rim * lift, rr);
+                let total = self.rim * lift + self.depth;
+                let (drop, scree) = self.wall_drop(w, (1.0 - d) * rr, total, rr, bench);
                 1.0 - smoothstep(0.8 * w.height, w.height + 0.1 * scree, drop)
             }
             None => smoothstep(self.lip, 1.0, d),
@@ -582,12 +776,16 @@ impl CraterShape {
 
     fn at(&self, x: f32, y: f32) -> f32 {
         let (d, rr, lift) = self.polar(x, y);
-        self.radial(d, rr, lift) + self.ejecta_at(x, y, d, rr)
+        self.radial_benched(d, rr, lift, self.bench_at(x, y)) + self.ejecta_at(x, y, d, rr)
     }
 
     /// The crater's height `d` radii out, where the radius is `rr` and the rim's lift `lift`,
     /// without its ejecta blanket.
     pub(crate) fn radial(&self, d: f32, rr: f32, lift: f32) -> f32 {
+        self.radial_benched(d, rr, lift, None)
+    }
+
+    fn radial_benched(&self, d: f32, rr: f32, lift: f32, bench: Option<f32>) -> f32 {
         let rim = self.rim * lift.max(0.0);
         if d >= 1.0 {
             return rim * (1.0 - smoothstep(1.0, 1.6, d));
@@ -596,7 +794,7 @@ impl CraterShape {
         let peak = c * self.depth * self.peak * (-(d / 0.15).powi(2)).exp();
         if let Some(w) = &self.wall {
             // Below the crest: the rim cliff, then scree down to a flat floor.
-            let (drop, _) = self.wall_drop(w, (1.0 - d) * rr, rim, rr);
+            let (drop, _) = self.wall_drop(w, (1.0 - d) * rr, rim + self.depth, rr, bench);
             return (rim - drop).max(-self.depth) + peak;
         }
         // A complex crater: a flat floor out to `f0`, then terraced walls.
@@ -612,6 +810,59 @@ impl CraterShape {
         let floor = -self.depth * (1.0 - q.powf(self.power));
         let lip = rim * smoothstep(self.lip, 1.0, d);
         floor + lip + peak
+    }
+
+    /// The level of the crater's floor sunk into `ground`: `depth` below the mean height of the
+    /// ground along the crest, and never less than a quarter of it below the lowest point there.
+    fn floor_in(&self, ground: &Field) -> f32 {
+        const N: usize = 180;
+        let (mut sum, mut low) = (0.0f64, f32::INFINITY);
+        for k in 0..N {
+            let a = (k as f32 * 2.0).to_radians();
+            let (ux, uy) = (a.cos(), a.sin());
+            let (rr, _) = self.ray(ux, uy);
+            let g = ground.sample_world(self.centre[0] + rr * ux, self.centre[1] + rr * uy);
+            sum += g as f64;
+            low = low.min(g);
+        }
+        ((sum / N as f64) as f32 - self.depth).min(low - 0.25 * self.depth)
+    }
+
+    /// The ground `here` at (`x`, `y`) with the crater sunk into it down to `floor`: inside the
+    /// crest the wall hangs from the ground at the crest on this ray (a caldera only takes rock
+    /// away, so it never stands above the ground); outside, the rim and ejecta lie on top.
+    fn sunk_into(&self, ground: &Field, here: f32, x: f32, y: f32, floor: f32) -> f32 {
+        let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
+        let (rr, lift) = self.ray(dx, dy);
+        let d = (dx * dx + dy * dy).sqrt() / rr;
+        let rim = self.rim * lift.max(0.0);
+        let ej = self.ejecta_at(x, y, d, rr);
+        if d >= 1.0 {
+            return here + rim * (1.0 - smoothstep(1.0, 1.6, d)) + ej;
+        }
+        let crest = if d > 1e-6 {
+            ground.sample_world(self.centre[0] + dx / d, self.centre[1] + dy / d)
+        } else {
+            here
+        };
+        let c = self.complexity;
+        let peak = c * self.depth * self.peak * (-(d / 0.15).powi(2)).exp();
+        let inside = match &self.wall {
+            Some(w) => {
+                let top = crest + rim;
+                let total = (top - floor).max(0.0);
+                let bench = self.bench_at(x, y);
+                let (drop, _) = self.wall_drop(w, (1.0 - d) * rr, total, rr, bench);
+                (top - drop).max(floor) + peak
+            }
+            None => {
+                // The bowl hangs from the crest at the rim and from the floor's own surroundings
+                // at the centre.
+                let base = floor + self.depth;
+                base + (crest - base) * d + self.radial_benched(d, rr, lift, None)
+            }
+        };
+        (here + rim).min(inside) + ej
     }
 }
 
@@ -1152,5 +1403,173 @@ mod tests {
             &[("radius", f(3000.0)), ("depth", f(600.0))],
         );
         assert!(ring(&simple, c, 0.0).0 < ring(&simple, c, 1000.0).0 + 1.0);
+    }
+
+    /// A caldera's settings: a 180 m deep crater 800 m across with no raised rim, a 60 m
+    /// scarp over scree at 34°, round and exactly as set, on 10 m cells.
+    fn caldera(extra: &[(&str, ParamValue)]) -> Vec<(String, ParamValue)> {
+        let mut set: Vec<(String, ParamValue)> = [
+            ("radius", f(800.0)),
+            ("depth", f(180.0)),
+            ("rim", f(0.0)),
+            ("variation", f(0.0)),
+            ("wall", f(60.0)),
+            ("talus", f(34.0)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        set.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        set
+    }
+
+    fn cook_caldera(set: &[(String, ParamValue)], ground: Option<Field>) -> Field {
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 400,
+            h: 400,
+            extent: Extent::square(4000.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut p = Crater.schema().default_params();
+        for (k, v) in set {
+            p.insert(k.as_str().into(), v.clone());
+        }
+        let inputs = [ground.map(height)];
+        let a = Crater.cook(&ctx, &inputs, &p).unwrap();
+        let b = Crater.cook(&ctx, &inputs, &p).unwrap();
+        let (a, b) = (a[0].field().unwrap(), b[0].field().unwrap());
+        assert!(
+            a.data
+                .iter()
+                .zip(&b.data)
+                .all(|(x, y)| x.to_bits() == y.to_bits()),
+            "caldera: not byte-identical"
+        );
+        (**a).clone()
+    }
+
+    /// Height on the ray at `deg` from the centre of a 4 km square, `r` m out.
+    fn ray_point(fl: &Field, deg: f32, r: f32) -> f32 {
+        let a = deg.to_radians();
+        fl.sample_world(2000.0 + r * a.cos(), 2000.0 + r * a.sin())
+    }
+
+    /// Slope (degrees) on the ray at `deg`, `r` m out, measured 10 m apart.
+    fn ray_slope(fl: &Field, deg: f32, r: f32) -> f32 {
+        ((ray_point(fl, deg, r + 5.0) - ray_point(fl, deg, r - 5.0)) / 10.0)
+            .abs()
+            .atan()
+            .to_degrees()
+    }
+
+    /// With a Wall flare the caldera wall is concave: sheer under the crest, then a scree
+    /// apron whose slope eases steadily out onto a level floor, where the straight scree keeps
+    /// its angle all the way down.
+    #[test]
+    fn a_flared_caldera_wall_curves_out_onto_a_level_floor() {
+        let curved = cook_caldera(&caldera(&[("flare", f(300.0))]), None);
+        let straight = cook_caldera(&caldera(&[]), None);
+        let c = [2000.0, 2000.0];
+        for r in [0.0, 200.0, 440.0] {
+            let h = ring(&curved, c, r).0;
+            assert!((h + 180.0).abs() < 0.5, "floor at {r} m: {h}");
+        }
+        let steepest = (770..800)
+            .map(|r| ray_slope(&curved, 0.0, r as f32))
+            .fold(0.0f32, f32::max);
+        assert!(steepest > 60.0, "the scarp is only {steepest:.0}°");
+        // Down the apron (60, 150 and 250 m inside the crest) the slope keeps easing.
+        let s: Vec<f32> = [740.0, 650.0, 550.0]
+            .iter()
+            .map(|&r| ray_slope(&curved, 0.0, r))
+            .collect();
+        assert!(
+            s[0] <= 36.0 && s[0] > s[1] + 5.0 && s[1] > s[2] + 5.0 && s[2] < 18.0,
+            "apron slopes {s:?}"
+        );
+        let flat = ray_slope(&straight, 0.0, 650.0);
+        assert!(
+            (25.0..40.0).contains(&flat) && s[1] < flat - 5.0,
+            "straight scree {flat:.0}°, curved {:.0}°",
+            s[1]
+        );
+    }
+
+    /// A collapse bench is a level ledge part way down the wall, on some sides only.
+    #[test]
+    fn a_collapse_bench_is_a_ledge_on_some_sides() {
+        let fl = cook_caldera(&caldera(&[("flare", f(300.0)), ("bench", f(200.0))]), None);
+        let ledge = |deg: f32| {
+            let (mut run, mut best) = (0.0f32, 0.0f32);
+            for k in 0..80 {
+                let r = 800.0 - 5.0 * k as f32;
+                let h = ray_point(&fl, deg, r);
+                let level = (-100.0..-50.0).contains(&h) && ray_slope(&fl, deg, r) < 5.0;
+                run = if level { run + 5.0 } else { 0.0 };
+                best = best.max(run);
+            }
+            best
+        };
+        let runs: Vec<f32> = (0..36).map(|k| ledge(k as f32 * 10.0)).collect();
+        let with = runs.iter().filter(|&&w| w >= 100.0).count();
+        let without = runs.iter().filter(|&&w| w < 20.0).count();
+        assert!(with >= 3 && without >= 3, "bench runs {runs:?}");
+    }
+
+    /// Elongation stretches the outline along its axis and narrows it across.
+    #[test]
+    fn elongation_stretches_the_crater_along_its_axis() {
+        let along_x = cook_caldera(&caldera(&[("elongation", f(2.0)), ("wall", f(0.0))]), None);
+        // √2 × 800 m long, 800 / √2 m wide.
+        assert!(ray_point(&along_x, 0.0, 1000.0) < -1.0);
+        assert_eq!(ray_point(&along_x, 90.0, 1000.0), 0.0);
+        let along_y = cook_caldera(
+            &caldera(&[("elongation", f(2.0)), ("axis", f(90.0)), ("wall", f(0.0))]),
+            None,
+        );
+        assert!(ray_point(&along_y, 90.0, 1000.0) < -1.0);
+        assert_eq!(ray_point(&along_y, 0.0, 1000.0), 0.0);
+    }
+
+    /// Sunk into a sloping dome through Ground, a caldera has a level floor `depth` below the
+    /// mean height of its crest, only takes rock away, and leaves the land outside untouched.
+    #[test]
+    fn a_caldera_sinks_into_its_ground_with_a_level_floor() {
+        let xy = |k: usize| ((k % 400) as f32 * 10.0 + 5.0, (k / 400) as f32 * 10.0 + 5.0);
+        let ground = Field::from_fn(400, 400, Extent::square(4000.0), |i, j| {
+            let (x, y) = (i as f32 * 10.0 + 5.0, j as f32 * 10.0 + 5.0);
+            let d2 = ((x - 2000.0).powi(2) + (y - 2000.0).powi(2)) / 1500.0f32.powi(2);
+            500.0 + 0.05 * (x - 2000.0) + 100.0 * (1.0 - d2).max(0.0)
+        });
+        let set = caldera(&[("flare", f(300.0)), ("bench", f(150.0))]);
+        let out = cook_caldera(&set, Some(ground.clone()));
+        let crest = ring(&ground, [2000.0, 2000.0], 800.0).0;
+        let (lo, hi) = (0..out.data.len())
+            .filter(|&k| {
+                let (x, y) = xy(k);
+                (x - 2000.0).hypot(y - 2000.0) < 300.0
+            })
+            .map(|k| out.data[k])
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| {
+                (a.min(v), b.max(v))
+            });
+        assert!(hi - lo < 1e-3, "floor {lo}..{hi}");
+        assert!(
+            (lo - (crest - 180.0)).abs() < 2.0,
+            "floor {lo}, crest {crest}"
+        );
+        for (k, (&o, &g)) in out.data.iter().zip(&ground.data).enumerate() {
+            let (x, y) = xy(k);
+            assert!(o <= g + 1e-3, "{o} over the ground {g}");
+            if (x - 2000.0).hypot(y - 2000.0) > 820.0 {
+                assert_eq!(o.to_bits(), g.to_bits(), "outside at ({x}, {y})");
+            }
+        }
+        // The uphill wall is taller than the downhill one: each hangs from its own crest.
+        let wall = |deg: f32| ray_point(&out, deg, 790.0) - lo;
+        assert!(wall(0.0) > wall(180.0) + 50.0);
     }
 }

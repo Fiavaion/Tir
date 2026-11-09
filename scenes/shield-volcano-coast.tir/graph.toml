@@ -1,5 +1,5 @@
-next_id = 20
-output = 15
+next_id = 22
+output = 19
 
 [[nodes]]
 id = 1
@@ -280,19 +280,53 @@ type = "crater"
 pos = [1340.0, 540.0]
 
 [nodes.params]
-depth = 160
-rim = 30
-radius = 800
-wall = 90
+depth = 180
+rim = 0
+radius = 850
+variation = 0.3
+seed = 3
+wall = 70
 talus = 34
+flare = 350
+bench = 220
+elongation = 1.6
+axis = 35
 
 [[nodes]]
 id = 19
-type = "blend"
+type = "crater"
 pos = [1600.0, 100.0]
 
 [nodes.params]
-mode = "add"
+depth = 110
+rim = 0
+radius = 450
+x = 60.7
+y = 57.5
+variation = 0.3
+seed = 5
+wall = 55
+talus = 34
+flare = 200
+elongation = 1.2
+axis = 120
+
+[[nodes]]
+id = 20
+type = "island_falloff"
+pos = [1600.0, 320.0]
+
+[nodes.params]
+radius = 900
+falloff = 1300
+
+[[nodes]]
+id = 21
+type = "blur"
+pos = [1600.0, 540.0]
+
+[nodes.params]
+radius = 1200
 
 [[wires]]
 [wires.from]
@@ -309,14 +343,6 @@ pin = 0
 [wires.to]
 node = 4
 pin = 1
-
-[[wires]]
-[wires.from]
-node = 19
-pin = 0
-[wires.to]
-node = 6
-pin = 0
 
 [[wires]]
 [wires.from]
@@ -408,35 +434,11 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 14
-pin = 0
-[wires.to]
-node = 15
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 15
-pin = 0
-[wires.to]
-node = 16
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 15
 pin = 1
 [wires.to]
 node = 16
 pin = 1
-
-[[wires]]
-[wires.from]
-node = 15
-pin = 0
-[wires.to]
-node = 17
-pin = 0
 
 [[wires]]
 [wires.from]
@@ -467,7 +469,39 @@ pin = 0
 node = 4
 pin = 0
 [wires.to]
-node = 19
+node = 21
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 20
+pin = 0
+[wires.to]
+node = 21
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 21
+pin = 0
+[wires.to]
+node = 6
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 14
+pin = 0
+[wires.to]
+node = 15
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 15
+pin = 0
+[wires.to]
+node = 18
 pin = 0
 
 [[wires]]
@@ -476,4 +510,20 @@ node = 18
 pin = 0
 [wires.to]
 node = 19
-pin = 1
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 19
+pin = 0
+[wires.to]
+node = 16
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 19
+pin = 0
+[wires.to]
+node = 17
+pin = 0
