@@ -1,5 +1,5 @@
 next_id = 22
-output = 19
+output = 15
 
 [[nodes]]
 id = 1
@@ -493,15 +493,15 @@ pin = 0
 node = 14
 pin = 0
 [wires.to]
-node = 15
+node = 18
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 15
+node = 19
 pin = 0
 [wires.to]
-node = 18
+node = 15
 pin = 0
 
 [[wires]]
@@ -514,7 +514,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 19
+node = 15
 pin = 0
 [wires.to]
 node = 16
@@ -522,7 +522,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 19
+node = 15
 pin = 0
 [wires.to]
 node = 17

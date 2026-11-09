@@ -2,7 +2,7 @@
  "name": "Shield Volcano Coast",
  "description": "A broad, gently sloping shield volcano meeting the sea, its flanks scored by deep radial gullies, black rock and green ridges, a rough coast.",
  "extent": 9000,
- "output": "pit",
+ "output": "streams",
  "camera": {
   "pitch": 20,
   "yaw": 120,
@@ -747,13 +747,13 @@
   [
    "detail",
    0,
-   "streams",
+   "caldera",
    0
   ],
   [
-   "streams",
+   "pit",
    0,
-   "caldera",
+   "streams",
    0
   ],
   [
@@ -763,13 +763,13 @@
    0
   ],
   [
-   "pit",
+   "streams",
    0,
    "sea",
    0
   ],
   [
-   "pit",
+   "streams",
    0,
    "colour",
    0
