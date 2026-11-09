@@ -1838,6 +1838,9 @@ struct SurfaceModel<'a> {
     sea_level_m: Option<f32>,
     /// Plants cling to steep walls (the Steepest plants setting is on).
     clings: bool,
+    /// How strongly rock shows beds (1 sedimentary and flow rock, 0 granite and other
+    /// crystalline rock).
+    bedding: f32,
 }
 
 impl<'a> SurfaceModel<'a> {
@@ -1950,6 +1953,14 @@ impl<'a> SurfaceModel<'a> {
             variation,
             sea_level_m,
             clings: look.plant_slope_deg > 0.0,
+            bedding: match look.rock {
+                "limestone" | "chalk" | "sandstone" | "basalt" | "varnished" => 1.0,
+                "granite" => 0.0,
+                _ => match biome {
+                    "desert" | "red_desert" | "volcanic" => 0.8,
+                    _ => 0.0,
+                },
+            },
         }
     }
 
@@ -2291,7 +2302,7 @@ impl<'a> SurfaceModel<'a> {
         let steep = smoothstep(0.5, 1.0, slope);
         // Beds: lighter and darker, warm and grey, of uneven thickness.
         let band = self.strata(p, hm);
-        let seen = 0.4 + 0.6 * steep;
+        let seen = (0.4 + 0.6 * steep) * self.bedding;
         let warm = [c[0] * 1.14, c[1] * 1.02, c[2] * 0.82];
         c = mix3(c, warm, smoothstep(0.05, 0.5, band) * 0.8 * v * seen);
         c = scale3(c, 1.0 + 0.3 * band * v * seen);
@@ -2659,7 +2670,7 @@ impl<'a> SurfaceModel<'a> {
                 pal.scree_at + roots,
                 pal.scree_at + roots + 0.2,
                 bare_slope + (n1 - 0.5) * 0.15 * variation,
-            ),
+            ) * if self.clings { 0.3 } else { 1.0 },
         );
         let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, [along, across]);
         b.mix(
