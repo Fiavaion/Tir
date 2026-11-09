@@ -2,7 +2,7 @@
  "name": "Shield Volcano Coast",
  "description": "A broad, gently sloping shield volcano meeting the sea, its flanks scored by deep radial gullies, black rock and green ridges, a rough coast.",
  "extent": 9000,
- "output": "streams",
+ "output": "pit",
  "camera": {
   "pitch": 20,
   "yaw": 120,
@@ -576,20 +576,50 @@
     "forest": 1.3
    }
   ],
-  "summit": [
+  "caldera": [
    "crater",
    {
-    "depth": 160,
-    "rim": 30,
-    "radius": 800,
-    "wall": 90,
-    "talus": 34
+    "depth": 180,
+    "rim": 0,
+    "radius": 850,
+    "variation": 0.3,
+    "seed": 3,
+    "wall": 70,
+    "talus": 34,
+    "flare": 350,
+    "bench": 220,
+    "elongation": 1.6,
+    "axis": 35
    }
   ],
-  "with_crater": [
-   "blend",
+  "pit": [
+   "crater",
    {
-    "mode": "add"
+    "depth": 110,
+    "rim": 0,
+    "radius": 450,
+    "x": 60.7,
+    "y": 57.5,
+    "variation": 0.3,
+    "seed": 5,
+    "wall": 55,
+    "talus": 34,
+    "flare": 200,
+    "elongation": 1.2,
+    "axis": 120
+   }
+  ],
+  "summit_fade": [
+   "island_falloff",
+   {
+    "radius": 900,
+    "falloff": 1300
+   }
+  ],
+  "summit_blur": [
+   "blur",
+   {
+    "radius": 1200
    }
   ]
  },
@@ -605,12 +635,6 @@
    0,
    "sum",
    1
-  ],
-  [
-   "with_crater",
-   0,
-   "sum2",
-   0
   ],
   [
    "tilt",
@@ -679,28 +703,10 @@
    1
   ],
   [
-   "detail",
-   0,
-   "streams",
-   0
-  ],
-  [
-   "streams",
-   0,
-   "sea",
-   0
-  ],
-  [
    "streams",
    1,
    "sea",
    1
-  ],
-  [
-   "streams",
-   0,
-   "colour",
-   0
   ],
   [
    "erosion",
@@ -723,14 +729,50 @@
   [
    "sum",
    0,
-   "with_crater",
+   "summit_blur",
    0
   ],
   [
-   "summit",
+   "summit_fade",
    0,
-   "with_crater",
+   "summit_blur",
    1
+  ],
+  [
+   "summit_blur",
+   0,
+   "sum2",
+   0
+  ],
+  [
+   "detail",
+   0,
+   "streams",
+   0
+  ],
+  [
+   "streams",
+   0,
+   "caldera",
+   0
+  ],
+  [
+   "caldera",
+   0,
+   "pit",
+   0
+  ],
+  [
+   "pit",
+   0,
+   "sea",
+   0
+  ],
+  [
+   "pit",
+   0,
+   "colour",
+   0
   ]
  ],
  "promoted": [
