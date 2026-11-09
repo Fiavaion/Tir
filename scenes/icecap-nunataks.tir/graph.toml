@@ -1,5 +1,5 @@
-next_id = 13
-output = 11
+next_id = 17
+output = 15
 
 [[nodes]]
 id = 1
@@ -7,9 +7,10 @@ type = "ridged_noise"
 pos = [40.0, 100.0]
 
 [nodes.params]
-scale = 3000
+scale = 1500
 height = 1800
-octaves = 6
+octaves = 8
+roughness = 0.62
 seed = 13
 
 [[nodes]]
@@ -19,7 +20,7 @@ pos = [40.0, 320.0]
 
 [nodes.params]
 strength = 450
-scale = 2800
+scale = 2600
 
 [[nodes]]
 id = 3
@@ -27,9 +28,9 @@ type = "remap"
 pos = [40.0, 540.0]
 
 [nodes.params]
-low = 200
-high = 2000
-curve = 2.2
+low = 300
+high = 3200
+curve = 1.1
 
 [[nodes]]
 id = 4
@@ -37,8 +38,8 @@ type = "dome"
 pos = [300.0, 100.0]
 
 [nodes.params]
-height = 900
-radius = 5600
+height = 500
+radius = 9000
 
 [[nodes]]
 id = 5
@@ -54,8 +55,8 @@ type = "uplift"
 pos = [300.0, 540.0]
 
 [nodes.params]
-rate = 800
-hardness = 0.4
+rate = 2000
+hardness = 0.5
 
 [[nodes]]
 id = 7
@@ -63,11 +64,11 @@ type = "landscape_erosion"
 pos = [560.0, 100.0]
 
 [nodes.params]
-age = 200000
-strength = 0.6
-smoothing = 0.03
-talus = 50
-detail = 0.55
+age = 500000
+strength = 1.0
+smoothing = 0.02
+talus = 34
+detail = 0.85
 
 [[nodes]]
 id = 8
@@ -75,53 +76,94 @@ type = "glacial_carve"
 pos = [560.0, 320.0]
 
 [nodes.params]
-width = 1200
-depth = 120
-threshold = 700
-overdeepening = 0.3
+width = 800
+depth = 150
+threshold = 1000
+overdeepening = 0.2
+hanging = true
+seed = 4
 
 [[nodes]]
 id = 9
-type = "crest_sharpen"
+type = "thermal_erode"
 pos = [560.0, 540.0]
 
 [nodes.params]
-width = 160
-amount = 1.0
-
-[[nodes]]
-id = 10
-type = "thermal_erode"
-pos = [820.0, 100.0]
-
-[nodes.params]
-angle = 45
-age = 200
+angle = 33
+age = 800
 rate = 0.5
 
 [[nodes]]
+id = 10
+type = "crest_sharpen"
+pos = [820.0, 100.0]
+
+[nodes.params]
+width = 220
+amount = 0.6
+
+[[nodes]]
 id = 11
-type = "ice_cap"
+type = "ridged_noise"
 pos = [820.0, 320.0]
 
 [nodes.params]
-edge = 750
-edge_thickness = 280
-max_thickness = 1200
-outlets = 400
-seed = 3
+height = 90
+octaves = 5
+scale = 500
+roughness = 0.5
+seed = 31
 
 [[nodes]]
 id = 12
-type = "surface_colour"
+type = "blend"
 pos = [820.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 13
+type = "fractal_noise"
+pos = [1080.0, 100.0]
+
+[nodes.params]
+height = 14
+octaves = 4
+scale = 70
+seed = 37
+
+[[nodes]]
+id = 14
+type = "blend"
+pos = [1080.0, 320.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 15
+type = "ice_cap"
+pos = [1080.0, 540.0]
+
+[nodes.params]
+edge = 2000
+edge_thickness = 100
+max_thickness = 250
+outlets = 900
+seed = 3
+
+[[nodes]]
+id = 16
+type = "surface_colour"
+pos = [1340.0, 100.0]
 
 [nodes.params]
 biome = "arctic"
 rock = "basalt"
 snow = true
-snow_line = 900
-variation = 0.3
+snow_line = 600
+variation = 1.0
 tree_line = 0
 
 [[wires]]
@@ -198,38 +240,6 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 10
-pin = 0
-[wires.to]
-node = 11
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 11
-pin = 0
-[wires.to]
-node = 12
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 7
-pin = 1
-[wires.to]
-node = 12
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 11
-pin = 2
-[wires.to]
-node = 12
-pin = 6
-
-[[wires]]
-[wires.from]
 node = 8
 pin = 0
 [wires.to]
@@ -243,3 +253,75 @@ pin = 0
 [wires.to]
 node = 10
 pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 12
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 12
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 0
+[wires.to]
+node = 14
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 0
+[wires.to]
+node = 14
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 14
+pin = 0
+[wires.to]
+node = 15
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 15
+pin = 0
+[wires.to]
+node = 16
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 1
+[wires.to]
+node = 16
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 2
+[wires.to]
+node = 16
+pin = 3
+
+[[wires]]
+[wires.from]
+node = 15
+pin = 2
+[wires.to]
+node = 16
+pin = 6
