@@ -123,6 +123,7 @@ sea = true
 sea_level = 0
 rock = "chalk"
 beach_width = 150
+forest = 0.4
 
 [[nodes]]
 id = 13

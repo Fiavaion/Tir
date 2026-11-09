@@ -1137,6 +1137,8 @@ struct Palette {
     lava: f32,
     /// Desert ground: stony pavement and drifting tone instead of one colour.
     arid: bool,
+    /// Upland moor: heather, bracken and rough grass laid by the lie of the land.
+    heath: bool,
 }
 
 /// Bare rock, its gullies (dark), its ribs (pale) and its scree, linear.
@@ -1604,6 +1606,7 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
         },
         lava: f32::from(name == "volcanic"),
         arid: matches!(name, "desert" | "red_desert"),
+        heath: name == "moorland",
     }
 }
 
@@ -1675,8 +1678,17 @@ const WOODLAND_LIFT: f32 = 0.5;
 const CONTOUR_PULL: f32 = 6.0;
 /// Width (m) of the wooded and lush belt along a river.
 const RIPARIAN_M: f32 = 70.0;
+/// Flow (after the 3×3 mean) from which a cell counts as a stream channel, to full.
+const CHANNEL_FLOW: (f32, f32) = (0.15, 0.45);
+/// Width (m) of the broad floodplain woods some stretches of a river carry.
+const FLOODPLAIN_M: f32 = 260.0;
 /// Radius (m) over which the height that steers hedge directions is smoothed.
 const PARCEL_SMOOTH_M: f32 = 120.0;
+/// Radius (m) of the neighbourhood that tells the lower slopes and floor of a valley from the
+/// high ground around it, for natural woods.
+const LOWER_M: f32 = 450.0;
+/// Radius (m) over which slope is averaged to find narrow ledges and steps on a cliff.
+const LEDGE_M: f32 = 15.0;
 
 /// One field parcel.
 #[derive(Clone, Copy)]
@@ -1825,6 +1837,15 @@ struct SurfaceModel<'a> {
     smooth_h: Option<tir_core::Field>,
     /// How near water each cell is (0..1): the flow mask blurred over `RIPARIAN_M`.
     near_water: Option<tir_core::Field>,
+    /// How near water each cell is over the wider `FLOODPLAIN_M` (0..1). Only where the
+    /// biome grows woods.
+    floodplain: Option<tir_core::Field>,
+    /// How low each cell lies in its neighbourhood (0 high ground, 1 the valley floor and
+    /// lower slopes), over `LOWER_M`. Only where the biome grows woods.
+    lower: Option<tir_core::Field>,
+    /// Slope (radians) averaged over `LEDGE_M`: high on a narrow ledge between steep faces,
+    /// lower on open ground at the top or foot of a wall.
+    wall: tir_core::Field,
     deposit: Option<&'a tir_core::Field>,
     wear: Option<&'a tir_core::Field>,
     bare_sand: Option<&'a tir_core::Field>,
@@ -1919,18 +1940,61 @@ impl<'a> SurfaceModel<'a> {
         });
         let smooth_h = (pal.fields && look.fields)
             .then(|| crate::util::gaussian_blur(height, PARCEL_SMOOTH_M / mpp));
-        // Flow is a thin line; blurred and rescaled it becomes a belt along the water.
-        let near_water = flow.as_ref().map(|f| {
+        // Only the channels themselves count as water: a flow mask is faint over every
+        // hillside that drains, and blurred and rescaled that faint flow would read as a
+        // stream everywhere.
+        let channels = flow.as_ref().map(|f| {
+            tir_core::Field::from_fn(f.w, f.h, f.extent, |x, y| {
+                smoothstep(CHANNEL_FLOW.0, CHANNEL_FLOW.1, f.get(x, y))
+            })
+        });
+        // A channel is a thin line; blurred and rescaled it becomes a belt along the water.
+        let near_water = channels.as_ref().map(|f| {
             let sigma = RIPARIAN_M / mpp;
             let blur = crate::util::gaussian_blur(f, sigma);
             let k = sigma * 2.5066;
             tir_core::Field::from_fn(f.w, f.h, f.extent, |x, y| (blur.get(x, y) * k).min(1.0))
         });
+        // Lower ground: how far below the neighbourhood's mean a cell lies, against how much
+        // that neighbourhood varies, so a valley floor counts whatever the relief.
+        let lower = (pal.forest_cover * look.forest > 0.0).then(|| {
+            let sigma = LOWER_M / mpp;
+            let mean = crate::util::gaussian_blur(height, sigma);
+            let dev = tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+                (height.get(x, y) - mean.get(x, y)).powi(2)
+            });
+            let var = crate::util::gaussian_blur(&dev, sigma);
+            // The blur repeats the edge cells past the map's edge, which biases the mean
+            // there; near the edge the measure fades to neutral.
+            let (w, h) = (height.w as f32, height.h as f32);
+            tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+                let below = mean.get(x, y) - height.get(x, y);
+                let low = smoothstep(-0.6, 0.8, below / var.get(x, y).max(0.0).sqrt().max(20.0));
+                let edge = (x as f32).min(y as f32).min(w - 1.0 - x as f32).min(h - 1.0 - y as f32);
+                0.5 + (low - 0.5) * smoothstep(0.5 * sigma, 1.5 * sigma, edge)
+            })
+        });
+        let slope = tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+            height.slope_deg(x, y).to_radians()
+        });
+        let wall = crate::util::gaussian_blur(&slope, LEDGE_M / mpp);
+        let floodplain = channels
+            .as_ref()
+            .filter(|_| pal.forest_cover * look.forest > 0.0)
+            .map(|f| {
+                let sigma = FLOODPLAIN_M / mpp;
+                let blur = crate::util::gaussian_blur(f, sigma);
+                let k = sigma * 2.5066;
+                tir_core::Field::from_fn(f.w, f.h, f.extent, |x, y| (blur.get(x, y) * k).min(1.0))
+            });
         SurfaceModel {
             height,
             ridge,
             smooth_h,
             near_water,
+            floodplain,
+            lower,
+            wall,
             wet_sand: mix3(pal.sand_shade, lin([0.40, 0.36, 0.30]), 0.5),
             pal,
             snow: lin(SNOW_SRGB),
@@ -2220,18 +2284,20 @@ impl<'a> SurfaceModel<'a> {
         let stands = g(p[0] / 400.0, p[1] / 400.0, seed ^ 0x2) * 0.5 + 0.5;
         let conifer = smoothstep(-800.0, -200.0, above).max(smoothstep(0.65, 0.8, stands) * 0.6);
         let mut base = mix3(pal.forest, pal.conifer, conifer);
-        // Species patches: a yellower broadleaf or regrowth, a bluer-green stand.
-        let yellow = smoothstep(0.0, 0.5, g(p[0] / 170.0, p[1] / 170.0, seed ^ 0x3));
-        let blue = smoothstep(0.05, 0.55, g(p[0] / 300.0, p[1] / 300.0, seed ^ 0x4));
+        // Species patches: a yellower broadleaf or regrowth, a bluer-green stand. Kept
+        // subtle and gradual: from the air a wood is one mass that drifts in hue, not a
+        // patchwork of light and dark blots.
+        let yellow = smoothstep(-0.2, 0.6, g(p[0] / 170.0, p[1] / 170.0, seed ^ 0x3));
+        let blue = smoothstep(-0.15, 0.65, g(p[0] / 300.0, p[1] / 300.0, seed ^ 0x4));
         base = mix3(
             base,
-            [base[0] * 1.9, base[1] * 1.25, base[2] * 0.6],
-            yellow * 0.85 * v.min(1.2),
+            [base[0] * 1.6, base[1] * 1.15, base[2] * 0.7],
+            yellow * 0.35 * v.min(1.2),
         );
         base = mix3(
             base,
-            [base[0] * 0.6, base[1] * 0.95, base[2] * 1.7],
-            blue * 0.7 * v.min(1.2),
+            [base[0] * 0.7, base[1] * 0.95, base[2] * 1.5],
+            blue * 0.3 * v.min(1.2),
         );
         // Whole stands are lighter or darker than their neighbours.
         base = scale3(
@@ -2401,9 +2467,49 @@ impl<'a> SurfaceModel<'a> {
             b.mix(
                 GRASS,
                 pal.patch,
-                (smoothstep(cut - 0.3, cut + 0.3, pn) * 0.55 + dry * 0.5).min(0.8) * v1,
+                (smoothstep(cut - 0.35, cut + 0.35, pn) * 0.35 + dry * 0.4).min(0.7) * v1,
             );
             b.mix(GRASS, pal.lush, smoothstep(0.55, 1.0, wet) * 0.35 * v1);
+        } else if pal.heath {
+            // Moor: heather on the drier, higher and convex ground, bracken on the
+            // well-drained lower and middle slopes facing the sun, greener rough grass in the
+            // damp hollows, along the becks and in flushes down the slope. Each blends into
+            // the next over tens of metres.
+            use crate::noise::gradient as g;
+            let lower = self.lower.as_ref().map_or(0.5, |f| f.get(x, y));
+            let n = g(p[0] / 420.0, p[1] / 420.0, seed ^ 0x6e1) * 0.5
+                + g(p[0] / 130.0, p[1] / 130.0, seed ^ 0x6e2) * 0.3
+                + g(p[0] / 40.0, p[1] / 40.0, seed ^ 0x6e3) * 0.2;
+            let heather = smoothstep(
+                -0.35,
+                0.45,
+                n + 0.45 * dry + 0.35 * (0.5 - lower) - 0.5 * wet,
+            );
+            b.mix(GRASS, pal.upland, heather * 0.75 * v1);
+            let sunny = smoothstep(-0.1, 0.25, -grad[1]);
+            let drained = smoothstep(0.1, 0.3, slope) * (1.0 - smoothstep(0.55, 0.8, slope));
+            let bn = g(p[0] / 220.0, p[1] / 220.0, seed ^ 0x6e4) * 0.6
+                + g(p[0] / 60.0, p[1] / 60.0, seed ^ 0x6e5) * 0.4;
+            let bracken = smoothstep(
+                0.0,
+                0.8,
+                drained * (0.5 + 0.5 * sunny) * (0.4 + 0.6 * lower) + 0.35 * bn - 0.1,
+            );
+            b.mix(GRASS, pal.patch, bracken * 0.65 * v1);
+            let flush = smoothstep(
+                0.55,
+                0.8,
+                g(across / 18.0, along / 140.0, seed ^ 0x6e6) * 0.5 + 0.5,
+            ) * smoothstep(0.08, 0.25, slope)
+                * (0.3 + 0.7 * smoothstep(0.0, 8.0, hollow));
+            b.mix(
+                GRASS,
+                pal.lush,
+                (smoothstep(0.3, 1.0, wet) * 0.5 + flush * 0.35) * v1,
+            );
+            let mott = g(p[0] / 30.0, p[1] / 30.0, seed ^ 0x6e7) * 0.6
+                + g(p[0] / 9.0, p[1] / 9.0, seed ^ 0x6e8) * 0.4;
+            b.shade(1.0 + 0.08 * mott * v1);
         } else {
             b.mix(
                 GRASS,
@@ -2430,7 +2536,7 @@ impl<'a> SurfaceModel<'a> {
             b.mix(
                 GRASS,
                 straw,
-                smoothstep(0.05, 0.45, hue) * 0.5 * v1 * (1.0 - 0.5 * wet),
+                smoothstep(-0.1, 0.6, hue) * 0.3 * v1 * (1.0 - 0.5 * wet),
             );
             b.mix(GRASS, pal.lush, smoothstep(0.05, 0.45, -hue) * 0.35 * v1);
             // Meadow and pasture differ field to field: lighter and darker tones at two scales.
@@ -2562,45 +2668,81 @@ impl<'a> SurfaceModel<'a> {
         // and damp ground are favoured; dry crests less so.
         let cover = pal.forest_cover * self.forest;
         if cover > 0.0 {
-            let stands = (crate::noise::gradient(p[0] / 700.0, p[1] / 700.0, seed ^ 0xf0) * 0.6
-                + crate::noise::gradient(p[0] / 180.0, p[1] / 180.0, seed ^ 0xf1) * 0.4)
-                * 0.5
-                + 0.5
-                + 0.12 * crate::noise::gradient(p[0] / 55.0, p[1] / 55.0, seed ^ 0xf4);
-            // Landform: woods gather along water and in hollows, on steep and shaded slopes;
-            // gentle open ground stays meadow and exposed crests stay open.
-            let river = self.near_water.as_ref().map_or(0.0, |f| f.get(x, y));
+            use crate::noise::gradient as g;
+            // Landform first: woods follow the streams, fill the gullies, the valley floors
+            // and lower slopes and the steep, shaded valley sides, and leave the exposed
+            // crests and high ground open. How much of that suitable ground is wooded is the
+            // cover: sparse cover keeps only the best of it (the stream sides and gully
+            // floors), dense cover spreads out from there.
+            // The water and the lower ground are read a little off to one side, by a warp of
+            // a few tens of metres, so a wood's edge wanders in bays and tongues instead of
+            // running parallel to the stream or a contour.
+            let wp = [
+                p[0] + 50.0 * g(p[0] / 140.0, p[1] / 140.0, seed ^ 0xf7)
+                    + 18.0 * g(p[0] / 40.0, p[1] / 40.0, seed ^ 0xf9),
+                p[1] + 50.0 * g(p[0] / 140.0 + 5.2, p[1] / 140.0 + 1.3, seed ^ 0xf8)
+                    + 18.0 * g(p[0] / 40.0 + 2.7, p[1] / 40.0 + 6.1, seed ^ 0xfa),
+            ];
+            // Along some stretches the woods fill a broad floodplain, along others they are a
+            // thin line of trees on the bank.
+            let broad = smoothstep(0.35, 0.75, g(p[0] / 900.0, p[1] / 900.0, seed ^ 0xfb) * 0.5 + 0.5);
+            let river = self
+                .near_water
+                .as_ref()
+                .map_or(0.0, |f| f.sample_world(wp[0], wp[1]))
+                .max(
+                    broad
+                        * self
+                            .floodplain
+                            .as_ref()
+                            .map_or(0.0, |f| f.sample_world(wp[0], wp[1])),
+                );
+            let lower = self
+                .lower
+                .as_ref()
+                .map_or(0.5, |f| f.sample_world(wp[0], wp[1]));
+            let gully = smoothstep(-1.0, 14.0, hollow);
             let steep = smoothstep(0.12, 0.45, slope);
             let shaded = smoothstep(0.0, 0.25, grad[1]) * smoothstep(0.05, 0.25, slope);
-            let density = stands
-                + 0.4 * river
-                + 0.18 * smoothstep(0.0, 12.0, hollow)
-                + 0.3 * steep
-                + 0.15 * shaded
-                - 0.22 * smoothstep(2.0, 12.0, -hollow) * (1.0 - steep)
-                + 0.08 * damp;
+            let crest = smoothstep(2.0, 12.0, -hollow) * (1.0 - steep);
+            // The wooded belt along a stream widens and narrows along its course.
+            let belt = 0.55 + 0.9 * (g(p[0] / 320.0, p[1] / 320.0, seed ^ 0xf6) * 0.5 + 0.5);
+            let suited = 0.5 * river * belt
+                + 0.22 * gully
+                + 0.22 * (lower - 0.5)
+                + 0.14 * steep * (0.4 + 0.6 * lower)
+                + 0.12 * shaded
+                - 0.25 * crest
+                + 0.06 * damp;
+            // Stands of every size: broad tracts, single woods, clumps and the ragged edge at
+            // the scale of a few trees, so edges wander in and out instead of tracing one curve.
+            let stands = 0.26 * g(p[0] / 1100.0, p[1] / 1100.0, seed ^ 0xf0)
+                + 0.08 * g(p[0] / 260.0, p[1] / 260.0, seed ^ 0xf1)
+                + 0.1 * g(p[0] / 75.0, p[1] / 75.0, seed ^ 0xf4)
+                + 0.06 * g(p[0] / 26.0, p[1] / 26.0, seed ^ 0xf5);
+            let density = 0.31 + suited + stands;
             let cut = 1.0 - cover.min(1.0);
-            // Sparse woods (marsh, moor) keep a narrow band.
-            let soft = 0.05 + 0.25 * (cover / 0.45).min(1.0);
-            // How wooded the ground is here, 0..1: a gradual change, so woods thin out
-            // into scattered trees before they give way to open ground.
+            // How wooded the ground is here, 0..1: a gradual change, so woods thin out into
+            // scattered trees and clumps over tens of metres before they give way to open
+            // ground.
             let present = if cover >= 1.0 {
                 1.0
             } else {
-                smoothstep(cut - soft, cut + soft, density)
-            };
+                smoothstep(cut - 0.3, cut + 0.2, density)
+            } * (0.5 + 0.5 * smoothstep(0.1, 0.4, cover));
             // Crowns stand where the crown noise clears a bar that rises as the wood thins:
             // closed canopy inside, scattered single trees and clumps at the edge.
             let crown_m = (16.0f32).max(3.0 * self.mpp);
-            let crown = (crate::noise::gradient(p[0] / crown_m, p[1] / crown_m, seed ^ 0xf2)
-                * 0.65
-                + crate::noise::gradient(
-                    p[0] / (crown_m * 0.45),
-                    p[1] / (crown_m * 0.45),
-                    seed ^ 0xf3,
-                ) * 0.35)
-                * 0.5
-                + 0.5;
+            // Spread evenly over 0..1, so the share of ground under crowns follows how
+            // wooded the place is, and a wood thins out over the whole width of its edge.
+            let crown = smoothstep(
+                0.25,
+                0.75,
+                (g(p[0] / crown_m, p[1] / crown_m, seed ^ 0xf2) * 0.65
+                    + g(p[0] / (crown_m * 0.45), p[1] / (crown_m * 0.45), seed ^ 0xf3) * 0.35)
+                    * 0.5
+                    + 0.5,
+            );
             let bar = 1.0 - present * 1.1;
             let trees = smoothstep(bar - 0.1, bar + 0.1, crown);
             let below = 1.0 - smoothstep(-220.0, 0.0, above);
@@ -2636,6 +2778,35 @@ impl<'a> SurfaceModel<'a> {
                     let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, [along, across]);
                     b.mix(ROCK, rock, crag * 0.8 * v1);
                 }
+            }
+        }
+
+        // Narrow ledges and steps between steep faces hold almost no soil: they are rock and
+        // fallen scree with a few dark, broken tufts of plants, never a band of meadow ringing
+        // the cliff. Where plants cling to walls (the Steepest plants setting) or rainforest
+        // roots hold them they stay planted; bare-ground biomes keep their own ground.
+        if !self.clings && pal.forest_cover > 0.0 && pal.forest_cover < 0.9 {
+            let ledge = smoothstep(0.5, 0.75, self.wall.get(x, y));
+            if ledge > 0.0 {
+                use crate::noise::gradient as g;
+                let tuft = smoothstep(
+                    0.58,
+                    0.72,
+                    (g(p[0] / 9.0, p[1] / 9.0, seed ^ 0x1ed) * 0.6
+                        + g(p[0] / 26.0, p[1] / 26.0, seed ^ 0x1ee) * 0.4)
+                        * 0.5
+                        + 0.5,
+                );
+                b.mix(
+                    GRASS,
+                    mix3(pal.forest_dark, pal.rock.dark, 0.3),
+                    ledge * 0.7,
+                );
+                b.mix(
+                    SCREE,
+                    self.scree_colour(p, hollow, fl),
+                    ledge * (1.0 - 0.85 * tuft),
+                );
             }
         }
 
