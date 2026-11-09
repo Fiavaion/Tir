@@ -1,6 +1,23 @@
 title = "Star Dune Field: winds from every side"
 
 [[steps]]
+kind = "modify"
+prompt = "Where one wind is much stronger than the others, a star dune's arms stay short and the dune is mostly a pyramid. Make the Arm length 350 m or less."
+hints = [
+    "Arm length is on the first Dunes node.",
+]
+
+[steps.check]
+node = 1
+param = "arm_length"
+max = 350.0
+
+[steps.solution]
+node = 1
+param = "arm_length"
+value = 300.0
+
+[[steps]]
 kind = "predict"
 prompt = "What will happen if you set the big dunes to the transverse form?"
 options = [
@@ -34,20 +51,3 @@ min = 350.0
 node = 1
 param = "height"
 value = 380.0
-
-[[steps]]
-kind = "modify"
-prompt = "Where one wind is much stronger than the others, a star dune's arms stay short and the dune is mostly a pyramid. Make the Arm length 350 m or less."
-hints = [
-    "Arm length is on the first Dunes node.",
-]
-
-[steps.check]
-node = 1
-param = "arm_length"
-max = 350.0
-
-[steps.solution]
-node = 1
-param = "arm_length"
-value = 300.0
