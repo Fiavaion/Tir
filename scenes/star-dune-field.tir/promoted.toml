@@ -20,10 +20,19 @@ help = "Height of the star dunes."
 node = 1
 param = "wavelength"
 label = "Dune spacing"
-min = 800.0
+min = 600.0
 max = 3500.0
 unit = "Metres"
 help = "Distance between the star dunes."
+
+[[sliders]]
+node = 1
+param = "arm_length"
+label = "Arm length"
+min = 100.0
+max = 2000.0
+unit = "Metres"
+help = "How far the arms reach out from each peak; shorter arms make compact pyramids."
 
 [[sliders]]
 node = 3

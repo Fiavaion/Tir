@@ -35,10 +35,10 @@ unit = "Metres"
 help = "Distance between the big dunes."
 
 [[sliders]]
-node = 2
-param = "height"
+node = 1
+param = "small_height"
 label = "Small dune height"
-min = 0.5
+min = 0.0
 max = 40.0
 unit = "Metres"
-help = "Height of the small dunes on the backs of the big ones."
+help = "Height of the small dunes on the backs and crests of the big ones."

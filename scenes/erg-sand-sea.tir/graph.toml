@@ -1,5 +1,5 @@
-next_id = 10
-output = 7
+next_id = 12
+output = 5
 
 [[nodes]]
 id = 1
@@ -7,27 +7,27 @@ type = "dunes"
 pos = [40.0, 100.0]
 
 [nodes.params]
-wavelength = 1500
-height = 110
+wavelength = 1300
+height = 80
 direction = 60
-wind_spread = 30
+wind_spread = 40
 form = "transverse"
 seed = 2
-variation = 0.45
+variation = 0.8
+supply = 20
+small_height = 20
+small_spacing = 320
 
 [[nodes]]
 id = 2
-type = "dunes"
+type = "fractal_noise"
 pos = [40.0, 320.0]
 
 [nodes.params]
-wavelength = 260
-height = 7
-direction = 66
-wind_spread = 35
-form = "transverse"
-seed = 5
-variation = 0.4
+height = 20
+octaves = 2
+scale = 5000
+seed = 8
 
 [[nodes]]
 id = 3
@@ -35,17 +35,18 @@ type = "blend"
 pos = [40.0, 540.0]
 
 [nodes.params]
-mode = "multiply"
+mode = "add"
 
 [[nodes]]
 id = 4
-type = "slope_select"
+type = "fractal_noise"
 pos = [300.0, 100.0]
 
 [nodes.params]
-min = 0
-max = 16
-softness = 6
+height = 3
+octaves = 3
+scale = 220
+seed = 14
 
 [[nodes]]
 id = 5
@@ -61,38 +62,65 @@ type = "fractal_noise"
 pos = [300.0, 540.0]
 
 [nodes.params]
-height = 30
-octaves = 2
-scale = 5000
-seed = 8
+height = 1
+octaves = 3
+scale = 700
+seed = 19
 
 [[nodes]]
 id = 7
-type = "blend"
+type = "height_select"
 pos = [560.0, 100.0]
 
 [nodes.params]
-mode = "add"
+min = -1000
+max = 2
+softness = 4
 
 [[nodes]]
 id = 8
-type = "surface_colour"
+type = "plane"
 pos = [560.0, 320.0]
 
 [nodes.params]
-biome = "desert"
-snow = false
-variation = 0.5
+height = 0
 
 [[nodes]]
 id = 9
-type = "slope_select"
+type = "layer_with_mask"
 pos = [560.0, 540.0]
+
+[nodes.params]
+strength = 0.9
+
+[[nodes]]
+id = 10
+type = "slope_select"
+pos = [820.0, 100.0]
 
 [nodes.params]
 min = 0
 max = 90
 softness = 1
+
+[[nodes]]
+id = 11
+type = "surface_colour"
+pos = [820.0, 320.0]
+
+[nodes.params]
+biome = "desert"
+snow = false
+variation = 0.6
+pan_cover = "gravel"
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 0
+[wires.to]
+node = 3
+pin = 0
 
 [[wires]]
 [wires.from]
@@ -100,31 +128,7 @@ node = 2
 pin = 0
 [wires.to]
 node = 3
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 1
-pin = 0
-[wires.to]
-node = 3
 pin = 1
-
-[[wires]]
-[wires.from]
-node = 1
-pin = 0
-[wires.to]
-node = 4
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 1
-pin = 0
-[wires.to]
-node = 5
-pin = 0
 
 [[wires]]
 [wires.from]
@@ -132,7 +136,7 @@ node = 3
 pin = 0
 [wires.to]
 node = 5
-pin = 1
+pin = 0
 
 [[wires]]
 [wires.from]
@@ -140,14 +144,46 @@ node = 4
 pin = 0
 [wires.to]
 node = 5
-pin = 2
+pin = 1
 
 [[wires]]
 [wires.from]
 node = 5
+pin = 0
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 10
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 11
+pin = 4
+
+[[wires]]
+[wires.from]
+node = 1
 pin = 0
 [wires.to]
 node = 7
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 9
 pin = 0
 
 [[wires]]
@@ -155,7 +191,7 @@ pin = 0
 node = 6
 pin = 0
 [wires.to]
-node = 7
+node = 9
 pin = 1
 
 [[wires]]
@@ -163,21 +199,13 @@ pin = 1
 node = 7
 pin = 0
 [wires.to]
-node = 8
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 7
-pin = 0
-[wires.to]
 node = 9
-pin = 0
+pin = 2
 
 [[wires]]
 [wires.from]
 node = 9
 pin = 0
 [wires.to]
-node = 8
-pin = 4
+node = 11
+pin = 5

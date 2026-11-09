@@ -2,23 +2,34 @@
  "name": "Seif Corridors",
  "description": "Long linear seif dunes running with the wind, kilometres long, each a sharp-crested ridge with a slip face swapping sides along it, forking now and then; flat gravel corridors between.",
  "extent": 9000,
- "output": "sum2",
+ "output": "sum3",
  "camera": {
-  "pitch": 16,
-  "yaw": 15,
+  "pitch": 18,
+  "yaw": 105,
   "distance": 0.8
  },
  "nodes": {
   "seif": [
    "dunes",
    {
-    "wavelength": 1300,
-    "height": 100,
+    "wavelength": 1100,
+    "height": 70,
     "direction": 20,
-    "wind_spread": 35,
+    "wind_spread": 50,
     "form": "linear",
     "seed": 4,
-    "variation": 0.25
+    "variation": 0.9,
+    "small_height": 10,
+    "small_spacing": 280
+   }
+  ],
+  "net": [
+   "fractal_noise",
+   {
+    "height": 4,
+    "octaves": 3,
+    "scale": 350,
+    "seed": 9
    }
   ],
   "sheet": [
@@ -36,20 +47,47 @@
     "mode": "add"
    }
   ],
-  "duneSand": [
-   "height_select",
+  "sum3": [
+   "blend",
    {
-    "min": 1,
-    "max": 100000,
-    "softness": 2
+    "mode": "add"
    }
   ],
-  "gravel": [
+  "corridor": [
    "height_select",
    {
     "min": -1000,
-    "max": 0.5,
-    "softness": 1.5
+    "max": 1.5,
+    "softness": 4
+   }
+  ],
+  "patches": [
+   "fractal_noise",
+   {
+    "height": 1.6,
+    "octaves": 4,
+    "scale": 400,
+    "seed": 17
+   }
+  ],
+  "zero": [
+   "plane",
+   {
+    "height": 0
+   }
+  ],
+  "gravel": [
+   "layer_with_mask",
+   {
+    "strength": 0.9
+   }
+  ],
+  "allSand": [
+   "slope_select",
+   {
+    "min": 0,
+    "max": 90,
+    "softness": 1
    }
   ],
   "colour": [
@@ -70,7 +108,7 @@
    0
   ],
   [
-   "sheet",
+   "net",
    0,
    "sum2",
    1
@@ -78,26 +116,56 @@
   [
    "sum2",
    0,
+   "sum3",
+   0
+  ],
+  [
+   "sheet",
+   0,
+   "sum3",
+   1
+  ],
+  [
+   "sum3",
+   0,
    "colour",
    0
   ],
   [
-   "seif",
+   "sum3",
    0,
-   "duneSand",
+   "allSand",
    0
   ],
   [
+   "allSand",
+   0,
+   "colour",
+   4
+  ],
+  [
    "seif",
+   0,
+   "corridor",
+   0
+  ],
+  [
+   "zero",
    0,
    "gravel",
    0
   ],
   [
-   "duneSand",
+   "patches",
    0,
-   "colour",
-   4
+   "gravel",
+   1
+  ],
+  [
+   "corridor",
+   0,
+   "gravel",
+   2
   ],
   [
    "gravel",
@@ -138,6 +206,15 @@
    "max": 3500,
    "unit": "Metres",
    "help": "Distance between the dune ridges."
+  },
+  {
+   "node": "seif",
+   "param": "small_height",
+   "label": "Small dune height",
+   "min": 0,
+   "max": 30,
+   "unit": "Metres",
+   "help": "Height of the small dunes riding along the ridges."
   },
   {
    "node": "seif",

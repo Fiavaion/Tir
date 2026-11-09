@@ -1,6 +1,6 @@
 {
  "name": "Coastal Dunes",
- "description": "A sandy coast: a wide beach, a continuous foredune with a bare seaward face, a zone of bare blown sand and blowouts behind it, then long parabolic dunes nested inland, their grassy arms trailing back towards the sea, fewer and more grassed over further inland, with damp hollows between.",
+ "description": "A sandy coast: a wide beach, a hummocky grassed foredune, then a broad belt of bare blown sand whose wandering crests face inland, with small dunes on their backs and islands of scrub; behind it older grassed parabolic dunes, woods and damp hollows.",
  "extent": 3000,
  "output": "sum2",
  "camera": {
@@ -10,10 +10,18 @@
  },
  "sun": {
   "altitude": 20,
-  "azimuth": 330,
+  "azimuth": 245,
   "haze": 0.7
  },
- "water": {"colour": [0.08, 0.26, 0.30], "clarity": 5, "surf": 0.8},
+ "water": {
+  "colour": [
+   0.08,
+   0.26,
+   0.3
+  ],
+  "clarity": 5,
+  "surf": 0.8
+ },
  "nodes": {
   "ramp": [
    "slope_ramp",
@@ -110,22 +118,23 @@
   "belt": [
    "height_select",
    {
-    "min": 8,
-    "max": 22,
-    "softness": 4
+    "min": 7,
+    "max": 18,
+    "softness": 5
    }
   ],
   "crests": [
    "dunes",
    {
-    "wavelength": 300,
-    "height": 22,
+    "wavelength": 260,
+    "height": 18,
     "direction": 90,
-    "wind_spread": 25,
-    "form": "parabolic",
+    "wind_spread": 35,
+    "form": "transverse",
     "seed": 8,
     "variation": 0.8,
-    "supply": 5.5
+    "supply": 7,
+    "small_height": 0
    }
   ],
   "inland": [
@@ -139,14 +148,14 @@
   "older": [
    "dunes",
    {
-    "wavelength": 380,
-    "height": 11,
+    "wavelength": 420,
+    "height": 9,
     "direction": 90,
     "wind_spread": 25,
     "form": "parabolic",
     "seed": 17,
-    "variation": 0.8,
-    "supply": 1.2
+    "variation": 0.9,
+    "supply": 1.0
    }
   ],
   "sum": [
@@ -267,7 +276,8 @@
     "snow": false,
     "variation": 1.4,
     "sea": true,
-    "sea_level": 0
+    "sea_level": 0,
+    "forest": 1.6
    }
   ]
  },

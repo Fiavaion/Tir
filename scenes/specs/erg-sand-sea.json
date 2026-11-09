@@ -2,61 +2,32 @@
  "name": "Erg Sand Sea",
  "description": "A vast sand sea: big crescentic dunes over a kilometre apart, their sinuous crests forking and ending, with small dunes climbing their windward backs. No rock, no water.",
  "extent": 8000,
- "output": "sum2",
+ "output": "sum3",
  "camera": {
-  "pitch": 16,
-  "yaw": 30,
+  "pitch": 18,
+  "yaw": 125,
   "distance": 0.75
  },
  "nodes": {
   "big": [
    "dunes",
    {
-    "wavelength": 1500,
-    "height": 110,
+    "wavelength": 1300,
+    "height": 80,
     "direction": 60,
-    "wind_spread": 30,
+    "wind_spread": 40,
     "form": "transverse",
     "seed": 2,
-    "variation": 0.45
-   }
-  ],
-  "small": [
-   "dunes",
-   {
-    "wavelength": 260,
-    "height": 7,
-    "direction": 66,
-    "wind_spread": 35,
-    "form": "transverse",
-    "seed": 5,
-    "variation": 0.4
-   }
-  ],
-  "onBig": [
-   "blend",
-   {
-    "mode": "multiply"
-   }
-  ],
-  "gentle": [
-   "slope_select",
-   {
-    "min": 0,
-    "max": 16,
-    "softness": 6
-   }
-  ],
-  "sum": [
-   "blend",
-   {
-    "mode": "add"
+    "variation": 0.8,
+    "supply": 20,
+    "small_height": 20,
+    "small_spacing": 320
    }
   ],
   "sheet": [
    "fractal_noise",
    {
-    "height": 30,
+    "height": 20,
     "octaves": 2,
     "scale": 5000,
     "seed": 8
@@ -68,12 +39,48 @@
     "mode": "add"
    }
   ],
-  "colour": [
-   "surface_colour",
+  "streaks": [
+   "fractal_noise",
    {
-    "biome": "desert",
-    "snow": false,
-    "variation": 0.5
+    "height": 3,
+    "octaves": 3,
+    "scale": 220,
+    "seed": 14
+   }
+  ],
+  "sum3": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "patches": [
+   "fractal_noise",
+   {
+    "height": 1,
+    "octaves": 3,
+    "scale": 700,
+    "seed": 19
+   }
+  ],
+  "flats": [
+   "height_select",
+   {
+    "min": -1000,
+    "max": 2,
+    "softness": 4
+   }
+  ],
+  "zero": [
+   "plane",
+   {
+    "height": 0
+   }
+  ],
+  "gravel": [
+   "layer_with_mask",
+   {
+    "strength": 0.9
    }
   ],
   "allSand": [
@@ -83,47 +90,20 @@
     "max": 90,
     "softness": 1
    }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "desert",
+    "snow": false,
+    "variation": 0.6,
+    "pan_cover": "gravel"
+   }
   ]
  },
  "wires": [
   [
-   "small",
-   0,
-   "onBig",
-   0
-  ],
-  [
    "big",
-   0,
-   "onBig",
-   1
-  ],
-  [
-   "big",
-   0,
-   "gentle",
-   0
-  ],
-  [
-   "big",
-   0,
-   "sum",
-   0
-  ],
-  [
-   "onBig",
-   0,
-   "sum",
-   1
-  ],
-  [
-   "gentle",
-   0,
-   "sum",
-   2
-  ],
-  [
-   "sum",
    0,
    "sum2",
    0
@@ -137,11 +117,23 @@
   [
    "sum2",
    0,
+   "sum3",
+   0
+  ],
+  [
+   "streaks",
+   0,
+   "sum3",
+   1
+  ],
+  [
+   "sum3",
+   0,
    "colour",
    0
   ],
   [
-   "sum2",
+   "sum3",
    0,
    "allSand",
    0
@@ -151,6 +143,36 @@
    0,
    "colour",
    4
+  ],
+  [
+   "big",
+   0,
+   "flats",
+   0
+  ],
+  [
+   "zero",
+   0,
+   "gravel",
+   0
+  ],
+  [
+   "patches",
+   0,
+   "gravel",
+   1
+  ],
+  [
+   "flats",
+   0,
+   "gravel",
+   2
+  ],
+  [
+   "gravel",
+   0,
+   "colour",
+   5
   ]
  ],
  "sun": {
@@ -187,13 +209,13 @@
    "help": "Distance between the big dunes."
   },
   {
-   "node": "small",
-   "param": "height",
+   "node": "big",
+   "param": "small_height",
    "label": "Small dune height",
-   "min": 0.5,
+   "min": 0,
    "max": 40,
    "unit": "Metres",
-   "help": "Height of the small dunes on the backs of the big ones."
+   "help": "Height of the small dunes on the backs and crests of the big ones."
   },
   {
    "node": "big",
@@ -210,7 +232,7 @@
   "steps": [
    {
     "kind": "predict",
-    "prompt": "The wind pushes sand up the gentle back of a dune; at the crest it avalanches down the steep slip face. What will happen if the wind turns right round (Direction 240\u00c2\u00b0 on the big Dunes)?",
+    "prompt": "The wind pushes sand up the gentle back of a dune; at the crest it avalanches down the steep slip face. What will happen if the wind turns right round (Direction 240° on the big Dunes)?",
     "options": [
      "The steep faces flip to the other side of every crest",
      "The dunes grow taller",

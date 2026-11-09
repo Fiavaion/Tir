@@ -113,13 +113,19 @@ pub(crate) struct DuneParams {
     /// Mean depth of loose sand, metres; 0 for the form's own.
     pub supply: f32,
     pub seed: u32,
+    /// Mean reach of a star dune's arms, metres; 0 for about the spacing.
+    pub arm_length: f32,
+    /// Height and spacing of the small dunes riding on the big ones, metres; no small dunes
+    /// at 0 height, and a sixth of the big spacing at 0 spacing.
+    pub small_height: f32,
+    pub small_spacing: f32,
 }
 
 /// Uniform cubic Hermite fall from 1 at 0 to 0 at 1, leaving 1 at a slope of `M0` times the
-/// mean and arriving flat: a windward back, convex below the brink and concave at its toe.
+/// mean and arriving flat: a windward back, rising right to a sharp brink and concave at its toe.
 #[inline]
 fn back(x: f32) -> f32 {
-    const M0: f32 = 0.6;
+    const M0: f32 = 1.1;
     if x <= 0.0 {
         1.0
     } else if x >= 1.0 {
@@ -165,6 +171,8 @@ struct Sampler {
     tan_r: f32,
     /// Horizontal run of a windward back per metre of its height.
     back_run: f32,
+    /// Mean star arm reach, metres.
+    arm: f32,
 }
 
 impl Sampler {
@@ -186,6 +194,11 @@ impl Sampler {
             spread: (p.spread / 90.0).clamp(0.0, 1.0),
             tan_r: REPOSE_DEG.to_radians().tan(),
             back_run: more.sqrt().clamp(0.6, 1.8) / BACK_DEG.to_radians().tan(),
+            arm: if p.arm_length > 0.0 {
+                p.arm_length.clamp(0.05 * p.spacing, 1.6 * p.spacing)
+            } else {
+                0.9 * p.spacing
+            },
         }
     }
 
@@ -213,11 +226,26 @@ impl Sampler {
     }
 
     /// Brink height of the crest passing through (`a`, `c`): the dune height, varied smoothly
-    /// along and between crests by Variation.
+    /// along and between crests by Variation, and rising and falling along each crest into
+    /// summits and saddles a spacing or so apart.
     #[inline]
     fn crest(&self, a: f32, c: f32) -> f32 {
         let n = self.fbm(a / (3.0 * self.l), c / (3.0 * self.l), 0x51);
-        self.h * (1.0 + self.var * 0.9 * n).clamp(0.3, 1.8)
+        let m = self.noise(a / (0.9 * self.l), c / (0.9 * self.l), 0x52);
+        self.h * (1.0 + self.var * (0.9 * n + 0.5 * m)).clamp(0.25, 1.8)
+    }
+
+    /// Spacings (`pa`, `pc`) moved by slow swirls and smaller eddies, so crests bunch up and
+    /// spread apart, and no crest runs a clean curve (more with Variation).
+    #[inline]
+    fn warp(&self, pa: f32, pc: f32) -> (f32, f32) {
+        let k = 0.12 + 0.3 * self.var;
+        let (u, v) = (pa / 2.7, pc / 2.7);
+        let (u2, v2) = (pa / 0.85, pc / 0.85);
+        (
+            pa + k * (self.noise(u, v, 0x71) + 0.3 * self.noise(u2, v2, 0x73)),
+            pc + k * (self.noise(u, v, 0x72) + 0.3 * self.noise(u2, v2, 0x74)),
+        )
     }
 
     /// A dune's height at `d` metres downwind of its brink, `hb` high: the slip face at repose
@@ -245,9 +273,12 @@ impl Sampler {
             let (da, dc) = p.axis;
             // Angle round a core with its branch cut along the pair's axis, so the two cuts
             // cancel beyond the second core and the jump lies only between them.
+            // Linear ridges wind round a core over a stretch along the wind, so a ridge joins
+            // its neighbour at a narrow angle in a Y, not in a hook.
+            let squeeze = if along { 6.0 } else { 1.0 };
             let angle = |oa: f32, oc: f32| {
                 let (va, vc) = (pa - oa, pc - oc);
-                (-(da * vc - dc * va)).atan2(-(da * va + dc * vc))
+                (-(da * vc - dc * va)).atan2(-(da * va + dc * vc) / squeeze)
             };
             ph += p.sign * (1.0 - smoothstep(p.r0, p.r1, r)) * (angle(pa1, pc1) - angle(pa2, pc2))
                 / TAU;
@@ -324,7 +355,7 @@ impl Sampler {
     /// Crest phase of transverse dunes (whole numbers on the brinks, rising downwind), and the
     /// distance to the nearest defect core, in spacings.
     fn phase_transverse(&self, a: f32, c: f32) -> (f32, f32, f32) {
-        let (pa, pc) = (a / self.l, c / self.l);
+        let (pa, pc) = self.warp(a / self.l, c / self.l);
         // Crests wander across the wind...
         let wander = self.fbm(pc / 2.5, pa / 5.0, 0x11);
         // ...fold into crescents whose cusps point downwind (scarce sand folds them more)...
@@ -335,11 +366,18 @@ impl Sampler {
             0x12,
         );
         let fold = (f * f + 0.002).sqrt();
+        // ...each crest a chain of smaller crescents, the brinks of the dunes riding on it...
+        let g = self.noise(
+            pc / 0.4 + 0.4 * self.noise(pa / 1.2, pc / 1.2, 0x16),
+            pa / 1.5,
+            0x15,
+        );
+        let crenel = (0.04 + 0.1 * self.var) * (g * g + 0.001).sqrt();
         // ...and close up and spread apart.
         let stretch = self.noise(pa / 4.0, pc / 4.0, 0x14);
         let (d, near, merge) = self.defects(pa, pc, false);
         (
-            pa + (0.15 + 0.6 * self.spread) * wander - lunate * fold + 0.2 * stretch + d,
+            pa + (0.15 + 0.6 * self.spread) * wander - lunate * fold - crenel + 0.2 * stretch + d,
             near,
             merge,
         )
@@ -347,7 +385,7 @@ impl Sampler {
 
     /// Crest phase of linear ridges (whole numbers on the crests, rising across the wind).
     fn phase_linear(&self, a: f32, c: f32) -> (f32, f32, f32) {
-        let (pa, pc) = (a / self.l, c / self.l);
+        let (pa, pc) = self.warp(a / self.l, c / self.l);
         let wander = self.fbm(pa / 3.0, pc / 1.5, 0x21);
         let stretch = self.noise(pa / 6.0, pc / 3.0, 0x22);
         let (d, near, merge) = self.defects(pa, pc, true);
@@ -407,7 +445,9 @@ impl Sampler {
             // the face swaps sides along the crest.
             let wave = |a: f32| self.noise(a / (1.5 * self.l), cc / (2.0 * self.l), 0x24);
             let e = 0.1 * self.l;
-            let xs = x - 0.12 * self.l * wave(a);
+            // Kinks a few hundred metres long ride on the bends.
+            let kink = self.noise(a / (0.4 * self.l), cc / (2.0 * self.l), 0x25);
+            let xs = x - self.l * (0.14 * wave(a) + 0.035 * kink);
             // The swap is spread smoothly along the bend (no clamp, whose corners drew seams
             // across the flanks where the face changed sides).
             let side = ((wave(a + e) - wave(a - e)) / 0.08).tanh();
@@ -477,6 +517,11 @@ impl Sampler {
 
     fn star(&self, a: f32, c: f32) -> f32 {
         let l = self.l;
+        // The same swirls as the ridges' bend the arms, so none runs a clean arc.
+        let (a, c) = {
+            let (pa, pc) = self.warp(a / l, c / l);
+            (pa * l, pc * l)
+        };
         let (gx, gy) = ((a / l).floor() as i32, (c / l).floor() as i32);
         let chance = (0.9 * self.more).clamp(0.2, 1.0);
         let (flank, mass) = (
@@ -501,8 +546,9 @@ impl Sampler {
                 let hs = (self.h * (1.0 + self.var * (self.rnd(cx, cy, 44) - 0.5)).max(0.3))
                     .min(0.25 * l);
                 // The mass: a broad pyramid with concave flanks that takes most of the
-                // footprint...
-                let mut s = hs * (1.0 - r / (0.65 * l)).max(0.0).powf(1.5);
+                // footprint (smaller round a star with short arms)...
+                let rm = (0.65 * l).min(0.45 * self.arm + 0.5 * hs / mass).max(1e-3);
+                let mut s = hs * (1.0 - r / rm).max(0.0).powf(1.5);
                 let theta = vc.atan2(va);
                 let arms = 3 + (self.rnd(cx, cy, 45) * 3.0) as u32;
                 let turn = self.rnd(cx, cy, 46) * TAU;
@@ -510,16 +556,18 @@ impl Sampler {
                     let k = 50 + 4 * i;
                     let even = TAU / arms as f32;
                     let ang = turn + i as f32 * even + (self.rnd(cx, cy, k) - 0.5) * 0.9 * even;
-                    // ...and arms of unequal length that reach out to the neighbours.
-                    let la = l * (0.45 + 0.9 * self.rnd(cx, cy, k + 1));
+                    // ...and arms of unequal length that reach out to the neighbours: half to
+                    // one and a half times Arm length.
+                    let la = (self.arm * (0.5 + self.rnd(cx, cy, k + 1))).min(1.9 * l);
                     // Arms curve, more the further out they reach (each wind swings the tip
                     // its own way), and snake.
                     let rb = self.rnd(cx, cy, k + 2);
                     let bend = (rb - 0.5).signum()
-                        * (0.35 + 0.9 * (2.0 * rb - 1.0).abs())
+                        * (0.15 + 0.45 * (2.0 * rb - 1.0).abs())
                         * (0.6 + 0.7 * self.spread);
-                    let wiggle =
-                        0.25 * self.noise(r / (0.35 * l), (cx * 7 + cy * 13 + i as i32) as f32, 47);
+                    let row = (cx * 7 + cy * 13 + i as i32) as f32;
+                    let wiggle = 0.25 * self.noise(r / (0.35 * l), row, 47)
+                        + 0.06 * self.noise(r / (0.1 * l), row, 48);
                     let dt = wrap_pi(theta - ang - bend * (r / la).powf(1.5) - wiggle);
                     // Along the arm and across it; round its root, the peak.
                     let along = r * dt.cos();
@@ -551,7 +599,9 @@ impl Sampler {
                         let base = (wide * top / tan).max(1e-3);
                         top.max(0.0) * (1.0 - x.abs() / base).max(0.0).powf(dish)
                     };
-                    let crest = hs * (1.0 - t).powf(1.2);
+                    // The crest falls from the peak, with lesser summits and saddles along it.
+                    let knots = 1.0 + 0.15 * t * self.noise(along / (0.25 * l), row, 49);
+                    let crest = hs * (1.0 - t).powf(1.2) * knots;
                     let du = 1.2 + 0.4 * rv;
                     let upper = concave(crest, tan, du, du);
                     // The mass's flanks keep their footprint and dish under the arm.
@@ -681,8 +731,32 @@ fn dune_field(
     area: Option<&Field>,
 ) -> Result<(Field, Field), CookError> {
     let s = Sampler::new(form, p);
+    // Small crescentic dunes riding on the big ones (draa and their superimposed dunes;
+    // Lancaster 1995), turned a little off the big crests, as the wind near the ground is.
+    let small = (p.small_height > 0.0).then(|| {
+        Sampler::new(
+            Form::Transverse,
+            DuneParams {
+                spacing: if p.small_spacing > 0.0 {
+                    p.small_spacing
+                } else {
+                    p.spacing / 6.0
+                },
+                height: p.small_height,
+                direction: p.direction + 12.0,
+                spread: (p.spread + 20.0).min(90.0),
+                variation: 0.7,
+                supply: 0.15 * p.small_height,
+                seed: hash_u32(p.seed ^ 0x5d0e),
+                arm_length: 0.0,
+                small_height: 0.0,
+                small_spacing: 0.0,
+            },
+        )
+    });
     let n = (ctx.w * ctx.h) as usize;
     let mut bare = vec![0.0f32; n];
+    let mut top = vec![0.0f32; if small.is_some() { n } else { 0 }];
     let mut raw = Field {
         w: ctx.w,
         h: ctx.h,
@@ -705,13 +779,48 @@ fn dune_field(
                     *b = act * m;
                 }
             });
+        if let Some(sm) = &small {
+            top.par_chunks_mut(w).enumerate().for_each(|(py, ts)| {
+                for (px, t) in ts.iter_mut().enumerate() {
+                    let [x, y] = ctx.extent.world_at(px as u32, py as u32, ctx.w, ctx.h);
+                    let m = area.map_or(1.0, |f| f.get(px as u32, py as u32).clamp(0.0, 1.0));
+                    *t = sm.height(x, y).0 * m;
+                }
+            });
+        }
     }
     ctx.cancel.check()?;
+    if small.is_some() {
+        // The small dunes climb the big ones' backs and break their crests, but not their
+        // slip faces, where any sand avalanches straight down, nor the bare floor between.
+        let (w, hh) = (ctx.w as usize, ctx.h as usize);
+        let cell = ctx.extent.metres_per_px(ctx.w);
+        let at = |x: usize, y: usize| raw.data[y * w + x];
+        let add: Vec<f32> = (0..n)
+            .map(|k| {
+                let (x, y) = (k % w, k / w);
+                let (x0, x1) = (x.saturating_sub(1), (x + 1).min(w - 1));
+                let (y0, y1) = (y.saturating_sub(1), (y + 1).min(hh - 1));
+                let gx = (at(x1, y) - at(x0, y)) / (cell * (x1 - x0).max(1) as f32);
+                let gy = (at(x, y1) - at(x, y0)) / (cell * (y1 - y0).max(1) as f32);
+                let on = smoothstep(0.0, 0.3 * s.h, raw.data[k])
+                    * (1.0 - smoothstep(0.4, 0.6, gx.hypot(gy)));
+                top[k] * on
+            })
+            .collect();
+        for (h, a) in raw.data.iter_mut().zip(add) {
+            *h += a;
+        }
+    }
     // Where shapes meet (crest ends, arms crossing) a face can stand steeper than repose; it
     // slides back.
-    let out = avalanche(&raw, REPOSE_DEG.to_radians().tan());
+    let mut out = avalanche(&raw, REPOSE_DEG.to_radians().tan());
     // Bare where there is sand to speak of.
     let thin = 0.02 * s.h;
+    // Specks where a crest sets out or warps pinch off are too small to be dunes: their tops
+    // are levelled into the sand sheet.
+    let least = 0.15 * s.l / ctx.extent.metres_per_px(ctx.w);
+    level_specks(&mut out, thin.max(0.5), (least * least) as usize);
     let sand = Field {
         data: out
             .data
@@ -724,6 +833,46 @@ fn dune_field(
         extent: out.extent,
     };
     Ok((out, sand))
+}
+
+/// Caps at `top` metres every patch standing above it that covers fewer than `least` cells and
+/// does not reach the field's edge (where it may be part of a dune beyond).
+fn level_specks(f: &mut Field, top: f32, least: usize) {
+    let (w, h) = (f.w as usize, f.h as usize);
+    let mut seen = vec![false; f.data.len()];
+    let (mut patch, mut stack) = (vec![], vec![]);
+    for start in 0..f.data.len() {
+        if seen[start] || f.data[start] <= top {
+            continue;
+        }
+        patch.clear();
+        stack.push(start);
+        seen[start] = true;
+        let mut edge = false;
+        while let Some(k) = stack.pop() {
+            patch.push(k);
+            let (x, y) = (k % w, k / w);
+            edge |= x == 0 || y == 0 || x == w - 1 || y == h - 1;
+            for dy in -1i64..=1 {
+                for dx in -1i64..=1 {
+                    let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                        continue;
+                    }
+                    let q = ny as usize * w + nx as usize;
+                    if !seen[q] && f.data[q] > top {
+                        seen[q] = true;
+                        stack.push(q);
+                    }
+                }
+            }
+        }
+        if !edge && patch.len() < least {
+            for &k in &patch {
+                f.data[k] = top;
+            }
+        }
+    }
 }
 
 /// Projects saved before the wind had a variability kept a 0–1 Sinuosity; the crests' wander
@@ -764,7 +913,8 @@ node!(
     .approximate()
     .synonyms(&[
         "sand", "desert", "erg", "dune sea", "barchan", "seif", "star dune", "parabolic dune",
-        "blowout", "coastal dunes", "aeolian", "wind",
+        "blowout", "coastal dunes", "aeolian", "wind", "draa", "megadune", "superimposed dunes",
+        "star dune arms",
     ])
     .input(PinSchema::optional("area", DataKind::Mask))
     .output(PinSchema::new("height", DataKind::Height))
@@ -845,6 +995,33 @@ node!(
         500.0,
         0.0
     ))
+    .param(ParamSchema::float(
+        "arm_length",
+        "Arm length",
+        "Star dunes: how far the arms reach out from each peak, on average; each arm is half to one and a half times this. Shorter arms make compact pyramids. 0 = about the dune spacing.",
+        Unit::Metres,
+        0.0,
+        5000.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "small_height",
+        "Small dunes",
+        "Height of the smaller crescent dunes that ride on the big ones' backs and break their crests into a chain of brinks. 0 = none.",
+        Unit::Metres,
+        0.0,
+        100.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "small_spacing",
+        "Small dune spacing",
+        "About how far apart the small dunes on the big ones grow. 0 = a sixth of the dune spacing.",
+        Unit::Metres,
+        0.0,
+        1000.0,
+        0.0
+    ))
     .migrate(migrate_dunes)
     .migrate_slider(migrate_dunes_slider),
     |ctx, inputs, p| {
@@ -857,6 +1034,9 @@ node!(
             variation: p_f32(p, "variation").clamp(0.0, 1.0),
             supply: p_f32(p, "supply").max(0.0),
             seed: p_seed(p, "seed"),
+            arm_length: p_f32(p, "arm_length").max(0.0),
+            small_height: p_f32(p, "small_height").max(0.0),
+            small_spacing: p_f32(p, "small_spacing").max(0.0),
         };
         let area = opt_field(inputs, 0).map(|f| &**f);
         let (land, sand) = dune_field(ctx, form, params, area)?;
@@ -1165,7 +1345,7 @@ mod tests {
                 ("form", ParamValue::Enum("linear".into())),
             ],
         );
-        for fl in [transverse(256, 90.0), lin] {
+        for (form, fl) in [("transverse", transverse(256, 90.0)), ("linear", lin)] {
             let cell = fl.extent.metres_per_px(fl.w);
             let least = ((0.15 * 150.0 / cell).powi(2)) as usize;
             let (w, h) = (fl.w as i64, fl.h as i64);
@@ -1204,7 +1384,7 @@ mod tests {
                 // A patch the field's edge cuts may be a dune's corner.
                 assert!(
                     edge || size >= least,
-                    "a pile of {size} cells (least {least})"
+                    "{form}: a pile of {size} cells (least {least})"
                 );
             }
         }
@@ -1386,6 +1566,76 @@ mod tests {
             floor > 0.33 && floor < 0.7,
             "{:.0}% corridor floor",
             100.0 * floor
+        );
+    }
+
+    /// Arm length scales the star dunes' arms: with short arms less of the ground is dune.
+    #[test]
+    fn arm_length_shrinks_star_arms() {
+        let star = |arm: f32| {
+            let fl = cook(
+                256,
+                3000.0,
+                &[
+                    ("wavelength", f(600.0)),
+                    ("height", f(60.0)),
+                    ("arm_length", f(arm)),
+                    ("form", ParamValue::Enum("star".into())),
+                ],
+            );
+            fl.data.iter().filter(|&&v| v > 6.0).count() as f32 / fl.data.len() as f32
+        };
+        let (short, long) = (star(150.0), star(800.0));
+        assert!(short < 0.8 * long, "short arms {short}, long {long}");
+    }
+
+    /// Small dunes ride on the big ones: they roughen the surface, leave the bare floor between
+    /// the dunes bare, and no face stands steeper than repose.
+    #[test]
+    fn small_dunes_ride_on_the_big_ones() {
+        let set = |small: f32| {
+            cook(
+                320,
+                3000.0,
+                &[
+                    ("wavelength", f(700.0)),
+                    ("height", f(40.0)),
+                    ("supply", f(6.0)),
+                    ("small_height", f(small)),
+                    ("small_spacing", f(120.0)),
+                ],
+            )
+        };
+        let (plain, rough) = (set(0.0), set(8.0));
+        // Mean bending (the height's departure from its four neighbours' mean), metres.
+        let bending = |fl: &Field| {
+            let mut s = 0.0f64;
+            for y in 1..fl.h - 1 {
+                for x in 1..fl.w - 1 {
+                    let around =
+                        fl.get(x - 1, y) + fl.get(x + 1, y) + fl.get(x, y - 1) + fl.get(x, y + 1);
+                    s += f64::from((fl.get(x, y) - 0.25 * around).abs());
+                }
+            }
+            s / f64::from((fl.w - 2) * (fl.h - 2))
+        };
+        let (a, b) = (bending(&plain), bending(&rough));
+        assert!(
+            b > 1.3 * a,
+            "bending {a:.4} m plain, {b:.4} m with small dunes"
+        );
+        let floor = |fl: &Field| fl.data.iter().filter(|&&v| v < 0.01).count();
+        // Only the toes of the big dunes reach a little further out where they carry more sand.
+        let (fa, fb) = (floor(&plain), floor(&rough));
+        assert!(
+            fa > 0 && fb as f32 > 0.95 * fa as f32,
+            "bare floor {fa} cells plain, {fb} with small dunes"
+        );
+        let s = steepest(&rough);
+        assert!(
+            s <= (REPOSE_DEG + 1.5).to_radians().tan(),
+            "a {:.1}° face",
+            s.atan().to_degrees()
         );
     }
 }
