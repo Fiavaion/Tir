@@ -1082,6 +1082,64 @@ mod tests {
     }
 
     #[test]
+    fn natural_woods_follow_the_stream_and_leave_open_ground_away_from_it() {
+        // Flat temperate ground 3 km across with one stream down the middle: the land along
+        // the stream is wooded (dark), the land far from it mostly open (lighter).
+        let n = 192;
+        let e = tir_core::Extent::square(3000.0);
+        let flat = tir_core::Field::from_fn(n, n, e, |_, _| 100.0);
+        let flow = tir_core::Field::from_fn(n, n, e, move |x, _| f32::from(x == n / 2));
+        let (c, _) = paint_with(&flat, &[], [Some(&flow), None, None, None, None, None]);
+        let mpp = 3000.0 / n as f32;
+        let mean = |near: bool| {
+            let mut v = Vec::new();
+            for y in 0..n as usize {
+                for x in 0..n as usize {
+                    let d = (x as f32 - (n / 2) as f32).abs() * mpp;
+                    if (near && d > 10.0 && d < 60.0) || (!near && d > 700.0 && d < 1200.0) {
+                        v.push(luma(c.data[y * n as usize + x]));
+                    }
+                }
+            }
+            v.iter().sum::<f32>() / v.len() as f32
+        };
+        let (near, far) = (mean(true), mean(false));
+        assert!(
+            near < far * 0.85,
+            "stream side {near} against open ground {far}"
+        );
+    }
+
+    #[test]
+    fn narrow_ledges_between_cliffs_are_rock_and_scree_not_meadow() {
+        // A stepped cliff: 9 m risers at about 80° with 4 m flat ledges between them.
+        let n = 160;
+        let e = tir_core::Extent::square(320.0);
+        let wall = tir_core::Field::from_fn(n, n, e, |x, _| {
+            let (step, riser) = (6u32, 4.0f32);
+            let k = x / step;
+            let i = (x % step) as f32;
+            k as f32 * 9.0 * riser / 2.0 + (i.min(riser) / riser) * 9.0 * riser / 2.0
+        });
+        let (_, l) = paint_with(
+            &wall,
+            &[
+                ("biome", en("alpine")),
+                ("tree_line", tir_core::ParamValue::Float(0.0)),
+            ],
+            [None; SURFACE_MASKS],
+        );
+        let grass = &l[layer("Grass")];
+        let ledges: Vec<f32> = (20..140u32)
+            .filter(|x| x % 6 == 5)
+            .flat_map(|x| (20..140u32).map(move |y| (x, y)))
+            .map(|(x, y)| f32::from(grass[(y * n + x) as usize]) / 255.0)
+            .collect();
+        let share = ledges.iter().sum::<f32>() / ledges.len() as f32;
+        assert!(share < 0.35, "ledges are {share} meadow");
+    }
+
+    #[test]
     fn field_parcels_leave_no_slivers_at_farm_block_borders() {
         // Every parcel wholly inside a 5 km square, sampled every 8 m, is at least about 60 m
         // across somewhere: its deepest point lies 25 m or more from its edge.
@@ -1867,6 +1925,9 @@ struct SurfaceModel<'a> {
     /// Slope (radians) averaged over `LEDGE_M`: high on a narrow ledge between steep faces,
     /// lower on open ground at the top or foot of a wall.
     wall: tir_core::Field,
+    /// How much slope varies over `LEDGE_M` (radians, standard deviation): high on a stepped
+    /// face of ledges and risers, low on an evenly steep or evenly rough slope.
+    steps: tir_core::Field,
     deposit: Option<&'a tir_core::Field>,
     wear: Option<&'a tir_core::Field>,
     bare_sand: Option<&'a tir_core::Field>,
@@ -1991,7 +2052,10 @@ impl<'a> SurfaceModel<'a> {
             tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
                 let below = mean.get(x, y) - height.get(x, y);
                 let low = smoothstep(-0.6, 0.8, below / var.get(x, y).max(0.0).sqrt().max(20.0));
-                let edge = (x as f32).min(y as f32).min(w - 1.0 - x as f32).min(h - 1.0 - y as f32);
+                let edge = (x as f32)
+                    .min(y as f32)
+                    .min(w - 1.0 - x as f32)
+                    .min(h - 1.0 - y as f32);
                 0.5 + (low - 0.5) * smoothstep(0.5 * sigma, 1.5 * sigma, edge)
             })
         });
@@ -1999,6 +2063,13 @@ impl<'a> SurfaceModel<'a> {
             height.slope_deg(x, y).to_radians()
         });
         let wall = crate::util::gaussian_blur(&slope, LEDGE_M / mpp);
+        let sq = tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+            slope.get(x, y).powi(2)
+        });
+        let sq = crate::util::gaussian_blur(&sq, LEDGE_M / mpp);
+        let steps = tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+            (sq.get(x, y) - wall.get(x, y).powi(2)).max(0.0).sqrt()
+        });
         let floodplain = channels
             .as_ref()
             .filter(|_| pal.forest_cover * look.forest > 0.0)
@@ -2016,6 +2087,7 @@ impl<'a> SurfaceModel<'a> {
             floodplain,
             lower,
             wall,
+            steps,
             wet_sand: mix3(pal.sand_shade, lin([0.40, 0.36, 0.30]), 0.5),
             pal,
             snow: lin(SNOW_SRGB),
@@ -2712,7 +2784,11 @@ impl<'a> SurfaceModel<'a> {
             ];
             // Along some stretches the woods fill a broad floodplain, along others they are a
             // thin line of trees on the bank.
-            let broad = smoothstep(0.35, 0.75, g(p[0] / 900.0, p[1] / 900.0, seed ^ 0xfb) * 0.5 + 0.5);
+            let broad = smoothstep(
+                0.35,
+                0.75,
+                g(p[0] / 900.0, p[1] / 900.0, seed ^ 0xfb) * 0.5 + 0.5,
+            );
             let river = self
                 .near_water
                 .as_ref()
@@ -2739,7 +2815,7 @@ impl<'a> SurfaceModel<'a> {
                 + 0.22 * (lower - 0.5)
                 + 0.14 * steep * (0.4 + 0.6 * lower)
                 + 0.12 * shaded
-                - 0.25 * crest
+                - 0.3 * crest * (1.0 - cover.min(1.0))
                 + 0.06 * damp;
             // Stands of every size: broad tracts, single woods, clumps and the ragged edge at
             // the scale of a few trees, so edges wander in and out instead of tracing one curve.
@@ -2757,6 +2833,16 @@ impl<'a> SurfaceModel<'a> {
             } else {
                 smoothstep(cut - 0.3, cut + 0.2, density)
             } * (0.5 + 0.5 * smoothstep(0.1, 0.4, cover));
+            // On the moor the few trees keep to shelter: the stream sides and gully floors,
+            // most of them low in the glen, not the open hillsides.
+            let sparse = if pal.heath {
+                1.0 - smoothstep(0.1, 0.4, cover)
+            } else {
+                0.0
+            };
+            let shelter = smoothstep(0.3, 0.7, river.max(smoothstep(3.0, 12.0, hollow)))
+                * (0.3 + 0.7 * lower);
+            let present = present * (1.0 - sparse + sparse * shelter);
             // Crowns stand where the crown noise clears a bar that rises as the wood thins:
             // closed canopy inside, scattered single trees and clumps at the edge.
             let crown_m = (16.0f32).max(3.0 * self.mpp);
@@ -2766,7 +2852,11 @@ impl<'a> SurfaceModel<'a> {
                 0.25,
                 0.75,
                 (g(p[0] / crown_m, p[1] / crown_m, seed ^ 0xf2) * 0.65
-                    + g(p[0] / (crown_m * 0.45), p[1] / (crown_m * 0.45), seed ^ 0xf3) * 0.35)
+                    + g(
+                        p[0] / (crown_m * 0.45),
+                        p[1] / (crown_m * 0.45),
+                        seed ^ 0xf3,
+                    ) * 0.35)
                     * 0.5
                     + 0.5,
             );
@@ -2811,9 +2901,16 @@ impl<'a> SurfaceModel<'a> {
         // Narrow ledges and steps between steep faces hold almost no soil: they are rock and
         // fallen scree with a few dark, broken tufts of plants, never a band of meadow ringing
         // the cliff. Where plants cling to walls (the Steepest plants setting) or rainforest
-        // roots hold them they stay planted; bare-ground biomes keep their own ground.
-        if !self.clings && pal.forest_cover > 0.0 && pal.forest_cover < 0.9 {
-            let ledge = smoothstep(0.5, 0.75, self.wall.get(x, y));
+        // roots hold them they stay planted; bare-ground biomes, marsh and moor keep their own
+        // ground.
+        if !self.clings && (0.1..0.9).contains(&pal.forest_cover) {
+            // A ledge is gentler than the faces around it on a stepped face (slope swings
+            // between ledge and riser); an evenly steep or evenly rough mountainside is not a
+            // ledge and keeps its plants.
+            let around = self.wall.get(x, y);
+            let ledge = smoothstep(0.5, 0.75, around)
+                * smoothstep(0.12, 0.25, self.steps.get(x, y))
+                * smoothstep(-0.05, 0.1, around - slope);
             if ledge > 0.0 {
                 use crate::noise::gradient as g;
                 let tuft = smoothstep(
