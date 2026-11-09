@@ -349,11 +349,20 @@ node!(
     .param(ParamSchema::float(
         "cliff_width",
         "Cliff width",
-        "Horizontal width of the cliff face, centred on the mask's edge. A tall cliff is widened so its face stays below about 72°.",
+        "Horizontal width of the cliff face, centred on the mask's edge. A tall cliff is widened so its face stays below the Steepest face.",
         Unit::Metres,
         1.0,
         2000.0,
         30.0
+    ))
+    .param(ParamSchema::float(
+        "max_face",
+        "Steepest face",
+        "The steepest the cliff face may run; a tall cliff is widened to stay under it. Sheer sandstone walls stand near 78°, softer rock nearer 60°.",
+        Unit::Degrees,
+        45.0,
+        MAX_FACE_DEG,
+        DEFAULT_FACE_DEG
     ))
     .param(ParamSchema::float(
         "lip",
@@ -383,8 +392,9 @@ node!(
         let cliff_h = drop * cliff;
         let apron_h = drop - cliff_h;
         // The face is a smoothstep (steepest 1.5 × cliff / width) over the apron's own slope;
-        // it never runs steeper than MAX_FACE_DEG, nor narrower than three cells.
-        let room = (MAX_FACE_DEG.to_radians().tan() - tan_a).max(0.5);
+        // it never runs steeper than the Steepest face, nor narrower than three cells.
+        let max_face = p_f32(p, "max_face").clamp(45.0, MAX_FACE_DEG);
+        let room = (max_face.to_radians().tan() - tan_a).max(0.5);
         // The face: a smoothstep (steepest 1.5 × its mean slope), or with a lip under 1 a
         // straight face eased in and out over that share of its width (steepest 1 / (1 − lip/2)).
         let lip = p_f32(p, "lip").clamp(0.0, 1.0);
@@ -427,8 +437,11 @@ node!(
     }
 );
 
-/// The steepest a Plateau cliff face runs, degrees.
-const MAX_FACE_DEG: f32 = 72.0;
+/// The steepest a Plateau cliff face runs by default, degrees.
+const DEFAULT_FACE_DEG: f32 = 72.0;
+/// The steepest face the Steepest face setting allows: still several cells wide, and no step
+/// between neighbours over cell × tan 80° (the audit's one-cell-wall gate).
+const MAX_FACE_DEG: f32 = 78.0;
 
 /// A cliff face's profile across its width: 0 at the lip side, 1 at the foot.
 struct Face {
@@ -719,6 +732,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Steepest face: raised to its limit, a tall cliff stands steeper than the default 72°
+    /// (sheer sandstone walls) but still never drops in one cell; left alone it is unchanged.
+    #[test]
+    fn steepest_face_makes_sheer_walls_that_are_still_several_cells_wide() {
+        let cell = PLATEAU_SIZE / PLATEAU_N as f32;
+        let cook = |face: Option<f32>| {
+            let extent = Extent::square(PLATEAU_SIZE);
+            let m = Field::from_fn(PLATEAU_N, PLATEAU_N, extent, |x, y| {
+                let p = extent.world_at(x, y, PLATEAU_N, PLATEAU_N);
+                if (p[0] - 3000.0).hypot(p[1] - 3000.0) <= 1500.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            });
+            let cancel = CancelToken::new();
+            let ctx = CookCtx {
+                w: PLATEAU_N,
+                h: PLATEAU_N,
+                extent,
+                cancel: &cancel,
+                backend: None,
+                project_dir: None,
+            };
+            let mut p = Plateau.schema().default_params();
+            for (k, v) in [
+                ("top", 1250.0),
+                ("floor", 250.0),
+                ("cliff", 0.7),
+                ("lip", 0.1),
+            ] {
+                p.insert(k.into(), ParamValue::Float(v));
+            }
+            if let Some(f) = face {
+                p.insert("max_face".into(), ParamValue::Float(f));
+            }
+            Plateau.cook(&ctx, &[Some(mask(m))], &p).unwrap()[0]
+                .field()
+                .unwrap()
+                .as_ref()
+                .clone()
+        };
+        let default = cook(None);
+        assert_eq!(default.data, cook(Some(72.0)).data);
+        let sheer = cook(Some(78.0));
+        assert!(pct_steeper_than(&sheer, 74.0) > pct_steeper_than(&default, 74.0));
+        assert!(pct_steeper_than(&default, 74.0) == 0.0);
+        let step = max_step(&sheer);
+        assert!(
+            step <= cell * 80f32.to_radians().tan(),
+            "a {step} m step in a {cell} m cell"
+        );
     }
 
     /// A round mask gives a round mesa: the mid-cliff contour is a circle to a fraction of a

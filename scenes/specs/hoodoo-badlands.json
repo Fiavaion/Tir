@@ -1,12 +1,12 @@
 {
  "name": "Hoodoo Badlands",
- "description": "An amphitheatre cut into the edge of a plateau: banded pink, orange and white soft rock carved into fins and forests of capped hoodoo spires, with gullied slopes and a dry wash below. No vegetation.",
+ "description": "An amphitheatre cut into the edge of a plateau: orange soft rock carved into fins and forests of capped hoodoo spires, with gullied slopes and a dry wash below. No vegetation.",
  "extent": 1200,
  "output": "detail",
  "camera": {
-  "pitch": 22,
-  "yaw": 200,
-  "distance": 0.75
+  "pitch": 26,
+  "yaw": 215,
+  "distance": 0.7
  },
  "sun": {
   "altitude": 30,
@@ -80,11 +80,11 @@
   "hoodoos": [
    "hoodoos",
    {
-    "spacing": 11,
-    "height": 30,
+    "spacing": 12,
+    "height": 36,
     "caprock": 3,
     "taper": 0.45,
-    "fins": 0.45,
+    "fins": 0.5,
     "direction": 0,
     "min_slope": 16,
     "seed": 7
@@ -103,25 +103,6 @@
    "blend",
    {
     "mode": "add"
-   }
-  ],
-  "steep": [
-   "slope_select",
-   {
-    "min": 18,
-    "max": 90
-   }
-  ],
-  "bands": [
-   "strata",
-   {
-    "thickness": 7,
-    "variation": 0.4,
-    "contrast": 0.7,
-    "roughness": 0.1,
-    "seed": 4,
-    "pattern": "alternating",
-    "hard_thickness": 1.5
    }
   ],
   "colour": [
@@ -219,30 +200,6 @@
    1,
    "colour",
    2
-  ],
-  [
-   "detail",
-   0,
-   "steep",
-   0
-  ],
-  [
-   "detail",
-   0,
-   "bands",
-   0
-  ],
-  [
-   "steep",
-   0,
-   "bands",
-   1
-  ],
-  [
-   "bands",
-   0,
-   "colour",
-   5
   ]
  ],
  "promoted": [
