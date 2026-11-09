@@ -407,6 +407,10 @@ const PLAIN_FALL: f32 = 0.006;
 const LEVEE_M: f32 = 0.35;
 /// How much a channel's width wanders along it (share of its width).
 const WIDTH_WANDER: f32 = 0.45;
+/// Ponds lie only where the plain stands less than this above the sea (metres).
+const POND_LAND_M: f32 = 2.0;
+/// Highest a mid-channel island stands above the sea (metres).
+const ISLE_M: f32 = 0.6;
 /// How far a bank's edge is ragged in or out (share of the half-width).
 const BANK_RAGGED: f32 = 0.3;
 
@@ -643,9 +647,10 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
             + PLAIN_FALL * d.min(land_reach)
             + LEVEE_M * (1.0 - (-(d - hw).max(0.0) / (1.5 * wd).max(mpp)).exp());
         let mut target = front_z + (plain - front_z) * land;
-        // Ponds between the channels: shallow hollows just below sea level on the land.
+        // Ponds between the channels: shallow hollows just below sea level on the low land
+        // (where the plain stands high near the apex, a pond would be a deep pit).
         let pond = fbm(p.seed, 800, q, 0.5 * p.spacing.max(mpp));
-        if land > 0.8 && d > 0.6 * land_reach && pond > 0.35 {
+        if land > 0.8 && d > 0.6 * land_reach && pond > 0.35 && plain < sea + POND_LAND_M {
             target = target.min(sea - 0.3 - 2.0 * (pond - 0.35));
         }
         let h0 = height[c];
@@ -670,7 +675,7 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
             // Bars and islands in the wider channels: sand and mud the river left mid-stream,
             // the higher ones grown over, always with water on both sides. They are drawn out
             // along the channel: noise read along and across it.
-            let bar = if wd >= 6.0 * mpp {
+            let bar = if wd >= 5.0 * mpp {
                 let seg = which[c] as usize;
                 let s = near.t[c] * seg_ds[seg];
                 let x = near.side[c] * d;
@@ -683,14 +688,16 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
             } else {
                 -1.0
             };
+            // Submerged bars shallow the bed towards them; past that the bar rises gently out of
+            // the water into a low island (never more than ISLE_M above the sea, so water on it
+            // runs off without a step).
+            let shoal = smoothstep(-0.1, 0.12, bar);
+            let mut z = bed + (sea - 0.35 - bed).max(0.0) * shoal;
             if bar > 0.12 {
-                let isle = (sea + 0.3 + 4.0 * (bar - 0.12)).min(sea + top.max(0.6));
-                height[c] = height[c].min(isle);
-            } else {
-                // Submerged bars shallow the bed towards them.
-                let shoal = smoothstep(-0.1, 0.12, bar);
-                let bed = bed + (sea - 0.35 - bed).max(0.0) * shoal;
-                height[c] = height[c].min(bed);
+                z = (sea - 0.1 + 3.0 * (bar - 0.12)).min(sea + ISLE_M);
+            }
+            height[c] = height[c].min(z);
+            if z < sea {
                 chan[c] = 1.0 - f * f;
             }
         }
