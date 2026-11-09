@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A few large buttes and a long mesa of red layered rock standing on a flat desert plain, each a sheer caprock cliff over a straight scree cone."
+description = "Flat-topped buttes and spires of red sandstone standing alone on a wide, flat sandy desert floor: each a sheer cliff under a level caprock, over a concave apron of softer red shale. The blocks are what is left of a plateau broken along its joints."
 grade = "scene"
 
 [extent]
@@ -16,9 +16,9 @@ edit_layer = "Tir"
 landscape_size = 2017
 
 [view]
-yaw = 35.0
-pitch = 12.0
-distance = 0.8
-sun_altitude = 22.0
-sun_azimuth = 250.0
-haze = 0.7
+yaw = 150.0
+pitch = 5.0
+distance = 0.45
+sun_altitude = 28.0
+sun_azimuth = 240.0
+haze = 0.6
