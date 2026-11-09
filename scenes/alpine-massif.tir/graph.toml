@@ -1,4 +1,4 @@
-next_id = 13
+next_id = 14
 output = 11
 
 [[nodes]]
@@ -128,6 +128,19 @@ variation = 1.0
 tree_line = 1700
 rock = "granite"
 
+[[nodes]]
+id = 13
+type = "crags"
+pos = [1080.0, 100.0]
+
+[nodes.params]
+size = 160.0
+depth = 30.0
+ledge = 0.0
+blocks = 12.0
+talus = 15.0
+min_slope = 33.0
+
 [[wires]]
 [wires.from]
 node = 1
@@ -210,7 +223,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 10
+node = 13
 pin = 0
 [wires.to]
 node = 11
@@ -254,4 +267,12 @@ node = 8
 pin = 0
 [wires.to]
 node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 13
 pin = 0

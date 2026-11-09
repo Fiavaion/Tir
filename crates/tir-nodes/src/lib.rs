@@ -328,6 +328,10 @@ mod tests {
                     }])),
                 );
             }
+            // Crags carve only steep ground; the test slope is gentle, so let them carve it.
+            if schema.type_id == "crags" {
+                params.insert("min_slope".into(), ParamValue::Float(5.0));
+            }
             let base = bits(&imp.cook(&ctx, &inputs, &params).unwrap());
             params.insert(name, ParamValue::Int(default as i32 + 1));
             let other = bits(&imp.cook(&ctx, &inputs, &params).unwrap());

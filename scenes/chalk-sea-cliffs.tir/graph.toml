@@ -1,4 +1,4 @@
-next_id = 13
+next_id = 14
 output = 10
 
 [[nodes]]
@@ -124,6 +124,19 @@ sea_level = 0
 rock = "chalk"
 beach_width = 150
 
+[[nodes]]
+id = 13
+type = "crags"
+pos = [1080.0, 100.0]
+
+[nodes.params]
+size = 60.0
+depth = 15.0
+ledge = 0.0
+blocks = 4.0
+talus = 6.0
+min_slope = 35.0
+
 [[wires]]
 [wires.from]
 node = 1
@@ -182,7 +195,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 8
+node = 13
 pin = 0
 [wires.to]
 node = 10
@@ -235,3 +248,11 @@ pin = 0
 [wires.to]
 node = 7
 pin = 2
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 13
+pin = 0

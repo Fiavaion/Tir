@@ -419,6 +419,17 @@
     "variation": 0.9,
     "rock": "varnished"
    }
+  ],
+  "crags": [
+   "crags",
+   {
+    "size": 120.0,
+    "depth": 15.0,
+    "ledge": 0.0,
+    "blocks": 0.0,
+    "talus": 15.0,
+    "min_slope": 40.0
+   }
   ]
  },
  "wires": [
@@ -507,7 +518,7 @@
    1
   ],
   [
-   "scree",
+   "crags",
    0,
    "detail",
    0
@@ -546,6 +557,12 @@
    "detail",
    0,
    "colour",
+   0
+  ],
+  [
+   "scree",
+   0,
+   "crags",
    0
   ]
  ],

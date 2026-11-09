@@ -32,6 +32,10 @@ const STRETCH: f32 = 3.5;
 /// stops; it thins to nothing over that margin.
 const THICK: f32 = 1.25;
 
+/// How far a talus cone runs from its apex, in multiples of the distance it takes to fall
+/// its own height at the resting angle; it thins to nothing over the last part of that.
+const RUN: f32 = 2.5;
+
 /// The finest detail drawn, in cells: anything narrower turns into speckle.
 const MIN_CELLS: f32 = 3.0;
 
@@ -337,38 +341,48 @@ node!(
             // Steps to the cells already visited in a forward sweep, with the knight's moves
             // too: with only the eight neighbours the cones come out as octagonal pyramids,
             // their edges straight lines at 45° down the talus.
-            let step = talus_tan * mpp;
-            let diag = step * std::f32::consts::SQRT_2;
-            let knight = step * 5f32.sqrt();
+            // Each step's length in cells: the cone falls `talus_tan` metres a metre of it.
+            let sq5 = 5f32.sqrt();
             let back = [
-                (-1i64, 0i64, step),
-                (-1, -1, diag),
-                (0, -1, step),
-                (1, -1, diag),
-                (-2, -1, knight),
-                (-1, -2, knight),
-                (1, -2, knight),
-                (2, -1, knight),
+                (-1i64, 0i64, 1.0f32),
+                (-1, -1, std::f32::consts::SQRT_2),
+                (0, -1, 1.0),
+                (1, -1, std::f32::consts::SQRT_2),
+                (-2, -1, sq5),
+                (-1, -2, sq5),
+                (1, -2, sq5),
+                (2, -1, sq5),
             ];
+            // How far a cone runs from its apex, in cells: on ground as steep as the resting
+            // angle (an apron below a cliff) it would otherwise run on down to the bottom as
+            // a long straight streak.
+            let mut run = vec![0.0f32; n];
+            let max_run = RUN * talus_h / talus_tan / mpp;
             for pass in 0..2 {
                 for k in 0..n {
                     let i = if pass == 0 { k } else { n - 1 - k };
                     let (x, y) = ((i % ws) as i64, (i / ws) as i64);
-                    let mut v = f32::NEG_INFINITY;
-                    for &(dx, dy, c) in &back {
+                    let (mut v, mut r) = (f32::NEG_INFINITY, 0.0);
+                    for &(dx, dy, len) in &back {
                         let (dx, dy) = if pass == 0 { (dx, dy) } else { (-dx, -dy) };
                         let (nx, ny) = (x + dx, y + dy);
                         if nx >= 0 && ny >= 0 && (nx as usize) < ws && (ny as usize) < hs {
-                            v = v.max(cone[ny as usize * ws + nx as usize] - c);
+                            let j = ny as usize * ws + nx as usize;
+                            let c = cone[j] - len * talus_tan * mpp;
+                            if c > v {
+                                (v, r) = (c, run[j] + len);
+                            }
                         }
                     }
                     // A cone spreading out over a drop (a bench edge, a step down the valley)
                     // would bridge it as a ramp at the resting angle; rock piles no thicker
                     // than the talus is high, so the cone stops there.
-                    if v - rock.data[i] > THICK * talus_h {
+                    if v - rock.data[i] > THICK * talus_h || r > max_run {
                         v = f32::NEG_INFINITY;
                     }
-                    cone[i] = cone[i].max(v);
+                    if v > cone[i] {
+                        (cone[i], run[i]) = (v, r);
+                    }
                 }
             }
             // Piled against the wall it fills the corner at the foot; the wall, steeper than
@@ -378,6 +392,7 @@ node!(
                 .map(|i| {
                     let pile = (cone[i] - out[i]).max(0.0);
                     pile * (1.0 - smoothstep(talus_h, THICK * talus_h, pile))
+                        * (1.0 - smoothstep(0.6 * max_run, max_run, run[i]))
                 })
                 .collect();
             let piles = gaussian_blur(
@@ -581,6 +596,31 @@ mod tests {
         }
         for (a, b) in out.data.iter().zip(&land.data) {
             assert!(a - b <= 40.0 + 40.0 + 1e-3, "{a} over {b}");
+        }
+    }
+
+    #[test]
+    fn talus_does_not_stream_down_an_apron_as_steep_as_itself() {
+        // A 70° wall above 700 m north, and below it a 30° apron 500 m long, a little gentler
+        // than the 34° talus: a cone would thin by only 0.1 m a metre and run 400 m down it.
+        // It stops within RUN times the 59 m a 40 m pile takes to fall its height.
+        let e = Extent::square(2000.0);
+        let land = Field::from_fn(500, 500, e, |_, y| {
+            let wy = (y as f32 + 0.5) * 4.0;
+            if wy >= 700.0 {
+                (500.0 + (wy - 700.0) * 70f32.to_radians().tan()).min(1200.0)
+            } else {
+                (500.0 - (700.0 - wy) * 30f32.to_radians().tan()).max(211.0)
+            }
+        });
+        let set = [("talus", 40.0), ("size", 40.0), ("min_slope", 45.0)];
+        let (_, _, talus) = cook(&land, &set);
+        let foot = (165..175u32).flat_map(|y| (0..500u32).map(move |x| (x, y)));
+        assert!(foot.map(|(x, y)| talus.get(x, y)).fold(0.0, f32::max) > 0.3);
+        for y in 80..125u32 {
+            for x in 0..500u32 {
+                assert_eq!(talus.get(x, y), 0.0, "({x},{y}) far down the apron");
+            }
         }
     }
 
