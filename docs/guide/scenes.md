@@ -132,9 +132,9 @@ Dolomite-style massifs: sheer pale limestone walls and towers rising from green 
 
 ![Icecap Nunataks](../../scenes/thumbs/icecap-nunataks.jpg)
 
-An ice cap with black rock peaks poking through: a smooth white dome of ice that fills the valleys, outlet glaciers spilling down to the low ground at its edge, and only the highest summits and ridges standing out as nunataks.
+A snowbound range like the Southern Alps of New Zealand: sharp ridges and horn peaks with dark rock buttresses breaking through thick snow, broad snowfields high in the basins feeding crevassed glacier tongues down the valleys, lit by a low evening sun.
 
-**Notice / try this:** Raise the `ice_cap` Ice edge height from 750 m to 1400 m and watch the ice melt back to uncover the valleys and ridges under it.
+**Notice / try this:** Raise the `ice_cap` Ice edge height from 2000 m to 2800 m and watch the glaciers melt back up the valleys to uncover the troughs under them.
 
 #### Mountain Lakes (`mountain-lakes`)
 

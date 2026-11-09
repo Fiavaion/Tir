@@ -4,12 +4,12 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "An ice cap with black rock peaks poking through: a smooth white dome of ice that fills the valleys, outlet glaciers spilling down to the low ground at its edge, and only the highest summits and ridges standing out as nunataks."
+description = "A snowbound range like the Southern Alps of New Zealand: sharp ridges and horn peaks with dark rock buttresses breaking through thick snow, broad snowfields high in the basins feeding crevassed glacier tongues down the valleys, lit by a low evening sun."
 grade = "scene"
 
 [extent]
 origin_m = [0.0, 0.0]
-size_m = [8000.0, 8000.0]
+size_m = [12000.0, 12000.0]
 
 [ue]
 edit_layer = "Tir"
@@ -17,8 +17,8 @@ landscape_size = 2017
 
 [view]
 yaw = 40.0
-pitch = 20.0
-distance = 0.85
-sun_altitude = 18.0
-sun_azimuth = 100.0
-haze = 0.9
+pitch = 22.0
+distance = 0.55
+sun_altitude = 11.0
+sun_azimuth = 260.0
+haze = 1.8

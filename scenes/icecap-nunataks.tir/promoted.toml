@@ -11,34 +11,43 @@ help = "Try another version of this landscape with the same settings."
 node = 3
 param = "high"
 label = "Peak height"
-min = 1200.0
-max = 3000.0
+min = 1800.0
+max = 4000.0
 unit = "Metres"
-help = "Height of the highest peaks under and through the ice."
+help = "Height of the highest peaks above the snowfields and glaciers."
 
 [[sliders]]
-node = 11
+node = 15
 param = "edge"
 label = "Ice edge height"
 min = 0.0
-max = 2000.0
+max = 3000.0
 unit = "Metres"
-help = "The ice ends where the land drops below this height; raise it and the ice melts back."
+help = "The ice ends where the land drops below this height; raise it and the glaciers melt back up the valleys."
 
 [[sliders]]
-node = 11
+node = 15
 param = "edge_thickness"
 label = "Ice thickness"
 min = 50.0
 max = 500.0
 unit = "Metres"
-help = "How thick the ice is a kilometre in from its edge; thicker ice buries more of the peaks."
+help = "How thick the ice is a kilometre in from its edge; thicker ice fills the basins and buries more of the ridges."
 
 [[sliders]]
-node = 11
+node = 15
 param = "outlets"
 label = "Outlet glaciers"
 min = 0.0
-max = 1000.0
+max = 1500.0
 unit = "Metres"
-help = "How far below the ice edge the outlet glaciers reach down the main valleys."
+help = "How far below the ice edge the glacier tongues reach down the main valleys."
+
+[[sliders]]
+node = 16
+param = "snow_line"
+label = "Snow line"
+min = 0.0
+max = 3000.0
+unit = "Metres"
+help = "Snow lies above this height on all but the steepest rock faces."
