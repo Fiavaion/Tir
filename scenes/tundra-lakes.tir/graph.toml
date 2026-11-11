@@ -1,5 +1,5 @@
-next_id = 5
-output = 2
+next_id = 6
+output = 3
 
 [[nodes]]
 id = 1
@@ -7,45 +7,58 @@ type = "fractal_noise"
 pos = [40.0, 100.0]
 
 [nodes.params]
-scale = 450
-height = 8
-octaves = 5
+scale = 1800
+height = 1
+octaves = 6
 seed = 2
 
 [[nodes]]
 id = 2
-type = "erosion"
+type = "remap"
 pos = [40.0, 320.0]
 
 [nodes.params]
-age = 20000
-strength = 0.3
-smoothing = 0.6
-talus = 30
-deposition = 0.8
-detail = 0.5
+low = 10
+high = 12.5
+curve = 1.0
 
 [[nodes]]
 id = 3
-type = "sea"
+type = "thaw_lakes"
 pos = [40.0, 540.0]
 
 [nodes.params]
-level = 3.6
+largest = 2000
+smallest = 45
+cover = 0.6
+depth = 6
+bank = 8
+elongation = 0.5
+direction = 25
+drained = 0.2
+seed = 3
+
+[[nodes]]
+id = 4
+type = "sea"
+pos = [300.0, 100.0]
+
+[nodes.params]
+level = 9.0
 shore = 0.5
 hollows = true
 
 [[nodes]]
-id = 4
+id = 5
 type = "surface_colour"
-pos = [300.0, 100.0]
+pos = [300.0, 320.0]
 
 [nodes.params]
 biome = "tundra"
 snow = false
-variation = 0.6
+variation = 0.8
 sea = false
-sea_level = 3.6
+sea_level = 9.0
 
 [[wires]]
 [wires.from]
@@ -65,7 +78,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 2
+node = 3
 pin = 0
 [wires.to]
 node = 4
@@ -73,16 +86,16 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 2
-pin = 1
+node = 3
+pin = 0
 [wires.to]
-node = 4
-pin = 1
+node = 5
+pin = 0
 
 [[wires]]
 [wires.from]
-node = 2
-pin = 3
-[wires.to]
-node = 4
+node = 3
 pin = 2
+[wires.to]
+node = 5
+pin = 1

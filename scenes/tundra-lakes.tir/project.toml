@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "Flat arctic tundra scattered with hundreds of shallow lakes and ponds, low rounded rises between them, no trees, pale ground under a low sun."
+description = "Flat arctic tundra on permafrost, scattered with hundreds of thaw lakes from big oval lakes to small ponds, lined up with the wind, with low steep banks, drained basins and no trees."
 grade = "scene"
 
 [extent]
@@ -17,9 +17,11 @@ landscape_size = 2017
 
 [view]
 yaw = 40.0
-pitch = 26.0
-distance = 0.85
+pitch = 16.0
+distance = 0.6
 sun_altitude = 15.0
 sun_azimuth = 100.0
 haze = 1.0
+water_colour = [0.05, 0.09, 0.12]
+water_clarity = 1.2
 surf = 0.0

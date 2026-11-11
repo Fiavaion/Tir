@@ -1,12 +1,12 @@
 {
  "name": "Tundra Lakes",
- "description": "Flat arctic tundra scattered with hundreds of shallow lakes and ponds, low rounded rises between them, no trees, pale ground under a low sun.",
+ "description": "Flat arctic tundra on permafrost, scattered with hundreds of thaw lakes from big oval lakes to small ponds, lined up with the wind, with low steep banks, drained basins and no trees.",
  "extent": 8000,
- "output": "erosion",
+ "output": "lakes",
  "camera": {
-  "pitch": 26,
+  "pitch": 16,
   "yaw": 40,
-  "distance": 0.85
+  "distance": 0.6
  },
  "sun": {
   "altitude": 15,
@@ -17,27 +17,38 @@
   "noise": [
    "fractal_noise",
    {
-    "scale": 450,
-    "height": 8,
-    "octaves": 5,
+    "scale": 1800,
+    "height": 1,
+    "octaves": 6,
     "seed": 2
    }
   ],
-  "erosion": [
-   "erosion",
+  "plain": [
+   "remap",
    {
-    "age": 20000,
-    "strength": 0.3,
-    "smoothing": 0.6,
-    "talus": 30,
-    "deposition": 0.8,
-    "detail": 0.5
+    "low": 10,
+    "high": 12.5,
+    "curve": 1.0
    }
   ],
   "lakes": [
+   "thaw_lakes",
+   {
+    "largest": 2000,
+    "smallest": 45,
+    "cover": 0.6,
+    "depth": 6,
+    "bank": 8,
+    "elongation": 0.5,
+    "direction": 25,
+    "drained": 0.2,
+    "seed": 3
+   }
+  ],
+  "water": [
    "sea",
    {
-    "level": 3.6,
+    "level": 9.0,
     "shore": 0.5,
     "hollows": true
    }
@@ -47,9 +58,9 @@
    {
     "biome": "tundra",
     "snow": false,
-    "variation": 0.6,
+    "variation": 0.8,
     "sea": false,
-    "sea_level": 3.6
+    "sea_level": 9.0
    }
   ]
  },
@@ -57,64 +68,64 @@
   [
    "noise",
    0,
-   "erosion",
+   "plain",
    0
   ],
   [
-   "erosion",
+   "plain",
    0,
    "lakes",
    0
   ],
   [
-   "erosion",
+   "lakes",
+   0,
+   "water",
+   0
+  ],
+  [
+   "lakes",
    0,
    "colour",
    0
   ],
   [
-   "erosion",
-   1,
+   "lakes",
+   2,
    "colour",
    1
-  ],
-  [
-   "erosion",
-   3,
-   "colour",
-   2
   ]
  ],
  "promoted": [
   {
-   "node": "noise",
-   "param": "height",
-   "label": "Relief",
-   "min": 3,
-   "max": 40,
+   "node": "lakes",
+   "param": "largest",
+   "label": "Largest lakes",
+   "min": 200,
+   "max": 5000,
    "unit": "Metres",
-   "help": "Height from the lowest hollows to the highest knolls."
+   "help": "Length of the biggest lakes; ponds come in every size below it."
   },
   {
-   "node": "noise",
-   "param": "scale",
-   "label": "Hollow size",
-   "min": 300,
-   "max": 3000,
+   "node": "lakes",
+   "param": "direction",
+   "label": "Lake direction",
+   "min": 0,
+   "max": 180,
+   "unit": "Degrees",
+   "help": "Compass bearing the lakes' long axes line up with."
+  },
+  {
+   "node": "water",
+   "param": "level",
+   "label": "Water table",
+   "min": 7,
+   "max": 12,
    "unit": "Metres",
-   "help": "Width of the hollows and knolls."
+   "help": "Height the water stands at: higher floods the drained basins and the lowest plain."
   },
   {
-   "node": "erosion",
-   "param": "age",
-   "label": "Erosion age",
-   "min": 10000,
-   "max": 300000,
-   "unit": "Years",
-   "help": "How long rain and rivers have worked on the land."
-  },
-  {
-   "node": "noise",
+   "node": "lakes",
    "param": "seed",
    "label": "Pattern",
    "min": 1,
@@ -128,37 +139,43 @@
   "steps": [
    {
     "kind": "predict",
-    "prompt": "What will happen if the land is flatter (Height 4 on Fractal Noise)?",
+    "prompt": "What will happen if the water table rises a metre (the Sea node's level to 10 m)?",
     "options": [
-     "The lakes spread and join into a maze of water",
+     "The drained basins flood and the lakes spread over the lowest plain, joining up",
      "The lakes dry up",
      "Nothing changes"
     ],
     "answer": 0,
-    "explain": "Under the tundra the ground is frozen all year round (permafrost), so water cannot soak away, and the uneven ground left by the ice sheets has few rivers to drain it. The flatter the land, the more of it is lake.",
+    "explain": "Under the tundra the ground is frozen all year round (permafrost), so water cannot soak away, and the plain is so flat that a metre more water drowns wide stretches of it. Lakes that had drained dry fill again.",
     "set": [
-     "noise",
-     "height",
-     4
+     "water",
+     "level",
+     10
     ]
    },
    {
     "kind": "modify",
-    "prompt": "Make the land hillier: Relief 20 m or more. Only the deepest hollows still hold water.",
+    "prompt": "Let the lakes grow for longer: Largest lakes 3000 m or more. Big lakes eat into the plain and swallow the ponds beside them.",
     "hints": [
-     "Relief is the Height on the Fractal Noise node."
+     "Largest lakes is on the Thaw Lakes node."
     ],
     "check": [
-     "noise",
-     "height",
-     20,
+     "lakes",
+     "largest",
+     3000,
      null
     ],
-    "solution": 20
+    "solution": 3200
    }
   ]
  },
  "water": {
+  "colour": [
+   0.05,
+   0.09,
+   0.12
+  ],
+  "clarity": 1.2,
   "surf": 0
  }
 }

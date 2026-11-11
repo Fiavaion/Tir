@@ -8,6 +8,7 @@ pub mod crags;
 pub mod craters;
 pub mod dem;
 pub mod direction;
+pub mod fans;
 pub mod foliage;
 pub mod geology;
 pub mod glacial;
@@ -26,6 +27,7 @@ pub mod path;
 mod relief_metrics;
 pub mod shapes;
 pub mod simulate;
+pub mod thaw_lakes;
 pub mod unreal;
 pub mod util;
 
@@ -60,6 +62,10 @@ pub fn registry() -> Registry {
     landforms::register(&mut r);
     // Rock detail on steep ground: gullies, ledges, crags and talus.
     crags::register(&mut r);
+    // Lakes of a frozen plain: thermokarst basins, many ponds and few big lakes.
+    thaw_lakes::register(&mut r);
+    // Gravel fans at the foot of mountain fronts in dry basins.
+    fans::register(&mut r);
     r
 }
 

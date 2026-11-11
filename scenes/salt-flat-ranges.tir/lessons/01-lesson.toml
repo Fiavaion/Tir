@@ -13,7 +13,7 @@ explain = "In a dry basin with no outlet, water evaporates and leaves its salt b
 
 [steps.action]
 op = "set_bypass"
-node = 13
+node = 19
 old = false
 new = true
 
@@ -25,11 +25,11 @@ hints = [
 ]
 
 [steps.check]
-node = 8
+node = 10
 param = "age"
 min = 300000.0
 
 [steps.solution]
-node = 8
+node = 10
 param = "age"
 value = 300000.0

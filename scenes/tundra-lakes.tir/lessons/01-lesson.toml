@@ -2,35 +2,35 @@ title = "Tundra Lakes: water with nowhere to go"
 
 [[steps]]
 kind = "predict"
-prompt = "What will happen if the land is flatter (Height 4 on Fractal Noise)?"
+prompt = "What will happen if the water table rises a metre (the Sea node's level to 10 m)?"
 options = [
-    "The lakes spread and join into a maze of water",
+    "The drained basins flood and the lakes spread over the lowest plain, joining up",
     "The lakes dry up",
     "Nothing changes",
 ]
 answer = 0
-explain = "Under the tundra the ground is frozen all year round (permafrost), so water cannot soak away, and the uneven ground left by the ice sheets has few rivers to drain it. The flatter the land, the more of it is lake."
+explain = "Under the tundra the ground is frozen all year round (permafrost), so water cannot soak away, and the plain is so flat that a metre more water drowns wide stretches of it. Lakes that had drained dry fill again."
 
 [steps.action]
 op = "set_param"
-node = 1
-name = "height"
-old = 8
-new = 4.0
+node = 4
+name = "level"
+old = 9.0
+new = 10.0
 
 [[steps]]
 kind = "modify"
-prompt = "Make the land hillier: Relief 20 m or more. Only the deepest hollows still hold water."
+prompt = "Let the lakes grow for longer: Largest lakes 3000 m or more. Big lakes eat into the plain and swallow the ponds beside them."
 hints = [
-    "Relief is the Height on the Fractal Noise node.",
+    "Largest lakes is on the Thaw Lakes node.",
 ]
 
 [steps.check]
-node = 1
-param = "height"
-min = 20.0
+node = 3
+param = "largest"
+min = 3000.0
 
 [steps.solution]
-node = 1
-param = "height"
-value = 20.0
+node = 3
+param = "largest"
+value = 3200.0
