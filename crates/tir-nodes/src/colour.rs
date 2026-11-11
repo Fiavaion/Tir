@@ -1315,12 +1315,12 @@ mod tests {
 
     #[test]
     fn woods_follow_drainage_lines_up_a_hillside() {
-        // A gentle temperate slope with faint drainage lines every 300 m: the ground along
-        // the lines is wooded (darker) and between them open.
+        // A 7° temperate hillside with faint drainage lines every 300 m: the ground along the
+        // lines is wooded (darker) and between them open.
         let n = 192u32;
         let e = tir_core::Extent::square(3000.0);
         let mpp = 3000.0 / n as f32;
-        let slope = tir_core::Field::from_fn(n, n, e, |_, y| 100.0 + y as f32 * 0.6);
+        let slope = tir_core::Field::from_fn(n, n, e, |_, y| 100.0 + y as f32 * 2.0);
         let flow = tir_core::Field::from_fn(n, n, e, move |x, _| {
             let d = (x as f32 * mpp).rem_euclid(300.0);
             if d < 2.0 * mpp { 0.2 } else { 0.0 }
