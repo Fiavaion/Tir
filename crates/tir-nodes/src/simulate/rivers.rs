@@ -1602,11 +1602,21 @@ fn rivers_on_courses(
         })
         .collect();
     let mut profile = ProfileSettings::new(src, &idx, &cross, &half, &dep, &level, &wall_s, fill);
-    // Smoothing can lift a course's water a little where a steep reach meets a gentle one: a
-    // lake keeps its own level, and no course's water climbs downstream.
-    for i in 0..n {
-        if inside[i] && lake[i] != NO_LAKE {
+    // Smoothing can lift a course's water a little where a steep reach meets a gentle one, and
+    // pull it down above a small lake with a steep outlet: a lake keeps its own level, no course
+    // above a lake stands below that lake, and no course's water climbs downstream.
+    let mut lake_below = vec![f32::NEG_INFINITY; n];
+    for &i in &order {
+        let (i, r) = (i as usize, rcv[i as usize] as usize);
+        if !inside[i] {
+            continue;
+        }
+        if lake[i] != NO_LAKE {
             profile.level[i] = level[i];
+            lake_below[i] = level[i];
+        } else if r != i {
+            lake_below[i] = lake_below[r];
+            profile.level[i] = profile.level[i].max(lake_below[i]);
         }
     }
     settle_downstream(&mut profile.level, &inside, &rcv, &order);
@@ -1793,11 +1803,14 @@ fn rivers_on_courses(
     // Every cell of a course outside the lakes holds at least a film of water. Where a
     // headwater a small part of a cell wide zig-zags across a valley's axis, the smoothed level
     // can sit a few centimetres under the bed of one cell, a dry gap in the stream. The bed
-    // never rises downstream, so the film never makes water climb.
+    // never rises downstream, so the film never makes water climb. Nor does the blur above leave
+    // a course standing below the lake it flows into.
     let mut water = water;
     for c in 0..n {
         if inside[c] && lake[c] == NO_LAKE && pool[c] == NO_LAKE {
-            water.data[c] = water.data[c].max(height.data[c] + COURSE_FILM_M);
+            water.data[c] = water.data[c]
+                .max(height.data[c] + COURSE_FILM_M)
+                .max(lake_below[c]);
         }
     }
     let in_pool: Vec<bool> = pool.iter().map(|&p| p != NO_LAKE).collect();
@@ -2814,6 +2827,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn water_above_a_small_lake_with_a_steep_outlet_never_sinks_below_it() {
+        // A river in a straight valley meets a hollow under a metre deep just above a steep
+        // reach. The smoothed water of the course above the lake reaches past the lake and down
+        // the steep reach; it used to end up metres below the lake, in a hollow of its own.
+        let f = Field::from_fn(96, 96, Extent::square(800.0), |x, y| {
+            let axis = match x {
+                39 => 199.4,
+                38 => 200.1,
+                x if x < 38 => 200.1 - 3.0 * (38 - x) as f32,
+                x => 200.0 + 0.2 * (x - 40) as f32,
+            };
+            axis + 3.0 * (y as f32 - 48.0).abs()
+        });
+        let r = rivers(&f, 40_000.0, 2.0, 75.0, 2.0, 0.3, 0.85, 80.0, 0.0, 1, None);
+        let mut inflows = 0;
+        for i in 0..r.course.len() {
+            let k = r.receiver[i] as usize;
+            if r.course[i] && !r.lake[i] && k != i && r.lake[k] {
+                inflows += 1;
+                assert!(
+                    r.water.data[i] >= r.water.data[k] - 0.01,
+                    "water at ({}, {}) stands {:.2} m below the lake it flows into",
+                    i % 96,
+                    i / 96,
+                    r.water.data[k] - r.water.data[i]
+                );
+            }
+        }
+        assert!(inflows > 0, "no river flows into a lake");
     }
 
     #[test]
