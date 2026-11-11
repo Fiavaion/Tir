@@ -15,6 +15,7 @@ pub mod maps;
 pub mod meanders;
 pub mod planform;
 pub mod rivers;
+pub(crate) mod sand_slabs;
 pub mod thermal;
 pub mod tidal;
 

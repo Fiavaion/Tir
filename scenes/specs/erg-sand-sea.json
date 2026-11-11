@@ -1,6 +1,6 @@
 {
  "name": "Erg Sand Sea",
- "description": "A vast sand sea: big crescentic dunes over a kilometre apart, their sinuous crests forking and ending, with small dunes climbing their windward backs. No rock, no water.",
+ "description": "A vast sand sea: big crescentic dunes most of a kilometre apart, grown by the wind, their sinuous crests forking, ending and joining over troughs of thinner sand. No rock, no water.",
  "extent": 8000,
  "output": "sum3",
  "camera": {
@@ -13,15 +13,15 @@
    "dunes",
    {
     "wavelength": 1300,
-    "height": 80,
+    "height": 120,
     "direction": 60,
     "wind_spread": 40,
     "form": "transverse",
     "seed": 2,
-    "variation": 0.8,
-    "supply": 20,
-    "small_height": 20,
-    "small_spacing": 320
+    "variation": 0.5,
+    "supply": 36,
+    "small_height": 0,
+    "small_spacing": 260
    }
   ],
   "sheet": [
@@ -84,7 +84,7 @@
   "gravel": [
    "layer_with_mask",
    {
-    "strength": 0.9
+    "strength": 0.35
    }
   ],
   "allSand": [

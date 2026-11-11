@@ -14,9 +14,9 @@ wind_spread = 30
 form = "star"
 seed = 6
 variation = 0.6
-arm_length = 650
-small_height = 14
-small_spacing = 260
+arm_length = 850
+small_height = 10
+small_spacing = 380
 
 [[nodes]]
 id = 2
@@ -34,8 +34,8 @@ type = "dunes"
 pos = [40.0, 540.0]
 
 [nodes.params]
-wavelength = 320
-height = 6
+wavelength = 600
+height = 9
 direction = 120
 wind_spread = 35
 form = "transverse"
