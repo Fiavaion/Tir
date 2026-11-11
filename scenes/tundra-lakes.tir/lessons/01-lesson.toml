@@ -2,7 +2,7 @@ title = "Tundra Lakes: water with nowhere to go"
 
 [[steps]]
 kind = "predict"
-prompt = "What will happen if the water table rises a metre (Sea level 10 m on the Sea node)?"
+prompt = "What will happen if the water table rises a metre (the Sea node's level to 10 m)?"
 options = [
     "The drained basins flood and the lakes spread over the lowest plain, joining up",
     "The lakes dry up",
@@ -20,17 +20,17 @@ new = 10.0
 
 [[steps]]
 kind = "modify"
-prompt = "Thaw more ground: Lake cover 0.55 or more. More of the plain sinks into lakes and they merge."
+prompt = "Let the lakes grow for longer: Largest lakes 3000 m or more. Big lakes eat into the plain and swallow the ponds beside them."
 hints = [
-    "Lake cover is on the Thaw Lakes node.",
+    "Largest lakes is on the Thaw Lakes node.",
 ]
 
 [steps.check]
 node = 3
-param = "cover"
-min = 0.55
+param = "largest"
+min = 3000.0
 
 [steps.solution]
 node = 3
-param = "cover"
-value = 0.6
+param = "largest"
+value = 3200.0
