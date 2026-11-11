@@ -93,6 +93,15 @@
     "snow": false,
     "variation": 1.2
    }
+  ],
+  "relief": [
+   "fine_relief",
+   {
+    "spacing": 50.0,
+    "depth": 6.0,
+    "roughness": 1.5,
+    "rubble_size": 8.0
+   }
   ]
  },
  "wires": [
@@ -128,6 +137,12 @@
   ],
   [
    "scree",
+   0,
+   "relief",
+   0
+  ],
+  [
+   "relief",
    0,
    "detail",
    0

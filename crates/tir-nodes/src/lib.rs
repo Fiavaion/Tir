@@ -9,6 +9,7 @@ pub mod craters;
 pub mod dem;
 pub mod direction;
 pub mod fans;
+pub mod fine_relief;
 pub mod foliage;
 pub mod geology;
 pub mod glacial;
@@ -66,6 +67,8 @@ pub fn registry() -> Registry {
     thaw_lakes::register(&mut r);
     // Gravel fans at the foot of mountain fronts in dry basins.
     fans::register(&mut r);
+    // Detail below the erosion solve's scale: hillside gullies and rubble.
+    fine_relief::register(&mut r);
     r
 }
 
@@ -337,6 +340,12 @@ mod tests {
             // Crags carve only steep ground; the test slope is gentle, so let them carve it.
             if schema.type_id == "crags" {
                 params.insert("min_slope".into(), ParamValue::Float(5.0));
+            }
+            // Fine Relief's gullies are finer than the test grid's 40 m cells, so give it
+            // rubble on that grid.
+            if schema.type_id == "fine_relief" {
+                params.insert("roughness".into(), ParamValue::Float(2.0));
+                params.insert("rubble_size".into(), ParamValue::Float(100.0));
             }
             let base = bits(&imp.cook(&ctx, &inputs, &params).unwrap());
             params.insert(name, ParamValue::Int(default as i32 + 1));

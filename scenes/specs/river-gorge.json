@@ -451,6 +451,13 @@
     "talus": 0.0,
     "min_slope": 30.0
    }
+  ],
+  "relief": [
+   "fine_relief",
+   {
+    "spacing": 90.0,
+    "depth": 12.0
+   }
   ]
  },
  "wires": [
@@ -552,6 +559,12 @@
   ],
   [
    "detail",
+   0,
+   "relief",
+   0
+  ],
+  [
+   "relief",
    0,
    "streams",
    0

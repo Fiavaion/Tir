@@ -227,6 +227,13 @@
     "mode": "add",
     "amount": 0.7
    }
+  ],
+  "relief": [
+   "fine_relief",
+   {
+    "spacing": 70.0,
+    "depth": 12.0
+   }
   ]
  },
  "wires": [
@@ -376,6 +383,12 @@
   ],
   [
    "detail",
+   0,
+   "relief",
+   0
+  ],
+  [
+   "relief",
    0,
    "rivers",
    0

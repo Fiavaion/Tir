@@ -184,6 +184,15 @@
    {
     "mode": "add"
    }
+  ],
+  "relief": [
+   "fine_relief",
+   {
+    "spacing": 40.0,
+    "depth": 4.0,
+    "roughness": 0.8,
+    "rubble_size": 10.0
+   }
   ]
  },
  "wires": [
@@ -285,6 +294,12 @@
   ],
   [
    "crags",
+   0,
+   "relief",
+   0
+  ],
+  [
+   "relief",
    0,
    "detail",
    0
