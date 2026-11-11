@@ -1170,6 +1170,185 @@ mod tests {
         let thin = inside.iter().filter(|d| d.0 < 25.0).count();
         assert_eq!(thin, 0, "{thin} slivers of {}", inside.len());
     }
+
+    #[test]
+    fn salt_marsh_zones_follow_height_above_the_sea() {
+        // Mud, then low marsh, then high marsh, then dry land, each by height alone.
+        let at = |z: f32| marsh_zones(z);
+        assert!(at(0.5)[0] > 0.99, "{:?}", at(0.5));
+        assert!(at(MUD_TOP_M + 0.3)[1] > 0.6, "{:?}", at(MUD_TOP_M + 0.3));
+        assert!(at(3.6)[2] > 0.99, "{:?}", at(3.6));
+        assert!(at(8.0).iter().all(|&v| v < 1e-6), "{:?}", at(8.0));
+        for k in 0..200 {
+            let s: f32 = at(k as f32 * 0.05 - 1.0).iter().sum();
+            assert!(s <= 1.0 + 1e-5, "zones overlap at {k}: {s}");
+        }
+        // On a gentle shore rising from the sea the tidal flats are mud (Soil), the marsh
+        // above them plants (Grass), olive below and browner higher up, and no beige blots
+        // repeat on the dry land: away from the shore it is one even ground.
+        let e = tir_core::Extent::square(2000.0);
+        let n = 100u32;
+        let shore = tir_core::Field::from_fn(n, n, e, |x, _| -2.0 + x as f32 * 14.0 / 99.0);
+        let set = [
+            ("biome", en("wetland")),
+            ("sea", tir_core::ParamValue::Bool(true)),
+            ("sea_level", tir_core::ParamValue::Float(0.0)),
+            ("forest", tir_core::ParamValue::Float(0.0)),
+        ];
+        let (c, l) = paint_with(&shore, &set, [None; SURFACE_MASKS]);
+        let col = |z: f32| ((z + 2.0) * 99.0 / 14.0).round() as u32;
+        let w = |name: &str, z: f32| {
+            (20..80u32)
+                .map(|y| f32::from(l[layer(name)][(y * n + col(z)) as usize]) / 255.0)
+                .sum::<f32>()
+                / 60.0
+        };
+        assert!(w("Soil", 1.0) > 0.6, "mudflat soil {}", w("Soil", 1.0));
+        assert!(
+            w("Grass", 3.6) > 0.8,
+            "high marsh grass {}",
+            w("Grass", 3.6)
+        );
+        let px = |z: f32| c.data[(50 * n + col(z)) as usize];
+        let (low, high) = (px(MUD_TOP_M + 0.3), px(3.8));
+        assert!(
+            high[0] / high[1] > low[0] / low[1] + 0.05,
+            "high marsh browner than low: {low:?} {high:?}"
+        );
+    }
+
+    #[test]
+    fn wood_edges_are_a_narrow_band_and_crowns_only_fray_them() {
+        // Ill-suited ground never gets a tree and well-suited ground never a gap, whatever
+        // the crown noise says, and the change from open to wooded is quick.
+        for k in 0..=20 {
+            let crown = k as f32 / 10.0 - 1.0;
+            assert!(wood_edge(0.3, crown) < 1e-6, "tree on open ground {crown}");
+            assert!(wood_edge(0.62, crown) > 0.999, "gap in the wood {crown}");
+        }
+        let band = (0..=1000)
+            .map(|k| k as f32 / 1000.0)
+            .filter(|&p| (0.05..0.95).contains(&wood_edge(p, 0.0)))
+            .count();
+        assert!(band < 120, "edge band {band} of 1000");
+    }
+
+    #[test]
+    fn terraced_hillsides_are_fields_on_the_treads_not_scree_on_the_risers() {
+        // Treads 14 m wide and 9 m risers 4 m wide on a hillside (mean slope about 27°).
+        let n = 160u32;
+        let e = tir_core::Extent::square(320.0);
+        let hill = tir_core::Field::from_fn(n, n, e, |x, _| {
+            let m = x as f32 * 2.0;
+            let k = (m / 18.0).floor();
+            let i = m - k * 18.0;
+            k * 9.0 + ((i - 14.0).max(0.0) / 4.0) * 9.0
+        });
+        let bare = |l: &[Vec<u8>]| {
+            let mut s = 0.0;
+            for y in 20..140u32 {
+                for x in 20..140u32 {
+                    let i = (y * n + x) as usize;
+                    s += f32::from(l[layer("Scree")][i]) + f32::from(l[layer("Rock")][i]);
+                }
+            }
+            s / (255.0 * 120.0 * 120.0)
+        };
+        let base = [
+            ("biome", en("temperate")),
+            ("forest", tir_core::ParamValue::Float(0.0)),
+        ];
+        let (_, wild) = paint_with(&hill, &base, [None; SURFACE_MASKS]);
+        let mut farmed = base.to_vec();
+        farmed.push(("fields", tir_core::ParamValue::Bool(true)));
+        let (_, terraces) = paint_with(&hill, &farmed, [None; SURFACE_MASKS]);
+        assert!(bare(&wild) > 0.15, "wild risers bare {}", bare(&wild));
+        assert!(
+            bare(&terraces) < 0.05,
+            "terrace risers bare {}",
+            bare(&terraces)
+        );
+        // An evenly sloping hillside and a cliff are not terraces.
+        assert!(terraced(0.45, 0.02) < 1e-6);
+        assert!(terraced(1.1, 0.3) < 1e-6);
+        assert!(terraced(0.45, 0.3) > 0.99);
+        // A tread's crop is the same along it (a contour) and changes from tread to tread.
+        let defaults = SurfaceColour.schema().default_params();
+        let m = model_for_node(&hill, &defaults, [None; SURFACE_MASKS]);
+        let along: Vec<_> = (0..20)
+            .map(|k| m.terrace_colour([100.0, k as f32 * 5.0], 45.0, 0.0))
+            .collect();
+        let across: Vec<_> = (0..20)
+            .map(|k| m.terrace_colour([100.0, 0.0], k as f32 * 9.0, 0.0))
+            .collect();
+        let spread = |v: &[[f32; 3]]| {
+            v.iter().map(|c| c[1]).fold(0.0f32, f32::max)
+                - v.iter().map(|c| c[1]).fold(1.0f32, f32::min)
+        };
+        assert!(
+            spread(&along) * 4.0 < spread(&across),
+            "along {} across {}",
+            spread(&along),
+            spread(&across)
+        );
+    }
+
+    #[test]
+    fn upland_cover_follows_snow_lie_aspect_and_exposure() {
+        // Lush turf where snow lies and water gathers, dry turf on sunny convex ground.
+        let (dry_h, lush_h) =
+            meadow_cover(ground_wetness(0.0, 10.0, 0.6, 0.3, 0.0), 0.3, 10.0, 0.0);
+        let (dry_c, lush_c) =
+            meadow_cover(ground_wetness(0.0, -10.0, 0.3, -0.3, 0.0), -0.3, -10.0, 0.0);
+        assert!(lush_h > lush_c + 0.1, "lush {lush_h} {lush_c}");
+        assert!(dry_c > dry_h + 0.3, "dry {dry_c} {dry_h}");
+        // Noise alone cannot turn a sunny crest lush or a shaded hollow dry.
+        let (_, lush_n) =
+            meadow_cover(ground_wetness(0.0, -10.0, 0.3, -0.3, 1.0), -0.3, -10.0, 1.0);
+        let (dry_n, _) = meadow_cover(ground_wetness(0.0, 10.0, 0.6, 0.3, -1.0), 0.3, 10.0, -1.0);
+        assert!(lush_n < 0.05 && dry_n < 0.05, "{lush_n} {dry_n}");
+        // The tree line drops on the shaded side and climbs on the sunny side; soil holds
+        // steeper in a gully than on a rib.
+        assert!(tree_line_shift(0.4) < -50.0 && tree_line_shift(-0.4) > 30.0);
+        assert!(soil_hold(10.0) > 0.0 && soil_hold(-10.0) < 0.0);
+    }
+
+    #[test]
+    fn woods_follow_drainage_lines_up_a_hillside() {
+        // A 7° temperate hillside with faint drainage lines every 300 m: the ground along the
+        // lines is wooded (darker) and between them open.
+        let n = 192u32;
+        let e = tir_core::Extent::square(3000.0);
+        let mpp = 3000.0 / n as f32;
+        let slope = tir_core::Field::from_fn(n, n, e, |_, y| 100.0 + y as f32 * 2.0);
+        let flow = tir_core::Field::from_fn(n, n, e, move |x, _| {
+            let d = (x as f32 * mpp).rem_euclid(300.0);
+            if d < 2.0 * mpp { 0.2 } else { 0.0 }
+        });
+        let set = [("fields", tir_core::ParamValue::Bool(false))];
+        let (c, _) = paint_with(&slope, &set, [Some(&flow), None, None, None, None, None]);
+        let (mut near, mut far) = (Vec::new(), Vec::new());
+        for y in 20..(n - 20) {
+            for x in 20..(n - 20) {
+                let d = (x as f32 * mpp)
+                    .rem_euclid(300.0)
+                    .min(300.0 - (x as f32 * mpp).rem_euclid(300.0));
+                let v = luma(c.data[(y * n + x) as usize]);
+                if d < 25.0 {
+                    near.push(v);
+                } else if d > 110.0 {
+                    far.push(v);
+                }
+            }
+        }
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        assert!(
+            mean(&near) < mean(&far) * 0.85,
+            "along drainage {} between {}",
+            mean(&near),
+            mean(&far)
+        );
+    }
 }
 
 /// Biome palette for `surface_colour`: sRGB colours converted to linear once.
@@ -1218,6 +1397,8 @@ struct Palette {
     arid: bool,
     /// Upland moor: heather, bracken and rough grass laid by the lie of the land.
     heath: bool,
+    /// Salt marsh and fen: mud, low and high marsh in zones by height above the water.
+    marsh: bool,
 }
 
 /// Bare rock, its gullies (dark), its ribs (pale) and its scree, linear.
@@ -1520,14 +1701,15 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
             [0.22, 0.24, 0.17],
             0.85,
         ),
-        // Deep, saturated green under unbroken canopy.
+        // Deep, saturated green under unbroken canopy; above the tree line low, grey-green
+        // scrub and bog (tepui summits, páramo), never lawn.
         "tropical" => (
             (
                 [0.17, 0.33, 0.10],
                 [0.12, 0.31, 0.08],
                 [0.21, 0.37, 0.10],
                 0.3,
-                [0.24, 0.35, 0.14],
+                [0.28, 0.30, 0.22],
                 [0.42, 0.37, 0.28],
             ),
             RockColours::srgb(
@@ -1666,7 +1848,8 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
         scree_at,
         rock_at,
         dark_at: 0.95,
-        fields: matches!(name, "temperate"),
+        // Wetland farms the grazing marsh and low ground behind the salt marsh.
+        fields: matches!(name, "temperate" | "wetland"),
         sand: lin(turn_hue(sand, sand_hue_deg)),
         sand_shade: lin(turn_hue(sand_shade, sand_hue_deg)),
         sand_crest: lin(turn_hue(
@@ -1686,6 +1869,7 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
         lava: f32::from(name == "volcanic"),
         arid: matches!(name, "desert" | "red_desert"),
         heath: name == "moorland",
+        marsh: name == "wetland",
     }
 }
 
@@ -1714,6 +1898,86 @@ const HOLLOW_M: f32 = 40.0;
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// How far the tree line moves (metres) on a face turned `north` (about the sine of its slope
+/// towards the north; negative facing south): down on the cold, shaded side, up on the sunny
+/// side.
+fn tree_line_shift(north: f32) -> f32 {
+    -220.0 * north.max(0.0) + 120.0 * (-north).max(0.0)
+}
+
+/// How wet the ground is (0..1) by the lie of the land: along water (`river`, 0..1), in
+/// hollows (`hollow`, metres the ground around stands above), low in a valley (`lower`, 0..1)
+/// and on the shaded side (`north`). `drift` (-1..1, broad noise) only nudges it.
+fn ground_wetness(river: f32, hollow: f32, lower: f32, north: f32, drift: f32) -> f32 {
+    (0.22
+        + 0.5 * river
+        + 0.3 * smoothstep(0.0, 12.0, hollow)
+        + 0.3 * (lower - 0.5)
+        + 0.25 * north.clamp(0.0, 0.5)
+        + 0.1 * drift)
+        .clamp(0.0, 1.0)
+}
+
+/// Meadow above the tree line by the lie of the land: how much dry and how much lush turf
+/// shows, each 0..1. Lush where snow lies late and water gathers (`wet`); dry, thin turf on
+/// sunny (`north` < 0) and convex (`hollow` < 0) ground. `blot` (-1..1 noise) only shifts each
+/// a little, so the patches follow the ground.
+fn meadow_cover(wet: f32, north: f32, hollow: f32, blot: f32) -> (f32, f32) {
+    let sunny = smoothstep(0.0, 0.35, -north);
+    let convex = smoothstep(1.0, 10.0, -hollow);
+    let dry = smoothstep(
+        0.15,
+        0.85,
+        0.5 * sunny + 0.5 * convex + 0.4 * (0.4 - wet) + 0.08 * blot,
+    ) * 0.65;
+    let lush = smoothstep(0.45, 0.85, wet + 0.06 * blot) * 0.5;
+    (dry, lush)
+}
+
+/// How much canopy stands where the ground is `present` (0..1) suited to woods: closed canopy
+/// on well-suited ground, open ground on poorly suited, changing over a narrow band so a wood
+/// has an edge. `crown` (-1..1, crown-sized noise) frays that edge by a tree or so; it never
+/// scatters single crowns over a wide band, which reads as dithered noise from the air.
+fn wood_edge(present: f32, crown: f32) -> f32 {
+    smoothstep(0.4, 0.52, present + 0.05 * crown)
+}
+
+/// How much of the ground is farmed terraces (0..1): the slope swings between flat treads and
+/// steep risers within a few metres (`steps`, the spread of slope over `LEDGE_M`, radians)
+/// while the mean slope over the same reach (`around`, radians) is a hillside's, not a cliff's.
+fn terraced(around: f32, steps: f32) -> f32 {
+    smoothstep(0.1, 0.18, steps)
+        * smoothstep(0.08, 0.16, around)
+        * (1.0 - smoothstep(0.7, 0.9, around))
+}
+
+/// How much steeper (radians) planted ground keeps its soil in a hollow or gully, where soil
+/// and water gather (positive), and how much sooner it gives way on a convex rib (negative).
+/// `hollow` is how far the ground around stands above (metres).
+fn soil_hold(hollow: f32) -> f32 {
+    0.08 * smoothstep(1.0, 12.0, hollow) - 0.06 * smoothstep(1.0, 12.0, -hollow)
+}
+
+/// Height above mean sea level (metres) up to which the tidal flats are bare mud.
+const MUD_TOP_M: f32 = 2.2;
+/// Height above mean sea level (metres) where the low marsh gives way to the high marsh.
+const LOW_MARSH_TOP_M: f32 = 2.8;
+/// Height above mean sea level (metres) where the high marsh gives way to dry land, a little
+/// above the highest tides.
+const MARSH_TOP_M: f32 = 4.8;
+
+/// Salt-marsh zones at `z` metres above mean sea level, for a tide range of about 6 m: how
+/// much (mudflat, low marsh, high marsh) shows, each 0..1, the rest being dry land. Bare mud
+/// below about mid-flood; low marsh (cordgrass, glasswort: greener) a little above; high
+/// marsh (sea purslane, rushes: browner) up to the highest tides. Each boundary is a contour,
+/// blended over a few tens of centimetres of height.
+fn marsh_zones(z: f32) -> [f32; 3] {
+    let mud = 1.0 - smoothstep(MUD_TOP_M - 0.3, MUD_TOP_M + 0.3, z);
+    let high = smoothstep(LOW_MARSH_TOP_M - 0.25, LOW_MARSH_TOP_M + 0.25, z);
+    let land = smoothstep(MARSH_TOP_M - 0.6, MARSH_TOP_M + 0.6, z);
+    [mud, (1.0 - mud) * (1.0 - high), high * (1.0 - land)]
 }
 
 /// Paint layers of the surface model, as Unreal paint-layer (weightmap) names. Every pixel's
@@ -1759,6 +2023,11 @@ const CONTOUR_PULL: f32 = 6.0;
 const RIPARIAN_M: f32 = 70.0;
 /// Flow (after the 3×3 mean) from which a cell counts as a stream channel, to full.
 const CHANNEL_FLOW: (f32, f32) = (0.15, 0.45);
+/// Flow from which a cell lies on a drainage line down a hillside, to full: fainter than a
+/// channel.
+const DRAINAGE_FLOW: (f32, f32) = (0.08, 0.18);
+/// Radius (m) of the belt of woods along a drainage line.
+const DRAINAGE_M: f32 = 45.0;
 /// Width (m) of the broad floodplain woods some stretches of a river carry.
 const FLOODPLAIN_M: f32 = 260.0;
 /// Radius (m) over which the height that steers hedge directions is smoothed.
@@ -1919,6 +2188,9 @@ struct SurfaceModel<'a> {
     /// How near water each cell is over the wider `FLOODPLAIN_M` (0..1). Only where the
     /// biome grows woods.
     floodplain: Option<tir_core::Field>,
+    /// How near a drainage line (a hollow or stream head down a hillside) each cell is
+    /// (0..1), over `DRAINAGE_M`. Only where the biome grows woods and flow is given.
+    drainage: Option<tir_core::Field>,
     /// How low each cell lies in its neighbourhood (0 high ground, 1 the valley floor and
     /// lower slopes), over `LOWER_M`. Only where the biome grows woods.
     lower: Option<tir_core::Field>,
@@ -1981,6 +2253,22 @@ impl<'a> SurfaceModel<'a> {
         } else {
             lo + (hi - lo).max(1.0) * pal.snow_share
         });
+        let mpp = height.extent.metres_per_px(height.w).max(1e-6);
+        // The drainage lines down every hillside (hollows and the heads of streams, fainter
+        // flow than a channel), widened into a belt: woods follow them up the slopes. A line
+        // is a cell or two wide; blurred and rescaled it becomes a belt about `DRAINAGE_M`
+        // wide either side.
+        let drainage = flow
+            .filter(|_| pal.forest_cover * look.forest > 0.0)
+            .map(|f| {
+                let lines = tir_core::Field::from_fn(f.w, f.h, f.extent, |x, y| {
+                    smoothstep(DRAINAGE_FLOW.0, DRAINAGE_FLOW.1, f.get(x, y))
+                });
+                let sigma = DRAINAGE_M / mpp;
+                let blur = crate::util::gaussian_blur(&lines, sigma);
+                let k = sigma * 2.5066 * 0.5;
+                tir_core::Field::from_fn(f.w, f.h, f.extent, |x, y| (blur.get(x, y) * k).min(1.0))
+            });
         // Flow is a thin line per cell; a 3×3 mean keeps channels continuous at preview resolution.
         let flow = flow.map(|m| {
             tir_core::Field::from_fn(m.w, m.h, m.extent, |x, y| {
@@ -1993,7 +2281,6 @@ impl<'a> SurfaceModel<'a> {
                 sum / 9.0
             })
         });
-        let mpp = height.extent.metres_per_px(height.w).max(1e-6);
         let blurred = crate::util::gaussian_blur(height, HOLLOW_M / mpp);
         let hollow = tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
             (blurred.get(x, y) - height.get(x, y)).clamp(-60.0, 60.0)
@@ -2085,6 +2372,7 @@ impl<'a> SurfaceModel<'a> {
             smooth_h,
             near_water,
             floodplain,
+            drainage,
             lower,
             wall,
             steps,
@@ -2519,6 +2807,89 @@ impl<'a> SurfaceModel<'a> {
         scale3(c, 1.0 + 0.1 * foot + 0.14 * speck * v)
     }
 
+    /// A terrace field at a point `hm` metres high: young or grown rice, here and there
+    /// ripening or fallow. The crop is read from noise along the height, so it stays the same
+    /// along a tread (a contour) and changes from one tread to the next, drifting only slowly
+    /// along the hillside. `riser` is how much steeper the ground is than the slope around
+    /// (radians): risers are banks of darker rough grass and stone.
+    fn terrace_colour(&self, p: [f32; 2], hm: f32, riser: f32) -> [f32; 3] {
+        use crate::noise::gradient as g;
+        let seed = self.seed ^ 0x7e7;
+        let v = self.variation.min(1.5);
+        let crop = g(hm / 11.0, p[0] / 700.0 + p[1] / 900.0, seed);
+        let ripe = g(hm / 23.0 + 7.1, p[0] / 1100.0 - p[1] / 800.0, seed ^ 1);
+        let mut c = mix3(
+            lin([0.30, 0.42, 0.14]),
+            lin([0.21, 0.33, 0.11]),
+            smoothstep(-0.5, 0.5, crop),
+        );
+        c = mix3(c, lin([0.46, 0.43, 0.25]), smoothstep(0.3, 0.6, ripe) * 0.7);
+        c = scale3(c, 1.0 + 0.08 * crop * v);
+        mix3(
+            c,
+            lin([0.21, 0.26, 0.14]),
+            smoothstep(0.05, 0.3, riser) * 0.75,
+        )
+    }
+
+    /// Wetland ground. Inland it is rough grass by the lie of the land: pale straw on dry,
+    /// convex and sunny ground, lush where water gathers. Beside the sea it falls into salt-
+    /// marsh zones by height above the sea (see `marsh_zones`): mud, the greener low marsh
+    /// (also fringing the creeks, which lie lower), the browner high marsh. Returns how much
+    /// of the ground is tidal (0..1), which later damp and deposit tints leave alone.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_marsh<B: Brush>(
+        &self,
+        p: [f32; 2],
+        hm: f32,
+        slope: f32,
+        hollow: f32,
+        north: f32,
+        wet: f32,
+        dry: f32,
+        b: &mut B,
+    ) -> f32 {
+        use crate::noise::gradient as g;
+        let pal = &self.pal;
+        let v1 = self.variation.min(1.0);
+        let seed = self.seed ^ 0x3a5;
+        let tone =
+            g(p[0] / 180.0, p[1] / 180.0, seed) * 0.6 + g(p[0] / 45.0, p[1] / 45.0, seed ^ 1) * 0.4;
+        let sunny = smoothstep(0.0, 0.25, -north) * smoothstep(0.03, 0.15, slope);
+        b.mix(GRASS, pal.patch, (dry * 0.55 + sunny * 0.2) * v1);
+        b.mix(GRASS, pal.lush, smoothstep(0.4, 0.85, wet) * 0.45 * v1);
+        b.shade(1.0 + 0.05 * tone * v1);
+        let Some(sea) = self.sea_level_m else {
+            return 0.0;
+        };
+        // Creeks and pans lie lower than the marsh around them, so low marsh fringes them.
+        let z = hm - sea - 0.12 * hollow.clamp(0.0, 6.0)
+            + 0.15 * g(p[0] / 300.0, p[1] / 300.0, seed ^ 2);
+        let [mud, low, high] = marsh_zones(z);
+        let tidal = mud + low + high;
+        if tidal <= 0.0 {
+            return 0.0;
+        }
+        // High marsh drifts between olive and a greyer, purplish brown (sea purslane, sea
+        // lavender) in broad sweeps; low marsh is a darker green.
+        let purple = smoothstep(-0.3, 0.5, g(p[0] / 260.0, p[1] / 260.0, seed ^ 3));
+        let high_c = mix3(
+            lin([0.45, 0.42, 0.29]),
+            lin([0.40, 0.35, 0.31]),
+            purple * 0.6 * v1,
+        );
+        let low_c = lin([0.30, 0.36, 0.20]);
+        let shade = 1.0 + 0.06 * tone * v1;
+        b.mix(GRASS, scale3(high_c, shade), high);
+        b.mix(GRASS, scale3(low_c, shade), low);
+        b.mix(
+            SOIL,
+            scale3(lin([0.40, 0.37, 0.31]), 1.0 + 0.04 * tone * v1),
+            mud,
+        );
+        tidal
+    }
+
     /// One pixel, in painting order. `b` starts at the ground (Grass) colour.
     fn paint<B: Brush>(&self, x: u32, y: u32, b: &mut B) {
         let (pal, seed, variation) = (&self.pal, self.seed, self.variation);
@@ -2543,8 +2914,28 @@ impl<'a> SurfaceModel<'a> {
         let wr = self.wear.map(|m| m.get(x, y)).unwrap_or(0.0);
         let fl = self.flow.as_ref().map(|m| m.get(x, y)).unwrap_or(0.0);
         let v1 = variation.min(1.0);
-        // Height above the tree line, with a ragged edge.
-        let above = hm - (self.tree_line + (n1 - 0.5) * 160.0 * variation);
+        // About sin(slope) on a face turned north (towards −y), negative on one turned south.
+        let north = grad[1] / (1.0 + grad[0] * grad[0] + grad[1] * grad[1]).sqrt();
+        // Plants grow on: woods, moor, marsh and meadow. Their edges follow the lie of the
+        // land; bare-ground biomes (desert, ice, tundra, regolith) keep their own.
+        let planted = pal.forest_cover > 0.0 || pal.heath || pal.marsh;
+        // Height above the tree line. On planted ground the line climbs on the sunny side and
+        // drops on the shaded side, with only a little noise; elsewhere a ragged edge.
+        let above = if planted {
+            hm - (self.tree_line + tree_line_shift(north) + (n1 - 0.5) * 70.0 * variation)
+        } else {
+            hm - (self.tree_line + (n1 - 0.5) * 160.0 * variation)
+        };
+        let lower = self.lower.as_ref().map_or(0.5, |f| f.get(x, y));
+        let around = self.wall.get(x, y);
+        // The slope that decides between plants, scree and rock on planted ground: the
+        // cell's own slope steadied by the slope over `LEDGE_M` around it, so a few metres of
+        // fine relief do not fleck a hillside with grass and scree.
+        let lie = if planted {
+            0.6 * slope + 0.4 * around
+        } else {
+            slope
+        };
 
         // Ground: patches of a second cover, drier crests, meadow then stony soil above the
         // tree line, lusher in hollows and along water.
@@ -2553,29 +2944,33 @@ impl<'a> SurfaceModel<'a> {
             * 0.5
             + 0.5;
         let cut = 1.0 - pal.patch_share;
-        // Where it is wet (along water, in hollows, over a broad moisture drift) the ground is
-        // lush and where it is dry (exposed crests, the dry side of the drift) it turns to the
-        // second cover; the change is gradual, never an edge.
+        // Where it is wet (along water, in hollows, low in the valleys, on the shaded side)
+        // the ground is lush and where it is dry (exposed crests, high ground) it turns to the
+        // second cover; the change is gradual, never an edge. A broad drift only nudges it.
         let river = self.near_water.as_ref().map_or(0.0, |f| f.get(x, y));
-        let drift = crate::noise::gradient(p[0] / 1300.0, p[1] / 1300.0, seed ^ 0x7c) * 0.5 + 0.5;
-        let wet = (0.55 * drift + 0.5 * river + 0.25 * smoothstep(0.0, 12.0, hollow)).min(1.0);
+        let drift = crate::noise::gradient(p[0] / 1300.0, p[1] / 1300.0, seed ^ 0x7c);
+        let wet = ground_wetness(river, hollow, lower, north, drift);
         let dry = smoothstep(2.0, 12.0, -hollow) * (1.0 - wet);
         // Only land that grows woods gets this treatment; marsh, moor and shore keep their own.
         let wooded = pal.forest_cover >= 0.3;
+        // How much of the ground is salt marsh and tidal mud (wetland by the sea).
+        let mut tidal = 0.0;
         if wooded {
+            // The second cover keeps to the dry ground; noise only breaks it up a little.
             b.mix(
                 GRASS,
                 pal.patch,
-                (smoothstep(cut - 0.35, cut + 0.35, pn) * 0.35 + dry * 0.4).min(0.7) * v1,
+                (smoothstep(cut - 0.35, cut + 0.35, pn) * 0.12 + dry * 0.45).min(0.7) * v1,
             );
-            b.mix(GRASS, pal.lush, smoothstep(0.55, 1.0, wet) * 0.35 * v1);
+            b.mix(GRASS, pal.lush, smoothstep(0.45, 1.0, wet) * 0.4 * v1);
+        } else if pal.marsh {
+            tidal = self.paint_marsh(p, hm, slope, hollow, north, wet, dry, b);
         } else if pal.heath {
             // Moor: heather on the drier, higher and convex ground, bracken on the
             // well-drained lower and middle slopes facing the sun, greener rough grass in the
             // damp hollows, along the becks and in flushes down the slope. Each blends into
             // the next over tens of metres.
             use crate::noise::gradient as g;
-            let lower = self.lower.as_ref().map_or(0.5, |f| f.get(x, y));
             let n = g(p[0] / 420.0, p[1] / 420.0, seed ^ 0x6e1) * 0.5
                 + g(p[0] / 130.0, p[1] / 130.0, seed ^ 0x6e2) * 0.3
                 + g(p[0] / 40.0, p[1] / 40.0, seed ^ 0x6e3) * 0.2;
@@ -2629,22 +3024,25 @@ impl<'a> SurfaceModel<'a> {
                 * (1.0 - smoothstep(0.35, 0.6, slope));
             let straw = mix3(pal.patch, lin([0.60, 0.54, 0.32]), 0.45);
             b.mix(GRASS, straw, sunny * 0.45 * v1);
-            // Broad drift between drier straw-olive and lusher green, at two scales.
+            // Wet ground (along water, in hollows and valley bottoms, on the shaded side) is
+            // lusher; a broad, faint drift between straw-olive and green keeps a hillside
+            // from being one flat colour without laying blots over the landform.
+            b.mix(GRASS, pal.lush, smoothstep(0.4, 0.85, wet) * 0.3 * v1);
             let hue = crate::noise::gradient(p[0] / 520.0, p[1] / 520.0, seed ^ 0x90) * 0.6
                 + crate::noise::gradient(p[0] / 150.0, p[1] / 150.0, seed ^ 0x91) * 0.4;
             b.mix(
                 GRASS,
                 straw,
-                smoothstep(-0.1, 0.6, hue) * 0.3 * v1 * (1.0 - 0.5 * wet),
+                smoothstep(-0.1, 0.6, hue) * 0.18 * v1 * (1.0 - wet),
             );
-            b.mix(GRASS, pal.lush, smoothstep(0.05, 0.45, -hue) * 0.35 * v1);
-            // Meadow and pasture differ field to field: lighter and darker tones at two scales.
+            b.mix(GRASS, pal.lush, smoothstep(0.05, 0.45, -hue) * 0.18 * v1);
+            // Tone changes a little from place to place and is mottled at the scale of tufts.
             let tone = crate::noise::gradient(p[0] / 230.0, p[1] / 230.0, seed ^ 0x7f) * 0.6
                 + crate::noise::gradient(p[0] / 75.0, p[1] / 75.0, seed ^ 0x80) * 0.4;
-            b.shade(1.0 + 0.16 * tone * v1);
+            b.shade(1.0 + 0.08 * tone * v1);
             let mott = crate::noise::gradient(p[0] / 40.0, p[1] / 40.0, seed ^ 0x7d) * 0.5
                 + crate::noise::gradient(p[0] / 11.0, p[1] / 11.0, seed ^ 0x7e) * 0.5;
-            b.shade(1.0 + 0.1 * mott * v1);
+            b.shade(1.0 + 0.06 * mott * v1);
         }
         if pal.arid {
             // Desert ground drifts between darker, browner stony pavement and paler sand at
@@ -2663,41 +3061,83 @@ impl<'a> SurfaceModel<'a> {
         }
         b.mix(SOIL, pal.upland, smoothstep(3.0, 15.0, -hollow) * 0.35);
         b.mix(GRASS, pal.upland, smoothstep(-60.0, 250.0, above));
-        b.mix(
-            SOIL,
-            pal.bare,
-            smoothstep(350.0, 900.0, above + (n1 - 0.5) * 300.0 * variation),
-        );
-        // Meadow above the tree line is not one colour: drier brown, lush green and stony
-        // patches at several scales.
-        let grassy = smoothstep(-60.0, 250.0, above)
-            * (1.0 - smoothstep(350.0, 900.0, above + (n1 - 0.5) * 300.0 * variation));
+        // Stony soil takes over higher up: sooner on exposed, convex ground the wind strips
+        // and later in the hollows where snow lies and soil gathers.
+        let stony_at = if planted {
+            above + 140.0 * smoothstep(2.0, 14.0, -hollow) - 140.0 * smoothstep(2.0, 14.0, hollow)
+                + (n1 - 0.5) * 100.0 * variation
+        } else {
+            above + (n1 - 0.5) * 300.0 * variation
+        };
+        let stony = smoothstep(350.0, 900.0, stony_at);
+        b.mix(SOIL, pal.bare, stony);
+        if planted {
+            // Well above the tree line the soil is thin and the wind strips the open ground to
+            // bare rock pavement, weathered grey and dark by lichen and algae; turf and scrub
+            // keep to the hollows and joints.
+            let pavement =
+                smoothstep(250.0, 700.0, stony_at) * (1.0 - smoothstep(0.0, 5.0, hollow));
+            if pavement > 0.0 {
+                let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, [along, across]);
+                let l = lum3(rock) * 0.8;
+                let weathered = mix3(mix3(rock, pal.rock.dark, 0.4), [l, l, l], 0.6);
+                b.mix(ROCK, weathered, pavement * 0.75);
+            }
+        }
+        // Meadow above the tree line is not one colour. On planted ground the lie of the land
+        // decides: lush turf where snow lies late and water gathers (hollows, the shaded side,
+        // along streams), thin, dry turf on sunny and convex ground, with only faint noise
+        // inside each. Elsewhere drier and lusher patches at several scales.
+        let grassy = smoothstep(-60.0, 250.0, above) * (1.0 - stony);
         if grassy > 0.0 {
             let blot = crate::noise::gradient(p[0] / 130.0, p[1] / 130.0, seed ^ 0x8a) * 0.6
                 + crate::noise::gradient(p[0] / 37.0, p[1] / 37.0, seed ^ 0x8b) * 0.4;
-            let dry = mix3(pal.upland, lin([0.34, 0.30, 0.22]), 0.5);
-            b.mix(GRASS, dry, grassy * smoothstep(0.0, 0.4, blot) * 0.65 * v1);
-            b.mix(
-                GRASS,
-                pal.lush,
-                grassy * smoothstep(0.1, 0.45, -blot) * 0.45 * v1,
-            );
+            let dry_turf = mix3(pal.upland, lin([0.34, 0.30, 0.22]), 0.5);
+            let (dry, lush) = if planted {
+                meadow_cover(wet, north, hollow, blot)
+            } else {
+                (
+                    smoothstep(0.0, 0.4, blot) * 0.65,
+                    smoothstep(0.1, 0.45, -blot) * 0.45,
+                )
+            };
+            // Lush turf keeps to gentle hollows; down a steep gully it is broken by stones.
+            let lush = if planted {
+                lush * (1.0 - 0.7 * smoothstep(0.3, 0.55, lie))
+            } else {
+                lush
+            };
+            b.mix(GRASS, dry_turf, grassy * dry * v1);
+            b.mix(GRASS, pal.lush, grassy * lush * v1);
             let mott = crate::noise::gradient(p[0] / 11.0, p[1] / 11.0, seed ^ 0x8c);
-            b.shade(1.0 + grassy * 0.14 * (blot * 0.6 + mott * 0.4) * v1);
+            let amp = if planted { 0.06 } else { 0.14 };
+            b.shade(1.0 + grassy * amp * (blot * 0.6 + mott * 0.4) * v1);
+            if planted {
+                // Turf on steeper ground above the tree line is broken by stones, more so the
+                // steeper it is, so meadow grades into scree instead of ending in green
+                // patches against grey.
+                b.mix(
+                    SCREE,
+                    self.scree_colour(p, hollow, fl),
+                    grassy * smoothstep(0.22, 0.5, lie) * 0.5,
+                );
+            }
         }
         let flat = 1.0 - smoothstep(0.25, 0.5, slope);
         let damp = (smoothstep(0.2, 0.55, fl) + smoothstep(3.0, 15.0, hollow) * 0.5).min(1.0);
-        b.mix(GRASS, pal.lush, damp * flat * 0.7);
+        b.mix(GRASS, pal.lush, damp * flat * 0.7 * (1.0 - tidal));
         // Deposits are soil: keep them in the ground colour.
-        b.mix(GRASS, pal.ground, dep * 0.5);
+        b.mix(GRASS, pal.ground, dep * 0.5 * (1.0 - tidal));
 
         // Fields: irregular parcels with wobbling hedgerows on low, gentle, dry ground.
         let mut farmed = 0.0;
         if pal.fields && self.fields {
             let parcel = self.parcel(p);
             // Banks steeper than about 8° stay wild.
-            farmed =
-                parcel.farmed * (1.0 - smoothstep(FIELD_SLOPE - 0.02, FIELD_SLOPE + 0.02, slope));
+            // The tide's reach stays salt marsh and mud.
+            farmed = parcel.farmed
+                * (1.0 - smoothstep(FIELD_SLOPE - 0.02, FIELD_SLOPE + 0.02, slope))
+                * (1.0 - tidal);
             if farmed > 0.0 {
                 let reach = self.mpp.max(4.0);
                 // Hedges wander a few metres either side of the parcel's side.
@@ -2763,9 +3203,27 @@ impl<'a> SurfaceModel<'a> {
             }
         }
 
+        // Farmed terraces on stepped hillsides (where the biome farms): every tread is a flat
+        // field along the contour, its crop changing from one tread to the next and only
+        // slowly along it, so the pattern follows the steps; risers are banks of grass and
+        // stone, not scree. Steep gullies stay wild.
+        let terraced = if pal.fields && self.fields {
+            terraced(around, self.steps.get(x, y))
+                * (1.0 - farmed.max(tidal))
+                * (1.0 - smoothstep(4.0, 14.0, hollow))
+                * (1.0 - smoothstep(-100.0, 0.0, above))
+        } else {
+            0.0
+        };
+        if terraced > 0.0 {
+            b.mix(GRASS, self.terrace_colour(p, hm, slope - around), terraced);
+        }
+
         // Forest below the tree line, on slopes that are not too steep. Hollows, valley sides
         // and damp ground are favoured; dry crests less so.
         let cover = pal.forest_cover * self.forest;
+        // How much of the ground here is under woods (0..1), for the scree and rock below.
+        let mut wood = 0.0;
         if cover > 0.0 {
             use crate::noise::gradient as g;
             // Landform first: woods follow the streams, fill the gullies, the valley floors
@@ -2777,10 +3235,8 @@ impl<'a> SurfaceModel<'a> {
             // a few tens of metres, so a wood's edge wanders in bays and tongues instead of
             // running parallel to the stream or a contour.
             let wp = [
-                p[0] + 50.0 * g(p[0] / 140.0, p[1] / 140.0, seed ^ 0xf7)
-                    + 18.0 * g(p[0] / 40.0, p[1] / 40.0, seed ^ 0xf9),
-                p[1] + 50.0 * g(p[0] / 140.0 + 5.2, p[1] / 140.0 + 1.3, seed ^ 0xf8)
-                    + 18.0 * g(p[0] / 40.0 + 2.7, p[1] / 40.0 + 6.1, seed ^ 0xfa),
+                p[0] + 30.0 * g(p[0] / 140.0, p[1] / 140.0, seed ^ 0xf7),
+                p[1] + 30.0 * g(p[0] / 140.0 + 5.2, p[1] / 140.0 + 1.3, seed ^ 0xf8),
             ];
             // Along some stretches the woods fill a broad floodplain, along others they are a
             // thin line of trees on the bank.
@@ -2810,29 +3266,35 @@ impl<'a> SurfaceModel<'a> {
             let crest = smoothstep(2.0, 12.0, -hollow) * (1.0 - steep);
             // The wooded belt along a stream widens and narrows along its course.
             let belt = 0.55 + 0.9 * (g(p[0] / 320.0, p[1] / 320.0, seed ^ 0xf6) * 0.5 + 0.5);
+            // Only on hillsides: across a flat plain faint flow spreads everywhere and is no
+            // sign of a hollow.
+            let drainage = self
+                .drainage
+                .as_ref()
+                .map_or(0.0, |f| f.sample_world(wp[0], wp[1]))
+                * smoothstep(0.02, 0.08, around);
             let suited = 0.5 * river * belt
+                + 0.4 * drainage
                 + 0.22 * gully
-                + 0.22 * (lower - 0.5)
-                + 0.14 * steep * (0.4 + 0.6 * lower)
+                + 0.26 * (lower - 0.5)
+                + 0.24 * steep * (0.4 + 0.6 * lower)
                 + 0.12 * shaded
                 - 0.3 * crest * (1.0 - cover.min(1.0))
-                + 0.06 * damp;
-            // Stands of every size: broad tracts, single woods, clumps and the ragged edge at
-            // the scale of a few trees, so edges wander in and out instead of tracing one curve.
-            let stands = 0.26 * g(p[0] / 1100.0, p[1] / 1100.0, seed ^ 0xf0)
-                + 0.08 * g(p[0] / 260.0, p[1] / 260.0, seed ^ 0xf1)
-                + 0.1 * g(p[0] / 75.0, p[1] / 75.0, seed ^ 0xf4)
-                + 0.06 * g(p[0] / 26.0, p[1] / 26.0, seed ^ 0xf5);
+                + 0.06 * damp
+                - 0.05;
+            // Stands: broad tracts and single woods, kept faint so the landform decides where
+            // woods stand and noise only shifts their edges.
+            let stands = 0.08 * g(p[0] / 1100.0, p[1] / 1100.0, seed ^ 0xf0)
+                + 0.04 * g(p[0] / 260.0, p[1] / 260.0, seed ^ 0xf1)
+                + 0.025 * g(p[0] / 75.0, p[1] / 75.0, seed ^ 0xf4);
             let density = 0.31 + suited + stands;
             let cut = 1.0 - cover.min(1.0);
-            // How wooded the ground is here, 0..1: a gradual change, so woods thin out into
-            // scattered trees and clumps over tens of metres before they give way to open
-            // ground.
+            // How suited the ground here is to woods, 0..1, changing gradually.
             let present = if cover >= 1.0 {
                 1.0
             } else {
                 smoothstep(cut - 0.3, cut + 0.2, density)
-            } * (0.5 + 0.5 * smoothstep(0.1, 0.4, cover));
+            };
             // On the moor the few trees keep to shelter: the stream sides and gully floors,
             // most of them low in the glen, not the open hillsides.
             let sparse = if pal.heath {
@@ -2842,30 +3304,38 @@ impl<'a> SurfaceModel<'a> {
             };
             let shelter = smoothstep(0.3, 0.7, river.max(smoothstep(3.0, 12.0, hollow)))
                 * (0.3 + 0.7 * lower);
-            let present = present * (1.0 - sparse + sparse * shelter);
-            // Crowns stand where the crown noise clears a bar that rises as the wood thins:
-            // closed canopy inside, scattered single trees and clumps at the edge.
             let crown_m = (16.0f32).max(3.0 * self.mpp);
-            // Spread evenly over 0..1, so the share of ground under crowns follows how
-            // wooded the place is, and a wood thins out over the whole width of its edge.
-            let crown = smoothstep(
-                0.25,
-                0.75,
-                (g(p[0] / crown_m, p[1] / crown_m, seed ^ 0xf2) * 0.65
-                    + g(
-                        p[0] / (crown_m * 0.45),
-                        p[1] / (crown_m * 0.45),
-                        seed ^ 0xf3,
-                    ) * 0.35)
-                    * 0.5
-                    + 0.5,
-            );
-            let bar = 1.0 - present * 1.1;
-            let trees = smoothstep(bar - 0.1, bar + 0.1, crown);
-            let below = 1.0 - smoothstep(-220.0, 0.0, above);
-            let gentle = 1.0 - smoothstep(pal.forest_slope - 0.06, pal.forest_slope + 0.08, slope);
+            let crown = g(p[0] / crown_m, p[1] / crown_m, seed ^ 0xf2) * 0.65
+                + g(
+                    p[0] / (crown_m * 0.45),
+                    p[1] / (crown_m * 0.45),
+                    seed ^ 0xf3,
+                ) * 0.35;
+            let open = 0.5 + 0.5 * smoothstep(0.1, 0.4, cover);
+            // A wood ends at an edge a tree or two wide, not in a scatter of single crowns: a
+            // few metres a pixel, scattered crowns read as dithered noise. The crown noise
+            // only frays the edge line. Sparse cover is open woodland: a thinner canopy.
+            let woods = wood_edge(present, crown) * open;
+            // The few trees of a moor are single trees and clumps scattered through the
+            // shelter (where the crown noise clears a bar that falls as the shelter grows),
+            // not woods with edges.
+            let trees = if sparse > 0.0 {
+                let scattered = present * open * (1.0 - sparse + sparse * shelter);
+                let bar = 1.0 - scattered * 1.1;
+                let crown01 = smoothstep(0.25, 0.75, crown * 0.5 + 0.5);
+                woods * (1.0 - sparse) + smoothstep(bar - 0.1, bar + 0.1, crown01) * sparse
+            } else {
+                woods
+            };
+            // The woods end at the tree line within a few tens of metres of height, reaching
+            // a little higher up the ribs and stopping lower in the gullies, where avalanches
+            // and cold air keep trees out.
+            let below = 1.0 - smoothstep(-90.0, 0.0, above + 5.0 * hollow.clamp(-12.0, 12.0));
+            let gentle = 1.0 - smoothstep(pal.forest_slope - 0.06, pal.forest_slope + 0.08, lie);
             let channel = smoothstep(0.6, 0.9, fl);
-            let f = trees * below * gentle * (1.0 - farmed) * (1.0 - channel);
+            let f =
+                trees * below * gentle * (1.0 - farmed.max(terraced).max(tidal)) * (1.0 - channel);
+            wood = f;
             if f > 0.0 {
                 let land = Land {
                     shaded,
@@ -2907,20 +3377,13 @@ impl<'a> SurfaceModel<'a> {
             // A ledge is gentler than the faces around it on a stepped face (slope swings
             // between ledge and riser); an evenly steep or evenly rough mountainside is not a
             // ledge and keeps its plants.
-            let around = self.wall.get(x, y);
             let ledge = smoothstep(0.5, 0.75, around)
                 * smoothstep(0.12, 0.25, self.steps.get(x, y))
-                * smoothstep(-0.05, 0.1, around - slope);
+                * smoothstep(-0.05, 0.1, around - slope)
+                * (1.0 - terraced);
             if ledge > 0.0 {
-                use crate::noise::gradient as g;
-                let tuft = smoothstep(
-                    0.58,
-                    0.72,
-                    (g(p[0] / 9.0, p[1] / 9.0, seed ^ 0x1ed) * 0.6
-                        + g(p[0] / 26.0, p[1] / 26.0, seed ^ 0x1ee) * 0.4)
-                        * 0.5
-                        + 0.5,
-                );
+                // Tufts keep to the back of the ledge, where soil gathers against the riser.
+                let tuft = smoothstep(1.0, 8.0, hollow);
                 b.mix(
                     GRASS,
                     mix3(pal.forest_dark, pal.rock.dark, 0.3),
@@ -2957,14 +3420,50 @@ impl<'a> SurfaceModel<'a> {
         } else {
             0.0
         };
-        let bare_slope = slope - held;
+        // On planted ground soil (and its plants) holds a little steeper in hollows and gullies
+        // and gives way sooner on convex ribs; under woods roots hold it up to the slope the
+        // trees stop at, and terrace risers are faced banks. The edge between plants and bare
+        // ground then follows the landform, with only broad noise, never fine speckle.
+        if planted && !self.clings {
+            // Open grass on steep ground below the tree line is thin turf between stones too,
+            // so it greys into the scree above it rather than ending in bright patches.
+            let open = (1.0 - wood)
+                * (1.0 - farmed.max(terraced).max(tidal))
+                * (1.0 - smoothstep(-60.0, 250.0, above));
+            b.mix(
+                SCREE,
+                self.scree_colour(p, hollow, fl),
+                open * smoothstep(0.3, 0.6, lie - soil_hold(hollow)) * 0.45,
+            );
+        }
+        let (bare_slope, scree_jitter, rock_jitter) = if planted && !self.clings {
+            let broad = crate::noise::gradient(p[0] / 250.0, p[1] / 250.0, seed) * 0.5;
+            // Rainforest's own limits already allow for its roots; its bare ground is the
+            // scars and crags above.
+            let roots_hold = if pal.forest_cover >= 0.9 {
+                0.0
+            } else {
+                (pal.forest_slope - pal.scree_at - ROOTS_HOLD).max(0.0)
+            };
+            (
+                lie - soil_hold(hollow) - wood * roots_hold - terraced * 0.6,
+                broad * 0.1 * variation,
+                broad * 0.16 * variation,
+            )
+        } else {
+            (
+                slope - held,
+                (n1 - 0.5) * 0.15 * variation,
+                ((n1 - 0.5) * 0.25 + (fine - 0.5) * 0.12) * variation,
+            )
+        };
         b.mix(
             SCREE,
             self.scree_colour(p, hollow, fl),
             smoothstep(
                 pal.scree_at + roots,
                 pal.scree_at + roots + 0.2,
-                bare_slope + (n1 - 0.5) * 0.15 * variation,
+                bare_slope + scree_jitter,
             ) * if self.clings { 0.3 } else { 1.0 },
         );
         let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, [along, across]);
@@ -2974,7 +3473,7 @@ impl<'a> SurfaceModel<'a> {
             smoothstep(
                 pal.rock_at + roots,
                 pal.rock_at + roots + 0.22,
-                bare_slope + ((n1 - 0.5) * 0.25 + (fine - 0.5) * 0.12) * variation,
+                bare_slope + rock_jitter,
             ) + wr * 0.5,
         );
         b.mix(
@@ -3283,6 +3782,8 @@ node!(
         "agriculture",
         "farm",
         "hedgerows",
+        "terraces",
+        "salt marsh",
         "beach",
         "vegetation"
     ])
@@ -3338,7 +3839,7 @@ node!(
     .param(ParamSchema::boolean(
         "fields",
         "Fields",
-        "Turn on farmland: a patchwork of fields, hedgerows and copses on low, gentle ground, in biomes that farm. Off leaves the land in its natural cover.",
+        "Turn on farmland: a patchwork of fields, hedgerows and copses on low, gentle ground and crops along the steps of terraced hillsides, in biomes that farm (temperate, wetland). Off leaves the land in its natural cover.",
         false
     ))
     .param(ParamSchema::enumeration(

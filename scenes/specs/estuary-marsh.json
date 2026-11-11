@@ -107,7 +107,8 @@
     "sea": true,
     "sea_level": 2,
     "beach_width": 30,
-    "forest": 0.0
+    "forest": 2.0,
+    "fields": true
    }
   ],
   "creeks": [

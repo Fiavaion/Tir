@@ -166,6 +166,7 @@ biome = "tropical"
 snow = false
 variation = 1.0
 rock = "sandstone"
+tree_line = 800
 
 [[nodes]]
 id = 17
