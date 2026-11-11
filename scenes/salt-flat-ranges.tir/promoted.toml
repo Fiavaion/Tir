@@ -35,10 +35,19 @@ unit = "Metres"
 help = "Height of the rough peaks along the ranges."
 
 [[sliders]]
-node = 8
+node = 10
 param = "age"
 label = "Erosion age"
 min = 50000.0
 max = 400000.0
 unit = "Years"
 help = "How long rain and rivers have worked on the land."
+
+[[sliders]]
+node = 14
+param = "height"
+label = "Fan height"
+min = 50.0
+max = 800.0
+unit = "Metres"
+help = "How far up the mountain fronts the gravel fans reach from the basin floor."

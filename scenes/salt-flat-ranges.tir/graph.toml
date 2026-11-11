@@ -1,5 +1,5 @@
-next_id = 17
-output = 13
+next_id = 23
+output = 19
 
 [[nodes]]
 id = 1
@@ -8,7 +8,7 @@ pos = [40.0, 100.0]
 
 [nodes.params]
 height = 1400
-width = 3000
+width = 2600
 angle = 95
 offset = -36
 
@@ -19,7 +19,7 @@ pos = [40.0, 320.0]
 
 [nodes.params]
 height = 1200
-width = 2800
+width = 2400
 angle = 85
 offset = 36
 
@@ -53,73 +53,74 @@ amount = 0.8
 
 [[nodes]]
 id = 6
-type = "warp"
+type = "normalize"
 pos = [300.0, 540.0]
+
+[nodes.params]
+low = 0
+high = 1
+
+[[nodes]]
+id = 7
+type = "layer_with_mask"
+pos = [560.0, 100.0]
+
+[nodes.params]
+strength = 1.0
+
+[[nodes]]
+id = 8
+type = "warp"
+pos = [560.0, 320.0]
 
 [nodes.params]
 strength = 500
 scale = 3000
 
 [[nodes]]
-id = 7
+id = 9
 type = "uplift"
-pos = [560.0, 100.0]
+pos = [560.0, 540.0]
 
 [nodes.params]
 rate = 1500
 hardness = 0.6
 
 [[nodes]]
-id = 8
+id = 10
 type = "landscape_erosion"
-pos = [560.0, 320.0]
+pos = [820.0, 100.0]
 
 [nodes.params]
 age = 200000
-strength = 0.8
-smoothing = 0.03
-talus = 38
+strength = 1.0
+smoothing = 0.01
+talus = 42
 detail = 0.5
 edge = "fixed"
-cell = 40
+cell = 25
 
 [[nodes]]
-id = 9
+id = 11
 type = "crest_sharpen"
-pos = [560.0, 540.0]
+pos = [820.0, 320.0]
 
 [nodes.params]
 width = 200
 amount = 1.0
 
 [[nodes]]
-id = 10
-type = "thermal_erode"
-pos = [820.0, 100.0]
-
-[nodes.params]
-angle = 38
-age = 200
-rate = 0.5
-
-[[nodes]]
-id = 11
-type = "fractal_noise"
-pos = [820.0, 320.0]
-
-[nodes.params]
-height = 4
-octaves = 4
-scale = 200
-seed = 31
-
-[[nodes]]
 id = 12
-type = "blend"
+type = "surface_erosion"
 pos = [820.0, 540.0]
 
 [nodes.params]
-mode = "add"
+age = 60000
+strength = 0.9
+spacing = 35
+talus = 44
+deposition = 0.2
+detail = 0.5
 
 [[nodes]]
 id = 13
@@ -132,30 +133,93 @@ max = 9000
 
 [[nodes]]
 id = 14
-type = "sea"
+type = "alluvial_fans"
 pos = [1080.0, 320.0]
+
+[nodes.params]
+height = 100
+slope = 4.5
+channel = 0.5
+concavity = 0.5
+
+[[nodes]]
+id = 15
+type = "surface_erosion"
+pos = [1080.0, 540.0]
+
+[nodes.params]
+age = 4000
+strength = 0.6
+spacing = 30
+talus = 44
+deposition = 0.2
+detail = 0.4
+
+[[nodes]]
+id = 16
+type = "thermal_erode"
+pos = [1340.0, 100.0]
+
+[nodes.params]
+angle = 38
+age = 200
+rate = 0.5
+
+[[nodes]]
+id = 17
+type = "fractal_noise"
+pos = [1340.0, 320.0]
+
+[nodes.params]
+height = 4
+octaves = 4
+scale = 200
+seed = 31
+
+[[nodes]]
+id = 18
+type = "blend"
+pos = [1340.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 19
+type = "clamp"
+pos = [1600.0, 100.0]
+
+[nodes.params]
+min = 505
+max = 9000
+
+[[nodes]]
+id = 20
+type = "sea"
+pos = [1600.0, 320.0]
 
 [nodes.params]
 level = 505
 shore = 2
 
 [[nodes]]
-id = 15
+id = 21
 type = "surface_colour"
-pos = [1080.0, 540.0]
+pos = [1600.0, 540.0]
 
 [nodes.params]
-biome = "desert"
+biome = "barren"
 snow = false
 variation = 0.8
 sea = true
 sea_level = 504
 pan_cover = "salt"
+rock = "varnished"
 
 [[nodes]]
-id = 16
+id = 22
 type = "height_select"
-pos = [1340.0, 100.0]
+pos = [1860.0, 100.0]
 
 [nodes.params]
 min = -1000
@@ -196,43 +260,19 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 5
-pin = 0
-[wires.to]
-node = 6
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 6
-pin = 0
-[wires.to]
-node = 7
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 6
-pin = 0
-[wires.to]
 node = 8
 pin = 0
+[wires.to]
+node = 9
+pin = 0
 
 [[wires]]
 [wires.from]
-node = 7
+node = 8
 pin = 0
 [wires.to]
-node = 8
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 7
-pin = 1
-[wires.to]
-node = 8
-pin = 2
+node = 10
+pin = 0
 
 [[wires]]
 [wires.from]
@@ -240,14 +280,78 @@ node = 9
 pin = 0
 [wires.to]
 node = 10
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 1
+[wires.to]
+node = 10
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 16
 pin = 0
+[wires.to]
+node = 18
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 17
+pin = 0
+[wires.to]
+node = 18
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 18
+pin = 0
+[wires.to]
+node = 19
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 19
+pin = 0
+[wires.to]
+node = 20
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 19
+pin = 0
+[wires.to]
+node = 21
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 19
+pin = 0
+[wires.to]
+node = 22
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 22
+pin = 0
+[wires.to]
+node = 21
+pin = 5
 
 [[wires]]
 [wires.from]
 node = 10
 pin = 0
 [wires.to]
-node = 12
+node = 11
 pin = 0
 
 [[wires]]
@@ -256,7 +360,39 @@ node = 11
 pin = 0
 [wires.to]
 node = 12
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 12
 pin = 1
+[wires.to]
+node = 14
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 1
+[wires.to]
+node = 21
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 14
+pin = 1
+[wires.to]
+node = 21
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 2
+[wires.to]
+node = 21
+pin = 3
 
 [[wires]]
 [wires.from]
@@ -276,7 +412,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 13
+node = 14
 pin = 0
 [wires.to]
 node = 15
@@ -284,31 +420,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 8
-pin = 1
-[wires.to]
 node = 15
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 10
-pin = 1
-[wires.to]
-node = 15
-pin = 2
-
-[[wires]]
-[wires.from]
-node = 8
-pin = 2
-[wires.to]
-node = 15
-pin = 3
-
-[[wires]]
-[wires.from]
-node = 13
 pin = 0
 [wires.to]
 node = 16
@@ -316,16 +428,40 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 16
+node = 3
 pin = 0
 [wires.to]
-node = 15
-pin = 5
+node = 6
+pin = 0
 
 [[wires]]
 [wires.from]
-node = 8
+node = 3
 pin = 0
 [wires.to]
-node = 9
+node = 7
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 7
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 1
+[wires.to]
+node = 7
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 8
 pin = 0

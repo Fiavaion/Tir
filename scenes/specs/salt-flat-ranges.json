@@ -4,9 +4,9 @@
  "extent": 12000,
  "output": "pan",
  "camera": {
-  "pitch": 12,
+  "pitch": 30,
   "yaw": 60,
-  "distance": 0.7
+  "distance": 0.95
  },
  "sun": {
   "altitude": 18,
@@ -18,7 +18,7 @@
    "ridge_line",
    {
     "height": 1400,
-    "width": 3000,
+    "width": 2600,
     "angle": 95,
     "offset": -36
    }
@@ -27,7 +27,7 @@
    "ridge_line",
    {
     "height": 1200,
-    "width": 2800,
+    "width": 2400,
     "angle": 85,
     "offset": 36
    }
@@ -54,6 +54,19 @@
     "amount": 0.8
    }
   ],
+  "ranges": [
+   "normalize",
+   {
+    "low": 0,
+    "high": 1
+   }
+  ],
+  "rugged": [
+   "layer_with_mask",
+   {
+    "strength": 1.0
+   }
+  ],
   "warp": [
    "warp",
    {
@@ -72,12 +85,12 @@
    "landscape_erosion",
    {
     "age": 200000,
-    "strength": 0.8,
-    "smoothing": 0.03,
-    "talus": 38,
+    "strength": 1.0,
+    "smoothing": 0.01,
+    "talus": 42,
     "detail": 0.5,
     "edge": "fixed",
-    "cell": 40
+    "cell": 25
    }
   ],
   "crests": [
@@ -85,6 +98,44 @@
    {
     "width": 200,
     "amount": 1.0
+   }
+  ],
+  "gullies": [
+   "surface_erosion",
+   {
+    "age": 60000,
+    "strength": 0.9,
+    "spacing": 35,
+    "talus": 44,
+    "deposition": 0.2,
+    "detail": 0.5
+   }
+  ],
+  "floor": [
+   "clamp",
+   {
+    "min": 505,
+    "max": 9000
+   }
+  ],
+  "fans": [
+   "alluvial_fans",
+   {
+    "height": 100,
+    "slope": 4.5,
+    "channel": 0.5,
+    "concavity": 0.5
+   }
+  ],
+  "wash": [
+   "surface_erosion",
+   {
+    "age": 4000,
+    "strength": 0.6,
+    "spacing": 30,
+    "talus": 44,
+    "deposition": 0.2,
+    "detail": 0.4
    }
   ],
   "scree": [
@@ -127,12 +178,13 @@
   "colour": [
    "surface_colour",
    {
-    "biome": "desert",
+    "biome": "barren",
     "snow": false,
     "variation": 0.8,
     "sea": true,
     "sea_level": 504,
-    "pan_cover": "salt"
+    "pan_cover": "salt",
+    "rock": "varnished"
    }
   ],
   "saltPan": [
@@ -170,12 +222,6 @@
    1
   ],
   [
-   "sum2",
-   0,
-   "warp",
-   0
-  ],
-  [
    "warp",
    0,
    "uplift",
@@ -198,12 +244,6 @@
    1,
    "erosion",
    2
-  ],
-  [
-   "crests",
-   0,
-   "scree",
-   0
   ],
   [
    "scree",
@@ -236,24 +276,6 @@
    0
   ],
   [
-   "erosion",
-   1,
-   "colour",
-   1
-  ],
-  [
-   "scree",
-   1,
-   "colour",
-   2
-  ],
-  [
-   "erosion",
-   2,
-   "colour",
-   3
-  ],
-  [
    "pan",
    0,
    "saltPan",
@@ -269,6 +291,90 @@
    "erosion",
    0,
    "crests",
+   0
+  ],
+  [
+   "crests",
+   0,
+   "gullies",
+   0
+  ],
+  [
+   "gullies",
+   1,
+   "fans",
+   1
+  ],
+  [
+   "gullies",
+   1,
+   "colour",
+   1
+  ],
+  [
+   "fans",
+   1,
+   "colour",
+   2
+  ],
+  [
+   "gullies",
+   2,
+   "colour",
+   3
+  ],
+  [
+   "gullies",
+   0,
+   "floor",
+   0
+  ],
+  [
+   "floor",
+   0,
+   "fans",
+   0
+  ],
+  [
+   "fans",
+   0,
+   "wash",
+   0
+  ],
+  [
+   "wash",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "sum",
+   0,
+   "ranges",
+   0
+  ],
+  [
+   "sum",
+   0,
+   "rugged",
+   0
+  ],
+  [
+   "sum2",
+   0,
+   "rugged",
+   1
+  ],
+  [
+   "ranges",
+   1,
+   "rugged",
+   2
+  ],
+  [
+   "rugged",
+   0,
+   "warp",
    0
   ]
  ],
@@ -308,6 +414,15 @@
    "max": 400000,
    "unit": "Years",
    "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "fans",
+   "param": "height",
+   "label": "Fan height",
+   "min": 50,
+   "max": 800,
+   "unit": "Metres",
+   "help": "How far up the mountain fronts the gravel fans reach from the basin floor."
   },
   {
    "node": "noise",

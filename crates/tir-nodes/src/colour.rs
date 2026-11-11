@@ -1399,6 +1399,8 @@ struct Palette {
     heath: bool,
     /// Salt marsh and fen: mud, low and high marsh in zones by height above the water.
     marsh: bool,
+    /// Tundra on permafrost: sedge, tussock and lichen by wetness, ice-wedge polygons.
+    tundra: bool,
 }
 
 /// Bare rock, its gullies (dark), its ribs (pale) and its scree, linear.
@@ -1673,18 +1675,18 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
             [0.22, 0.24, 0.26],
             0.15,
         ),
-        // Treeless sedge, moss and lichen: tan and brown, olive where wet.
+        // Treeless sedge, moss and lichen: tan and brown, dark olive-brown where wet.
         "tundra" => (
             (
                 [0.50, 0.45, 0.31],
-                [0.37, 0.38, 0.24],
+                [0.33, 0.32, 0.22],
                 [0.46, 0.40, 0.28],
                 0.45,
                 [0.54, 0.50, 0.38],
                 [0.52, 0.49, 0.43],
             ),
             grey,
-            [0.26, 0.27, 0.20],
+            [0.21, 0.20, 0.15],
             0.8,
         ),
         // Heather, bracken and rough grass: tan, rust and purple-brown, olive in the wet.
@@ -1870,6 +1872,7 @@ fn biome_palette(name: &str, rock: Option<RockColours>, sand_hue_deg: f32) -> Pa
         arid: matches!(name, "desert" | "red_desert"),
         heath: name == "moorland",
         marsh: name == "wetland",
+        tundra: name == "tundra",
     }
 }
 
@@ -1894,6 +1897,14 @@ fn scale3(c: [f32; 3], f: f32) -> [f32; 3] {
 /// Scale (metres) over which the surface model compares the ground around a cell with the
 /// cell itself, to find hollows (gullies, couloirs, cirques) and crests (ribs, ridges).
 const HOLLOW_M: f32 = 40.0;
+/// Tundra: the wet low ground is judged against the ground this far around (metres).
+const TUNDRA_LOW_M: f32 = 220.0;
+/// Tundra: ice-wedge polygons are about this wide (metres).
+const POLYGON_M: f32 = 22.0;
+/// Salt pans: the damp, brown edge gives way to dry white salt over about this far (metres).
+const SALT_EDGE_M: f32 = 350.0;
+/// Salt pans: the crust's polygons are about this wide (metres).
+const SALT_POLYGON_M: f32 = 28.0;
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
@@ -2200,6 +2211,12 @@ struct SurfaceModel<'a> {
     /// How much slope varies over `LEDGE_M` (radians, standard deviation): high on a stepped
     /// face of ledges and risers, low on an evenly steep or evenly rough slope.
     steps: tir_core::Field,
+    /// How far the ground around lies above each cell over `TUNDRA_LOW_M` (metres; + low).
+    /// Tundra only.
+    tundra_low: Option<tir_core::Field>,
+    /// How far into a salt pan each cell lies (0 at the edge, 1 over `SALT_EDGE_M` in). Salt
+    /// pans only.
+    salt_inner: Option<tir_core::Field>,
     deposit: Option<&'a tir_core::Field>,
     wear: Option<&'a tir_core::Field>,
     bare_sand: Option<&'a tir_core::Field>,
@@ -2366,8 +2383,26 @@ impl<'a> SurfaceModel<'a> {
                 let k = sigma * 2.5066;
                 tir_core::Field::from_fn(f.w, f.h, f.extent, |x, y| (blur.get(x, y) * k).min(1.0))
             });
+        let tundra_low = pal.tundra.then(|| {
+            let mean = crate::util::gaussian_blur(height, TUNDRA_LOW_M / mpp);
+            tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+                (mean.get(x, y) - height.get(x, y)).clamp(-20.0, 20.0)
+            })
+        });
+        let salt_inner = pan.filter(|_| look.pan_cover == "salt").map(|m| {
+            let m = tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+                let q = height.extent.world_at(x, y, height.w, height.h);
+                m.sample_world(q[0], q[1]).clamp(0.0, 1.0)
+            });
+            let blur = crate::util::gaussian_blur(&m, SALT_EDGE_M / mpp);
+            tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+                smoothstep(0.5, 0.97, blur.get(x, y)) * m.get(x, y)
+            })
+        });
         SurfaceModel {
             height,
+            tundra_low,
+            salt_inner,
             ridge,
             smooth_h,
             near_water,
@@ -2890,6 +2925,97 @@ impl<'a> SurfaceModel<'a> {
         tidal
     }
 
+    /// Tundra ground on permafrost, laid by how wet it is rather than by noise. Low ground and
+    /// drained lake basins (the flow mask) are wet sedge meadow, dark olive-brown, with
+    /// low-centred ice-wedge polygons whose centres hold water; the drier swells are tussock
+    /// and dwarf shrub, tan to russet, cut by the polygons' troughs, with pale lichen on the
+    /// driest rises. Thaw banks above a lake are dark slumped peat, and right along the water
+    /// a thin fringe of green sedge and moss.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_tundra<B: Brush>(
+        &self,
+        p: [f32; 2],
+        x: u32,
+        y: u32,
+        slope: f32,
+        hollow: f32,
+        fl: f32,
+        b: &mut B,
+    ) {
+        use crate::noise::gradient as g;
+        let v1 = self.variation.min(1.0);
+        let seed = self.seed ^ 0x7d4a;
+        let low = self.tundra_low.as_ref().map_or(0.0, |f| f.get(x, y));
+        // Wetness: low ground holds the meltwater, and a broad drift only nudges the line.
+        let drift = g(p[0] / 900.0, p[1] / 900.0, seed) * 0.6
+            + g(p[0] / 260.0, p[1] / 260.0, seed ^ 1) * 0.4;
+        let wet = smoothstep(-0.2, 0.25, low + 0.2 * drift).max(fl);
+        let dry = 1.0 - wet;
+        let sedge = lin([0.31, 0.29, 0.20]);
+        let tussock = lin([0.44, 0.39, 0.30]);
+        let shrub = lin([0.42, 0.33, 0.26]);
+        let lichen = lin([0.57, 0.55, 0.47]);
+        let pond = lin([0.11, 0.12, 0.11]);
+        b.mix(GRASS, tussock, 0.8);
+        // Dwarf shrub (russet in late summer) in patches over the middle ground; lichen on the
+        // highest, driest rises.
+        let patch = g(p[0] / 140.0, p[1] / 140.0, seed ^ 2) * 0.6
+            + g(p[0] / 45.0, p[1] / 45.0, seed ^ 3) * 0.4;
+        b.mix(GRASS, shrub, smoothstep(0.0, 0.5, patch) * dry * 0.55 * v1);
+        let rise = smoothstep(0.2, 0.6, -low - 0.2 * drift) * dry;
+        b.mix(
+            GRASS,
+            lichen,
+            rise * (0.25 + 0.3 * smoothstep(-0.2, 0.4, -patch)) * v1,
+        );
+        b.mix(GRASS, sedge, wet * 0.85);
+        // Ice-wedge polygons, about 20 m across: troughs along the cell edges, each polygon a
+        // little different in tone. Wet polygons are low-centred, their middles ponded.
+        let (f1, f2) = crate::noise::cells(p[0] / POLYGON_M, p[1] / POLYGON_M, seed ^ 4, 0.8);
+        let (id, _) = crate::noise::cell_id(p[0] / POLYGON_M, p[1] / POLYGON_M, seed ^ 4, 0.8);
+        let trough = 1.0 - smoothstep(0.02, 0.2, f2 - f1);
+        let centre = 1.0 - smoothstep(0.1, 0.42, f1);
+        // Only the wettest ground ponds, and not every polygon of it.
+        let ponded = centre * smoothstep(0.5, 0.95, wet) * smoothstep(0.35, 0.75, id);
+        b.mix(GRASS, pond, ponded * 0.75 * v1);
+        b.mix(GRASS, scale3(sedge, 0.75), trough * (0.25 + 0.3 * dry) * v1);
+        b.shade(1.0 + (id - 0.5) * 0.14 * v1);
+        // Banks: dark peat where the plain breaks down to a lake, a green fringe at its foot.
+        let bank = smoothstep(0.25, 0.6, slope);
+        b.mix(SOIL, lin([0.24, 0.20, 0.15]), bank * 0.8);
+        // Only below a thaw bank: a drained basin's floor is a hollow too, but sedge and ponds.
+        let fringe = smoothstep(1.0, 2.5, hollow) * (1.0 - bank) * (1.0 - fl);
+        b.mix(GRASS, lin([0.29, 0.33, 0.20]), fringe * 0.6 * v1);
+    }
+
+    /// A salt pan, `s` of the ground under it (the pan mask) and `inner` how far into the pan
+    /// (0 at its edge, 1 well inside). Groundwater seeps in from the fans, so the edge is damp
+    /// mud and brown, rough crust and the middle the driest, whitest salt: a gradient set by
+    /// the pan's own shape, not by noise. The crust is cracked into polygons a few tens of
+    /// metres across whose pressure ridges show as faint lines, rougher and browner near the
+    /// edge.
+    fn paint_salt<B: Brush>(&self, p: [f32; 2], inner: f32, s: f32, b: &mut B) {
+        let v1 = self.variation.min(1.0);
+        let seed = self.seed ^ 0x5a17;
+        let (_, white) = self.pan_cover;
+        let mud = lin([0.56, 0.50, 0.42]);
+        let crust = lin([0.80, 0.77, 0.71]);
+        let dry = smoothstep(0.0, 1.0, inner);
+        let base = mix3(
+            mix3(mud, crust, smoothstep(0.0, 0.35, dry)),
+            white,
+            smoothstep(0.3, 0.9, dry),
+        );
+        let (f1, f2) =
+            crate::noise::cells(p[0] / SALT_POLYGON_M, p[1] / SALT_POLYGON_M, seed, 0.85);
+        let ridge = 1.0 - smoothstep(0.02, 0.14, f2 - f1);
+        let (id, _) =
+            crate::noise::cell_id(p[0] / SALT_POLYGON_M, p[1] / SALT_POLYGON_M, seed, 0.85);
+        let rough = 1.0 - 0.6 * dry;
+        let tone = 1.0 - ridge * 0.12 * rough * v1 + (id - 0.5) * 0.05 * rough * v1;
+        b.mix(SOIL, scale3(base, tone), s);
+    }
+
     /// One pixel, in painting order. `b` starts at the ground (Grass) colour.
     fn paint<B: Brush>(&self, x: u32, y: u32, b: &mut B) {
         let (pal, seed, variation) = (&self.pal, self.seed, self.variation);
@@ -2965,6 +3091,8 @@ impl<'a> SurfaceModel<'a> {
             b.mix(GRASS, pal.lush, smoothstep(0.45, 1.0, wet) * 0.4 * v1);
         } else if pal.marsh {
             tidal = self.paint_marsh(p, hm, slope, hollow, north, wet, dry, b);
+        } else if pal.tundra {
+            self.paint_tundra(p, x, y, slope, hollow, fl, b);
         } else if pal.heath {
             // Moor: heather on the drier, higher and convex ground, bracken on the
             // well-drained lower and middle slopes facing the sun, greener rough grass in the
@@ -3543,9 +3671,13 @@ impl<'a> SurfaceModel<'a> {
         if let Some(m) = self.pan {
             let s = m.get(x, y).clamp(0.0, 1.0);
             let (layer, colour) = self.pan_cover;
-            let mottle = if layer == SCREE { 0.18 } else { 0.06 };
-            let tone = 1.0 + ((n1 - 0.5) * 0.7 + (fine - 0.5) * 0.3) * mottle * 2.0 * v1;
-            b.mix(layer, scale3(colour, tone), s);
+            if let Some(inner) = &self.salt_inner {
+                self.paint_salt(p, inner.get(x, y), s, b);
+            } else {
+                let mottle = if layer == SCREE { 0.18 } else { 0.06 };
+                let tone = 1.0 + ((n1 - 0.5) * 0.7 + (fine - 0.5) * 0.3) * mottle * 2.0 * v1;
+                b.mix(layer, scale3(colour, tone), s);
+            }
         }
         if let (Some(sea), Some(dist)) = (self.sea_level_m, &self.sea_dist) {
             // Beach: a band of sand a set distance inland from the open sea, narrower on
