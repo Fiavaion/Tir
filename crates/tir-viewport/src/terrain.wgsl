@@ -23,8 +23,10 @@ struct Terrain {
     grid: vec4<f32>,    // mesh cells along x and z, cells per patch side, patches along x
     params: vec4<f32>,  // overlay, contour interval (m, 0 = none), sea level (m, −1e9 = none), use colour (0/1)
     look: vec4<f32>,    // biome, snow line (m, ≤ −1e8 = the biome's), mask present (0/1), ao (0/1)
-    // Ground level (Play here): ring count, ground detail on (0/1), base mesh hole (uv rect).
+    // Ground level (Play here): ring count, ground detail on (0/1); then the angle one pixel
+    // spans in perspective (radians, else 0) and the metres one pixel spans top-down (else 0).
     detail: vec4<f32>,
+    // Ground level: the base mesh's hole (uv rect).
     base_hole: vec4<f32>,
     // Per ring: origin in ring cells (x, z), ring cells per mesh cell, unused; and the uv rect
     // the next finer ring draws instead (no hole for ring 0).
@@ -357,6 +359,149 @@ fn hash2(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(0.1031, 0.1030));
     let r = q + dot(q, q.yx + 33.33);
     return fract((r.x + r.y) * r.x);
+}
+
+// ---------- surface detail ----------
+//
+// A photo of a landscape shows detail down to its pixels: tree crowns, boulders, rills,
+// scree. The height field has none below its cells and the colour field is smooth within each
+// cover, so the ground read flat. This adds it back as world-anchored gradient noise in
+// octaves from DETAIL_FINEST_M up, each with the same slope, that shades the ground and tilts
+// its lit normal. How strong depends on what the ground is: mottled crowns on dark vegetation,
+// crisp ridged grain on steep rock, a little on soil and grass, hardly any on sand and snow;
+// and on slopes, rills down the fall line (where there is air to rain). Each octave fades out before it is under about three pixels across, so it does not shimmer.
+// It never chooses colours (colour by slope keeps the smooth normal).
+
+const DETAIL_OCTAVES: u32 = 6u;
+const DETAIL_FINEST_M: f32 = 2.5;
+// Cycles per pixel over which an octave fades out (Nyquist is 0.5).
+const DETAIL_FADE_START: f32 = 0.2;
+const DETAIL_FADE_END: f32 = 0.42;
+// RMS of one octave of gnoise_d: its value, and its derivative along one axis.
+const DETAIL_RMS: vec2<f32> = vec2<f32>(0.22, 0.62);
+
+// Gradient noise (as gnoise) and its derivative: (value, d/dx, d/dy).
+fn gnoise_d(p: vec2<f32>) -> vec3<f32> {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    let ga = fn_grad(i);
+    let gb = fn_grad(i + vec2<f32>(1.0, 0.0));
+    let gc = fn_grad(i + vec2<f32>(0.0, 1.0));
+    let gd = fn_grad(i + vec2<f32>(1.0, 1.0));
+    let va = dot(ga, f);
+    let vb = dot(gb, f - vec2<f32>(1.0, 0.0));
+    let vc = dot(gc, f - vec2<f32>(0.0, 1.0));
+    let vd = dot(gd, f - vec2<f32>(1.0, 1.0));
+    let k = va - vb - vc + vd;
+    let v = va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * k;
+    let d = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
+        + du * (vec2<f32>(vb - va, vc - va) + u.yx * k);
+    return vec3<f32>(v, d);
+}
+
+struct Detail {
+    tone: f32,         // albedo multiplier
+    slope: vec2<f32>,  // added rise per metre along x and z
+};
+
+// Rills: grooves RILL_STRETCH times longer than wide, along the fall line, on ground steeper
+// than about 10°. Drawn along RILL_AXES fixed axes (a line, not a direction, so a slope
+// facing the other way uses the same grooves) and blended between the two nearest the fall
+// line, since turning the noise's own coordinates with the slope would swirl them.
+const RILL_STRETCH: f32 = 4.0;
+const RILL_AXES: f32 = 6.0;
+const RILL_FINEST_M: f32 = 5.0;
+
+// One octave of rills along axis `j` (of RILL_AXES) at wavelength `lambda` across: the
+// groove's depth shape (value) and its slope (rise per metre along x and z).
+fn rill_octave(q: vec2<f32>, j: f32, lambda: f32, k: u32) -> vec3<f32> {
+    let phi = j * 3.14159265 / RILL_AXES;
+    let a = vec2<f32>(cos(phi), sin(phi));
+    let b = vec2<f32>(-a.y, a.x);
+    let p = vec2<f32>(dot(q, b) / lambda, dot(q, a) / (lambda * RILL_STRETCH))
+        + vec2<f32>(f32(k) * 7.77 + j * 3.1, j * 11.3);
+    let n = gnoise_d(p);
+    // Ridged: sharp V-grooves between rounded spurs.
+    let v = 0.18 - abs(n.x);
+    let dv = -sign(n.x) * n.yz;
+    // Height λ·v(p): its slope along x and z.
+    return vec3<f32>(v, dv.x * b + dv.y * a / RILL_STRETCH);
+}
+
+// The detail at world point q (metres) for a pixel footprint of `fp` metres, on ground of
+// `albedo` (linear) whose smooth slope is `fall` (rise per metre along x and z).
+fn surface_detail(q: vec2<f32>, fp: f32, albedo: vec3<f32>, fall: vec2<f32>) -> Detail {
+    let grade = length(fall);
+    // What the ground is, from its colour and slope.
+    let steep = smoothstep(0.5, 1.0, grade);
+    let sum = albedo.r + albedo.g + albedo.b + 1e-4;
+    let green = smoothstep(0.02, 0.1, (albedo.g - max(albedo.r, albedo.b)) / sum);
+    let lum = luma(albedo);
+    let dark = 1.0 - smoothstep(0.03, 0.12, lum);
+    let rock = steep * (1.0 - green);
+    let flat = 1.0 - steep;
+    // Pale sand and then snow, on gentle ground.
+    let pale = smoothstep(0.25, 0.45, lum) * flat;
+    let snow = smoothstep(0.5, 0.7, lum) * flat;
+    // Contrast (RMS) of the grain: albedo, and slope along each axis. Open grass and soil
+    // are nearly even at these scales (a photo's fields are smooth); crowns, rock and scree
+    // are not.
+    var a = vec2<f32>(0.06, 0.05);
+    a = mix(a, mix(vec2<f32>(0.03, 0.03), vec2<f32>(0.13, 0.06), dark), green);
+    a = mix(a, vec2<f32>(0.16, 0.22), rock);
+    a = mix(a, vec2<f32>(0.04, 0.03), pale);
+    a = mix(a, vec2<f32>(0.02, 0.02), snow);
+    // Rills on any slope but snow, deepest on bare ground; none without air (no rain).
+    let rill = smoothstep(0.15, 0.6, grade) * (1.0 - snow) * mix(1.0, 0.6, green) * atmos.air.x;
+    // The fall line's axis, in steps of the rill axes (0 ..< RILL_AXES).
+    let theta = atan2(fall.y, fall.x);
+    let ax = fract(theta / 3.14159265 + 1.0) * RILL_AXES;
+    let j0 = floor(ax);
+    let t1 = ax - j0;
+    let j1 = select(j0 + 1.0, 0.0, j0 + 1.0 >= RILL_AXES);
+    let rw = vec2<f32>(1.0 - t1, t1) / sqrt((1.0 - t1) * (1.0 - t1) + t1 * t1);
+    var tone = 0.0;
+    var slope = vec2<f32>(0.0);
+    var rills = vec3<f32>(0.0);
+    var w2 = 0.0;
+    var wr2 = 0.0;
+    var lambda = DETAIL_FINEST_M;
+    for (var k = 0u; k < DETAIL_OCTAVES; k++) {
+        let w = 1.0 - smoothstep(DETAIL_FADE_START, DETAIL_FADE_END, fp / lambda);
+        w2 += w * w;
+        if (w > 0.0) {
+            // Each octave turned (golden angle) and shifted, so no direction or lattice repeats.
+            let ang = f32(k) * 2.39996;
+            let c = cos(ang);
+            let s = sin(ang);
+            let p = vec2<f32>(c * q.x - s * q.y, s * q.x + c * q.y) / lambda
+                + vec2<f32>(f32(k) * 17.31, f32(k) * 5.13);
+            let n = gnoise_d(p);
+            // Ridged on rock: sharp creases and crests instead of soft bumps.
+            let v = mix(n.x, 0.18 - abs(n.x), rock);
+            let dv = mix(n.yz, -sign(n.x) * n.yz, rock);
+            // Height λ·noise(p): its slope is the noise's derivative turned back.
+            tone += w * v;
+            slope += w * vec2<f32>(c * dv.x + s * dv.y, -s * dv.x + c * dv.y);
+            if (rill > 0.0 && lambda >= RILL_FINEST_M) {
+                wr2 += w * w;
+                rills += w * (rw.x * rill_octave(q, j0, lambda, k) + rw.y * rill_octave(q, j1, lambda, k));
+            }
+        }
+        lambda *= 2.0;
+    }
+    // A photo's contrast is much the same at every distance: whatever octaves still show
+    // carry the whole of it (one octave's RMS is about DETAIL_RMS), fading only as the last
+    // one does.
+    let norm = min(sqrt(w2), 1.0) / max(sqrt(w2), 1e-4);
+    let rnorm = min(sqrt(wr2), 1.0) / max(sqrt(wr2), 1e-4) * rill;
+    var d: Detail;
+    // Grooves hold shade and darker, damper ground.
+    d.tone = max(1.0 + (a.x * tone * norm + 0.06 * rills.x * rnorm) / DETAIL_RMS.x, 0.25);
+    d.slope = (slope * norm * a.y + rills.yz * rnorm * 0.22) / DETAIL_RMS.y;
+    return d;
 }
 
 // Value noise, used only to break up flat colour.
@@ -710,7 +855,7 @@ fn shade(i: VsOut) -> vec4<f32> {
     let h = height_lin(i.uv);
     let wp = world_pos(i.world);
     let dist = length(i.rel);
-    // The editor's bumps below grow with the ground's own slope.
+    // The ground's own slope (rise per metre, drawn).
     let g0 = sqrt(dx * dx + dy * dy);
     // Ground level: the micro-relief's own slope, plus its finer octaves as detail normals,
     // each faded by the pixel's footprint before it would alias.
@@ -737,20 +882,10 @@ fn shade(i: VsOut) -> vec4<f32> {
         mdx = mx / (2.0 * e) * amp;
         mdy = mz / (2.0 * e) * amp;
     }
-    // Micro-relief: procedural bump that grows with slope, so rock faces read as rock at any
-    // heightmap resolution while plains stay smooth.
-    let rough = smoothstep(0.25, 1.0, g0) * 0.35 + 0.02;
-    let e = 1.5;
-    let q = wp.xz;
-    let b1 = (vnoise((q + vec2<f32>(e, 0.0)) * 0.12) - vnoise((q - vec2<f32>(e, 0.0)) * 0.12)) / (2.0 * e);
-    let b2 = (vnoise((q + vec2<f32>(0.0, e)) * 0.12) - vnoise((q - vec2<f32>(0.0, e)) * 0.12)) / (2.0 * e);
-    let c1 = (vnoise((q + vec2<f32>(e, 0.0)) * 0.035) - vnoise((q - vec2<f32>(e, 0.0)) * 0.035)) / (2.0 * e);
-    let c2 = (vnoise((q + vec2<f32>(0.0, e)) * 0.035) - vnoise((q - vec2<f32>(0.0, e)) * 0.035)) / (2.0 * e);
-    dx += (b1 * 2.5 + c1 * 6.0) * rough;
-    dy += (b2 * 2.5 + c2 * 6.0) * rough;
-    // `n_look` picks colours and textures; `n` (with the micro-relief) is lit.
+    // `n_look` picks colours and textures; `n` (with the micro-relief and, once the ground's
+    // colour is known, the surface detail) is lit.
     let n_look = normalize(vec3<f32>(-dx, 1.0, -dy));
-    let n = normalize(vec3<f32>(-(dx + mdx), 1.0, -(dy + mdy)));
+    var n = normalize(vec3<f32>(-(dx + mdx), 1.0, -(dy + mdy)));
     let sun = sun_dir();
     let ao_h = textureSample(ao_tex, csamp, i.uv);
     let ao = select(1.0, ao_h.r, t.look.w > 0.5);
@@ -803,6 +938,19 @@ fn shade(i: VsOut) -> vec4<f32> {
         let bedding = smoothstep(0.35, 0.75, vnoise(wp.xz * 0.0025 + vec2<f32>(h * 0.001, 0.0)));
         let tone = 1.0 + ((band - 0.5) * 0.55 * bedding + (grain - 0.5) * 0.3);
         albedo = albedo * mix(1.0, tone, steep);
+    }
+    // Surface detail (not with a material's own textures, nor over an overlay that shows the
+    // height field itself). The pixel's footprint on the ground: the geometric mean of its
+    // width and its foreshortened length, from the smooth normal so it is continuous across
+    // the mesh's triangles.
+    if (!textured && t.params.x < 0.5) {
+        let n0 = normalize(vec3<f32>(-sl.x, 1.0, -sl.y));
+        let facing = max(abs(dot(n0, i.rel)) / max(dist, 1e-3), 0.05);
+        let fp = t.detail.w + dist * t.detail.z / sqrt(facing);
+        let d = surface_detail(wp.xz, fp, albedo, vec2<f32>(dx, dy));
+        albedo *= d.tone;
+        n = normalize(vec3<f32>(-(dx + mdx + d.slope.x), 1.0, -(dy + mdy + d.slope.y)));
+        ns = n;
     }
 
     let ndl = max(dot(n, sun), 0.0);
