@@ -330,8 +330,9 @@ pub(crate) fn paste_nodes_action(
     Ok((action, ids.into_values().collect()))
 }
 
-/// Canvas points between the columns and rows Auto-arrange lays nodes out in.
-const COLUMN: f32 = 260.0;
+/// Canvas points between the columns and rows Auto-arrange lays nodes out in. A node is up to
+/// about 260 wide, so a column leaves room to see the wires into the next one.
+pub(crate) const COLUMN: f32 = 320.0;
 const ROW: f32 = 200.0;
 
 /// Auto-arrange as one undo step: the nodes shown as nodes at level `view` in columns, left to
@@ -449,7 +450,7 @@ fn frame_of(app: &TirApp, nodes: impl Iterator<Item = NodeId>) -> Option<egui::R
                 let p = g.nodes.get(&n)?.pos;
                 Some(egui::Rect::from_min_size(
                     egui::pos2(p[0], p[1]),
-                    egui::vec2(180.0, 140.0),
+                    crate::groups_ui::NODE_GUESS,
                 ))
             })
         })
@@ -607,6 +608,10 @@ pub(crate) fn run(app: &mut TirApp, cmd: Command) {
         Command::AutoArrange => edit(app, &|app| match arrange_action(app.core.graph(), view) {
             Some(a) => {
                 apply_alone(&mut app.core, a);
+                // The canvas keeps its own node places and only takes the project's when it is
+                // rebuilt: without this the nodes would stay put on screen until the next undo.
+                app.core.structure_rev += 1;
+                app.canvas.rects.clear();
                 run(app, Command::FrameAll);
             }
             None => app.core.status = "The nodes are arranged already.".into(),

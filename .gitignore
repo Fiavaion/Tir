@@ -27,3 +27,5 @@ $RECYCLE.BIN/
 # Unreal plugin build output
 /unreal/*/Binaries/
 /unreal/*/Intermediate/
+# Throwaway output kept between sessions (renders for review, logs)
+/.scratch/

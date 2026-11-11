@@ -645,6 +645,10 @@ pub fn run(base: &AiSettings, o: &Options) -> Result<()> {
     if provider == "local" && model.is_empty() {
         bail!("pass --model for the local provider");
     }
+    // A paid run never picks its own model: the saved setting may name the largest one.
+    if provider == "claude" && o.model.is_none() && !o.rescore {
+        bail!("pass --model for Claude, for example claude-haiku-5-5 or claude-sonnet-5-5");
+    }
     if provider == "spark" && !o.rescore {
         // One small request first: a model that is not loaded stops the run with a clear line.
         let client = settings
@@ -755,9 +759,6 @@ pub fn run(base: &AiSettings, o: &Options) -> Result<()> {
             Ok(())
         },
     )?;
-    if aborted {
-        eprintln!("aborted: the model is not loaded; results so far are saved");
-    }
     let (doc, md) = report(&run, &rows, aborted);
     std::fs::write(
         o.out.join(format!("{name}.json")),
@@ -765,6 +766,10 @@ pub fn run(base: &AiSettings, o: &Options) -> Result<()> {
     )?;
     std::fs::write(o.out.join(format!("{name}.md")), &md)?;
     print!("{md}");
+    if aborted {
+        // A failed exit, so a script that chains runs does not take half a run for a whole one.
+        bail!("aborted: the model is not loaded; results so far are saved");
+    }
     Ok(())
 }
 

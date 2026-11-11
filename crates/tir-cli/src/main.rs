@@ -340,14 +340,11 @@ fn main() -> Result<()> {
             let p = Project::load(&project)?;
             let engine = make_engine(false);
             let mut graph = p.graph.clone();
-            for s in &set {
-                let (id, name, v) = parse_override(s)?;
-                graph
-                    .node_mut(id)
-                    .context("override node")?
-                    .params
-                    .insert(name, v);
-            }
+            let sets = set
+                .iter()
+                .map(|s| parse_override(s))
+                .collect::<Result<Vec<_>>>()?;
+            tir_cli::apply_overrides(&mut graph, &tir_nodes::shared_registry(), &sets)?;
             let opts = tir_cli::snapshot::SnapshotOptions {
                 res,
                 width,
@@ -479,14 +476,11 @@ fn main() -> Result<()> {
         } => {
             let p = Project::load(&project)?;
             let mut graph = p.graph.clone();
-            for s in &set {
-                let (id, name, v) = parse_override(s)?;
-                graph
-                    .node_mut(id)
-                    .context("override node")?
-                    .params
-                    .insert(name, v);
-            }
+            let sets = set
+                .iter()
+                .map(|s| parse_override(s))
+                .collect::<Result<Vec<_>>>()?;
+            tir_cli::apply_overrides(&mut graph, &tir_nodes::shared_registry(), &sets)?;
             let mut engine = make_engine(cpu);
             engine.budget_bytes = 0; // one build per process, as in `build`
             let rep = tir_cli::foliage::export_foliage(
@@ -687,10 +681,15 @@ fn main() -> Result<()> {
             let tir = tir_folder()?;
             let mut settings = tir_ai::AiSettings::load(&tir.join("settings.toml"));
             if let Some(pr) = provider {
+                // A mistyped name is an error: it used to mean the local provider, so a run
+                // meant for one server quietly went to another.
                 settings.provider = match pr.as_str() {
                     "claude" => tir_ai::ProviderKind::Claude,
                     "spark" => tir_ai::ProviderKind::Spark,
-                    _ => tir_ai::ProviderKind::Local,
+                    "local" => tir_ai::ProviderKind::Local,
+                    other => {
+                        anyhow::bail!("--provider must be local, spark or claude, not {other}")
+                    }
                 };
             }
             if settings.provider == tir_ai::ProviderKind::Claude
@@ -896,6 +895,12 @@ fn contact_sheet(out: &Path, tile: u32, columns: u32, images: &[PathBuf]) -> Res
         let mut buf = vec![0; reader.output_buffer_size().unwrap_or(0)];
         let info = reader.next_frame(&mut buf)?;
         let bpp = info.color_type.samples();
+        // Grey and 16-bit files have other pixel sizes: the copy below would read past the end.
+        anyhow::ensure!(
+            bpp >= 3 && info.bit_depth == png::BitDepth::Eight,
+            "{}: only 8-bit colour PNG files can be tiled",
+            path.display()
+        );
         let (w, h) = (info.width, info.height);
         let th = (tile as u64 * h as u64 / w as u64) as u32;
         let mut px = vec![0u8; (tile * th * 3) as usize];

@@ -141,3 +141,7 @@ fn gpu_options() -> egui_wgpu::WgpuConfiguration {
 mod layout_tests;
 #[cfg(test)]
 mod refresh_tests;
+#[cfg(test)]
+mod ui_shots;
+#[cfg(test)]
+mod window_tests;

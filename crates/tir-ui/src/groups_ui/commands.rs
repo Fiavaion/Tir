@@ -78,13 +78,12 @@ pub(crate) fn ungroup_selection(app: &mut TirApp) {
 
 /// ⌘G and ⇧⌘G (Advanced). Shift+⌘G is read first so ⌘G does not take it.
 pub(crate) fn shortcuts(app: &mut TirApp, ctx: &egui::Context) {
-    use egui::{Key, Modifiers};
     if !app.core.mode.advanced() || ctx.egui_wants_keyboard_input() {
         return;
     }
     let (ungroup, group) = ctx.input_mut(|i| {
-        let u = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G);
-        (u, !u && i.consume_key(Modifiers::COMMAND, Key::G))
+        let u = crate::shortcuts::keys::UNGROUP.pressed(i);
+        (u, !u && crate::shortcuts::keys::GROUP.pressed(i))
     });
     if ungroup {
         ungroup_selection(app);

@@ -30,7 +30,7 @@ pub enum SparkRole {
 
 /// Saved in `~/Documents/Tir/settings.toml` under `[assistant]`, except the Claude API key,
 /// which lives in the macOS Keychain (see [`secrets`]).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiSettings {
     pub provider: ProviderKind,
@@ -62,6 +62,56 @@ pub struct AiSettings {
     pub spark_reasoning: bool,
     /// How the model is asked to answer: an edit list, the whole graph, or chosen per request.
     pub plan_format: PlanFormat,
+}
+
+/// Written out so the Claude key can never reach a log or a panic message through `{:?}`.
+/// Every field is named: a new one does not compile until it is listed here.
+impl std::fmt::Debug for AiSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let AiSettings {
+            provider,
+            ollama_url,
+            ollama_model,
+            claude_model,
+            claude_effort,
+            claude_api_key,
+            look,
+            vision_model,
+            embed_model,
+            spark_plan_model,
+            spark_quick_model,
+            spark_look_model,
+            spark_embed_model,
+            spark_rerank_model,
+            spark_max_parallel,
+            spark_reasoning,
+            plan_format,
+        } = self;
+        let key = if claude_api_key.is_empty() {
+            "<none>"
+        } else {
+            "<hidden>"
+        };
+        f.debug_struct("AiSettings")
+            .field("provider", provider)
+            .field("ollama_url", ollama_url)
+            .field("ollama_model", ollama_model)
+            .field("claude_model", claude_model)
+            .field("claude_effort", claude_effort)
+            .field("claude_api_key", &key)
+            .field("look", look)
+            .field("vision_model", vision_model)
+            .field("embed_model", embed_model)
+            .field("spark_plan_model", spark_plan_model)
+            .field("spark_quick_model", spark_quick_model)
+            .field("spark_look_model", spark_look_model)
+            .field("spark_embed_model", spark_embed_model)
+            .field("spark_rerank_model", spark_rerank_model)
+            .field("spark_max_parallel", spark_max_parallel)
+            .field("spark_reasoning", spark_reasoning)
+            .field("plan_format", plan_format)
+            .finish()
+    }
 }
 
 /// The reply shape the prompt teaches. Both shapes are always accepted when parsing.
@@ -108,13 +158,18 @@ impl PlanFormat {
     }
 }
 
+/// The Claude model used when none is chosen.
+pub const DEFAULT_CLAUDE_MODEL: &str = "claude-sonnet-5-5";
+
 impl Default for AiSettings {
     fn default() -> Self {
         AiSettings {
             provider: ProviderKind::Local,
             ollama_url: "http://localhost:11434".into(),
             ollama_model: String::new(),
-            claude_model: "claude-opus-5-5".into(),
+            // Sonnet, not the largest model: Claude is here for comparison runs, and a run that
+            // names no model must not start on the most expensive one.
+            claude_model: DEFAULT_CLAUDE_MODEL.into(),
             claude_effort: "low".into(),
             claude_api_key: String::new(),
             look: true,

@@ -41,7 +41,7 @@ seed = 3
 [[nodes]]
 id = 4
 type = "sea"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 level = 9.0
@@ -51,7 +51,7 @@ hollows = true
 [[nodes]]
 id = 5
 type = "surface_colour"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 biome = "tundra"

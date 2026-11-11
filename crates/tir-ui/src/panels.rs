@@ -3,6 +3,7 @@
 //! dialog ([`build`]). The node settings themselves are in [`crate::details`].
 
 mod build;
+mod help;
 mod menu;
 mod status;
 #[cfg(test)]
@@ -10,6 +11,7 @@ pub(crate) mod tests;
 
 pub(crate) use crate::details::param_row;
 pub use build::{BuildDialog, build_window, memory_note};
+pub use help::keys_window;
 pub use menu::menu_bar;
 pub use status::status_bar;
 
@@ -179,7 +181,6 @@ pub fn simple_panel(app: &mut TirApp, ui: &mut Ui) {
                         .clicked()
                     {
                         app.show_graph = true;
-                        app.reveal_started = Some(ui.input(|i| i.time));
                     }
                     ui.label("Reveals the node graph behind these sliders.");
                     ui.add_space(8.0);

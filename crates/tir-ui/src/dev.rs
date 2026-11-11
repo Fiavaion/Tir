@@ -101,12 +101,14 @@ mod tests {
             "TIR_START",
             "TIR_ASSISTANT",
             "TIR_HOME",
+            "TIR_UI_SHOTS",
         ] {
             assert!(doc.contains(v), "{v} is not in docs/build/ENV.md");
         }
     }
 
-    /// Only this file reads the app's TIR_ variables (the soak's own length aside).
+    /// Only this file reads the app's TIR_ variables (the soak's own length and the interface
+    /// pictures' folder aside: both belong to a test, not to the app).
     #[test]
     fn no_other_file_reads_the_variables() {
         let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
@@ -119,7 +121,8 @@ mod tests {
                     continue;
                 }
                 let name = p.file_name().unwrap().to_string_lossy().into_owned();
-                if name == "dev.rs" || name == "soak.rs" || p.extension().is_none_or(|x| x != "rs")
+                if ["dev.rs", "soak.rs", "ui_shots.rs"].contains(&name.as_str())
+                    || p.extension().is_none_or(|x| x != "rs")
                 {
                     continue;
                 }

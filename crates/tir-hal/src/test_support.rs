@@ -62,17 +62,32 @@ pub fn gpu() -> Option<Arc<GpuBackend>> {
     static BACKEND: OnceLock<Option<Arc<GpuBackend>>> = OnceLock::new();
     BACKEND
         .get_or_init(|| {
-            let (_, adapter, device, queue) = shared_wgpu()?;
-            let info = adapter.get_info();
-            (info.device_type != wgpu::DeviceType::Cpu).then(|| {
-                Arc::new(GpuBackend::from_device(
-                    device.clone(),
-                    queue.clone(),
-                    info.name,
-                ))
-            })
+            let found = shared_wgpu().and_then(|(_, adapter, device, queue)| {
+                let info = adapter.get_info();
+                (info.device_type != wgpu::DeviceType::Cpu).then(|| {
+                    Arc::new(GpuBackend::from_device(
+                        device.clone(),
+                        queue.clone(),
+                        info.name,
+                    ))
+                })
+            });
+            // A GPU test with no adapter returns early and counts as passed. On a machine that
+            // has a graphics card that is a driver or setup fault to hear about, not a pass.
+            assert!(
+                found.is_some() || !gpu_required(),
+                "TIR_REQUIRE_GPU is set and no hardware graphics adapter was found: the GPU \
+                 tests would have been skipped and counted as passed"
+            );
+            found
         })
         .clone()
+}
+
+/// `TIR_REQUIRE_GPU` is set (to anything but nothing or 0): a GPU test that cannot find a
+/// hardware adapter fails instead of skipping.
+fn gpu_required() -> bool {
+    std::env::var_os("TIR_REQUIRE_GPU").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 /// A device of the test's own (one it may destroy), made while no other test makes one.

@@ -32,7 +32,7 @@ mode = "add"
 [[nodes]]
 id = 4
 type = "erosion"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 age = 40000
@@ -45,7 +45,7 @@ detail = 0.6
 [[nodes]]
 id = 5
 type = "rivers"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 min_area = 1
@@ -58,7 +58,7 @@ fill = 0.95
 [[nodes]]
 id = 6
 type = "sea"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 level = 3
@@ -68,7 +68,7 @@ hollows = false
 [[nodes]]
 id = 7
 type = "surface_colour"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 biome = "wetland"
@@ -82,7 +82,7 @@ fields = false
 [[nodes]]
 id = 8
 type = "plane"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
 height = -50
@@ -90,7 +90,7 @@ height = -50
 [[nodes]]
 id = 9
 type = "blend"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 mode = "add"
@@ -98,7 +98,7 @@ mode = "add"
 [[nodes]]
 id = 10
 type = "delta"
-pos = [820.0, 100.0]
+pos = [1000.0, 100.0]
 
 [nodes.params]
 lobe = 2800

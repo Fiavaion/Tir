@@ -191,7 +191,14 @@ pub fn choose_models(settings: &AiSettings) -> Models {
         ProviderKind::Spark => {
             let plan_model = settings.spark_model(SparkRole::Plan);
             let look_model = settings.spark_model(SparkRole::Look);
-            if settings.look && !spark::accepts_images(&look_model) {
+            if settings.look && spark::is_large(&plan_model) {
+                // The server holds one large model at a time: a second model for looking
+                // would unload it or fail, so the look step is left out and said aloud.
+                notes.push(format!(
+                    "Spark is running the large model `{plan_model}`, which leaves no room for a second model, so the assistant will not look at the result."
+                ));
+                (None, false)
+            } else if settings.look && !spark::accepts_images(&look_model) {
                 notes.push(format!(
                     "Spark model `{look_model}` cannot look at pictures, so the assistant will not look at the result. Use chat, chat-think or agent for looking."
                 ));

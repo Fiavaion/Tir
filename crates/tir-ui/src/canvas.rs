@@ -120,6 +120,9 @@ pub fn sync_snarl(app: &mut TirApp) {
 pub(crate) fn sync_canvas(core: &mut Core, snarl: &mut Snarl<Item>, cv: &mut CanvasView) {
     if cv.loaded != core.load_count {
         cv.reset(core.load_count);
+        // Another project: bring its graph into view. The canvas keeps its own pan and zoom,
+        // which would otherwise still look where the last project was.
+        cv.enter(core.graph(), None);
     }
     cv.validate(core.graph());
     // A node selected anywhere (the canvas, a panel, a lesson) replaces a selected group.
@@ -1055,6 +1058,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
                 scaling,
             );
         }
+        self.cv.shown_at = Some((self.canvas_rect, to_global.translation, to_global.scaling));
     }
 }
 

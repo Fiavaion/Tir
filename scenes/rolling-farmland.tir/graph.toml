@@ -38,7 +38,7 @@ detail = 0.6
 [[nodes]]
 id = 4
 type = "fractal_noise"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 height = 4
@@ -49,7 +49,7 @@ seed = 31
 [[nodes]]
 id = 5
 type = "blend"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -57,7 +57,7 @@ mode = "add"
 [[nodes]]
 id = 6
 type = "rivers"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 min_area = 1
@@ -71,7 +71,7 @@ lake_depth = 0
 [[nodes]]
 id = 7
 type = "surface_colour"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 biome = "temperate"

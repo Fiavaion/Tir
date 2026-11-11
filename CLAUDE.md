@@ -7,7 +7,7 @@ Development is on both macOS (Apple Silicon) and Windows (x86_64, NVIDIA). `main
 
 **Both**
 - `rust-toolchain.toml` pins stable plus rustfmt and clippy. Run the CI script before committing; it ends with `ci: N passed, F failed, I ignored`. Read totals from that line, never by summing a merged `2>&1` log.
-- GPU parity tests skip when no hardware wgpu adapter is found (a software adapter counts as none). They must pass on the developer machine's real GPU.
+- GPU parity tests skip when no hardware wgpu adapter is found (a software adapter counts as none). They must pass on the developer machine's real GPU. Run the gate there with `-RequireGpu` (`TIR_REQUIRE_GPU=1` with `ci.sh`), so a missing adapter fails instead of skipping; the `ci:` line says what a run left out.
 - `TIR_HOME` (if set) is the Tír folder itself and wins everywhere. Use it to sandbox the app or any agent run.
 
 **macOS**

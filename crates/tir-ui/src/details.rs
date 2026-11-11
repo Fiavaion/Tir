@@ -220,8 +220,14 @@ impl Details {
     }
 }
 
-/// Width of a setting's name at the start of its row.
+/// Width of a setting's name at the start of its row, in a panel of the default width.
 const LABEL_WIDTH: f32 = 110.0;
+
+/// The name column of a row `row` wide: [`LABEL_WIDTH`] in a panel of the default width, and
+/// three tenths of a wider one, up to room for the longest names.
+fn label_width(row: f32) -> f32 {
+    (row * 0.3).clamp(LABEL_WIDTH, 190.0)
+}
 /// Width of each small button at a row's end.
 const TOOL: f32 = 24.0;
 /// The search box's widget id.
@@ -443,7 +449,7 @@ fn search_box(app: &mut TirApp, ui: &mut Ui) {
                 i.events
                     .retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"));
             }
-            i.consume_key(egui::Modifiers::COMMAND, egui::Key::F) || slash
+            crate::shortcuts::keys::FIND.pressed(i) || slash
         });
         app.inspector.focus_search |= asked;
     }
@@ -452,7 +458,10 @@ fn search_box(app: &mut TirApp, ui: &mut Ui) {
         let r = ui.add(
             egui::TextEdit::singleline(&mut app.inspector.search)
                 .id(search_id())
-                .hint_text(format!("Search settings ({}+F or /)", crate::platform::CMD))
+                .hint_text(format!(
+                    "Search settings ({} or /)",
+                    crate::shortcuts::keys::FIND.text()
+                ))
                 .desired_width(w.max(80.0)),
         );
         r.widget_info(|| {
@@ -647,13 +656,23 @@ fn row(
             Some(r) => format!("{}\n{r}", ps.help),
             None => ps.help.clone(),
         };
+        // Names start at the left edge, one under another (a name centred in its column made a
+        // ragged list), and the column widens with the panel so fewer names are cut short.
+        let name_w = label_width(ui.available_width());
         label = Some(
-            ui.add_sized(
-                [LABEL_WIDTH, row_h],
-                egui::Label::new(text)
-                    .truncate()
-                    .sense(egui::Sense::click()),
+            ui.allocate_ui_with_layout(
+                egui::vec2(name_w, row_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(name_w);
+                    ui.add(
+                        egui::Label::new(text)
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                },
             )
+            .inner
             .on_hover_text(tip),
         );
         let tool_w = TOOL + ui.spacing().item_spacing.x;

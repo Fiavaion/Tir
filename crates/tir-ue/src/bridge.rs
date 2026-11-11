@@ -223,9 +223,11 @@ fn default_bridge_root() -> PathBuf {
 
 /// `~/Documents/Tir/Bridge/<layer>` (or `$TIR_BRIDGE_DIR/<layer>` for tests).
 pub fn bridge_dir(layer: &str) -> PathBuf {
-    let root = std::env::var("TIR_BRIDGE_DIR")
+    // Set but empty means not set: an empty root would put the bridge in the working folder.
+    let root = std::env::var_os("TIR_BRIDGE_DIR")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|_| default_bridge_root());
+        .unwrap_or_else(default_bridge_root);
     bridge_dir_in(&root, layer)
 }
 

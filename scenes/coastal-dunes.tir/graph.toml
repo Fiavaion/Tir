@@ -29,7 +29,7 @@ mode = "add"
 [[nodes]]
 id = 4
 type = "fractal_noise"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 scale = 900
@@ -40,7 +40,7 @@ seed = 5
 [[nodes]]
 id = 5
 type = "blend"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -48,7 +48,7 @@ mode = "add"
 [[nodes]]
 id = 6
 type = "height_select"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 min = 2.0
@@ -58,7 +58,7 @@ softness = 1.5
 [[nodes]]
 id = 7
 type = "plane"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 height = 9
@@ -66,7 +66,7 @@ height = 9
 [[nodes]]
 id = 8
 type = "blend"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -74,7 +74,7 @@ mode = "add"
 [[nodes]]
 id = 9
 type = "fractal_noise"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 scale = 140
@@ -85,7 +85,7 @@ seed = 21
 [[nodes]]
 id = 10
 type = "blend"
-pos = [820.0, 100.0]
+pos = [1000.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -93,7 +93,7 @@ mode = "add"
 [[nodes]]
 id = 11
 type = "height_select"
-pos = [820.0, 320.0]
+pos = [1000.0, 320.0]
 
 [nodes.params]
 min = 5
@@ -103,7 +103,7 @@ softness = 2.5
 [[nodes]]
 id = 12
 type = "fractal_noise"
-pos = [820.0, 540.0]
+pos = [1000.0, 540.0]
 
 [nodes.params]
 scale = 120
@@ -114,7 +114,7 @@ seed = 13
 [[nodes]]
 id = 13
 type = "blend"
-pos = [1080.0, 100.0]
+pos = [1320.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -122,7 +122,7 @@ mode = "add"
 [[nodes]]
 id = 14
 type = "height_select"
-pos = [1080.0, 320.0]
+pos = [1320.0, 320.0]
 
 [nodes.params]
 min = 24
@@ -132,7 +132,7 @@ softness = 1.5
 [[nodes]]
 id = 15
 type = "dunes"
-pos = [1080.0, 540.0]
+pos = [1320.0, 540.0]
 
 [nodes.params]
 wavelength = 420
@@ -148,7 +148,7 @@ small_height = 0
 [[nodes]]
 id = 16
 type = "height_select"
-pos = [1340.0, 100.0]
+pos = [1640.0, 100.0]
 
 [nodes.params]
 min = 0.4
@@ -158,7 +158,7 @@ softness = 0.8
 [[nodes]]
 id = 17
 type = "height_select"
-pos = [1340.0, 320.0]
+pos = [1640.0, 320.0]
 
 [nodes.params]
 min = 30
@@ -168,7 +168,7 @@ softness = 6
 [[nodes]]
 id = 18
 type = "dunes"
-pos = [1340.0, 540.0]
+pos = [1640.0, 540.0]
 
 [nodes.params]
 wavelength = 520
@@ -183,7 +183,7 @@ supply = 1.0
 [[nodes]]
 id = 19
 type = "blend"
-pos = [1600.0, 100.0]
+pos = [1960.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -191,7 +191,7 @@ mode = "add"
 [[nodes]]
 id = 20
 type = "blend"
-pos = [1600.0, 320.0]
+pos = [1960.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -199,7 +199,7 @@ mode = "add"
 [[nodes]]
 id = 21
 type = "sea"
-pos = [1600.0, 540.0]
+pos = [1960.0, 540.0]
 
 [nodes.params]
 level = 0
@@ -208,7 +208,7 @@ shore = 6
 [[nodes]]
 id = 22
 type = "plane"
-pos = [1860.0, 100.0]
+pos = [2280.0, 100.0]
 
 [nodes.params]
 height = 0
@@ -216,7 +216,7 @@ height = 0
 [[nodes]]
 id = 23
 type = "plane"
-pos = [1860.0, 320.0]
+pos = [2280.0, 320.0]
 
 [nodes.params]
 height = 1
@@ -224,7 +224,7 @@ height = 1
 [[nodes]]
 id = 24
 type = "height_select"
-pos = [1860.0, 540.0]
+pos = [2280.0, 540.0]
 
 [nodes.params]
 min = 0.5
@@ -234,17 +234,17 @@ softness = 0.5
 [[nodes]]
 id = 25
 type = "layer_with_mask"
-pos = [2120.0, 100.0]
+pos = [2600.0, 100.0]
 
 [[nodes]]
 id = 26
 type = "layer_with_mask"
-pos = [2120.0, 320.0]
+pos = [2600.0, 320.0]
 
 [[nodes]]
 id = 27
 type = "blend"
-pos = [2120.0, 540.0]
+pos = [2600.0, 540.0]
 
 [nodes.params]
 mode = "max"
@@ -252,12 +252,12 @@ mode = "max"
 [[nodes]]
 id = 28
 type = "normalize"
-pos = [2380.0, 100.0]
+pos = [2920.0, 100.0]
 
 [[nodes]]
 id = 29
 type = "curvature"
-pos = [2380.0, 320.0]
+pos = [2920.0, 320.0]
 
 [nodes.params]
 mode = "valleys"
@@ -267,7 +267,7 @@ strength = 6
 [[nodes]]
 id = 30
 type = "surface_colour"
-pos = [2380.0, 540.0]
+pos = [2920.0, 540.0]
 
 [nodes.params]
 biome = "coastal"
@@ -280,7 +280,7 @@ forest = 0.9
 [[nodes]]
 id = 31
 type = "fractal_noise"
-pos = [2640.0, 100.0]
+pos = [3240.0, 100.0]
 
 [nodes.params]
 scale = 450
@@ -291,7 +291,7 @@ seed = 51
 [[nodes]]
 id = 32
 type = "blend"
-pos = [2640.0, 320.0]
+pos = [3240.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -299,7 +299,7 @@ mode = "add"
 [[nodes]]
 id = 33
 type = "fractal_noise"
-pos = [2640.0, 540.0]
+pos = [3240.0, 540.0]
 
 [nodes.params]
 scale = 420
@@ -310,7 +310,7 @@ seed = 61
 [[nodes]]
 id = 34
 type = "blend"
-pos = [2900.0, 100.0]
+pos = [3560.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -318,12 +318,12 @@ mode = "add"
 [[nodes]]
 id = 35
 type = "layer_with_mask"
-pos = [2900.0, 320.0]
+pos = [3560.0, 320.0]
 
 [[nodes]]
 id = 36
 type = "blur"
-pos = [2900.0, 540.0]
+pos = [3560.0, 540.0]
 
 [nodes.params]
 radius = 80
@@ -331,7 +331,7 @@ radius = 80
 [[nodes]]
 id = 37
 type = "fractal_noise"
-pos = [3160.0, 100.0]
+pos = [3880.0, 100.0]
 
 [nodes.params]
 scale = 600
@@ -342,7 +342,7 @@ seed = 71
 [[nodes]]
 id = 38
 type = "blend"
-pos = [3160.0, 320.0]
+pos = [3880.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -350,7 +350,7 @@ mode = "add"
 [[nodes]]
 id = 39
 type = "fractal_noise"
-pos = [3160.0, 540.0]
+pos = [3880.0, 540.0]
 
 [nodes.params]
 scale = 90
@@ -361,7 +361,7 @@ seed = 91
 [[nodes]]
 id = 40
 type = "blend"
-pos = [3420.0, 100.0]
+pos = [4200.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -369,7 +369,7 @@ mode = "add"
 [[nodes]]
 id = 41
 type = "height_select"
-pos = [3420.0, 320.0]
+pos = [4200.0, 320.0]
 
 [nodes.params]
 min = 1.5
@@ -379,12 +379,12 @@ softness = 2
 [[nodes]]
 id = 42
 type = "layer_with_mask"
-pos = [3420.0, 540.0]
+pos = [4200.0, 540.0]
 
 [[nodes]]
 id = 43
 type = "fractal_noise"
-pos = [3680.0, 100.0]
+pos = [4520.0, 100.0]
 
 [nodes.params]
 scale = 150
@@ -395,7 +395,7 @@ seed = 97
 [[nodes]]
 id = 44
 type = "blend"
-pos = [3680.0, 320.0]
+pos = [4520.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -403,7 +403,7 @@ mode = "add"
 [[nodes]]
 id = 45
 type = "height_select"
-pos = [3680.0, 540.0]
+pos = [4520.0, 540.0]
 
 [nodes.params]
 min = 1.66
@@ -413,12 +413,12 @@ softness = 0.1
 [[nodes]]
 id = 46
 type = "layer_with_mask"
-pos = [3940.0, 100.0]
+pos = [4840.0, 100.0]
 
 [[nodes]]
 id = 47
 type = "blend"
-pos = [3940.0, 320.0]
+pos = [4840.0, 320.0]
 
 [nodes.params]
 mode = "max"
@@ -426,7 +426,7 @@ mode = "max"
 [[nodes]]
 id = 48
 type = "plane"
-pos = [3940.0, 540.0]
+pos = [4840.0, 540.0]
 
 [nodes.params]
 height = 2.5
@@ -434,7 +434,7 @@ height = 2.5
 [[nodes]]
 id = 49
 type = "blend"
-pos = [4200.0, 100.0]
+pos = [5160.0, 100.0]
 
 [nodes.params]
 mode = "subtract"

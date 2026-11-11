@@ -329,7 +329,7 @@ pub(crate) fn group_menu(
     crate::masks_ui::group_menu_items(core, cv, id, ui);
     ui.separator();
     if ui
-        .button(format!("Ungroup   Shift+{}G", crate::platform::CMD))
+        .add(egui::Button::new("Ungroup").shortcut_text(crate::shortcuts::keys::UNGROUP.text()))
         .on_hover_text("Remove the group; its nodes stay where they are")
         .clicked()
     {

@@ -149,13 +149,13 @@ pub fn wire_problem(g: &Graph, registry: &Registry, w: &Wire) -> Option<Invalid>
     let Some(out) = from.outputs.get(w.from.pin as usize) else {
         return Some(Invalid::NoOutput {
             node: from.label.clone(),
-            pin: w.from.pin + 1,
+            pin: w.from.pin.saturating_add(1),
         });
     };
     let Some(input) = to.inputs.get(w.to.pin as usize) else {
         return Some(Invalid::NoInput {
             node: to.label.clone(),
-            pin: w.to.pin + 1,
+            pin: w.to.pin.saturating_add(1),
         });
     };
     (!input.accepts(out.kind)).then(|| Invalid::WrongWire {
@@ -387,6 +387,16 @@ mod tests {
                 pin: 8
             })
         );
+        // The largest pin number a damaged file can hold is refused like any other; counting
+        // it from one used to overflow and stop the program.
+        assert!(matches!(
+            wire(h, u16::MAX, v, 0).validated(&g, &r),
+            Err(Invalid::NoOutput { .. })
+        ));
+        assert!(matches!(
+            wire(h, 0, v, u16::MAX).validated(&g, &r),
+            Err(Invalid::NoInput { .. })
+        ));
     }
 
     #[test]

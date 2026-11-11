@@ -104,25 +104,28 @@ impl Group {
     }
 }
 
+/// The messages name nodes and pins by number, as people count them: these reach the status
+/// line, the command line and the assistant's repair loop, where `NodeId(7)` and
+/// `PinRef { node: NodeId(7), pin: 1 }` read as a crash.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum GraphError {
-    #[error("node {0:?} not found")]
+    #[error("node {} not found", .0.0)]
     NoNode(NodeId),
     #[error("wire would create a cycle")]
     Cycle,
-    #[error("input {0:?} already connected")]
+    #[error("input {} of node {} is already connected", .0.pin as u32 + 1, .0.node.0)]
     InputTaken(PinRef),
     #[error("wire not found")]
     NoWire,
-    #[error("group {0:?} not found")]
+    #[error("group {} not found", .0.0)]
     NoGroup(GroupId),
     #[error("{0}")]
     Group(String),
-    #[error("node {0:?} does not end with that stroke")]
+    #[error("node {} does not end with that stroke", .0.0)]
     NoStroke(NodeId),
-    #[error("node {0:?} already exists")]
+    #[error("node {} already exists", .0.0)]
     NodeExists(NodeId),
-    #[error("node {0:?} has no setting `{1}` to reset")]
+    #[error("node {} has no setting `{}` to reset", .0.0, .1)]
     NoParam(NodeId, String),
     /// The edit does not fit the node schemas (see [`crate::validate`]).
     #[error(transparent)]
@@ -615,6 +618,24 @@ mod tests {
         assert_eq!(g.ancestors_topo(c), vec![a, b, c]);
         assert!(g.is_chain());
         assert_eq!(g.result_node(), Some(c));
+        // Said as a person counts, with no Rust type names.
+        assert_eq!(
+            GraphError::InputTaken(pin(b, 0)).to_string(),
+            format!("input 1 of node {} is already connected", b.0)
+        );
+        assert_eq!(
+            GraphError::NoNode(NodeId(7)).to_string(),
+            "node 7 not found"
+        );
+        for e in [
+            GraphError::NoGroup(GroupId(3)),
+            GraphError::NoStroke(a),
+            GraphError::NodeExists(a),
+            GraphError::NoParam(a, "height".into()),
+        ] {
+            let said = e.to_string();
+            assert!(!said.contains("Id(") && !said.contains('{'), "{said}");
+        }
     }
 
     #[test]

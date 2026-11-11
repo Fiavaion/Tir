@@ -144,6 +144,12 @@ pub struct PickerState {
 }
 
 impl PickerState {
+    /// What the search box holds.
+    #[cfg(test)]
+    pub(crate) fn query(&self) -> &str {
+        &self.query
+    }
+
     pub fn new() -> Self {
         let show_at_startup = load_show_at_startup();
         // Unattended runs (TIR_START / TIR_RECIPE) go straight to what they asked for.

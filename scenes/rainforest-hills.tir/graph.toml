@@ -36,7 +36,7 @@ keep_range = true
 [[nodes]]
 id = 4
 type = "uplift"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 rate = 1500
@@ -45,7 +45,7 @@ hardness = 0.5
 [[nodes]]
 id = 5
 type = "landscape_erosion"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 age = 300000
@@ -59,7 +59,7 @@ cell = 30
 [[nodes]]
 id = 6
 type = "crest_sharpen"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 width = 120
@@ -68,7 +68,7 @@ amount = 1.0
 [[nodes]]
 id = 7
 type = "thermal_erode"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 angle = 45
@@ -78,7 +78,7 @@ rate = 0.5
 [[nodes]]
 id = 8
 type = "fractal_noise"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
 height = 4
@@ -89,7 +89,7 @@ seed = 31
 [[nodes]]
 id = 9
 type = "blend"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 mode = "add"
@@ -97,7 +97,7 @@ mode = "add"
 [[nodes]]
 id = 10
 type = "rivers"
-pos = [820.0, 100.0]
+pos = [1000.0, 100.0]
 
 [nodes.params]
 min_area = 0.48
@@ -111,7 +111,7 @@ lake_depth = 2
 [[nodes]]
 id = 11
 type = "surface_colour"
-pos = [820.0, 320.0]
+pos = [1000.0, 320.0]
 
 [nodes.params]
 biome = "tropical"
@@ -121,7 +121,7 @@ variation = 1.0
 [[nodes]]
 id = 12
 type = "crags"
-pos = [820.0, 540.0]
+pos = [1000.0, 540.0]
 
 [nodes.params]
 size = 90.0
@@ -134,7 +134,7 @@ min_slope = 26.0
 [[nodes]]
 id = 13
 type = "fine_relief"
-pos = [1080.0, 100.0]
+pos = [1320.0, 100.0]
 
 [nodes.params]
 spacing = 60.0

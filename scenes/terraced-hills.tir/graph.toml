@@ -35,7 +35,7 @@ keep_range = true
 [[nodes]]
 id = 4
 type = "uplift"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 rate = 1500
@@ -44,7 +44,7 @@ hardness = 0.5
 [[nodes]]
 id = 5
 type = "landscape_erosion"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 age = 60000
@@ -58,7 +58,7 @@ cell = 30
 [[nodes]]
 id = 6
 type = "thermal_erode"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 angle = 36
@@ -68,7 +68,7 @@ rate = 0.5
 [[nodes]]
 id = 7
 type = "terrace"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 step = 9
@@ -78,7 +78,7 @@ min_slope = 6
 [[nodes]]
 id = 8
 type = "rivers"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
 min_area = 0.16
@@ -92,7 +92,7 @@ lake_depth = 4
 [[nodes]]
 id = 9
 type = "surface_colour"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 biome = "temperate"

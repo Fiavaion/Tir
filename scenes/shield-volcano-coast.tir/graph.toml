@@ -135,7 +135,7 @@ stretch = 6
 [[nodes]]
 id = 4
 type = "blend"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -144,7 +144,7 @@ amount = 0.6
 [[nodes]]
 id = 5
 type = "slope_ramp"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 rise = -250
@@ -153,7 +153,7 @@ angle = 180
 [[nodes]]
 id = 6
 type = "blend"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 mode = "add"
@@ -161,7 +161,7 @@ mode = "add"
 [[nodes]]
 id = 7
 type = "plane"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 height = -160
@@ -169,7 +169,7 @@ height = -160
 [[nodes]]
 id = 8
 type = "blend"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -177,7 +177,7 @@ mode = "add"
 [[nodes]]
 id = 9
 type = "warp"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 strength = 350
@@ -187,7 +187,7 @@ octaves = 2
 [[nodes]]
 id = 10
 type = "uplift"
-pos = [820.0, 100.0]
+pos = [1000.0, 100.0]
 
 [nodes.params]
 rate = 400
@@ -196,7 +196,7 @@ hardness = 0.5
 [[nodes]]
 id = 11
 type = "landscape_erosion"
-pos = [820.0, 320.0]
+pos = [1000.0, 320.0]
 
 [nodes.params]
 age = 150000
@@ -210,7 +210,7 @@ cell = 40
 [[nodes]]
 id = 12
 type = "thermal_erode"
-pos = [820.0, 540.0]
+pos = [1000.0, 540.0]
 
 [nodes.params]
 angle = 34
@@ -220,7 +220,7 @@ rate = 0.5
 [[nodes]]
 id = 13
 type = "fractal_noise"
-pos = [1080.0, 100.0]
+pos = [1320.0, 100.0]
 
 [nodes.params]
 height = 6
@@ -231,7 +231,7 @@ seed = 31
 [[nodes]]
 id = 14
 type = "blend"
-pos = [1080.0, 320.0]
+pos = [1320.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -239,7 +239,7 @@ mode = "add"
 [[nodes]]
 id = 15
 type = "rivers"
-pos = [1080.0, 540.0]
+pos = [1320.0, 540.0]
 
 [nodes.params]
 min_area = 0.6
@@ -253,7 +253,7 @@ lake_depth = 0
 [[nodes]]
 id = 16
 type = "sea"
-pos = [1340.0, 100.0]
+pos = [1640.0, 100.0]
 
 [nodes.params]
 level = 0
@@ -262,7 +262,7 @@ shore = 8
 [[nodes]]
 id = 17
 type = "surface_colour"
-pos = [1340.0, 320.0]
+pos = [1640.0, 320.0]
 
 [nodes.params]
 biome = "volcanic"
@@ -277,7 +277,7 @@ forest = 1.3
 [[nodes]]
 id = 18
 type = "crater"
-pos = [1340.0, 540.0]
+pos = [1640.0, 540.0]
 
 [nodes.params]
 depth = 180
@@ -295,7 +295,7 @@ axis = 35
 [[nodes]]
 id = 19
 type = "crater"
-pos = [1600.0, 100.0]
+pos = [1960.0, 100.0]
 
 [nodes.params]
 depth = 110
@@ -314,7 +314,7 @@ axis = 120
 [[nodes]]
 id = 20
 type = "plane"
-pos = [1600.0, 320.0]
+pos = [1960.0, 320.0]
 
 [nodes.params]
 height = -40
@@ -322,7 +322,7 @@ height = -40
 [[nodes]]
 id = 21
 type = "island_falloff"
-pos = [1600.0, 540.0]
+pos = [1960.0, 540.0]
 
 [nodes.params]
 radius = 3500
@@ -331,12 +331,12 @@ falloff = 900
 [[nodes]]
 id = 22
 type = "layer_with_mask"
-pos = [1860.0, 100.0]
+pos = [2280.0, 100.0]
 
 [[nodes]]
 id = 23
 type = "island_falloff"
-pos = [1860.0, 320.0]
+pos = [2280.0, 320.0]
 
 [nodes.params]
 radius = 900
@@ -345,7 +345,7 @@ falloff = 1300
 [[nodes]]
 id = 24
 type = "blur"
-pos = [1860.0, 540.0]
+pos = [2280.0, 540.0]
 
 [nodes.params]
 radius = 1200

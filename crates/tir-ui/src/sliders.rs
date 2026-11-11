@@ -163,7 +163,14 @@ fn slider_row(
             );
         }
     });
-    let r = ui.label(egui::RichText::new(help).weak().small());
+    // Learning is where the help line is read, so it is body size there; the other modes keep
+    // it small to fit more sliders.
+    let help = egui::RichText::new(help).weak();
+    let r = ui.label(if mode == crate::Mode::Learning {
+        help
+    } else {
+        help.small()
+    });
     if r.hovered() || ui.rect_contains_pointer(r.rect.expand2(egui::vec2(0.0, 24.0))) {
         *highlight = Some(p.node);
     }

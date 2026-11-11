@@ -324,6 +324,13 @@ check("inactive flag (Use Python bridge instead) ignored", not b.plugin_active(f
 os.remove(root_flag)
 folder = folder_was
 
+# 14. Tír writes its JSON as UTF-8. A name with letters outside ASCII (the app's own name has one) reads back as
+# written on every machine: on Windows, Python's default is the ANSI code page, which turned "Tír" into "TÃ­r".
+named = os.path.join(folder, "named.json")
+with open(named, "wb") as fh:
+    fh.write('{"name": "Tír – Ærø"}'.encode("utf-8"))
+check("a name outside ASCII is read as written", (b.read_json(named) or {}).get("name") == "Tír – Ærø")
+
 shutil.rmtree(folder)
 print(json.dumps(checks, indent=1))
 failed = [k for k, v in checks.items() if not v]

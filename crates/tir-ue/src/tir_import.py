@@ -44,7 +44,7 @@ def log(msg):
 
 def flush(path):
     try:
-        with open(path, "w") as fh:
+        with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(LOG) + "\n")
     except Exception as exc:
         print("[tir] could not write log %s: %s" % (path, exc))
@@ -1340,7 +1340,7 @@ def do_import(sidecar, log_path, fit=False, landscape=None):
     Returns {ok, message, warnings, layers, paint_layers, splines, landscape}."""
     info = {"ok": False, "message": "", "warnings": [], "layers": [], "paint_layers": [], "splines": [],
             "landscape": None}
-    with open(sidecar) as fh:
+    with open(sidecar, encoding="utf-8") as fh:
         meta = json.load(fh)
     try:
         meta = world_meta(meta)

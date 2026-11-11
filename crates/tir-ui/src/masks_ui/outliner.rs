@@ -209,7 +209,7 @@ pub(crate) fn select_and_frame(core: &mut Core, cv: &mut CanvasView, id: GroupId
     if groups_ui::group_rep(g, cv.view, id) == Rep::Hidden {
         cv.enter(g, grp.parent);
     }
-    let size = egui::vec2(180.0, 140.0);
+    let size = crate::groups_ui::NODE_GUESS;
     let at = |p: [f32; 2]| egui::Rect::from_min_size(egui::pos2(p[0], p[1]), size);
     let r = match groups_ui::group_rep(g, cv.view, id) {
         Rep::Collapsed(c) => g.groups.get(&c).map(|x| at(x.pos)),
@@ -242,7 +242,7 @@ pub(crate) fn select_node_and_frame(core: &mut Core, cv: &mut CanvasView, n: Nod
     }
     cv.look_at = Some(egui::Rect::from_min_size(
         egui::pos2(node.pos[0], node.pos[1]),
-        egui::vec2(180.0, 140.0),
+        crate::groups_ui::NODE_GUESS,
     ));
     cv.selected_group = None;
     core.selected = Some(n);
@@ -325,6 +325,44 @@ pub(super) const OUTLINER_SYMBOLS: [&str; 8] = [
     "Mask",
     "Bypass",
 ];
+
+/// The width one small button saying `text` takes in a row, with the gap before it.
+fn button_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let w = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font, egui::Color32::WHITE)
+        .size()
+        .x;
+    w + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+}
+
+/// The width the Show, Solo and Lock toggles take at the end of a row.
+pub(super) fn toggles_width(ui: &Ui) -> f32 {
+    [OUTLINER_SHOW, OUTLINER_SOLO, OUTLINER_LOCK]
+        .iter()
+        .map(|t| button_width(ui, t))
+        .sum()
+}
+
+/// A row's name, to click: cut short with "…" when the panel is too narrow for it and the
+/// `reserve` points of buttons that follow it, so those are never pushed out of the panel.
+/// The whole name is in the tooltip, before `help`.
+pub(super) fn row_name(
+    ui: &mut Ui,
+    selected: bool,
+    name: &str,
+    reserve: f32,
+    help: &str,
+) -> egui::Response {
+    let width = (ui.available_width() - reserve).max(40.0);
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.add(egui::Button::selectable(selected, name).truncate())
+    })
+    .inner
+    .on_hover_text(format!("{name}. {help}"))
+}
 
 /// A small on/off button in an Outliner row, read out as a checkbox called `name`.
 pub(super) fn toggle(
@@ -409,9 +447,14 @@ pub(super) fn outliner_node_row(app: &mut TirApp, ui: &mut Ui, depth: usize, n: 
     let read_only = app.core.replay.is_some();
     ui.horizontal(|ui| {
         ui.add_space(depth as f32 * 14.0 + 16.0);
-        let r = ui
-            .selectable_label(app.core.selected == Some(n), &name)
-            .on_hover_text("Click to select this node and show it on the canvas");
+        let reserve = toggles_width(ui);
+        let r = row_name(
+            ui,
+            app.core.selected == Some(n),
+            &name,
+            reserve,
+            "Click to select this node and show it on the canvas",
+        );
         if r.clicked() {
             select_node_and_frame(&mut app.core, &mut app.canvas, n);
         }
@@ -520,11 +563,19 @@ pub(super) fn outliner_row(app: &mut TirApp, ui: &mut Ui, depth: usize, id: Grou
         {
             groups_ui::set_collapsed(&mut app.core, &app.canvas, id, !grp.collapsed);
         }
-        let r = ui
-            .selectable_label(app.canvas.selected_group == Some(id), &name)
-            .on_hover_text(
-                "Click to select it and show it on the canvas; double-click to look inside",
-            );
+        let reserve = toggles_width(ui)
+            + if masked {
+                button_width(ui, "Mask")
+            } else {
+                0.0
+            };
+        let r = row_name(
+            ui,
+            app.canvas.selected_group == Some(id),
+            &name,
+            reserve,
+            "Click to select it and show it on the canvas; double-click to look inside",
+        );
         if r.double_clicked() {
             app.canvas.enter(app.core.graph(), Some(id));
         } else if r.clicked() {

@@ -100,9 +100,14 @@ pub fn write_all(
     only: &[String],
     quality: u8,
 ) -> Result<Vec<(String, usize)>> {
+    // A name that matches nothing is a mistake to report, not a run that writes nothing.
+    let known = all();
+    if let Some(wrong) = only.iter().find(|o| !known.iter().any(|(_, s)| s == *o)) {
+        anyhow::bail!("there is no Recipe or Scene called `{wrong}`");
+    }
     std::fs::create_dir_all(out)?;
     let mut written = Vec::new();
-    for (kind, slug) in all() {
+    for (kind, slug) in known {
         if !only.is_empty() && !only.contains(&slug) {
             continue;
         }

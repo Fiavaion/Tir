@@ -191,7 +191,7 @@ pub fn check_fits(
     }
     let mut msg = format!(
         "A {res}² build of this project needs about {} GB of memory, more than this computer can \
-         spare (it has {} GB, and macOS and open apps need about a third of that).",
+         spare (it has {} GB, and the system and open apps need about a third of that).",
         gb(need),
         gb(machine)
     );

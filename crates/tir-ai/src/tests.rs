@@ -826,6 +826,24 @@ fn settings_round_trip_keeps_other_keys() {
 }
 
 #[test]
+fn settings_written_for_a_log_never_show_the_key() {
+    let s = AiSettings {
+        claude_api_key: "sk-ant-test_123".into(),
+        ..AiSettings::default()
+    };
+    let shown = format!("{s:?} {s:#?}");
+    assert!(!shown.contains("sk-ant"), "{shown}");
+    assert!(shown.contains("<hidden>"));
+    assert!(format!("{:?}", AiSettings::default()).contains("<none>"));
+}
+
+#[test]
+fn claude_with_no_model_named_does_not_start_on_the_largest_model() {
+    let m = AiSettings::default().claude_model;
+    assert!(m.contains("sonnet") || m.contains("haiku"), "{m}");
+}
+
+#[test]
 fn plaintext_key_moves_to_the_store_and_leaves_the_file() {
     let dir = std::env::temp_dir().join(format!("tir-ai-key-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1428,6 +1446,31 @@ fn without_ollama_retrieval_falls_back_to_words_and_nothing_looks() {
     let m = choose_models(&s);
     assert!(m.eye.is_none() && m.embedder.is_none() && !m.planner_sees);
     assert!(m.notes.iter().any(|n| n.contains(VISION_PULL)));
+}
+
+#[test]
+fn a_large_spark_model_plans_alone_with_no_second_model_to_look() {
+    let s = AiSettings {
+        provider: ProviderKind::Spark,
+        ollama_url: "http://127.0.0.1:9".into(),
+        spark_plan_model: "large-glm".into(),
+        look: true,
+        ..Default::default()
+    };
+    let m = choose_models(&s);
+    assert!(m.eye.is_none() && !m.planner_sees);
+    assert!(m.embedder.is_none() && m.reranker.is_none());
+    assert!(
+        m.notes.iter().any(|n| n.contains("will not look")),
+        "{:?}",
+        m.notes
+    );
+    // A small model still gets its look step.
+    let s = AiSettings {
+        spark_plan_model: "chat".into(),
+        ..s
+    };
+    assert!(choose_models(&s).eye.is_some());
 }
 
 /// A model's reply is untrusted input: whatever it asks for, the plan never carries a setting

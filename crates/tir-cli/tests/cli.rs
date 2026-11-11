@@ -118,6 +118,29 @@ fn overrides_change_the_output() {
     let s = tir_io::read_sidecar(&tmp.path().join("o").join("desert-mesas.json")).unwrap();
     // A 1200 m plateau top instead of the Recipe's 420 m.
     assert!(s.height_max_m > 900.0, "{}", s.height_max_m);
+    // A mistyped setting, a missing node and a value of the wrong kind stop the build and say
+    // why; each used to build the unchanged terrain and report success.
+    for (set, said) in [
+        ("4.topp=1200", "has no setting `topp`"),
+        ("999.top=1200", "there is no node 999"),
+        ("4.top=high", "takes a number"),
+    ] {
+        let o = tir()
+            .args([
+                "build",
+                proj.to_str().unwrap(),
+                "--res",
+                "64",
+                "--out",
+                tmp.path().join("bad").to_str().unwrap(),
+                "--set",
+                set,
+            ])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && err.contains(said), "{set}: {err}");
+    }
 }
 
 /// Every shipped lesson's modify steps still show something after the predict steps before

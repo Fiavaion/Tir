@@ -33,7 +33,7 @@ mode = "add"
 [[nodes]]
 id = 4
 type = "warp"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 strength = 800
@@ -43,7 +43,7 @@ octaves = 2
 [[nodes]]
 id = 5
 type = "blur"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 radius = 70
@@ -51,7 +51,7 @@ radius = 70
 [[nodes]]
 id = 6
 type = "height_select"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 min = 600
@@ -61,7 +61,7 @@ softness = 60
 [[nodes]]
 id = 7
 type = "plateau"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 top = 1250
@@ -74,7 +74,7 @@ toe = 0.3
 [[nodes]]
 id = 8
 type = "fractal_noise"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
 scale = 1800
@@ -85,7 +85,7 @@ seed = 3
 [[nodes]]
 id = 9
 type = "blend"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 mode = "add"
@@ -93,7 +93,7 @@ mode = "add"
 [[nodes]]
 id = 10
 type = "strata"
-pos = [820.0, 100.0]
+pos = [1000.0, 100.0]
 
 [nodes.params]
 thickness = 50
@@ -105,7 +105,7 @@ seed = 7
 [[nodes]]
 id = 11
 type = "uplift"
-pos = [820.0, 320.0]
+pos = [1000.0, 320.0]
 
 [nodes.params]
 rate = 250
@@ -114,7 +114,7 @@ hardness = 0.3
 [[nodes]]
 id = 12
 type = "landscape_erosion"
-pos = [820.0, 540.0]
+pos = [1000.0, 540.0]
 
 [nodes.params]
 age = 300000
@@ -128,7 +128,7 @@ detail = 0.9
 [[nodes]]
 id = 13
 type = "thermal_erode"
-pos = [1080.0, 100.0]
+pos = [1320.0, 100.0]
 
 [nodes.params]
 angle = 34
@@ -140,7 +140,7 @@ cliff = 1200
 [[nodes]]
 id = 14
 type = "fractal_noise"
-pos = [1080.0, 320.0]
+pos = [1320.0, 320.0]
 
 [nodes.params]
 height = 3
@@ -151,7 +151,7 @@ seed = 31
 [[nodes]]
 id = 15
 type = "blend"
-pos = [1080.0, 540.0]
+pos = [1320.0, 540.0]
 
 [nodes.params]
 mode = "add"
@@ -159,7 +159,7 @@ mode = "add"
 [[nodes]]
 id = 16
 type = "surface_colour"
-pos = [1340.0, 100.0]
+pos = [1640.0, 100.0]
 
 [nodes.params]
 biome = "tropical"
@@ -171,7 +171,7 @@ tree_line = 800
 [[nodes]]
 id = 17
 type = "crags"
-pos = [1340.0, 320.0]
+pos = [1640.0, 320.0]
 
 [nodes.params]
 size = 150.0

@@ -38,7 +38,7 @@ def read_json(path):
     """The JSON object in `path`, or None when the file is missing. A file that is there but unreadable or not an
     object is logged (once per distinct error) and recorded in STATE["bad_json"] so the caller can say so in an ack."""
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             value = json.load(fh)
         if not isinstance(value, dict):
             raise ValueError("expected a JSON object, got %s" % type(value).__name__)
@@ -67,7 +67,7 @@ SCALE_TAG = "TirScaleAtPush="
 
 def push_size_in_unreal(sidecar):
     """The push's "Size in Unreal" factor, checked as the import checks it (1 when the sidecar has none)."""
-    with open(sidecar) as fh:
+    with open(sidecar, encoding="utf-8") as fh:
         meta = json.load(fh)
     return float(tir_import.world_meta(meta)["ue"].get("size_in_unreal", 1.0))
 
@@ -120,7 +120,7 @@ def size_in_unreal_now(land):
 def write_ack(folder, ack):
     ack["time"] = int(time.time())
     tmp = os.path.join(folder, "ack.json.tmp")
-    with open(tmp, "w") as fh:
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(ack, fh, indent=1)
     os.replace(tmp, os.path.join(folder, "ack.json"))
 
@@ -299,7 +299,7 @@ def export_landscape(folder, req):
     side["pushed_size_in_unreal"] = pushed
     if any(abs(a - pushed) > 1e-6 * pushed for a in axes):
         info["warnings"].append(RESCALED_WARNING)
-    with open(os.path.join(out, "landscape.json"), "w") as fh:
+    with open(os.path.join(out, "landscape.json"), "w", encoding="utf-8") as fh:
         json.dump(side, fh, indent=1)
     info["ok"] = bool(ok) and os.path.exists(os.path.join(out, "landscape.exr"))
     info["message"] = ("exported %s at %d x %d" % (land.get_name(), w, h)) if info["ok"] else "export failed"
@@ -322,7 +322,7 @@ def process_pull(folder=None, force=False):
         log(traceback.format_exc())
     ack["time"] = int(time.time())
     tmp = os.path.join(folder, "pull-ack.json.tmp")
-    with open(tmp, "w") as fh:
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(ack, fh, indent=1)
     os.replace(tmp, os.path.join(folder, "pull-ack.json"))
     tir_import.flush(os.path.join(folder, "tir_import.log"))

@@ -437,7 +437,6 @@ impl Driver {
         let p = tir_project::Project::load(dir).expect("the Scene opens");
         crate::load_shipped(&mut self.app.core, &mut self.app.learn, p);
         self.app.show_graph = true;
-        self.app.reveal_started = None;
         self.app.apply_project_view();
         self.scene = slug;
         self.report.scenes_opened += 1;

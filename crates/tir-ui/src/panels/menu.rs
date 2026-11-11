@@ -1,6 +1,6 @@
 //! The menu bar: File, Edit, View and Learn, the project's name, and the mode switch.
 
-use crate::platform::CMD;
+use crate::shortcuts::keys;
 use crate::{Mode, Replace, TirApp};
 use egui::Ui;
 
@@ -14,6 +14,7 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
             if lessons || super::can_replay(app) {
                 ui.menu_button("Learn", |ui| learn_menu(app, ui, lessons));
             }
+            ui.menu_button("Help", |ui| help_menu(app, ui));
             ui.separator();
             ui.label(egui::RichText::new(&app.core.project.meta.name).strong());
             if app.core.mode == Mode::Learning {
@@ -35,7 +36,10 @@ pub fn menu_bar(app: &mut TirApp, ui: &mut Ui) {
 }
 
 fn file_menu(app: &mut TirApp, ui: &mut Ui) {
-    if ui.button("New project").clicked() {
+    if ui
+        .add(egui::Button::new("New project").shortcut_text(keys::NEW.text()))
+        .clicked()
+    {
         app.replace_project(Replace::Empty);
         ui.close();
     }
@@ -47,7 +51,10 @@ fn file_menu(app: &mut TirApp, ui: &mut Ui) {
         app.picker.open = true;
         ui.close();
     }
-    if ui.button("Open…").clicked() {
+    if ui
+        .add(egui::Button::new("Open…").shortcut_text(keys::OPEN.text()))
+        .clicked()
+    {
         app.replace_project(Replace::Browse);
         ui.close();
     }
@@ -86,11 +93,17 @@ fn file_menu(app: &mut TirApp, ui: &mut Ui) {
         ui.close();
     }
     ui.separator();
-    if ui.button(format!("Save   {CMD}S")).clicked() {
+    if ui
+        .add(egui::Button::new("Save").shortcut_text(keys::SAVE.text()))
+        .clicked()
+    {
         app.save(false);
         ui.close();
     }
-    if ui.button("Save As…").clicked() {
+    if ui
+        .add(egui::Button::new("Save As…").shortcut_text(keys::SAVE_AS.text()))
+        .clicked()
+    {
         app.save(true);
         ui.close();
     }
@@ -107,6 +120,36 @@ fn file_menu(app: &mut TirApp, ui: &mut Ui) {
         app.build.open = true;
         ui.close();
     }
+    ui.separator();
+    // The same as the close button of the window: unsaved changes are asked about first.
+    let quit = if cfg!(target_os = "macos") {
+        "Quit Tír"
+    } else {
+        "Exit"
+    };
+    if ui.button(quit).clicked() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        ui.close();
+    }
+}
+
+fn help_menu(app: &mut TirApp, ui: &mut Ui) {
+    if ui
+        .button("Keys and mouse…")
+        .on_hover_text("Every key and mouse move Tír answers to")
+        .clicked()
+    {
+        app.show_keys = true;
+        ui.close();
+    }
+    if ui
+        .button("Browse scenes…")
+        .on_hover_text("Recipes come with lessons; Scenes are finished landscapes to explore")
+        .clicked()
+    {
+        app.picker.open = true;
+        ui.close();
+    }
 }
 
 fn edit_menu(app: &mut TirApp, ui: &mut Ui) {
@@ -118,12 +161,12 @@ fn edit_menu(app: &mut TirApp, ui: &mut Ui) {
         .project
         .history
         .undo_label()
-        .map(|l| format!("Undo {l}   {CMD}Z"))
-        .unwrap_or_else(|| format!("Undo   {CMD}Z"));
+        .map(|l| format!("Undo {l}"))
+        .unwrap_or_else(|| "Undo".to_string());
     if ui
         .add_enabled(
             editable && app.core.project.history.can_undo(),
-            egui::Button::new(label),
+            egui::Button::new(label).shortcut_text(keys::UNDO.text()),
         )
         .on_disabled_hover_text(if editable { "Nothing to undo" } else { replay })
         .clicked()
@@ -134,7 +177,7 @@ fn edit_menu(app: &mut TirApp, ui: &mut Ui) {
     if ui
         .add_enabled(
             editable && app.core.project.history.can_redo(),
-            egui::Button::new(format!("Redo   Shift+{CMD}Z")),
+            egui::Button::new("Redo").shortcut_text(keys::REDO.text()),
         )
         .on_disabled_hover_text(if editable { "Nothing to redo" } else { replay })
         .clicked()
@@ -160,7 +203,7 @@ fn edit_menu(app: &mut TirApp, ui: &mut Ui) {
         if ui
             .add_enabled(
                 editable,
-                egui::Button::new(format!("Group selected nodes   {CMD}G")),
+                egui::Button::new("Group selected nodes").shortcut_text(keys::GROUP.text()),
             )
             .on_hover_text(
                 "Put the selected nodes in a group (shift-click or shift-drag to select \
@@ -174,7 +217,7 @@ fn edit_menu(app: &mut TirApp, ui: &mut Ui) {
         if ui
             .add_enabled(
                 editable,
-                egui::Button::new(format!("Ungroup   Shift+{CMD}G")),
+                egui::Button::new("Ungroup").shortcut_text(keys::UNGROUP.text()),
             )
             .on_hover_text("Remove the selected group; its nodes stay where they are.")
             .clicked()
@@ -366,7 +409,8 @@ fn sea_level_control(ui: &mut Ui, s: &mut tir_viewport::ViewSettings) {
     if ui
         .checkbox(&mut water, "Sea level")
         .on_hover_text(
-            "A flat sea-level plane across the terrain. Rivers and lakes from the graph are              separate and always shown.",
+            "A flat sea-level plane across the terrain. Rivers and lakes from the graph are \
+             separate and always shown.",
         )
         .changed()
     {
@@ -380,7 +424,6 @@ fn sea_level_control(ui: &mut Ui, s: &mut tir_viewport::ViewSettings) {
 fn learn_menu(app: &mut TirApp, ui: &mut Ui, lessons: bool) {
     if app.core.mode == Mode::Learning && ui.button("How is this made?").clicked() {
         app.show_graph = true;
-        app.reveal_started = Some(ui.input(|i| i.time));
         ui.close();
     }
     if super::can_replay(app) && ui.button("Replay how it was built").clicked() {
@@ -426,6 +469,8 @@ fn right_buttons(app: &mut TirApp, ui: &mut Ui) {
     {
         app.assistant.open = !app.assistant.open;
     }
+    // The two panel switches are not modes: a line sets them apart from the mode switch.
+    ui.separator();
     // Segmented control; this row lays out right to left, so Advanced is added first.
     for m in Mode::ALL.into_iter().rev() {
         if ui

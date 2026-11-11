@@ -46,11 +46,12 @@ pub struct TirApp {
     pub(crate) materials: materials_ui::MaterialsState,
     /// View ▸ Outliner (Advanced).
     pub(crate) show_outliner: bool,
+    /// Help ▸ Keys and mouse is open.
+    pub(crate) show_keys: bool,
     /// View ▸ Settings on nodes: key settings drawn on each canvas node.
     pub(crate) settings_on_nodes: bool,
     pub(crate) viewport: viewport::ViewportWidget,
     pub(crate) show_graph: bool,
-    pub(crate) reveal_started: Option<f64>,
     pub(crate) learn: learn::LearnState,
     pub(crate) build: panels::BuildDialog,
     /// The right panel: its Node and Project tabs, and "More settings" per node type.
@@ -238,10 +239,10 @@ impl TirApp {
             last_chosen_overlay: None,
             materials: materials_ui::MaterialsState::default(),
             show_outliner: false,
+            show_keys: false,
             settings_on_nodes: load_settings_on_nodes(),
             viewport,
             show_graph,
-            reveal_started: None,
             learn: learn::LearnState::default(),
             build: panels::BuildDialog::default(),
             inspector: crate::details::Details::load(),
@@ -566,6 +567,7 @@ impl eframe::App for TirApp {
         panels::build_window(self, &ctx);
         unreal::window(self, &ctx);
         materials_ui::window(self, &ctx);
+        panels::keys_window(self, &ctx);
         picker::show(self, &ctx);
         presets::show(self, &ctx);
         self.confirm_modal(&ctx);

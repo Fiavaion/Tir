@@ -177,6 +177,11 @@ pub fn load_lessons(project: &Project) -> Result<Vec<(String, Lesson)>> {
 /// - wire steps need a graph with at least one wire.
 pub fn check_lesson(project: &Project, lesson: &Lesson, registry: &Registry) -> Result<()> {
     let g = &project.graph;
+    // A lesson file whose steps are under a mistyped name (`[[step]]`) reads as a lesson with
+    // none: it used to pass every check and show an empty lesson.
+    if lesson.steps.is_empty() {
+        bail!("the lesson has no steps (they are written as [[steps]])");
+    }
     for (i, s) in lesson.steps.iter().enumerate() {
         let n = i + 1;
         if s.prompt.trim().is_empty() {
@@ -321,6 +326,23 @@ mod tests {
         let s = l.to_toml().unwrap();
         assert!(s.contains("kind = \"predict\""), "{s}");
         assert_eq!(Lesson::from_toml(&s).unwrap(), l);
+    }
+
+    #[test]
+    fn a_lesson_whose_steps_were_not_read_fails_the_check() {
+        // `[[step]]` for `[[steps]]`: the file reads, with no steps in it.
+        let l = Lesson::from_toml(
+            r#"title = "T"
+
+[[step]]
+kind = "predict"
+prompt = "Q?"
+"#,
+        )
+        .unwrap();
+        assert!(l.steps.is_empty());
+        let err = check_lesson(&Project::new("P"), &l, &tir_nodes::registry()).unwrap_err();
+        assert!(err.to_string().contains("no steps"), "{err}");
     }
 
     #[test]

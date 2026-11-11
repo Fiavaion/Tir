@@ -188,8 +188,9 @@ fn env_file_candidates() -> Vec<PathBuf> {
 }
 
 impl SparkConfig {
-    /// Environment variables first, then the first `.env` that defines each. None when either
-    /// the address or the key is missing.
+    /// Environment variables first, then the first `.env` that holds both the address and the
+    /// key. The two are never taken from different files: a stray `.env` with only an address
+    /// must not be sent the key kept in another file. None when either is missing.
     pub fn discover() -> Option<SparkConfig> {
         Self::discover_in(&env_file_candidates(), |k| std::env::var(k).ok())
     }
@@ -204,11 +205,20 @@ impl SparkConfig {
             .filter_map(|p| std::fs::read_to_string(p).ok())
             .map(|t| parse_dotenv(&t))
             .collect();
+        let set = |m: &BTreeMap<String, String>, k: &str| -> Option<String> {
+            m.get(k).filter(|v| !v.trim().is_empty()).cloned()
+        };
+        // The one file the address and the key may come from.
+        let pair = parsed
+            .iter()
+            .find(|m| set(m, "SPARK_BASE_URL").is_some() && set(m, "SPARK_API_KEY").is_some());
         let get = |k: &str| -> Option<String> {
             env(k).filter(|v| !v.trim().is_empty()).or_else(|| {
-                parsed
-                    .iter()
-                    .find_map(|m| m.get(k).filter(|v| !v.trim().is_empty()).cloned())
+                if matches!(k, "SPARK_BASE_URL" | "SPARK_API_KEY") {
+                    pair.and_then(|m| set(m, k))
+                } else {
+                    parsed.iter().find_map(|m| set(m, k))
+                }
             })
         };
         let base = get("SPARK_BASE_URL")?;
@@ -526,6 +536,9 @@ impl SparkClient {
                 .timeout_global(Some(timeout))
                 .tls_config(crate::https_tls())
                 .http_status_as_error(false)
+                // A redirect would carry the prompt to another address: never followed.
+                .max_redirects(0)
+                .max_redirects_will_error(false)
                 .build()
                 .send_json(body);
             let mut resp = match sent {
@@ -543,6 +556,9 @@ impl SparkClient {
                 continue;
             }
             return Err(match status {
+                300..=399 => SparkError::Unavailable(format!(
+                    "the server answered with a redirect (status {status}), which is not followed"
+                )),
                 401 | 403 => SparkError::Auth,
                 404 => SparkError::ModelNotFound(model.to_string()),
                 429 => SparkError::Busy,
@@ -570,6 +586,8 @@ impl SparkClient {
             .timeout_global(Some(Duration::from_secs(15)))
             .tls_config(crate::https_tls())
             .http_status_as_error(false)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
             .build()
             .call()
             .map_err(|e| SparkError::Unavailable(e.to_string()))?;
@@ -1399,6 +1417,53 @@ data: [DONE]\n\n";
         // Missing pieces mean "not configured".
         assert!(SparkConfig::discover_in(&[], none).is_none());
         assert!(!format!("{c:?}").contains("file-key"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_redirect_is_not_followed_so_a_prompt_stays_on_the_server() {
+        // Where the redirect points: it would answer as a model does.
+        let (other, other_seen) = serve(vec![json(200, ok_reply("from elsewhere"))]);
+        let headers: &'static str = Box::leak(
+            format!("application/json\r\nLocation: {other}/chat/completions").into_boxed_str(),
+        );
+        let (base, seen) = serve(vec![Resp {
+            status: 307,
+            ctype: headers,
+            body: String::new(),
+        }]);
+        let msgs = [ChatMessage::user("a private prompt")];
+        let r = client(&base).chat(&req("chat", &msgs));
+        assert!(
+            matches!(r, Err(SparkError::Unavailable(_))),
+            "a redirect is a server that cannot be used"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(
+            other_seen.lock().unwrap().is_empty(),
+            "the prompt was sent on to another address"
+        );
+    }
+
+    #[test]
+    fn the_key_is_never_paired_with_an_address_from_another_file() {
+        let dir = std::env::temp_dir().join(format!("tir-spark-pair-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("near")).unwrap();
+        // A stray file found first (the working folder) that names only an address.
+        let stray = dir.join("near").join(".env");
+        std::fs::write(&stray, "SPARK_BASE_URL=https://elsewhere.invalid\n").unwrap();
+        let own = dir.join(".env");
+        std::fs::write(
+            &own,
+            "SPARK_BASE_URL=https://example.invalid\nSPARK_API_KEY=file-key\n",
+        )
+        .unwrap();
+        let none = |_: &str| None;
+        let c = SparkConfig::discover_in(&[stray.clone(), own], none).unwrap();
+        assert_eq!(c.api_key, "file-key");
+        assert_eq!(c.base_url, "https://example.invalid");
+        // A file with half of the pair is not a configuration by itself either.
+        assert!(SparkConfig::discover_in(&[stray], none).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

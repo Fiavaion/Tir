@@ -74,6 +74,9 @@ pub struct CanvasView {
     pub built: Option<(u64, Option<GroupId>)>,
     /// Graph-space rect to bring into view on the next frame.
     pub look_at: Option<Rect>,
+    /// Where the canvas was drawn last frame and how graph coordinates map onto the screen
+    /// there (`screen = offset + graph * scale`), as (rect, offset, scale).
+    pub shown_at: Option<(Rect, Vec2, f32)>,
     /// The project this view belongs to (`Core::load_count`).
     pub loaded: u64,
     /// The selected node as last seen, to notice a node being selected elsewhere.
@@ -85,6 +88,10 @@ pub struct CanvasView {
     /// "Cut out another group…" choices and the (project, edit, group) they were made for.
     pub cut_out_cache: Option<((u64, u64, GroupId), crate::masks_ui::CutOutChoices)>,
 }
+
+/// The room a node is given before it has been drawn once: as wide as the widest node and as
+/// tall as most, so a graph framed from its saved positions is not cut off at the right.
+pub(crate) const NODE_GUESS: Vec2 = Vec2::new(260.0, 200.0);
 
 impl CanvasView {
     /// Show only what is inside `view` (or the whole graph) and frame it.
@@ -103,7 +110,7 @@ impl CanvasView {
         let r = nodes
             .iter()
             .filter_map(|n| g.nodes.get(n))
-            .map(|n| Rect::from_min_size(Pos2::new(n.pos[0], n.pos[1]), Vec2::new(180.0, 140.0)))
+            .map(|n| Rect::from_min_size(Pos2::new(n.pos[0], n.pos[1]), NODE_GUESS))
             .fold(Rect::NOTHING, |a, b| a.union(b));
         self.look_at = r.is_positive().then_some(r);
     }

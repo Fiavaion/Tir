@@ -175,11 +175,28 @@ impl TirApp {
             .sync_frozen_after(&self.core.project.graph, &events);
     }
 
+    /// Nothing in the graph can cook (it is empty, or no node has all it needs wired in): the
+    /// view shows no terrain, a cook still running for the old graph is stopped and its answer
+    /// is not waited for.
+    fn nothing_to_cook(&mut self) {
+        self.worker.cancel();
+        self.result = None;
+        self.colour_result = None;
+        self.water_result = None;
+        self.material_look = None;
+        self.cooked_rev = self.core.cook_rev;
+        self.cook_partial = false;
+        self.cook_started = None;
+        self.viewport.dirty = true;
+        self.core.notices.clear(COOK_NOTICE);
+        self.take_warnings(&[]);
+    }
+
     fn send_cook(&mut self, graph: Graph, live: bool) {
         self.sync_holds();
         let Some(plan) = plan(&graph, &self.core.registry, self.core.solo, live) else {
             if !live {
-                self.result = None;
+                self.nothing_to_cook();
             }
             return;
         };
@@ -351,7 +368,7 @@ impl TirApp {
             || self.mask_view.needs_cook()
             || self.materials.needs_cook()
             || self.viewport.textured_requested != self.viewport.textured_rev;
-        if !stale || self.core.graph().nodes.is_empty() {
+        if !stale {
             return;
         }
         // Only one request per rev: remember the revs we asked for.
@@ -367,6 +384,13 @@ impl TirApp {
             self.mask_view.requested = self.mask_view.rev;
             self.materials.requested = self.materials.view_rev;
             self.request_cook();
+        }
+        // Nothing could cook: there is no answer to keep frames coming for.
+        if self.result.is_none()
+            && self.cook_started.is_none()
+            && self.cooked_rev == self.core.cook_rev
+        {
+            return;
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(30));
     }

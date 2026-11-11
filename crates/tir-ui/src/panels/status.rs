@@ -91,24 +91,49 @@ fn warnings(app: &TirApp, ctx: &egui::Context) -> Arc<Vec<String>> {
     w
 }
 
+/// True when [`cook_progress`] has something to draw: a cook is wanted, running, stopped part
+/// way or the 8K look is on show.
+fn cook_shown(app: &TirApp) -> bool {
+    app.cook_started.is_some()
+        || app.cooked_rev != app.core.cook_rev
+        || app.cook_partial
+        || app.big_preview.is_some()
+}
+
 pub fn status_bar(app: &mut TirApp, ui: &mut Ui) {
     egui::Panel::bottom("status").show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(format!("GPU: {}", app.gpu_name));
-            ui.separator();
-            ui.label(format!(
-                "Preview {}²  ·  last cook {:.0} ms, {} nodes",
-                app.cook_res(),
-                app.last_cook_ms,
-                app.last_nodes_cooked
-            ));
-            ui.separator();
-            cook_progress(app, ui);
-            ui.separator();
-            ui.label(&app.core.status);
+            // A line goes between two parts of the bar, never beside an empty one.
+            let mut drawn = false;
+            let mut part = |ui: &mut Ui| {
+                if std::mem::replace(&mut drawn, true) {
+                    ui.separator();
+                }
+            };
+            // The graphics card and the cook's size and time are for people building graphs.
+            // Learning keeps the bar to what is happening; Help has the graphics card.
+            if app.core.mode != crate::Mode::Learning {
+                part(ui);
+                ui.label(format!("GPU: {}", app.gpu_name));
+                part(ui);
+                ui.label(format!(
+                    "Preview {}²  ·  last cook {:.0} ms, {} nodes",
+                    app.cook_res(),
+                    app.last_cook_ms,
+                    app.last_nodes_cooked
+                ));
+            }
+            if cook_shown(app) {
+                part(ui);
+                cook_progress(app, ui);
+            }
+            if !app.core.status.is_empty() {
+                part(ui);
+                ui.label(&app.core.status);
+            }
             let warnings = warnings(app, ui.ctx());
             if !warnings.is_empty() {
-                ui.separator();
+                part(ui);
                 let text = match warnings.len() {
                     1 => "! 1 warning".to_string(),
                     n => format!("! {n} warnings"),
@@ -121,6 +146,10 @@ pub fn status_bar(app: &mut TirApp, ui: &mut Ui) {
                         }
                     },
                 );
+            }
+            if !drawn {
+                // An empty bar keeps its height, so the window does not jump when it fills.
+                ui.label("");
             }
         });
     });

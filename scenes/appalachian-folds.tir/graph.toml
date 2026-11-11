@@ -34,7 +34,7 @@ mode = "add"
 [[nodes]]
 id = 4
 type = "ridge_line"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 height = 330
@@ -45,7 +45,7 @@ offset = 22
 [[nodes]]
 id = 5
 type = "slope_ramp"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 rise = 100
@@ -54,7 +54,7 @@ angle = 300
 [[nodes]]
 id = 6
 type = "blend"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 mode = "multiply"
@@ -63,7 +63,7 @@ amount = 0.85
 [[nodes]]
 id = 7
 type = "blend"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -71,7 +71,7 @@ mode = "add"
 [[nodes]]
 id = 8
 type = "ridge_line"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
 height = 260
@@ -82,7 +82,7 @@ offset = 42
 [[nodes]]
 id = 9
 type = "slope_ramp"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 rise = 100
@@ -91,7 +91,7 @@ angle = 130
 [[nodes]]
 id = 10
 type = "blend"
-pos = [820.0, 100.0]
+pos = [1000.0, 100.0]
 
 [nodes.params]
 mode = "multiply"
@@ -100,7 +100,7 @@ amount = 0.9
 [[nodes]]
 id = 11
 type = "blend"
-pos = [820.0, 320.0]
+pos = [1000.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -108,7 +108,7 @@ mode = "add"
 [[nodes]]
 id = 12
 type = "fractal_noise"
-pos = [820.0, 540.0]
+pos = [1000.0, 540.0]
 
 [nodes.params]
 scale = 2500
@@ -119,7 +119,7 @@ seed = 9
 [[nodes]]
 id = 13
 type = "blend"
-pos = [1080.0, 100.0]
+pos = [1320.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -127,7 +127,7 @@ mode = "add"
 [[nodes]]
 id = 14
 type = "warp"
-pos = [1080.0, 320.0]
+pos = [1320.0, 320.0]
 
 [nodes.params]
 strength = 450
@@ -137,7 +137,7 @@ octaves = 3
 [[nodes]]
 id = 15
 type = "strata"
-pos = [1080.0, 540.0]
+pos = [1320.0, 540.0]
 
 [nodes.params]
 thickness = 150
@@ -149,7 +149,7 @@ seed = 5
 [[nodes]]
 id = 16
 type = "uplift"
-pos = [1340.0, 100.0]
+pos = [1640.0, 100.0]
 
 [nodes.params]
 rate = 150
@@ -158,7 +158,7 @@ hardness = 0.5
 [[nodes]]
 id = 17
 type = "slope_ramp"
-pos = [1340.0, 320.0]
+pos = [1640.0, 320.0]
 
 [nodes.params]
 rise = 150
@@ -167,7 +167,7 @@ angle = 135
 [[nodes]]
 id = 18
 type = "fractal_noise"
-pos = [1340.0, 540.0]
+pos = [1640.0, 540.0]
 
 [nodes.params]
 scale = 3000
@@ -178,7 +178,7 @@ seed = 12
 [[nodes]]
 id = 19
 type = "blend"
-pos = [1600.0, 100.0]
+pos = [1960.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -186,7 +186,7 @@ mode = "add"
 [[nodes]]
 id = 20
 type = "landscape_erosion"
-pos = [1600.0, 320.0]
+pos = [1960.0, 320.0]
 
 [nodes.params]
 age = 1200000
@@ -199,7 +199,7 @@ edge = "outlets"
 [[nodes]]
 id = 21
 type = "crest_sharpen"
-pos = [1600.0, 540.0]
+pos = [1960.0, 540.0]
 
 [nodes.params]
 width = 250
@@ -208,7 +208,7 @@ amount = 1.0
 [[nodes]]
 id = 22
 type = "thermal_erode"
-pos = [1860.0, 100.0]
+pos = [2280.0, 100.0]
 
 [nodes.params]
 angle = 34
@@ -218,7 +218,7 @@ rate = 0.5
 [[nodes]]
 id = 23
 type = "fractal_noise"
-pos = [1860.0, 320.0]
+pos = [2280.0, 320.0]
 
 [nodes.params]
 height = 3
@@ -229,7 +229,7 @@ seed = 31
 [[nodes]]
 id = 24
 type = "blend"
-pos = [1860.0, 540.0]
+pos = [2280.0, 540.0]
 
 [nodes.params]
 mode = "add"
@@ -237,7 +237,7 @@ mode = "add"
 [[nodes]]
 id = 25
 type = "rivers"
-pos = [2120.0, 100.0]
+pos = [2600.0, 100.0]
 
 [nodes.params]
 min_area = 1.2
@@ -251,7 +251,7 @@ lake_depth = 2
 [[nodes]]
 id = 26
 type = "surface_colour"
-pos = [2120.0, 320.0]
+pos = [2600.0, 320.0]
 
 [nodes.params]
 biome = "temperate"
@@ -263,7 +263,7 @@ forest = 1.8
 [[nodes]]
 id = 27
 type = "blend"
-pos = [2120.0, 540.0]
+pos = [2600.0, 540.0]
 
 [nodes.params]
 mode = "add"
@@ -272,7 +272,7 @@ amount = 0.7
 [[nodes]]
 id = 28
 type = "fine_relief"
-pos = [2380.0, 100.0]
+pos = [2920.0, 100.0]
 
 [nodes.params]
 spacing = 70.0

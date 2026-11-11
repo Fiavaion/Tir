@@ -65,6 +65,12 @@ pub(crate) struct Opened {
 pub(crate) struct Saved {
     format: u32,
     had_materials: bool,
+    /// What the save settled about files that could not be read at load. The save ran on a
+    /// copy of the project, so the open project has to be told: without this a slider file
+    /// replaced by one save was left alone by the next, and a history that could not be read
+    /// was never written again, even after Save As to a new folder.
+    promoted_error: Option<String>,
+    keep: tir_project::LoadKeep,
     /// Files that could not be brought along (the project itself was saved).
     warnings: Vec<String>,
 }
@@ -108,6 +114,21 @@ pub(crate) fn opens_on_graph(mode: Mode, p: &Project) -> bool {
             .iter()
             .any(|r| r.grade == p.meta.grade);
     !(mode == Mode::Learning && recipe)
+}
+
+/// The folder a project is saved in, for the name chosen in the save dialog: `.tir` is added
+/// to the whole name unless it ends in it already. A dot in the name is part of the name
+/// ("island v1.2" is saved as "island v1.2.tir", not "island v1.tir").
+pub(crate) fn project_folder(chosen: PathBuf) -> PathBuf {
+    if chosen
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("tir"))
+    {
+        return chosen;
+    }
+    let mut name = chosen.file_name().unwrap_or_default().to_os_string();
+    name.push(".tir");
+    chosen.with_file_name(name)
 }
 
 /// Write `snapshot` into `dir` with the files it reads from its old folder or staging folder,
@@ -154,6 +175,8 @@ pub(crate) fn save_job(
     Ok(Saved {
         format: snapshot.meta.format,
         had_materials: snapshot.materials.is_some(),
+        promoted_error: snapshot.promoted_error,
+        keep: snapshot.keep,
         warnings,
     })
 }
@@ -260,10 +283,8 @@ impl TirApp {
     }
 
     /// Write the project into `dir` on a worker.
-    pub(crate) fn start_save(&mut self, mut dir: PathBuf, then: Then) {
-        if dir.extension().is_none_or(|e| e != "tir") {
-            dir.set_extension("tir");
-        }
+    pub(crate) fn start_save(&mut self, dir: PathBuf, then: Then) {
+        let dir = project_folder(dir);
         // Saved on the way out: the lesson's own change is not saved with it.
         let held = match then {
             Then::Go(_) => self
@@ -439,6 +460,8 @@ impl TirApp {
         if saved.had_materials {
             p.materials_error = None;
         }
+        p.promoted_error = saved.promoted_error;
+        p.keep = saved.keep;
         self.core.mark_saved_as_of(edits);
         self.core.notices.clear(SAVE_NOTICE);
         self.core.status = format!("Saved {}", dir.display());
@@ -526,7 +549,6 @@ impl TirApp {
             _ => load_shipped(&mut self.core, &mut self.learn, p),
         }
         self.show_graph = opens_on_graph(self.core.mode, &self.core.project);
-        self.reveal_started = None;
         self.apply_project_view();
         self.remember_open_project();
         self.note_open();
@@ -1170,6 +1192,17 @@ mod tests {
     use super::*;
     use egui::{ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
 
+    #[test]
+    fn a_dot_in_the_chosen_name_is_kept_when_tir_is_added() {
+        let f = |s: &str| super::project_folder(s.into());
+        let p = std::path::PathBuf::from;
+        assert_eq!(f("work/island"), p("work/island.tir"));
+        assert_eq!(f("work/island v1.2"), p("work/island v1.2.tir"));
+        assert_eq!(f("work/island.tir"), p("work/island.tir"));
+        assert_eq!(f("work/island.TIR"), p("work/island.TIR"));
+        assert_eq!(f("work/my.terrain"), p("work/my.terrain.tir"));
+    }
+
     /// The app with a clean untitled project, one test at a time (they share this run's
     /// settings file and Recent list).
     fn app() -> Option<(std::sync::MutexGuard<'static, ()>, TirApp)> {
@@ -1250,6 +1283,69 @@ mod tests {
             app.confirm,
             Some(Pending::Replace(Replace::Empty))
         ));
+    }
+
+    #[test]
+    fn a_slider_file_replaced_by_one_save_is_written_by_the_next_too() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let node = app.core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("mine.tir");
+        app.start_save(dir.clone(), Then::Nothing);
+        app.finish_io();
+        // The slider file is damaged by hand: the project opens without sliders and says why.
+        std::fs::write(dir.join("promoted.toml"), "sliders = [[[").unwrap();
+        app.core.load_project(Project::load(&dir).unwrap());
+        assert!(app.core.project.promoted_error.is_some());
+        // A slider is added and saved (the damaged file is replaced), then removed and saved.
+        app.core.project.promoted.push(tir_core::Promoted {
+            node,
+            param: "height".into(),
+            label: "Height".into(),
+            min: 0.0,
+            max: 100.0,
+            unit: Default::default(),
+            help: String::new(),
+            section: None,
+        });
+        app.start_save(dir.clone(), Then::Nothing);
+        app.finish_io();
+        assert_eq!(Project::load(&dir).unwrap().promoted.len(), 1);
+        assert!(app.core.project.promoted_error.is_none());
+        app.core.project.promoted.clear();
+        app.start_save(dir.clone(), Then::Nothing);
+        app.finish_io();
+        assert!(
+            Project::load(&dir).unwrap().promoted.is_empty(),
+            "the removed slider came back: the second save left the file alone"
+        );
+    }
+
+    #[test]
+    fn save_as_from_a_project_with_an_unreadable_history_keeps_a_history_from_then_on() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        app.core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tmp.path().join("first.tir");
+        app.start_save(first.clone(), Then::Nothing);
+        app.finish_io();
+        // A history that cannot be read at all: a folder where the file should be.
+        std::fs::remove_file(first.join("history.jsonl")).unwrap();
+        std::fs::create_dir(first.join("history.jsonl")).unwrap();
+        app.core.load_project(Project::load(&first).unwrap());
+        let second = tmp.path().join("second.tir");
+        app.start_save(second.clone(), Then::Nothing);
+        app.finish_io();
+        let before = std::fs::read(second.join("history.jsonl")).unwrap().len();
+        app.core.add_node("fractal_noise", [300.0, 0.0]).unwrap();
+        app.start_save(second.clone(), Then::Nothing);
+        app.finish_io();
+        let after = std::fs::read(second.join("history.jsonl")).unwrap().len();
+        assert!(after > before, "the new edit is not in the saved history");
     }
 
     /// A copy of `p` with `description`, written in `dir` by the crashed session `s`.

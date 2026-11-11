@@ -34,7 +34,7 @@ angle = 30
 [[nodes]]
 id = 4
 type = "blend"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -42,7 +42,7 @@ mode = "add"
 [[nodes]]
 id = 5
 type = "path"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 profile = "Channel"
@@ -59,7 +59,7 @@ points = "9259.8,7248,150,100 9038.4,7120.2,150,100 8829.3,6971.1,150,100 8624.8
 [[nodes]]
 id = 6
 type = "remap"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 low = 480
@@ -69,7 +69,7 @@ curve = 1.0
 [[nodes]]
 id = 7
 type = "fractal_noise"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 height = 6
@@ -80,7 +80,7 @@ seed = 31
 [[nodes]]
 id = 8
 type = "uplift"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
 rate = 300
@@ -89,7 +89,7 @@ hardness = 0.6
 [[nodes]]
 id = 9
 type = "landscape_erosion"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 age = 500000
@@ -101,7 +101,7 @@ detail = 0.8
 [[nodes]]
 id = 10
 type = "strata"
-pos = [820.0, 100.0]
+pos = [1000.0, 100.0]
 
 [nodes.params]
 thickness = 40
@@ -115,7 +115,7 @@ hard_thickness = 16
 [[nodes]]
 id = 11
 type = "surface_erosion"
-pos = [820.0, 320.0]
+pos = [1000.0, 320.0]
 
 [nodes.params]
 age = 20000
@@ -129,7 +129,7 @@ hard_steepen = 36
 [[nodes]]
 id = 12
 type = "blend"
-pos = [820.0, 540.0]
+pos = [1000.0, 540.0]
 
 [nodes.params]
 mode = "subtract"
@@ -137,7 +137,7 @@ mode = "subtract"
 [[nodes]]
 id = 13
 type = "fill_sinks"
-pos = [1080.0, 100.0]
+pos = [1320.0, 100.0]
 
 [nodes.params]
 max_depth = 9000
@@ -145,7 +145,7 @@ max_depth = 9000
 [[nodes]]
 id = 14
 type = "fill_sinks"
-pos = [1080.0, 320.0]
+pos = [1320.0, 320.0]
 
 [nodes.params]
 max_depth = 9000
@@ -153,7 +153,7 @@ max_depth = 9000
 [[nodes]]
 id = 15
 type = "thermal_erode"
-pos = [1080.0, 540.0]
+pos = [1320.0, 540.0]
 
 [nodes.params]
 angle = 35
@@ -165,7 +165,7 @@ cliff = 250
 [[nodes]]
 id = 16
 type = "blend"
-pos = [1340.0, 100.0]
+pos = [1640.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -173,7 +173,7 @@ mode = "add"
 [[nodes]]
 id = 17
 type = "rivers"
-pos = [1340.0, 320.0]
+pos = [1640.0, 320.0]
 
 [nodes.params]
 min_area = 2.0
@@ -189,7 +189,7 @@ guide_strength = 1.0
 [[nodes]]
 id = 18
 type = "surface_colour"
-pos = [1340.0, 540.0]
+pos = [1640.0, 540.0]
 
 [nodes.params]
 biome = "temperate"
@@ -200,7 +200,7 @@ forest = 1.7
 [[nodes]]
 id = 19
 type = "crags"
-pos = [1600.0, 100.0]
+pos = [1960.0, 100.0]
 
 [nodes.params]
 size = 160.0
@@ -213,7 +213,7 @@ min_slope = 30.0
 [[nodes]]
 id = 20
 type = "fine_relief"
-pos = [1600.0, 320.0]
+pos = [1960.0, 320.0]
 
 [nodes.params]
 spacing = 90.0

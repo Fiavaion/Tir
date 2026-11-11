@@ -111,6 +111,57 @@ pub fn parse_override(s: &str) -> Result<(NodeId, String, ParamValue)> {
     Ok((NodeId(id), param.trim().to_string(), v))
 }
 
+/// Put `--set` values into `graph`. A node that is not there, a setting the node does not have
+/// and a value of the wrong kind are errors: a mistyped name used to be stored and ignored, so
+/// the build ran and wrote the unchanged terrain.
+pub fn apply_overrides(
+    graph: &mut tir_core::Graph,
+    registry: &tir_core::Registry,
+    sets: &[(NodeId, String, ParamValue)],
+) -> Result<()> {
+    use tir_core::ParamKind as K;
+    for (id, param, v) in sets {
+        let node = graph
+            .node_mut(*id)
+            .with_context(|| format!("--set: there is no node {}", id.0))?;
+        let schema = registry
+            .schema(&node.type_id)
+            .with_context(|| format!("--set: node {} is of an unknown kind", id.0))?;
+        let what = format!("node {} ({})", id.0, schema.label);
+        let Some(ps) = schema.param_schema(param) else {
+            let names: Vec<&str> = schema.params.iter().map(|p| p.name.as_str()).collect();
+            bail!(
+                "--set: {what} has no setting `{param}`. It has: {}",
+                names.join(", ")
+            );
+        };
+        let v = match (&ps.kind, v) {
+            (K::Float { .. } | K::Int { .. } | K::Seed { .. }, ParamValue::Float(_)) => v.clone(),
+            (K::Bool { .. }, ParamValue::Bool(_)) => v.clone(),
+            (K::Enum { options, .. }, ParamValue::Enum(s)) if options.contains(s) => v.clone(),
+            (K::Enum { options, .. }, _) => bail!(
+                "--set: `{param}` of {what} takes one of: {}",
+                options.join(", ")
+            ),
+            // Text and file names: whatever was typed, as text.
+            (K::Text { .. } | K::File { .. }, ParamValue::Enum(s)) => ParamValue::Text(s.clone()),
+            (K::Text { .. } | K::File { .. }, ParamValue::Float(f)) => {
+                ParamValue::Text(f.to_string())
+            }
+            (K::Text { .. } | K::File { .. }, ParamValue::Bool(b)) => {
+                ParamValue::Text(b.to_string())
+            }
+            (K::Float { .. } | K::Int { .. } | K::Seed { .. }, _) => {
+                bail!("--set: `{param}` of {what} takes a number")
+            }
+            (K::Bool { .. }, _) => bail!("--set: `{param}` of {what} takes true or false"),
+            _ => bail!("--set: `{param}` of {what} cannot be set from the command line"),
+        };
+        node.params.insert(param.clone(), v);
+    }
+    Ok(())
+}
+
 /// The node whose first output is the colour preview: the last one in the graph.
 pub fn colour_node(graph: &tir_core::Graph, engine: &Engine) -> Option<NodeId> {
     graph.topo_order().into_iter().rev().find(|id| {
@@ -195,13 +246,7 @@ pub fn build(
 ) -> Result<BuildReport> {
     let t0 = Instant::now();
     let mut graph = project.graph.clone();
-    for (id, param, v) in &opts.overrides {
-        graph
-            .node_mut(*id)
-            .with_context(|| format!("override: node {} not found", id.0))?
-            .params
-            .insert(param.clone(), v.clone());
-    }
+    apply_overrides(&mut graph, &engine.registry, &opts.overrides)?;
     anyhow::ensure!(
         (16..=16384).contains(&opts.res),
         "--res must be between 16 and 16384"

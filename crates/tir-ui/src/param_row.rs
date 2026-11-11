@@ -117,19 +117,21 @@ fn control(
                 ((hi - lo) / 400.0) as f64
             };
             let unit = ps.unit;
-            let d = drag_value(
-                ui,
-                enabled,
-                egui::DragValue::new(f)
-                    .range(*min..=*max)
-                    // A value already outside the range (a narrowed slider) is left until edited.
-                    .clamp_existing_to_range(false)
-                    .speed(speed)
-                    .max_decimals(decimals(span, unit))
-                    .suffix(unit.suffix())
-                    .custom_parser(typed_value(ui.ctx().clone(), id, unit))
-                    .update_while_editing(false),
-            );
+            let mut dv = egui::DragValue::new(f)
+                .range(*min..=*max)
+                // A value already outside the range (a narrowed slider) is left until edited.
+                .clamp_existing_to_range(false)
+                .speed(speed)
+                .max_decimals(decimals(span, unit))
+                .custom_parser(typed_value(ui.ctx().clone(), id, unit))
+                .update_while_editing(false);
+            // Long ages are written short with their own unit, so they fit the box; every
+            // other value is the number and its unit. (A suffix adds to the last one given.)
+            dv = match unit {
+                Unit::Years => dv.custom_formatter(|v, _| years_text(v)),
+                _ => dv.suffix(unit.suffix()),
+            };
+            let d = drag_value(ui, enabled, dv);
             d.widget_info(|| value_info(enabled, *f as f64, name));
             changed |= d.changed();
             *f = f.clamp(*min, *max);
@@ -330,6 +332,24 @@ fn decimals(span: f32, unit: Unit) -> usize {
         _ if span >= 10.0 => 1,
         _ => 2,
     }
+}
+
+/// A time in years as the value box writes it: "850 yr", "25 kyr", "1.25 Myr". Four figures
+/// are kept, which is what fits the box; [`parse_with_reason`] reads every form back.
+pub(crate) fn years_text(v: f64) -> String {
+    let (x, unit) = match v.abs() {
+        a if a >= 1e6 => (v / 1e6, "Myr"),
+        a if a >= 1e4 => (v / 1e3, "kyr"),
+        _ => (v, "yr"),
+    };
+    let whole_digits = x.abs().max(1.0).log10().floor() as i32 + 1;
+    let decimals = (4 - whole_digits).clamp(0, 3) as usize;
+    let text = format!("{x:.decimals$}");
+    let text = match text.contains('.') {
+        true => text.trim_end_matches('0').trim_end_matches('.'),
+        false => text.as_str(),
+    };
+    format!("{text} {unit}")
 }
 
 /// Where `v` sits along a slider from `min` to `max` (0..1), on a log scale when `log`.
@@ -577,6 +597,30 @@ fn choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_ages_are_written_short_and_read_back() {
+        for (v, text) in [
+            (850.0, "850 yr"),
+            (9999.0, "9999 yr"),
+            (25_000.0, "25 kyr"),
+            (25_500.0, "25.5 kyr"),
+            (1_000_000.0, "1 Myr"),
+            (1_250_000.0, "1.25 Myr"),
+            (10_000_000.0, "10 Myr"),
+            (0.0, "0 yr"),
+        ] {
+            assert_eq!(years_text(v), text);
+            assert_eq!(parse_with_unit(text, Unit::Years), Some(v), "{text}");
+        }
+        // Any other age keeps four figures and never grows past the box.
+        for v in [1_234_567.0, 123_456.0, 98_765_432.0, 12_345.0] {
+            let text = years_text(v);
+            assert!(text.len() <= 9, "{text}");
+            let back = parse_with_unit(&text, Unit::Years).unwrap();
+            assert!((back - v).abs() / v < 0.0006, "{text}");
+        }
+    }
 
     #[test]
     fn typed_values_read_their_units() {

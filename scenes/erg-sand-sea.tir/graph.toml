@@ -40,7 +40,7 @@ mode = "add"
 [[nodes]]
 id = 4
 type = "fractal_noise"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 height = 3
@@ -51,7 +51,7 @@ seed = 14
 [[nodes]]
 id = 5
 type = "blend"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -59,7 +59,7 @@ mode = "add"
 [[nodes]]
 id = 6
 type = "fractal_noise"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 height = 1
@@ -70,7 +70,7 @@ seed = 19
 [[nodes]]
 id = 7
 type = "height_select"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 min = -1000
@@ -80,7 +80,7 @@ softness = 4
 [[nodes]]
 id = 8
 type = "plane"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
 height = 0
@@ -88,12 +88,12 @@ height = 0
 [[nodes]]
 id = 9
 type = "normalize"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [[nodes]]
 id = 10
 type = "layer_with_mask"
-pos = [820.0, 100.0]
+pos = [1000.0, 100.0]
 
 [nodes.params]
 strength = 0.35
@@ -101,7 +101,7 @@ strength = 0.35
 [[nodes]]
 id = 11
 type = "slope_select"
-pos = [820.0, 320.0]
+pos = [1000.0, 320.0]
 
 [nodes.params]
 min = 0
@@ -111,7 +111,7 @@ softness = 1
 [[nodes]]
 id = 12
 type = "surface_colour"
-pos = [820.0, 540.0]
+pos = [1000.0, 540.0]
 
 [nodes.params]
 biome = "desert"

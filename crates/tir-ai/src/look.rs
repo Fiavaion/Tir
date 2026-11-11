@@ -73,6 +73,7 @@ fn parse_verdict(text: &str) -> Result<Verdict> {
         .ok_or_else(|| anyhow!("no JSON verdict: {text}"))?;
     let e = text
         .rfind('}')
+        .filter(|e| *e > s)
         .ok_or_else(|| anyhow!("no JSON verdict: {text}"))?;
     serde_json::from_str::<Verdict>(&text[s..=e]).map_err(|e| anyhow!("bad verdict ({e}): {text}"))
 }
@@ -348,4 +349,21 @@ pub fn verdict_line(l: &Look) -> String {
         "Looked at the result{after} ({mark}): {}{fix}",
         l.verdict.verdict
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_verdict;
+
+    #[test]
+    fn a_reply_that_is_not_a_verdict_is_an_error_not_a_crash() {
+        // The closing brace before the opening one used to cut the text backwards and panic.
+        for text in ["} and then {", "}{", "no braces at all", "{", "}"] {
+            assert!(parse_verdict(text).is_err(), "{text}");
+        }
+        let v =
+            parse_verdict("Sure: {\"matches\": true, \"verdict\": \"snow\", \"fix\": \"\"} done")
+                .unwrap();
+        assert!(v.matches);
+    }
 }

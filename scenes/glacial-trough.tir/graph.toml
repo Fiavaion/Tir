@@ -35,7 +35,7 @@ curve = 1.5
 [[nodes]]
 id = 4
 type = "slope_ramp"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 rise = 600
@@ -44,7 +44,7 @@ angle = 153
 [[nodes]]
 id = 5
 type = "blend"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -52,7 +52,7 @@ mode = "add"
 [[nodes]]
 id = 6
 type = "path"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 profile = "Valley"
@@ -69,7 +69,7 @@ points = "-267.1,7036.5,100,100 5.5,6897.8,100,100 291.8,6785.7,100,100 578,6673
 [[nodes]]
 id = 7
 type = "remap"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 low = 500
@@ -79,7 +79,7 @@ curve = 1.0
 [[nodes]]
 id = 8
 type = "blend"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
 mode = "min"
@@ -87,7 +87,7 @@ mode = "min"
 [[nodes]]
 id = 9
 type = "fill_sinks"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 max_depth = 9000
@@ -95,7 +95,7 @@ max_depth = 9000
 [[nodes]]
 id = 10
 type = "uplift"
-pos = [820.0, 100.0]
+pos = [1000.0, 100.0]
 
 [nodes.params]
 rate = 800
@@ -104,7 +104,7 @@ hardness = 0.5
 [[nodes]]
 id = 11
 type = "landscape_erosion"
-pos = [820.0, 320.0]
+pos = [1000.0, 320.0]
 
 [nodes.params]
 age = 1000000
@@ -117,7 +117,7 @@ edge = "outlets"
 [[nodes]]
 id = 12
 type = "glacial_carve"
-pos = [820.0, 540.0]
+pos = [1000.0, 540.0]
 
 [nodes.params]
 width = 1400
@@ -133,7 +133,7 @@ points = "-267.1,7036.5,100,100 5.5,6897.8,100,100 291.8,6785.7,100,100 578,6673
 [[nodes]]
 id = 13
 type = "crest_sharpen"
-pos = [1080.0, 100.0]
+pos = [1320.0, 100.0]
 
 [nodes.params]
 width = 180
@@ -142,7 +142,7 @@ amount = 1.0
 [[nodes]]
 id = 14
 type = "thermal_erode"
-pos = [1080.0, 320.0]
+pos = [1320.0, 320.0]
 
 [nodes.params]
 angle = 42
@@ -152,7 +152,7 @@ rate = 0.5
 [[nodes]]
 id = 15
 type = "fractal_noise"
-pos = [1080.0, 540.0]
+pos = [1320.0, 540.0]
 
 [nodes.params]
 height = 5
@@ -163,7 +163,7 @@ seed = 31
 [[nodes]]
 id = 16
 type = "blend"
-pos = [1340.0, 100.0]
+pos = [1640.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -171,7 +171,7 @@ mode = "add"
 [[nodes]]
 id = 17
 type = "rivers"
-pos = [1340.0, 320.0]
+pos = [1640.0, 320.0]
 
 [nodes.params]
 min_area = 4
@@ -187,7 +187,7 @@ guide_strength = 1.0
 [[nodes]]
 id = 18
 type = "surface_colour"
-pos = [1340.0, 540.0]
+pos = [1640.0, 540.0]
 
 [nodes.params]
 biome = "alpine"
@@ -200,7 +200,7 @@ rock = "granite"
 [[nodes]]
 id = 19
 type = "crags"
-pos = [1600.0, 100.0]
+pos = [1960.0, 100.0]
 
 [nodes.params]
 size = 150.0
