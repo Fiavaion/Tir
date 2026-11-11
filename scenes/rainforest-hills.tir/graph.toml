@@ -1,4 +1,4 @@
-next_id = 13
+next_id = 14
 output = 10
 
 [[nodes]]
@@ -131,6 +131,15 @@ blocks = 8.0
 talus = 0.0
 min_slope = 26.0
 
+[[nodes]]
+id = 13
+type = "fine_relief"
+pos = [1080.0, 100.0]
+
+[nodes.params]
+spacing = 60.0
+depth = 10.0
+
 [[wires]]
 [wires.from]
 node = 1
@@ -206,6 +215,14 @@ pin = 1
 [[wires]]
 [wires.from]
 node = 9
+pin = 0
+[wires.to]
+node = 13
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 13
 pin = 0
 [wires.to]
 node = 10

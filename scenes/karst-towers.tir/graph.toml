@@ -1,4 +1,4 @@
-next_id = 12
+next_id = 13
 output = 9
 
 [[nodes]]
@@ -115,6 +115,15 @@ forest = 0.55
 rock = "limestone"
 plant_slope = 68
 
+[[nodes]]
+id = 12
+type = "fine_relief"
+pos = [820.0, 540.0]
+
+[nodes.params]
+spacing = 40.0
+depth = 6.0
+
 [[wires]]
 [wires.from]
 node = 1
@@ -174,6 +183,14 @@ pin = 1
 [[wires]]
 [wires.from]
 node = 7
+pin = 0
+[wires.to]
+node = 12
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 12
 pin = 0
 [wires.to]
 node = 9

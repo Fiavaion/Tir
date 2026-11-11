@@ -1,4 +1,4 @@
-next_id = 28
+next_id = 29
 output = 25
 
 [[nodes]]
@@ -269,6 +269,15 @@ pos = [2120.0, 540.0]
 mode = "add"
 amount = 0.7
 
+[[nodes]]
+id = 28
+type = "fine_relief"
+pos = [2380.0, 100.0]
+
+[nodes.params]
+spacing = 70.0
+depth = 12.0
+
 [[wires]]
 [wires.from]
 node = 1
@@ -464,6 +473,14 @@ pin = 1
 [[wires]]
 [wires.from]
 node = 24
+pin = 0
+[wires.to]
+node = 28
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 28
 pin = 0
 [wires.to]
 node = 25

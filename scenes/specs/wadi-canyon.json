@@ -430,6 +430,15 @@
     "talus": 15.0,
     "min_slope": 40.0
    }
+  ],
+  "relief": [
+   "fine_relief",
+   {
+    "spacing": 60.0,
+    "depth": 8.0,
+    "roughness": 1.0,
+    "rubble_size": 10.0
+   }
   ]
  },
  "wires": [
@@ -519,6 +528,12 @@
   ],
   [
    "crags",
+   0,
+   "relief",
+   0
+  ],
+  [
+   "relief",
    0,
    "detail",
    0

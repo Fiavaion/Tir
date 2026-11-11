@@ -176,6 +176,13 @@
     "rock": "limestone",
     "plant_slope": 68
    }
+  ],
+  "relief": [
+   "fine_relief",
+   {
+    "spacing": 40.0,
+    "depth": 6.0
+   }
   ]
  },
  "wires": [
@@ -223,6 +230,12 @@
   ],
   [
    "karst",
+   0,
+   "relief",
+   0
+  ],
+  [
+   "relief",
    0,
    "detail",
    0
