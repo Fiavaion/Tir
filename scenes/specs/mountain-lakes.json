@@ -135,9 +135,10 @@
    {
     "biome": "alpine",
     "snow": true,
-    "snow_line": 1050,
+    "snow_line": 950,
     "variation": 1.2,
-    "tree_line": 850
+    "tree_line": 850,
+    "forest": 1.3
    }
   ]
  },

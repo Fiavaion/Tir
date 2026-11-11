@@ -437,7 +437,8 @@
    {
     "biome": "temperate",
     "snow": false,
-    "variation": 1.0
+    "variation": 1.0,
+    "forest": 1.7
    }
   ],
   "crags": [
