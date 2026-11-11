@@ -1670,7 +1670,15 @@ impl TerrainRenderer {
                 self.has_mask as u32 as f32,
                 settings.ambient_occlusion as u32 as f32,
             ],
-            detail: [rings.count as f32, ground_level as u32 as f32, 0.0, 0.0],
+            detail: {
+                let (angle, metres) = pixel_span(&frame, h);
+                [
+                    rings.count as f32,
+                    ground_level as u32 as f32,
+                    angle,
+                    metres,
+                ]
+            },
             base_hole: rings.base_hole,
             rings: rings.rings,
             holes: rings.holes,
@@ -1870,6 +1878,16 @@ fn extent3d(w: u32, h: u32) -> wgpu::Extent3d {
         width: w.max(1),
         height: h.max(1),
         depth_or_array_layers: 1,
+    }
+}
+
+/// What one pixel of a picture `h` pixels high spans: the angle in perspective (radians,
+/// else 0) and the metres top-down (else 0). The terrain shader fades its surface detail by it.
+fn pixel_span(frame: &CameraFrame, h: u32) -> (f32, f32) {
+    let rows = h.max(1) as f32;
+    match frame.projection {
+        Projection::Perspective { fov_y, .. } => (2.0 * (fov_y * 0.5).tan() / rows, 0.0),
+        Projection::Orthographic { half_h, .. } => (0.0, 2.0 * half_h / rows),
     }
 }
 
@@ -2705,6 +2723,34 @@ mod tests {
         }
         assert_eq!(shadow_size(8192, 4096), (2048, 1024));
         assert_eq!(shadow_size(1000, 30), (1000, 30));
+    }
+
+    #[test]
+    fn a_pixel_spans_the_view_angle_or_the_map_width_over_the_rows() {
+        let persp = CameraFrame::look(
+            Vec3::ZERO,
+            Vec3::NEG_Z,
+            Vec3::Y,
+            Projection::Perspective {
+                fov_y: 90f32.to_radians(),
+                aspect: 1.0,
+                near: NEAR_M,
+            },
+        );
+        let (a, m) = pixel_span(&persp, 1000);
+        assert!((a - 0.002).abs() < 1e-6 && m == 0.0, "{a} {m}");
+        let ortho = CameraFrame::look(
+            Vec3::Y * 100.0,
+            Vec3::NEG_Y,
+            Vec3::NEG_Z,
+            Projection::Orthographic {
+                half_w: 600.0,
+                half_h: 500.0,
+                near: 0.1,
+                far: 1000.0,
+            },
+        );
+        assert_eq!(pixel_span(&ortho, 500), (0.0, 2.0));
     }
 
     fn gpu() -> Option<std::sync::Arc<tir_hal::GpuBackend>> {
