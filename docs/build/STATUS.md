@@ -1,122 +1,112 @@
 # Tír status
 
-**Last updated:** 11 Nov 2026. Round 5 of the look pass, which acts on the owner's review of all 32 Scenes, is merged and has passed the phase gate at `a0055fa`.
+**Last updated:** 11 Nov 2026. Look round 6 is merged and gated at `d480723`. An unattended audit of the code and the interface followed and is committed on top (gate below).
 
 ## Where things stand
 
 - **Branch:** `mvp/night-1` is pushed. Nothing is on `main`; merging needs the owner's approval.
-- **Phase:** look round 5, driven by the owner's 8 Nov review (owner mean 2.53).
-  - Everything is merged and re-rendered at 720p.
-  - The private review page is updated: https://claude.ai/artifact/GYZjSmScsotDAFiwzXwRVQ (version 6). It has a comment field, approve and reject buttons, export and dictation per Scene.
-- **Strict re-grade** (fresh-eyes grader told to be harsher than before): mean **2.22**.
-  - This is below the owner's 2.53 because the scale is stricter, not because Scenes got worse. No Scene regressed, including the five the owner protected.
-  - Up: Scottish Glen, 2 → 3 (the camouflage patches are gone).
-  - Down: Star Dune Field, 3 → 2. Its render is unchanged; it was re-scored to match the owner's grade.
-  - Better but grade unchanged: Atoll Lagoon, Drawn River, River Delta, River Gorge, Chalk Sea Cliffs, Hoodoo Badlands, Monument Buttes.
+- **Round 6** (from the owner's 11 Nov review, owner mean 3.21) is complete and pushed.
+  - The strict re-grade and the review page update were **not** done: the owner asked not to be shown that page after the round.
+  - The 32 renders of the merged state (720p) are in `.scratch/review-r6/` (git-ignored), ready for a review page when the owner wants one.
+- **Audit:** results page (private): https://claude.ai/artifact/NLACeu7RakhsyD4AyfUCr5
+  - 10 interface bugs fixed, each with a test that drives the real app window.
+  - The AI crate hardened against the project's own rules (key, address, one model at a time).
+  - 11 smaller fixes in the command line, the core and the Unreal bridge.
+  - Two test tools added: interface pictures without a desktop screenshot, and window tests.
 
 ## Build and test status
 
-- **Full CI:** `pwsh scripts/ci.ps1 -SkipSlow` | `a0055fa` | ci: 1198 passed, 0 failed, 15 ignored (51 test runs).
-- **river_guide:** `cargo test --release -p tir-cli --test river_guide` | `a0055fa` | 13 passed, 0 failed, 1 ignored.
-- **Earlier slice gates** (tir-nodes / tir-learn, all with fmt and clippy clean) at:
-  - 306274c, ffe963d, 8fbb982, d519eb2, 478615d;
-  - df0385e, whose tree equals the merge a72898c (tir-nodes lib 316 passed, 0 failed, 4 ignored).
-- **Soak and app build:** not re-run this round. The last soak was at `7afa92a`, which passed.
-- **Quarantined test:** `paint::tests::the_largest_smooth_brush_costs_about_what_a_small_one_does` is now `#[ignore]`.
-  - It is a timing test. It failed in two gates under machine load and passes alone: `cargo test -p tir-nodes --lib paint -- --ignored`.
+- **Audit gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `c0ab346` | ci: 1242 passed, 0 failed, 17 ignored (51 test runs); river_guide left out.
+  - fmt, clippy `-D warnings` and cargo-deny ran inside it.
+  - `-RequireGpu` is new: a GPU test that finds no graphics card now fails instead of skipping.
+  - This was the second run. The first failed one Unreal bridge test because a worktree built for "before" pictures shared `target/`, so a test binary held the old bridge script. The workspace crates were cleaned (`cargo clean -p` for each, debug and release) and the gate was run again from nothing. Never share `target/` between a worktree and the main tree.
+- **river_guide:** not re-run for the audit. The audit changed no node, kernel or cook code (`tir-nodes`, `tir-kernels` and `tir-core/src/cook.rs` are untouched). The record below holds for those.
+- **Round 6 gate:**
+  - `pwsh scripts/ci.ps1 -SkipSlow` | `d480723` | ci: 1221 passed, 0 failed, 16 ignored.
+  - `cargo test --release -p tir-cli --test river_guide` | `d480723` | 13 passed, 0 failed, 1 ignored (4340 s; other builds were running beside it).
+- **Soak and app build:** not re-run. The last soak was at `7afa92a`, which passed. The release build output was removed by the clean above; the next release build takes the full time.
+- **Quarantined test:** `paint::tests::the_largest_smooth_brush_costs_about_what_a_small_one_does` stays `#[ignore]` (a timing test; passes alone).
 
-## What landed in round 5 (on `mvp/night-1`)
+## What landed in round 6
 
-- **Fields are opt-in.** Scenes are left "not spoiled by man" unless fields are turned on; enclosure strips replace the grid.
-- **Dunes** rebuilt from references:
-  - warped crests and brink summits;
-  - small dunes between the big ones;
-  - Arm length for star dunes.
-- **Colour:**
-  - rock and plant variety;
-  - bedding only on sedimentary rock, so granite walls show no rings;
-  - beds fade where a bed would be thinner than about 3 cells.
-- **Rock:**
-  - new **Crags** node (ledges, blocks, talus), wired into 10 Scenes;
-  - Crest Sharpen fix;
-  - cliff bedding bands in the viewport vary and fade.
-- **Water shapes:**
-  - Delta channels wander and vary in width, with splays, islands and levees;
-  - ponds only on the low plain;
-  - Atoll pass no longer a straight cut.
-- **Crater:** Ground input, curved (flared) caldera walls, benches, elongation. Defaults are byte-identical. The Shield Volcano Coast Scene is reworked.
-- **Plateau:** "Steepest face" (default 72°).
-- **Scenes rebuilt:**
-  - Icecap Nunataks (towards the Southern Alps);
-  - Hoodoo Badlands, Monument Buttes;
-  - Atoll Lagoon (reef flat, tapering islets);
-  - Coastal Dunes (sand sheet, crossing crests, blowouts).
-- **Land cover follows the land:**
-  - woods along real streams, in gullies and low in valleys, with ragged edges at four stand sizes;
-  - moorland heather, bracken and damp-hollow grass;
-  - scree instead of meadow on stepped cliff faces;
-  - Chalk Sea Cliffs set to Forest 0.4 (open downland).
-- **Fixes found by the gate:**
-  - Erg and Seif route their gravel mask through a Normalize.
-  - Star Dune Field's lesson puts the Arm length step before the transverse prediction, which had made that step change nothing.
-  - Shield Volcano Coast: Rivers now comes after both Crater nodes (the Rivers-last lint fired). Its output is `streams`; the render is almost unchanged.
-  - **Rivers bug:** water just above a one-cell lake with a steep outlet could stand 1.1 m below the lake (Mountain Lakes at 1009).
-    - The Crest Sharpen fix moved the ground enough to expose it.
-    - Courses above a lake are now floored at that lake's level, with a new test.
-    - Mountain Lakes differs in 38 of 921,600 pixels.
-    - Small height changes, under 0.65 m, next to lake inflows in Rainforest Hills, Caldera, Glacial Trough, Appalachian Folds, River Delta and the River Valley and Rolling Hills Recipes.
-  - The Effect mask test now compares only graphs that leave the mask unwired.
-- **Outputs that changed on purpose:** [CHANGES-2026-11-06.md](CHANGES-2026-11-06.md). Every Scene with woods changed colour.
+- **Detail you can see:** surface detail fixed to the world and faded by pixel footprint, rills in the terrain shader, sharper baked slopes.
+- **Cover from the land, not noise:** marsh zones, terraces, upland turf and pavement, crisp wood edges, landform meadow.
+- **Dunes rethought:** transverse dunes, barchans and small dunes grown by a slab model that moves sand; laid backs; muted desert sand; coastal cover placed by landform.
+- **New nodes:** Thaw Lakes, Alluvial Fans, Fine Relief (hillside gullies from a channel-start rule, rubble on gentle ground; in seven Scenes).
+- **Scenes rebuilt from references:** Tundra Lakes, Salt Flat Ranges.
+- **Scene fixes:** River Delta branches and fans out, the straight line at the edge of Shield Volcano Coast is gone, Dolomite Towers have snow tops, Hoodoo Badlands beds are coloured.
+
+## What the audit changed
+
+**Interface bugs (each has a test in `crates/tir-ui/src/window_tests.rs` or beside the code):**
+1. Backspace and Delete did nothing in any text box, and Ctrl+Z there undid a graph edit: the app took the keys first.
+2. Deleting every node left the old terrain on show with "cooking…" spinning for ever and the window redrawing 30 times a second.
+3. Opening another project kept the last project's pan and zoom, so its graph could be off screen.
+4. A wide graph opened with its last column cut off.
+5. Auto-arrange changed the saved positions but nothing moved on screen, and its columns left no room for wires.
+6. A long node name pushed the Outliner's Lock button out of the panel.
+7. Save As "island v1.2" saved as "island v1.tir".
+8. "1000000 yr" did not fit its box: ages now read "850 yr", "25 kyr", "1 Myr".
+9. A slider removed after a damaged slider file had been replaced came back on reopen; and after Save As from a project whose history could not be read, the history was never written again.
+10. "Ctrl++F" in a hint, stray spaces in a tooltip.
+
+**Interface additions:** Help menu with a Keys and mouse list (the key handler, the menus and the list read one table); Ctrl+N, Ctrl+O, Ctrl+Shift+S, Ctrl+Y; shortcuts right-aligned in menus; File ▸ Exit; tidier status bar (no GPU or cook time in Learning); setting names left-aligned in Details; slider help at body size in Learning; the 32 Scenes regenerated so nodes no longer touch (positions only).
+
+**AI rules:** the Spark address and key are only ever taken together from one file; Spark calls do not follow redirects; a large Spark model plans alone (no second model to look); the Claude key cannot reach a log through debug output; the default Claude model is Sonnet, and `ai-bench --provider claude` needs `--model`.
+
+**Command line, core, Unreal:** `--set` refuses a mistyped setting, node or value; `--provider` refuses a mistyped name; an aborted benchmark exits with an error; graph errors read "node 7 not found" instead of Rust debug forms; a lesson file with no steps fails `lesson-check`; the Unreal bridge reads names outside ASCII correctly on Windows.
+
+**Tools:**
+- `TIR_UI_SHOTS=<folder> cargo test -p tir-ui --lib ui_shots -- --ignored` draws 27 screens of the app off screen and writes PNGs (see `ENV.md`).
+- `scripts/mkscene.py` writes UTF-8 with LF line ends on every machine.
+- The `ci:` line now says what a run left out (river_guide, GPU tests, cargo-deny).
 
 ## Decisions for the owner
 
-1. **Icecap Nunataks:** basalt or greywacke rock colour? Rename it, now that it reads as an alpine range?
-2. **Shield Volcano Coast:** the shown output is now `pit`, and the summit is about 200 m lower.
-3. **River Delta:** narrow the Rivers mouth width (currently 80)? The mouth still reads as a comb of even channels.
-4. **Hoodoo colour banding** needs a bed-colour input on Surface Colour, or viewport work.
-5. **Crags in Scottish Glen?**
-6. **Chalk Sea Cliffs:** plain open downland (Forest 0.4), or a little scrub back (about 0.55)?
-7. **Thumbnails and baselines:** when should they be remade? Every Scene with woods is now stale.
-8. **Monument Buttes** may break the audit's limit (no more than 1% of cells steeper than 75°). Not measured yet.
+**From the audit:**
+1. **North:** Dunes, Strata, Thaw Lakes and Surface Colour take north as -y; DEM, Aspect, Hillshade, Foliage Layer, Hoodoos and Image In take +y. Pick one.
+2. **Frozen nodes:** a frozen result lives only in memory, so a reopened project or `tir build` cooks it afresh and can differ from what was on screen. Save the held result, or warn on Build and Send?
+3. **Preview and build differ in channel nodes:** Delta, Braided River, Meanders and Tidal Channels draw their random numbers by grid position. Fix to world position (changes their look), or document?
+4. **Graph legibility:** a Scene opens at about half size and node titles cannot be read. Options: a larger minimum zoom with scrolling, bigger titles at low zoom, or a left-to-right flow layout (up to 17 columns wide).
+5. **Blend, Multiply and Screen:** B is stretched to its own lowest and highest value in the cooked field, so a constant B gives A × 0. Two Scenes (Appalachian Folds, Guided Range) rely on it.
+6. **8-bit colour export** uses gamma 2.2, not the sRGB curve.
+7. **Recipe graphs** still have touching nodes (they are not made by `mkscene.py`).
+8. **89 agent worktrees** are on disk, 87 under `.claude/worktrees/` and two beside the project (`D:\AIprojects\Tir-before-wt`, `D:\AIprojects\Tir-rg`). Remove the ones whose branches are merged?
+
+**From round 6:**
+9. Surface detail: strength, and a switch to turn it off?
+10. Estuary Marsh: Fields on, or opt-in like the rest?
+11. Table Mountain cliff colour; River Delta plain and islands.
+12. Dunes: height against spacing; multi-wind Seif and Star dunes later?
+13. Salt pan rock islands, paler washes; tundra polygon size.
+14. Dolomite snow tops; Dolomite meadow reads too blue-green.
+15. Remove the old `fine` layer in the seven Scenes that now have Fine Relief?
+16. Meteor Crater ejecta mask.
+17. Remake thumbnails and baselines (every Scene changed this round).
+
+**Carried from round 5:** Icecap Nunataks rock colour and name; Crags in Scottish Glen; Chalk Sea Cliffs scrub.
 
 ## Gaps
 
-**Real defects:** none open.
+**Real defects, found by the audit and not fixed:**
+- **The cook engine recooks ancestors dropped from the cache** even when the node asked for is still cached (`tir-core/src/cook.rs`, `cook_scope`). It only bites when a graph outgrows the 2 GB cache. The fix (walk back from the nodes asked for and visit only what a missing node needs) would stop skipped nodes reporting their warnings, so it needs its own slice.
+- **The frame and sea beyond the map show pale under water** in the 3D view.
 
-**Weakest Scenes** (strict grade):
-1. **Seif Corridors:** smudged flat brown corridors; one orange.
-2. **Erg Sand Sea:** flats between ridges are shelves with little stepped edges.
-3. **Tundra Lakes:** a flat plain with no texture, and the same white halo round every lake.
-4. **River Delta:** an even comb of channels at the mouth.
-5. **Rainforest Hills:** landslide scars are identical dabs on one flat green.
+**Checked and left alone:**
+- Rivers' level averaging across a channel was reported as slow at wide rivers. Measured: River Gorge at 2049 builds in 33 s at 150 m and 35 s at 1000 m. Not a problem.
+- Crater Field has no population cap, but the count is bounded by the grid and the cook can be cancelled.
 
-Next weakest: Meteor Crater, a perfect round bowl with a painted red rim.
+**Agent findings not verified:** listed on the results page, with file and line.
 
-**Other look gaps:**
-- Patchy alpine meadow still shows on Mountain Lakes, Alpine Massif and Glacial Trough. The land cover rewrite did not reach the alpine biome.
-- River Gorge's plateau woods still read as soft blobs up close.
-- Hoodoos and buttes are near-identical repeated shapes on flat plains.
-- Only about 9 of the 32 renders changed visibly this round.
-
-**Known limits:**
-- After a graphics-device loss, the 3D view needs a restart.
-- Panel widths don't survive a restart.
-- Hoodoo caps can't overhang in a heightfield.
-- Rivers builds at 4096 are slow: about 210–260 s for Scottish Glen, Wadi Canyon and River Gorge.
+**Known limits:** as before (device loss needs a restart; panel widths do not survive a restart; hoodoo caps cannot overhang; Rivers builds at 4096 take 210–260 s).
 
 ## Next, in order
 
-1. **The owner reviews round 5** on the review page and exports verdicts.
-2. **Round 6**, aimed at:
-   - the weakest five, with Seif and Erg first, since the owner rejected both;
-   - alpine meadow patches;
-   - variation between repeated shapes (hoodoos, buttes, delta channels).
-3. **Remake thumbnails and baselines** once the owner settles the look; then a soak and an app rebuild.
+1. **The owner reads the audit results page** and settles decisions 1–8.
+2. **The owner reviews round 6** when ready: say so and the review page is built from `.scratch/review-r6/`.
+3. **Round 7** from that review; then thumbnails and baselines, a soak and an app rebuild.
 
-Carried over, not started:
-- Re-baseline the AI benchmark (DeepSeek, then GLM when the Spark owner loads it).
-- Decide whether cooking should prefer DX12 over Vulkan on Windows.
-- Owner actions: install the .NET Framework 4.8 SDK; optionally update the Vulkan SDK.
+Carried over, not started: re-baseline the AI benchmark; DX12 or Vulkan for cooking on Windows; the .NET Framework 4.8 SDK.
 
 ## Blockers
 
@@ -124,7 +114,7 @@ None. Merging to `main` waits for the owner.
 
 ## References
 
-- Plans and history: [MVP-PLAN.md](MVP-PLAN.md), [CHANGES-2026-11-06.md](CHANGES-2026-11-06.md), [MORNING-2026-11-05.md](MORNING-2026-11-05.md)
+- Plans and history: [ROUND6-PLAN.md](ROUND6-PLAN.md), [MVP-PLAN.md](MVP-PLAN.md), [CHANGES-2026-11-06.md](CHANGES-2026-11-06.md)
 - Tracking: [SCORECARD.md](SCORECARD.md), [SOAK.md](SOAK.md), [SCENE-REBASELINE.md](SCENE-REBASELINE.md)
 - Setup: [WINDOWS.md](WINDOWS.md), [ENV.md](ENV.md)
 - Guides: [../guide/scenes.md](../guide/scenes.md), [../guide/teachers-guide.md](../guide/teachers-guide.md)
