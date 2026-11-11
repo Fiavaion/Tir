@@ -413,6 +413,20 @@ const POND_LAND_M: f32 = 2.0;
 const ISLE_M: f32 = 0.6;
 /// How far a bank's edge is ragged in or out (share of the half-width).
 const BANK_RAGGED: f32 = 0.3;
+/// Where a channel splits, its branches set off between its own heading and the line out from
+/// the apex by this share, so the tree fans out the way a delta's front grows instead of
+/// running on side by side (a comb).
+const FAN_PULL: f32 = 0.35;
+/// No branch heads further than this from the river's course into the sea (radians), so none
+/// turns back up the coast.
+const MAX_TURN: f32 = 1.35;
+/// Share of the outermost branches that silt up and end on the plain short of the front.
+const SILTED: f32 = 0.2;
+/// How far the front bulges out and in along its length (share of the delta's size).
+const FRONT_LOBES: f32 = 0.12;
+/// How much narrower the land along each channel is at the front than inland (share), so bays
+/// open between the mouths.
+const FRONT_NARROW: f32 = 0.5;
 
 pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
     let (w, hh) = (src.w as usize, src.h as usize);
@@ -476,13 +490,39 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         splay: 0,
     }];
     let reach = |q: P2| dist(q, apex);
+    // The front's distance from the apex in the direction of `q`: it bulges out and in along
+    // its length, so the coast is lobed, not an arc.
+    let front_r = |q: P2| {
+        let a = (q[1] - apex[1]).atan2(q[0] - apex[0]);
+        r_lobe * (1.0 + FRONT_LOBES * 2.0 * fbm(p.seed, 1250, [a * r_lobe, 0.0], 0.6 * r_lobe))
+    };
+    // Heading out from the apex at `q`.
+    let outward = |q: P2| {
+        let rel = [q[0] - apex[0], q[1] - apex[1]];
+        if rel[0].hypot(rel[1]) > 1.0 {
+            norm(rel)
+        } else {
+            dir
+        }
+    };
+    // `d` turned back to within MAX_TURN of the river's course into the sea.
+    let bounded = |d: P2| {
+        let a = (dir[0] * d[1] - dir[1] * d[0]).atan2(dir[0] * d[0] + dir[1] * d[1]);
+        rot(dir, a.clamp(-MAX_TURN, MAX_TURN))
+    };
     // Each segment's step between points (metres).
     let mut seg_ds: Vec<f32> = vec![];
     while let Some(b) = todo.pop() {
         let last = b.splay == 0 && b.level >= gens;
         let len = if last {
-            // Run out past the front into the sea.
-            (1.25 * r_lobe - reach(b.from)).max(0.3 * r_lobe)
+            // Run out a little past the front into the sea; here and there an outer branch
+            // silts up and ends on the plain instead.
+            let run = (1.08 * front_r(b.from) - reach(b.from)).max(3.0 * b.width);
+            if b.level >= 2 && hash_at(p.seed, 1260, b.from) < SILTED {
+                run * (0.35 + 0.35 * hash_at(p.seed, 1270, b.from))
+            } else {
+                run
+            }
         } else {
             b.len
         };
@@ -507,7 +547,8 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
             let wander =
                 1.0 + WIDTH_WANDER * 2.0 * fbm(p.seed, 900 + salt, [s / (3.0 * bw), track], 1.0);
             // Mouths flare where the channel meets the sea.
-            let flare = 1.0 + 0.5 * smoothstep(0.85 * r_lobe, 1.2 * r_lobe, reach(q));
+            let rf = front_r(q);
+            let flare = 1.0 + 0.5 * smoothstep(0.85 * rf, 1.2 * rf, reach(q));
             b.width * wander.max(0.4) * flare
         };
         let mut line = vec![b.from];
@@ -565,21 +606,29 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
             }
             continue;
         }
+        // The branches set off between this channel's heading and the line out from the apex,
+        // so the tree fans out across the lobe.
+        let out = outward(pos);
+        let base = norm([
+            b.dir[0] * (1.0 - FAN_PULL) + out[0] * FAN_PULL,
+            b.dir[1] * (1.0 - FAN_PULL) + out[1] * FAN_PULL,
+        ]);
         // Now and then a branch runs on unsplit.
         let split = b.level == 0 || hash_at(p.seed, 400 + b.level, pos) > 0.15;
         if split {
-            // Share of the water the left branch takes.
-            let share = 0.3 + 0.4 * hash_at(p.seed, 450 + b.level, pos);
+            // Share of the water the left branch takes: often uneven, one branch the main
+            // course and the other a smaller side channel.
+            let share = 0.22 + 0.56 * hash_at(p.seed, 450 + b.level, pos);
             for (sd, s, sh) in [(1.0f32, 500u32, share), (-1.0, 600, 1.0 - share)] {
                 todo.push(Branch {
                     from: pos,
-                    dir: rot(
-                        b.dir,
+                    dir: bounded(rot(
+                        base,
                         sd * half
-                            * 0.8f32.powi(b.level as i32)
+                            * 0.9f32.powi(b.level as i32)
                             * (2.0 * (1.0 - sh))
                             * jit(s + b.level),
-                    ),
+                    )),
                     // Irregular runs before the next split.
                     len: b.len * (0.45 + 0.6 * hash_at(p.seed, s + 7 + b.level, pos)),
                     width: b.width * 0.72 * (2.0 * sh).sqrt(),
@@ -590,7 +639,7 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         } else {
             todo.push(Branch {
                 from: pos,
-                dir: b.dir,
+                dir: bounded(base),
                 len: b.len * 0.8,
                 width: b.width * 0.9,
                 level: b.level + 1,
@@ -613,7 +662,9 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         let along = (q[0] - apex[0]) * dir[0] + (q[1] - apex[1]) * dir[1];
         // The fan: ahead of the apex, out to a little past the lobe's reach.
         let ahead = smoothstep(-0.25 * r_lobe, 0.05 * r_lobe, along);
-        let within = 1.0 - smoothstep(1.0 * r_lobe, 1.3 * r_lobe, r);
+        // The lobed front here.
+        let rf = front_r(q);
+        let within = 1.0 - smoothstep(1.0 * rf, 1.3 * rf, r);
         let fan = ahead * within;
         if fan <= 0.0 {
             continue;
@@ -627,19 +678,21 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         };
         let hw = (0.5 * wd).max(0.8 * mpp);
         let wobble = 0.25 * land_reach * fbm(p.seed, 700, q, 0.6 * land_reach);
-        // Land grows along the channels (levees and mouth bars), so the front is lobed.
+        // Land grows along the channels (levees and mouth bars), so the front is lobed. Towards
+        // the front it is only the channels' levees, so open bays reach in between the mouths.
+        let lr = land_reach * (1.0 - FRONT_NARROW * smoothstep(0.5 * rf, rf, r));
         let land = if d.is_finite() {
-            1.0 - smoothstep(0.45 * land_reach, land_reach, d + wobble)
+            1.0 - smoothstep(0.45 * lr, lr, d + wobble)
         } else {
             0.0
         }
         // The inner fan is all delta plain: open water there, cut off from the sea beside the
         // river, would be filled by the Sea in steps.
-        .max(1.0 - smoothstep(0.5 * r_lobe, 0.8 * r_lobe, r))
-            * (1.0 - smoothstep(0.9 * r_lobe, 1.15 * r_lobe, r));
+        .max(1.0 - smoothstep(0.45 * rf, 0.7 * rf, r))
+            * (1.0 - smoothstep(0.9 * rf, 1.15 * rf, r));
         let plain = sea + top * (1.0 - r / r_lobe).clamp(0.12, 1.0);
         // Off the land: a shallow front just below the sea, deepening offshore.
-        let front_z = sea - 0.6 - 3.0 * smoothstep(0.9 * r_lobe, 1.3 * r_lobe, r);
+        let front_z = sea - 0.6 - 3.0 * smoothstep(0.9 * rf, 1.3 * rf, r);
         // The plain falls gently to its nearest channel (as a backswamp drains to the levees'
         // gaps), so water on the lobe runs a short way into a channel the sea floods instead
         // of gathering into a river across the plain.

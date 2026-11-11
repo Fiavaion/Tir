@@ -17,8 +17,8 @@ landscape_size = 2017
 
 [view]
 yaw = 120.0
-pitch = 20.0
-distance = 0.85
+pitch = 15.0
+distance = 0.68
 sun_altitude = 20.0
 sun_azimuth = 180.0
 haze = 1.0

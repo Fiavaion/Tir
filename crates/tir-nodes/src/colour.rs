@@ -1046,6 +1046,75 @@ mod tests {
     }
 
     #[test]
+    fn a_beds_mask_paints_pale_and_dark_bands_across_bare_rock_and_leaves_the_layers() {
+        // A 58° sandstone wall in 0.5 m cells; the Beds mask (a Strata Layer output)
+        // alternates every 16 rows between a pale bed and a deep orange one.
+        let n = 128usize;
+        let wall_of = |size: f32, rise: f32| {
+            tir_core::Field::from_fn(
+                n as u32,
+                n as u32,
+                tir_core::Extent::square(size),
+                move |_, y| y as f32 * rise,
+            )
+        };
+        let wall = wall_of(64.0, 0.8);
+        let e = wall.extent;
+        let beds = tir_core::Field::from_fn(n as u32, n as u32, e, |_, y| {
+            if (y / 16) % 2 == 0 { 0.1 } else { 0.9 }
+        });
+        let mut p = SurfaceColour.schema().default_params();
+        p.insert("biome".into(), en("red_desert"));
+        p.insert("rock".into(), en("sandstone"));
+        let plain = model_for_node(&wall, &p, [None; SURFACE_MASKS]);
+        let mut banded = model_for_node(&wall, &p, [None; SURFACE_MASKS]);
+        banded.beds = Some(&beds);
+        let (c0, c1) = (colour_of(&plain), colour_of(&banded));
+        // Mean luma and blue share of the rows inside each kind of bed (away from the edges).
+        let rows = |c: &ColourField, pale: bool| {
+            let (mut l, mut b, mut k) = (0.0f32, 0.0f32, 0.0f32);
+            for y in 20..108usize {
+                if ((y / 16) % 2 == 0) != pale || y % 16 < 2 || y % 16 > 13 {
+                    continue;
+                }
+                for x in 20..108usize {
+                    let v = c.data[y * n + x];
+                    l += luma(v);
+                    b += v[2] / (v[0] + v[1] + v[2]).max(1e-4);
+                    k += 1.0;
+                }
+            }
+            (l / k, b / k)
+        };
+        let ((pale_l, pale_b), (dark_l, dark_b)) = (rows(&c1, true), rows(&c1, false));
+        assert!(
+            pale_l > dark_l * 1.25,
+            "pale beds {pale_l}, others {dark_l}"
+        );
+        assert!(
+            pale_b > dark_b,
+            "pale beds bluer (whiter) {pale_b} than orange {dark_b}"
+        );
+        // Without the mask the two kinds of row look alike.
+        let ((a, _), (b, _)) = (rows(&c0, true), rows(&c0, false));
+        assert!((a / b - 1.0).abs() < 0.1, "unbanded rows {a} and {b}");
+        // It changes colour only, not the paint layers.
+        assert_eq!(layers_of(&plain), layers_of(&banded));
+        // Where one cell spans several metres of the wall's height, a cell's one bed would be
+        // drawn down the face as a streak: the beds fade out there.
+        let coarse = wall_of(400.0, 5.4);
+        let beds = tir_core::Field {
+            extent: coarse.extent,
+            ..beds
+        };
+        let mut banded = model_for_node(&coarse, &p, [None; SURFACE_MASKS]);
+        banded.beds = Some(&beds);
+        let c = colour_of(&banded);
+        let ((a, _), (b, _)) = (rows(&c, true), rows(&c, false));
+        assert!((a / b - 1.0).abs() < 0.1, "coarse wall rows {a} and {b}");
+    }
+
+    #[test]
     fn rock_beds_fade_where_one_cell_spans_more_height_than_a_bed() {
         // 3.125 m cells. On gentle ground the beds change from one cell to the next; on a wall
         // where one cell spans about 18 m of height they would be sampled at random (and drawn
@@ -2000,6 +2069,10 @@ pub const SURFACE_LAYERS: [&str; 7] =
 const GRASS_SRGB: [f32; 3] = [0.22, 0.36, 0.12];
 const ROCK_SRGB: [f32; 3] = [0.34, 0.31, 0.28];
 const SNOW_SRGB: [f32; 3] = [0.85, 0.87, 0.92];
+/// The pale beds a Beds mask paints into layered rock: white limestone and pale clay.
+const BED_PALE_SRGB: [f32; 3] = [0.90, 0.82, 0.70];
+/// Height one cell may span (metres) before the Beds mask's colours fade on a steep face.
+const BED_CELL_RISE_M: f32 = 1.0;
 /// Bare glacier ice: a pale blue.
 const ICE_SRGB: [f32; 3] = [0.66, 0.78, 0.90];
 /// Spacing of crevasses across a steepening glacier (m).
@@ -2233,6 +2306,8 @@ struct SurfaceModel<'a> {
     /// How strongly rock shows beds (1 sedimentary and flow rock, 0 granite and other
     /// crystalline rock).
     bedding: f32,
+    /// A Strata node's Layer mask: each bed its own colour on bare rock and scree.
+    beds: Option<&'a tir_core::Field>,
 }
 
 impl<'a> SurfaceModel<'a> {
@@ -2441,7 +2516,41 @@ impl<'a> SurfaceModel<'a> {
                     _ => 0.0,
                 },
             },
+            beds: None,
         }
+    }
+
+    /// `c` (a bare rock or scree colour) as the bed at world point `p` colours it, by the
+    /// Beds mask: white limestone and pale clay, the rock's own colour, pink and deep orange
+    /// iron-stained beds, so the beds read as bands across every exposed slope. `c` unchanged
+    /// with no Beds mask. On a face so steep that one cell spans more height than a thin bed
+    /// (`slope` in radians) the beds fade out: a cell's one bed would be drawn down the whole
+    /// face as a vertical streak (the viewport draws bedding on such faces per pixel).
+    fn bed_tint(&self, c: [f32; 3], p: [f32; 2], slope: f32, strength: f32) -> [f32; 3] {
+        let Some(m) = self.beds else { return c };
+        let step = slope.min(1.55).tan() * self.mpp;
+        let strength = strength * (1.0 - smoothstep(BED_CELL_RISE_M, 3.0 * BED_CELL_RISE_M, step));
+        let v = m.sample_world(p[0], p[1]).clamp(0.0, 1.0);
+        let l = lum3(c);
+        let target = if v < 0.22 {
+            // Pale beds keep a little of the rock's tint.
+            mix3(lin(BED_PALE_SRGB), c, 0.25)
+        } else if v < 0.55 {
+            // Most beds: the rock's colour, a little paler.
+            mix3(c, lin(BED_PALE_SRGB), 0.2)
+        } else if v < 0.8 {
+            [c[0] * 1.1, c[1] * 0.9, c[2] * 0.92]
+        } else {
+            [c[0] * 1.12, c[1] * 0.8, c[2] * 0.62]
+        };
+        // Keep the brightness the light and the rock's own pattern gave the colour, except
+        // for the pale beds, which are lighter.
+        let target = if v < 0.55 {
+            target
+        } else {
+            scale3(target, l / lum3(target).max(1e-4))
+        };
+        mix3(c, target, strength.clamp(0.0, 1.0))
     }
 
     /// Downhill-facing gradient at a pixel (rise per metre along x and y).
@@ -2825,7 +2934,7 @@ impl<'a> SurfaceModel<'a> {
                 * (1.0 - 0.7 * fresh);
             c = mix3(c, lin(MOSS_SRGB), moss * 0.55 * v.min(1.0));
         }
-        c
+        self.bed_tint(c, p, slope, 0.8)
     }
 
     /// Scree and talus: a little lighter and greyer than the rock it falls from, lighter again
@@ -2839,6 +2948,8 @@ impl<'a> SurfaceModel<'a> {
         let c = mix3(c, [l, l, l], 0.2);
         let foot = smoothstep(0.0, 10.0, hollow);
         let speck = crate::noise::gradient(p[0] / 4.5, p[1] / 4.5, self.seed ^ 0x5c1);
+        // Scree mostly lies where it fell, so the beds still show through it, more faintly.
+        let c = self.bed_tint(c, p, 0.0, 0.5);
         scale3(c, 1.0 + 0.1 * foot + 0.14 * speck * v)
     }
 
@@ -3931,6 +4042,7 @@ node!(
     .input(PinSchema::optional("sand", DataKind::Mask))
     .input(PinSchema::optional("pan", DataKind::Mask))
     .input(PinSchema::optional("ice", DataKind::Mask))
+    .input(PinSchema::optional("beds", DataKind::Mask))
     .output(PinSchema::new("colour", DataKind::Colour))
     .migrate(migrate_surface_colour)
     .param(ParamSchema::enumeration(
@@ -4048,7 +4160,10 @@ node!(
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         let masks = [1, 2, 3, 4, 5, 6].map(|i| opt_field(inputs, i).map(|f| &**f));
-        let c = colour_of(&model_for_node(src, p, masks));
+        let mut model = model_for_node(src, p, masks);
+        // A Strata node's Layer mask: each bed its own colour (it changes no paint layer).
+        model.beds = opt_field(inputs, 7).map(|f| &**f);
+        let c = colour_of(&model);
         Ok(vec![Value::Colour(Arc::new(c))])
     }
 );

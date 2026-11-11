@@ -40,7 +40,7 @@
    "clamp",
    {
     "min": 180,
-    "max": 470
+    "max": 590
    }
   ],
   "strata": [
@@ -83,8 +83,8 @@
     "spacing": 12,
     "height": 36,
     "caprock": 3,
-    "taper": 0.45,
-    "fins": 0.5,
+    "taper": 0.3,
+    "fins": 0.75,
     "direction": 0,
     "min_slope": 16,
     "seed": 7
@@ -113,6 +113,16 @@
     "variation": 1.0,
     "rock": "sandstone",
     "pan_cover": "clay"
+   }
+  ],
+  "beds": [
+   "strata",
+   {
+    "thickness": 5,
+    "variation": 0.6,
+    "contrast": 1.0,
+    "roughness": 0.1,
+    "seed": 11
    }
   ]
  },
@@ -200,6 +210,18 @@
    1,
    "colour",
    2
+  ],
+  [
+   "detail",
+   0,
+   "beds",
+   0
+  ],
+  [
+   "beds",
+   1,
+   "colour",
+   7
   ]
  ],
  "promoted": [
