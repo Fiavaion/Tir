@@ -1,4 +1,4 @@
-next_id = 22
+next_id = 25
 output = 15
 
 [[nodes]]
@@ -313,17 +313,39 @@ axis = 120
 
 [[nodes]]
 id = 20
-type = "island_falloff"
+type = "plane"
 pos = [1600.0, 320.0]
+
+[nodes.params]
+height = -40
+
+[[nodes]]
+id = 21
+type = "island_falloff"
+pos = [1600.0, 540.0]
+
+[nodes.params]
+radius = 3500
+falloff = 900
+
+[[nodes]]
+id = 22
+type = "layer_with_mask"
+pos = [1860.0, 100.0]
+
+[[nodes]]
+id = 23
+type = "island_falloff"
+pos = [1860.0, 320.0]
 
 [nodes.params]
 radius = 900
 falloff = 1300
 
 [[nodes]]
-id = 21
+id = 24
 type = "blur"
-pos = [1600.0, 540.0]
+pos = [1860.0, 540.0]
 
 [nodes.params]
 radius = 1200
@@ -370,7 +392,31 @@ pin = 1
 
 [[wires]]
 [wires.from]
+node = 20
+pin = 0
+[wires.to]
+node = 22
+pin = 0
+
+[[wires]]
+[wires.from]
 node = 8
+pin = 0
+[wires.to]
+node = 22
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 21
+pin = 0
+[wires.to]
+node = 22
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 22
 pin = 0
 [wires.to]
 node = 9
@@ -469,20 +515,20 @@ pin = 0
 node = 4
 pin = 0
 [wires.to]
-node = 21
+node = 24
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 20
+node = 23
 pin = 0
 [wires.to]
-node = 21
+node = 24
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 21
+node = 24
 pin = 0
 [wires.to]
 node = 6
@@ -494,14 +540,6 @@ node = 14
 pin = 0
 [wires.to]
 node = 18
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 19
-pin = 0
-[wires.to]
-node = 15
 pin = 0
 
 [[wires]]
@@ -526,4 +564,12 @@ node = 15
 pin = 0
 [wires.to]
 node = 17
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 19
+pin = 0
+[wires.to]
+node = 15
 pin = 0

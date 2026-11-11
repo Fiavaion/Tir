@@ -509,7 +509,8 @@ impl HoodooCfg {
         }
         let u = self.row_offset(j) + (i as f32 + 0.5 + (r(2) - 0.5) * 0.4) * self.su;
         let v = (j as f32 + 0.5 + (r(3) - 0.5) * 0.3) * self.sv;
-        let rad = self.su * (0.18 + 0.12 * r(4));
+        // Most pillars slender, a few broad ones (castles left by a wider cap).
+        let rad = self.su * (0.15 + 0.27 * r(4) * r(4));
         // Back from the bent rows to the ground (near enough: the bend is gentle).
         let (wu, wv) = self.bend(u, v);
         let (gu, gv) = (u - wu, v - wv);
@@ -583,8 +584,9 @@ impl HoodooCfg {
                     let t = (((u - p.u) * bu + (v - p.v) * bv) / len2).clamp(0.0, 1.0);
                     let d = ((u - p.u - bu * t).powi(2) + (v - p.v - bv * t).powi(2)).sqrt();
                     let rw = 0.7 * p.r.min(q.r);
-                    let notch = self.cap * 1.5
-                        + 0.25 * self.depth * rnd(i0 - 2 + k as i32, j, self.seed, 6);
+                    // Fins stand nearly as tall as their pillars: walls notched between them.
+                    let notch =
+                        self.cap + 0.15 * self.depth * rnd(i0 - 2 + k as i32, j, self.seed, 6);
                     let top = p.top + (q.top - p.top) * t - notch;
                     best = best.max(top - self.depth_at(d, rw, 0.0));
                 }

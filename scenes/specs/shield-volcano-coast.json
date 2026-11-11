@@ -4,9 +4,9 @@
  "extent": 9000,
  "output": "streams",
  "camera": {
-  "pitch": 20,
+  "pitch": 15,
   "yaw": 120,
-  "distance": 0.85
+  "distance": 0.68
  },
  "sun": {
   "altitude": 20,
@@ -609,6 +609,23 @@
     "axis": 120
    }
   ],
+  "open_sea": [
+   "plane",
+   {
+    "height": -40
+   }
+  ],
+  "coast_fade": [
+   "island_falloff",
+   {
+    "radius": 3500,
+    "falloff": 900
+   }
+  ],
+  "offshore": [
+   "layer_with_mask",
+   {}
+  ],
   "summit_fade": [
    "island_falloff",
    {
@@ -655,7 +672,25 @@
    1
   ],
   [
+   "open_sea",
+   0,
+   "offshore",
+   0
+  ],
+  [
    "sum3",
+   0,
+   "offshore",
+   1
+  ],
+  [
+   "coast_fade",
+   0,
+   "offshore",
+   2
+  ],
+  [
+   "offshore",
    0,
    "warp",
    0
@@ -751,12 +786,6 @@
    0
   ],
   [
-   "pit",
-   0,
-   "streams",
-   0
-  ],
-  [
    "caldera",
    0,
    "pit",
@@ -772,6 +801,12 @@
    "streams",
    0,
    "colour",
+   0
+  ],
+  [
+   "pit",
+   0,
+   "streams",
    0
   ]
  ],

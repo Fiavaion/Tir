@@ -5,17 +5,17 @@
  "output": "rivers",
  "camera": {
   "pitch": 28,
-  "yaw": 180,
-  "distance": 0.85
+  "yaw": 168,
+  "distance": 0.78
  },
  "water": {
   "colour": [
-   0.29,
-   0.3,
+   0.24,
+   0.28,
    0.24
   ],
-  "clarity": 1,
-  "surf": 0.2
+  "clarity": 1.5,
+  "surf": 0.05
  },
  "nodes": {
   "tilt": [
@@ -56,7 +56,7 @@
    {
     "min_area": 1,
     "start_width": 3,
-    "mouth_width": 80,
+    "mouth_width": 150,
     "depth": 5,
     "valley": 0.8,
     "fill": 0.95
@@ -73,19 +73,19 @@
   "colour": [
    "surface_colour",
    {
-    "biome": "temperate",
+    "biome": "wetland",
     "snow": false,
     "variation": 1.4,
     "sea": true,
-    "sea_level": 3,
-    "beach_width": 6,
+    "sea_level": 1.2,
+    "beach_width": 0,
     "fields": false
    }
   ],
   "lower": [
    "plane",
    {
-    "height": -38
+    "height": -50
    }
   ],
   "lowered": [
@@ -98,12 +98,12 @@
    "delta",
    {
     "lobe": 2800,
-    "spacing": 230,
+    "spacing": 600,
     "sea_level": 3,
     "split_angle": 45,
-    "width": 110,
+    "width": 180,
     "depth": 5,
-    "top": 1.0,
+    "top": 2.5,
     "min_area": 2
    }
   ]
