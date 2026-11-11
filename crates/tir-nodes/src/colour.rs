@@ -3516,21 +3516,26 @@ impl<'a> SurfaceModel<'a> {
         if let Some(m) = self.ice {
             self.paint_ice(m.get(x, y).clamp(0.0, 1.0), p, grad, b);
         }
-        // Bare sand where the caller says so (dune crests, blowouts), whatever the biome. Slip
-        // faces are darker and redder, the hollows between dunes duller and browner, and
-        // crests and windward backs a little lighter and yellower; broad patches of the field
-        // vary a little in tone too.
+        // Bare sand where the caller says so (dune crests, blowouts), whatever the biome. A
+        // field of dunes is one sand. Desert sand is far less saturated than the iron-stained
+        // grains look in hand (a sand sea seen from the air or across the dunes is tan to
+        // salmon, not orange): the light and the slopes make the pattern, not the paint.
+        // Slip faces are a little darker where fresh avalanches roughen them, crests and
+        // windward backs a little paler where the wind sorts the finest sand, and the
+        // hollows between dunes greyer where silt and salt crust the floor.
         if let Some(m) = self.bare_sand {
             let s = m.get(x, y).clamp(0.0, 1.0);
+            let dull = |c: [f32; 3]| mix3(c, [lum3(c); 3], if pal.arid { 0.35 } else { 0.0 });
             let slip = smoothstep(0.35, 0.6, slope);
             let trough = smoothstep(1.0, 10.0, hollow) * (1.0 - slip);
             let crest = smoothstep(1.0, 8.0, -hollow) * (1.0 - slip);
-            let sand = mix3(pal.sand, pal.sand_crest, crest * 0.6);
-            let sand = mix3(sand, pal.sand_trough, trough * 0.45);
-            let sand = mix3(sand, pal.sand_shade, slip * 0.4);
+            let sand = mix3(dull(pal.sand), dull(pal.sand_crest), crest * 0.25);
+            let floor = mix3(dull(pal.sand_trough), [lum3(pal.sand); 3], 0.5);
+            let sand = mix3(sand, floor, trough * 0.3);
+            let sand = mix3(sand, dull(pal.sand_shade), slip * 0.2);
             let broad =
                 crate::noise::gradient(p[0] / 1500.0, p[1] / 1500.0, seed ^ 0x5a) * 0.5 + 0.5;
-            let tone = 0.95 + 0.1 * n1 + (broad - 0.5) * 0.12 * v1;
+            let tone = 0.97 + 0.06 * n1 + (broad - 0.5) * 0.08 * v1;
             b.mix(SAND, scale3(sand, tone), s);
         }
         // Pans (clay, salt or gravel) where the caller marks them, over sand and ground. A

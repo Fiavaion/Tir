@@ -19,14 +19,14 @@
     "form": "linear",
     "seed": 4,
     "variation": 0.9,
-    "small_height": 10,
-    "small_spacing": 280
+    "small_height": 15,
+    "small_spacing": 140
    }
   ],
   "net": [
    "fractal_noise",
    {
-    "height": 4,
+    "height": 1.5,
     "octaves": 3,
     "scale": 350,
     "seed": 9
@@ -65,8 +65,8 @@
    "fractal_noise",
    {
     "height": 1.6,
-    "octaves": 4,
-    "scale": 400,
+    "octaves": 2,
+    "scale": 1800,
     "seed": 17
    }
   ],
@@ -83,7 +83,7 @@
   "gravel": [
    "layer_with_mask",
    {
-    "strength": 0.9
+    "strength": 0.8
    }
   ],
   "allSand": [

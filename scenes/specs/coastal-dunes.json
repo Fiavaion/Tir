@@ -129,12 +129,20 @@
     "wavelength": 420,
     "height": 12,
     "direction": 90,
-    "wind_spread": 75,
+    "wind_spread": 30,
     "form": "transverse",
     "seed": 8,
     "variation": 1.0,
-    "supply": 0,
-    "small_height": 3.0
+    "supply": 5.0,
+    "small_height": 0
+   }
+  ],
+  "dunesBare": [
+   "height_select",
+   {
+    "min": 0.4,
+    "max": 1000,
+    "softness": 0.8
    }
   ],
   "inland": [
@@ -215,23 +223,6 @@
    "normalize",
    {}
   ],
-  "mottle": [
-   "fractal_noise",
-   {
-    "scale": 70,
-    "height": 1,
-    "octaves": 4,
-    "seed": 41
-   }
-  ],
-  "mottled": [
-   "height_select",
-   {
-    "min": 0.55,
-    "max": 10,
-    "softness": 0.15
-   }
-  ],
   "slacks": [
    "curvature",
    {
@@ -264,25 +255,6 @@
    "blend",
    {
     "mode": "add"
-   }
-  ],
-  "crests2": [
-   "dunes",
-   {
-    "wavelength": 190,
-    "height": 6,
-    "direction": 65,
-    "wind_spread": 60,
-    "form": "transverse",
-    "seed": 29,
-    "variation": 1.0,
-    "small_height": 0
-   }
-  ],
-  "crestsAll": [
-   "blend",
-   {
-    "mode": "max"
    }
   ],
   "swell": [
@@ -324,37 +296,6 @@
    {
     "mode": "add"
    }
-  ],
-  "isleNoise": [
-   "fractal_noise",
-   {
-    "scale": 220,
-    "height": 1,
-    "octaves": 4,
-    "seed": 81
-   }
-  ],
-  "isles": [
-   "height_select",
-   {
-    "min": 0.68,
-    "max": 10,
-    "softness": 0.04
-   }
-  ],
-  "sheet": [
-   "layer_with_mask",
-   {}
-  ],
-  "sheetSand": [
-   "blend",
-   {
-    "mode": "max"
-   }
-  ],
-  "sheetBare": [
-   "layer_with_mask",
-   {}
   ],
   "blowNoise": [
    "fractal_noise",
@@ -551,12 +492,6 @@
    0
   ],
   [
-   "crestsAll",
-   0,
-   "sum",
-   1
-  ],
-  [
    "sum",
    0,
    "sum2",
@@ -611,18 +546,6 @@
    1
   ],
   [
-   "crests",
-   1,
-   "crestBare",
-   2
-  ],
-  [
-   "sheetBare",
-   0,
-   "bare2",
-   1
-  ],
-  [
    "hollowed",
    0,
    "slacks",
@@ -639,18 +562,6 @@
    0,
    "colour",
    1
-  ],
-  [
-   "mottle",
-   0,
-   "mottled",
-   0
-  ],
-  [
-   "mottled",
-   0,
-   "colour",
-   3
   ],
   [
    "bareMask",
@@ -668,24 +579,6 @@
    "areaNoise",
    0,
    "areaField",
-   1
-  ],
-  [
-   "belt",
-   0,
-   "crests2",
-   0
-  ],
-  [
-   "crests",
-   0,
-   "crestsAll",
-   0
-  ],
-  [
-   "crests2",
-   0,
-   "crestsAll",
    1
   ],
   [
@@ -735,60 +628,6 @@
    0,
    "inlandField",
    1
-  ],
-  [
-   "zero",
-   0,
-   "sheet",
-   0
-  ],
-  [
-   "one",
-   0,
-   "sheet",
-   1
-  ],
-  [
-   "belt",
-   0,
-   "sheet",
-   2
-  ],
-  [
-   "sheet",
-   0,
-   "sheetSand",
-   0
-  ],
-  [
-   "crestBare",
-   0,
-   "sheetSand",
-   1
-  ],
-  [
-   "sheetSand",
-   0,
-   "sheetBare",
-   0
-  ],
-  [
-   "zero",
-   0,
-   "sheetBare",
-   1
-  ],
-  [
-   "isleNoise",
-   0,
-   "isles",
-   0
-  ],
-  [
-   "isles",
-   0,
-   "sheetBare",
-   2
   ],
   [
    "ground",
@@ -903,6 +742,30 @@
    0,
    "bareMask",
    0
+  ],
+  [
+   "crests",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "crests",
+   0,
+   "dunesBare",
+   0
+  ],
+  [
+   "dunesBare",
+   0,
+   "crestBare",
+   2
+  ],
+  [
+   "crestBare",
+   0,
+   "bare2",
+   1
   ]
  ],
  "promoted": [

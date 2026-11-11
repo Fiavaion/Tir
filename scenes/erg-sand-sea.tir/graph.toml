@@ -8,15 +8,15 @@ pos = [40.0, 100.0]
 
 [nodes.params]
 wavelength = 1300
-height = 80
+height = 120
 direction = 60
 wind_spread = 40
 form = "transverse"
 seed = 2
-variation = 0.8
-supply = 20
-small_height = 20
-small_spacing = 320
+variation = 0.5
+supply = 36
+small_height = 0
+small_spacing = 260
 
 [[nodes]]
 id = 2
@@ -96,7 +96,7 @@ type = "layer_with_mask"
 pos = [820.0, 100.0]
 
 [nodes.params]
-strength = 0.9
+strength = 0.35
 
 [[nodes]]
 id = 11

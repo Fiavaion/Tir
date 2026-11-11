@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A vast sand sea: big crescentic dunes over a kilometre apart, their sinuous crests forking and ending, with small dunes climbing their windward backs. No rock, no water."
+description = "A vast sand sea: big crescentic dunes most of a kilometre apart, grown by the wind, their sinuous crests forking, ending and joining over troughs of thinner sand. No rock, no water."
 grade = "scene"
 
 [extent]
