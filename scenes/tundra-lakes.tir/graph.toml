@@ -1,5 +1,5 @@
-next_id = 6
-output = 3
+next_id = 9
+output = 8
 
 [[nodes]]
 id = 1
@@ -19,7 +19,7 @@ pos = [40.0, 320.0]
 
 [nodes.params]
 low = 10
-high = 12.5
+high = 11
 curve = 1.0
 
 [[nodes]]
@@ -37,6 +37,9 @@ elongation = 0.5
 direction = 25
 drained = 0.2
 seed = 3
+shelf = 45
+shelf_depth = 1.4
+clustering = 0.75
 
 [[nodes]]
 id = 4
@@ -44,7 +47,7 @@ type = "sea"
 pos = [360.0, 100.0]
 
 [nodes.params]
-level = 9.0
+level = 9.9
 shore = 0.5
 hollows = true
 
@@ -58,7 +61,38 @@ biome = "tundra"
 snow = false
 variation = 0.8
 sea = false
-sea_level = 9.0
+sea_level = 9.9
+
+[[nodes]]
+id = 6
+type = "slope_ramp"
+pos = [360.0, 540.0]
+
+[nodes.params]
+rise = 0.8
+angle = 200
+
+[[nodes]]
+id = 7
+type = "blend"
+pos = [680.0, 100.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 8
+type = "rivers"
+pos = [680.0, 320.0]
+
+[nodes.params]
+min_area = 0.3
+start_width = 3
+mouth_width = 10
+depth = 1.0
+valley = 0.0
+fill = 0.9
+lake_depth = 0
 
 [[wires]]
 [wires.from]
@@ -73,6 +107,22 @@ pin = 0
 node = 2
 pin = 0
 [wires.to]
+node = 7
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 0
+[wires.to]
+node = 7
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
 node = 3
 pin = 0
 
@@ -81,12 +131,28 @@ pin = 0
 node = 3
 pin = 0
 [wires.to]
+node = 8
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
 node = 4
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 3
+node = 8
+pin = 1
+[wires.to]
+node = 4
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 8
 pin = 0
 [wires.to]
 node = 5

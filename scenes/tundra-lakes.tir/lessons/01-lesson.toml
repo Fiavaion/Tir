@@ -15,7 +15,7 @@ explain = "Under the tundra the ground is frozen all year round (permafrost), so
 op = "set_param"
 node = 4
 name = "level"
-old = 9.0
+old = 9.9
 new = 10.0
 
 [[steps]]

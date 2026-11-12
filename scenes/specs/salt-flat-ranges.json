@@ -4,9 +4,9 @@
  "extent": 12000,
  "output": "pan",
  "camera": {
-  "pitch": 30,
-  "yaw": 60,
-  "distance": 0.95
+  "pitch": 22,
+  "yaw": 65,
+  "distance": 0.62
  },
  "sun": {
   "altitude": 18,
@@ -17,18 +17,18 @@
   "r1": [
    "ridge_line",
    {
-    "height": 1400,
-    "width": 2600,
-    "angle": 95,
-    "offset": -36
+    "height": 1700,
+    "width": 2000,
+    "angle": 98,
+    "offset": -34
    }
   ],
   "r2": [
    "ridge_line",
    {
-    "height": 1200,
-    "width": 2400,
-    "angle": 85,
+    "height": 700,
+    "width": 3600,
+    "angle": 80,
     "offset": 36
    }
   ],
@@ -121,9 +121,9 @@
   "fans": [
    "alluvial_fans",
    {
-    "height": 100,
+    "height": 160,
     "slope": 4.5,
-    "channel": 0.5,
+    "channel": 0.9,
     "concavity": 0.5
    }
   ],

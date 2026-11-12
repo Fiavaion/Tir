@@ -116,7 +116,10 @@ pos = [1000.0, 320.0]
 [nodes.params]
 biome = "tropical"
 snow = false
-variation = 1.0
+variation = 1.4
+crown_size = 38
+pattern = 0.8
+conifer = 0.3
 
 [[nodes]]
 id = 12
@@ -214,14 +217,6 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 9
-pin = 0
-[wires.to]
-node = 13
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 13
 pin = 0
 [wires.to]
@@ -274,4 +269,12 @@ node = 7
 pin = 0
 [wires.to]
 node = 12
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 13
 pin = 0

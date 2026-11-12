@@ -94,7 +94,7 @@
   "sea": [
    "sea",
    {
-    "level": 2,
+    "level": -4,
     "shore": 3
    }
   ],
@@ -105,19 +105,29 @@
     "snow": false,
     "variation": 1.3,
     "sea": true,
-    "sea_level": 2,
+    "sea_level": -4,
     "beach_width": 30,
     "forest": 2.0,
-    "fields": true
+    "fields": true,
+    "pattern": 0.9
    }
   ],
   "creeks": [
    "tidal_creeks",
    {
-    "range": 6,
+    "range": 7,
     "density": 10,
-    "sea_level": 2,
+    "sea_level": -4,
     "seed": 2
+   }
+  ],
+  "bend": [
+   "warp",
+   {
+    "strength": 110,
+    "scale": 300,
+    "octaves": 3,
+    "seed": 5
    }
   ]
  },
@@ -165,12 +175,6 @@
    0
   ],
   [
-   "creeks",
-   0,
-   "rivers",
-   0
-  ],
-  [
    "rivers",
    0,
    "sea",
@@ -198,6 +202,24 @@
    "erosion",
    3,
    "colour",
+   2
+  ],
+  [
+   "creeks",
+   0,
+   "bend",
+   0
+  ],
+  [
+   "bend",
+   0,
+   "rivers",
+   0
+  ],
+  [
+   "creeks",
+   2,
+   "bend",
    2
   ]
  ],
