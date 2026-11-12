@@ -76,15 +76,29 @@ pub struct EngineStats {
     /// Per-node cook time for the last request, in cook order.
     pub timings: Vec<(NodeId, Duration)>,
     /// What nodes warned while cooking (see `CancelToken::warn`), per node, in cook order.
-    /// A node answered from the cache reports the warnings it had when it was cooked.
+    /// A node answered from the cache reports the warnings it had when it was cooked, and so
+    /// does a node the cook did not visit because a result made from it was in the cache.
     pub warnings: Vec<(NodeId, Vec<String>)>,
 }
+
+/// What nodes said while a result was made, by cache key, each key once.
+type Said = Vec<(u64, Vec<String>)>;
 
 struct CacheEntry {
     values: Vec<Value>,
     warnings: Vec<String>,
+    /// What the nodes this result was made from said. A cook that stops at this result never
+    /// visits them, and their own entries may be gone, so the result carries it.
+    upstream: Arc<Said>,
     bytes: usize,
     last_used: u64,
+}
+
+/// A result taken from the cache.
+struct Hit {
+    values: Vec<Value>,
+    warnings: Vec<String>,
+    upstream: Arc<Said>,
 }
 
 #[derive(Default)]
@@ -95,12 +109,16 @@ struct Cache {
 }
 
 impl Cache {
-    fn get(&mut self, key: u64) -> Option<(Vec<Value>, Vec<String>)> {
+    fn get(&mut self, key: u64) -> Option<Hit> {
         self.tick += 1;
         let tick = self.tick;
         self.entries.get_mut(&key).map(|e| {
             e.last_used = tick;
-            (e.values.clone(), e.warnings.clone())
+            Hit {
+                values: e.values.clone(),
+                warnings: e.warnings.clone(),
+                upstream: e.upstream.clone(),
+            }
         })
     }
     /// Insert, then evict the least recently used entries while over `budget`, never `key` or
@@ -110,6 +128,7 @@ impl Cache {
         key: u64,
         values: Vec<Value>,
         warnings: Vec<String>,
+        upstream: Arc<Said>,
         budget: usize,
         pinned: &HashSet<u64>,
     ) {
@@ -121,6 +140,7 @@ impl Cache {
             CacheEntry {
                 values,
                 warnings,
+                upstream,
                 bytes,
                 last_used: self.tick,
             },
@@ -544,7 +564,7 @@ impl Engine {
     }
 
     /// Cook `node` at `target`, returning all of its outputs. Only nodes whose keys are not
-    /// cached are evaluated.
+    /// cached are evaluated, and none behind a result that is cached.
     pub fn cook(
         &self,
         graph: &Graph,
@@ -592,41 +612,69 @@ impl Engine {
         let ins = graph.inputs_by_node();
         let order = scope.order(nodes, &ins);
         let keys = self.scope_keys(scope, &ins, &order, target, project_dir);
+        // What this cook visits: walk back from the nodes asked for and stop at a result the
+        // cache has, or at a held frozen node. A node behind a cached result is not visited,
+        // so it does not cook again because its own result has left the cache. The hits are
+        // taken now: none can be evicted between this walk and the cook that reads it.
+        let mut hits: HashMap<NodeId, Hit> = HashMap::new();
+        let mut visit: HashSet<NodeId> = HashSet::new();
+        {
+            let mut cache = lock(&self.cache);
+            let mut stack = nodes.to_vec();
+            while let Some(id) = stack.pop() {
+                if !visit.insert(id) {
+                    continue;
+                }
+                if let Some(hit) = keys.get(&id).and_then(|k| cache.get(*k)) {
+                    hits.insert(id, hit);
+                } else if scope.hold(id).is_none() {
+                    stack.extend(inputs(&ins, id).iter().map(|w| w.from.node));
+                }
+            }
+        }
+        // What the nodes behind those results said when the results were made.
+        let mut behind: HashMap<u64, Vec<String>> = HashMap::new();
+        for (k, w) in hits.values().flat_map(|h| h.upstream.iter()) {
+            behind.entry(*k).or_insert_with(|| w.clone());
+        }
+        let visited = order.iter().filter(|id| visit.contains(id)).count();
         let already = if counted { nodes.len() } else { 0 };
-        cancel.add_total(order.len().saturating_sub(already));
+        cancel.add_total(visited.saturating_sub(already));
         let mut stats = EngineStats::default();
         let mut results: HashMap<NodeId, Vec<Value>> = HashMap::new();
         // Readers left per node: an output is dropped once every node that reads it has
         // cooked, so a full-size build holds only the live frontier, not the whole graph.
-        // A held frozen node reads nothing here.
+        // Only a node that cooks here reads its inputs.
         let mut readers: HashMap<NodeId, usize> = HashMap::new();
         for &id in &order {
-            if scope.hold(id).is_some() {
+            if !visit.contains(&id) || hits.contains_key(&id) || scope.hold(id).is_some() {
                 continue;
             }
             for w in inputs(&ins, id) {
                 *readers.entry(w.from.node).or_default() += 1;
             }
         }
+        // Per visited node, what it and the nodes behind it said: what a reader's cache entry
+        // carries as its `upstream`.
+        let mut said: HashMap<NodeId, Arc<Said>> = HashMap::new();
 
         for id in order {
-            cancel.check()?;
             let key = keys[&id];
+            if !visit.contains(&id) {
+                if let Some(warns) = behind.get(&key) {
+                    tell(cancel, &mut stats, id, warns.clone());
+                }
+                continue;
+            }
+            cancel.check()?;
             let held = scope.hold(id);
             let wires = inputs(&ins, id);
-            if let Some((v, warns)) = lock(&self.cache).get(key) {
+            if let Some(hit) = hits.remove(&id) {
                 stats.cache_hits += 1;
                 cancel.add_done();
-                for w in &warns {
-                    cancel.warn(w.clone());
-                }
-                if !warns.is_empty() {
-                    stats.warnings.push((id, warns));
-                }
-                results.insert(id, v);
-                if held.is_none() {
-                    release_inputs(wires, nodes, &mut readers, &mut results);
-                }
+                said.insert(id, with_own(&hit.upstream, key, &hit.warnings));
+                tell(cancel, &mut stats, id, hit.warnings);
+                results.insert(id, hit.values);
                 continue;
             }
             // A frozen node not in the cache cooks from the graph it holds (the same key); that
@@ -642,6 +690,9 @@ impl Engine {
                 stats.cooked += st.cooked;
                 stats.cache_hits += st.cache_hits;
                 stats.timings.extend(st.timings);
+                let own = st.warnings.iter().find(|(n, _)| *n == id);
+                let own = own.map(|(_, w)| w.as_slice()).unwrap_or_default();
+                said.insert(id, with_own(&Arc::default(), key, own));
                 stats.warnings.extend(st.warnings);
                 results.insert(id, out.remove(&id).unwrap_or_default());
                 continue;
@@ -722,7 +773,16 @@ impl Engine {
             if !warns.is_empty() {
                 stats.warnings.push((id, warns.clone()));
             }
-            lock(&self.cache).insert(key, values.clone(), warns, self.budget_bytes, &pinned);
+            let upstream = upstream_of(wires, &said);
+            said.insert(id, with_own(&upstream, key, &warns));
+            lock(&self.cache).insert(
+                key,
+                values.clone(),
+                warns,
+                upstream,
+                self.budget_bytes,
+                &pinned,
+            );
             results.insert(id, values);
             cancel.add_done();
             release_inputs(wires, nodes, &mut readers, &mut results);
@@ -730,6 +790,42 @@ impl Engine {
         results.retain(|id, _| nodes.contains(id));
         Ok((results, stats))
     }
+}
+
+/// Report what node `id` said when its result was made, to the token and the stats.
+fn tell(cancel: &CancelToken, stats: &mut EngineStats, id: NodeId, warns: Vec<String>) {
+    if warns.is_empty() {
+        return;
+    }
+    for w in &warns {
+        cancel.warn(w.clone());
+    }
+    stats.warnings.push((id, warns));
+}
+
+/// What a node's inputs, and the nodes behind them, said: each key once.
+fn upstream_of(wires: &[Wire], said: &HashMap<NodeId, Arc<Said>>) -> Arc<Said> {
+    let mut out = Said::new();
+    for (k, w) in wires
+        .iter()
+        .filter_map(|w| said.get(&w.from.node))
+        .flat_map(|s| s.iter())
+    {
+        if !out.iter().any(|(o, _)| o == k) {
+            out.push((*k, w.clone()));
+        }
+    }
+    Arc::new(out)
+}
+
+/// `upstream` followed by a node's own warnings (`upstream` itself when it said nothing).
+fn with_own(upstream: &Arc<Said>, key: u64, warns: &[String]) -> Arc<Said> {
+    if warns.is_empty() {
+        return upstream.clone();
+    }
+    let mut all = Said::clone(upstream);
+    all.push((key, warns.to_vec()));
+    Arc::new(all)
 }
 
 /// Run one node's cook, turning a panic inside it (a bug: an index out of range, an
@@ -1029,9 +1125,9 @@ mod tests {
         let (v, st) = engine.cook(&g, s, &t, &tok, None).unwrap();
         assert_eq!(v[0].field().unwrap().get(0, 0), 5.0);
         assert_eq!((st.cooked, st.cache_hits), (3, 0));
-        // Same graph: all hits.
+        // Same graph: s is in the cache, so a and b are not visited.
         let (_, st) = engine.cook(&g, s, &t, &tok, None).unwrap();
-        assert_eq!((st.cooked, st.cache_hits), (0, 3));
+        assert_eq!((st.cooked, st.cache_hits), (0, 1));
         // Change a: a and s recook, b hits.
         g.node_mut(a)
             .unwrap()
@@ -1087,9 +1183,9 @@ mod tests {
         assert_eq!(tok.progress(), (0, 0));
         engine.cook(&g, s, &t, &tok, None).unwrap();
         assert_eq!(tok.progress(), (3, 3));
-        // A second cook is all cache hits and still counts every node.
+        // A second cook finds s in the cache and counts only the node it visits.
         engine.cook(&g, s, &t, &tok, None).unwrap();
-        assert_eq!(tok.progress(), (6, 6));
+        assert_eq!(tok.progress(), (4, 4));
     }
 
     #[test]
@@ -1490,6 +1586,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_node_behind_a_cached_result_does_not_cook_again_when_its_own_result_is_evicted() {
+        let (mut engine, g, a, b, s, cc, ac) = setup();
+        engine.budget_bytes = 8 * 8 * 4; // room for one field: only s stays
+        let t = CookTarget::square(8, Extent::square(8.0));
+        engine.cook(&g, s, &t, &CancelToken::new(), None).unwrap();
+        let (v, st) = engine.cook(&g, s, &t, &CancelToken::new(), None).unwrap();
+        assert_eq!(v[0].field().unwrap().get(0, 0), 5.0);
+        assert_eq!((st.cooked, st.cache_hits), (0, 1));
+        assert_eq!(
+            (cc.load(Ordering::SeqCst), ac.load(Ordering::SeqCst)),
+            (2, 1)
+        );
+        // Asked for by name, an evicted input does cook, alone.
+        let (out, st) = engine
+            .cook_nodes(&g, &[s, a], &t, &CancelToken::new(), None)
+            .unwrap();
+        assert_eq!((st.cooked, st.cache_hits), (1, 1));
+        assert_eq!(out[&a][0].field().unwrap().get(0, 0), 2.0);
+        assert!(!out.contains_key(&b));
+    }
+
     fn one_node_engine(node: impl NodeImpl + 'static, params: Params) -> (Engine, Graph, NodeId) {
         let mut reg = Registry::new();
         let type_id = node.schema().type_id.clone();
@@ -1555,6 +1673,67 @@ mod tests {
         set_v(&mut g, n, 2.0);
         let (_, st) = engine.cook(&g, n, &t, &CancelToken::new(), None).unwrap();
         assert!(st.warnings.is_empty());
+    }
+
+    /// Warns feeding Double feeding Double: `(engine, graph, warns, last)`.
+    fn warns_chain() -> (Engine, Graph, NodeId, NodeId) {
+        let mut reg = Registry::new();
+        reg.register(Warns);
+        reg.register(Double);
+        let mut g = Graph::new();
+        let w = g.add_node("warns", Params::new(), [0.0; 2]);
+        let d1 = g.add_node("double", Params::new(), [0.0; 2]);
+        let d2 = g.add_node("double", Params::new(), [0.0; 2]);
+        for (from, to) in [(w, d1), (d1, d2)] {
+            g.connect(PinRef { node: from, pin: 0 }, PinRef { node: to, pin: 0 })
+                .unwrap();
+        }
+        set_v(&mut g, w, 7.0);
+        (Engine::new(Arc::new(reg)), g, w, d2)
+    }
+
+    #[test]
+    fn a_node_not_visited_because_a_later_result_is_cached_still_says_what_it_said() {
+        let (mut engine, g, w, last) = warns_chain();
+        // Room for the last node's two fields only: the warning node's own entry is evicted.
+        engine.budget_bytes = 4 * 4 * 4 * 2;
+        let t = CookTarget::square(4, Extent::square(4.0));
+        let said = vec![(w, vec!["v is too big".to_string()])];
+        let (_, st) = engine
+            .cook(&g, last, &t, &CancelToken::new(), None)
+            .unwrap();
+        assert_eq!((st.cooked, st.warnings), (3, said.clone()));
+        let tok = CancelToken::new();
+        let (_, st) = engine.cook(&g, last, &t, &tok, None).unwrap();
+        assert_eq!((st.cooked, st.cache_hits, st.warnings), (0, 1, said));
+        assert_eq!(tok.warnings(), vec!["v is too big".to_string()]);
+    }
+
+    #[test]
+    fn a_warning_from_two_nodes_back_is_carried_by_each_result_made_from_it() {
+        let (engine, mut g, w, last) = warns_chain();
+        let t = CookTarget::square(4, Extent::square(4.0));
+        let said = vec![(w, vec!["v is too big".to_string()])];
+        engine
+            .cook(&g, last, &t, &CancelToken::new(), None)
+            .unwrap();
+        // A node added after the chain cooks from the cached last node, two nodes from the
+        // warning, and the warning is still reported, once.
+        let d3 = g.add_node("double", Params::new(), [0.0; 2]);
+        g.connect(PinRef { node: last, pin: 0 }, PinRef { node: d3, pin: 0 })
+            .unwrap();
+        let (_, st) = engine.cook(&g, d3, &t, &CancelToken::new(), None).unwrap();
+        assert_eq!(
+            (st.cooked, st.cache_hits, st.warnings),
+            (1, 1, said.clone())
+        );
+        // And the new node's own result carries it too.
+        let (_, st) = engine.cook(&g, d3, &t, &CancelToken::new(), None).unwrap();
+        assert_eq!((st.cooked, st.cache_hits, st.warnings), (0, 1, said));
+        // Fixing the cause recooks the chain and says nothing.
+        set_v(&mut g, w, 2.0);
+        let (_, st) = engine.cook(&g, d3, &t, &CancelToken::new(), None).unwrap();
+        assert_eq!((st.cooked, st.warnings.is_empty()), (4, true));
     }
 
     #[test]
