@@ -4,21 +4,21 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "An amphitheatre cut into the edge of a plateau: orange soft rock carved into fins and forests of capped hoodoo spires, with gullied slopes and a dry wash below. No vegetation."
+description = "A stepped desert escarpment cut into bays and headlands: hard beds stand as fluted cliff bands over soft slopes, talus aprons scored by rills spread below, a dry wash winds across the floor, and a few hoodoos stand on the spurs. No vegetation."
 grade = "scene"
 
 [extent]
 origin_m = [0.0, 0.0]
-size_m = [1200.0, 1200.0]
+size_m = [2000.0, 2000.0]
 
 [ue]
 edit_layer = "Tir"
 landscape_size = 2017
 
 [view]
-yaw = 215.0
-pitch = 26.0
-distance = 0.7
-sun_altitude = 30.0
+yaw = 20.0
+pitch = 30.0
+distance = 0.55
+sun_altitude = 20.0
 sun_azimuth = 250.0
-haze = 0.6
+haze = 0.5

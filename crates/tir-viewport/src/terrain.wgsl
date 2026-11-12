@@ -538,6 +538,115 @@ fn tri_noise(p: vec3<f32>, n: vec3<f32>, scale: f32) -> f32 {
     return v;
 }
 
+// ---------- rock faces ----------
+//
+// A height field has few samples on a near-vertical face, and everything projected onto the
+// ground from above (the colour field, the surface detail) is drawn out down such a face into
+// long vertical streaks: a cliff read as smooth brushed stone. Rock faces get their own detail
+// instead, projected from the side: courses of rock broken by joints into blocks, each block
+// leaning a little and with its own shade, the bed tops rounded back into small ledges with a
+// shadowed overhang below, and a fine grain. Ground gentler than FACE_START is untouched.
+
+// Angle from flat (radians) where the face detail starts (about 52°) and is whole (about 66°).
+const FACE_START: f32 = 0.9;
+const FACE_FULL: f32 = 1.15;
+// The thickest course, metres; a second set of courses a third as thick shows up close.
+const FACE_BED_M: f32 = 36.0;
+
+struct FaceDetail {
+    tone: f32,         // albedo multiplier
+    tilt: vec2<f32>,   // lean of the shading normal along the face (horizontal) and up it
+};
+
+// One side projection: s runs along the face, y up it (metres); fp is the pixel's footprint.
+fn face_plane(s: f32, y: f32, fp: f32) -> vec3<f32> {
+    var tone = 0.0;
+    var tilt = vec2<f32>(0.0);
+    var bed = FACE_BED_M;
+    for (var k = 0u; k < 2u; k++) {
+        // A course must span a few pixels or it aliases into fine stripes.
+        let w = 1.0 - smoothstep(0.12, 0.3, fp / bed);
+        if (w > 0.0) {
+            let salt = f32(k) * 37.0 + 3.0;
+            // Courses wander in height along the face, never ruler-straight.
+            let yb = y / bed + (vnoise(vec2<f32>(s / (bed * 7.0), salt)) - 0.5) * 0.9
+                + (vnoise(vec2<f32>(s / (bed * 1.7), salt + 5.0)) - 0.5) * 0.25;
+            let kb = floor(yb);
+            let fb = yb - kb;
+            // Joints: each course its own spacing and offset, so they never line up, and
+            // bent so no block is a rectangle.
+            let jw = bed * (0.8 + 1.8 * hash2(vec2<f32>(kb, salt + 1.0)));
+            let xs = s / jw + hash2(vec2<f32>(kb + 0.5, salt + 2.0))
+                + (vnoise(vec2<f32>(s / bed, y / bed) * 1.3 + vec2<f32>(salt, 0.0)) - 0.5) * 0.5;
+            let kj = floor(xs);
+            let fj = xs - kj;
+            let id = vec2<f32>(kj, kb + salt * 13.0);
+            let r1 = hash2(id);
+            let r2 = hash2(id + vec2<f32>(17.1, 3.3));
+            let r3 = hash2(id + vec2<f32>(41.7, 9.1));
+            let r4 = hash2(id + vec2<f32>(5.9, 27.4));
+            // Open joints, dark, down some block sides only, and only part of their length.
+            // Lines under a pixel wide fade instead of flickering.
+            let jm = 0.04 * bed;
+            let lw = max(jm, fp);
+            let lc = jm / lw;
+            let ej = min(fj, 1.0 - fj) * jw;
+            let open = step(0.55, r3) * smoothstep(0.35, 0.6, vnoise(vec2<f32>(s / bed, y / bed) * 2.1 + vec2<f32>(0.0, salt)));
+            let groove = open * (1.0 - smoothstep(0.0, lw, ej)) * lc;
+            // In places the bed top rounds back into a ledge (lit from above) over a shadowed
+            // overhang; elsewhere the beds show only as the change of block.
+            let bedded = smoothstep(0.4, 0.7, vnoise(vec2<f32>(s / (bed * 4.0), kb * 0.37 + salt)));
+            let ledge = smoothstep(0.8, 1.0, fb) * bedded;
+            let under = (1.0 - smoothstep(0.0, 0.12, fb)) * bedded;
+            // Each block's own shade and lean ease out towards its joints, so far off a face
+            // does not turn into a chequer of flat squares.
+            let soft = smoothstep(0.0, 0.3, min(fj, 1.0 - fj)) * smoothstep(0.0, 0.25, min(fb, 1.0 - fb));
+            tone += w * ((r1 - 0.5) * 0.2 * soft - groove * 0.45 - under * 0.18 + ledge * 0.06);
+            tilt += w * vec2<f32>(
+                (r2 - 0.5) * 0.8 * soft,
+                (r4 - 0.5) * 0.5 * soft + ledge * 0.8 - under * 0.45,
+            );
+        }
+        bed = bed / 3.0;
+    }
+    // Grain: ridged noise in the face's own plane, two octaves, each faded by the footprint.
+    var lambda = 4.0;
+    for (var k = 0u; k < 2u; k++) {
+        let w = 1.0 - smoothstep(0.2, 0.42, fp / lambda);
+        if (w > 0.0) {
+            let g = gnoise_d(vec2<f32>(s, y * 1.3) / lambda + vec2<f32>(f32(k) * 9.7, 2.1));
+            tone += w * (0.18 - abs(g.x)) * 0.5;
+            tilt += w * -sign(g.x) * g.yz * 0.25;
+        }
+        lambda = lambda * 0.4;
+    }
+    return vec3<f32>(tone, tilt);
+}
+
+// How much of the face detail a surface of smooth normal `n` takes (0 below FACE_START).
+fn face_weight(n: vec3<f32>) -> f32 {
+    return smoothstep(FACE_START, FACE_FULL, acos(clamp(n.y, 0.0, 1.0)));
+}
+
+// The face detail at world point `wp` (height `h`, metres) on a face of smooth normal `n`,
+// blended between the two side projections by how squarely the face looks along each axis.
+fn face_detail(wp: vec3<f32>, h: f32, n: vec3<f32>, fp: f32) -> FaceDetail {
+    var wx = pow(abs(n.x), 6.0);
+    var wz = pow(abs(n.z), 6.0);
+    let sw = max(wx + wz, 1e-6);
+    wx = wx / sw;
+    wz = wz / sw;
+    var v = vec3<f32>(0.0);
+    // A face looking along x runs along z, and the other way about; flip s with the facing
+    // so a lean along the face keeps its sense on either side of a ridge.
+    if (wx > 0.01) { v += wx * face_plane(wp.z * sign(n.x), h, fp); }
+    if (wz > 0.01) { v += wz * face_plane(-wp.x * sign(n.z), h, fp); }
+    var f: FaceDetail;
+    f.tone = max(1.0 + v.x, 0.3);
+    f.tilt = v.yz;
+    return f;
+}
+
 struct Biome {
     low: vec3<f32>,    // flat, low ground (grass / sand / ash)
     mid: vec3<f32>,    // dry upland
@@ -950,8 +1059,23 @@ fn shade(i: VsOut) -> vec4<f32> {
         let facing = max(abs(dot(n0, i.rel)) / max(dist, 1e-3), 0.05);
         let fp = t.detail.w + dist * t.detail.z / sqrt(facing);
         let d = surface_detail(wp.xz, fp, albedo, vec2<f32>(dx, dy));
-        albedo *= d.tone;
         n = normalize(vec3<f32>(-(dx + mdx + d.slope.x), 1.0, -(dy + mdy + d.slope.y)));
+        // Bare rock faces: detail projected from the side replaces the detail from above,
+        // which a face draws out into streaks. Not on green cover.
+        let sum = albedo.r + albedo.g + albedo.b + 1e-4;
+        let green = smoothstep(0.02, 0.1, (albedo.g - max(albedo.r, albedo.b)) / sum);
+        let fw = face_weight(n_look) * (1.0 - green);
+        if (fw > 0.0) {
+            let f = face_detail(wp, h, n_look, dist * PIXEL_ANGLE / facing);
+            // The face's own frame: horizontal along it, and up it.
+            let along = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), n_look) + vec3<f32>(1e-5, 0.0, 0.0));
+            let up = normalize(vec3<f32>(0.0, 1.0, 0.0) - n_look * n_look.y);
+            let nf = normalize(n + along * f.tilt.x + up * f.tilt.y);
+            albedo *= mix(d.tone, f.tone, fw);
+            n = normalize(mix(n, nf, fw));
+        } else {
+            albedo *= d.tone;
+        }
         ns = n;
     }
 
