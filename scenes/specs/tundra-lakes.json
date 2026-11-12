@@ -2,11 +2,11 @@
  "name": "Tundra Lakes",
  "description": "Flat arctic tundra on permafrost, scattered with hundreds of thaw lakes from big oval lakes to small ponds, lined up with the wind, with low steep banks, drained basins and no trees.",
  "extent": 8000,
- "output": "lakes",
+ "output": "streams",
  "camera": {
-  "pitch": 16,
+  "pitch": 20,
   "yaw": 40,
-  "distance": 0.6
+  "distance": 0.5
  },
  "sun": {
   "altitude": 15,
@@ -27,7 +27,7 @@
    "remap",
    {
     "low": 10,
-    "high": 12.5,
+    "high": 11,
     "curve": 1.0
    }
   ],
@@ -42,13 +42,16 @@
     "elongation": 0.5,
     "direction": 25,
     "drained": 0.2,
-    "seed": 3
+    "seed": 3,
+    "shelf": 45,
+    "shelf_depth": 1.4,
+    "clustering": 0.75
    }
   ],
   "water": [
    "sea",
    {
-    "level": 9.0,
+    "level": 9.9,
     "shore": 0.5,
     "hollows": true
    }
@@ -60,7 +63,32 @@
     "snow": false,
     "variation": 0.8,
     "sea": false,
-    "sea_level": 9.0
+    "sea_level": 9.9
+   }
+  ],
+  "tilt": [
+   "slope_ramp",
+   {
+    "rise": 0.8,
+    "angle": 200
+   }
+  ],
+  "plain2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "streams": [
+   "rivers",
+   {
+    "min_area": 0.3,
+    "start_width": 3,
+    "mouth_width": 10,
+    "depth": 1.0,
+    "valley": 0.0,
+    "fill": 0.9,
+    "lake_depth": 0
    }
   ]
  },
@@ -74,17 +102,41 @@
   [
    "plain",
    0,
+   "plain2",
+   0
+  ],
+  [
+   "tilt",
+   0,
+   "plain2",
+   1
+  ],
+  [
+   "plain2",
+   0,
    "lakes",
    0
   ],
   [
    "lakes",
    0,
+   "streams",
+   0
+  ],
+  [
+   "streams",
+   0,
    "water",
    0
   ],
   [
-   "lakes",
+   "streams",
+   1,
+   "water",
+   1
+  ],
+  [
+   "streams",
    0,
    "colour",
    0

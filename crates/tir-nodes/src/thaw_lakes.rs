@@ -59,6 +59,12 @@ struct LakeCfg {
     /// Unit vector along the shared long axis.
     axis: [f32; 2],
     drained: f32,
+    /// Width (metres) of the shallow shelf inside the shore; 0 for a plain steep bank.
+    shelf: f32,
+    /// How far (metres) the shelf lies below the plain.
+    shelf_depth: f32,
+    /// How strongly lakes crowd into swarms and leave stretches of plain bare (0..1).
+    clustering: f32,
     seed: u32,
 }
 
@@ -134,6 +140,7 @@ impl LakeCfg {
         let swarm = field(len * 10.0, 0x5a4e) * small;
         let gather = smoothstep(-0.3, 0.3, broad + swarm);
         let contrast = 0.4 + 0.55 * small;
+        let contrast = contrast + self.clustering * (0.97 - contrast);
         let k = keep * ((1.0 - contrast) + 2.0 * contrast * gather);
         if r(3) >= k {
             return None;
@@ -212,7 +219,16 @@ impl LakeCfg {
 /// How far below the plain the ground at metres `s` inside a basin's shore lies: the bank
 /// drops over `bank` metres centred on the shore line, then a flat floor that deepens a
 /// little towards the middle.
-fn carve(s: f32, depth: f32, bank: f32, half_width: f32) -> f32 {
+fn carve(s: f32, depth: f32, bank: f32, half_width: f32, shelf: f32, shelf_depth: f32) -> f32 {
+    if shelf > 0.0 {
+        // A short edge down to a shallow shelf, then the bank down to the floor.
+        let edge = bank.min(4.0);
+        let top = shelf_depth.min(depth);
+        let rim = smoothstep(-0.5 * edge, 0.5 * edge, s);
+        let drop = smoothstep(shelf, shelf + bank, s);
+        let floor = depth * (0.85 + 0.15 * smoothstep(0.0, 0.6 * half_width, s));
+        return top * rim + drop * (floor - top);
+    }
     let drop = smoothstep(-0.5 * bank, 0.5 * bank, s);
     drop * depth * (0.85 + 0.15 * smoothstep(0.0, 0.6 * half_width, s))
 }
@@ -261,7 +277,7 @@ fn lake_fields(ctx: &CookCtx, cfg: &LakeCfg) -> Result<(Field, Field, Field), Co
                     if s <= -0.5 * cfg.bank {
                         continue;
                     }
-                    let c = carve(s, depth, cfg.bank, b.b);
+                    let c = carve(s, depth, cfg.bank, b.b, cfg.shelf, cfg.shelf_depth);
                     let i = x as usize;
                     // The deepest basin wins, so merged basins share one floor and the order
                     // basins are visited in does not matter.
@@ -391,6 +407,33 @@ node!(
         1.0,
         0.2
     ))
+    .param(ParamSchema::float(
+        "shelf",
+        "Shelf width",
+        "Width of the shallow shelf inside each shore, a pale, shallow rim before the bank drops to the deep floor. 0 for no shelf.",
+        Unit::Metres,
+        0.0,
+        300.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "shelf_depth",
+        "Shelf depth",
+        "How far the shelf lies below the plain. Used while Shelf width is above 0.",
+        Unit::Metres,
+        0.05,
+        10.0,
+        0.8
+    ))
+    .param(ParamSchema::float(
+        "clustering",
+        "Clustering",
+        "How strongly the lakes gather into swarms with bare plain between them; 0 keeps the usual gentle gathering.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.0
+    ))
     .param(ParamSchema::seed_with(
         "seed",
         "Where the lakes lie and how big each one is.",
@@ -409,6 +452,9 @@ node!(
             // Bearing from north (−y) turning east (+x).
             axis: [bearing.sin(), -bearing.cos()],
             drained: p_f32(p, "drained").clamp(0.0, 1.0),
+            shelf: p_f32(p, "shelf").max(0.0),
+            shelf_depth: p_f32(p, "shelf_depth").max(0.0),
+            clustering: p_f32(p, "clustering").clamp(0.0, 1.0),
             seed: p_seed(p, "seed"),
         };
         let (cut, lakes, drained) = lake_fields(ctx, &cfg)?;
@@ -485,6 +531,19 @@ mod tests {
     }
 
     #[test]
+    fn a_shelf_is_shallow_inside_the_shore_and_no_shelf_changes_nothing() {
+        // No shelf: the bank drops straight to the floor.
+        let plain = carve(6.0, 6.0, 10.0, 200.0, 0.0, 0.8);
+        assert!(plain > 3.0, "{plain}");
+        // A 60 m shelf 0.8 m deep: shallow 30 m in, the full depth beyond the bank.
+        let on_shelf = carve(30.0, 6.0, 10.0, 200.0, 60.0, 0.8);
+        assert!((on_shelf - 0.8).abs() < 1e-3, "{on_shelf}");
+        let floor = carve(120.0, 6.0, 10.0, 200.0, 60.0, 0.8);
+        assert!(floor > 5.0, "{floor}");
+        assert_eq!(carve(-20.0, 6.0, 10.0, 200.0, 60.0, 0.8), 0.0);
+    }
+
+    #[test]
     fn there_are_many_more_ponds_than_big_lakes() {
         let cfg = LakeCfg {
             largest: 1200.0,
@@ -495,6 +554,9 @@ mod tests {
             elongation: 0.45,
             axis: [0.0, -1.0],
             drained: 0.2,
+            shelf: 0.0,
+            shelf_depth: 0.8,
+            clustering: 0.0,
             seed: 1,
         };
         let cancel = CancelToken::new();

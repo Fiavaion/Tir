@@ -885,8 +885,14 @@ mod tests {
         let at = |c: &ColourField| c.data[8 * 16 + 8];
         // Clay is near-white buff, well above the sand; salt whiter still and nearly grey-free.
         assert!(luma(at(&clay)) > 2.0 * luma(at(&sand)), "{:?}", at(&clay));
-        assert!(luma(at(&salt)) > luma(at(&clay)));
-        let s = at(&salt);
+        // The crust is cracked into polygons a hundred metres across, so judge the mean.
+        let mean =
+            |c: &ColourField| c.data.iter().map(|&p| luma(p)).sum::<f32>() / c.data.len() as f32;
+        assert!(mean(&salt) > mean(&clay), "{} {}", mean(&salt), mean(&clay));
+        let s = salt.data.iter().fold([0.0f32; 4], |mut a, p| {
+            (0..4).for_each(|k| a[k] += p[k] / salt.data.len() as f32);
+            a
+        });
         assert!(s[0] - s[2] < 0.05, "salt is white: {s:?}");
         // Gravel is darker than the sand and red-grey: red above blue, less saturated.
         let (g, d) = (at(&gravel), at(&sand));
@@ -1968,12 +1974,18 @@ fn scale3(c: [f32; 3], f: f32) -> [f32; 3] {
 const HOLLOW_M: f32 = 40.0;
 /// Tundra: the wet low ground is judged against the ground this far around (metres).
 const TUNDRA_LOW_M: f32 = 220.0;
+/// Tundra: a basin this far (metres) below the plain around it is a lake.
+const TUNDRA_LAKE_M: f32 = 2.5;
+/// Tundra: wet sedge ground reaches this far from a lake (metres), and fills the ground
+/// between lakes where they crowd within `TUNDRA_CROWD_M`.
+const TUNDRA_BELT_M: f32 = 180.0;
+const TUNDRA_CROWD_M: f32 = 260.0;
 /// Tundra: ice-wedge polygons are about this wide (metres).
-const POLYGON_M: f32 = 22.0;
+const POLYGON_M: f32 = 44.0;
 /// Salt pans: the damp, brown edge gives way to dry white salt over about this far (metres).
 const SALT_EDGE_M: f32 = 350.0;
 /// Salt pans: the crust's polygons are about this wide (metres).
-const SALT_POLYGON_M: f32 = 28.0;
+const SALT_POLYGON_M: f32 = 110.0;
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
@@ -2225,6 +2237,16 @@ pub struct SurfaceLook<'a> {
     pub pan_cover: &'a str,
     /// Steepest slope plants still cover (degrees); 0 keeps the biome's own.
     pub plant_slope_deg: f32,
+    /// How far the woods turn to dark blue-green conifer (0 the biome's own, 1 spruce).
+    pub conifer: f32,
+    /// How far above the tree line meadow gives way to bare rock, against the usual
+    /// distance (1 the usual; lower, rock sooner).
+    pub rock_zone: f32,
+    /// Width of a tree crown (metres); 0 keeps the usual 11 m.
+    pub crown_m: f32,
+    /// Fine ground pattern: 0 leaves the cover as it was; 1 breaks fields, marsh and canopy
+    /// into small mottled patches, pans and lit crowns.
+    pub pattern: f32,
 }
 
 impl Default for SurfaceLook<'_> {
@@ -2238,11 +2260,17 @@ impl Default for SurfaceLook<'_> {
             beach_m: BEACH_DEFAULT_M,
             pan_cover: "clay",
             plant_slope_deg: 0.0,
+            conifer: 0.0,
+            rock_zone: 1.0,
+            crown_m: 0.0,
+            pattern: 0.0,
         }
     }
 }
 
 const TREE_LINE_DEFAULT_M: f32 = 2000.0;
+/// Spruce and fir seen from the air: dark, a little blue (sRGB).
+const DARK_CONIFER_SRGB: [f32; 3] = [0.06, 0.115, 0.095];
 const BEACH_DEFAULT_M: f32 = 60.0;
 
 /// The slope / altitude / wetness surface model, set up once per field.
@@ -2254,6 +2282,10 @@ struct SurfaceModel<'a> {
     snow_line: f32,
     tree_line: f32,
     forest: f32,
+    conifer: f32,
+    rock_zone: f32,
+    crown_m: f32,
+    pattern: f32,
     fields: bool,
     beach_m: f32,
     mpp: f32,
@@ -2287,6 +2319,9 @@ struct SurfaceModel<'a> {
     /// How far the ground around lies above each cell over `TUNDRA_LOW_M` (metres; + low).
     /// Tundra only.
     tundra_low: Option<tir_core::Field>,
+    /// How wet the ground is from lakes near it (0..1): a belt around each lake and the
+    /// whole ground between lakes where they crowd. Tundra only.
+    tundra_wet: Option<tir_core::Field>,
     /// How far into a salt pan each cell lies (0 at the edge, 1 over `SALT_EDGE_M` in). Salt
     /// pans only.
     salt_inner: Option<tir_core::Field>,
@@ -2336,6 +2371,15 @@ impl<'a> SurfaceModel<'a> {
             pal.scree_at = s - 0.12;
             pal.rock_at = s - 0.08;
             pal.dark_at = pal.dark_at.max(s - 0.08);
+        }
+        if look.conifer > 0.0 {
+            // Dark conifer country: the open ground is muted too, tawny meadow and dull
+            // green turf instead of lawn colours, so the woods read as the dark mass.
+            let k = look.conifer.clamp(0.0, 1.0) * 0.7;
+            pal.ground = mix3(pal.ground, lin([0.22, 0.28, 0.14]), k);
+            pal.lush = mix3(pal.lush, lin([0.17, 0.25, 0.13]), k);
+            pal.patch = mix3(pal.patch, lin([0.30, 0.31, 0.17]), k);
+            pal.upland = mix3(pal.upland, lin([0.33, 0.31, 0.20]), k);
         }
         let (lo, hi) = height.min_max();
         // With no snow line given, the biome's share of the land's height range.
@@ -2464,6 +2508,20 @@ impl<'a> SurfaceModel<'a> {
                 (mean.get(x, y) - height.get(x, y)).clamp(-20.0, 20.0)
             })
         });
+        let tundra_wet = tundra_low.as_ref().map(|low| {
+            // Lakes are the basins well below the plain around them.
+            let water: Vec<bool> = low.data.iter().map(|&l| l > TUNDRA_LAKE_M).collect();
+            let dist = crate::geology::distance_to(&water, height.w as usize, height.h as usize);
+            let mask = tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+                f32::from(water[(y * height.w + x) as usize])
+            });
+            let crowd = crate::util::gaussian_blur(&mask, TUNDRA_CROWD_M / mpp);
+            tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
+                let d = dist[(y * height.w + x) as usize] * mpp;
+                let belt = 1.0 - smoothstep(TUNDRA_BELT_M * 0.2, TUNDRA_BELT_M, d);
+                belt.max(0.85 * smoothstep(0.1, 0.3, crowd.get(x, y)))
+            })
+        });
         let salt_inner = pan.filter(|_| look.pan_cover == "salt").map(|m| {
             let m = tir_core::Field::from_fn(height.w, height.h, height.extent, |x, y| {
                 let q = height.extent.world_at(x, y, height.w, height.h);
@@ -2477,6 +2535,7 @@ impl<'a> SurfaceModel<'a> {
         SurfaceModel {
             height,
             tundra_low,
+            tundra_wet,
             salt_inner,
             ridge,
             smooth_h,
@@ -2492,6 +2551,14 @@ impl<'a> SurfaceModel<'a> {
             snow_line,
             tree_line: look.tree_line_m,
             forest: look.forest.clamp(0.0, 2.0),
+            conifer: look.conifer.clamp(0.0, 1.0),
+            rock_zone: look.rock_zone.clamp(0.1, 1.5),
+            crown_m: if look.crown_m > 0.0 {
+                look.crown_m
+            } else {
+                11.0
+            },
+            pattern: look.pattern.clamp(0.0, 1.0),
             fields: look.fields,
             beach_m: look.beach_m.max(0.0),
             mpp,
@@ -2802,13 +2869,15 @@ impl<'a> SurfaceModel<'a> {
         let seed = self.seed ^ 0xca70;
         let pal = &self.pal;
         let v = self.variation.min(1.5);
-        let crown_m = 11.0f32.max(2.2 * self.mpp);
+        let crown_m = self.crown_m.max(2.2 * self.mpp);
         let crowns = g(p[0] / crown_m, p[1] / crown_m, seed) * 0.5 + 0.5;
         let small = g(p[0] / (crown_m * 0.5), p[1] / (crown_m * 0.5), seed ^ 0x5) * 0.5 + 0.5;
         let clumps = g(p[0] / 60.0, p[1] / 60.0, seed ^ 0x1) * 0.5 + 0.5;
         let stands = g(p[0] / 400.0, p[1] / 400.0, seed ^ 0x2) * 0.5 + 0.5;
         let conifer = smoothstep(-800.0, -200.0, above).max(smoothstep(0.65, 0.8, stands) * 0.6);
         let mut base = mix3(pal.forest, pal.conifer, conifer);
+        base = mix3(base, lin(DARK_CONIFER_SRGB), self.conifer);
+        let species = 1.0 - 0.8 * self.conifer;
         // Species patches: a yellower broadleaf or regrowth, a bluer-green stand. Kept
         // subtle and gradual: from the air a wood is one mass that drifts in hue, not a
         // patchwork of light and dark blots.
@@ -2817,12 +2886,12 @@ impl<'a> SurfaceModel<'a> {
         base = mix3(
             base,
             [base[0] * 1.6, base[1] * 1.15, base[2] * 0.7],
-            yellow * 0.35 * v.min(1.2),
+            yellow * 0.35 * v.min(1.2) * species,
         );
         base = mix3(
             base,
             [base[0] * 0.7, base[1] * 0.95, base[2] * 1.5],
-            blue * 0.3 * v.min(1.2),
+            blue * 0.3 * v.min(1.2) * species,
         );
         // Whole stands are lighter or darker than their neighbours.
         base = scale3(
@@ -2835,7 +2904,13 @@ impl<'a> SurfaceModel<'a> {
         let mut c = mix3(base, pal.forest_dark, shadow * 0.4 * v);
         // Crown texture: bright rounded tops against dark gaps between them.
         let tex = crowns * 0.5 + small * 0.3 + clumps * 0.2 - 0.5;
-        c = scale3(c, 1.0 + tex * 0.9 * v);
+        c = scale3(c, (1.0 + tex * (0.9 + 1.1 * self.pattern) * v).max(0.0));
+        if self.pattern > 0.0 {
+            // Sunlit crown tops are yellower and lighter, the gaps between them bluer.
+            let top = smoothstep(0.55, 0.85, crowns * 0.7 + small * 0.3);
+            let lit = [c[0] * 1.5, c[1] * 1.3, c[2] * 0.8];
+            c = mix3(c, lit, top * 0.55 * self.pattern);
+        }
         // Gaps: a fallen tree opens a patch of low, light regrowth.
         let gap = smoothstep(
             0.72,
@@ -2847,9 +2922,9 @@ impl<'a> SurfaceModel<'a> {
         c = mix3(
             c,
             pal.forest_dark,
-            (land.shaded * 0.3 + land.gully * 0.3).min(0.5) * v,
+            (land.shaded * 0.3 + land.gully * 0.3).min(0.5) * v * (1.0 + 0.8 * self.pattern),
         );
-        scale3(c, 1.0 + 0.2 * land.crest * v)
+        scale3(c, 1.0 + (0.2 + 0.3 * self.pattern) * land.crest * v)
     }
 
     /// Layered rock bands of irregular thickness (roughly 4 to 25 m), warped by slow noise so
@@ -3033,6 +3108,25 @@ impl<'a> SurfaceModel<'a> {
             scale3(lin([0.40, 0.37, 0.31]), 1.0 + 0.04 * tone * v1),
             mud,
         );
+        if self.pattern > 0.0 {
+            let k = self.pattern;
+            // Mottle at several scales over the vegetated marsh, and pans: shallow, dark
+            // pools standing in hollows of the high marsh. Mud is silvery and darker towards
+            // the water.
+            let mott = g(p[0] / 9.0, p[1] / 9.0, seed ^ 5) * 0.4
+                + g(p[0] / 26.0, p[1] / 26.0, seed ^ 6) * 0.35
+                + g(p[0] / 75.0, p[1] / 75.0, seed ^ 7) * 0.25;
+            b.shade(1.0 + 0.3 * k * mott * (high + low).min(1.0));
+            let (f1, _) = crate::noise::cells(p[0] / 130.0, p[1] / 130.0, seed ^ 8, 0.9);
+            let (id, _) = crate::noise::cell_id(p[0] / 130.0, p[1] / 130.0, seed ^ 8, 0.9);
+            let pan = (1.0 - smoothstep(0.14, 0.34, f1))
+                * smoothstep(0.45, 0.7, id)
+                * (high + 0.5 * low).min(1.0);
+            b.mix(SOIL, lin([0.19, 0.20, 0.17]), pan * 0.85 * k);
+            let wetness = 1.0 - smoothstep(-0.4, MUD_TOP_M, z);
+            b.mix(SOIL, lin([0.26, 0.25, 0.22]), mud * wetness * 0.7 * k);
+            b.shade(1.0 + 0.12 * k * mott * mud);
+        }
         tidal
     }
 
@@ -3060,10 +3154,11 @@ impl<'a> SurfaceModel<'a> {
         // Wetness: low ground holds the meltwater, and a broad drift only nudges the line.
         let drift = g(p[0] / 900.0, p[1] / 900.0, seed) * 0.6
             + g(p[0] / 260.0, p[1] / 260.0, seed ^ 1) * 0.4;
-        let wet = smoothstep(-0.2, 0.25, low + 0.2 * drift).max(fl);
+        let near = self.tundra_wet.as_ref().map_or(0.0, |f| f.get(x, y));
+        let wet = smoothstep(-0.2, 0.25, low + 0.2 * drift).max(fl).max(near);
         let dry = 1.0 - wet;
-        let sedge = lin([0.31, 0.29, 0.20]);
-        let tussock = lin([0.44, 0.39, 0.30]);
+        let sedge = lin([0.25, 0.25, 0.17]);
+        let tussock = lin([0.40, 0.35, 0.26]);
         let shrub = lin([0.42, 0.33, 0.26]);
         let lichen = lin([0.57, 0.55, 0.47]);
         let pond = lin([0.11, 0.12, 0.11]);
@@ -3089,8 +3184,12 @@ impl<'a> SurfaceModel<'a> {
         // Only the wettest ground ponds, and not every polygon of it.
         let ponded = centre * smoothstep(0.5, 0.95, wet) * smoothstep(0.35, 0.75, id);
         b.mix(GRASS, pond, ponded * 0.75 * v1);
-        b.mix(GRASS, scale3(sedge, 0.75), trough * (0.25 + 0.3 * dry) * v1);
-        b.shade(1.0 + (id - 0.5) * 0.14 * v1);
+        b.mix(GRASS, scale3(sedge, 0.7), trough * (0.4 + 0.3 * dry) * v1);
+        b.shade(1.0 + (id - 0.5) * 0.3 * v1);
+        // A pale, shallow shelf of silt where the plain first drops into a lake.
+        let shelf =
+            smoothstep(0.8, 1.6, low) * (1.0 - smoothstep(TUNDRA_LAKE_M - 0.6, TUNDRA_LAKE_M, low));
+        b.mix(SOIL, lin([0.50, 0.48, 0.38]), shelf * 0.85);
         // Banks: dark peat where the plain breaks down to a lake, a green fringe at its foot.
         let bank = smoothstep(0.25, 0.6, slope);
         b.mix(SOIL, lin([0.24, 0.20, 0.15]), bank * 0.8);
@@ -3109,7 +3208,7 @@ impl<'a> SurfaceModel<'a> {
         let v1 = self.variation.min(1.0);
         let seed = self.seed ^ 0x5a17;
         let (_, white) = self.pan_cover;
-        let mud = lin([0.56, 0.50, 0.42]);
+        let mud = lin([0.45, 0.39, 0.32]);
         let crust = lin([0.80, 0.77, 0.71]);
         let dry = smoothstep(0.0, 1.0, inner);
         let base = mix3(
@@ -3122,8 +3221,27 @@ impl<'a> SurfaceModel<'a> {
         let ridge = 1.0 - smoothstep(0.02, 0.14, f2 - f1);
         let (id, _) =
             crate::noise::cell_id(p[0] / SALT_POLYGON_M, p[1] / SALT_POLYGON_M, seed, 0.85);
-        let rough = 1.0 - 0.6 * dry;
-        let tone = 1.0 - ridge * 0.12 * rough * v1 + (id - 0.5) * 0.05 * rough * v1;
+        let rough = 1.0 - 0.35 * dry;
+        // A second, finer set of crust polygons inside the first.
+        let (g1, g2) = crate::noise::cells(
+            p[0] / (SALT_POLYGON_M * 0.38),
+            p[1] / (SALT_POLYGON_M * 0.38),
+            seed ^ 9,
+            0.85,
+        );
+        let fine = 1.0 - smoothstep(0.03, 0.2, g2 - g1);
+        let tone =
+            1.0 - ridge * 0.34 * rough * v1 + (id - 0.5) * 0.14 * rough * v1 - fine * 0.1 * v1;
+        // Faint damp seams where seep water from the fans runs across the margin: the zero
+        // line of a slow noise, meandering, fading out towards the dry middle.
+        let seam = 1.0
+            - smoothstep(
+                0.0,
+                0.03,
+                crate::noise::gradient(p[0] / 600.0, p[1] / 600.0, seed ^ 0x21).abs(),
+            );
+        let seep = seam * (1.0 - smoothstep(0.05, 0.8, dry));
+        let base = mix3(base, scale3(mud, 0.8), seep * 0.6 * v1);
         b.mix(SOIL, scale3(base, tone), s);
     }
 
@@ -3308,6 +3426,7 @@ impl<'a> SurfaceModel<'a> {
         } else {
             above + (n1 - 0.5) * 300.0 * variation
         };
+        let stony_at = stony_at / self.rock_zone;
         let stony = smoothstep(350.0, 900.0, stony_at);
         b.mix(SOIL, pal.bare, stony);
         if planted {
@@ -3413,8 +3532,17 @@ impl<'a> SurfaceModel<'a> {
                         } else {
                             mottle
                         };
-                        let crop =
-                            scale3(parcel.colour, 1.0 + amp * wave * self.variation.min(1.5));
+                        // With the fine pattern on, tone also drifts across a parcel in
+                        // swathes tens of metres wide (mowing, grazing, drainage).
+                        let swathe = self.pattern
+                            * (crate::noise::gradient(p[0] / 85.0, p[1] / 85.0, seed ^ 0x3f) * 0.8
+                                + crate::noise::gradient(p[0] / 40.0, p[1] / 40.0, seed ^ 0x40)
+                                    * 0.5);
+                        let amp = amp * (1.0 + 2.0 * self.pattern);
+                        let crop = scale3(
+                            parcel.colour,
+                            1.0 + amp * (wave + swathe) * self.variation.min(1.5),
+                        );
                         // A copse standing in some parcels, a few tens of metres across.
                         let blob = crate::noise::gradient(p[0] / 95.0, p[1] / 95.0, seed ^ 0x3e);
                         let copse = if parcel.copse {
@@ -3594,9 +3722,15 @@ impl<'a> SurfaceModel<'a> {
                     crate::noise::gradient(across / 30.0, along / 120.0, seed ^ 0x5ca) * 0.5 + 0.5;
                 let scar = smoothstep(0.62, 0.76, s_n) * steep;
                 let earth = mix3(pal.bare, pal.rock.rock, 0.3);
+                // With the fine pattern on, the scars are small, dark, wet earth.
+                let earth = mix3(earth, lin([0.2, 0.15, 0.11]), 0.6 * self.pattern);
                 let tone =
                     1.0 + 0.25 * crate::noise::gradient(p[0] / 9.0, p[1] / 9.0, seed ^ 0x5cb);
-                b.mix(SOIL, scale3(earth, tone), scar * 0.8 * v1);
+                b.mix(
+                    SOIL,
+                    scale3(earth, tone),
+                    scar * 0.8 * v1 * (1.0 - 0.4 * self.pattern),
+                );
                 let c_n =
                     crate::noise::gradient(p[0] / 55.0, p[1] / 55.0, seed ^ 0x0c1) * 0.5 + 0.5;
                 let crag = smoothstep(0.72, 0.84, c_n) * steep;
@@ -3935,6 +4069,10 @@ fn surface_settings(p: &Params) -> SurfaceSettings<'_> {
         beach_m: p_f32(p, "beach_width"),
         pan_cover: p_str(p, "pan_cover"),
         plant_slope_deg: p_f32(p, "plant_slope"),
+        conifer: p_f32(p, "conifer"),
+        rock_zone: p_f32(p, "rock_zone"),
+        crown_m: p_f32(p, "crown_size"),
+        pattern: p_f32(p, "pattern"),
     };
     (
         p_str(p, "biome"),
@@ -4155,6 +4293,42 @@ node!(
         Unit::Degrees,
         0.0,
         89.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "conifer",
+        "Dark conifer",
+        "How far the woods turn to dark blue-green spruce and fir instead of the biome's lighter green.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "rock_zone",
+        "Rock zone",
+        "How far above the tree line meadow gives way to bare rock, as a share of the usual distance: lower and the rock starts sooner.",
+        Unit::Ratio,
+        0.1,
+        1.5,
+        1.0
+    ))
+    .param(ParamSchema::float(
+        "crown_size",
+        "Tree crown size",
+        "Width of a tree crown in the canopy colour; wider crowns read as a bumpy canopy from far away. 0 uses the usual 11 m.",
+        Unit::Metres,
+        0.0,
+        100.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "pattern",
+        "Fine pattern",
+        "How strongly fields, marsh and forest canopy are broken up into small patches, pans and lit crowns. 0 leaves them plain.",
+        Unit::Ratio,
+        0.0,
+        1.0,
         0.0
     )),
     |ctx, inputs, p| {

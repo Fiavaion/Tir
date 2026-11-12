@@ -106,7 +106,10 @@
    {
     "biome": "tropical",
     "snow": false,
-    "variation": 1.0
+    "variation": 1.4,
+    "crown_size": 38,
+    "pattern": 0.8,
+    "conifer": 0.3
    }
   ],
   "crags": [
@@ -184,12 +187,6 @@
    1
   ],
   [
-   "detail",
-   0,
-   "relief",
-   0
-  ],
-  [
    "relief",
    0,
    "rivers",
@@ -229,6 +226,12 @@
    "scree",
    0,
    "crags",
+   0
+  ],
+  [
+   "detail",
+   0,
+   "relief",
    0
   ]
  ],

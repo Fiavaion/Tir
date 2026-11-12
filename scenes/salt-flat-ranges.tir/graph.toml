@@ -7,10 +7,10 @@ type = "ridge_line"
 pos = [40.0, 100.0]
 
 [nodes.params]
-height = 1400
-width = 2600
-angle = 95
-offset = -36
+height = 1700
+width = 2000
+angle = 98
+offset = -34
 
 [[nodes]]
 id = 2
@@ -18,9 +18,9 @@ type = "ridge_line"
 pos = [40.0, 320.0]
 
 [nodes.params]
-height = 1200
-width = 2400
-angle = 85
+height = 700
+width = 3600
+angle = 80
 offset = 36
 
 [[nodes]]
@@ -137,9 +137,9 @@ type = "alluvial_fans"
 pos = [1320.0, 320.0]
 
 [nodes.params]
-height = 100
+height = 160
 slope = 4.5
-channel = 0.5
+channel = 0.9
 concavity = 0.5
 
 [[nodes]]
