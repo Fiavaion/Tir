@@ -1,5 +1,5 @@
 [[sliders]]
-node = 8
+node = 1
 param = "seed"
 label = "Pattern"
 min = 1.0
@@ -8,34 +8,34 @@ unit = "None"
 help = "Try another version of this landscape with the same settings."
 
 [[sliders]]
-node = 8
+node = 12
 param = "height"
 label = "Hoodoo height"
 min = 8.0
 max = 60.0
 unit = "Metres"
-help = "How tall the hoodoos stand above the gullies between them."
+help = "How tall the hoodoos on the spurs stand above the gullies between them."
 
 [[sliders]]
-node = 8
+node = 12
 param = "spacing"
 label = "Hoodoo spacing"
-min = 6.0
-max = 30.0
+min = 10.0
+max = 40.0
 unit = "Metres"
 help = "Distance between neighbouring hoodoos along a fin."
 
 [[sliders]]
-node = 5
+node = 7
 param = "thickness"
-label = "Layer thickness"
-min = 3.0
-max = 30.0
+label = "Soft layer thickness"
+min = 10.0
+max = 60.0
 unit = "Metres"
-help = "Thickness of the soft bands between the hard ones."
+help = "Thickness of the soft slope-forming rock between two hard cliff beds."
 
 [[sliders]]
-node = 6
+node = 8
 param = "age"
 label = "Erosion age"
 min = 20000.0

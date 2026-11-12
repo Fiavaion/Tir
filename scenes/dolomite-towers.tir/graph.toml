@@ -50,8 +50,8 @@ type = "ridged_noise"
 pos = [360.0, 320.0]
 
 [nodes.params]
-scale = 1200
-height = 350
+scale = 700
+height = 220
 octaves = 5
 seed = 4
 
@@ -140,7 +140,7 @@ pos = [1320.0, 100.0]
 [nodes.params]
 biome = "alpine"
 snow = true
-snow_line = 2150
+snow_line = 2080
 variation = 1.5
 rock = "limestone"
 tree_line = 1800
@@ -152,11 +152,11 @@ type = "crags"
 pos = [1320.0, 320.0]
 
 [nodes.params]
-size = 150.0
-depth = 25.0
-ledge = 30.0
-blocks = 6.0
-talus = 40.0
+size = 110.0
+depth = 60.0
+ledge = 45.0
+blocks = 14.0
+talus = 60.0
 min_slope = 40.0
 
 [[wires]]

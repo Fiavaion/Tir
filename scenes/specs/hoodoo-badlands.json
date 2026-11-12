@@ -1,33 +1,63 @@
 {
  "name": "Hoodoo Badlands",
- "description": "An amphitheatre cut into the edge of a plateau: orange soft rock carved into fins and forests of capped hoodoo spires, with gullied slopes and a dry wash below. No vegetation.",
- "extent": 1200,
+ "description": "A stepped desert escarpment cut into bays and headlands: hard beds stand as fluted cliff bands over soft slopes, talus aprons scored by rills spread below, a dry wash winds across the floor, and a few hoodoos stand on the spurs. No vegetation.",
+ "extent": 2000,
  "output": "detail",
  "camera": {
-  "pitch": 26,
-  "yaw": 215,
-  "distance": 0.7
+  "pitch": 30,
+  "yaw": 20,
+  "distance": 0.55
  },
  "sun": {
-  "altitude": 30,
+  "altitude": 20,
   "azimuth": 250,
-  "haze": 0.6
+  "haze": 0.5
  },
  "nodes": {
-  "tilt": [
-   "slope_ramp",
-   {
-    "rise": 700,
-    "angle": 90
-   }
-  ],
-  "noise": [
+  "shape": [
    "fractal_noise",
    {
-    "scale": 650,
-    "height": 320,
-    "octaves": 5,
+    "scale": 1400,
+    "height": 400,
+    "octaves": 4,
     "seed": 3
+   }
+  ],
+  "bend": [
+   "warp",
+   {
+    "strength": 250,
+    "scale": 900
+   }
+  ],
+  "rim": [
+   "height_select",
+   {
+    "min": 225,
+    "max": 9000,
+    "softness": 40
+   }
+  ],
+  "block": [
+   "plateau",
+   {
+    "top": 330,
+    "floor": 60,
+    "cliff": 0.2,
+    "apron": 42,
+    "cliff_width": 30,
+    "max_face": 75,
+    "lip": 0.3,
+    "toe": 0.5
+   }
+  ],
+  "floor": [
+   "fractal_noise",
+   {
+    "scale": 600,
+    "height": 25,
+    "octaves": 5,
+    "seed": 9
    }
   ],
   "sum": [
@@ -36,23 +66,16 @@
     "mode": "add"
    }
   ],
-  "rim": [
-   "clamp",
-   {
-    "min": 180,
-    "max": 590
-   }
-  ],
   "strata": [
    "strata",
    {
-    "thickness": 7,
-    "variation": 0.4,
+    "thickness": 28,
+    "variation": 0.5,
     "contrast": 1.0,
-    "roughness": 0.1,
+    "roughness": 0.15,
     "seed": 4,
     "pattern": "alternating",
-    "hard_thickness": 1.5
+    "hard_thickness": 9
    }
   ],
   "erosion": [
@@ -61,41 +84,62 @@
     "age": 40000,
     "strength": 1.0,
     "smoothing": 0.02,
-    "talus": 40,
-    "deposition": 0.1,
-    "detail": 0.3,
+    "talus": 45,
+    "deposition": 0.15,
+    "detail": 0.5,
     "hard_steepen": 40
    }
   ],
   "scree": [
    "thermal_erode",
    {
-    "angle": 38,
+    "angle": 36,
     "age": 30,
     "rate": 0.5,
     "hard_steepen": 40,
     "cliff": 40
    }
   ],
+  "crags": [
+   "crags",
+   {
+    "size": 24.0,
+    "depth": 16.0,
+    "ledge": 0.0,
+    "blocks": 2.0,
+    "min_slope": 38.0,
+    "talus": 18.0,
+    "talus_angle": 34.0,
+    "seed": 2
+   }
+  ],
+  "spurs": [
+   "curvature",
+   {
+    "mode": "ridges",
+    "radius": 30,
+    "strength": 3
+   }
+  ],
   "hoodoos": [
    "hoodoos",
    {
-    "spacing": 12,
-    "height": 36,
+    "spacing": 22,
+    "height": 25,
     "caprock": 3,
     "taper": 0.3,
-    "fins": 0.75,
+    "fins": 0.5,
     "direction": 0,
-    "min_slope": 16,
+    "min_slope": 35,
     "seed": 7
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 0.6,
+    "height": 0.5,
     "octaves": 4,
-    "scale": 25,
+    "scale": 20,
     "seed": 31
    }
   ],
@@ -105,36 +149,49 @@
     "mode": "add"
    }
   ],
-  "colour": [
-   "surface_colour",
-   {
-    "biome": "red_desert",
-    "snow": false,
-    "variation": 1.0,
-    "rock": "sandstone",
-    "pan_cover": "clay"
-   }
-  ],
   "beds": [
    "strata",
    {
-    "thickness": 5,
-    "variation": 0.6,
+    "thickness": 28,
+    "variation": 0.5,
     "contrast": 1.0,
-    "roughness": 0.1,
-    "seed": 11
+    "roughness": 0.15,
+    "seed": 4,
+    "pattern": "alternating",
+    "hard_thickness": 9
+   }
+  ],
+  "colour": [
+   "surface_colour",
+   {
+    "biome": "desert",
+    "snow": false,
+    "variation": 0.5,
+    "rock": "biome"
    }
   ]
  },
  "wires": [
   [
-   "tilt",
+   "shape",
    0,
-   "sum",
+   "bend",
    0
   ],
   [
-   "noise",
+   "bend",
+   0,
+   "rim",
+   0
+  ],
+  [
+   "rim",
+   0,
+   "block",
+   0
+  ],
+  [
+   "floor",
    0,
    "sum",
    1
@@ -142,17 +199,11 @@
   [
    "sum",
    0,
-   "rim",
-   0
-  ],
-  [
-   "rim",
-   0,
    "strata",
    0
   ],
   [
-   "rim",
+   "sum",
    0,
    "erosion",
    0
@@ -177,9 +228,27 @@
   ],
   [
    "scree",
+   0,
+   "crags",
+   0
+  ],
+  [
+   "crags",
+   0,
+   "spurs",
+   0
+  ],
+  [
+   "crags",
    0,
    "hoodoos",
    0
+  ],
+  [
+   "spurs",
+   0,
+   "hoodoos",
+   1
   ],
   [
    "hoodoos",
@@ -222,6 +291,12 @@
    1,
    "colour",
    7
+  ],
+  [
+   "block",
+   0,
+   "sum",
+   0
   ]
  ],
  "promoted": [
@@ -232,25 +307,25 @@
    "min": 8,
    "max": 60,
    "unit": "Metres",
-   "help": "How tall the hoodoos stand above the gullies between them."
+   "help": "How tall the hoodoos on the spurs stand above the gullies between them."
   },
   {
    "node": "hoodoos",
    "param": "spacing",
    "label": "Hoodoo spacing",
-   "min": 6,
-   "max": 30,
+   "min": 10,
+   "max": 40,
    "unit": "Metres",
    "help": "Distance between neighbouring hoodoos along a fin."
   },
   {
    "node": "strata",
    "param": "thickness",
-   "label": "Layer thickness",
-   "min": 3,
-   "max": 30,
+   "label": "Soft layer thickness",
+   "min": 10,
+   "max": 60,
    "unit": "Metres",
-   "help": "Thickness of the soft bands between the hard ones."
+   "help": "Thickness of the soft slope-forming rock between two hard cliff beds."
   },
   {
    "node": "erosion",
@@ -262,7 +337,7 @@
    "help": "How long storms have cut the gullies."
   },
   {
-   "node": "hoodoos",
+   "node": "shape",
    "param": "seed",
    "label": "Pattern",
    "min": 1,

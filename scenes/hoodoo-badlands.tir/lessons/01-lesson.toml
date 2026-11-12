@@ -13,9 +13,9 @@ explain = "Rain runs down the escarpment in parallel gullies and leaves thin wal
 
 [steps.action]
 op = "set_param"
-node = 8
+node = 12
 name = "fins"
-old = 0.75
+old = 0.5
 new = 1.0
 
 [[steps]]
@@ -26,11 +26,11 @@ hints = [
 ]
 
 [steps.check]
-node = 8
+node = 12
 param = "height"
 min = 40.0
 
 [steps.solution]
-node = 8
+node = 12
 param = "height"
 value = 40.0
