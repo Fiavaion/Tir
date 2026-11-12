@@ -7,7 +7,7 @@ type = "dunes"
 pos = [40.0, 100.0]
 
 [nodes.params]
-wavelength = 1100
+wavelength = 1400
 height = 70
 direction = 20
 wind_spread = 50
@@ -16,6 +16,7 @@ seed = 4
 variation = 0.9
 small_height = 6
 small_spacing = 140
+supply = 30
 
 [[nodes]]
 id = 2

@@ -15,7 +15,7 @@ explain = "Estuaries are river valleys drowned by the sea. The tide then carries
 op = "set_param"
 node = 9
 name = "level"
-old = -4
+old = 2
 new = 12.0
 
 [[steps]]

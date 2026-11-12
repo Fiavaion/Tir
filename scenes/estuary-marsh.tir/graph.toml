@@ -1,4 +1,4 @@
-next_id = 13
+next_id = 12
 output = 8
 
 [[nodes]]
@@ -91,7 +91,7 @@ type = "sea"
 pos = [680.0, 540.0]
 
 [nodes.params]
-level = -4
+level = 2
 shore = 3
 
 [[nodes]]
@@ -104,11 +104,10 @@ biome = "wetland"
 snow = false
 variation = 1.3
 sea = true
-sea_level = -4
+sea_level = 2
 beach_width = 30
 forest = 2.0
 fields = true
-pattern = 0.9
 
 [[nodes]]
 id = 11
@@ -116,21 +115,10 @@ type = "tidal_creeks"
 pos = [1000.0, 320.0]
 
 [nodes.params]
-range = 7
+range = 6
 density = 10
-sea_level = -4
+sea_level = 2
 seed = 2
-
-[[nodes]]
-id = 12
-type = "warp"
-pos = [1000.0, 540.0]
-
-[nodes.params]
-strength = 110
-scale = 300
-octaves = 3
-seed = 5
 
 [[wires]]
 [wires.from]
@@ -190,6 +178,14 @@ pin = 0
 
 [[wires]]
 [wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 8
+pin = 0
+
+[[wires]]
+[wires.from]
 node = 8
 pin = 0
 [wires.to]
@@ -226,28 +222,4 @@ node = 7
 pin = 3
 [wires.to]
 node = 10
-pin = 2
-
-[[wires]]
-[wires.from]
-node = 11
-pin = 0
-[wires.to]
-node = 12
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 12
-pin = 0
-[wires.to]
-node = 8
-pin = 0
-
-[[wires]]
-[wires.from]
-node = 11
-pin = 2
-[wires.to]
-node = 12
 pin = 2

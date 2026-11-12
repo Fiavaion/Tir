@@ -18,10 +18,10 @@
     "wind_spread": 30,
     "form": "star",
     "seed": 6,
-    "variation": 0.6,
+    "variation": 0.9,
     "small_height": 10,
     "small_spacing": 380,
-    "supply": 110
+    "supply": 80
    }
   ],
   "lowland": [
@@ -97,7 +97,7 @@
   "panSpots": [
    "height_select",
    {
-    "min": 0.62,
+    "min": 0.72,
     "max": 10,
     "softness": 0.06
    }
