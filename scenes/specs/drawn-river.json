@@ -1,12 +1,12 @@
 {
  "name": "Drawn River",
- "description": "A river drawn as a line down a gently tilted plain: the water is steered along the line wherever it can still run downhill, and winds down it in its own channel.",
+ "description": "A lowland river drawn as a line down a gently tilted plain of fields: the water is steered along the line wherever it can still run downhill, and winds about it in loops across a flat floodplain scarred with old cut-off bends.",
  "extent": 10000,
  "output": "rivers",
  "camera": {
-  "pitch": 30,
+  "pitch": 32,
   "yaw": 90,
-  "distance": 0.85
+  "distance": 0.32
  },
  "sun": {
   "altitude": 30,
@@ -122,7 +122,7 @@
   "tilt": [
    "slope_ramp",
    {
-    "rise": 600,
+    "rise": 200,
     "angle": 90
    }
   ],
@@ -147,15 +147,29 @@
     "mode": "add"
    }
   ],
+  "meanders": [
+   "meanders",
+   {
+    "sinuosity": 1.8,
+    "width": 110,
+    "floodplain": 2000,
+    "max_slope": 3.0,
+    "depth": 3,
+    "oxbows": 1.2,
+    "min_area": 2.5,
+    "guide_width": 1200,
+    "seed": 1
+   }
+  ],
   "rivers": [
    "rivers",
    {
-    "min_area": 1.5,
-    "start_width": 3,
-    "mouth_width": 105,
-    "depth": 4,
-    "valley": 0.6,
-    "fill": 0.85,
+    "min_area": 2.5,
+    "start_width": 10,
+    "mouth_width": 110,
+    "depth": 3,
+    "valley": 0.3,
+    "fill": 0.6,
     "guide_width": 1200,
     "guide_strength": 1
    }
@@ -164,7 +178,9 @@
    "surface_colour",
    {
     "biome": "temperate",
-    "variation": 1.0
+    "variation": 1.0,
+    "forest": 0.7,
+    "fields": true
    }
   ]
  },
@@ -196,8 +212,26 @@
   [
    "detail",
    0,
+   "meanders",
+   0
+  ],
+  [
+   "line",
+   1,
+   "meanders",
+   1
+  ],
+  [
+   "meanders",
+   0,
    "rivers",
    0
+  ],
+  [
+   "meanders",
+   1,
+   "rivers",
+   2
   ],
   [
    "line",
@@ -262,7 +296,7 @@
    "min": 200,
    "max": 1500,
    "unit": "Metres",
-   "help": "How much higher the top of the plain is than the bottom, over its 10 km: 2% to 15%. The river follows your line at any tilt in this range; the hills decide where it cannot."
+   "help": "How much higher the top of the plain is than the bottom, over its 10 km: 2% to 15%. The river follows your line at any tilt in this range, winding in loops on a gentle plain and running straighter on a steep one; the hills decide where it cannot."
   }
  ],
  "lesson": {
@@ -270,7 +304,7 @@
   "steps": [
    {
     "kind": "modify",
-    "prompt": "Tip the plain more steeply: set Rise on the Slope Ramp to between 1000 m and 1500 m. The land now falls 10 to 15 m in every 100 m, and the river still follows your line: anywhere on this tilt range, going along the line is still downhill.",
+    "prompt": "Tip the plain more steeply: set Rise on the Slope Ramp to between 1000 m and 1500 m. The land now falls 10 to 15 m in every 100 m. The river still follows your line, because going along it is still downhill, but it stops winding: rivers swing in loops only where their valley is gentle.",
     "hints": [
      "Rise is on the Slope Ramp node (named tilt).",
      "Drag it to 1000 m (no more than 1500 m)."
@@ -315,18 +349,18 @@
    },
    {
     "kind": "predict",
-    "prompt": "Rivers gets its Guide from the Path's Mask, so the river follows the line you drew. What happens if you disconnect that Guide wire?",
+    "prompt": "Meanders gets its Guide from the Path's Mask too: it finds your river along the line and swings it in loops across a floodplain. What happens if you disconnect the Guide wire into Meanders?",
     "options": [
-     "The river along your line disappears: the water runs down the plain in thin parallel streaks, and only a few small streams form near the bottom",
-     "The river still follows your line exactly",
-     "The river cuts a deep valley straight down the plain"
+     "The river still follows your line, but runs nearly straight down it: no loops, no floodplain and no old cut-off bends",
+     "The river disappears",
+     "The loops get wider"
     ],
     "answer": 0,
-    "explain": "The guide only chooses between ways that are already downhill: water near your line is sent along it whenever going that way still runs downhill, so the water from a wide strip of the plain gathers into one river. Water never climbs, so where the line goes up a rise the river leaves it. Without the guide each drop takes the steepest way down from where it falls, and on a smooth plain that is nearly the same straight line for every drop: the water runs off in thin parallel streaks, and only near the bottom, where the small hills gather some of it, do a few small streams form. Real rivers on smooth plains need some low ground to gather in first.",
+    "explain": "Rivers still has its own Guide, so the water still gathers along your line and runs down it. But Meanders no longer knows where your river is: on this smooth plain the water reaching it is still spread over thin streaks, too little in any one place to wind, so it leaves the land as it was. Real rivers wind only once enough water gathers in one channel on gentle ground: the flow swings from bank to bank, eats into the outside of each bend and builds a bar on the inside, until a loop is cut off and left as an oxbow.",
     "disconnect": [
      "line",
      1,
-     "rivers",
+     "meanders",
      1
     ]
    }

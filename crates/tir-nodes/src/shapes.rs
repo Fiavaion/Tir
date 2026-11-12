@@ -280,6 +280,9 @@ node!(
     .input(PinSchema::optional("ground", DataKind::Height))
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("hardness", DataKind::Mask))
+    // Broken rock: the ejecta blanket outside, the scree and floor inside (none without an
+    // Ejecta blanket).
+    .output(PinSchema::new("ejecta", DataKind::Mask))
     .param(
         ParamSchema::float(
             "depth",
@@ -415,6 +418,24 @@ node!(
         0.0,
         180.0,
         0.0
+    ))
+    .param(ParamSchema::float(
+        "squareness",
+        "Squareness",
+        "How far the outline is squared off with rounded corners, as where joints in the rock guided the blast. 0 = round.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "joint_angle",
+        "Joint direction",
+        "Direction of one side of the squared outline (with a Squareness over 0).",
+        Unit::Degrees,
+        0.0,
+        90.0,
+        0.0
     )),
     |ctx, inputs, p| {
         let e = ctx.extent;
@@ -443,20 +464,30 @@ node!(
             p_f32(p, "bench").max(0.0),
             p_f32(p, "elongation"),
             p_f32(p, "axis"),
-        );
+        )
+        .with_joints(p_f32(p, "squareness"), p_f32(p, "joint_angle"));
         let ks = from_world(ctx, |x, y| c.hardness(x, y));
+        let es = from_world(ctx, |x, y| c.blanket(x, y));
         let Some(g) = ground else {
             let hs = from_world(ctx, |x, y| c.at(x, y));
-            return Ok(vec![height(hs), mask(ks)]);
+            return Ok(vec![height(hs), mask(ks), mask(es)]);
         };
         let floor = c.floor_in(&g);
         let hs = Field::from_fn(ctx.w, ctx.h, e, |i, j| {
             let q = e.world_at(i, j, ctx.w, ctx.h);
             c.sunk_into(&g, g.get(i, j), q[0], q[1], floor)
         });
-        Ok(vec![height(hs), mask(ks)])
+        Ok(vec![height(hs), mask(ks), mask(es)])
     }
 );
+
+/// Rounded-square outline's corner exponent: |cos|ⁿ + |sin|ⁿ = 1 with this n.
+const CRATER_SQUARE_N: f32 = 4.0;
+/// Root-mean-square radius of that unit superellipse, so squaring keeps the crater's area.
+const CRATER_SQUARE_MEAN: f32 = 1.0864;
+/// The Ejecta mask over the scree and floor inside a crater: broken rock, part covered by silt
+/// washed in from the plain.
+const CRATER_FALLEN_SHARE: f32 = 0.5;
 
 /// The steepest a Crater's rim cliff runs, degrees (as Plateau's cliffs).
 const CRATER_FACE_DEG: f32 = 72.0;
@@ -495,6 +526,9 @@ pub(crate) struct CraterShape {
     /// A caldera's slump scallops round the rim: (k, amplitude of the radius, phase); flat
     /// until it has a Wall flare.
     scallops: [(f32, f32, f32); 2],
+    /// How far the outline is squared off (0 = round) and the direction of one side (radians).
+    square: f32,
+    joint: f32,
     /// The Variation the shape was made with.
     var: f32,
 }
@@ -562,8 +596,18 @@ impl CraterShape {
                 (6.0, 0.0, std::f32::consts::PI * r(32)),
                 (9.0, 0.0, std::f32::consts::PI * r(33)),
             ],
+            square: 0.0,
+            joint: 0.0,
             var,
         }
+    }
+
+    /// Square the outline off by `square` (0 = round, 1 = a square with rounded corners), one
+    /// side along `joint_deg`, as joints in the target rock square a simple crater.
+    pub(crate) fn with_joints(mut self, square: f32, joint_deg: f32) -> Self {
+        self.square = square.clamp(0.0, 1.0);
+        self.joint = joint_deg.to_radians();
+        self
     }
 
     /// Give the crater a rim cliff `wall` m tall over scree at `talus_deg` (none at 0) and an
@@ -637,6 +681,13 @@ impl CraterShape {
                 stretch += amp * ((0.5 * k * a + ph).cos().abs() - std::f32::consts::FRAC_2_PI);
             }
         }
+        if self.square > 0.0 {
+            // A rounded square (superellipse) of the same area as the circle.
+            let a = dy.atan2(dx) - self.joint;
+            let n = CRATER_SQUARE_N;
+            let sq = (a.cos().abs().powf(n) + a.sin().abs().powf(n)).powf(-1.0 / n);
+            stretch *= 1.0 + self.square * (sq / CRATER_SQUARE_MEAN - 1.0);
+        }
         let mut rr = self.radius * stretch;
         let len = (dx * dx + dy * dy).sqrt();
         if self.elong != 1.0 && len > 0.0 {
@@ -682,6 +733,22 @@ impl CraterShape {
         let hum = (0.65 + 0.6 * self.hummocks.fbm(x / scale, y / scale)).max(0.0);
         let fall = d.max(1.0).powi(-3) * (1.0 - smoothstep(2.0, 2.8, d));
         self.ejecta * hum * fall * inner
+    }
+
+    /// The Ejecta mask at (`x`, `y`): broken rock. Outside the crest, the blanket's thickness
+    /// over its thickness at the rim (0..1), hummocky and thinning away from the crater; inside,
+    /// the scree and floor below the hard rim rock. 0 everywhere without a blanket.
+    fn blanket(&self, x: f32, y: f32) -> f32 {
+        if self.ejecta <= 0.0 {
+            return 0.0;
+        }
+        let (d, rr, lift) = self.polar(x, y);
+        let thrown = (self.ejecta_at(x, y, d, rr) / self.ejecta).clamp(0.0, 1.0);
+        if d >= 1.0 {
+            return thrown;
+        }
+        let fallen = 1.0 - self.hardness_benched(d, rr, lift, self.bench_at(x, y));
+        thrown.max(CRATER_FALLEN_SHARE * fallen)
     }
 
     /// Height drop below the crest `s` m inside it, and the scree's own share of it, for a
@@ -1532,6 +1599,73 @@ mod tests {
         );
         assert!(ray_point(&along_y, 90.0, 1000.0) < -1.0);
         assert_eq!(ray_point(&along_y, 0.0, 1000.0), 0.0);
+    }
+
+    /// Squareness squares the outline off along the joint direction: the corners reach further
+    /// out than the sides; at 0 the crater is exactly as before.
+    #[test]
+    fn squareness_squares_the_outline_along_the_joints() {
+        let round = cook_caldera(&caldera(&[("wall", f(0.0))]), None);
+        let zero = cook_caldera(&caldera(&[("wall", f(0.0)), ("squareness", f(0.0))]), None);
+        assert_eq!(round.data, zero.data);
+        let square = cook_caldera(
+            &caldera(&[
+                ("wall", f(0.0)),
+                ("squareness", f(1.0)),
+                ("joint_angle", f(0.0)),
+            ]),
+            None,
+        );
+        // Corners (45°) lie out past 800 m, sides (0°) inside it.
+        assert!(ray_point(&square, 45.0, 830.0) < -1.0);
+        assert_eq!(ray_point(&square, 0.0, 830.0), 0.0);
+        let turned = cook_caldera(
+            &caldera(&[
+                ("wall", f(0.0)),
+                ("squareness", f(1.0)),
+                ("joint_angle", f(45.0)),
+            ]),
+            None,
+        );
+        assert!(ray_point(&turned, 0.0, 830.0) < -1.0);
+        assert_eq!(ray_point(&turned, 45.0, 830.0), 0.0);
+    }
+
+    /// The Ejecta mask is 0 everywhere without a blanket; with one it is 0..1, highest just
+    /// outside the rim, fading out by three radii, and covers the scree and floor at half.
+    #[test]
+    fn the_ejecta_mask_marks_the_blanket_and_the_fallen_rock() {
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 400,
+            h: 400,
+            extent: Extent::square(4000.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let cook = |ejecta: f32| {
+            let mut p = Crater.schema().default_params();
+            for (k, v) in caldera(&[("ejecta", f(ejecta)), ("radius", f(500.0))]) {
+                p.insert(k.as_str().into(), v);
+            }
+            let out = Crater.cook(&ctx, &[None], &p).unwrap();
+            (*out[2].field().unwrap()).clone()
+        };
+        assert!(cook(0.0).data.iter().all(|&v| v == 0.0));
+        let m = cook(40.0);
+        assert!(m.data.iter().all(|&v| (0.0..=1.0).contains(&v)));
+        let near = (0..8)
+            .map(|k| ray_point(&m, k as f32 * 45.0, 560.0))
+            .sum::<f32>()
+            / 8.0;
+        let far = (0..8)
+            .map(|k| ray_point(&m, k as f32 * 45.0, 1100.0))
+            .sum::<f32>()
+            / 8.0;
+        assert!(near > 0.3 && far < 0.5 * near, "near {near}, far {far}");
+        assert_eq!(ray_point(&m, 0.0, 1450.0), 0.0);
+        assert!((ray_point(&m, 0.0, 0.0) - CRATER_FALLEN_SHARE).abs() < 1e-3);
     }
 
     /// Sunk into a sloping dome through Ground, a caldera has a level floor `depth` below the
