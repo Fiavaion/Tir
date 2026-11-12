@@ -19,13 +19,15 @@ pos = [40.0, 320.0]
 
 [nodes.params]
 depth = 220
-rim = 60
+rim = 80
 radius = 700
 variation = 0.3
 complexity = 0
-wall = 50
+wall = 70
 talus = 32
-ejecta = 45
+ejecta = 35
+squareness = 0.35
+joint_angle = 20
 
 [[nodes]]
 id = 3
@@ -95,9 +97,11 @@ type = "surface_colour"
 pos = [680.0, 540.0]
 
 [nodes.params]
-biome = "desert"
+biome = "red_desert"
 snow = false
-variation = 1.2
+variation = 0.8
+pan_cover = "clay"
+rock = "varnished"
 
 [[nodes]]
 id = 10
@@ -106,7 +110,7 @@ pos = [1000.0, 100.0]
 
 [nodes.params]
 spacing = 50.0
-depth = 6.0
+depth = 3.0
 roughness = 1.5
 rubble_size = 8.0
 
@@ -205,3 +209,11 @@ pin = 1
 [wires.to]
 node = 6
 pin = 1
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 2
+[wires.to]
+node = 9
+pin = 5

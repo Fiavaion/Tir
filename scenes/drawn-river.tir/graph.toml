@@ -1,5 +1,5 @@
-next_id = 9
-output = 7
+next_id = 10
+output = 8
 
 [[nodes]]
 id = 1
@@ -35,7 +35,7 @@ type = "slope_ramp"
 pos = [40.0, 540.0]
 
 [nodes.params]
-rise = 600
+rise = 200
 angle = 90
 
 [[nodes]]
@@ -67,27 +67,45 @@ mode = "add"
 
 [[nodes]]
 id = 7
-type = "rivers"
+type = "meanders"
 pos = [680.0, 100.0]
 
 [nodes.params]
-min_area = 1.5
-start_width = 3
-mouth_width = 105
-depth = 4
-valley = 0.6
-fill = 0.85
+sinuosity = 1.8
+width = 110
+floodplain = 2000
+max_slope = 3.0
+depth = 3
+oxbows = 1.2
+min_area = 2.5
+guide_width = 1200
+seed = 1
+
+[[nodes]]
+id = 8
+type = "rivers"
+pos = [680.0, 320.0]
+
+[nodes.params]
+min_area = 2.5
+start_width = 10
+mouth_width = 110
+depth = 3
+valley = 0.3
+fill = 0.6
 guide_width = 1200
 guide_strength = 1
 
 [[nodes]]
-id = 8
+id = 9
 type = "surface_colour"
-pos = [680.0, 320.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 biome = "temperate"
 variation = 1.0
+forest = 0.7
+fields = true
 
 [[wires]]
 [wires.from]
@@ -148,7 +166,31 @@ pin = 0
 [[wires]]
 [wires.from]
 node = 7
-pin = 2
+pin = 1
 [wires.to]
 node = 8
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 1
+pin = 1
+[wires.to]
+node = 8
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 2
+[wires.to]
+node = 9
 pin = 1

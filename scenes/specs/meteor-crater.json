@@ -1,17 +1,17 @@
 {
  "name": "Meteor Crater",
  "description": "A single fresh impact crater in a flat desert: a sheer rock band under the rim, scree slopes down to a flat floor, and a hummocky ejecta skirt on a plain worn into shallow gullies.",
- "extent": 5000,
+ "extent": 3600,
  "output": "detail",
  "camera": {
-  "pitch": 26,
+  "pitch": 44,
   "yaw": 30,
-  "distance": 0.8
+  "distance": 0.55
  },
  "sun": {
-  "altitude": 24,
-  "azimuth": 290,
-  "haze": 0.6
+  "altitude": 22,
+  "azimuth": 110,
+  "haze": 0.5
  },
  "nodes": {
   "plain": [
@@ -27,13 +27,15 @@
    "crater",
    {
     "depth": 220,
-    "rim": 60,
+    "rim": 80,
     "radius": 700,
     "variation": 0.3,
     "complexity": 0,
-    "wall": 50,
+    "wall": 70,
     "talus": 32,
-    "ejecta": 45
+    "ejecta": 35,
+    "squareness": 0.35,
+    "joint_angle": 20
    }
   ],
   "sum": [
@@ -89,16 +91,18 @@
   "colour": [
    "surface_colour",
    {
-    "biome": "desert",
+    "biome": "red_desert",
     "snow": false,
-    "variation": 1.2
+    "variation": 0.8,
+    "pan_cover": "clay",
+    "rock": "varnished"
    }
   ],
   "relief": [
    "fine_relief",
    {
     "spacing": 50.0,
-    "depth": 6.0,
+    "depth": 3.0,
     "roughness": 1.5,
     "rubble_size": 8.0
    }
@@ -176,6 +180,12 @@
    1,
    "scree",
    1
+  ],
+  [
+   "crater",
+   2,
+   "colour",
+   5
   ]
  ],
  "promoted": [

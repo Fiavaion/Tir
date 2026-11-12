@@ -26,7 +26,7 @@ unit = "Metres"
 help = "How far the river's line may stray to either side of where it was drawn, in natural bends. At 0 it keeps exactly to the drawn curve."
 
 [[sliders]]
-node = 7
+node = 8
 param = "guide_width"
 label = "Guide width"
 min = 100.0
@@ -41,4 +41,4 @@ label = "Plain tilt"
 min = 200.0
 max = 1500.0
 unit = "Metres"
-help = "How much higher the top of the plain is than the bottom, over its 10 km: 2% to 15%. The river follows your line at any tilt in this range; the hills decide where it cannot."
+help = "How much higher the top of the plain is than the bottom, over its 10 km: 2% to 15%. The river follows your line at any tilt in this range, winding in loops on a gentle plain and running straighter on a steep one; the hills decide where it cannot."
