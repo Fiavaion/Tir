@@ -1,13 +1,16 @@
 # Tír status
 
-**Last updated:** 11 Nov 2026. Look round 6 is merged and gated at `d480723`. An unattended audit of the code and the interface followed and is committed on top (gate below).
+**Last updated:** 12 Nov 2026. The cook-engine fix from the audit is in and gated; the round 6 review page is published with a strict re-grade; the audit's decisions are in a form for the owner.
 
 ## Where things stand
 
 - **Branch:** `mvp/night-1` is pushed. Nothing is on `main`; merging needs the owner's approval.
-- **Round 6** (from the owner's 11 Nov review, owner mean 3.21) is complete and pushed.
-  - The strict re-grade and the review page update were **not** done: the owner asked not to be shown that page after the round.
-  - The 32 renders of the merged state (720p) are in `.scratch/review-r6/` (git-ignored), ready for a review page when the owner wants one.
+- **Round 6** (from the owner's 11 Nov review, owner mean 3.21) is complete, pushed and **ready for the owner's review**.
+  - Review page (private): https://claude.ai/artifact/GYZjSmScsotDAFiwzXwRVQ. Feedback saves to its `feedback_r6` collection.
+  - Strict re-grade: mean **2.31** (2.22 last round). Up: Estuary Marsh, Salt Flat Ranges, Tundra Lakes (each 2 to 3). Down: none. The grader still calls all four dune Scenes computer-generated.
+  - The grader for 11 Scenes (Glacial Trough to River Gorge) compared against one real photo per Scene, not all of them.
+  - Renders: `.scratch/review-r6/` (git-ignored). Page sources and notes: the session scratchpad, `review/`.
+- **Decisions for the owner:** [questions/2026-11-12-audit-decisions.html](questions/2026-11-12-audit-decisions.html) (nine questions, Export when done). A skipped question means no change.
 - **Audit:** results page (private): https://claude.ai/artifact/NLACeu7RakhsyD4AyfUCr5
   - 10 interface bugs fixed, each with a test that drives the real app window.
   - The AI crate hardened against the project's own rules (key, address, one model at a time).
@@ -16,11 +19,12 @@
 
 ## Build and test status
 
+- **Latest gate (cook-engine fix):** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `af7fe5d` | ci: 1245 passed, 0 failed, 17 ignored (51 test runs); river_guide left out.
 - **Audit gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `c0ab346` | ci: 1242 passed, 0 failed, 17 ignored (51 test runs); river_guide left out.
   - fmt, clippy `-D warnings` and cargo-deny ran inside it.
   - `-RequireGpu` is new: a GPU test that finds no graphics card now fails instead of skipping.
   - This was the second run. The first failed one Unreal bridge test because a worktree built for "before" pictures shared `target/`, so a test binary held the old bridge script. The workspace crates were cleaned (`cargo clean -p` for each, debug and release) and the gate was run again from nothing. Never share `target/` between a worktree and the main tree.
-- **river_guide:** not re-run for the audit. The audit changed no node, kernel or cook code (`tir-nodes`, `tir-kernels` and `tir-core/src/cook.rs` are untouched). The record below holds for those.
+- **river_guide:** not re-run since `d480723`. No node or kernel code has changed. The cook engine has (`tir-core/src/cook.rs`, which nodes a cook visits when results are cached); its own tests and the workspace tests cover that, and a build from the command line starts with an empty cache. Run river_guide before any merge to `main`.
 - **Round 6 gate:**
   - `pwsh scripts/ci.ps1 -SkipSlow` | `d480723` | ci: 1221 passed, 0 failed, 16 ignored.
   - `cargo test --release -p tir-cli --test river_guide` | `d480723` | 13 passed, 0 failed, 1 ignored (4340 s; other builds were running beside it).
@@ -61,7 +65,18 @@
 - `scripts/mkscene.py` writes UTF-8 with LF line ends on every machine.
 - The `ci:` line now says what a run left out (river_guide, GPU tests, cargo-deny).
 
+## What changed on 12 Nov
+
+- **Cook engine:** a cook now walks back from the node asked for and stops at the first result the cache still has. Before, every ancestor was visited, so one whose own result had been evicted cooked again although nothing needed it (it bit once a graph outgrew the 2 GB cache).
+  - A cached result now carries what the nodes behind it said, so their warnings still show when they are not visited.
+  - The progress count is the nodes a cook visits, not every ancestor.
+  - Tests: `a_node_behind_a_cached_result_does_not_cook_again_when_its_own_result_is_evicted`, `a_node_not_visited_because_a_later_result_is_cached_still_says_what_it_said`, `a_warning_from_two_nodes_back_is_carried_by_each_result_made_from_it`.
+- **Round 6 review page** rebuilt at the usual address with this round's renders, last round's, the references and the strict grader's note per Scene.
+- **Decision form** written for the eight audit decisions plus the scratch folder.
+
 ## Decisions for the owner
+
+All of the audit's decisions below are in the form linked above, with a recommendation each.
 
 **From the audit:**
 1. **North:** Dunes, Strata, Thaw Lakes and Surface Colour take north as -y; DEM, Aspect, Hillshade, Foliage Layer, Hoodoos and Image In take +y. Pick one.
@@ -89,7 +104,6 @@
 ## Gaps
 
 **Real defects, found by the audit and not fixed:**
-- **The cook engine recooks ancestors dropped from the cache** even when the node asked for is still cached (`tir-core/src/cook.rs`, `cook_scope`). It only bites when a graph outgrows the 2 GB cache. The fix (walk back from the nodes asked for and visit only what a missing node needs) would stop skipped nodes reporting their warnings, so it needs its own slice.
 - **The frame and sea beyond the map show pale under water** in the 3D view.
 
 **Checked and left alone:**
@@ -102,9 +116,9 @@
 
 ## Next, in order
 
-1. **The owner reads the audit results page** and settles decisions 1–8.
-2. **The owner reviews round 6** when ready: say so and the review page is built from `.scratch/review-r6/`.
-3. **Round 7** from that review; then thumbnails and baselines, a soak and an app rebuild.
+1. **The owner reviews round 6** on the review page (verdict, grade and notes per Scene, then Export or tell me).
+2. **The owner answers the decision form** and exports it.
+3. **Round 7** from that review, plus the decisions that were answered; then thumbnails and baselines, a soak, river_guide and an app rebuild.
 
 Carried over, not started: re-baseline the AI benchmark; DX12 or Vulkan for cooking on Windows; the .NET Framework 4.8 SDK.
 
