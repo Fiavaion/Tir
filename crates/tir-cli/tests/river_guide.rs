@@ -167,9 +167,24 @@ fn longest_grid_run(chan: &Field, curve: &[CurveSample], near: f32) -> usize {
     best
 }
 
+/// The Drawn River Scene with its Meanders node taken out, so Rivers is led by the drawn line
+/// alone. In the Scene itself Meanders loops the river a few hundred metres either side of
+/// the line; what these tests measure is how closely the Guide holds Rivers to the line.
 fn drawn_river() -> (tir_project::Project, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let p = tir_learn::build_scene("drawn-river", &dir.path().join("d.tir")).unwrap();
+    let mut p = tir_learn::build_scene("drawn-river", &dir.path().join("d.tir")).unwrap();
+    let g = &mut p.graph;
+    let meanders = g
+        .nodes
+        .iter()
+        .find(|(_, n)| n.type_id == "meanders")
+        .map(|(id, _)| *id);
+    if let Some(m) = meanders {
+        let land = g.wires.iter().find(|w| w.to == pin(m, 0)).unwrap().from;
+        let rivers = node_of(g, "rivers");
+        g.remove_node(m).unwrap();
+        g.connect(land, pin(rivers, 0)).unwrap();
+    }
     (p, dir)
 }
 
