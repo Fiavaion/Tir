@@ -19,7 +19,7 @@
     "form": "linear",
     "seed": 4,
     "variation": 0.9,
-    "small_height": 15,
+    "small_height": 6,
     "small_spacing": 140
    }
   ],
@@ -187,7 +187,8 @@
  "sun": {
   "altitude": 14,
   "azimuth": 280,
-  "haze": 0.7
+  "haze": 0.7,
+  "dry": true
  },
  "promoted": [
   {

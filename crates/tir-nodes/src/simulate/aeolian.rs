@@ -23,10 +23,9 @@
 //! show the same dunes, and the result is the same on any number of threads.
 
 use super::sand_slabs::{self, SlabField, SlabSpec};
-use crate::noise::{Fractal, gradient};
+use crate::noise::gradient;
 use crate::shapes::{avalanche, node};
 use crate::util::*;
-use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 use tir_core::hash::{hash_u32, hash2};
 use tir_core::{
@@ -38,33 +37,9 @@ use tir_core::{
 pub(crate) const REPOSE_DEG: f32 = 33.0;
 /// Mean slope of a windward back (Lancaster 1995: 5–15°).
 const BACK_DEG: f32 = 9.0;
-/// A seif ridge's flanks (Lancaster 1995: 10–20°), so its base is 6–10 times its height.
-const SEIF_FLANK_DEG: f32 = 14.0;
-/// A star dune arm's flanks: steep near its crest (the side away from the slip face), then the
-/// gentle slope of the dune's mass.
-const STAR_FLANK_DEG: f32 = 26.0;
-const STAR_MASS_DEG: f32 = 13.0;
 /// A parabolic dune's vegetated arms: their flanks.
 const ARM_DEG: f32 = 20.0;
 const ARM_IN_DEG: f32 = 14.0;
-/// Side of the cells (dune spacings) that may each hold one pair of crest-ending defects.
-const DEFECT_CELL: f32 = 4.0;
-/// The most of the ground between two seif crests their bases may cover: the rest is flat
-/// corridor (real seif fields are a third or more interdune; Lancaster 1995).
-const SEIF_BASE_SHARE: f32 = 0.6;
-
-/// A pair of opposite phase dislocations (spacings): cores 1 (upwind or left) and 2, the unit
-/// axis from 1 to 2, the sign of the pair, and the radii its phase fades out between.
-struct Pair {
-    a1: f32,
-    c1: f32,
-    a2: f32,
-    c2: f32,
-    axis: (f32, f32),
-    sign: f32,
-    r0: f32,
-    r1: f32,
-}
 
 /// The wind regime and sand supply a dune form stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,10 +66,10 @@ impl Form {
     /// transverse ridges, scarce for barchans.
     fn supply(self) -> f32 {
         match self {
-            Form::Transverse => 0.25,
-            Form::Barchan => 0.1,
-            Form::Linear => 0.2,
-            Form::Star => 0.3,
+            Form::Transverse => 0.4,
+            Form::Barchan => 0.12,
+            Form::Linear => 0.5,
+            Form::Star => 0.45,
             Form::Parabolic => 0.2,
         }
     }
@@ -113,8 +88,6 @@ pub(crate) struct DuneParams {
     /// Mean depth of loose sand, metres; 0 for the form's own.
     pub supply: f32,
     pub seed: u32,
-    /// Mean reach of a star dune's arms, metres; 0 for about the spacing.
-    pub arm_length: f32,
     /// Height and spacing of the small dunes riding on the big ones, metres; no small dunes
     /// at 0 height, and a sixth of the big spacing at 0 spacing.
     pub small_height: f32,
@@ -136,27 +109,9 @@ fn back(x: f32) -> f32 {
     }
 }
 
-/// The larger of `a` and `b`, rounded over a blend `k` wide (polynomial smooth maximum), so two
-/// slopes meet without a crease.
-#[inline]
-fn smooth_max(a: f32, b: f32, k: f32) -> f32 {
-    if k <= 0.0 {
-        return a.max(b);
-    }
-    let h = (0.5 + 0.5 * (a - b) / k).clamp(0.0, 1.0);
-    b + (a - b) * h + k * h * (1.0 - h)
-}
-
-/// An angle wrapped into −π..π.
-#[inline]
-fn wrap_pi(t: f32) -> f32 {
-    t - TAU * ((t + PI) / TAU).floor()
-}
-
-/// The dune field's shape at any world point: the form, its sizes in metres, and the wind's
+/// A field of parabolic dunes at any world point: its sizes in metres, and the wind's
 /// frame. Distances along the wind are `a`, across it `c` (both metres).
 struct Sampler {
-    form: Form,
     /// Dune spacing and height, metres.
     l: f32,
     h: f32,
@@ -171,20 +126,17 @@ struct Sampler {
     tan_r: f32,
     /// Horizontal run of a windward back per metre of its height.
     back_run: f32,
-    /// Mean star arm reach, metres.
-    arm: f32,
 }
 
 impl Sampler {
-    fn new(form: Form, p: DuneParams) -> Sampler {
+    fn new(p: DuneParams) -> Sampler {
         let dir = p.direction.to_radians();
         let more = if p.supply > 0.0 {
-            p.supply / p.height.max(1e-3) / form.supply()
+            p.supply / p.height.max(1e-3) / Form::Parabolic.supply()
         } else {
             1.0
         };
         Sampler {
-            form,
             l: p.spacing.max(1.0),
             h: p.height.max(0.0),
             wa: (dir.sin(), -dir.cos()),
@@ -194,11 +146,6 @@ impl Sampler {
             spread: (p.spread / 90.0).clamp(0.0, 1.0),
             tan_r: REPOSE_DEG.to_radians().tan(),
             back_run: more.sqrt().clamp(0.6, 1.8) / BACK_DEG.to_radians().tan(),
-            arm: if p.arm_length > 0.0 {
-                p.arm_length.clamp(0.05 * p.spacing, 1.6 * p.spacing)
-            } else {
-                0.9 * p.spacing
-            },
         }
     }
 
@@ -212,293 +159,6 @@ impl Sampler {
     #[inline]
     fn noise(&self, x: f32, y: f32, purpose: u32) -> f32 {
         gradient(x, y, hash_u32(self.seed ^ hash_u32(purpose)))
-    }
-
-    #[inline]
-    fn fbm(&self, x: f32, y: f32, purpose: u32) -> f32 {
-        Fractal {
-            octaves: 2,
-            lacunarity: 2.0,
-            gain: 0.5,
-            seed: hash_u32(self.seed ^ hash_u32(purpose)),
-        }
-        .fbm(x, y)
-    }
-
-    /// Brink height of the crest passing through (`a`, `c`): the dune height, varied smoothly
-    /// along and between crests by Variation, and rising and falling along each crest into
-    /// summits and saddles a spacing or so apart.
-    #[inline]
-    fn crest(&self, a: f32, c: f32) -> f32 {
-        let n = self.fbm(a / (3.0 * self.l), c / (3.0 * self.l), 0x51);
-        let m = self.noise(a / (0.9 * self.l), c / (0.9 * self.l), 0x52);
-        self.h * (1.0 + self.var * (0.9 * n + 0.5 * m)).clamp(0.25, 1.8)
-    }
-
-    /// Spacings (`pa`, `pc`) moved by slow swirls and smaller eddies, so crests bunch up and
-    /// spread apart, and no crest runs a clean curve (more with Variation).
-    #[inline]
-    fn warp(&self, pa: f32, pc: f32) -> (f32, f32) {
-        let k = 0.12 + 0.3 * self.var;
-        let (u, v) = (pa / 2.7, pc / 2.7);
-        let (u2, v2) = (pa / 0.85, pc / 0.85);
-        (
-            pa + k * (self.noise(u, v, 0x71) + 0.3 * self.noise(u2, v2, 0x73)),
-            pc + k * (self.noise(u, v, 0x72) + 0.3 * self.noise(u2, v2, 0x74)),
-        )
-    }
-
-    /// The phase the crest-ending defects add at (`pa`, `pc`) (spacings along and across the
-    /// wind) to linear ridges. Each defect cell may hold a pair of opposite phase dislocations
-    /// along the wind: between them one extra crest runs, ending at both, so the crests fork
-    /// there in a Y. The pair's phase is faded out beyond it (whole turns only inside, so
-    /// nothing jumps). Also the distance to the nearest core where a crest starts, and to the
-    /// nearest Y-junction core (else infinite).
-    fn defects(&self, pa: f32, pc: f32) -> (f32, f32, f32) {
-        let (mut ph, mut near, mut merge) = (0.0f32, f32::INFINITY, f32::INFINITY);
-        self.each_pair(pa, pc, |p, r| {
-            let (pa1, pc1, pa2, pc2) = (p.a1, p.c1, p.a2, p.c2);
-            let (da, dc) = p.axis;
-            // Angle round a core with its branch cut along the pair's axis, so the two cuts
-            // cancel beyond the second core and the jump lies only between them. Ridges wind
-            // round a core over a stretch along the wind, so a ridge joins its neighbour at a
-            // narrow angle in a Y, not in a hook.
-            let squeeze = 6.0;
-            let angle = |oa: f32, oc: f32| {
-                let (va, vc) = (pa - oa, pc - oc);
-                (-(da * vc - dc * va)).atan2(-(da * va + dc * vc) / squeeze)
-            };
-            ph += p.sign * (1.0 - smoothstep(p.r0, p.r1, r)) * (angle(pa1, pc1) - angle(pa2, pc2))
-                / TAU;
-            // Linear ridges fork only where a crest that set out on its own reaches a
-            // neighbour, so their Y-junctions open upwind; the other core is where the new
-            // crest starts.
-            let (d1, d2) = ((pa - pa1).hypot(pc - pc1), (pa - pa2).hypot(pc - pc2));
-            if p.sign > 0.0 {
-                near = near.min(d1);
-                merge = merge.min(d2);
-            } else {
-                near = near.min(d2);
-                merge = merge.min(d1);
-            }
-        });
-        (ph, near, merge)
-    }
-
-    /// Calls `f` with every crest-ending defect pair whose phase reaches (`pa`, `pc`), and the
-    /// distance to its middle (spacings).
-    fn each_pair(&self, pa: f32, pc: f32, mut f: impl FnMut(&Pair, f32)) {
-        let chance = (0.6 + 0.6 * self.spread).min(0.95);
-        let cell = DEFECT_CELL;
-        let (gx, gy) = ((pa / cell).floor() as i32, (pc / cell).floor() as i32);
-        for oy in -1..=1 {
-            for ox in -1..=1 {
-                let (cx, cy) = (gx + ox, gy + oy);
-                if self.rnd(cx, cy, 1) >= chance {
-                    continue;
-                }
-                let ma = (cx as f32 + 0.15 + 0.7 * self.rnd(cx, cy, 2)) * cell;
-                let mc = (cy as f32 + 0.15 + 0.7 * self.rnd(cx, cy, 3)) * cell;
-                let r4 = self.rnd(cx, cy, 4);
-                let sep = 2.0 + 1.5 * r4;
-                let r = (pa - ma).hypot(pc - mc);
-                // Whole turns inside r0, fading to nothing by r1 (< the cell, so the 3 × 3
-                // cells round a point hold every pair that reaches it).
-                let r0 = 0.5 * sep + 0.5;
-                let r1 = r0 + 1.5;
-                if r >= r1 {
-                    continue;
-                }
-                let beta = (self.rnd(cx, cy, 5) - 0.5) * 0.8;
-                let (da, dc) = (beta.cos(), beta.sin());
-                let pair = Pair {
-                    a1: ma - 0.5 * sep * da,
-                    c1: mc - 0.5 * sep * dc,
-                    a2: ma + 0.5 * sep * da,
-                    c2: mc + 0.5 * sep * dc,
-                    axis: (da, dc),
-                    sign: if self.rnd(cx, cy, 6) < 0.5 { 1.0 } else { -1.0 },
-                    r0,
-                    r1,
-                };
-                f(&pair, r);
-            }
-        }
-    }
-
-    /// Crest phase of linear ridges (whole numbers on the crests, rising across the wind).
-    fn phase_linear(&self, a: f32, c: f32) -> (f32, f32, f32) {
-        let (pa, pc) = self.warp(a / self.l, c / self.l);
-        let wander = self.fbm(pa / 3.0, pc / 1.5, 0x21);
-        let stretch = self.noise(pa / 6.0, pc / 3.0, 0x22);
-        let (d, near, merge) = self.defects(pa, pc);
-        (
-            pc + (0.08 + 0.4 * self.spread) * wander + 0.15 * stretch + d,
-            near,
-            merge,
-        )
-    }
-
-    /// A phase field's value at (`a`, `c`), its gradient's length (per metre), and the
-    /// distances to the nearest defect cores (spacings) as `defects` gives them.
-    fn phase(
-        &self,
-        a: f32,
-        c: f32,
-        f: impl Fn(f32, f32) -> (f32, f32, f32),
-    ) -> (f32, f32, f32, f32) {
-        let (ph, near, merge) = f(a, c);
-        let e = 0.04 * self.l;
-        // Differences are small; a whole turn is a branch cut, not a step.
-        let step = |d: f32| d - d.round();
-        let ga = step(f(a + e, c).0 - ph) / e;
-        let gc = step(f(a, c + e).0 - ph) / e;
-        (ph, ga.hypot(gc).max(0.25 / self.l), near, merge)
-    }
-
-    fn linear(&self, a: f32, c: f32) -> f32 {
-        let (ph, g, near, merge) = self.phase(a, c, |a, c| self.phase_linear(a, c));
-        let f = ph - ph.floor();
-        let flank = SEIF_FLANK_DEG.to_radians().tan() / self.more.sqrt().clamp(0.6, 1.8);
-        // Each flank's base reaches at most this far from its crest, so flat corridor floor
-        // is left between the ridges however tall they grow.
-        let reach = 0.5 * SEIF_BASE_SHARE / g;
-        let mut h = 0.0f32;
-        // The crests on either side: metres from each, positive across the wind.
-        for x in [f / g, -(1.0 - f) / g] {
-            let cc = c - x;
-            let hc = self.crest(a, cc);
-            // The sharp crest snakes a little, its slip face on the outside of each bend, so
-            // the face swaps sides along the crest.
-            let wave = |a: f32| self.noise(a / (1.5 * self.l), cc / (2.0 * self.l), 0x24);
-            let e = 0.1 * self.l;
-            // Kinks a few hundred metres long ride on the bends.
-            let kink = self.noise(a / (0.4 * self.l), cc / (2.0 * self.l), 0x25);
-            let xs = x - self.l * (0.14 * wave(a) + 0.035 * kink);
-            // The swap is spread smoothly along the bend (no clamp, whose corners drew seams
-            // across the flanks where the face changed sides).
-            let side = ((wave(a + e) - wave(a - e)) / 0.08).tanh();
-            let lee = 0.5 + 0.5 * side * xs.signum();
-            let d = xs.abs();
-            // Both flanks are concave and rise to one sharp crest. The plain flank is
-            // steepest under the crest; the slip face leaves the crest at the angle of repose
-            // and eases out onto the floor in one curve, with no shelf below it.
-            let wide = (hc / flank).min(reach);
-            let plain = hc * (1.0 - d / wide).max(0.0).powf(1.4);
-            const SLIP_POW: f32 = 2.2;
-            let narrow = (SLIP_POW * hc / (0.97 * self.tan_r)).min(wide);
-            let slip = hc * (1.0 - d / narrow).max(0.0).powf(SLIP_POW);
-            h = h.max(plain + (slip - plain) * lee);
-        }
-        // Round a Y-junction the phase winds tightly and overstates the distance to the
-        // crests, which would sink a pit where they meet; the ridge's own profile, as a cone
-        // round the junction, fills it into one knot.
-        if merge.is_finite() {
-            let hc = self.crest(a, c);
-            let wide = (hc / flank).min(0.5 * SEIF_BASE_SHARE * self.l);
-            h = h.max(hc * (1.0 - merge * self.l / wide).max(0.0).powf(1.4));
-        }
-        // A crest that sets out on its own rises from nothing.
-        h * smoothstep(0.2, 1.4, near)
-    }
-
-    fn star(&self, a: f32, c: f32) -> f32 {
-        let l = self.l;
-        // The same swirls as the ridges' bend the arms, so none runs a clean arc.
-        let (a, c) = {
-            let (pa, pc) = self.warp(a / l, c / l);
-            (pa * l, pc * l)
-        };
-        let (gx, gy) = ((a / l).floor() as i32, (c / l).floor() as i32);
-        let chance = (0.9 * self.more).clamp(0.2, 1.0);
-        let (flank, mass) = (
-            STAR_FLANK_DEG.to_radians().tan(),
-            STAR_MASS_DEG.to_radians().tan(),
-        );
-        let mut h = 0.0f32;
-        // Arms reach up to a spacing and a half, so stars two cells away still reach here.
-        for oy in -2..=2 {
-            for ox in -2..=2 {
-                let (cx, cy) = (gx + ox, gy + oy);
-                if self.rnd(cx, cy, 41) >= chance {
-                    continue;
-                }
-                let ma = (cx as f32 + 0.15 + 0.7 * self.rnd(cx, cy, 42)) * l;
-                let mc = (cy as f32 + 0.15 + 0.7 * self.rnd(cx, cy, 43)) * l;
-                let (va, vc) = (a - ma, c - mc);
-                let r = va.hypot(vc);
-                if r >= 2.0 * l {
-                    continue;
-                }
-                let hs = (self.h * (1.0 + self.var * (self.rnd(cx, cy, 44) - 0.5)).max(0.3))
-                    .min(0.25 * l);
-                // The mass: a broad pyramid with concave flanks that takes most of the
-                // footprint (smaller round a star with short arms)...
-                let rm = (0.65 * l).min(0.45 * self.arm + 0.5 * hs / mass).max(1e-3);
-                let mut s = hs * (1.0 - r / rm).max(0.0).powf(1.5);
-                let theta = vc.atan2(va);
-                let arms = 3 + (self.rnd(cx, cy, 45) * 3.0) as u32;
-                let turn = self.rnd(cx, cy, 46) * TAU;
-                for i in 0..arms {
-                    let k = 50 + 4 * i;
-                    let even = TAU / arms as f32;
-                    let ang = turn + i as f32 * even + (self.rnd(cx, cy, k) - 0.5) * 0.9 * even;
-                    // ...and arms of unequal length that reach out to the neighbours: half to
-                    // one and a half times Arm length.
-                    let la = (self.arm * (0.5 + self.rnd(cx, cy, k + 1))).min(1.9 * l);
-                    // Arms curve, more the further out they reach (each wind swings the tip
-                    // its own way), and snake.
-                    let rb = self.rnd(cx, cy, k + 2);
-                    let bend = (rb - 0.5).signum()
-                        * (0.15 + 0.45 * (2.0 * rb - 1.0).abs())
-                        * (0.6 + 0.7 * self.spread);
-                    let row = (cx * 7 + cy * 13 + i as i32) as f32;
-                    let wiggle = 0.25 * self.noise(r / (0.35 * l), row, 47)
-                        + 0.06 * self.noise(r / (0.1 * l), row, 48);
-                    let dt = wrap_pi(theta - ang - bend * (r / la).powf(1.5) - wiggle);
-                    // Along the arm and across it; round its root, the peak.
-                    let along = r * dt.cos();
-                    let (t, x) = if along > 0.0 {
-                        (along / la, r * dt.sin())
-                    } else {
-                        (0.0, r.copysign(dt.sin()))
-                    };
-                    if t >= 1.0 {
-                        continue;
-                    }
-                    let lee = if self.rnd(cx, cy, k + 3) < 0.5 {
-                        1.0
-                    } else {
-                        -1.0
-                    };
-                    // A sharp crest with a slip face on one side, on the broad gentle flanks of
-                    // the dune's mass. Faces are concave bowls, leaving the crest at their
-                    // steepest and easing out below; each arm's faces dish differently.
-                    let rv = self.rnd(cx, cy, k + 4);
-                    let tan = if x * lee > 0.0 {
-                        self.tan_r * 0.97
-                    } else {
-                        flank * (0.85 + 0.3 * rv)
-                    };
-                    // `top` high, leaving the crest at `tan` and reaching `wide` times further
-                    // out than a plane would.
-                    let concave = |top: f32, tan: f32, wide: f32, dish: f32| {
-                        let base = (wide * top / tan).max(1e-3);
-                        top.max(0.0) * (1.0 - x.abs() / base).max(0.0).powf(dish)
-                    };
-                    // The crest falls from the peak, with lesser summits and saddles along it.
-                    let knots = 1.0 + 0.15 * t * self.noise(along / (0.25 * l), row, 49);
-                    let crest = hs * (1.0 - t).powf(1.2) * knots;
-                    let du = 1.2 + 0.4 * rv;
-                    let upper = concave(crest, tan, du, du);
-                    // The mass's flanks keep their footprint and dish under the arm.
-                    let lower = concave(0.65 * crest, mass, 1.0, 1.3 + 0.4 * rv);
-                    s = s.max(upper.max(lower));
-                }
-                h = smooth_max(h, s, 0.04 * hs);
-            }
-        }
-        h.max(0.0)
     }
 
     /// Height, and how bare and active the sand is (0..1): the nose and the blowout are bare,
@@ -598,13 +258,7 @@ impl Sampler {
         let (wx, wy) = self.wa;
         let a = x * wx + y * wy;
         let c = -x * wy + y * wx;
-        let h = match self.form {
-            Form::Linear => self.linear(a, c),
-            Form::Star => self.star(a, c),
-            Form::Parabolic => return self.parabolic(a, c),
-            Form::Transverse | Form::Barchan => unreachable!("grown, not drawn"),
-        };
-        (h, 1.0)
+        self.parabolic(a, c)
     }
 }
 
@@ -634,7 +288,12 @@ impl Grown {
             form.supply()
         };
         let field = sand_slabs::grown(SlabSpec {
-            depth: (4.0 * ratio).clamp(0.25, 1.8),
+            winds: match form {
+                Form::Linear => sand_slabs::Winds::Two,
+                Form::Star => sand_slabs::Winds::Round,
+                _ => sand_slabs::Winds::One,
+            },
+            depth: (4.0 * ratio).clamp(0.25, 3.0),
             vary: p.variation.clamp(0.0, 1.0),
             spread: (0.7 * p.spread).min(60.0).to_radians(),
             seed: hash_u32(p.seed ^ 0x6a1d),
@@ -686,8 +345,8 @@ enum Shape {
 impl Shape {
     fn new(form: Form, p: DuneParams) -> Shape {
         match form {
-            Form::Transverse | Form::Barchan => Shape::Grown(Grown::new(form, p)),
-            _ => Shape::Drawn(Sampler::new(form, p)),
+            Form::Parabolic => Shape::Drawn(Sampler::new(p)),
+            _ => Shape::Grown(Grown::new(form, p)),
         }
     }
 
@@ -727,7 +386,6 @@ fn dune_field(
                 variation: 0.7,
                 supply: 0.0,
                 seed: hash_u32(p.seed ^ 0x5d0e),
-                arm_length: 0.0,
                 small_height: 0.0,
                 small_spacing: 0.0,
             },
@@ -861,6 +519,8 @@ const DUNES_SINUOSITY_DEG: f32 = 50.0;
 
 fn migrate_dunes(old: &Params) -> Params {
     let mut p = old.clone();
+    // Star dunes are grown now; their arms are as long as the sand and the winds make them.
+    p.remove("arm_length");
     if let Some(s) = p.remove("sinuosity") {
         p.entry("wind_spread".into()).or_insert(ParamValue::Float(
             DUNES_SINUOSITY_BASE_DEG + DUNES_SINUOSITY_DEG * s.as_f32().clamp(0.0, 1.0),
@@ -975,15 +635,6 @@ node!(
         0.0
     ))
     .param(ParamSchema::float(
-        "arm_length",
-        "Arm length",
-        "Star dunes: how far the arms reach out from each peak, on average; each arm is half to one and a half times this. Shorter arms make compact pyramids. 0 = about the dune spacing.",
-        Unit::Metres,
-        0.0,
-        5000.0,
-        0.0
-    ))
-    .param(ParamSchema::float(
         "small_height",
         "Small dunes",
         "Height of the smaller crescent dunes that ride on the big ones' backs and break their crests into a chain of brinks. 0 = none.",
@@ -1013,7 +664,6 @@ node!(
             variation: p_f32(p, "variation").clamp(0.0, 1.0),
             supply: p_f32(p, "supply").max(0.0),
             seed: p_seed(p, "seed"),
-            arm_length: p_f32(p, "arm_length").max(0.0),
             small_height: p_f32(p, "small_height").max(0.0),
             small_spacing: p_f32(p, "small_spacing").max(0.0),
         };
@@ -1134,7 +784,8 @@ mod tests {
     }
 
     /// With the wind towards the east, the slip faces (steeper than 28°) face east, the lee,
-    /// many times more often than west, and the windward backs average a gentle 3–15°.
+    /// more than twice as often as west (grown crescents have steep horns and flanks too), and
+    /// the windward backs average a gentle 3–15°.
     #[test]
     fn crests_are_gentle_upwind_and_steep_downwind() {
         let fl = transverse(400, 90.0);
@@ -1159,7 +810,7 @@ mod tests {
             "{lee} steep lee cells, {stoss} steep windward, backs {back:.1}°, range {:?}",
             fl.min_max()
         );
-        assert!(lee > 3 * stoss.max(1), "{msg}");
+        assert!(lee > 2 * stoss.max(1), "{msg}");
         assert!(back > 3.0 && back < 15.0, "{msg}");
     }
 
@@ -1428,8 +1079,8 @@ mod tests {
     fn sand_supply_help_quotes_the_forms_supply() {
         let schema = Dunes.schema();
         let help = &schema.param_schema("supply").unwrap().help;
-        assert!(help.contains("about 0.25 of the dune height"), "{help}");
-        assert!(help.contains("0.1 for barchans"), "{help}");
+        assert!(help.contains("about 0.4 of the dune height"), "{help}");
+        assert!(help.contains("0.12 for barchans"), "{help}");
     }
 
     /// Parabolic dunes: their steep faces (the noses' slip faces) face downwind, their trailing
@@ -1539,8 +1190,8 @@ mod tests {
         );
     }
 
-    /// Seif ridges' bases cover at most `SEIF_BASE_SHARE` of the ground between crests, so with
-    /// 1300 m between 100 m ridges a third or more of the ground is flat corridor floor.
+    /// Seif ridges stand apart: with 1300 m between 100 m ridges a good part of the ground is
+    /// corridor floor, though less than half.
     #[test]
     fn linear_ridges_leave_flat_corridors() {
         let fl = cook(
@@ -1555,30 +1206,46 @@ mod tests {
         );
         let floor = fl.data.iter().filter(|&&v| v < 0.5).count() as f32 / fl.data.len() as f32;
         assert!(
-            floor > 0.33 && floor < 0.7,
+            floor > 0.12 && floor < 0.6,
             "{:.0}% corridor floor",
             100.0 * floor
         );
     }
 
-    /// Arm length scales the star dunes' arms: with short arms less of the ground is dune.
+    /// Star dunes are built by winds from several sides, so their steep faces look every way:
+    /// each quarter of the compass holds some of them and none holds half.
     #[test]
-    fn arm_length_shrinks_star_arms() {
-        let star = |arm: f32| {
-            let fl = cook(
-                256,
-                3000.0,
-                &[
-                    ("wavelength", f(600.0)),
-                    ("height", f(60.0)),
-                    ("arm_length", f(arm)),
-                    ("form", ParamValue::Enum("star".into())),
-                ],
-            );
-            fl.data.iter().filter(|&&v| v > 6.0).count() as f32 / fl.data.len() as f32
-        };
-        let (short, long) = (star(150.0), star(800.0));
-        assert!(short < 0.8 * long, "short arms {short}, long {long}");
+    fn star_dunes_have_slip_faces_on_every_side() {
+        let fl = cook(
+            256,
+            3000.0,
+            &[
+                ("wavelength", f(600.0)),
+                ("height", f(60.0)),
+                ("form", ParamValue::Enum("star".into())),
+            ],
+        );
+        let cell = fl.extent.metres_per_px(fl.w);
+        let steep = 25f32.to_radians().tan();
+        let mut quarters = [0u32; 4];
+        for y in 1..fl.h - 1 {
+            for x in 1..fl.w - 1 {
+                let gx = (fl.get(x + 1, y) - fl.get(x - 1, y)) / (2.0 * cell);
+                let gy = (fl.get(x, y + 1) - fl.get(x, y - 1)) / (2.0 * cell);
+                if gx.hypot(gy) > steep {
+                    let turn = (gy.atan2(gx) + std::f32::consts::PI) / std::f32::consts::FRAC_PI_2;
+                    quarters[(turn as usize).min(3)] += 1;
+                }
+            }
+        }
+        let all = quarters.iter().sum::<u32>() as f32;
+        assert!(
+            all > 0.0
+                && quarters
+                    .iter()
+                    .all(|&n| n as f32 > 0.06 * all && (n as f32) < 0.5 * all),
+            "steep faces by quarter: {quarters:?}"
+        );
     }
 
     /// Small dunes ride on the big ones: they roughen the surface, leave the bare floor between

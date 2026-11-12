@@ -50,6 +50,7 @@ pub fn apply_air_and_water(view: &tir_project::ViewMeta, s: &mut tir_viewport::V
     s.set_haze(view.haze.unwrap_or(1.0));
     s.valley_fog_m = view.valley_fog.unwrap_or(d.valley_fog_m).max(0.0);
     s.airless = view.airless.unwrap_or(d.airless);
+    s.dry = view.dry.unwrap_or(d.dry);
     s.water = tir_viewport::WaterLook {
         colour: view.water_colour.unwrap_or(d.water.colour),
         clarity_m: view.water_clarity.unwrap_or(d.water.clarity_m),

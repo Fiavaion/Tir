@@ -22,6 +22,7 @@ distance = 0.72
 sun_altitude = 20.0
 sun_azimuth = 245.0
 haze = 0.7
+dry = true
 water_colour = [0.08, 0.26, 0.3]
 water_clarity = 5.0
 surf = 0.8

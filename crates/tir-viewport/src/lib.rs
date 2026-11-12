@@ -321,6 +321,8 @@ pub struct ViewSettings {
     pub show_foliage: bool,
     /// No air (a moon): a black sky, no haze and no skylight.
     pub airless: bool,
+    /// No rain to speak of (a sand sea): the ground carries no rills.
+    pub dry: bool,
     /// Depth of a low mist lying in the valleys, metres (0 = none).
     pub valley_fog_m: f32,
     /// How lakes, rivers and the sea look.
@@ -381,6 +383,7 @@ impl Default for ViewSettings {
             underwater: false,
             show_foliage: true,
             airless: false,
+            dry: false,
             valley_fog_m: 0.0,
             water: WaterLook::default(),
             map_edge: true,
@@ -420,6 +423,7 @@ impl ViewSettings {
             mist_scale_height_m: self.valley_fog_m.max(1.0) * exs,
             mist_base_m: lowest_m * ex,
             airless: self.airless,
+            dry: self.dry,
             ..Atmosphere::default()
         }
     }

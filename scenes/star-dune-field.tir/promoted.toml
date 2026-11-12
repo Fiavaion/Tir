@@ -27,12 +27,12 @@ help = "Distance between the star dunes."
 
 [[sliders]]
 node = 1
-param = "arm_length"
-label = "Arm length"
-min = 100.0
-max = 2000.0
+param = "supply"
+label = "Sand supply"
+min = 30.0
+max = 250.0
 unit = "Metres"
-help = "How far the arms reach out from each peak; shorter arms make compact pyramids."
+help = "How much loose sand there is; less sand leaves separate pyramids, more joins them into a net of crests."
 
 [[sliders]]
 node = 3

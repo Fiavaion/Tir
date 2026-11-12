@@ -2,20 +2,20 @@ title = "Star Dune Field: winds from every side"
 
 [[steps]]
 kind = "modify"
-prompt = "Where one wind is much stronger than the others, a star dune's arms stay short and the dune is mostly a pyramid. Make the Arm length 350 m or less."
+prompt = "Where sand is scarce, star dunes stand apart as separate pyramids on a bare floor instead of joining into a net of crests. Make the Sand supply 60 m or less."
 hints = [
-    "Arm length is on the first Dunes node.",
+    "Sand supply is on the first Dunes node.",
 ]
 
 [steps.check]
 node = 1
-param = "arm_length"
-max = 350.0
+param = "supply"
+max = 60.0
 
 [steps.solution]
 node = 1
-param = "arm_length"
-value = 300.0
+param = "supply"
+value = 50.0
 
 [[steps]]
 kind = "predict"

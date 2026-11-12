@@ -19,9 +19,9 @@
     "form": "star",
     "seed": 6,
     "variation": 0.6,
-    "arm_length": 850,
     "small_height": 10,
-    "small_spacing": 380
+    "small_spacing": 380,
+    "supply": 110
    }
   ],
   "lowland": [
@@ -293,7 +293,8 @@
  "sun": {
   "altitude": 16,
   "azimuth": 250,
-  "haze": 0.7
+  "haze": 0.7,
+  "dry": true
  },
  "promoted": [
   {
@@ -316,12 +317,12 @@
   },
   {
    "node": "star",
-   "param": "arm_length",
-   "label": "Arm length",
-   "min": 100,
-   "max": 2000,
+   "param": "supply",
+   "label": "Sand supply",
+   "min": 30,
+   "max": 250,
    "unit": "Metres",
-   "help": "How far the arms reach out from each peak; shorter arms make compact pyramids."
+   "help": "How much loose sand there is; less sand leaves separate pyramids, more joins them into a net of crests."
   },
   {
    "node": "small",
@@ -356,17 +357,17 @@
   "steps": [
    {
     "kind": "modify",
-    "prompt": "Where one wind is much stronger than the others, a star dune's arms stay short and the dune is mostly a pyramid. Make the Arm length 350 m or less.",
+    "prompt": "Where sand is scarce, star dunes stand apart as separate pyramids on a bare floor instead of joining into a net of crests. Make the Sand supply 60 m or less.",
     "hints": [
-     "Arm length is on the first Dunes node."
+     "Sand supply is on the first Dunes node."
     ],
     "check": [
      "star",
-     "arm_length",
+     "supply",
      null,
-     350
+     60
     ],
-    "solution": 300
+    "solution": 50
    },
    {
     "kind": "predict",

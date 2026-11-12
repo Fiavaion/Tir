@@ -14,7 +14,7 @@ wind_spread = 50
 form = "linear"
 seed = 4
 variation = 0.9
-small_height = 15
+small_height = 6
 small_spacing = 140
 
 [[nodes]]

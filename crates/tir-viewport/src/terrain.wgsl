@@ -440,7 +440,8 @@ fn surface_detail(q: vec2<f32>, fp: f32, albedo: vec3<f32>, fall: vec2<f32>) -> 
     let green = smoothstep(0.02, 0.1, (albedo.g - max(albedo.r, albedo.b)) / sum);
     let lum = luma(albedo);
     let dark = 1.0 - smoothstep(0.03, 0.12, lum);
-    let rock = steep * (1.0 - green);
+    // Loose dry sand lies smooth: hardly any crisp rock grain on its slip faces.
+    let rock = steep * (1.0 - green) * mix(0.15, 1.0, atmos.air.z);
     let flat = 1.0 - steep;
     // Pale sand and then snow, on gentle ground.
     let pale = smoothstep(0.25, 0.45, lum) * flat;
@@ -453,8 +454,9 @@ fn surface_detail(q: vec2<f32>, fp: f32, albedo: vec3<f32>, fall: vec2<f32>) -> 
     a = mix(a, vec2<f32>(0.16, 0.22), rock);
     a = mix(a, vec2<f32>(0.04, 0.03), pale);
     a = mix(a, vec2<f32>(0.02, 0.02), snow);
-    // Rills on any slope but snow, deepest on bare ground; none without air (no rain).
-    let rill = smoothstep(0.15, 0.6, grade) * (1.0 - snow) * mix(1.0, 0.6, green) * atmos.air.x;
+    // Rills on any slope but snow, deepest on bare ground; none where it does not rain (no
+    // air, or a dry sand sea).
+    let rill = smoothstep(0.15, 0.6, grade) * (1.0 - snow) * mix(1.0, 0.6, green) * atmos.air.z;
     // The fall line's axis, in steps of the rill axes (0 ..< RILL_AXES).
     let theta = atan2(fall.y, fall.x);
     let ax = fract(theta / 3.14159265 + 1.0) * RILL_AXES;

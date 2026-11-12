@@ -230,6 +230,9 @@ pub struct ViewMeta {
     /// No air (a moon): a black sky, no haze.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub airless: Option<bool>,
+    /// No rain to speak of (a sand sea): the ground carries no rills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dry: Option<bool>,
     /// Colour of deep water, sRGB 0..1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water_colour: Option<[f32; 3]>,

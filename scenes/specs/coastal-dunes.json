@@ -11,7 +11,8 @@
  "sun": {
   "altitude": 20,
   "azimuth": 245,
-  "haze": 0.7
+  "haze": 0.7,
+  "dry": true
  },
  "water": {
   "colour": [
@@ -126,23 +127,23 @@
   "crests": [
    "dunes",
    {
-    "wavelength": 420,
-    "height": 12,
+    "wavelength": 300,
+    "height": 22,
     "direction": 90,
     "wind_spread": 30,
     "form": "transverse",
     "seed": 8,
     "variation": 1.0,
-    "supply": 5.0,
+    "supply": 11,
     "small_height": 0
    }
   ],
   "dunesBare": [
    "height_select",
    {
-    "min": 0.4,
+    "min": 1.0,
     "max": 1000,
-    "softness": 0.8
+    "softness": 3
    }
   ],
   "inland": [

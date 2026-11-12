@@ -14,9 +14,9 @@ wind_spread = 30
 form = "star"
 seed = 6
 variation = 0.6
-arm_length = 850
 small_height = 10
 small_spacing = 380
+supply = 110
 
 [[nodes]]
 id = 2

@@ -18,10 +18,10 @@
     "wind_spread": 40,
     "form": "transverse",
     "seed": 2,
-    "variation": 0.5,
-    "supply": 36,
-    "small_height": 0,
-    "small_spacing": 260
+    "variation": 0.85,
+    "supply": 58,
+    "small_height": 8,
+    "small_spacing": 220
    }
   ],
   "sheet": [
@@ -84,7 +84,7 @@
   "gravel": [
    "layer_with_mask",
    {
-    "strength": 0.35
+    "strength": 0.15
    }
   ],
   "allSand": [
@@ -188,7 +188,8 @@
  "sun": {
   "altitude": 16,
   "azimuth": 240,
-  "haze": 0.7
+  "haze": 0.7,
+  "dry": true
  },
  "promoted": [
   {

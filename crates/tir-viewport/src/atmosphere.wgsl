@@ -37,7 +37,7 @@ struct Atmosphere {
     fog: vec4<f32>,            // density per metre at the base (0 = off), 1 / scale height, base height (m)
     mist: vec4<f32>,           // the valley mist, as fog
     mist_colour: vec4<f32>,
-    air: vec4<f32>,            // 1 = air, 0 = airless; the horizon band's strength
+    air: vec4<f32>,            // 1 = air, 0 = airless; the horizon band's strength; 1 = rain
 };
 
 @group(0) @binding(0) var<uniform> view: View;

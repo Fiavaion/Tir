@@ -22,3 +22,4 @@ distance = 0.7
 sun_altitude = 16.0
 sun_azimuth = 250.0
 haze = 0.7
+dry = true

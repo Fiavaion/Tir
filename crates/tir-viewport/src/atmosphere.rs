@@ -69,6 +69,8 @@ pub struct Atmosphere {
     pub mist_base_m: f32,
     /// No air: a black sky, no haze, no skylight, white sunlight.
     pub airless: bool,
+    /// No rain to speak of (loose sand): the ground carries no rills.
+    pub dry: bool,
 }
 
 impl Default for Atmosphere {
@@ -85,6 +87,7 @@ impl Default for Atmosphere {
             mist_scale_height_m: 100.0,
             mist_base_m: 0.0,
             airless: false,
+            dry: false,
         }
     }
 }
@@ -247,7 +250,7 @@ impl Atmosphere {
             air: [
                 (!self.airless) as u32 as f32,
                 if self.airless { 0.0 } else { 0.6 },
-                0.0,
+                (!self.airless && !self.dry) as u32 as f32,
                 0.0,
             ],
         }

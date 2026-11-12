@@ -12,7 +12,7 @@ spec = {
   "wires": [["from", out_pin, "to", in_pin], ...],
   "camera": {"pitch": 24, "yaw": 40, "distance": 0.9},     # optional: saved as [view] (the app and snapshots use it)
   "sun": {"altitude": 30, "azimuth": 300, "haze": 1.0},      # optional: likewise; also
-                                     #   "valley_fog": metres of low mist, "airless": true (a moon)
+                                     #   "valley_fog": metres of low mist, "airless": true (a moon), "dry": true (a sand sea: no rills)
   "water": {"colour": [0.1, 0.24, 0.27], "clarity": 4, "surf": 0.3},  # optional: deep water's
                                      #   sRGB colour, metres the bottom stays visible, surf 0..1
   "promoted": [                                              # Simple-view sliders -> promoted.toml
@@ -102,7 +102,7 @@ landscape_size = 2017
 cam, sun, water = spec.get("camera", {}), spec.get("sun", {}), spec.get("water", {})
 view = {"yaw": cam.get("yaw"), "pitch": cam.get("pitch"), "distance": cam.get("distance"),
         "sun_altitude": sun.get("altitude"), "sun_azimuth": sun.get("azimuth"), "haze": sun.get("haze"),
-        "valley_fog": sun.get("valley_fog"), "airless": sun.get("airless"),
+        "valley_fog": sun.get("valley_fog"), "airless": sun.get("airless"), "dry": sun.get("dry"),
         "water_colour": water.get("colour"), "water_clarity": water.get("clarity"),
         "surf": water.get("surf")}
 view = {k: v for k, v in view.items() if v is not None}
