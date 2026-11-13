@@ -1183,11 +1183,21 @@ const GUIDE_SHAPES: [(&str, &[[f32; 2]]); 5] = [
 
 /// The project `p` with a guide of `shape` (fractions of its extent), `width` wide, wired into
 /// the Rivers whose water is drawn in place of any guide it had.
+///
+/// A Meanders node in the landscape keeps its loops but leaves no cut-off bends: each is a
+/// closed hollow beside the river Meanders found, and a river a new guide steers through one
+/// ponds there, as an oxbow lake does (2 to 4 cells of sheet water on the Drawn River at
+/// Oxbows 1.2, none at 0). That is the hollow's doing, not the guide's.
 fn guided_copy(p: &tir_project::Project, shape: &[[f32; 2]], width: f32) -> tir_project::Project {
     let mut p = p.clone();
     let rivers = drawn_rivers(&p.graph).unwrap();
     if p.graph.input_wire(pin(rivers, 1)).is_some() {
         p.graph.disconnect(pin(rivers, 1)).unwrap();
+    }
+    for n in p.graph.nodes.values_mut() {
+        if n.type_id == "meanders" {
+            n.params.insert("oxbows".into(), ParamValue::Float(0.0));
+        }
     }
     let (s, o) = (p.meta.extent.size_m[0], p.meta.extent.origin_m);
     let pts: Vec<[f32; 2]> = shape

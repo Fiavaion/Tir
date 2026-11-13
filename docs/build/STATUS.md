@@ -1,15 +1,20 @@
 # Tír status
 
-**Last updated:** 12 Nov 2026. The cook-engine fix from the audit is in and gated; the round 6 review page is published with a strict re-grade; the audit's decisions are in a form for the owner.
+**Last updated:** 12 Nov 2026 (evening). Look round 7 is closed and gated: 13 Scenes reworked from the owner's 12 Nov verdicts, review page published with a strict re-grade.
 
 ## Where things stand
 
 - **Branch:** `mvp/night-1` is pushed. Nothing is on `main`; merging needs the owner's approval.
-- **Round 6** (from the owner's 11 Nov review, owner mean 3.21) is complete, pushed and **ready for the owner's review**.
-  - Review page (private): https://claude.ai/artifact/GYZjSmScsotDAFiwzXwRVQ. Feedback saves to its `feedback_r6` collection.
-  - Strict re-grade: mean **2.31** (2.22 last round). Up: Estuary Marsh, Salt Flat Ranges, Tundra Lakes (each 2 to 3). Down: none. The grader still calls all four dune Scenes computer-generated.
-  - The grader for 11 Scenes (Glacial Trough to River Gorge) compared against one real photo per Scene, not all of them.
-  - Renders: `.scratch/review-r6/` (git-ignored). Page sources and notes: the session scratchpad, `review/`.
+- **Round 7** (from the owner's 12 Nov verdicts: 18 approved, 7 needs work, 6 rejected) is complete, pushed and **ready for the owner's review**. Plan and rules: [ROUND7-PLAN.md](ROUND7-PLAN.md).
+  - Review page (private, same address): https://claude.ai/artifact/GYZjSmScsotDAFiwzXwRVQ. Feedback saves to its `feedback_r7` collection.
+  - Strict re-grade (three graders, median, 13 reworked Scenes; every photo viewed): mean **2.38** (2.31 last round). Up: Drawn River, Mountain Lakes (each 2 to 3). No change: Hoodoo Badlands, Dolomite Towers, Meteor Crater, Tundra Lakes, Salt Flat Ranges, Rainforest Hills and all four dune Scenes.
+  - **Dunes:** all four are now grown by moving sand (one, two or three winds) with no rain marks on the sand. The graders still call all four computer-generated and all three say the Star Dune Field is worse than round 6 (pile shapes, no arms). Seif and Star were retuned after the grading; the Star arms are not fixed. The stop rule in the plan applies: if the owner still rejects them, cut the starter set to one dune Scene or none.
+  - **Estuary Marsh:** a rework lost the creek network (all three graders: worse), so the spec is back to its round 6 form; its picture matches round 6 exactly.
+  - **The 19 Scenes not reworked** render the same as round 6: 12 are pixel-identical or nearly so, the rest differ only by the new rock detail on faces steeper than about 52 degrees (largest mean difference 0.64 of 255, Glacial Trough).
+  - Compare renders at the same settings: the review renders use `--res 2048` and each Scene's saved view. A render at `--res 1009` differs visibly (this caused a false "Estuary Marsh regressed" report during the round).
+  - Renders: `.scratch/r7final/` (round 7) and `.scratch/review-r6/` (round 6), both git-ignored. Page sources, notes and grader files: the session scratchpad, `review/`.
+- **Owner's call:** the shipped Drawn River keeps its cut-off bends. A river that a student re-draws across one can pond there for a few cells, as an oxbow lake does. If that should count as a fault, set Oxbows to 0 in the Scene.
+- **Known costs from round 7:** a dune field takes about 5 to 15 s on its first cook (cached after); the `dry` view flag (no rain rills, used by the dune Scenes) has no checkbox in the app yet; `tir snapshot --set` on a Strata `hard_steepen` and `--mask` on the hoodoos node seemed to do nothing (seen by an agent, not investigated).
 - **Decisions for the owner:** [questions/2026-11-12-audit-decisions.html](questions/2026-11-12-audit-decisions.html) (nine questions, Export when done). A skipped question means no change.
 - **Audit:** results page (private): https://claude.ai/artifact/NLACeu7RakhsyD4AyfUCr5
   - 10 interface bugs fixed, each with a test that drives the real app window.
@@ -19,17 +24,28 @@
 
 ## Build and test status
 
-- **Latest gate (cook-engine fix):** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `af7fe5d` | ci: 1245 passed, 0 failed, 17 ignored (51 test runs); river_guide left out.
+- **Latest gate (round 7):** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `a8c8058` | ci: 1248 passed, 0 failed, 17 ignored (51 test runs); river_guide left out.
+  - After it, `35badb3` changed three Scene specs and thumbnails only (Estuary Marsh, Seif Corridors, Star Dune Field): `cargo test --release -p tir-learn` | `35badb3` (uncommitted at the time) | 18 passed, 0 failed.
+  - **river_guide:** `cargo test --release -p tir-cli --test river_guide` | `35badb3` | 12 passed, 1 failed, 1 ignored (3235 s). The failure was `guides_on_every_shipped_landscape_keep_the_water_on_the_ground`, on the Drawn River only: with the test's own guide lines, 2 to 4 cells of sheet water appeared in the cut-off bends the new Meanders node leaves (closed hollows). The test now gives its foreign guides a landscape without cut-off bends (reason in `guided_copy`). Re-run of the cases it touches, on the commit after `35badb3`: `TIR_GATE=drawn-river` 1 passed, `TIR_GATE=scottish-glen` 1 passed. The whole file has not been run again since; run it before any merge to `main`.
+- **Earlier gate (cook-engine fix):** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `af7fe5d` | ci: 1245 passed, 0 failed, 17 ignored (51 test runs); river_guide left out.
 - **Audit gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `c0ab346` | ci: 1242 passed, 0 failed, 17 ignored (51 test runs); river_guide left out.
   - fmt, clippy `-D warnings` and cargo-deny ran inside it.
   - `-RequireGpu` is new: a GPU test that finds no graphics card now fails instead of skipping.
   - This was the second run. The first failed one Unreal bridge test because a worktree built for "before" pictures shared `target/`, so a test binary held the old bridge script. The workspace crates were cleaned (`cargo clean -p` for each, debug and release) and the gate was run again from nothing. Never share `target/` between a worktree and the main tree.
-- **river_guide:** not re-run since `d480723`. No node or kernel code has changed. The cook engine has (`tir-core/src/cook.rs`, which nodes a cook visits when results are cached); its own tests and the workspace tests cover that, and a build from the command line starts with an empty cache. Run river_guide before any merge to `main`.
+- **river_guide before round 7:** last full pass at `d480723` (below).
 - **Round 6 gate:**
   - `pwsh scripts/ci.ps1 -SkipSlow` | `d480723` | ci: 1221 passed, 0 failed, 16 ignored.
   - `cargo test --release -p tir-cli --test river_guide` | `d480723` | 13 passed, 0 failed, 1 ignored (4340 s; other builds were running beside it).
 - **Soak and app build:** not re-run. The last soak was at `7afa92a`, which passed. The release build output was removed by the clean above; the next release build takes the full time.
 - **Quarantined test:** `paint::tests::the_largest_smooth_brush_costs_about_what_a_small_one_does` stays `#[ignore]` (a timing test; passes alone).
+
+## What landed in round 7
+
+- **Dunes:** linear and star dunes are grown like the others (two winds, three winds); wind speeds up over a dune's back; the field is grown on a grid refined twice; the `arm_length` setting is gone (old projects migrate); the viewport can turn rain rills off (`dry`).
+- **Hoodoo Badlands** rebuilt as a layered, fluted cliff (spec only). **Dolomite Towers:** rock detail projected from the side on steep faces (viewport shader).
+- **Meteor Crater:** Crater node gains `squareness`, `joint_angle` and an `ejecta` mask output; closer oblique view.
+- **Drawn River:** a Meanders node led by the Path in front of Rivers, fields, gentler tilt. The river_guide tests take Meanders out to measure the Guide alone.
+- **Mountain Lakes, Tundra Lakes, Salt Flat Ranges, Rainforest Hills:** Surface Colour gains `conifer`, `rock_zone`, `crown_size` and `pattern`; Thaw Lakes gains `shelf`, `shelf_depth` and `clustering`.
 
 ## What landed in round 6
 
