@@ -430,6 +430,20 @@ fn rill_octave(q: vec2<f32>, j: f32, lambda: f32, k: u32) -> vec3<f32> {
     return vec3<f32>(v, dv.x * b + dv.y * a / RILL_STRETCH);
 }
 
+// One octave of wind ripples across the fall line along axis `j` at wavelength `lambda`:
+// smooth swells, long along the contour, as sand ripples and small dunes lie on a dune's back.
+const RIPPLE_STRETCH: f32 = 7.0;
+const RIPPLE_COARSEST_M: f32 = 80.0;
+fn ripple_octave(q: vec2<f32>, j: f32, lambda: f32, k: u32) -> vec3<f32> {
+    let phi = j * 3.14159265 / RILL_AXES;
+    let a = vec2<f32>(cos(phi), sin(phi));
+    let b = vec2<f32>(-a.y, a.x);
+    let p = vec2<f32>(dot(q, a) / lambda, dot(q, b) / (lambda * RIPPLE_STRETCH))
+        + vec2<f32>(f32(k) * 3.37 + j * 5.9, j * 2.7);
+    let n = gnoise_d(p);
+    return vec3<f32>(n.x, n.y * a + n.z * b / RIPPLE_STRETCH);
+}
+
 // The detail at world point q (metres) for a pixel footprint of `fp` metres, on ground of
 // `albedo` (linear) whose smooth slope is `fall` (rise per metre along x and z).
 fn surface_detail(q: vec2<f32>, fp: f32, albedo: vec3<f32>, fall: vec2<f32>) -> Detail {
@@ -454,6 +468,11 @@ fn surface_detail(q: vec2<f32>, fp: f32, albedo: vec3<f32>, fall: vec2<f32>) -> 
     a = mix(a, vec2<f32>(0.16, 0.22), rock);
     a = mix(a, vec2<f32>(0.04, 0.03), pale);
     a = mix(a, vec2<f32>(0.02, 0.02), snow);
+    // A dry sand sea: wind-laid sand is smooth, with ripples across the slope on the dunes'
+    // backs and none on the slip faces.
+    let sand = (1.0 - atmos.air.z) * (1.0 - green);
+    a = mix(a, vec2<f32>(0.025, 0.012), sand);
+    let ripple = sand * smoothstep(0.02, 0.1, grade) * (1.0 - smoothstep(0.42, 0.58, grade));
     // Rills on any slope but snow, deepest on bare ground; none where it does not rain (no
     // air, or a dry sand sea).
     let rill = smoothstep(0.15, 0.6, grade) * (1.0 - snow) * mix(1.0, 0.6, green) * atmos.air.z;
@@ -469,6 +488,8 @@ fn surface_detail(q: vec2<f32>, fp: f32, albedo: vec3<f32>, fall: vec2<f32>) -> 
     var rills = vec3<f32>(0.0);
     var w2 = 0.0;
     var wr2 = 0.0;
+    var ripples = vec3<f32>(0.0);
+    var wp2 = 0.0;
     var lambda = DETAIL_FINEST_M;
     for (var k = 0u; k < DETAIL_OCTAVES; k++) {
         let w = 1.0 - smoothstep(DETAIL_FADE_START, DETAIL_FADE_END, fp / lambda);
@@ -491,6 +512,10 @@ fn surface_detail(q: vec2<f32>, fp: f32, albedo: vec3<f32>, fall: vec2<f32>) -> 
                 wr2 += w * w;
                 rills += w * (rw.x * rill_octave(q, j0, lambda, k) + rw.y * rill_octave(q, j1, lambda, k));
             }
+            if (ripple > 0.0 && lambda >= RILL_FINEST_M && lambda <= RIPPLE_COARSEST_M) {
+                wp2 += w * w;
+                ripples += w * (rw.x * ripple_octave(q, j0, lambda, k) + rw.y * ripple_octave(q, j1, lambda, k));
+            }
         }
         lambda *= 2.0;
     }
@@ -503,6 +528,9 @@ fn surface_detail(q: vec2<f32>, fp: f32, albedo: vec3<f32>, fall: vec2<f32>) -> 
     // Grooves hold shade and darker, damper ground.
     d.tone = max(1.0 + (a.x * tone * norm + 0.06 * rills.x * rnorm) / DETAIL_RMS.x, 0.25);
     d.slope = (slope * norm * a.y + rills.yz * rnorm * 0.22) / DETAIL_RMS.y;
+    let pnorm = min(sqrt(wp2), 1.0) / max(sqrt(wp2), 1e-4) * ripple;
+    d.tone = max(d.tone + 0.02 * ripples.x * pnorm / DETAIL_RMS.x, 0.25);
+    d.slope += ripples.yz * pnorm * 0.11 / DETAIL_RMS.y;
     return d;
 }
 

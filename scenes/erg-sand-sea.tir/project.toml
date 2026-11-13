@@ -16,10 +16,10 @@ edit_layer = "Tir"
 landscape_size = 2017
 
 [view]
-yaw = 125.0
-pitch = 18.0
-distance = 0.75
-sun_altitude = 16.0
+yaw = 215.0
+pitch = 14.0
+distance = 0.45
+sun_altitude = 20.0
 sun_azimuth = 240.0
-haze = 0.7
+haze = 0.4
 dry = true

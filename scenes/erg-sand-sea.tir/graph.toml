@@ -14,9 +14,9 @@ wind_spread = 40
 form = "transverse"
 seed = 2
 variation = 0.85
-supply = 58
-small_height = 8
-small_spacing = 220
+supply = 46
+small_height = 0
+small_spacing = 260
 
 [[nodes]]
 id = 2
@@ -43,7 +43,7 @@ type = "fractal_noise"
 pos = [360.0, 100.0]
 
 [nodes.params]
-height = 3
+height = 0
 octaves = 3
 scale = 220
 seed = 14
@@ -75,7 +75,7 @@ pos = [680.0, 100.0]
 [nodes.params]
 min = -1000
 max = 2
-softness = 4
+softness = 12
 
 [[nodes]]
 id = 8
@@ -96,7 +96,7 @@ type = "layer_with_mask"
 pos = [1000.0, 100.0]
 
 [nodes.params]
-strength = 0.15
+strength = 0.45
 
 [[nodes]]
 id = 11
@@ -116,7 +116,7 @@ pos = [1000.0, 540.0]
 [nodes.params]
 biome = "desert"
 snow = false
-variation = 0.6
+variation = 1.0
 pan_cover = "gravel"
 
 [[wires]]

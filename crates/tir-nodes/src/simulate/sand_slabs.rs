@@ -255,7 +255,10 @@ pub(crate) fn grow(spec: SlabSpec) -> SlabField {
     let per = (n / GRID) as f32;
     let k = g / AVERAGE as f32;
     let mut h: Vec<f32> = mean.iter().map(|&v| v * k).collect();
-    smooth(&mut h, n, SMOOTH);
+    match spec.winds {
+        Winds::One => reshape(&mut h, n),
+        _ => smooth(&mut h, n, SMOOTH),
+    }
     // Heights back in cells of the first grid. The last slab or so of sand the wind keeps
     // moving over bare ground is not a cover.
     for v in h.iter_mut() {
@@ -457,6 +460,200 @@ fn avalanche(h: &mut [i32], n: usize, next: &mut [i32], passes: u32) {
         h.copy_from_slice(next);
         if !moved {
             break;
+        }
+    }
+}
+
+/// Cells (of the finest grid) the sand is evened out over before it is reshaped: about a
+/// twentieth of the dune spacing, so the dunes keep their plan and lose the slabs' grain.
+const BODY_BLUR: usize = 5;
+/// Cells either way along the wind the floor between dunes is read over: under half a spacing.
+const FLOOR_REACH: usize = 44;
+/// The steepest a dune's windward back rises to its crest, degrees (real ones: 8° to 15°).
+const BACK_DEG: f32 = 11.0;
+/// A dune standing this many cells (of the finest grid) above the floor between dunes is half
+/// way to a slip face; at twice it the face is whole, and under it there is none.
+const FACE_MIN: f32 = 2.5;
+/// Height above the floor (cells of the finest grid) over which a dune's foot feathers out.
+const TOE: f32 = 4.0;
+
+/// Gives dunes grown under one wind (x downwind) the cross-section real ones have. The slabs
+/// settle where dunes stand, how tall, and how their crests bend, fork and end, but on a grid
+/// this coarse they leave lumpy tops and stepped faces (Paris et al. 2019 say the same of
+/// theirs: the dunes "lack sharp ridges"). So the grown sand is kept as the dunes' plan only:
+/// - it is evened out, which leaves smooth windward backs;
+/// - along the wind, everything past a crest is taken away down to the next trough;
+/// - from every crest a slip face falls at the angle of repose (33°), downwind and to the
+///   sides, to that floor: one clean brink, one face at one angle, a flat between dunes.
+fn reshape(h: &mut [f32], n: usize) {
+    blur(h, n, BODY_BLUR);
+    let repose = 33f32.to_radians().tan();
+    // The floor the dunes stand on: the lowest sand within reach along the wind, evened out.
+    let mut floor = vec![0f32; h.len()];
+    floor
+        .par_chunks_mut(n)
+        .zip(h.par_chunks(n))
+        .for_each(|(o, s)| {
+            for (x, v) in o.iter_mut().enumerate() {
+                *v = (0..=2 * FLOOR_REACH)
+                    .map(|d| s[(x + n - FLOOR_REACH + d) % n])
+                    .fold(f32::MAX, f32::min);
+            }
+        });
+    blur(&mut floor, n, 2 * BODY_BLUR);
+    // The windward backs: no higher than a slope of `BACK_DEG` rising to the crest downwind,
+    // so a dune with a great deal of sand is a long back up to its brink, not a flat top.
+    let back = BACK_DEG.to_radians().tan();
+    let mut ramp = vec![f32::MIN; h.len()];
+    ramp.par_chunks_mut(n)
+        .zip(h.par_chunks(n))
+        .for_each(|(o, s)| {
+            for (x, v) in o.iter_mut().enumerate() {
+                let (a, b, c) = (s[(x + n - 1) % n], s[x], s[(x + 1) % n]);
+                if b >= a && c < b {
+                    *v = b;
+                }
+            }
+        });
+    cones(&mut ramp, n, back, false);
+    h.par_iter_mut()
+        .zip(ramp.par_iter().zip(floor.par_iter()))
+        .for_each(|(v, (&r, &f))| *v = v.min(r).max(f.min(*v)));
+    // The slopes meet in creases where a crest bends: evened out, the back is one surface.
+    blur(h, n, BODY_BLUR / 2 + 1);
+    // The foot of the back feathers into the floor: sand low on a dune is evened out further.
+    let mut wide = h.to_vec();
+    blur(&mut wide, n, 2 * BODY_BLUR);
+    h.par_iter_mut()
+        .zip(wide.par_iter().zip(floor.par_iter()))
+        .for_each(|(v, (&b, &f))| {
+            let t = ((*v - f) / TOE).clamp(0.0, 1.0);
+            *v = b + (*v - b) * t * t * (3.0 - 2.0 * t);
+        });
+    // The windward backs, and the floor where the sand falls away downwind.
+    let mut out = vec![0f32; h.len()];
+    out.par_chunks_mut(n)
+        .zip(h.par_chunks(n).zip(floor.par_chunks(n)))
+        .for_each(|(o, (s, f))| {
+            // The sand's height at the next trough downwind of each cell.
+            let mut dip = vec![0f32; n];
+            let mut low = s.iter().copied().fold(f32::MAX, f32::min);
+            for k in (0..2 * n).rev() {
+                let x = k % n;
+                if s[(x + 1) % n] >= s[x] {
+                    low = s[x];
+                }
+                dip[x] = low;
+            }
+            // How far each cell's crest is one with a slip face: a swell or a shoulder that
+            // stands less than `FACE_MIN` cells above the dip past it keeps its rounded lee.
+            let mut cut = vec![0f32; n];
+            let mut w = 0.0;
+            for k in 0..2 * n {
+                let x = k % n;
+                let (a, b, c) = (s[(x + n - 1) % n], s[x], s[(x + 1) % n]);
+                if b >= a && c < b {
+                    let t = ((b - dip[x]) / FACE_MIN - 1.0).clamp(0.0, 1.0);
+                    w = t * t * (3.0 - 2.0 * t);
+                }
+                cut[x] = w;
+            }
+            for (x, v) in o.iter_mut().enumerate() {
+                let (a, b, c) = (s[(x + n - 1) % n], s[x], s[(x + 1) % n]);
+                let z = s[(x + n - 2) % n];
+                // Past a crest the sand is taken down to the dip ahead, or to the floor
+                // between dunes where that is higher: a crest on a dune's back does not
+                // open a pit in it.
+                let under = f[x].max(dip[x]).min(b);
+                // The crest lies between cells: where the parabola through three of them
+                // peaks. The face starts there, so it does not step from row to row.
+                let peak = |a: f32, b: f32, c: f32| {
+                    let d = (0.5 * (a - c) / (a - 2.0 * b + c).min(-1e-6)).clamp(-0.5, 0.5);
+                    (d, b - 0.25 * (a - c) * d)
+                };
+                *v = if b >= a && c < b {
+                    // The crest's own cell.
+                    let (d, top) = peak(a, b, c);
+                    b.min(top + repose * d.min(0.0))
+                } else if b >= a {
+                    b
+                } else if a >= z {
+                    // The first cell past the crest.
+                    let (d, top) = peak(z, a, b);
+                    (top - repose * (1.0 - d)).max(under)
+                } else {
+                    under
+                };
+                *v = b + (*v - b) * cut[x];
+            }
+        });
+    // Slip faces: a cone at repose under every point, over the half of the grid downwind.
+    cones(&mut out, n, repose, true);
+    h.copy_from_slice(&out);
+}
+
+/// Raises `h` to the cones falling at `slope` (cells per cell) from every point of it, over
+/// the half of the wrapping grid downwind of the point (`down`) or upwind of it. Swept column
+/// by column, twice round the wrap.
+fn cones(h: &mut [f32], n: usize, slope: f32, down: bool) {
+    let diag = slope * std::f32::consts::SQRT_2;
+    let column = |k: usize| if down { k % n } else { n - 1 - k % n };
+    let last = column(2 * n - 1);
+    let mut prev: Vec<f32> = (0..n).map(|y| h[y * n + last]).collect();
+    let mut col = vec![0f32; n];
+    for k in 0..2 * n {
+        let x = column(k);
+        for (y, c) in col.iter_mut().enumerate() {
+            let (up, dn) = (prev[(y + n - 1) % n], prev[(y + 1) % n]);
+            *c = h[y * n + x].max(prev[y] - slope).max(up.max(dn) - diag);
+        }
+        for _ in 0..2 {
+            for y in 0..n {
+                col[y] = col[y].max(col[(y + n - 1) % n] - slope);
+            }
+            for y in (0..n).rev() {
+                col[y] = col[y].max(col[(y + 1) % n] - slope);
+            }
+        }
+        for (y, &c) in col.iter().enumerate() {
+            h[y * n + x] = c;
+        }
+        prev.copy_from_slice(&col);
+    }
+}
+
+/// Evens `h` out over about `r` cells each way on the wrapping grid: three running means
+/// along x, then along y.
+fn blur(h: &mut [f32], n: usize, r: usize) {
+    let w = (2 * r + 1) as f32;
+    let mut next = vec![0f32; h.len()];
+    for axis in 0..2 {
+        for _ in 0..3 {
+            let hh: &[f32] = h;
+            next.par_chunks_mut(n).enumerate().for_each(|(y, o)| {
+                let at = |x: usize| {
+                    if axis == 0 {
+                        hh[y * n + x % n]
+                    } else {
+                        hh[(x % n) * n + y]
+                    }
+                };
+                let mut sum: f32 = (0..=2 * r).map(|d| at(n - r + d)).sum();
+                for (x, v) in o.iter_mut().enumerate() {
+                    *v = sum / w;
+                    sum += at(x + r + 1) - at(x + n - r);
+                }
+            });
+            if axis == 0 {
+                h.copy_from_slice(&next);
+            } else {
+                // `next` holds columns as rows: turn it back.
+                h.par_chunks_mut(n).enumerate().for_each(|(y, o)| {
+                    for (x, v) in o.iter_mut().enumerate() {
+                        *v = next[x * n + y];
+                    }
+                });
+            }
         }
     }
 }

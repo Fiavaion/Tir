@@ -4,9 +4,9 @@
  "extent": 8000,
  "output": "sum3",
  "camera": {
-  "pitch": 18,
-  "yaw": 125,
-  "distance": 0.75
+  "pitch": 14,
+  "yaw": 215,
+  "distance": 0.45
  },
  "nodes": {
   "big": [
@@ -19,9 +19,9 @@
     "form": "transverse",
     "seed": 2,
     "variation": 0.85,
-    "supply": 58,
-    "small_height": 8,
-    "small_spacing": 220
+    "supply": 46,
+    "small_height": 0,
+    "small_spacing": 260
    }
   ],
   "sheet": [
@@ -42,7 +42,7 @@
   "streaks": [
    "fractal_noise",
    {
-    "height": 3,
+    "height": 0,
     "octaves": 3,
     "scale": 220,
     "seed": 14
@@ -68,7 +68,7 @@
    {
     "min": -1000,
     "max": 2,
-    "softness": 4
+    "softness": 12
    }
   ],
   "zero": [
@@ -84,7 +84,7 @@
   "gravel": [
    "layer_with_mask",
    {
-    "strength": 0.15
+    "strength": 0.45
    }
   ],
   "allSand": [
@@ -100,7 +100,7 @@
    {
     "biome": "desert",
     "snow": false,
-    "variation": 0.6,
+    "variation": 1.0,
     "pan_cover": "gravel"
    }
   ]
@@ -186,9 +186,9 @@
   ]
  ],
  "sun": {
-  "altitude": 16,
+  "altitude": 20,
   "azimuth": 240,
-  "haze": 0.7,
+  "haze": 0.4,
   "dry": true
  },
  "promoted": [
