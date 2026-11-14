@@ -118,6 +118,20 @@ impl Axis {
         let l = nm[0].hypot(nm[1]).max(1e-6);
         (pt, [nm[0] / l, nm[1] / l], k)
     }
+
+    /// The same axis run from its mouth up to its start (its left side is the other bank).
+    fn reversed(&self) -> Axis {
+        let total = *self.arc.last().unwrap_or(&0.0);
+        let rev = |v: &[f32]| v.iter().rev().copied().collect::<Vec<_>>();
+        Axis {
+            pts: self.pts.iter().rev().copied().collect(),
+            arc: self.arc.iter().rev().map(|a| total - a).collect(),
+            nrm: self.nrm.iter().rev().map(|m| [-m[0], -m[1]]).collect(),
+            wind: rev(&self.wind),
+            floor: rev(&self.floor),
+            width: rev(&self.width),
+        }
+    }
 }
 
 /// A channel centreline generated along an axis.
@@ -152,8 +166,37 @@ fn swing(omega: f32) -> f32 {
 /// world coordinates (`seed`, `salt`), and a gentle pull back towards the axis keeps the loops
 /// inside a belt `belt` metres either side of a line `shift` metres to the axis's left (an older
 /// channel the river has since moved away from).
-#[allow(clippy::too_many_arguments)]
+///
+/// The curve is grown from the river's mouth upstream: where a river starts moves with every
+/// small change of the ground upstream (another head becomes the longest), where it ends does
+/// not, so the loops stay put at every map size. Its first bend's phase belongs to the mouth's
+/// place.
 fn sine_curve(
+    axis: &Axis,
+    omega: f32,
+    seed: u32,
+    salt: u32,
+    belt: f32,
+    shift: f32,
+    ds: f32,
+) -> Curve {
+    let up = grow_curve(&axis.reversed(), omega, seed, salt, belt, -shift, ds);
+    let total = *axis.arc.last().unwrap_or(&0.0);
+    // Turned round: the same points downstream first; sideways offsets to the other bank's
+    // side and the phase growing downstream again. The angle to the valley is unchanged (both
+    // the channel's and the valley's direction turn round).
+    let rev = |v: &[f32], f: &dyn Fn(f32) -> f32| v.iter().rev().map(|&x| f(x)).collect();
+    Curve {
+        pts: up.pts.iter().rev().copied().collect(),
+        s: rev(&up.s, &|s| (total - s).max(0.0)),
+        n: rev(&up.n, &|n| -n),
+        phi: rev(&up.phi, &|p| -p),
+        theta: rev(&up.theta, &|t| t),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn grow_curve(
     axis: &Axis,
     omega: f32,
     seed: u32,
@@ -172,7 +215,8 @@ fn sine_curve(
     };
     let (start, _, _) = axis.at(0.0);
     let (mut s, mut n) = (0.0f32, 0.0f32);
-    let mut phi = TAU * hash_at(seed, salt, start);
+    let lam_start = WAVELENGTH_WIDTHS * axis.width.first().copied().unwrap_or(1.0);
+    let mut phi = TAU * (draw(seed, salt, 0) + fbm(seed, salt + 4, start, 4.0 * lam_start));
     let max_steps = ((total / ds) * 6.0) as usize + 16;
     for _ in 0..max_steps {
         if s >= total {
@@ -235,7 +279,12 @@ pub fn meanders(src: &Field, guide: Option<&Guide>, p: &MeanderParams) -> Meande
     let width = p.width.max(1.0);
     let lam_full = WAVELENGTH_WIDTHS * width;
     let omega = meander_angle(p.sinuosity.clamp(1.0, 4.0));
-    let a0 = p.min_area_m2.max(mpp * mpp);
+    // The plan (the rivers, their belts and channel lines, which old loops are left) is laid out
+    // on the planning grid and in world metres, so it is the same at every map size; only
+    // carving it uses this grid.
+    let plan = plan_grid(src);
+    let pm = plan.cell_m();
+    let a0 = p.min_area_m2.max(pm * pm);
     let (stems, filled) = trunks(src, a0, guide);
     let mut done = 0;
     for (raw, area) in stems {
@@ -255,7 +304,7 @@ pub fn meanders(src: &Field, guide: Option<&Guide>, p: &MeanderParams) -> Meande
             continue;
         }
         done += 1;
-        let step = mpp.min(lam_full / 24.0).max(0.5);
+        let step = pm.min(lam_full / 24.0).max(0.5);
         let (pts, from) = resample(&raw, step);
         let np = pts.len();
         let a_mouth = *area.last().unwrap();
@@ -333,7 +382,7 @@ pub fn meanders(src: &Field, guide: Option<&Guide>, p: &MeanderParams) -> Meande
                     .map(|&sd| {
                         let mut t = 0.0;
                         while t < half_plain {
-                            t += mpp;
+                            t += pm;
                             let q = [a[0] + nm[0] * sd * t, a[1] + nm[1] * sd * t];
                             if cell_at(src, q).is_none() || filled.sample_world(q[0], q[1]) > lim {
                                 break;
@@ -439,7 +488,9 @@ pub fn meanders(src: &Field, guide: Option<&Guide>, p: &MeanderParams) -> Meande
         }
         // Oxbows: loops of older channels, cut off and left on the floodplain away from the
         // river. Young ones hold a lake; older ones are shallow dry scars.
-        let near_check = nearest(src, &chan.pts, 2.5 * width + 2.0 * mpp);
+        // Which old loops fit is judged on the planning grid.
+        let near_check = nearest(&plan, &chan.pts, 2.5 * width + 2.0 * pm);
+        let plan_axis = nearest(&plan, &coarse, half_plain + edge);
         let meander_km = axis
             .arc
             .windows(2)
@@ -478,12 +529,12 @@ pub fn meanders(src: &Field, guide: Option<&Guide>, p: &MeanderParams) -> Meande
                 }
                 let arcpts: Vec<P2> = oc.pts[lo..=hi].to_vec();
                 let ok = arcpts.iter().enumerate().all(|(q, &pt)| {
-                    let Some(cell) = cell_at(src, pt) else {
+                    let Some(cell) = cell_at(&plan, pt) else {
                         return false;
                     };
                     let (_, _, kk) = axis.at(oc.s[lo + q]);
                     near_check.d[cell] > 2.0 * at_index(&axis.width, kk)
-                        && near_axis.d[cell] < half_plain - 0.5 * width
+                        && plan_axis.d[cell] < half_plain - 0.5 * width
                 });
                 if !ok {
                     continue;
@@ -491,12 +542,15 @@ pub fn meanders(src: &Field, guide: Option<&Guide>, p: &MeanderParams) -> Meande
                 let wds: Vec<f32> = (lo..=hi)
                     .map(|q| at_index(&axis.width, axis.at(oc.s[q]).2))
                     .collect();
-                let key = hash_at(p.seed, 7 + old, oc.pts[j]);
-                cands.push((key, arcpts, wds, hash_at(p.seed, 31 + old, oc.pts[j])));
+                // Which loops are left, and how old each is, belongs to the bend (counted from
+                // the mouth), not to a point a cell might move.
+                let bend = (pa / PI).round() as i32 as u32;
+                let key = draw(p.seed, 7 + old, bend);
+                cands.push((key, arcpts, wds, draw(p.seed, 31 + old, bend)));
             }
         }
         cands.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut taken: Vec<bool> = vec![false; n];
+        let mut taken: Vec<bool> = vec![false; plan.data.len()];
         let mut accepted = 0;
         for (_, arcpts, wds, age) in cands {
             if accepted >= wanted {
@@ -504,12 +558,19 @@ pub fn meanders(src: &Field, guide: Option<&Guide>, p: &MeanderParams) -> Meande
             }
             let young = age < 0.6;
             let maxw = wds.iter().cloned().fold(0.0f32, f32::max);
-            let near_o = nearest(src, &arcpts, 0.6 * maxw + 2.0 * mpp);
-            let cells: Vec<usize> = (0..n).filter(|&c| near_o.d[c].is_finite()).collect();
             // Keep clear of the oxbows already cut.
-            if cells.iter().any(|&c| taken[c]) {
+            let near_p = nearest(&plan, &arcpts, 0.6 * maxw + 2.0 * pm);
+            let cells_p: Vec<usize> = (0..taken.len())
+                .filter(|&c| near_p.d[c].is_finite())
+                .collect();
+            if cells_p.iter().any(|&c| taken[c]) {
                 continue;
             }
+            for &c in &cells_p {
+                taken[c] = true;
+            }
+            let near_o = nearest(src, &arcpts, 0.6 * maxw + 2.0 * mpp);
+            let cells: Vec<usize> = (0..n).filter(|&c| near_o.d[c].is_finite()).collect();
             accepted += 1;
             if young {
                 out.oxbow_count.0 += 1;
@@ -518,7 +579,6 @@ pub fn meanders(src: &Field, guide: Option<&Guide>, p: &MeanderParams) -> Meande
             }
             let m = arcpts.len() as f32 - 1.0;
             for &c in &cells {
-                taken[c] = true;
                 let t = near_o.t[c];
                 // Crescent: full width in the middle, tapering to points at the ends.
                 let taper = (PI * (t / m.max(1.0))).sin().max(0.0).sqrt();
@@ -787,6 +847,41 @@ mod tests {
         assert!(sinuosity(&low.channels[0]) < s - 0.3);
     }
 
+    /// The same valley at two map sizes winds the same river: its channel (drawn at its width
+    /// on the coarser grid), oxbows and floodplain agree to within a coarse cell, and the
+    /// channel lines lie within two coarse cells of each other.
+    #[test]
+    fn meanders_land_in_the_same_place_at_every_map_size() {
+        let (lo, hi) = (
+            meanders(&lowland(512), None, &params()),
+            meanders(&lowland(1024), None, &params()),
+        );
+        let grid = Field::new(512, 512, Extent::square(12000.0));
+        let chan = |r: &MeanderResult| {
+            let lines: Vec<&[P2]> = r.channels.iter().map(|l| l.as_slice()).collect();
+            let (near, _) = nearest_many(&grid, &lines, 0.5 * params().width, |_| {
+                0.5 * params().width
+            });
+            near.d.iter().map(|d| d.is_finite()).collect::<Vec<_>>()
+        };
+        let ox = |r: &MeanderResult| agree::reduce(&r.oxbows, 512, 512, |c| r.oxbows.data[c] > 0.3);
+        let plain = |r: &MeanderResult| {
+            agree::reduce(&r.floodplain, 512, 512, |c| r.floodplain.data[c] > 0.5)
+        };
+        let m = agree::overlap(&chan(&lo), &chan(&hi), 512, 1);
+        let o = agree::overlap(&ox(&lo), &ox(&hi), 512, 1);
+        let f = agree::overlap(&plain(&lo), &plain(&hi), 512, 1);
+        let cell = 12000.0 / 512.0;
+        let l = agree::lines_within(&lo.channels, &hi.channels, 2.0 * cell);
+        eprintln!(
+            "meanders 512 vs 1024: channel overlap {m:.3}, oxbows {o:.3}, floodplain {f:.3}, lines within 2 cells {l:.3}"
+        );
+        assert!(
+            m > 0.8 && o > 0.8 && f > 0.8 && l > 0.9,
+            "channel {m:.3}, oxbows {o:.3}, floodplain {f:.3}, lines {l:.3}"
+        );
+    }
+
     #[test]
     fn a_steep_valley_keeps_a_nearly_straight_river() {
         // The same valley falling 3% (1.7°): above the 1° meander slope.
@@ -804,13 +899,15 @@ mod tests {
 
     #[test]
     fn the_channel_falls_downstream_and_oxbows_hold_flat_lakes_off_the_river() {
-        let f = lowland(240);
+        // Cells of 25 m: the 80 m channel spans a few, so the lowest ground near the line is its
+        // bed, not wherever the cell centres happen to fall across it.
+        let f = lowland(480);
         let r = meanders(&f, None, &params());
         // Never raised.
         assert!(r.height.data.iter().zip(&f.data).all(|(a, b)| a <= b));
         // Along the channel the lowest ground falls (or stays level) downstream.
         let line = &r.channels[0];
-        // (The lowest ground within a cell of the line: the channel is narrower than a cell.)
+        // (The lowest ground within a cell of the line.)
         let low = |pt: P2| {
             let c = to_cell(&r.height, pt);
             let (x, y) = (c[0].round() as i64, c[1].round() as i64);
@@ -832,7 +929,7 @@ mod tests {
         assert!(lakes + scars >= 2, "{lakes} lakes, {scars} scars");
         // Lake water is flat in each lake, stands below every dry cell around it, and lies
         // off the river.
-        let w = 240usize;
+        let w = 480usize;
         let wet: Vec<bool> = (0..w * w)
             .map(|i| r.water.data[i] > r.height.data[i])
             .collect();

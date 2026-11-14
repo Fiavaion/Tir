@@ -50,38 +50,61 @@ pub fn fbm(seed: u32, salt: u32, p: P2, scale_m: f32) -> f32 {
     .fbm(p[0] / scale_m.max(1e-3), p[1] / scale_m.max(1e-3))
 }
 
-/// A hash of a world point (rounded to a metre) and a seed, in 0..1: a draw that belongs to the
-/// place, not to a cell or a thread.
-pub fn hash_at(seed: u32, salt: u32, p: P2) -> f32 {
-    tir_core::hash::hash2(
-        p[0].round() as i32,
-        p[1].round() as i32,
-        seed ^ salt.wrapping_mul(0x85eb_ca6b),
-    )
-}
-
 /// A river's main stem: its line (world metres, cell by cell), upstream first, and the area
 /// draining through each point (m²).
 pub type Stem = (Vec<P2>, Vec<f32>);
 
-/// Stems are found on a grid at most this many cells across: only their line is needed, and
-/// routing a full 4096 build again would double its time.
-pub const ROUTE_MAX_CELLS: u32 = 1024;
+/// The channel nodes plan their channels (find the rivers, the shore, where creeks grow) on a
+/// grid this many cells across the map's longer side, whatever size the map is cooked at, so a
+/// preview and a full build plan the same channels; only drawing them uses the cooked grid.
+pub const PLAN_CELLS: u32 = 1024;
+
+/// Size of the planning grid for a map of `w` × `h` cells (the same aspect).
+fn plan_size(w: u32, h: u32) -> (u32, u32) {
+    let s = PLAN_CELLS as f32 / w.max(h) as f32;
+    (
+        ((w as f32 * s).round() as u32).max(1),
+        ((h as f32 * s).round() as u32).max(1),
+    )
+}
+
+/// `f` on the planning grid ([`PLAN_CELLS`] across, the same extent): itself when it is that
+/// size already.
+pub fn plan_grid(f: &Field) -> std::borrow::Cow<'_, Field> {
+    let (w, h) = plan_size(f.w, f.h);
+    if (w, h) == (f.w, f.h) {
+        std::borrow::Cow::Borrowed(f)
+    } else {
+        std::borrow::Cow::Owned(f.resampled(w, h))
+    }
+}
+
+/// Cell size of the planning grid (metres) for a map like `f`.
+pub fn plan_cell_m(f: &Field) -> f32 {
+    f.extent.cell_m(plan_size(f.w, f.h).0)
+}
+
+/// A draw in 0..1 belonging to a feature (`key`: a channel's number, a branch's place in a
+/// tree that grows from a point in the world), not to a cell or a thread: it stays put when
+/// the feature's place moves a little.
+pub fn draw(seed: u32, salt: u32, key: u32) -> f32 {
+    tir_core::hash::hash2(
+        key as i32,
+        salt as i32,
+        seed ^ salt.wrapping_mul(0x85eb_ca6b),
+    )
+}
 
 /// The main stems of the rivers on `src`, as Rivers routes them (at its default seed, with the
 /// guide if one is given): for every river reaching the border or a sink with at least `a0` m²
 /// draining through it, the cells from where it starts (the upstream branch that drains most at
 /// every confluence) down to its mouth. Biggest river first. Also the ground with its hollows
-/// filled to their spill (a lake's surface), the level a valley floor's profile is read from
-/// (at most [`ROUTE_MAX_CELLS`] across; sample it in world coordinates).
+/// filled to their spill (a lake's surface), the level a valley floor's profile is read from.
+/// Both come from the planning grid ([`plan_grid`]; sample the ground in world coordinates), so
+/// the stems are the same at every map size.
 pub fn trunks(src: &Field, a0: f32, guide: Option<&Guide>) -> (Vec<Stem>, Field) {
-    let big = src.w.max(src.h);
-    if big > ROUTE_MAX_CELLS {
-        let s = ROUTE_MAX_CELLS as f32 / big as f32;
-        let (w, h) = (
-            ((src.w as f32 * s).round() as u32).max(1),
-            ((src.h as f32 * s).round() as u32).max(1),
-        );
+    let (w, h) = plan_size(src.w, src.h);
+    if (w, h) != (src.w, src.h) {
         let small = src.resampled(w, h);
         let mask = guide.map(|g| g.mask.resampled(w, h));
         let g = guide.zip(mask.as_ref()).map(|(g, m)| Guide {
@@ -375,6 +398,89 @@ pub fn meander_angle(sinuosity: f32) -> f32 {
         }
     }
     0.5 * (lo + hi)
+}
+
+/// Measures for the "same landscape at every map size" tests of the channel nodes: a node cooked
+/// over one extent at two sizes, both reduced to the coarser grid, must agree.
+#[cfg(test)]
+pub mod agree {
+    use super::*;
+
+    /// A mask (`on(cell)`) on `f` reduced to a `w` × `h` grid over the same extent: a coarse cell
+    /// is on when any fine cell inside it is.
+    pub fn reduce(f: &Field, w: u32, h: u32, on: impl Fn(usize) -> bool) -> Vec<bool> {
+        let (fx, fy) = (f.w / w, f.h / h);
+        assert!(fx >= 1 && fy >= 1 && fx * w == f.w && fy * h == f.h);
+        let mut out = vec![false; (w * h) as usize];
+        for c in 0..f.data.len() {
+            if on(c) {
+                let (x, y) = (c as u32 % f.w / fx, c as u32 / f.w / fy);
+                out[(y * w + x) as usize] = true;
+            }
+        }
+        out
+    }
+
+    /// Agreement of two masks on one `w`-wide grid allowing `tol` cells of slack: the share of
+    /// both masks' cells lying within `tol` cells (chessboard) of the other mask. 1 when they
+    /// match, 0 when they never come near each other.
+    pub fn overlap(a: &[bool], b: &[bool], w: usize, tol: usize) -> f32 {
+        let h = a.len() / w;
+        let near = |m: &[bool], c: usize| {
+            let (x, y) = (c % w, c / w);
+            (y.saturating_sub(tol)..=(y + tol).min(h - 1))
+                .any(|yy| (x.saturating_sub(tol)..=(x + tol).min(w - 1)).any(|xx| m[yy * w + xx]))
+        };
+        let (mut hit, mut all) = (0usize, 0usize);
+        for c in 0..a.len() {
+            if a[c] {
+                all += 1;
+                hit += usize::from(near(b, c));
+            }
+            if b[c] {
+                all += 1;
+                hit += usize::from(near(a, c));
+            }
+        }
+        if all == 0 {
+            1.0
+        } else {
+            hit as f32 / all as f32
+        }
+    }
+
+    /// Share of the points along lines `a` (resampled every half `tol_m`) that lie within
+    /// `tol_m` metres of some line in `b`, and the other way round: the smaller of the two.
+    pub fn lines_within(a: &[Vec<P2>], b: &[Vec<P2>], tol_m: f32) -> f32 {
+        let one_way = |a: &[Vec<P2>], b: &[Vec<P2>]| {
+            let pts = |ls: &[Vec<P2>]| -> Vec<P2> {
+                ls.iter().flat_map(|l| resample(l, 0.5 * tol_m).0).collect()
+            };
+            let (pa, pb) = (pts(a), pts(b));
+            if pa.is_empty() || pb.is_empty() {
+                return if pa.len() == pb.len() { 1.0 } else { 0.0 };
+            }
+            let key = |q: P2| ((q[0] / tol_m).floor() as i64, (q[1] / tol_m).floor() as i64);
+            let mut grid: std::collections::HashMap<(i64, i64), Vec<P2>> = Default::default();
+            for &q in &pb {
+                grid.entry(key(q)).or_default().push(q);
+            }
+            let ok = pa
+                .iter()
+                .filter(|&&q| {
+                    let (kx, ky) = key(q);
+                    (-1..=1).any(|dy| {
+                        (-1..=1).any(|dx| {
+                            grid.get(&(kx + dx, ky + dy))
+                                .is_some_and(|v| v.iter().any(|&r| dist(q, r) <= tol_m))
+                        })
+                    })
+                })
+                .count();
+            ok as f32 / pa.len() as f32
+        };
+        one_way(a, b).min(one_way(b, a))
+    }
 }
 
 #[cfg(test)]
