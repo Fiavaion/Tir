@@ -77,9 +77,6 @@ scenes! {
         "meteor-crater" => "Meteor Crater",
     ],
     "Desert": [
-        "erg-sand-sea" => "Erg Sand Sea",
-        "seif-corridors" => "Seif Corridors",
-        "star-dune-field" => "Star Dune Field",
         "monument-buttes" => "Monument Buttes",
         "wadi-canyon" => "Wadi Canyon",
         "hoodoo-badlands" => "Hoodoo Badlands",
@@ -90,7 +87,6 @@ scenes! {
         "river-delta" => "River Delta",
         "estuary-marsh" => "Estuary Marsh",
         "atoll-lagoon" => "Atoll Lagoon",
-        "coastal-dunes" => "Coastal Dunes",
         "river-gorge" => "River Gorge",
         "drawn-river" => "Drawn River",
     ],

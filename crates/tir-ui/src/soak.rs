@@ -26,7 +26,7 @@ const SCENES: [&str; 5] = [
     "river-gorge",
     "alpine-massif",
     "dolomite-towers",
-    "coastal-dunes",
+    "atoll-lagoon",
     "mountain-lakes",
 ];
 

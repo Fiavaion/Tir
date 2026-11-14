@@ -25,9 +25,9 @@ macro_rules! thumbs {
 thumbs! {
     "alpine-massif", "glacial-trough", "dolomite-towers", "icecap-nunataks", "mountain-lakes",
     "scottish-glen", "appalachian-folds", "guided-range", "caldera", "shield-volcano-coast",
-    "crater-field", "meteor-crater", "erg-sand-sea", "seif-corridors", "star-dune-field", "monument-buttes",
+    "crater-field", "meteor-crater", "monument-buttes",
     "wadi-canyon", "hoodoo-badlands", "salt-flat-ranges", "chalk-sea-cliffs", "river-delta",
-    "estuary-marsh", "atoll-lagoon", "coastal-dunes", "river-gorge", "drawn-river", "rolling-farmland",
+    "estuary-marsh", "atoll-lagoon", "river-gorge", "drawn-river", "rolling-farmland",
     "karst-towers", "table-mountain", "terraced-hills", "rainforest-hills", "tundra-lakes",
     "recipe-rolling-hills", "recipe-desert-mesas", "recipe-volcanic-island",
     "recipe-alpine-range", "recipe-river-valley", "recipe-archipelago", "recipe-sand-sea",

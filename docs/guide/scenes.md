@@ -204,30 +204,6 @@ A single fresh impact crater in a flat desert: a deep bowl with a raised, broken
 
 ### Desert
 
-#### Erg Sand Sea (`erg-sand-sea`)
-
-![Erg Sand Sea](../../scenes/thumbs/erg-sand-sea.jpg)
-
-A vast sand sea: big transverse dunes over a kilometre apart with small crescent dunes climbing their backs, on a gently undulating sand sheet. No rock, no water.
-
-**Notice / try this:** Switch the big `dunes` form from transverse to linear, then back. The wind stays the same, but the shape of the dunes changes.
-
-#### Seif Corridors (`seif-corridors`)
-
-![Seif Corridors](../../scenes/thumbs/seif-corridors.jpg)
-
-Long linear seif dunes running with the wind, kilometres long with sharp crests, separated by flat gravel corridors; small barchans drift along the corridors.
-
-**Notice / try this:** Turn the sun low (View ▸ Sun height, 16 to 24 degrees) and across the wind. The long ridges stand out.
-
-#### Star Dune Field (`star-dune-field`)
-
-![Star Dune Field](../../scenes/thumbs/star-dune-field.jpg)
-
-A field of huge star dunes: pyramid-shaped sand mountains with three or more sharp arms, where the wind comes from several directions; small dunes in between.
-
-**Notice / try this:** Change the `thermal_erode` age from 8 to 60. The sharp arms slump. Star dunes need little settling.
-
 #### Monument Buttes (`monument-buttes`)
 
 ![Monument Buttes](../../scenes/thumbs/monument-buttes.jpg)
@@ -293,14 +269,6 @@ A wide tidal estuary: a broad river widening into the sea between flat salt mars
 A coral atoll: a thin ring of low sandy land around a shallow turquoise lagoon, open ocean outside.
 
 **Notice / try this:** Change the `crater` radius. The ring of land is a crater rim standing just above the sea.
-
-#### Coastal Dunes (`coastal-dunes`)
-
-![Coastal Dunes](../../scenes/thumbs/coastal-dunes.jpg)
-
-A sandy coast: a wide beach, a belt of grassy foredunes and taller blown dunes behind it, flat marshy pasture inland, the sea along one side.
-
-**Notice / try this:** Solo the `remap` node. It is the mask that decides where sand sits and where grass grows.
 
 #### River Gorge (`river-gorge`)
 
