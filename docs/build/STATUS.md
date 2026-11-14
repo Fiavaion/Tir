@@ -1,6 +1,6 @@
 # Tír status
 
-**Last updated:** 14 Nov 2026. The four dune Scenes are removed from the starter set on the owner's instruction; 28 Scenes remain. Round 7 is otherwise closed and waiting for the owner's review.
+**Last updated:** 15 Nov 2026. The owner's audit decisions are carried out (seven answered, two skipped); gate and river_guide pass. Round 7 still waits for the owner's review.
 
 ## Where things stand
 
@@ -13,13 +13,27 @@
   - **The 19 Scenes not reworked** render the same as round 6: 12 are pixel-identical or nearly so, the rest differ only by the new rock detail on faces steeper than about 52 degrees (largest mean difference 0.64 of 255, Glacial Trough).
   - Compare renders at the same settings: the review renders use `--res 2048` and each Scene's saved view. A render at `--res 1009` differs visibly (this caused a false "Estuary Marsh regressed" report during the round).
   - Renders: `.scratch/r7final/` (round 7) and `.scratch/review-r6/` (round 6), both git-ignored. Page sources, notes and grader files: the session scratchpad, `review/`.
+- **Audit decisions carried out (14-15 Nov, from the owner's exported form):**
+  - **North is +y everywhere** (`94a2cf4`). Thaw Lakes (`bearing`), Dunes (`wind_bearing`) and Strata (`dip_bearing`) count clockwise from north = +y; Surface Colour has a new "Midday sun" setting (south for new nodes). Old projects convert on opening and look the same: nine Scenes rendered byte-identical before and after. Shipped Scenes, Recipes and lessons are re-saved with the new keys.
+  - **Channel nodes follow the map** (`efc595b`). Delta, Braided River, Meanders and Tidal Creeks plan their channels on a fixed 1024-cell grid over the map and draw at the cooked size. Agreement between a 512 and a 1024 cook went from 0.3-0.7 to 0.95-1.0. River Delta re-tuned (spacing 400, split angle 50, seed 5); Estuary Marsh, Scottish Glen and Drawn River needed none. Before and after (private): https://claude.ai/artifact/WPGGNhH7mbUL5b3zBLyd56
+  - **Frozen results are saved with the project** (`59abf4e`, fixes `c52bbb5`), in `<project>.tir/frozen/<node id>.bin`, lossless, about 64 MB per output at 4096. A build at a size that was never saved cooks again and says so, naming the node.
+  - **8-bit colour export uses the sRGB curve** (`7b65f15`).
+  - **Recipes use the Scenes' 320-point columns** (`2462b43`); a test checks that no two Recipe nodes touch.
+  - **Worktrees:** 65 merged, clean ones removed (including `D:\AIprojects\Tir-rg`). 25 kept for the owner: 5 with commits not on `mvp/night-1` (`fix/rivers-straight-channels`, `wip/rivers-rework`, `fix/erosion-straight-grooves` and two detached) and 20 with uncommitted edits from 2-4 Nov (19 under `.claude/worktrees/` and `D:\AIprojects\Tir-before-wt`).
+  - **Scratch folder:** 9.5 GB down to 176 MB; reference photos, review page files and audit page files kept.
+  - **Skipped by the owner, so unchanged:** Blend's stretch of input B; node titles at low zoom.
+  - **One review pass** (fresh context) found four ways frozen saving could lose or misreport a result (crash recovery, a failed cook, a re-cooked result stored as frozen, a failed memory check); all fixed in `c52bbb5` with tests.
+  - **Known costs and limits:**
+    - Channel nodes: a small cook (thumbnail, coarse preview) still plans on 1024 cells, so River Delta takes 3-6 s at 129-257 against 9 s at 1024. Minimum channel width follows the planning cell, so on a map wider than about 40 km narrow channels are widened even in a full build. Channels still move between sizes when the terrain fed to them differs between sizes (Estuary Marsh at 1024 against 2048 differs upstream of the creeks; this predates the change).
+    - North: an old Dunes or Strata direction of exactly 360 converts with an f32 rounding difference. Still counting north as -y, not nodes, not changed: the Play compass and 2D top view, the viewport's fallback snow, and the AI bench's "north" (row 0). Aspect, Hillshade and Foliage Layer number their angles 0 = east, anticlockwise.
+    - Frozen: a frozen node from a project saved before this change stores nothing until it is unfrozen and frozen again (it warns until then). A save can take long when a frozen node's upstream must cook at build size. Recovery and preset copies carry no stored results. `frozen/*.bin` is not git-ignored.
 - **Dune Scenes removed (14 Nov, owner: "remove the dunes completely"):** Erg Sand Sea, Seif Corridors, Star Dune Field and Coastal Dunes are gone from the Scene list, the picker, the guide, `scenes/` and the thumbnails. The soak test turns through Atoll Lagoon in place of Coastal Dunes. Still in the tool, pending the owner's answer: the Dunes node and the Sand Sea recipe.
   - Tests after the removal: `cargo test --release -p tir-learn -p tir-ui` | uncommitted at the time, committed next | 422 passed, 0 failed, 4 ignored. The full gate and river_guide have not been run since `a8c8058` and `35badb3`.
 - **Before that, Erg Sand Sea's last attempt (13 Nov, owner's go-ahead):** dunes under one wind keep the sand model only for their plan; the surface is rebuilt (smooth backs up to 11 degrees, crest between cells, slip faces at 33 degrees, feathered feet) and the viewport has a sand mode in a dry view. Commit `11dd6c4`. Three strict graders: 2 (was 2), all three "clearly better"; remaining faults they name are flat colour, flat shadows and dunes of one size. **Waiting for the owner's verdict:** below a 3 from the owner, Erg is dropped with Seif, Star and Coastal Dunes. The same change also runs under Coastal Dunes and the small dunes of Seif and Star (pictures nearly unchanged).
   - Tests after it: `cargo test --release -p tir-viewport -p tir-learn -p tir-nodes` | `11dd6c4` (uncommitted at the time) | 457 passed, 0 failed, 9 ignored. Clippy `-D warnings` clean on tir-nodes and tir-viewport. The full gate and river_guide have not been run on this commit.
 - **Owner's call:** the shipped Drawn River keeps its cut-off bends. A river that a student re-draws across one can pond there for a few cells, as an oxbow lake does. If that should count as a fault, set Oxbows to 0 in the Scene.
 - **Known costs from round 7:** a dune field takes about 5 to 15 s on its first cook (cached after); the `dry` view flag (no rain rills, used by the dune Scenes) has no checkbox in the app yet; `tir snapshot --set` on a Strata `hard_steepen` and `--mask` on the hoodoos node seemed to do nothing (seen by an agent, not investigated).
-- **Decisions for the owner:** [questions/2026-11-12-audit-decisions.html](questions/2026-11-12-audit-decisions.html) (nine questions, Export when done). A skipped question means no change.
+- **Audit decision form:** answered 14 Nov (see above). New questions it raised: move the Play compass, 2D top view and AI bench to +y north (flips every map on screen)? Remove the Dunes node and the Sand Sea recipe too?
 - **Audit:** results page (private): https://claude.ai/artifact/NLACeu7RakhsyD4AyfUCr5
   - 10 interface bugs fixed, each with a test that drives the real app window.
   - The AI crate hardened against the project's own rules (key, address, one model at a time).
@@ -28,7 +42,10 @@
 
 ## Build and test status
 
-- **Latest gate (round 7):** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `a8c8058` | ci: 1248 passed, 0 failed, 17 ignored (51 test runs); river_guide left out.
+- **Latest gate (audit decisions):** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `3194d02` | ci: 1272 passed, 0 failed, 17 ignored (52 test runs); river_guide left out.
+  - After it, `c52bbb5` (frozen-saving fixes, by the agent in its worktree on the same base): `cargo test --release -p tir-core -p tir-project` 177 passed; `-p tir-cli --test frozen` 1 passed; `-p tir-ui --lib` 406 passed, 4 ignored; clippy `-D warnings` and fmt clean.
+  - **river_guide:** `cargo test --release -p tir-cli --test river_guide` | `c52bbb5` | 13 passed, 0 failed, 1 ignored (2655 s).
+- **Round 7 gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `a8c8058` | ci: 1248 passed, 0 failed, 17 ignored (51 test runs); river_guide left out.
   - After it, `35badb3` changed three Scene specs and thumbnails only (Estuary Marsh, Seif Corridors, Star Dune Field): `cargo test --release -p tir-learn` | `35badb3` (uncommitted at the time) | 18 passed, 0 failed.
   - **river_guide:** `cargo test --release -p tir-cli --test river_guide` | `35badb3` | 12 passed, 1 failed, 1 ignored (3235 s). The failure was `guides_on_every_shipped_landscape_keep_the_water_on_the_ground`, on the Drawn River only: with the test's own guide lines, 2 to 4 cells of sheet water appeared in the cut-off bends the new Meanders node leaves (closed hollows). The test now gives its foreign guides a landscape without cut-off bends (reason in `guided_copy`). Re-run of the cases it touches, on the commit after `35badb3`: `TIR_GATE=drawn-river` 1 passed, `TIR_GATE=scottish-glen` 1 passed. The whole file has not been run again since; run it before any merge to `main`.
 - **Earlier gate (cook-engine fix):** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `af7fe5d` | ci: 1245 passed, 0 failed, 17 ignored (51 test runs); river_guide left out.
