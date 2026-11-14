@@ -230,12 +230,25 @@ pub fn export_gray8(w: u32, h: u32, bytes: &[u8], path: &Path) -> Result<()> {
     )
 }
 
-/// Linear RGBA f32 to sRGB-ish RGBA8: gamma 1/2.2 on rgb, alpha linear.
+/// Linear 0..1 to sRGB 0..1 (the exact curve, with its linear toe; not a 2.2 power).
+pub fn linear_to_srgb(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Linear RGBA f32 to sRGB RGBA8: the sRGB curve on rgb, alpha linear.
 pub fn export_colour_png8(c: &ColourField, path: &Path) -> Result<()> {
     check_dims(c.w, c.h, c.data.len())?;
-    let enc = |v: f32, gamma: bool| {
-        let v = v.clamp(0.0, 1.0);
-        let v = if gamma { v.powf(1.0 / 2.2) } else { v };
+    let enc = |v: f32, srgb: bool| {
+        let v = if srgb {
+            linear_to_srgb(v)
+        } else {
+            v.clamp(0.0, 1.0)
+        };
         (v * 255.0).round() as u8
     };
     let bytes: Vec<u8> = c
@@ -640,6 +653,19 @@ mod tests {
         let px = img.to_rgba8().get_pixel(0, 0).0;
         assert_eq!(px[3], 128);
         assert_eq!(px[2], 255);
+        // The sRGB curve, not a 2.2 power (which gives 136 here).
+        assert_eq!(px[1], 137);
+    }
+
+    #[test]
+    fn colour_png8_keeps_the_srgb_toe_in_the_darkest_tones() {
+        // Linear 0.002 is 7 on the sRGB curve; a 2.2 power lifts it to 15.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("dark.png");
+        let c = ColourField::from_fn(2, 2, Extent::square(2.0), |_, _| [0.002, 0.0, 1.0, 1.0]);
+        export_colour_png8(&c, &p).unwrap();
+        let px = image::open(&p).unwrap().to_rgba8().get_pixel(0, 0).0;
+        assert_eq!(px, [7, 0, 255, 255]);
     }
 
     fn folder_names(dir: &Path) -> Vec<String> {
