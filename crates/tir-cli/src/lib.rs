@@ -92,6 +92,14 @@ pub fn make_engine(cpu: bool) -> Engine {
     Engine::new(reg).with_backend(backend)
 }
 
+/// Give `engine` the frozen nodes' results `project` saved, so they come out as they were
+/// frozen (see [`Engine::restore_frozen`]). Call it once, before the first cook. Returns why
+/// any saved result could not be used (those nodes cook again).
+pub fn hold_frozen<'a>(project: &'a Project, engine: &Engine) -> &'a [String] {
+    engine.restore_frozen(&project.graph, &project.frozen);
+    &project.frozen_warnings
+}
+
 /// Parse `node.param=value`, e.g. `3.height=1200` or `3.mode=max`.
 pub fn parse_override(s: &str) -> Result<(NodeId, String, ParamValue)> {
     let (lhs, rhs) = s

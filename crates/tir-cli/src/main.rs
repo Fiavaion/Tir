@@ -339,6 +339,7 @@ fn main() -> Result<()> {
         } => {
             let p = Project::load(&project)?;
             let engine = make_engine(false);
+            warn_all(tir_cli::hold_frozen(&p, &engine));
             let mut graph = p.graph.clone();
             let sets = set
                 .iter()
@@ -420,6 +421,7 @@ fn main() -> Result<()> {
             // One build per process: the build keeps what it needs, a cache would only hold
             // full-size copies of fields nobody reads again.
             engine.budget_bytes = 0;
+            warn_all(tir_cli::hold_frozen(&p, &engine));
             let overrides = set
                 .iter()
                 .map(|s| parse_override(s))
@@ -483,6 +485,7 @@ fn main() -> Result<()> {
             tir_cli::apply_overrides(&mut graph, &tir_nodes::shared_registry(), &sets)?;
             let mut engine = make_engine(cpu);
             engine.budget_bytes = 0; // one build per process, as in `build`
+            warn_all(tir_cli::hold_frozen(&p, &engine));
             let rep = tir_cli::foliage::export_foliage(
                 &graph,
                 &engine,
@@ -536,6 +539,7 @@ fn main() -> Result<()> {
             }
             let mut engine = make_engine(false);
             engine.budget_bytes = 0; // one build per process, as in `build`
+            warn_all(tir_cli::hold_frozen(&p, &engine));
             let (node_layer, node_res) =
                 unreal_node_settings(&p).unwrap_or_else(|| ("Tir".into(), 1009));
             let layer = layer.unwrap_or(node_layer);
@@ -884,6 +888,13 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Print each of `warnings` to stderr.
+fn warn_all(warnings: &[String]) {
+    for w in warnings {
+        eprintln!("warning: {w}");
+    }
 }
 
 /// Tile PNG files into a grid, each scaled to `tile` pixels wide (nearest neighbour).

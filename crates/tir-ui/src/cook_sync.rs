@@ -164,11 +164,15 @@ impl TirApp {
     }
 
     /// Bring the engine's holds in line with the project: none from a project replaced since
-    /// the last sync, then the freezes, unfreezes, undos and redos since, in order.
-    fn sync_holds(&mut self) {
+    /// the last sync but the results it saved for its frozen nodes, then the freezes,
+    /// unfreezes, undos and redos since, in order.
+    pub(crate) fn sync_holds(&mut self) {
         if self.held_load != self.core.load_count {
             self.engine.clear_holds();
             self.held_load = self.core.load_count;
+            // The engine keeps them from here on; a save takes them back from it.
+            let saved = std::mem::take(&mut self.core.project.frozen);
+            self.engine.restore_frozen(&self.core.project.graph, &saved);
         }
         let events = std::mem::take(&mut self.core.hold_events);
         self.engine

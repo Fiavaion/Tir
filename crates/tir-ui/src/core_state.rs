@@ -689,6 +689,7 @@ pub(crate) fn load_problems(p: &Project) -> Vec<String> {
         )
     }));
     out.extend(p.load_warnings.iter().cloned());
+    out.extend(p.frozen_warnings.iter().cloned());
     out
 }
 #[cfg(test)]

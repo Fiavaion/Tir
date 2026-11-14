@@ -18,8 +18,14 @@
 //! from its hold at every resolution, so edits upstream never recook it, nodes downstream key
 //! off the held key, and nothing upstream of it is cooked for it. Its cache entries are pinned
 //! against eviction; if one is dropped anyway (Clear cache), it cooks again from the hold and
-//! comes out the same. A frozen node with no hold (a project just opened, or a headless build)
-//! cooks as an ordinary node; the next sync holds it as it is then.
+//! comes out the same. A frozen node with no hold cooks as an ordinary node; the next sync
+//! holds it as it is then.
+//!
+//! A project saves its frozen nodes' results ([`Engine::held_results`]) and gives them back
+//! when it is opened, in the app or a headless build ([`Engine::restore_frozen`]): at each
+//! saved cook target the node then gives exactly its saved result. A result is saved at the
+//! size it was cooked at, so at any other size or area the node cooks again from the project
+//! as opened and the cook warns, naming the node; a result is never resized.
 //!
 //! Holds belong to one project: the app calls [`Engine::clear_holds`] whenever it replaces the
 //! project. A hold let go by an unfreeze or a delete is kept aside, so undoing that step (or
@@ -169,6 +175,9 @@ struct Hold {
     holds: HashMap<NodeId, Arc<Hold>>,
     /// The frozen node's key per cook target, worked out once each, least recently used first.
     keys: Mutex<Vec<(TargetSig, u64)>>,
+    /// Results saved with the project ([`Engine::restore_frozen`]), per cook target: at these
+    /// targets the node gives exactly them. Empty for a hold made in this session.
+    saved: Vec<(TargetSig, Vec<Value>)>,
 }
 
 impl Hold {
@@ -177,7 +186,110 @@ impl Hold {
             graph: graph.clone(),
             holds: holds.clone(),
             keys: Mutex::new(Vec::new()),
+            saved: Vec::new(),
         })
+    }
+
+    /// A hold of node `id` with the results a project saved for it. Each result's key is made
+    /// from its content, so nodes downstream cook again only when the saved result differs.
+    fn restored(
+        graph: &Graph,
+        holds: &HashMap<NodeId, Arc<Hold>>,
+        id: NodeId,
+        results: &[FrozenResult],
+    ) -> Arc<Hold> {
+        let mut saved: Vec<(TargetSig, Vec<Value>)> = Vec::new();
+        let mut keys = Vec::new();
+        for r in results.iter().filter(|r| r.fits()) {
+            let sig = target_sig(&r.target);
+            if saved.iter().any(|(s, _)| *s == sig) {
+                continue;
+            }
+            let mut h = Fnv64::default();
+            h.write(b"frozen-result\0");
+            h.write_u64(id.0);
+            h.write_u32(sig.0);
+            h.write_u32(sig.1);
+            for b in sig.2 {
+                h.write_u32(b);
+            }
+            for v in &r.values {
+                h.write_u8(v.kind() as u8);
+                for x in value_data(v) {
+                    h.write_u32(x.to_bits());
+                }
+            }
+            keys.push((sig, h.finish()));
+            saved.push((sig, r.values.clone()));
+        }
+        Arc::new(Hold {
+            graph: graph.clone(),
+            holds: holds.clone(),
+            keys: Mutex::new(keys),
+            saved,
+        })
+    }
+
+    /// The saved result at `target`, if this hold has one.
+    fn saved_at(&self, target: &CookTarget) -> Option<&Vec<Value>> {
+        let sig = target_sig(target);
+        self.saved.iter().find(|(s, _)| *s == sig).map(|(_, v)| v)
+    }
+
+    /// Why node `id` (`label`) cooks again at `target`: it has saved results, none at `target`.
+    fn misses(&self, id: NodeId, label: &str, target: &CookTarget) -> Option<String> {
+        if self.saved.is_empty() || self.saved_at(target).is_some() {
+            return None;
+        }
+        let same_size = self
+            .saved
+            .iter()
+            .any(|((w, h, _), _)| (*w, *h) == (target.w, target.h));
+        let what = if same_size {
+            "this cook covers a different area than its saved result".to_string()
+        } else {
+            let mut sizes: Vec<(u32, u32)> =
+                self.saved.iter().map(|((w, h, _), _)| (*w, *h)).collect();
+            sizes.sort_unstable();
+            let sizes: Vec<String> = sizes.iter().map(|(w, h)| format!("{w} × {h}")).collect();
+            format!(
+                "this cook is {} × {} and its result is saved only at {}",
+                target.w,
+                target.h,
+                sizes.join(", ")
+            )
+        };
+        Some(format!(
+            "{label} (node {}) is frozen, but {what}, so it was cooked again and may not match \
+             what was frozen.",
+            id.0
+        ))
+    }
+}
+
+/// A frozen node's result at one cook target, as a project saves it: every output, in pin
+/// order. See [`Engine::restore_frozen`] and [`Engine::held_results`].
+#[derive(Clone, Debug)]
+pub struct FrozenResult {
+    pub target: CookTarget,
+    pub values: Vec<Value>,
+}
+
+impl FrozenResult {
+    /// Every output is the target's size: a result of the wrong size is never given back.
+    pub fn fits(&self) -> bool {
+        self.values
+            .iter()
+            .all(|v| v.resolution() == (self.target.w, self.target.h))
+    }
+}
+
+/// The numbers a value holds, in storage order.
+pub fn value_data(v: &Value) -> &[f32] {
+    match v {
+        Value::Height(f) | Value::Mask(f) => &f.data,
+        Value::Colour(c) => c.data.as_flattened(),
+        Value::Direction(d) => d.data.as_flattened(),
     }
 }
 
@@ -260,6 +372,18 @@ fn target_sig(t: &CookTarget) -> TargetSig {
         t.h,
         [e.origin_m[0], e.origin_m[1], e.size_m[0], e.size_m[1]].map(f32::to_bits),
     )
+}
+
+fn sig_target((w, h, e): TargetSig) -> CookTarget {
+    let e = e.map(f32::from_bits);
+    CookTarget {
+        w,
+        h,
+        extent: Extent {
+            origin_m: [e[0], e[1]],
+            size_m: [e[2], e[3]],
+        },
+    }
 }
 
 /// The graph a cook reads, the holds of the frozen nodes in it, and the one frozen node (if
@@ -409,6 +533,63 @@ impl Engine {
     /// True when node `id` is held frozen (it was frozen at the last [`Self::sync_frozen`]).
     pub fn is_held(&self, id: NodeId) -> bool {
         lock(&self.holds).contains_key(&id)
+    }
+
+    /// Hold the frozen nodes of `graph` (the project graph) that a project saved results for,
+    /// before any other sync: at each saved target such a node gives exactly its saved result.
+    /// At any other target it cooks from `graph` as it is now (the project as opened) and the
+    /// cook warns, naming the node. A node already held, not frozen in `graph`, or whose
+    /// results are none of them the right size is left for the next sync to hold as usual.
+    pub fn restore_frozen(&self, graph: &Graph, saved: &BTreeMap<NodeId, Vec<FrozenResult>>) {
+        let mut holds = lock(&self.holds);
+        // Upstream first, so a hold sees the restored holds of the frozen nodes it reads.
+        for id in graph.topo_order() {
+            let Some(results) = saved.get(&id) else {
+                continue;
+            };
+            let frozen = graph.nodes.get(&id).is_some_and(|n| n.frozen);
+            if !frozen || holds.contains_key(&id) || !results.iter().any(FrozenResult::fits) {
+                continue;
+            }
+            let h = Hold::restored(graph, &holds, id, results);
+            holds.insert(id, h);
+        }
+    }
+
+    /// What frozen node `id` holds, for saving with the project: its results at its saved
+    /// targets and few most recent preview-sized ones, most recent first, then at each of
+    /// `also` (the preview and build sizes), cooked from its hold where not at hand. `graph`
+    /// is the project graph. Empty when `id` is not held.
+    pub fn held_results(
+        &self,
+        graph: &Graph,
+        id: NodeId,
+        also: &[CookTarget],
+        cancel: &CancelToken,
+        project_dir: Option<&Path>,
+    ) -> Result<Vec<FrozenResult>, CookError> {
+        let Some(h) = lock(&self.holds).get(&id).cloned() else {
+            return Ok(vec![]);
+        };
+        let mut sigs: Vec<TargetSig> = lock(&h.keys)
+            .iter()
+            .rev()
+            .map(|(s, _)| *s)
+            .filter(|(w, h, _)| (*w).max(*h) <= PIN_MAX_SIDE)
+            .take(PINNED_TARGETS)
+            .collect();
+        for s in also.iter().map(target_sig) {
+            if !sigs.contains(&s) {
+                sigs.push(s);
+            }
+        }
+        let mut out = Vec::with_capacity(sigs.len());
+        for sig in sigs {
+            let target = sig_target(sig);
+            let (values, _) = self.cook(graph, id, &target, cancel, project_dir)?;
+            out.push(FrozenResult { target, values });
+        }
+        Ok(out)
     }
 
     /// Cache keys for every node cooking `node` reads (inclusive), in cook order: its
@@ -657,6 +838,20 @@ impl Engine {
         // Per visited node, what it and the nodes behind it said: what a reader's cache entry
         // carries as its `upstream`.
         let mut said: HashMap<NodeId, Arc<Said>> = HashMap::new();
+        // Frozen nodes whose saved results do not include this target: they cook again, and
+        // say so every time (this is not kept with any cached result).
+        let missed: Vec<(NodeId, String)> = order
+            .iter()
+            .filter_map(|&id| {
+                let h = scope.hold(id)?;
+                let n = graph.nodes.get(&id)?;
+                let label = self
+                    .registry
+                    .schema(&n.type_id)
+                    .map_or(n.type_id.as_str(), |s| s.label.as_str());
+                h.misses(id, label, target).map(|m| (id, m))
+            })
+            .collect();
 
         for id in order {
             let key = keys[&id];
@@ -675,6 +870,14 @@ impl Engine {
                 said.insert(id, with_own(&hit.upstream, key, &hit.warnings));
                 tell(cancel, &mut stats, id, hit.warnings);
                 results.insert(id, hit.values);
+                continue;
+            }
+            // A frozen node with a saved result at this target gives exactly that.
+            if let Some(values) = held.and_then(|h| h.saved_at(target)) {
+                stats.cache_hits += 1;
+                cancel.add_done();
+                said.insert(id, with_own(&Arc::default(), key, &[]));
+                results.insert(id, values.clone());
                 continue;
             }
             // A frozen node not in the cache cooks from the graph it holds (the same key); that
@@ -786,6 +989,14 @@ impl Engine {
             results.insert(id, values);
             cancel.add_done();
             release_inputs(wires, nodes, &mut readers, &mut results);
+        }
+        for (id, m) in missed {
+            cancel.warn(m.clone());
+            match stats.warnings.iter_mut().find(|(n, _)| *n == id) {
+                Some((_, w)) if w.contains(&m) => {}
+                Some((_, w)) => w.push(m),
+                None => stats.warnings.push((id, vec![m])),
+            }
         }
         results.retain(|id, _| nodes.contains(id));
         Ok((results, stats))
@@ -1396,6 +1607,84 @@ mod tests {
             fresh.keys(&plain, s, &t, None),
             with_holds.keys(&plain, s, &t, None)
         );
+    }
+
+    #[test]
+    fn a_saved_frozen_result_comes_back_exactly_at_its_size_and_elsewhere_cooks_again_saying_so() {
+        use HoldEvent::{Frozen, Unfrozen};
+        let (engine, mut g, a, _, s, _, ac) = setup();
+        let (t8, t4) = (
+            CookTarget::square(8, Extent::square(8.0)),
+            CookTarget::square(4, Extent::square(8.0)),
+        );
+        let tok = CancelToken::new();
+        g.node_mut(s).unwrap().frozen = true;
+        engine.sync_frozen(&g);
+        set_v(&mut g, a, 10.0);
+        let saved = engine.held_results(&g, s, &[t8], &tok, None).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].values[0].field().unwrap().get(0, 0), 5.0);
+        assert!(
+            engine
+                .held_results(&g, a, &[t8], &tok, None)
+                .unwrap()
+                .is_empty()
+        );
+
+        // A fresh engine, as after reopening: the saved result comes back bit for bit.
+        let (fresh, ..) = setup();
+        let map = BTreeMap::from([(s, saved.clone())]);
+        fresh.restore_frozen(&g, &map);
+        fresh.sync_frozen(&g);
+        assert!(fresh.is_held(s));
+        let adds = ac.load(Ordering::SeqCst);
+        let (v, st) = fresh.cook(&g, s, &t8, &tok, None).unwrap();
+        assert_eq!(data(&v), data(&saved[0].values));
+        assert!(st.warnings.is_empty());
+        assert_eq!(st.cooked, 0, "nothing cooks for it");
+        assert_eq!(ac.load(Ordering::SeqCst), adds);
+        // The same content keys the same, so downstream caches stay good across reopens.
+        let (again, ..) = setup();
+        again.restore_frozen(&g, &map);
+        assert_eq!(fresh.keys(&g, s, &t8, None), again.keys(&g, s, &t8, None));
+
+        // Another size cooks again from the project as opened (a = 10), and says so.
+        let tok4 = CancelToken::new();
+        let (v, st) = fresh.cook(&g, s, &t4, &tok4, None).unwrap();
+        assert_eq!(v[0].field().unwrap().get(0, 0), 13.0);
+        let said = &st.warnings.iter().find(|(n, _)| *n == s).unwrap().1[0];
+        assert!(
+            said.starts_with(&format!("Add (node {}) is frozen", s.0)),
+            "{said}"
+        );
+        assert!(said.contains("4 × 4") && said.contains("8 × 8"), "{said}");
+        assert_eq!(tok4.warnings(), vec![said.clone()]);
+        // A different area at the same size says that instead.
+        let elsewhere = CookTarget::square(8, Extent::square(16.0));
+        let (_, st) = fresh.cook(&g, s, &elsewhere, &tok, None).unwrap();
+        assert!(st.warnings[0].1[0].contains("different area"));
+
+        // Undoing an unfreeze gives back the saved result too.
+        g.node_mut(s).unwrap().frozen = false;
+        fresh.sync_frozen_after(&g, &[Unfrozen(s, HoldStep::Edit)]);
+        let (v, _) = fresh.cook(&g, s, &t8, &tok, None).unwrap();
+        assert_eq!(v[0].field().unwrap().get(0, 0), 13.0);
+        g.node_mut(s).unwrap().frozen = true;
+        fresh.sync_frozen_after(&g, &[Frozen(s, HoldStep::Undo)]);
+        let (v, _) = fresh.cook(&g, s, &t8, &tok, None).unwrap();
+        assert_eq!(data(&v), data(&saved[0].values));
+
+        // A result of the wrong size is never given back: the node is held as usual instead.
+        let wrong = FrozenResult {
+            target: t4,
+            values: saved[0].values.clone(),
+        };
+        assert!(!wrong.fits());
+        let (odd, ..) = setup();
+        odd.restore_frozen(&g, &BTreeMap::from([(s, vec![wrong])]));
+        assert!(!odd.is_held(s));
+        let (v, _) = odd.cook(&g, s, &t4, &tok, None).unwrap();
+        assert_eq!(v[0].field().unwrap().get(0, 0), 13.0);
     }
 
     #[test]

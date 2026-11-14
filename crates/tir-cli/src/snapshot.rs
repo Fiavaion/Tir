@@ -203,6 +203,10 @@ pub fn render_rgba(
     if let Some(w) = o.water {
         settings.water_level_m = w;
     }
+    // What the cooks said (a frozen node cooked again at a size it was not saved at, say).
+    for w in cancel.warnings() {
+        eprintln!("warning: {w}");
+    }
     r.render_to_image(device, queue, o.width, o.height, &cam, &settings)
 }
 

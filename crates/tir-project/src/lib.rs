@@ -1,5 +1,6 @@
 //! `*.tir/` project folders (PRD §5.5). Every file is text with deterministic ordering so a
-//! project diffs cleanly in Git. Format versions migrate forward in `migrate`.
+//! project diffs cleanly in Git, except the frozen nodes' results, which are exact binary.
+//! Format versions migrate forward in `migrate`.
 //!
 //! ```text
 //! my-island.tir/
@@ -11,6 +12,7 @@
 //!   history.jsonl   construction log (one JSON entry per line, rewritten whole on save)
 //!   lessons/*.toml  optional lesson scripts (read by tir-learn)
 //!   assets/         imported images
+//!   frozen/*.bin    frozen nodes' results, exact binary (see [`frozen`]); absent when none
 //!   cache/          binary caches; git-ignored
 //! ```
 
@@ -24,6 +26,7 @@ use tir_core::{
 };
 pub use tir_core::{Materials, Promoted, Section};
 
+pub mod frozen;
 pub mod starter;
 
 /// 2: a Height wired into a Mask input is clamped to 0..1, no longer scaled to its own range;
@@ -453,6 +456,12 @@ pub struct Project {
     /// project opens (and may clear the list once shown); `save` writes the damaged originals
     /// to `<file>.damaged` first, so the repair never destroys what was on disk.
     pub load_warnings: Vec<String>,
+    /// Frozen nodes' saved results (`frozen/`), per node: what `load` read and `save` writes.
+    /// A frozen node without an entry has its file removed by the next save. The app hands
+    /// these to its engine when the project opens and fills them from it when saving.
+    pub frozen: BTreeMap<NodeId, Vec<tir_core::FrozenResult>>,
+    /// Why a frozen node's saved result could not be used at load (it cooks again), in words.
+    pub frozen_warnings: Vec<String>,
     /// Bookkeeping `load` hands to `save`; not for callers (build with `..Default::default()`).
     pub keep: LoadKeep,
 }
@@ -569,6 +578,9 @@ impl Project {
             tir_io::write_atomic(&dir.join("history.jsonl"), history.as_bytes())?;
             self.keep.history_unreadable = false;
         }
+        // The frozen results go before the graph that names their nodes; a file no longer
+        // wanted goes only once project.toml is written.
+        let frozen_files = frozen::write_all(dir, &self.graph, &self.frozen)?;
         tir_io::write_atomic(&dir.join("graph.toml"), graph.as_bytes())?;
         let mat = dir.join("materials.toml");
         match &materials {
@@ -583,6 +595,7 @@ impl Project {
             None => {}
         }
         tir_io::write_atomic(&dir.join("project.toml"), project.as_bytes())?;
+        frozen::remove_others(dir, &frozen_files);
         self.dir = Some(dir.to_path_buf());
         Ok(())
     }
@@ -691,6 +704,7 @@ impl Project {
         }
         // New entries are timed on from the last loaded one, so `t` keeps rising across reopens.
         let history = History::resume(log);
+        let (frozen, frozen_warnings) = frozen::read_all(dir, &graph, registry);
         Ok(Project {
             dir: Some(dir.to_path_buf()),
             meta,
@@ -701,6 +715,8 @@ impl Project {
             promoted_error,
             history,
             load_warnings,
+            frozen,
+            frozen_warnings,
             keep: LoadKeep {
                 damaged_originals,
                 history_unreadable,

@@ -273,7 +273,7 @@ const FREEZE_GLYPH: &str = "❄";
 const LOCK_GLYPH: &str = "🔒";
 const WARN_GLYPH: &str = "⚠";
 /// The Freeze flag's and menu item's tooltip.
-const FREEZE_TIP: &str = "Freeze: keep this node's result as it is now, whatever changes upstream";
+const FREEZE_TIP: &str = "Freeze: keep this node's result as it is now, whatever changes upstream. The result is saved with the project.";
 
 /// Width of the key settings on a node's body.
 const BODY_WIDTH: f32 = 180.0;
@@ -2011,6 +2011,64 @@ mod tests {
         cooked(&mut app, t);
         app.core.undo();
         assert_eq!(cooked(&mut app, t), now, "the newest freeze, not the first");
+    }
+
+    #[test]
+    fn a_frozen_result_is_saved_and_comes_back_when_the_project_reopens() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("frozen.tir");
+        // Small preview and build sizes keep the save's cooks quick.
+        app.preview_res = 64;
+        app.core.project.meta.build_res = 48;
+        let m = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let t = app.core.add_node("terrace", [400.0, 0.0]).unwrap();
+        app.core.apply(Action::Connect {
+            wire: tir_core::Wire {
+                from: pin(m, 0),
+                to: pin(t, 0),
+            },
+        });
+        set_frozen(&mut app, t, true);
+        let held = cooked(&mut app, t);
+        app.core
+            .set_param(m, "height", tir_core::ParamValue::Float(3000.0));
+        app.start_save(dir.clone(), crate::project_io::Then::Nothing);
+        app.finish_io();
+        let file = dir.join("frozen").join(format!("{}.bin", t.0));
+        assert!(file.is_file());
+        let saved = tir_project::Project::load(&dir).unwrap();
+        let sizes: Vec<u32> = saved.frozen[&t].iter().map(|r| r.target.w).collect();
+        for s in [32, 64, 48] {
+            assert!(sizes.contains(&s), "{sizes:?}");
+        }
+
+        // Reopened, the frozen node gives what it held, not the raised Mountain.
+        let before = app.core.load_count;
+        app.replace_project(crate::project_io::Replace::Path(dir.clone()));
+        app.finish_io();
+        assert_ne!(app.core.load_count, before, "reopened");
+        assert_eq!(cooked(&mut app, t).1, held.1);
+        set_frozen(&mut app, t, false);
+        assert_ne!(
+            cooked(&mut app, t).1,
+            held.1,
+            "unfrozen, it reads the raised Mountain"
+        );
+        app.core.undo();
+        assert_eq!(
+            cooked(&mut app, t).1,
+            held.1,
+            "undo gives the saved result back"
+        );
+
+        // Unfrozen and saved, the file goes.
+        set_frozen(&mut app, t, false);
+        app.save(false);
+        app.finish_io();
+        assert!(!file.exists());
     }
 
     #[test]
