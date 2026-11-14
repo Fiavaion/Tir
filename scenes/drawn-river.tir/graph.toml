@@ -102,6 +102,7 @@ type = "surface_colour"
 pos = [680.0, 540.0]
 
 [nodes.params]
+sun = "north"
 biome = "temperate"
 variation = 1.0
 forest = 0.7

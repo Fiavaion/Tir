@@ -142,6 +142,7 @@
   "colour": [
    "surface_colour",
    {
+    "sun": "north",
     "biome": "tropical",
     "snow": false,
     "variation": 1.0,

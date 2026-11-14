@@ -102,6 +102,7 @@ type = "surface_colour"
 pos = [820.0, 100.0]
 
 [nodes.params]
+sun = "north"
 biome = "alpine"
 snow = true
 snow_line = 1500

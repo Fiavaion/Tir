@@ -139,6 +139,7 @@
   "colour": [
    "surface_colour",
    {
+    "sun": "north",
     "biome": "arctic",
     "rock": "basalt",
     "snow": true,

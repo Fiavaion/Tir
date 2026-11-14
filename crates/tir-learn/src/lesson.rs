@@ -158,15 +158,79 @@ impl Lesson {
 }
 
 pub fn load_lessons(project: &Project) -> Result<Vec<(String, Lesson)>> {
+    let registry = tir_nodes::registry();
     project
         .lesson_files()
         .into_iter()
         .map(|p| {
             let s = std::fs::read_to_string(&p).with_context(|| p.display().to_string())?;
-            let l = Lesson::from_toml(&s).with_context(|| p.display().to_string())?;
+            let mut l = Lesson::from_toml(&s).with_context(|| p.display().to_string())?;
+            migrate_lesson(&mut l, &project.graph, &registry);
             Ok((p.file_name().unwrap().to_string_lossy().into_owned(), l))
         })
         .collect()
+}
+
+/// A lesson written before a setting it names was replaced (see `tir_core::migrate`) follows
+/// the setting, as the project's promoted sliders do: its checks, solutions and set-param
+/// actions move to the new name, their values mapped the same way.
+pub fn migrate_lesson(lesson: &mut Lesson, g: &Graph, registry: &Registry) {
+    let rename = |node: NodeId, param: &str| {
+        let n = g.nodes.get(&node)?;
+        registry.schema(&n.type_id)?.migrate_slider_for(param)
+    };
+    let value = |r: &tir_core::SliderRename, v: &ParamValue| match v {
+        ParamValue::Float(x) => ParamValue::Float(r.value(*x)),
+        ParamValue::Int(i) => ParamValue::Float(r.value(*i as f32)),
+        other => other.clone(),
+    };
+    for s in &mut lesson.steps {
+        if let Some(c) = &mut s.check
+            && let (Some(id), Some(p)) = (c.node, c.param.clone())
+            && let Some(r) = rename(id, &p)
+        {
+            c.param = Some(r.param.into());
+            (c.min, c.max) = match (c.min, c.max, r.wrap) {
+                (None, None, _) => (None, None),
+                (Some(lo), Some(hi), _) => {
+                    let (lo, hi) = r.range(lo, hi);
+                    (Some(lo), Some(hi))
+                }
+                // An open end of a compass range runs to the end of the old circle.
+                (lo, hi, Some(period)) => {
+                    let (lo, hi) = r.range(lo.unwrap_or(0.0), hi.unwrap_or(period));
+                    (Some(lo), Some(hi))
+                }
+                (lo, hi, None) => {
+                    let (lo, hi) = (lo.map(|v| r.value(v)), hi.map(|v| r.value(v)));
+                    if r.scale < 0.0 { (hi, lo) } else { (lo, hi) }
+                }
+            };
+            if let Some(e) = &c.equals {
+                c.equals = Some(value(&r, e));
+            }
+        }
+        if let Some(sol) = &mut s.solution
+            && let Some(r) = rename(sol.node, &sol.param)
+        {
+            sol.param = r.param.into();
+            sol.value = value(&r, &sol.value);
+        }
+        if let Some(Action::SetParam {
+            node,
+            name,
+            old,
+            new,
+        }) = &mut s.action
+            && let Some(r) = rename(*node, name)
+        {
+            *name = r.param.into();
+            *new = value(&r, new);
+            if let Some(o) = old {
+                *o = value(&r, o);
+            }
+        }
+    }
 }
 
 /// Validate a lesson against its project (FR-L11 `tir lesson-check`):
@@ -301,6 +365,72 @@ pub fn similarity(a: &tir_core::Field, b: &tir_core::Field) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fictional lesson written for the old Thaw Lakes and Dunes bearings (from −y) follows
+    /// them to the new keys, its numbers turned the same way the saved values are.
+    #[test]
+    fn a_lesson_on_an_old_compass_setting_follows_it() {
+        let registry = tir_nodes::registry();
+        let mut g = Graph::new();
+        let lakes = g.add_node("thaw_lakes", Default::default(), [0.0, 0.0]);
+        let dunes = g.add_node("dunes", Default::default(), [0.0, 0.0]);
+        let step = |node, param: &str, min, max, value: f32| Step {
+            kind: StepKind::Modify,
+            prompt: "Turn it.".into(),
+            options: vec![],
+            answer: None,
+            explain: String::new(),
+            action: Some(Action::SetParam {
+                node,
+                name: param.into(),
+                old: Some(ParamValue::Float(20.0)),
+                new: ParamValue::Float(value),
+            }),
+            hints: vec![],
+            check: Some(Check {
+                node: Some(node),
+                param: Some(param.into()),
+                min,
+                max,
+                ..Default::default()
+            }),
+            solution: Some(Solution {
+                node,
+                param: param.into(),
+                value: ParamValue::Float(value),
+            }),
+        };
+        let mut l = Lesson {
+            title: "T".into(),
+            advanced: false,
+            steps: vec![
+                step(lakes, "direction", Some(10.0), Some(40.0), 30.0),
+                step(dunes, "direction", Some(200.0), None, 250.0),
+            ],
+        };
+        migrate_lesson(&mut l, &g, &registry);
+        let [a, b] = &l.steps[..] else { panic!() };
+        let c = a.check.as_ref().unwrap();
+        assert_eq!(c.param.as_deref(), Some("bearing"));
+        assert_eq!((c.min, c.max), (Some(140.0), Some(170.0)));
+        assert_eq!(a.solution.as_ref().unwrap().value, ParamValue::Float(150.0));
+        let Some(Action::SetParam { name, old, new, .. }) = &a.action else {
+            panic!()
+        };
+        assert_eq!(
+            (name.as_str(), old, new),
+            (
+                "bearing",
+                &Some(ParamValue::Float(160.0)),
+                &ParamValue::Float(150.0)
+            )
+        );
+        // Wind at 200° or more from −y: 180° to 340° from north.
+        let c = b.check.as_ref().unwrap();
+        assert_eq!(c.param.as_deref(), Some("wind_bearing"));
+        assert_eq!((c.min, c.max), (Some(180.0), Some(340.0)));
+        assert_eq!(b.solution.as_ref().unwrap().value, ParamValue::Float(290.0));
+    }
 
     #[test]
     fn lesson_toml_round_trips() {

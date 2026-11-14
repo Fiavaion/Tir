@@ -159,6 +159,7 @@ type = "surface_colour"
 pos = [1640.0, 100.0]
 
 [nodes.params]
+sun = "north"
 biome = "arctic"
 rock = "basalt"
 snow = true

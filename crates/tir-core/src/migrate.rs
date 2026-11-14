@@ -63,8 +63,7 @@ pub fn project(graph: &mut Graph, promoted: &mut [Promoted], registry: &Registry
         };
         if let Some(r) = schema.migrate_slider_for(&pr.param) {
             pr.param = r.param.into();
-            pr.min = r.offset + pr.min * r.scale;
-            pr.max = r.offset + pr.max * r.scale;
+            (pr.min, pr.max) = r.range(pr.min, pr.max);
             if let Some(u) = r.unit {
                 pr.unit = u;
             }
@@ -84,7 +83,49 @@ pub fn hydraulic_rain_slider(old: &str) -> Option<crate::schema::SliderRename> {
         scale: HYDRAULIC_RAIN_MM,
         offset: 0.0,
         unit: Some(crate::schema::Unit::MillimetresPerYear),
+        wrap: None,
     })
+}
+
+/// Thaw Lakes, Dunes and Strata once measured compass bearings from −y; north is +y now. A
+/// bearing `b` from −y turning towards +x is the bearing 180° − `b` from +y turning towards +x
+/// (east stays east, north and south swap), brought into 0..`period` (360° for a direction,
+/// 180° for an axis, whose ends are the same).
+pub fn bearing_from_minus_y(b: f32, period: f32) -> f32 {
+    let n = 180.0 - b;
+    if n < 0.0 { n + period } else { n }
+}
+
+/// Where a promoted slider (or lesson) on an old −y bearing goes: `param`, the range flipped
+/// as [`bearing_from_minus_y`] flips the values.
+pub const fn bearing_slider(param: &'static str, period: f32) -> crate::schema::SliderRename {
+    crate::schema::SliderRename {
+        param,
+        scale: -1.0,
+        offset: 180.0,
+        unit: None,
+        wrap: Some(period),
+    }
+}
+
+/// Undo [`bearing_from_minus_y`] for a cook: the old bearing a converted one came from, so the
+/// cook can keep the old formula's arithmetic and give byte-identical output. Exact for every
+/// old bearing a few bits short of full f32 precision (all whole and simple decimal degrees).
+pub fn bearing_to_minus_y(n: f32, period: f32) -> f32 {
+    if n <= 180.0 {
+        180.0 - n
+    } else {
+        180.0 + period - n
+    }
+}
+
+/// Move an old −y bearing at `old_key` to `new_key` in the +y convention (see
+/// [`bearing_from_minus_y`]). A value already saved under `new_key` wins.
+pub fn move_bearing(p: &mut Params, old_key: &str, new_key: &str, period: f32) {
+    if let Some(b) = p.remove(old_key) {
+        p.entry(new_key.into())
+            .or_insert(ParamValue::Float(bearing_from_minus_y(b.as_f32(), period)));
+    }
 }
 
 #[cfg(test)]
@@ -107,6 +148,36 @@ mod tests {
         ) -> Result<Vec<crate::field::Value>, CookError> {
             Ok(vec![])
         }
+    }
+
+    /// East and west stay put, north and south swap; whole-degree and simple decimal bearings
+    /// come back bit for bit, so a cook through `bearing_to_minus_y` matches the old one.
+    #[test]
+    fn a_bearing_from_minus_y_turns_into_one_from_north_and_back() {
+        assert_eq!(bearing_from_minus_y(90.0, 360.0), 90.0);
+        assert_eq!(bearing_from_minus_y(270.0, 360.0), 270.0);
+        assert_eq!(bearing_from_minus_y(0.0, 360.0), 180.0);
+        assert_eq!(bearing_from_minus_y(180.0, 360.0), 0.0);
+        assert_eq!(bearing_from_minus_y(30.0, 360.0), 150.0);
+        assert_eq!(bearing_from_minus_y(300.0, 360.0), 240.0);
+        assert_eq!(bearing_from_minus_y(25.0, 180.0), 155.0);
+        for period in [180.0, 360.0] {
+            for k in 0..=(period as i32 * 4) {
+                let b = k as f32 * 0.25;
+                if b >= period {
+                    continue;
+                }
+                let back = bearing_to_minus_y(bearing_from_minus_y(b, period), period);
+                assert_eq!(back.to_bits(), b.to_bits(), "{b} over {period}");
+            }
+        }
+        let s = bearing_slider("bearing", 360.0);
+        assert_eq!(s.range(0.0, 360.0), (0.0, 360.0));
+        assert_eq!(s.range(20.0, 90.0), (90.0, 160.0));
+        assert_eq!(s.range(200.0, 300.0), (240.0, 340.0));
+        // Carried across north it has no one span left: the whole circle.
+        assert_eq!(s.range(100.0, 300.0), (0.0, 360.0));
+        assert_eq!(s.value(250.0), 290.0);
     }
 
     #[test]
