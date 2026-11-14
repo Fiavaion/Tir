@@ -222,13 +222,17 @@ pub(super) fn param_check(node: NodeId, param: &str, min: Option<f32>, max: Opti
 }
 
 /// The params of a Surface Colour node: its biome, and Snow and Sea switched on with their
-/// line or level in metres, or off when `None`.
+/// line or level in metres, or off when `None`. The midday sun is in the north, which is what
+/// the recipes were tuned with (shaded faces towards −y, the south side).
 pub(super) fn surface_params(
     biome: &str,
     snow_line: Option<f32>,
     sea_level: Option<f32>,
 ) -> Vec<(&'static str, ParamValue)> {
-    let mut p = vec![("biome", ParamValue::Enum(biome.into()))];
+    let mut p = vec![
+        ("biome", ParamValue::Enum(biome.into())),
+        ("sun", ParamValue::Enum("north".into())),
+    ];
     p.push(("snow", ParamValue::Bool(snow_line.is_some())));
     if let Some(line) = snow_line {
         p.push(("snow_line", f(line)));

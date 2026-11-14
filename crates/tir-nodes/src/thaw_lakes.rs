@@ -298,6 +298,21 @@ fn lake_fields(ctx: &CookCtx, cfg: &LakeCfg) -> Result<(Field, Field, Field), Co
     Ok((cut, lakes, drained))
 }
 
+/// The lakes' long-axis bearing, from north (+y). Projects saved before north was +y kept it
+/// under `direction`, measured from −y.
+const BEARING: &str = "bearing";
+const OLD_BEARING: &str = "direction";
+
+fn migrate_thaw_lakes(old: &Params) -> Params {
+    let mut p = old.clone();
+    tir_core::migrate::move_bearing(&mut p, OLD_BEARING, BEARING, 180.0);
+    p
+}
+
+fn migrate_thaw_lakes_slider(old: &str) -> Option<tir_core::SliderRename> {
+    (old == OLD_BEARING).then_some(tir_core::migrate::bearing_slider(BEARING, 180.0))
+}
+
 node!(
     ThawLakes,
     NodeSchema::new(
@@ -322,6 +337,8 @@ node!(
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("lakes", DataKind::Mask))
     .output(PinSchema::new("drained", DataKind::Mask))
+    .migrate(migrate_thaw_lakes)
+    .migrate_slider(migrate_thaw_lakes_slider)
     .param(
         ParamSchema::float(
             "largest",
@@ -390,13 +407,13 @@ node!(
         .key()
     )
     .param(ParamSchema::float(
-        "direction",
+        BEARING,
         "Direction",
-        "Compass bearing of the lakes' long axes (0 north–south, 90 east–west).",
+        "Compass bearing of the lakes' long axes, clockwise from north: 0 north–south, 45 north-east to south-west, 90 east–west.",
         Unit::Degrees,
         0.0,
         180.0,
-        20.0
+        160.0
     ))
     .param(ParamSchema::float(
         "drained",
@@ -441,7 +458,9 @@ node!(
     )),
     |ctx, inputs, p| {
         let (lo, hi) = (p_f32(p, "smallest"), p_f32(p, "largest"));
-        let bearing = p_f32(p, "direction").to_radians();
+        // A bearing from north (+y) turning east (+x), worked through the bearing it was saved
+        // as from −y so converted projects cook exactly as before: [sin b, cos b].
+        let old = tir_core::migrate::bearing_to_minus_y(p_f32(p, BEARING), 180.0).to_radians();
         let cfg = LakeCfg {
             largest: hi.max(lo).max(1.0),
             smallest: lo.min(hi).max(1.0),
@@ -449,8 +468,7 @@ node!(
             depth: p_f32(p, "depth").max(0.0),
             bank: p_f32(p, "bank").max(0.1),
             elongation: p_f32(p, "elongation").clamp(0.0, 1.0),
-            // Bearing from north (−y) turning east (+x).
-            axis: [bearing.sin(), -bearing.cos()],
+            axis: [old.sin(), -old.cos()],
             drained: p_f32(p, "drained").clamp(0.0, 1.0),
             shelf: p_f32(p, "shelf").max(0.0),
             shelf_depth: p_f32(p, "shelf_depth").max(0.0),
@@ -571,35 +589,128 @@ mod tests {
         assert!((0.15..0.25).contains(&share), "drained share {share}");
     }
 
+    /// How often a lake cell has lake again `d` cells along (dx, dy), over the Lakes mask.
+    fn runs_along(m: &Field, dx: i32, dy: i32) -> f32 {
+        let mut same = 0usize;
+        for y in 8..248i32 {
+            for x in 8..248i32 {
+                let a = m.get(x as u32, y as u32) > 0.5;
+                let b = m.get((x + dx) as u32, (y + dy) as u32) > 0.5;
+                same += usize::from(a && b);
+            }
+        }
+        same as f32
+    }
+
+    fn lakes_at(bearing: f32) -> Field {
+        let set = [("elongation", 1.0), (BEARING, bearing), ("drained", 0.0)];
+        cook(4000.0, 256, &set).swap_remove(1)
+    }
+
     #[test]
     fn lakes_line_up_with_the_direction() {
         // Long axes north–south: the lake mask runs on further along y than along x; turned
         // east–west, the other way round.
-        let runs = |bearing: f32| {
-            let set = [
-                ("elongation", 1.0),
-                ("direction", bearing),
-                ("drained", 0.0),
-            ];
-            let out = cook(4000.0, 256, &set);
-            let m = &out[1];
-            let run = |dx: i32, dy: i32| {
-                let mut same = 0usize;
-                for y in 8..248i32 {
-                    for x in 8..248i32 {
-                        let a = m.get(x as u32, y as u32) > 0.5;
-                        let b = m.get((x + dx) as u32, (y + dy) as u32) > 0.5;
-                        same += usize::from(a && b);
-                    }
-                }
-                same as f32
-            };
-            (run(0, 8), run(8, 0))
-        };
-        let (ns, ew) = runs(0.0);
+        let m = lakes_at(0.0);
+        let (ns, ew) = (runs_along(&m, 0, 8), runs_along(&m, 8, 0));
         assert!(ns > 1.2 * ew, "north-south {ns}, east-west {ew}");
-        let (ns, ew) = runs(90.0);
+        let m = lakes_at(90.0);
+        let (ns, ew) = (runs_along(&m, 0, 8), runs_along(&m, 8, 0));
         assert!(ew > 1.2 * ns, "north-south {ns}, east-west {ew}");
+    }
+
+    #[test]
+    fn a_bearing_turns_clockwise_from_north_as_aspect_does() {
+        // North is +y and east +x (Aspect's frame): 45° runs north-east to south-west, along
+        // (1, 1); 135° along (1, −1).
+        let m = lakes_at(45.0);
+        let (ne, nw) = (runs_along(&m, 6, 6), runs_along(&m, -6, 6));
+        assert!(ne > 1.2 * nw, "north-east {ne}, north-west {nw}");
+        let m = lakes_at(135.0);
+        let (ne, nw) = (runs_along(&m, 6, 6), runs_along(&m, -6, 6));
+        assert!(nw > 1.2 * ne, "north-east {ne}, north-west {nw}");
+    }
+
+    /// The node as it cooked on mvp/night-1, its Direction a bearing from −y.
+    fn cook_old_formula(old: &Params) -> Vec<Field> {
+        let p = ThawLakes.schema().normalise_params(old);
+        let b = old
+            .get(OLD_BEARING)
+            .map_or(20.0, |v| v.as_f32())
+            .to_radians();
+        let cfg = LakeCfg {
+            largest: p_f32(&p, "largest").max(p_f32(&p, "smallest")).max(1.0),
+            smallest: p_f32(&p, "smallest").min(p_f32(&p, "largest")).max(1.0),
+            cover: p_f32(&p, "cover").clamp(0.0, 0.9),
+            depth: p_f32(&p, "depth").max(0.0),
+            bank: p_f32(&p, "bank").max(0.1),
+            elongation: p_f32(&p, "elongation").clamp(0.0, 1.0),
+            axis: [b.sin(), -b.cos()],
+            drained: p_f32(&p, "drained").clamp(0.0, 1.0),
+            shelf: p_f32(&p, "shelf").max(0.0),
+            shelf_depth: p_f32(&p, "shelf_depth").max(0.0),
+            clustering: p_f32(&p, "clustering").clamp(0.0, 1.0),
+            seed: p_seed(&p, "seed"),
+        };
+        let cancel = CancelToken::new();
+        let (cut, lakes, drained) =
+            lake_fields(&ctx_for(&cancel, 128, Extent::square(4000.0)), &cfg).unwrap();
+        vec![cut, lakes, drained]
+    }
+
+    #[test]
+    fn projects_saved_with_the_old_bearing_cook_the_same_and_convert_once() {
+        for b in [
+            None,
+            Some(0.0),
+            Some(20.0),
+            Some(25.0),
+            Some(37.25),
+            Some(90.0),
+            Some(141.5),
+            Some(180.0),
+        ] {
+            let mut old = Params::new();
+            old.insert("elongation".into(), ParamValue::Float(0.8));
+            if let Some(b) = b {
+                old.insert(OLD_BEARING.into(), ParamValue::Float(b));
+            }
+            let once = ThawLakes.schema().migrate_params(&old);
+            assert_eq!(ThawLakes.schema().migrate_params(&once), once, "{b:?}");
+            assert!(!once.contains_key(OLD_BEARING));
+            let p = ThawLakes.schema().normalise_params(&old);
+            let cancel = CancelToken::new();
+            let flat = Field::new(128, 128, Extent::square(4000.0));
+            let out = ThawLakes
+                .cook(
+                    &ctx_for(&cancel, 128, Extent::square(4000.0)),
+                    &[Some(Value::Height(std::sync::Arc::new(flat)))],
+                    &p,
+                )
+                .unwrap();
+            let want = cook_old_formula(&old);
+            let got: Vec<&Field> = out.iter().map(|v| &**v.field().unwrap()).collect();
+            // Height is the flat ground less the cut.
+            let cut: Vec<f32> = want[0].data.iter().map(|c| 0.0 - c).collect();
+            assert!(
+                got[0]
+                    .data
+                    .iter()
+                    .zip(&cut)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "height differs for {b:?}"
+            );
+            assert_eq!(got[1].data, want[1].data, "lakes differ for {b:?}");
+            assert_eq!(got[2].data, want[2].data, "drained differ for {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_promoted_direction_slider_follows_to_the_bearing() {
+        let r = ThawLakes.schema().migrate_slider_for(OLD_BEARING).unwrap();
+        assert_eq!(r.param, BEARING);
+        assert_eq!(r.range(0.0, 180.0), (0.0, 180.0));
+        assert_eq!(r.range(10.0, 40.0), (140.0, 170.0));
     }
 
     #[test]

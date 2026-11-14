@@ -275,7 +275,7 @@ pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
         &[
             ("wavelength", f(1500.0)),
             ("height", f(110.0)),
-            ("direction", f(60.0)),
+            ("wind_bearing", f(120.0)),
             ("wind_spread", f(30.0)),
             ("form", e("transverse")),
             ("seed", ParamValue::Int(2)),
@@ -288,7 +288,7 @@ pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
         &[
             ("wavelength", f(260.0)),
             ("height", f(7.0)),
-            ("direction", f(66.0)),
+            ("wind_bearing", f(114.0)),
             ("wind_spread", f(35.0)),
             ("form", e("transverse")),
             ("seed", ParamValue::Int(5)),
@@ -350,7 +350,7 @@ pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
     );
     b.promote(
         big,
-        "direction",
+        "wind_bearing",
         "Wind direction",
         0.0,
         360.0,

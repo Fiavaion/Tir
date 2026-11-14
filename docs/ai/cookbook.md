@@ -78,7 +78,9 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   (seif ridges along the wind), star (pyramids with arms). Height ≈ wavelength / 8–15. Add a
   second small dunes node (barchan, wavelength 260–420, height 9–18) on top, a sand-sheet
   fractal_noise (40–60 m at 3500–4000 m) and `thermal_erode` angle 33°, age 60, rate 0.5.
-  Star dunes: skip the thermal step or keep age ≤ 10, it flattens the arms.
+  Star dunes: skip the thermal step or keep age ≤ 10, it flattens the arms. `wind_bearing` is
+  the compass bearing the wind blows towards, clockwise from north (+y): 0 north, 90 east;
+  the slip faces are on that side. Every compass setting in Tír counts north as +y.
 - **erosion**: `age` 40k (young, soft) – 300k (old, dissected). `strength` 0.3 chalk/soft hills,
   0.5–0.8 mountains, 1.0 badlands. `smoothing` 0.03–0.12 keeps cliffs and ridges sharp,
   0.3–0.6 rounds hills and moors. `talus` 33 sand, 36–42 rock, 50–60 limestone towers.
@@ -137,6 +139,8 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   desert (sand, red rock), volcanic (dark rock, green flanks), arctic (pale), barren (grey
   regolith, no life: moon, ash). `variation` 0.3–0.6 for deserts and uniform ground, 1–2 for
   farmland patchwork. Input 4 `sand` paints bare sand wherever a mask is white, in any biome.
+  `sun` is the side of the midday sun: south (the default) shades the north-facing slopes,
+  so snow lies lower and the tree line drops there; north the other way round.
   Masks cannot be blended, but heights can, and a height becomes a mask through `normalize`
   out 1 (the height scaled to 0–1 over its own range: lowest black, highest white): for
   coastal dunes, `blend multiply` a `slope_ramp` (rise 1, rising towards the sea) by the dune

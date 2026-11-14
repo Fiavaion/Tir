@@ -256,6 +256,7 @@ node!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tir_core::ParamValue;
 
     #[test]
     fn sand_mask_paints_bare_sand_and_absent_mask_changes_nothing() {
@@ -299,6 +300,10 @@ mod tests {
     fn layer(name: &str) -> usize {
         SURFACE_LAYERS.iter().position(|n| *n == name).unwrap()
     }
+
+    /// The hash `surface_colour_saved_without_a_sun_side_paints_as_before` got from the
+    /// colour model on mvp/night-1 (commit 8bf6fc9), before it had a sun side.
+    const OLD_PAINT_HASH: u64 = 0x9956_2747_d641_40d6;
 
     #[test]
     fn paint_layers_sum_to_one_and_land_where_the_colours_do() {
@@ -359,43 +364,91 @@ mod tests {
         assert!(none[layer("Snow")].iter().all(|&v| v == 0));
     }
 
-    #[test]
-    fn snow_lies_lower_on_shaded_faces_and_ends_in_a_crisp_edge() {
-        // Two 20° faces, 50 m below the snow line at their middle: one turned north (rising
-        // towards +y), one south.
+    /// Two 20° faces, 50 m below the snow line at their middle, one facing north (+y, Aspect's
+    /// north: the ground falls towards +y) and one south: the share of each under snow, with
+    /// the node's Midday sun at `sun` (its default when `None`), and the north face's snow.
+    fn snow_on_faces(sun: Option<&str>) -> (f32, f32, Vec<u8>) {
         let e = tir_core::Extent::square(1000.0);
         let rise = 20f32.to_radians().tan() * 1000.0 / 64.0;
-        let face = |dir: f32| {
+        let face = |falls_north: f32| {
             tir_core::Field::from_fn(64, 64, e, move |_, y| {
-                1950.0 + dir * (y as f32 - 31.5) * rise
+                1950.0 - falls_north * (y as f32 - 31.5) * rise
             })
         };
+        let reg = crate::registry();
+        let schema = reg.schema("surface_colour").unwrap();
+        let mut p = schema.default_params();
+        p.insert("biome".into(), ParamValue::Enum("alpine".into()));
+        p.insert("snow".into(), ParamValue::Bool(true));
+        p.insert("snow_line".into(), ParamValue::Float(2000.0));
+        p.insert("variation".into(), ParamValue::Float(0.0));
+        if let Some(s) = sun {
+            p.insert(SUN.into(), ParamValue::Enum(s.into()));
+        }
         let snow = |h: &tir_core::Field| {
-            let l = surface_layers(
-                h,
-                "alpine",
-                Some(2000.0),
-                None,
-                None,
-                None,
-                None,
-                7,
-                0.0,
-                None,
-            );
-            l[layer("Snow")].clone()
+            surface_layers_for_node(h, &p, [None; SURFACE_MASKS])[layer("Snow")].clone()
         };
         let (north, south) = (snow(&face(1.0)), snow(&face(-1.0)));
         let share = |s: &[u8]| s.iter().filter(|&&v| v > 128).count() as f32 / s.len() as f32;
-        assert!(
-            share(&north) > share(&south) + 0.2,
-            "north {} south {}",
-            share(&north),
-            share(&south)
-        );
+        (share(&north), share(&south), north)
+    }
+
+    #[test]
+    fn snow_lies_lower_on_shaded_faces_and_ends_in_a_crisp_edge() {
+        // A new node has the midday sun in the south: the north-facing (+y) face is shaded.
+        let (north, south, snow) = snow_on_faces(None);
+        assert!(north > south + 0.2, "north {north} south {south}");
         // The edge is a few metres of height, not a haze: few pixels are part-covered.
-        let part = north.iter().filter(|&&v| v > 25 && v < 230).count();
+        let part = snow.iter().filter(|&&v| v > 25 && v < 230).count();
         assert!(part <= 3 * 64, "{part} part-covered pixels");
+        // With the sun in the north the south face is the shaded one.
+        let (north, south, _) = snow_on_faces(Some("north"));
+        assert!(south > north + 0.2, "north {north} south {south}");
+    }
+
+    /// A Surface Colour saved on mvp/night-1 (no Midday sun setting) opens with the sun in the
+    /// north, which is what its shaded faces were (towards −y), and paints byte for byte the
+    /// same; migrating again changes nothing.
+    #[test]
+    fn surface_colour_saved_without_a_sun_side_paints_as_before() {
+        let reg = crate::registry();
+        let schema = reg.schema("surface_colour").unwrap();
+        let mut old = Params::new();
+        old.insert("biome".into(), ParamValue::Enum("alpine".into()));
+        old.insert("snow".into(), ParamValue::Bool(true));
+        old.insert("snow_line".into(), ParamValue::Float(2000.0));
+        old.insert("tree_line".into(), ParamValue::Float(1900.0));
+        let once = schema.migrate_params(&old);
+        assert_eq!(once[SUN], ParamValue::Enum("north".into()));
+        assert_eq!(schema.migrate_params(&once), once);
+        // Hills turned every way, across the snow and tree lines.
+        let e = tir_core::Extent::square(2000.0);
+        let h = tir_core::Field::from_fn(64, 64, e, |x, y| {
+            let (u, v) = (x as f32 / 64.0 * 6.3, y as f32 / 64.0 * 6.3);
+            1950.0 + 120.0 * u.sin() * v.cos() + 4.0 * y as f32
+        });
+        let p = schema.normalise_params(&old);
+        let got = surface_layers_for_node(&h, &p, [None; SURFACE_MASKS]);
+        let colour = colour_of(&model_for_node(&h, &p, [None; SURFACE_MASKS]));
+        // FNV-1a of the layers and the colour, as mvp/night-1 painted them.
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let bytes = got.iter().flatten().copied().chain(
+            colour
+                .data
+                .iter()
+                .flat_map(|c| c.iter().flat_map(|v| v.to_bits().to_le_bytes())),
+        );
+        for b in bytes {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+        }
+        assert_eq!(hash, OLD_PAINT_HASH, "{hash:#x}");
+        // A new node shades the other side, so the picture differs.
+        let mut new = p.clone();
+        new.insert(SUN.into(), ParamValue::Enum("south".into()));
+        assert_ne!(
+            got,
+            surface_layers_for_node(&h, &new, [None; SURFACE_MASKS])
+        );
     }
 
     fn cook(
@@ -1024,9 +1077,10 @@ mod tests {
 
     #[test]
     fn rock_faces_vary_in_beds_and_stains_and_the_variation_setting_scales_it() {
-        // A 62° limestone wall rising 600 m: many beds, streaks and blotches across it.
+        // A 62° limestone wall rising 600 m: many beds, streaks and blotches across it. It
+        // faces north (+y), the shaded side with the default midday sun, so moss shows too.
         let e = tir_core::Extent::square(400.0);
-        let wall = tir_core::Field::from_fn(128, 128, e, |_, y| 1000.0 + y as f32 * 6.0);
+        let wall = tir_core::Field::from_fn(128, 128, e, |_, y| 1000.0 + (127 - y) as f32 * 6.0);
         let spread = |variation: f32| {
             let (c, _) = paint_with(
                 &wall,
@@ -1992,32 +2046,32 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// How far the tree line moves (metres) on a face turned `north` (about the sine of its slope
-/// towards the north; negative facing south): down on the cold, shaded side, up on the sunny
-/// side.
-fn tree_line_shift(north: f32) -> f32 {
-    -220.0 * north.max(0.0) + 120.0 * (-north).max(0.0)
+/// How far the tree line moves (metres) on a face turned `shade` away from the midday sun (about
+/// the sine of its slope that way; negative facing the sun): down on the cold, shaded side, up on
+/// the sunny side.
+fn tree_line_shift(shade: f32) -> f32 {
+    -220.0 * shade.max(0.0) + 120.0 * (-shade).max(0.0)
 }
 
 /// How wet the ground is (0..1) by the lie of the land: along water (`river`, 0..1), in
 /// hollows (`hollow`, metres the ground around stands above), low in a valley (`lower`, 0..1)
-/// and on the shaded side (`north`). `drift` (-1..1, broad noise) only nudges it.
-fn ground_wetness(river: f32, hollow: f32, lower: f32, north: f32, drift: f32) -> f32 {
+/// and on the shaded side (`shade`). `drift` (-1..1, broad noise) only nudges it.
+fn ground_wetness(river: f32, hollow: f32, lower: f32, shade: f32, drift: f32) -> f32 {
     (0.22
         + 0.5 * river
         + 0.3 * smoothstep(0.0, 12.0, hollow)
         + 0.3 * (lower - 0.5)
-        + 0.25 * north.clamp(0.0, 0.5)
+        + 0.25 * shade.clamp(0.0, 0.5)
         + 0.1 * drift)
         .clamp(0.0, 1.0)
 }
 
 /// Meadow above the tree line by the lie of the land: how much dry and how much lush turf
 /// shows, each 0..1. Lush where snow lies late and water gathers (`wet`); dry, thin turf on
-/// sunny (`north` < 0) and convex (`hollow` < 0) ground. `blot` (-1..1 noise) only shifts each
+/// sunny (`shade` < 0) and convex (`hollow` < 0) ground. `blot` (-1..1 noise) only shifts each
 /// a little, so the patches follow the ground.
-fn meadow_cover(wet: f32, north: f32, hollow: f32, blot: f32) -> (f32, f32) {
-    let sunny = smoothstep(0.0, 0.35, -north);
+fn meadow_cover(wet: f32, shade: f32, hollow: f32, blot: f32) -> (f32, f32) {
+    let sunny = smoothstep(0.0, 0.35, -shade);
     let convex = smoothstep(1.0, 10.0, -hollow);
     let dry = smoothstep(
         0.15,
@@ -2166,8 +2220,8 @@ const FIELD_SLOPE: f32 = 0.14;
 /// Radius (m) of the neighbourhood that tells a valley floor from a ridge, for fields.
 const VALLEY_M: f32 = 700.0;
 
-/// How the ground lies at a point, for colouring what stands on it: the shaded (north) side,
-/// crests and hollows (each 0..1).
+/// How the ground lies at a point, for colouring what stands on it: the shaded side (turned
+/// away from the midday sun), crests and hollows (each 0..1).
 #[derive(Clone, Copy)]
 struct Land {
     shaded: f32,
@@ -2247,6 +2301,9 @@ pub struct SurfaceLook<'a> {
     /// Fine ground pattern: 0 leaves the cover as it was; 1 breaks fields, marsh and canopy
     /// into small mottled patches, pans and lit crowns.
     pub pattern: f32,
+    /// The midday sun is in the north (south of the tropics), so the shaded faces are the
+    /// south-facing ones; false, the usual case, puts it in the south.
+    pub sun_in_north: bool,
 }
 
 impl Default for SurfaceLook<'_> {
@@ -2264,7 +2321,18 @@ impl Default for SurfaceLook<'_> {
             rock_zone: 1.0,
             crown_m: 0.0,
             pattern: 0.0,
+            sun_in_north: false,
         }
+    }
+}
+
+/// The look the colour model had before it had a sun side: shaded faces towards −y, which
+/// with north at +y puts the midday sun in the north. The fallbacks for graphs without a
+/// Surface Colour node keep it, so their exports do not change.
+fn unchanged_look() -> SurfaceLook<'static> {
+    SurfaceLook {
+        sun_in_north: true,
+        ..SurfaceLook::default()
     }
 }
 
@@ -2343,6 +2411,9 @@ struct SurfaceModel<'a> {
     bedding: f32,
     /// A Strata node's Layer mask: each bed its own colour on bare rock and scree.
     beds: Option<&'a tir_core::Field>,
+    /// +1 with the midday sun in the north (shaded faces rise towards +y), −1 with it in the
+    /// south (shaded, north-facing faces rise towards −y). See [`SurfaceModel::away`].
+    sun_y: f32,
 }
 
 impl<'a> SurfaceModel<'a> {
@@ -2584,6 +2655,7 @@ impl<'a> SurfaceModel<'a> {
                 },
             },
             beds: None,
+            sun_y: if look.sun_in_north { 1.0 } else { -1.0 },
         }
     }
 
@@ -2631,11 +2703,19 @@ impl<'a> SurfaceModel<'a> {
         ]
     }
 
-    /// How much snow lies at a pixel (0..1). The line drops on shaded (north-facing, towards −y)
-    /// faces, in hollows such as couloirs and cirques and in gullies where avalanches gather
-    /// snow, and rises on sunny faces and on ribs the wind scours. Only fine noise breaks the
-    /// edge, so the pattern follows the ground. Ground steeper than about 40° sheds snow,
-    /// couloirs a little less.
+    /// How far the ground rises towards the midday sun along y (rise per metre): positive on a
+    /// face turned away from the sun, the shaded side. With the sun in the south (north = +y)
+    /// that is a north-facing face, whose ground rises towards −y.
+    #[inline]
+    fn away(&self, grad: [f32; 2]) -> f32 {
+        self.sun_y * grad[1]
+    }
+
+    /// How much snow lies at a pixel (0..1). The line drops on shaded faces (turned away from
+    /// the midday sun: north-facing with the sun in the south), in hollows such as couloirs and
+    /// cirques and in gullies where avalanches gather snow, and rises on sunny faces and on
+    /// ribs the wind scours. Only fine noise breaks the edge, so the pattern follows the
+    /// ground. Ground steeper than about 40° sheds snow, couloirs a little less.
     #[allow(clippy::too_many_arguments)]
     fn snow_cover(
         &self,
@@ -2647,8 +2727,8 @@ impl<'a> SurfaceModel<'a> {
         fl: f32,
     ) -> f32 {
         let [gx, gy] = grad;
-        // About sin(slope) on a face turned north, minus that on one turned south.
-        let north = gy / (1.0 + gx * gx + gy * gy).sqrt();
+        // About sin(slope) on a face turned away from the sun, minus that on one turned to it.
+        let shade = self.away(grad) / (1.0 + gx * gx + gy * gy).sqrt();
         let hollow = hollow.clamp(-30.0, 30.0);
         let gully = smoothstep(0.3, 0.75, fl);
         let seed = self.seed ^ 0x5e0;
@@ -2656,7 +2736,7 @@ impl<'a> SurfaceModel<'a> {
         let ragged = (crate::noise::gradient(p[0] / 140.0, p[1] / 140.0, seed) * 30.0
             + crate::noise::gradient(p[0] / 35.0, p[1] / 35.0, seed ^ 0x51) * 12.0)
             * v;
-        let line = self.snow_line - north.max(0.0) * 300.0 + (-north).max(0.0) * 80.0
+        let line = self.snow_line - shade.max(0.0) * 300.0 + (-shade).max(0.0) * 80.0
             - hollow * if hollow > 0.0 { 9.0 } else { 3.0 }
             - gully * 150.0
             + ragged;
@@ -3000,7 +3080,7 @@ impl<'a> SurfaceModel<'a> {
         );
         // Moss and lichen gather on the shaded and the damp faces, not on fresh rock.
         if pal.moss > 0.0 {
-            let shaded = smoothstep(0.0, 0.3, grad[1]);
+            let shaded = smoothstep(0.0, 0.3, self.away(grad));
             let damp = (smoothstep(0.0, 12.0, hollow) * 0.6 + fl).min(1.0);
             let blot = g(p[0] / 24.0, p[1] / 24.0, seed ^ 0x3055) * 0.6
                 + g(p[0] / 6.5, p[1] / 6.5, seed ^ 0x3056) * 0.4;
@@ -3065,7 +3145,7 @@ impl<'a> SurfaceModel<'a> {
         hm: f32,
         slope: f32,
         hollow: f32,
-        north: f32,
+        shade: f32,
         wet: f32,
         dry: f32,
         b: &mut B,
@@ -3076,7 +3156,7 @@ impl<'a> SurfaceModel<'a> {
         let seed = self.seed ^ 0x3a5;
         let tone =
             g(p[0] / 180.0, p[1] / 180.0, seed) * 0.6 + g(p[0] / 45.0, p[1] / 45.0, seed ^ 1) * 0.4;
-        let sunny = smoothstep(0.0, 0.25, -north) * smoothstep(0.03, 0.15, slope);
+        let sunny = smoothstep(0.0, 0.25, -shade) * smoothstep(0.03, 0.15, slope);
         b.mix(GRASS, pal.patch, (dry * 0.55 + sunny * 0.2) * v1);
         b.mix(GRASS, pal.lush, smoothstep(0.4, 0.85, wet) * 0.45 * v1);
         b.shade(1.0 + 0.05 * tone * v1);
@@ -3269,15 +3349,16 @@ impl<'a> SurfaceModel<'a> {
         let wr = self.wear.map(|m| m.get(x, y)).unwrap_or(0.0);
         let fl = self.flow.as_ref().map(|m| m.get(x, y)).unwrap_or(0.0);
         let v1 = variation.min(1.0);
-        // About sin(slope) on a face turned north (towards −y), negative on one turned south.
-        let north = grad[1] / (1.0 + grad[0] * grad[0] + grad[1] * grad[1]).sqrt();
+        // About sin(slope) on a face turned away from the midday sun, negative on one turned
+        // to it.
+        let shade = self.away(grad) / (1.0 + grad[0] * grad[0] + grad[1] * grad[1]).sqrt();
         // Plants grow on: woods, moor, marsh and meadow. Their edges follow the lie of the
         // land; bare-ground biomes (desert, ice, tundra, regolith) keep their own.
         let planted = pal.forest_cover > 0.0 || pal.heath || pal.marsh;
         // Height above the tree line. On planted ground the line climbs on the sunny side and
         // drops on the shaded side, with only a little noise; elsewhere a ragged edge.
         let above = if planted {
-            hm - (self.tree_line + tree_line_shift(north) + (n1 - 0.5) * 70.0 * variation)
+            hm - (self.tree_line + tree_line_shift(shade) + (n1 - 0.5) * 70.0 * variation)
         } else {
             hm - (self.tree_line + (n1 - 0.5) * 160.0 * variation)
         };
@@ -3304,7 +3385,7 @@ impl<'a> SurfaceModel<'a> {
         // second cover; the change is gradual, never an edge. A broad drift only nudges it.
         let river = self.near_water.as_ref().map_or(0.0, |f| f.get(x, y));
         let drift = crate::noise::gradient(p[0] / 1300.0, p[1] / 1300.0, seed ^ 0x7c);
-        let wet = ground_wetness(river, hollow, lower, north, drift);
+        let wet = ground_wetness(river, hollow, lower, shade, drift);
         let dry = smoothstep(2.0, 12.0, -hollow) * (1.0 - wet);
         // Only land that grows woods gets this treatment; marsh, moor and shore keep their own.
         let wooded = pal.forest_cover >= 0.3;
@@ -3319,7 +3400,7 @@ impl<'a> SurfaceModel<'a> {
             );
             b.mix(GRASS, pal.lush, smoothstep(0.45, 1.0, wet) * 0.4 * v1);
         } else if pal.marsh {
-            tidal = self.paint_marsh(p, hm, slope, hollow, north, wet, dry, b);
+            tidal = self.paint_marsh(p, hm, slope, hollow, shade, wet, dry, b);
         } else if pal.tundra {
             self.paint_tundra(p, x, y, slope, hollow, fl, b);
         } else if pal.heath {
@@ -3337,7 +3418,7 @@ impl<'a> SurfaceModel<'a> {
                 n + 0.45 * dry + 0.35 * (0.5 - lower) - 0.5 * wet,
             );
             b.mix(GRASS, pal.upland, heather * 0.75 * v1);
-            let sunny = smoothstep(-0.1, 0.25, -grad[1]);
+            let sunny = smoothstep(-0.1, 0.25, -self.away(grad));
             let drained = smoothstep(0.1, 0.3, slope) * (1.0 - smoothstep(0.55, 0.8, slope));
             let bn = g(p[0] / 220.0, p[1] / 220.0, seed ^ 0x6e4) * 0.6
                 + g(p[0] / 60.0, p[1] / 60.0, seed ^ 0x6e5) * 0.4;
@@ -3374,9 +3455,9 @@ impl<'a> SurfaceModel<'a> {
             let grey = lum3(pal.ground);
             let olive = mix3([grey, grey, grey], pal.patch, 0.45);
             b.mix(GRASS, olive, 0.4);
-            // Dry, yellowish straw on sunny (south-facing) convex ground; the hollows keep
+            // Dry, yellowish straw on sunny (sun-facing) convex ground; the hollows keep
             // their lush colour.
-            let sunny = smoothstep(0.0, 0.2, -grad[1])
+            let sunny = smoothstep(0.0, 0.2, -self.away(grad))
                 * (0.4 + 0.6 * smoothstep(0.0, 8.0, -hollow))
                 * (1.0 - smoothstep(0.35, 0.6, slope));
             let straw = mix3(pal.patch, lin([0.60, 0.54, 0.32]), 0.45);
@@ -3452,7 +3533,7 @@ impl<'a> SurfaceModel<'a> {
                 + crate::noise::gradient(p[0] / 37.0, p[1] / 37.0, seed ^ 0x8b) * 0.4;
             let dry_turf = mix3(pal.upland, lin([0.34, 0.30, 0.22]), 0.5);
             let (dry, lush) = if planted {
-                meadow_cover(wet, north, hollow, blot)
+                meadow_cover(wet, shade, hollow, blot)
             } else {
                 (
                     smoothstep(0.0, 0.4, blot) * 0.65,
@@ -3629,7 +3710,7 @@ impl<'a> SurfaceModel<'a> {
                 .map_or(0.5, |f| f.sample_world(wp[0], wp[1]));
             let gully = smoothstep(-1.0, 14.0, hollow);
             let steep = smoothstep(0.12, 0.45, slope);
-            let shaded = smoothstep(0.0, 0.25, grad[1]) * smoothstep(0.05, 0.25, slope);
+            let shaded = smoothstep(0.0, 0.25, self.away(grad)) * smoothstep(0.05, 0.25, slope);
             let crest = smoothstep(2.0, 12.0, -hollow) * (1.0 - steep);
             // The wooded belt along a stream widens and narrows along its course.
             let belt = 0.55 + 0.9 * (g(p[0] / 320.0, p[1] / 320.0, seed ^ 0xf6) * 0.5 + 0.5);
@@ -3982,7 +4063,7 @@ pub fn surface_colour(
         seed,
         variation,
         sea_level_m,
-        &SurfaceLook::default(),
+        &unchanged_look(),
     );
     colour_of(&m)
 }
@@ -4025,7 +4106,7 @@ pub fn surface_layers(
         seed,
         variation,
         sea_level_m,
-        &SurfaceLook::default(),
+        &unchanged_look(),
     );
     layers_of(&m)
 }
@@ -4073,6 +4154,7 @@ fn surface_settings(p: &Params) -> SurfaceSettings<'_> {
         rock_zone: p_f32(p, "rock_zone"),
         crown_m: p_f32(p, "crown_size"),
         pattern: p_f32(p, "pattern"),
+        sun_in_north: p_str(p, SUN) == SUN_SIDES[1],
     };
     (
         p_str(p, "biome"),
@@ -4122,8 +4204,16 @@ fn migrate_surface_colour(old: &Params) -> Params {
             p.insert("sea_level".into(), Float(0.0));
         }
     }
+    // Before it had a Midday sun setting the model shaded the faces towards −y: with north at
+    // +y, a sun in the north. New nodes are saved with the setting (south by default).
+    p.entry(SUN.into())
+        .or_insert(tir_core::ParamValue::Enum(SUN_SIDES[1].into()));
     p
 }
+
+/// Which side of the sky the midday sun is on: the shaded faces look the other way.
+const SUN: &str = "sun";
+const SUN_SIDES: [&str; 2] = ["south", "north"];
 
 /// The snow line a Surface Colour node starts with (used once Snow is switched on).
 const SNOW_LINE_DEFAULT_M: f32 = 3000.0;
@@ -4330,6 +4420,13 @@ node!(
         0.0,
         1.0,
         0.0
+    ))
+    .param(ParamSchema::enumeration(
+        SUN,
+        "Midday sun",
+        "Which side of the sky the sun is on at midday; slopes facing away from it are the shaded ones, where snow lies lower, the tree line drops and the ground stays wetter. South (north of the tropics): north-facing slopes are shaded. North (south of the tropics): south-facing slopes are.",
+        &SUN_SIDES,
+        0
     )),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;

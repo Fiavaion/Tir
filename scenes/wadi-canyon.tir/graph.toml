@@ -167,6 +167,7 @@ type = "surface_colour"
 pos = [1640.0, 100.0]
 
 [nodes.params]
+sun = "north"
 biome = "desert"
 snow = false
 variation = 0.9

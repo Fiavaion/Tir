@@ -192,6 +192,7 @@
   "colour": [
    "surface_colour",
    {
+    "sun": "north",
     "biome": "alpine",
     "snow": true,
     "snow_line": 1750,

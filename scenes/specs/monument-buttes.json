@@ -157,6 +157,7 @@
   "colour": [
    "surface_colour",
    {
+    "sun": "north",
     "biome": "red_desert",
     "snow": false,
     "variation": 0.45,

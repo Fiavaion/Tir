@@ -177,6 +177,7 @@
   "colour": [
    "surface_colour",
    {
+    "sun": "north",
     "biome": "temperate",
     "variation": 1.0,
     "forest": 0.7,

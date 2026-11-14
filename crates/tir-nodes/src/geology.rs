@@ -63,6 +63,21 @@ fn alternating_at(v: f32, soft: f32, hard: f32, variation: f32, seed: u32) -> (i
     (2 * ki + hard_here as i64, hard_here)
 }
 
+/// The bearing the layers dip towards, from north (+y). Projects saved before north was +y
+/// kept it under `tilt_direction`, measured from −y (its old default 0 is the new 180).
+const DIP: &str = "dip_bearing";
+const OLD_DIP: &str = "tilt_direction";
+
+fn migrate_strata(old: &Params) -> Params {
+    let mut p = old.clone();
+    tir_core::migrate::move_bearing(&mut p, OLD_DIP, DIP, 360.0);
+    p
+}
+
+fn migrate_strata_slider(old: &str) -> Option<tir_core::SliderRename> {
+    (old == OLD_DIP).then_some(tir_core::migrate::bearing_slider(DIP, 360.0))
+}
+
 node!(
     Strata,
     NodeSchema::new(
@@ -77,6 +92,8 @@ node!(
     .input(PinSchema::optional("exposure", DataKind::Mask))
     .output(PinSchema::new("hardness", DataKind::Mask))
     .output(PinSchema::new("layer", DataKind::Mask))
+    .migrate(migrate_strata)
+    .migrate_slider(migrate_strata_slider)
     .param(
         ParamSchema::float(
             "thickness",
@@ -117,13 +134,13 @@ node!(
         0.0
     ).key())
     .param(ParamSchema::float(
-        "tilt_direction",
+        DIP,
         "Tilt direction",
-        "Compass direction the layers dip towards.",
+        "Compass bearing the layers dip towards, clockwise from north (0 north, 90 east, 180 south).",
         Unit::Degrees,
         0.0,
         360.0,
-        0.0
+        180.0
     ))
     .param(ParamSchema::float(
         "roughness",
@@ -163,8 +180,10 @@ node!(
         let variation = p_f32(p, "variation");
         let contrast = p_f32(p, "contrast");
         let tilt = p_f32(p, "tilt").to_radians().tan();
-        let dir = p_f32(p, "tilt_direction").to_radians();
-        let (dx, dy) = (dir.sin(), -dir.cos());
+        // A bearing from north (+y) turning east (+x), worked through the bearing it was saved
+        // as from −y so converted projects cook exactly as before: (sin b, cos b).
+        let old = tir_core::migrate::bearing_to_minus_y(p_f32(p, DIP), 360.0).to_radians();
+        let (dx, dy) = (old.sin(), -old.cos());
         let rough = p_f32(p, "roughness") * thickness;
         let seed = p_seed(p, "seed");
         let alternate = p_str(p, "pattern") == PATTERNS[1];
@@ -646,6 +665,129 @@ mod tests {
         assert!((12..=20).contains(&hard_cells), "{hard_cells} hard cells");
         let switches = row.windows(2).filter(|w| w[0] != w[1]).count();
         assert!(switches >= 14, "only {switches} bed boundaries");
+    }
+
+    /// Alternating beds on a gentle ramp, tilted 8°; `set` on top of that.
+    fn tilted(set: &[(&str, f32)]) -> (Params, Field, Vec<Value>) {
+        let cancel = tir_core::CancelToken::new();
+        let extent = tir_core::Extent::square(2000.0);
+        let ctx = CookCtx {
+            w: 48,
+            h: 48,
+            extent,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let ramp = Field::from_fn(48, 48, extent, |x, y| (x + 2 * y) as f32 * 3.0);
+        let mut p = Params::new();
+        p.insert("pattern".into(), ParamValue::Enum("alternating".into()));
+        p.insert("tilt".into(), ParamValue::Float(8.0));
+        p.insert("variation".into(), ParamValue::Float(0.0));
+        p.insert("roughness".into(), ParamValue::Float(0.0));
+        for (k, v) in set {
+            p.insert((*k).into(), ParamValue::Float(*v));
+        }
+        let n = Strata.schema().normalise_params(&p);
+        let out = Strata
+            .cook(&ctx, &[Some(height(ramp.clone())), None], &n)
+            .unwrap();
+        (p, ramp, out)
+    }
+
+    /// Strata as it cooked on mvp/night-1: the dip a bearing `d` from −y.
+    fn old_hardness(ramp: &Field, d: f32) -> Vec<f32> {
+        let p = Strata.schema().default_params();
+        let tilt = 8f32.to_radians().tan();
+        let dir = d.to_radians();
+        let (dx, dy) = (dir.sin(), -dir.cos());
+        let (soft, hard) = (p_f32(&p, "thickness"), p_f32(&p, "hard_thickness"));
+        let contrast = p_f32(&p, "contrast");
+        let ext = ramp.extent;
+        let (cx, cy) = (
+            ext.origin_m[0] + ext.size_m[0] * 0.5,
+            ext.origin_m[1] + ext.size_m[1] * 0.5,
+        );
+        (0..ramp.w * ramp.h)
+            .map(|i| {
+                let (x, y) = (i % ramp.w, i / ramp.w);
+                let pw = ext.world_at(x, y, ramp.w, ramp.h);
+                let v = ramp.get(x, y) + tilt * ((pw[0] - cx) * dx + (pw[1] - cy) * dy) + 0.0;
+                let hard_bed = alternating_at(v, soft, hard, 0.0, p_seed(&p, "seed")).1;
+                let bias = if hard_bed { 1.0f32 } else { -1.0 };
+                (0.5 + 0.5 * bias * contrast * 1.0).clamp(0.0, 1.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn projects_saved_with_the_old_tilt_direction_cook_the_same_and_convert_once() {
+        for d in [
+            None,
+            Some(0.0),
+            Some(30.0),
+            Some(90.0),
+            Some(180.0),
+            Some(225.0),
+            Some(301.25),
+            Some(359.0),
+        ] {
+            let set: Vec<(&str, f32)> = d.map(|d| (OLD_DIP, d)).into_iter().collect();
+            let (p, ramp, out) = tilted(&set);
+            let once = Strata.schema().migrate_params(&p);
+            assert_eq!(Strata.schema().migrate_params(&once), once, "{d:?}");
+            assert!(!once.contains_key(OLD_DIP));
+            let got = &out[0].field().unwrap().data;
+            let want = old_hardness(&ramp, d.unwrap_or(0.0));
+            assert!(
+                got.iter()
+                    .zip(&want)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{d:?} differs"
+            );
+        }
+        let r = Strata.schema().migrate_slider_for(OLD_DIP).unwrap();
+        assert_eq!((r.param, r.range(0.0, 360.0)), (DIP, (0.0, 360.0)));
+    }
+
+    /// Tilt direction is a bearing from north (+y, Aspect's north) turning east. Beds that dip
+    /// towards a bearing lie lower in that direction, so level ground there cuts the beds that
+    /// lie higher in the pile: the same beds as level beds under ground rising that way.
+    #[test]
+    fn layers_dip_towards_the_bearing_from_north() {
+        let beds = |tilt_deg: f32, bearing: f32, ground: &(dyn Fn([f32; 2]) -> f32 + Sync)| {
+            let cancel = tir_core::CancelToken::new();
+            let extent = tir_core::Extent::square(2000.0);
+            let ctx = CookCtx {
+                w: 32,
+                h: 32,
+                extent,
+                cancel: &cancel,
+                backend: None,
+                project_dir: None,
+            };
+            let mut p = Strata.schema().default_params();
+            p.insert("pattern".into(), ParamValue::Enum("alternating".into()));
+            p.insert("tilt".into(), ParamValue::Float(tilt_deg));
+            p.insert(DIP.into(), ParamValue::Float(bearing));
+            p.insert("roughness".into(), ParamValue::Float(0.0));
+            p.insert("variation".into(), ParamValue::Float(0.0));
+            let land = Field::from_fn(32, 32, extent, |x, y| ground(extent.world_at(x, y, 32, 32)));
+            let out = Strata.cook(&ctx, &[Some(height(land)), None], &p).unwrap();
+            out[1].field().unwrap().data.clone()
+        };
+        let c = 1000.0 + tir_core::Extent::square(2000.0).origin_m[1];
+        let rise = 10f32.to_radians().tan();
+        let level = |_: [f32; 2]| 0.0;
+        let north_up = |pw: [f32; 2]| rise * (pw[1] - c);
+        let east_up = |pw: [f32; 2]| rise * (pw[0] - c);
+        // Rounding in the turned plane may move a boundary across the odd cell.
+        let differ = |a: &[f32], b: &[f32]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+        let a = beds(10.0, 0.0, &level);
+        assert!(differ(&a, &beds(0.0, 0.0, &north_up)) <= 2, "dipping north");
+        assert!(differ(&a, &beds(0.0, 0.0, &east_up)) > 100);
+        let b = beds(10.0, 90.0, &level);
+        assert!(differ(&b, &beds(0.0, 0.0, &east_up)) <= 2, "dipping east");
     }
 
     #[test]

@@ -125,6 +125,7 @@
   "colour": [
    "surface_colour",
    {
+    "sun": "north",
     "biome": "volcanic",
     "snow": false,
     "variation": 1.3,
