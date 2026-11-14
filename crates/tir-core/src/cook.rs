@@ -25,7 +25,9 @@
 //! when it is opened, in the app or a headless build ([`Engine::restore_frozen`]): at each
 //! saved cook target the node then gives exactly its saved result. A result is saved at the
 //! size it was cooked at, so at any other size or area the node cooks again from the project
-//! as opened and the cook warns, naming the node; a result is never resized.
+//! as opened and the cook warns, naming the node; a result is never resized. Such a cook is
+//! never saved as the frozen result: only a saved result, or a cook from the graph the node
+//! was frozen from in this session, is.
 //!
 //! Holds belong to one project: the app calls [`Engine::clear_holds`] whenever it replaces the
 //! project. A hold let go by an unfreeze or a delete is kept aside, so undoing that step (or
@@ -178,15 +180,21 @@ struct Hold {
     /// Results saved with the project ([`Engine::restore_frozen`]), per cook target: at these
     /// targets the node gives exactly them. Empty for a hold made in this session.
     saved: Vec<(TargetSig, Vec<Value>)>,
+    /// Made when the node was frozen, so `graph` is the graph it was frozen from. False for a
+    /// hold of a node that was already frozen when the project opened (or after the holds were
+    /// cleared): its graph is only the project as opened, so what it cooks is not the frozen
+    /// result and is never saved as one.
+    at_freeze: bool,
 }
 
 impl Hold {
-    fn new(graph: &Graph, holds: &HashMap<NodeId, Arc<Hold>>) -> Arc<Hold> {
+    fn new(graph: &Graph, holds: &HashMap<NodeId, Arc<Hold>>, at_freeze: bool) -> Arc<Hold> {
         Arc::new(Hold {
             graph: graph.clone(),
             holds: holds.clone(),
             keys: Mutex::new(Vec::new()),
             saved: Vec::new(),
+            at_freeze,
         })
     }
 
@@ -227,6 +235,7 @@ impl Hold {
             holds: holds.clone(),
             keys: Mutex::new(keys),
             saved,
+            at_freeze: false,
         })
     }
 
@@ -374,6 +383,29 @@ fn target_sig(t: &CookTarget) -> TargetSig {
     )
 }
 
+/// True when hold `h` of node `id` gives its true frozen result at `target`: a saved one
+/// there, or a cook from the graph it was frozen from in which every frozen node it reads
+/// does too.
+fn true_at(h: &Hold, id: NodeId, target: &CookTarget) -> bool {
+    if h.saved_at(target).is_some() {
+        return true;
+    }
+    if !h.at_freeze {
+        return false;
+    }
+    let scope = Scope {
+        graph: &h.graph,
+        holds: &h.holds,
+        own: Some(id),
+    };
+    let ins = h.graph.inputs_by_node();
+    scope
+        .order(&[id], &ins)
+        .into_iter()
+        .filter(|n| *n != id)
+        .all(|n| scope.hold(n).is_none_or(|nh| true_at(nh, n, target)))
+}
+
 fn sig_target((w, h, e): TargetSig) -> CookTarget {
     let e = e.map(f32::from_bits);
     CookTarget {
@@ -504,7 +536,7 @@ impl Engine {
                         // Frozen by an edit: held as the graph is now, so a later step in
                         // these events can keep it aside.
                         None if !holds.contains_key(&id) && graph.nodes.contains_key(&id) => {
-                            let h = Hold::new(graph, &holds);
+                            let h = Hold::new(graph, &holds, true);
                             holds.insert(id, h);
                         }
                         None => {}
@@ -523,16 +555,25 @@ impl Engine {
             return;
         }
         // Holds made together see only the older holds, which comes to the same as seeing each
-        // other: they all hold this very graph.
+        // other: they all hold this very graph. No step froze these nodes (they were frozen
+        // already: a project just opened, or the holds were cleared), so this graph is not
+        // necessarily the one they were frozen from.
         let older = holds.clone();
         for id in fresh {
-            holds.insert(id, Hold::new(graph, &older));
+            holds.insert(id, Hold::new(graph, &older, false));
         }
     }
 
     /// True when node `id` is held frozen (it was frozen at the last [`Self::sync_frozen`]).
     pub fn is_held(&self, id: NodeId) -> bool {
         lock(&self.holds).contains_key(&id)
+    }
+
+    /// True when node `id` was frozen in this session ([`HoldEvent::Frozen`] by an edit, or
+    /// given back by undo or redo): saving it may cook its result from what it holds (see
+    /// [`Self::held_results`]).
+    pub fn held_since_freeze(&self, id: NodeId) -> bool {
+        lock(&self.holds).get(&id).is_some_and(|h| h.at_freeze)
     }
 
     /// Hold the frozen nodes of `graph` (the project graph) that a project saved results for,
@@ -556,10 +597,17 @@ impl Engine {
         }
     }
 
-    /// What frozen node `id` holds, for saving with the project: its results at its saved
-    /// targets and few most recent preview-sized ones, most recent first, then at each of
-    /// `also` (the preview and build sizes), cooked from its hold where not at hand. `graph`
-    /// is the project graph. Empty when `id` is not held.
+    /// What frozen node `id` holds, for saving with the project, and why any size it should
+    /// have could not be made (each "W × H: reason"). `graph` is the project graph; nothing
+    /// when `id` is not held.
+    ///
+    /// Every saved result the hold has comes back untouched, whatever its size, with no cook.
+    /// A node frozen in this session also gives its few most recent preview-sized results and
+    /// one at each of `also` (the preview and build sizes), cooked from what it holds where not
+    /// at hand. Only a true frozen result is given: nothing is cooked for a node that was
+    /// frozen when the project opened (it holds only the project as opened), nor at a size
+    /// where a frozen node it reads would itself cook again. A size whose cook fails is left
+    /// out and the others are kept.
     pub fn held_results(
         &self,
         graph: &Graph,
@@ -567,10 +615,22 @@ impl Engine {
         also: &[CookTarget],
         cancel: &CancelToken,
         project_dir: Option<&Path>,
-    ) -> Result<Vec<FrozenResult>, CookError> {
+    ) -> (Vec<FrozenResult>, Vec<String>) {
         let Some(h) = lock(&self.holds).get(&id).cloned() else {
-            return Ok(vec![]);
+            return (vec![], vec![]);
         };
+        let mut out: Vec<FrozenResult> = h
+            .saved
+            .iter()
+            .map(|(sig, values)| FrozenResult {
+                target: sig_target(*sig),
+                values: values.clone(),
+            })
+            .collect();
+        let mut failed = Vec::new();
+        if !h.at_freeze {
+            return (out, failed);
+        }
         let mut sigs: Vec<TargetSig> = lock(&h.keys)
             .iter()
             .rev()
@@ -583,13 +643,17 @@ impl Engine {
                 sigs.push(s);
             }
         }
-        let mut out = Vec::with_capacity(sigs.len());
         for sig in sigs {
             let target = sig_target(sig);
-            let (values, _) = self.cook(graph, id, &target, cancel, project_dir)?;
-            out.push(FrozenResult { target, values });
+            if !true_at(&h, id, &target) {
+                continue;
+            }
+            match self.cook(graph, id, &target, cancel, project_dir) {
+                Ok((values, _)) => out.push(FrozenResult { target, values }),
+                Err(e) => failed.push(format!("{} × {}: {e}", target.w, target.h)),
+            }
         }
-        Ok(out)
+        (out, failed)
     }
 
     /// Cache keys for every node cooking `node` reads (inclusive), in cook order: its
@@ -1237,6 +1301,10 @@ mod tests {
             p: &Params,
         ) -> Result<Vec<Value>, CookError> {
             self.cooks.fetch_add(1, Ordering::SeqCst);
+            // A cook that fails at one size, for the tests of what a save keeps.
+            if (ctx.w, ctx.h) == (3, 7) {
+                return Err(CookError::Node("Const cannot cook at 3 × 7".into()));
+            }
             let v = p["v"].as_f32();
             Ok(vec![Value::Height(Arc::new(Field::from_fn(
                 ctx.w,
@@ -1610,6 +1678,77 @@ mod tests {
     }
 
     #[test]
+    fn only_true_frozen_results_are_given_for_saving_and_a_failed_size_keeps_the_rest() {
+        use HoldEvent::Frozen;
+        let (engine, mut g, a, _, s, _, ac) = setup();
+        let e = Extent::square(8.0);
+        let (t8, t4, t3) = (
+            CookTarget::square(8, e),
+            CookTarget::square(4, e),
+            CookTarget {
+                w: 3,
+                h: 7,
+                extent: e,
+            },
+        );
+        let big = CookTarget::square(2100, e);
+        let tok = CancelToken::new();
+        g.node_mut(s).unwrap().frozen = true;
+        engine.sync_frozen_after(&g, &[Frozen(s, HoldStep::Edit)]);
+        set_v(&mut g, a, 10.0);
+        // Frozen this session: a size that fails is left out, the others are kept.
+        let (got, failed) = engine.held_results(&g, s, &[t8, t3, t4], &tok, None);
+        let sizes: Vec<u32> = got.iter().map(|r| r.target.w).collect();
+        assert_eq!(sizes, [8, 4]);
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].starts_with("3 × 7: "), "{failed:?}");
+
+        // Reopened with results at 8 (and a large one): exactly those come back, untouched and
+        // without a cook, whatever else is asked for; 4 is never saved as if it were frozen.
+        let big_result = FrozenResult {
+            target: big,
+            values: vec![Value::Height(Arc::new(Field::from_fn(
+                2100,
+                2100,
+                e,
+                |_, _| 5.0,
+            )))],
+        };
+        let map = BTreeMap::from([(s, vec![got[0].clone(), big_result])]);
+        let (opened, ..) = setup();
+        opened.restore_frozen(&g, &map);
+        opened.sync_frozen(&g);
+        opened.cook(&g, s, &t4, &tok, None).unwrap();
+        let adds = ac.load(Ordering::SeqCst);
+        let (back, failed) = opened.held_results(&g, s, &[t4, t8], &tok, None);
+        assert!(failed.is_empty());
+        assert_eq!(ac.load(Ordering::SeqCst), adds, "nothing cooked");
+        let sizes: Vec<u32> = back.iter().map(|r| r.target.w).collect();
+        assert_eq!(sizes, [8, 2100]);
+        assert_eq!(data(&back[0].values), data(&got[0].values));
+
+        // Frozen when the project opened, with no saved result: nothing to save as frozen.
+        let (plain, ..) = setup();
+        plain.sync_frozen(&g);
+        assert!(plain.is_held(s));
+        assert!(plain.held_results(&g, s, &[t8], &tok, None).0.is_empty());
+
+        // A node frozen this session on top of one that would cook again at 4: kept at 8 only.
+        let d = g.add_node("add", Params::new(), [0.0; 2]);
+        g.connect(PinRef { node: s, pin: 0 }, PinRef { node: d, pin: 0 })
+            .unwrap();
+        g.connect(PinRef { node: a, pin: 0 }, PinRef { node: d, pin: 1 })
+            .unwrap();
+        opened.sync_frozen(&g);
+        g.node_mut(d).unwrap().frozen = true;
+        opened.sync_frozen_after(&g, &[Frozen(d, HoldStep::Edit)]);
+        let (got, _) = opened.held_results(&g, d, &[t8, t4], &tok, None);
+        let sizes: Vec<u32> = got.iter().map(|r| r.target.w).collect();
+        assert_eq!(sizes, [8]);
+        assert_eq!(got[0].values[0].field().unwrap().get(0, 0), 15.0);
+    }
+
+    #[test]
     fn a_saved_frozen_result_comes_back_exactly_at_its_size_and_elsewhere_cooks_again_saying_so() {
         use HoldEvent::{Frozen, Unfrozen};
         let (engine, mut g, a, _, s, _, ac) = setup();
@@ -1619,17 +1758,13 @@ mod tests {
         );
         let tok = CancelToken::new();
         g.node_mut(s).unwrap().frozen = true;
-        engine.sync_frozen(&g);
+        engine.sync_frozen_after(&g, &[Frozen(s, HoldStep::Edit)]);
         set_v(&mut g, a, 10.0);
-        let saved = engine.held_results(&g, s, &[t8], &tok, None).unwrap();
+        let (saved, failed) = engine.held_results(&g, s, &[t8], &tok, None);
+        assert!(failed.is_empty());
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].values[0].field().unwrap().get(0, 0), 5.0);
-        assert!(
-            engine
-                .held_results(&g, a, &[t8], &tok, None)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(engine.held_results(&g, a, &[t8], &tok, None).0.is_empty());
 
         // A fresh engine, as after reopening: the saved result comes back bit for bit.
         let (fresh, ..) = setup();

@@ -170,9 +170,15 @@ impl TirApp {
         if self.held_load != self.core.load_count {
             self.engine.clear_holds();
             self.held_load = self.core.load_count;
-            // The engine keeps them from here on; a save takes them back from it.
-            let saved = std::mem::take(&mut self.core.project.frozen);
-            self.engine.restore_frozen(&self.core.project.graph, &saved);
+            // The engine keeps them from here on (a save takes them back from it), and so
+            // does the app, for a new engine; the project does not, so its copies (recovery,
+            // presets) stay small.
+            let load = self.core.load_count;
+            if self.opened_frozen.0 != load {
+                self.opened_frozen = (load, std::mem::take(&mut self.core.project.frozen));
+            }
+            self.engine
+                .restore_frozen(&self.core.project.graph, &self.opened_frozen.1);
         }
         let events = std::mem::take(&mut self.core.hold_events);
         self.engine

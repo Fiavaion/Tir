@@ -1222,6 +1222,21 @@ pub(crate) fn load_copy(c: &Copy) -> anyhow::Result<Found> {
                 project.promoted_error = own.promoted_error;
                 project.keep = own.keep;
                 project.load_warnings = own.load_warnings;
+                // A copy carries no frozen results (they are large and do not change while
+                // frozen): the project's own saved ones serve the nodes still frozen in it
+                // as the same kind of node. The next save keeps them.
+                let nodes = &project.graph.nodes;
+                project.frozen = own
+                    .frozen
+                    .into_iter()
+                    .filter(|(id, _)| {
+                        nodes.get(id).is_some_and(|n| {
+                            n.frozen
+                                && own.graph.nodes.get(id).map(|o| &o.type_id) == Some(&n.type_id)
+                        })
+                    })
+                    .collect();
+                project.frozen_warnings = own.frozen_warnings;
             }
         }
         None => project.meta.name = "Untitled".into(),

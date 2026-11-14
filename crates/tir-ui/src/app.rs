@@ -78,6 +78,10 @@ pub struct TirApp {
     pub(crate) recent: Vec<PathBuf>,
     /// The project load (`Core::load_count`) the engine's holds belong to.
     pub(crate) held_load: u64,
+    /// The frozen results the project of that load (`Core::load_count`) was opened with, taken
+    /// from it when the engine first held them: a new engine (the graphics device lost) is
+    /// given them again rather than cooking those nodes afresh.
+    pub(crate) opened_frozen: (u64, tir_project::FrozenResults),
     /// Waiting on "unsaved changes?" before replacing the project or closing the window.
     pub(crate) confirm: Option<Pending>,
     /// The save or open in progress.
@@ -259,6 +263,7 @@ impl TirApp {
             presets: presets::PresetState::default(),
             recent,
             held_load: 0,
+            opened_frozen: (u64::MAX, Default::default()),
             confirm: None,
             io: None,
             recovery_offer: None,

@@ -61,12 +61,12 @@ fn a_build_gives_the_saved_frozen_result_not_a_fresh_cook() {
     // Frozen, as the app does it: held, then the mountain raised, then saved with its result.
     p.graph.node_mut(t).unwrap().frozen = true;
     let engine = tir_cli::make_engine(true);
-    engine.sync_frozen(&p.graph);
+    let froze = tir_core::HoldEvent::Frozen(t, tir_core::HoldStep::Edit);
+    engine.sync_frozen_after(&p.graph, &[froze]);
     set_height(&mut p, m, 2500.0);
     let target = CookTarget::square(res, p.meta.extent);
-    let results = engine
-        .held_results(&p.graph, t, &[target], &CancelToken::new(), None)
-        .unwrap();
+    let (results, failed) = engine.held_results(&p.graph, t, &[target], &CancelToken::new(), None);
+    assert!(failed.is_empty(), "{failed:?}");
     p.frozen.insert(t, results);
     p.save(&proj).unwrap();
 

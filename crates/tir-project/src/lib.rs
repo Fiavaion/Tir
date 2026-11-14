@@ -27,6 +27,8 @@ use tir_core::{
 pub use tir_core::{Materials, Promoted, Section};
 
 pub mod frozen;
+/// Frozen nodes' saved results, per node (see [`Project::frozen`]).
+pub type FrozenResults = BTreeMap<NodeId, Vec<tir_core::FrozenResult>>;
 pub mod starter;
 
 /// 2: a Height wired into a Mask input is clamped to 0..1, no longer scaled to its own range;
@@ -459,7 +461,7 @@ pub struct Project {
     /// Frozen nodes' saved results (`frozen/`), per node: what `load` read and `save` writes.
     /// A frozen node without an entry has its file removed by the next save. The app hands
     /// these to its engine when the project opens and fills them from it when saving.
-    pub frozen: BTreeMap<NodeId, Vec<tir_core::FrozenResult>>,
+    pub frozen: FrozenResults,
     /// Why a frozen node's saved result could not be used at load (it cooks again), in words.
     pub frozen_warnings: Vec<String>,
     /// Bookkeeping `load` hands to `save`; not for callers (build with `..Default::default()`).

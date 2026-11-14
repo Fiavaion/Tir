@@ -199,8 +199,10 @@ pub(crate) struct FrozenSave {
 }
 
 impl FrozenSave {
-    /// Each frozen node's results, cooked from what it holds where the engine does not have
-    /// them at hand; runs on the save worker. What could not be kept is said in `warnings`.
+    /// Each frozen node's results (see [`tir_core::Engine::held_results`]): the saved ones it
+    /// holds, untouched, and for a node frozen in this session its results cooked from what it
+    /// holds where the engine does not have them at hand; runs on the save worker. A size that
+    /// could not be made is left out, the node's other results kept, and said in `warnings`.
     fn results(
         &self,
         p: &Project,
@@ -208,42 +210,40 @@ impl FrozenSave {
     ) -> BTreeMap<NodeId, Vec<tir_core::FrozenResult>> {
         let mut out = BTreeMap::new();
         let frozen: Vec<&tir_core::Node> = p.graph.nodes.values().filter(|n| n.frozen).collect();
-        if frozen.is_empty() {
-            return out;
-        }
         let mut also = vec![self.preview];
-        let res = self.build.w;
-        match tir_cli::check_build_memory(&p.graph, &self.engine, res, false) {
-            Ok(()) => also.push(self.build),
-            Err(_) => warnings.push(format!(
-                "the frozen nodes' results were not kept at the build size ({res} × {res}): \
-                 this computer has not enough memory to make them now, so a build at that \
-                 size cooks them again"
-            )),
+        // Only a node frozen in this session may need its build-size result cooked now.
+        if frozen.iter().any(|n| self.engine.held_since_freeze(n.id)) {
+            let res = self.build.w;
+            match tir_cli::check_build_memory(&p.graph, &self.engine, res, false) {
+                Ok(()) => also.push(self.build),
+                Err(_) => warnings.push(format!(
+                    "the frozen nodes' results were not kept at the build size ({res} × {res}): \
+                     this computer has not enough memory to make them now, so a build at that \
+                     size cooks them again"
+                )),
+            }
         }
         let cancel = tir_core::CancelToken::new();
         for n in frozen {
             let dir = self.project_dir.as_deref();
-            match self
+            let (results, failed) = self
                 .engine
-                .held_results(&p.graph, n.id, &also, &cancel, dir)
-            {
-                Ok(r) if !r.is_empty() => {
-                    out.insert(n.id, r);
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    let label = self
-                        .engine
-                        .registry
-                        .schema(&n.type_id)
-                        .map_or(n.type_id.clone(), |s| s.label.clone());
-                    warnings.push(format!(
-                        "the result of frozen node {label} (node {}) was not kept ({e}), so it \
-                         cooks again when the project is next opened",
-                        n.id.0
-                    ));
-                }
+                .held_results(&p.graph, n.id, &also, &cancel, dir);
+            if !failed.is_empty() {
+                let label = self
+                    .engine
+                    .registry
+                    .schema(&n.type_id)
+                    .map_or(n.type_id.clone(), |s| s.label.clone());
+                warnings.push(format!(
+                    "the result of frozen node {label} (node {}) was not kept at {}, so a cook \
+                     at that size makes it again",
+                    n.id.0,
+                    failed.join("; ")
+                ));
+            }
+            if !results.is_empty() {
+                out.insert(n.id, results);
             }
         }
         out
@@ -1460,6 +1460,83 @@ mod tests {
         app.save(false);
         app.finish_io();
         assert!(recovery::copies(Some(&dir)).is_empty());
+    }
+
+    /// Node `n`'s first output at 32², as bits, after the app's own sync of the holds.
+    fn bits_at_32(app: &mut TirApp, n: tir_core::NodeId) -> Vec<u32> {
+        app.request_cook();
+        let t = tir_core::CookTarget::square(32, app.core.project.meta.extent);
+        let tok = tir_core::CancelToken::new();
+        let (v, _) = app
+            .engine
+            .cook(app.core.graph(), n, &t, &tok, None)
+            .unwrap();
+        v[0].field()
+            .unwrap()
+            .data
+            .iter()
+            .map(|x| x.to_bits())
+            .collect()
+    }
+
+    #[test]
+    fn a_recovered_project_keeps_its_saved_frozen_result() {
+        use tir_core::{Action, ParamValue, PinRef, Wire};
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("frozen.tir");
+        app.preview_res = 64;
+        app.core.project.meta.build_res = 48;
+        let m = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let t = app.core.add_node("terrace", [400.0, 0.0]).unwrap();
+        app.core.apply(Action::Connect {
+            wire: Wire {
+                from: PinRef { node: m, pin: 0 },
+                to: PinRef { node: t, pin: 0 },
+            },
+        });
+        app.core.apply(Action::SetFrozen {
+            node: t,
+            old: false,
+            new: true,
+        });
+        let held = bits_at_32(&mut app, t);
+        app.core.set_param(m, "height", ParamValue::Float(3000.0));
+        app.start_save(dir.clone(), Then::Nothing);
+        app.finish_io();
+        let file = dir.join("frozen").join(format!("{}.bin", t.0));
+        let stored = std::fs::read(&file).unwrap();
+
+        // Reopened, edited upstream, then a crash: the copy has the edit but no results.
+        app.replace_project(Replace::Path(dir.clone()));
+        app.finish_io();
+        let mut edited = app.core.project.clone();
+        edited
+            .graph
+            .node_mut(m)
+            .unwrap()
+            .params
+            .insert("height".into(), ParamValue::Float(800.0));
+        crash_copy(
+            &recovery::Session::crashed(),
+            &edited,
+            Some(&dir),
+            "crashed",
+        );
+        app.replace_project(Replace::Path(dir.clone()));
+        app.finish_io();
+        assert!(app.recovery_offer.is_some(), "offered");
+        app.recover();
+        assert_eq!(app.core.project.meta.description, "crashed");
+        assert_eq!(bits_at_32(&mut app, t), held, "the saved frozen result");
+        // Saved, a different preview size too: the stored result is kept as it was, and no
+        // size cooked from the project as opened is added to it.
+        app.preview_res = 80;
+        app.save(false);
+        app.finish_io();
+        assert!(std::fs::read(&file).unwrap() == stored);
     }
 
     #[test]

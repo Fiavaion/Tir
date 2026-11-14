@@ -256,19 +256,11 @@ fn to_write<'a>(
     })
 }
 
-/// True when the file at `path` already holds exactly `bytes` (same length and check).
+/// True when the file at `path` already holds exactly `bytes`, compared in full: a file damaged
+/// anywhere is written again. Reading it costs far less than writing and flushing it.
 fn unchanged(path: &Path, bytes: &[u8]) -> bool {
-    use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return false;
-    };
-    if f.metadata().map(|m| m.len()).ok() != Some(bytes.len() as u64) {
-        return false;
-    }
-    let mut tail = [0u8; 8];
-    f.seek(SeekFrom::End(-8)).is_ok()
-        && f.read_exact(&mut tail).is_ok()
-        && tail == bytes[bytes.len() - 8..]
+    std::fs::metadata(path).is_ok_and(|m| m.len() == bytes.len() as u64)
+        && std::fs::read(path).is_ok_and(|old| old == bytes)
 }
 
 /// Write each frozen node's results into `dir/frozen/`, each file atomically; a file that
@@ -575,5 +567,12 @@ mod tests {
             std::fs::metadata(&path).unwrap().modified().unwrap(),
             before
         );
+        // Damaged in the middle (its length and check at the end as before): written again.
+        let good = std::fs::read(&path).unwrap();
+        let mut bad = good.clone();
+        bad[good.len() / 2] ^= 1;
+        std::fs::write(&path, &bad).unwrap();
+        q.save(dir.path()).unwrap();
+        assert!(std::fs::read(&path).unwrap() == good);
     }
 }
