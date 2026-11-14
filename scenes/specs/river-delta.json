@@ -99,9 +99,9 @@
    "delta",
    {
     "lobe": 2800,
-    "spacing": 600,
+    "spacing": 400,
     "sea_level": 3,
-    "split_angle": 45,
+    "split_angle": 50, "seed": 5,
     "width": 180,
     "depth": 5,
     "top": 2.5,
