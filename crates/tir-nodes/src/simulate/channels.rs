@@ -96,11 +96,14 @@ pub fn braided(src: &Field, guide: Option<&Guide>, p: &BraidParams) -> BraidResu
     let mut water = vec![NO_WATER; n];
     let mut gravel = vec![0.0f32; n];
     let mut axes = vec![];
-    let bw = p.width.max(4.0 * mpp);
-    let a0 = p.min_area_m2.max(mpp * mpp);
+    // The plan (the rivers, their valley lines and the channel lines) is laid out on the planning
+    // grid and in world metres, so it is the same at every map size.
+    let pm = plan_cell_m(src);
+    let bw = p.width.max(4.0 * pm);
+    let a0 = p.min_area_m2.max(pm * pm);
     let (stems, filled) = trunks(src, a0, guide);
     for (raw, _) in stems.into_iter().take(2) {
-        let step = mpp.min(bw / 8.0).max(0.5);
+        let step = pm.min(bw / 8.0).max(0.5);
         let v = valley(&filled, &raw, step, 0.5 * bw);
         let np = v.pts.len();
         if np < 3 || v.arc[np - 1] < bw {
@@ -132,18 +135,30 @@ pub fn braided(src: &Field, guide: Option<&Guide>, p: &BraidParams) -> BraidResu
         }
         axes.push(v.pts.clone());
         // Channel lines: each swings across the floor with its own wavelength and phase, so
-        // they cross and part again; all fall with the floor.
+        // they cross and part again; all fall with the floor. Their swings are measured from
+        // the river's mouth (where a river starts moves with every small change upstream, where
+        // it ends does not) and belong to the channel's number and the mouth's place.
         let k_n = p.channels.max(1);
+        let (mouth, total) = (v.pts[np - 1], v.arc[np - 1]);
         let lines: Vec<Vec<P2>> = (0..k_n)
             .map(|k| {
                 let salt = 10 + k;
-                let lam = bw * (2.5 + 3.0 * hash_at(p.seed, salt, v.pts[0]));
-                let ph = TAU * hash_at(p.seed, salt + 50, v.pts[0]);
+                let lam = bw
+                    * (2.5 + 3.0 * draw(p.seed, salt, k))
+                    * (1.0 + 0.15 * fbm(p.seed, salt, mouth, 4.0 * bw));
+                let ph =
+                    TAU * (draw(p.seed, salt + 50, k) + fbm(p.seed, salt + 50, mouth, 4.0 * bw));
                 (0..np)
                     .map(|j| {
-                        let s = v.arc[j];
+                        let s = total - v.arc[j];
                         let wob = 0.8 * fbm(p.seed, salt + 100, v.pts[j], 1.5 * bw);
-                        let off = 0.42 * bw * act[j] * ((TAU * s / lam + ph + wob).sin() * 0.9);
+                        // They gather into one at the mouth, so their water runs on off the
+                        // map down the channel along the axis.
+                        let off = 0.42
+                            * bw
+                            * act[j]
+                            * smoothstep(0.0, bw, s)
+                            * ((TAU * s / lam + ph + wob).sin() * 0.9);
                         [
                             v.pts[j][0] + v.nrm[j][0] * off,
                             v.pts[j][1] + v.nrm[j][1] * off,
@@ -384,6 +399,16 @@ struct Branch {
     width: f32,
     level: u32,
     splay: u8,
+    /// Its place in the tree (from its parent's and which child it is): its random draws
+    /// belong to it, so a delta whose apex moves a little moves whole instead of reshuffling.
+    id: u32,
+}
+
+impl Branch {
+    /// The id of this branch's child number `k`.
+    fn child(&self, k: u32) -> u32 {
+        tir_core::hash::hash_u32(self.id.wrapping_mul(0x2c1b_3c6d) ^ k.wrapping_add(0x9e37))
+    }
 }
 
 fn rot(d: P2, a: f32) -> P2 {
@@ -441,15 +466,19 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         apex: None,
     };
     let sea = p.sea_level;
-    let r_lobe = p.lobe.max(4.0 * mpp);
-    let a0 = p.min_area_m2.max(mpp * mpp);
-    let (stems, _) = trunks(src, a0, None);
-    let open = open_sea(src, sea);
+    // The plan (the river, its mouth and the channel tree) is laid out on the planning grid and
+    // in world metres, so it is the same at every map size; only drawing it uses this grid.
+    let plan = plan_grid(src);
+    let pm = plan.cell_m();
+    let r_lobe = p.lobe.max(4.0 * pm);
+    let a0 = p.min_area_m2.max(pm * pm);
+    let (stems, _) = trunks(&plan, a0, None);
+    let open = open_sea(&plan, sea);
     // The biggest river that reaches the open sea: its mouth is its first cell there.
     let Some((cells, mouth)) = stems.iter().find_map(|(line, _)| {
         let k = line
             .iter()
-            .position(|&q| cell_at(src, q).is_some_and(|c| open[c]))?;
+            .position(|&q| cell_at(&plan, q).is_some_and(|c| open[c]))?;
         Some((line, k))
     }) else {
         return out;
@@ -488,6 +517,7 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         width: p.width,
         level: 0,
         splay: 0,
+        id: 1,
     }];
     let reach = |q: P2| dist(q, apex);
     // The front's distance from the apex in the direction of `q`: it bulges out and in along
@@ -518,23 +548,23 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
             // Run out a little past the front into the sea; here and there an outer branch
             // silts up and ends on the plain instead.
             let run = (1.08 * front_r(b.from) - reach(b.from)).max(3.0 * b.width);
-            if b.level >= 2 && hash_at(p.seed, 1260, b.from) < SILTED {
-                run * (0.35 + 0.35 * hash_at(p.seed, 1270, b.from))
+            if b.level >= 2 && draw(p.seed, 1260, b.id) < SILTED {
+                run * (0.35 + 0.35 * draw(p.seed, 1270, b.id))
             } else {
                 run
             }
         } else {
             b.len
         };
-        let bw = b.width.max(mpp);
+        let bw = b.width.max(pm);
         let steps = ((len / (0.5 * bw)).ceil() as usize).clamp(4, 600);
         let ds = len / steps as f32;
         let salt = b.level + 16 * b.splay as u32;
         // The heading swings either side of the branch's own (never doubling back) as a noise of
         // distance along it: bends several channel widths apart, small wiggles on top. The
         // noise is read along a track that starts at the branch's place, so each branch differs.
-        let bend = (5.0 * bw).min(0.4 * len).max(4.0 * mpp);
-        let wiggle = (1.5 * bw).max(3.0 * mpp);
+        let bend = (5.0 * bw).min(0.4 * len).max(4.0 * pm);
+        let wiggle = (1.5 * bw).max(3.0 * pm);
         let track = 1.0e-3 * (0.37 * b.from[0] + 0.61 * b.from[1]);
         // Long channels also drift in wide sweeps, so neighbours do not run side by side.
         let sweep = (0.3 * r_lobe).max(bend);
@@ -564,9 +594,9 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         }
         // Crevasse splays off the banks of the inner distributaries.
         if b.splay == 0 && !last && b.level >= 1 {
-            let count = (2.4 * hash_at(p.seed, 1200 + b.level, b.from)) as u32;
+            let count = (2.4 * draw(p.seed, 1200, b.id)) as u32;
             for j in 0..count {
-                let h = |s: u32| hash_at(p.seed, s + 10 * j + b.level, b.from);
+                let h = |s: u32| draw(p.seed, s + 10 * j, b.id);
                 let at = ((0.25 + 0.5 * h(1300)) * steps as f32) as usize;
                 let (a, z) = (line[at.saturating_sub(1)], line[(at + 1).min(steps)]);
                 let side = if h(1400) > 0.5 { 1.0 } else { -1.0 };
@@ -580,6 +610,7 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
                     width: 0.35 * b.width,
                     level: b.level + 1,
                     splay: 1,
+                    id: b.child(10 + j),
                 });
             }
         }
@@ -589,10 +620,10 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         if last || b.splay == 2 {
             continue;
         }
-        let jit = |s: u32| 1.0 + 0.35 * (2.0 * hash_at(p.seed, s, pos) - 1.0);
+        let jit = |s: u32| 1.0 + 0.35 * (2.0 * draw(p.seed, s, b.id) - 1.0);
         if b.splay == 1 {
             // A splay frays into two or three small fingers and ends on the plain.
-            let fingers = 2 + u32::from(hash_at(p.seed, 1700, pos) > 0.5);
+            let fingers = 2 + u32::from(draw(p.seed, 1700, b.id) > 0.5);
             for k in 0..fingers {
                 let spread = (k as f32 - 0.5 * (fingers - 1) as f32) * 0.6 * jit(1800 + k);
                 todo.push(Branch {
@@ -602,6 +633,7 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
                     width: b.width * 0.6,
                     level: b.level,
                     splay: 2,
+                    id: b.child(20 + k),
                 });
             }
             continue;
@@ -614,26 +646,24 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
             b.dir[1] * (1.0 - FAN_PULL) + out[1] * FAN_PULL,
         ]);
         // Now and then a branch runs on unsplit.
-        let split = b.level == 0 || hash_at(p.seed, 400 + b.level, pos) > 0.15;
+        let split = b.level == 0 || draw(p.seed, 400, b.id) > 0.15;
         if split {
             // Share of the water the left branch takes: often uneven, one branch the main
             // course and the other a smaller side channel.
-            let share = 0.22 + 0.56 * hash_at(p.seed, 450 + b.level, pos);
-            for (sd, s, sh) in [(1.0f32, 500u32, share), (-1.0, 600, 1.0 - share)] {
+            let share = 0.22 + 0.56 * draw(p.seed, 450, b.id);
+            for (k, sd, s, sh) in [(1u32, 1.0f32, 500u32, share), (2, -1.0, 600, 1.0 - share)] {
                 todo.push(Branch {
                     from: pos,
                     dir: bounded(rot(
                         base,
-                        sd * half
-                            * 0.9f32.powi(b.level as i32)
-                            * (2.0 * (1.0 - sh))
-                            * jit(s + b.level),
+                        sd * half * 0.9f32.powi(b.level as i32) * (2.0 * (1.0 - sh)) * jit(s),
                     )),
                     // Irregular runs before the next split.
-                    len: b.len * (0.45 + 0.6 * hash_at(p.seed, s + 7 + b.level, pos)),
+                    len: b.len * (0.45 + 0.6 * draw(p.seed, s + 7, b.id)),
                     width: b.width * 0.72 * (2.0 * sh).sqrt(),
                     level: b.level + 1,
                     splay: 0,
+                    id: b.child(k),
                 });
             }
         } else {
@@ -644,6 +674,7 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
                 width: b.width * 0.9,
                 level: b.level + 1,
                 splay: 0,
+                id: b.child(3),
             });
         }
     }
@@ -728,7 +759,7 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
             // Bars and islands in the wider channels: sand and mud the river left mid-stream,
             // the higher ones grown over, always with water on both sides. They are drawn out
             // along the channel: noise read along and across it.
-            let bar = if wd >= 5.0 * mpp {
+            let bar = if wd >= 5.0 * pm {
                 let seg = which[c] as usize;
                 let s = near.t[c] * seg_ds[seg];
                 let x = near.side[c] * d;
@@ -1078,6 +1109,57 @@ mod tests {
             })
             .count();
         assert!(isles > 0, "no islands in the channels");
+    }
+
+    /// The same coast at two map sizes builds the same delta: its channels, reduced to the
+    /// coarser grid, agree to within a cell (rasterising a channel a few cells wide differs by
+    /// up to a cell at its banks; a moved channel does not come near), and the channel lines lie
+    /// within two coarse cells of each other.
+    #[test]
+    fn a_delta_lands_in_the_same_place_at_every_map_size() {
+        let (lo, hi) = (
+            delta(&coast(512), &dparams()),
+            delta(&coast(1024), &dparams()),
+        );
+        let mask =
+            |d: &DeltaResult| agree::reduce(&d.channels, 512, 512, |c| d.channels.data[c] > 0.0);
+        let m = agree::overlap(&mask(&lo), &mask(&hi), 512, 1);
+        let lines = |d: &DeltaResult| {
+            d.segments
+                .iter()
+                .map(|(l, _)| l.clone())
+                .collect::<Vec<_>>()
+        };
+        let cell = 10000.0 / 512.0;
+        let l = agree::lines_within(&lines(&lo), &lines(&hi), 2.0 * cell);
+        eprintln!("delta 512 vs 1024: channel overlap {m:.3}, lines within 2 cells {l:.3}");
+        assert!(m > 0.8 && l > 0.9, "channel overlap {m:.3}, lines {l:.3}");
+    }
+
+    /// As for the delta: the braided floor and its wet channels at two map sizes agree.
+    #[test]
+    fn a_braided_river_lands_in_the_same_place_at_every_map_size() {
+        let (fl, fh) = (valley_floor(512), valley_floor(1024));
+        let (lo, hi) = (
+            braided(&fl, None, &bparams()),
+            braided(&fh, None, &bparams()),
+        );
+        let wet = |r: &BraidResult| {
+            agree::reduce(&r.water, 512, 512, |c| r.water.data[c] > r.height.data[c])
+        };
+        let gravel =
+            |r: &BraidResult| agree::reduce(&r.gravel, 512, 512, |c| r.gravel.data[c] > 0.5);
+        let m = agree::overlap(&wet(&lo), &wet(&hi), 512, 1);
+        let g = agree::overlap(&gravel(&lo), &gravel(&hi), 512, 1);
+        let cell = 10000.0 / 512.0;
+        let l = agree::lines_within(&lo.axes, &hi.axes, 2.0 * cell);
+        eprintln!(
+            "braided 512 vs 1024: wet overlap {m:.3}, gravel {g:.3}, axes within 2 cells {l:.3}"
+        );
+        assert!(
+            m > 0.8 && g > 0.8 && l > 0.9,
+            "wet {m:.3}, gravel {g:.3}, axes {l:.3}"
+        );
     }
 
     fn valley_floor(res: u32) -> Field {

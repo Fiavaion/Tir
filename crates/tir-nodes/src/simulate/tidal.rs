@@ -64,13 +64,36 @@ struct Node {
     tips: u32,
 }
 
+/// The tide on a grid: open water at low tide, the intertidal zone (all the land the high tide,
+/// and a little more, reaches from it, without the low-tide water) and each cell's distance to
+/// the low-tide water (metres).
+struct Tide {
+    low: Vec<bool>,
+    zone: Vec<bool>,
+    shore: Vec<f32>,
+}
+
+fn tide(f: &Field, sea: f32, range: f32) -> Tide {
+    let low = open_sea(f, sea - 0.5 * range);
+    let reach = open_sea(f, sea + 0.75 * range);
+    let zone = (0..low.len()).map(|i| reach[i] && !low[i]).collect();
+    let (dist_cells, _) = nearest_to(&low, f.w as usize, f.h as usize);
+    let mpp = f.cell_m();
+    let shore = dist_cells.iter().map(|d| d * mpp).collect();
+    Tide { low, zone, shore }
+}
+
 pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
     let mpp = src.cell_m();
     let sea = p.sea_level;
     let range = p.range.max(0.1);
-    let spacing = (1000.0 / p.density.max(0.1)).max(2.0 * mpp);
+    // The creek network is planned on the planning grid and in world metres, so it is the same
+    // at every map size; only drawing it (and shading the platform) uses this grid.
+    let plan = plan_grid(src);
+    let pm = plan.cell_m();
+    let spacing = (1000.0 / p.density.max(0.1)).max(2.0 * pm);
     let mut out = TidalResult {
         height: src.clone(),
         creeks: Field::new(src.w, src.h, src.extent),
@@ -79,17 +102,20 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
         segments: vec![],
         mouths: 0,
     };
-    // Open water at low tide, and all the land the high tide (and a little more) reaches from
-    // it: the intertidal zone is the second without the first.
-    let low = open_sea(src, sea - 0.5 * range);
-    if !low.iter().any(|&b| b) {
+    let ct = tide(src, sea, range);
+    let planned;
+    let pt = match &plan {
+        std::borrow::Cow::Owned(g) => {
+            planned = tide(g, sea, range);
+            &planned
+        }
+        std::borrow::Cow::Borrowed(_) => &ct,
+    };
+    if !ct.low.iter().any(|&b| b) || !pt.low.iter().any(|&b| b) {
         return out;
     }
-    let reach = open_sea(src, sea + 0.75 * range);
-    let zone: Vec<bool> = (0..n).map(|i| reach[i] && !low[i]).collect();
-    let (dist_cells, _) = nearest_to(&low, w, hh);
-    let shore: Vec<f32> = dist_cells.iter().map(|d| d * mpp).collect();
-    let mud_w = (1.5 * spacing).max(2.0 * mpp);
+    let (zone, shore) = (&ct.zone, &ct.shore);
+    let mud_w = (1.5 * spacing).max(2.0 * pm);
     // Platform and mudflats.
     let mut height = src.data.clone();
     let mut marsh = vec![0.0f32; n];
@@ -128,9 +154,9 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
                 (gx as f32 + tir_core::hash::hash2(gx, gy, p.seed ^ 0x6174)) * grid,
                 (gy as f32 + tir_core::hash::hash2(gx, gy, p.seed ^ 0x7472)) * grid,
             ];
-            if let Some(c) = cell_at(src, q)
-                && zone[c]
-                && shore[c] > 0.9 * mud_w
+            if let Some(c) = cell_at(&plan, q)
+                && pt.zone[c]
+                && pt.shore[c] > 0.9 * mud_w
             {
                 attract.push(q);
             }
@@ -140,11 +166,11 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
     // Roots: a point on the platform edge every spacing or so (greedy, in a fixed order).
     let rgrid = 1.2 * spacing;
     let mut roots: Vec<P2> = vec![];
-    for c in 0..n {
-        if !zone[c] || (shore[c] - mud_w).abs() > 0.75 * mpp.max(0.1 * mud_w) {
+    for c in 0..plan.data.len() {
+        if !pt.zone[c] || (pt.shore[c] - mud_w).abs() > 0.75 * pm.max(0.1 * mud_w) {
             continue;
         }
-        let q = cell_world(src, c);
+        let q = cell_world(&plan, c);
         if roots.iter().all(|r| dist(*r, q) >= rgrid) {
             roots.push(q);
         }
@@ -156,7 +182,7 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
             tips: 0,
         });
     }
-    let step = (0.22 * spacing).max(0.7 * mpp);
+    let step = (0.22 * spacing).max(0.7 * pm);
     let influence = 2.5 * spacing;
     let kill = 0.45 * spacing;
     let cell = influence;
@@ -210,7 +236,7 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
             let d = [v[0] / l + 0.9 * wig[0], v[1] / l + 0.9 * wig[1]];
             let dl = d[0].hypot(d[1]).max(1e-6);
             let q = [pos[0] + d[0] / dl * step, pos[1] + d[1] / dl * step];
-            if cell_at(src, q).is_none_or(|c| !zone[c]) {
+            if cell_at(&plan, q).is_none_or(|c| !pt.zone[c]) {
                 continue;
             }
             grown.push((q, i));
@@ -265,31 +291,32 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
             continue;
         }
         out.mouths += 1;
-        // Down the mudflat to the nearest low-tide water.
+        // Down the mudflat to the nearest low-tide water (on the planning grid).
+        let (pw, ph) = (plan.w as i64, plan.h as i64);
         let mut q = nd.pos;
         for _ in 0..200 {
-            let Some(c) = cell_at(src, q) else { break };
-            if low[c] {
+            let Some(c) = cell_at(&plan, q) else { break };
+            if pt.low[c] {
                 break;
             }
-            let (x, y) = ((c % w) as i64, (c / w) as i64);
-            let mut best = (shore[c], c);
+            let (x, y) = (c as i64 % pw, c as i64 / pw);
+            let mut best = (pt.shore[c], c);
             for dy in -1..=1 {
                 for dx in -1..=1 {
                     let (nx, ny) = (x + dx, y + dy);
-                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= hh as i64 {
+                    if nx < 0 || ny < 0 || nx >= pw || ny >= ph {
                         continue;
                     }
-                    let j = ny as usize * w + nx as usize;
-                    if shore[j] < best.0 {
-                        best = (shore[j], j);
+                    let j = (ny * pw + nx) as usize;
+                    if pt.shore[j] < best.0 {
+                        best = (pt.shore[j], j);
                     }
                 }
             }
             if best.1 == c {
                 break;
             }
-            let nq = cell_world(src, best.1);
+            let nq = cell_world(&plan, best.1);
             out.segments.push((q, nq, width_of(nd.tips)));
             q = nq;
         }
@@ -432,6 +459,29 @@ mod tests {
             density: 6.0,
             seed: 4,
         }
+    }
+
+    /// The same coast at two map sizes grows the same creeks: the creek mask, reduced to the
+    /// coarser grid, agrees to within a coarse cell, and the creek lines lie within two coarse
+    /// cells of each other.
+    #[test]
+    fn creeks_land_in_the_same_place_at_every_map_size() {
+        let (lo, hi) = (
+            tidal_creeks(&coast(512), &params()),
+            tidal_creeks(&coast(1024), &params()),
+        );
+        let mask = |r: &TidalResult| agree::reduce(&r.creeks, 512, 512, |c| r.creeks.data[c] > 0.0);
+        let m = agree::overlap(&mask(&lo), &mask(&hi), 512, 1);
+        let lines = |r: &TidalResult| {
+            r.segments
+                .iter()
+                .map(|s| vec![s.0, s.1])
+                .collect::<Vec<_>>()
+        };
+        let cell = 6000.0 / 512.0;
+        let l = agree::lines_within(&lines(&lo), &lines(&hi), 2.0 * cell);
+        eprintln!("tidal 512 vs 1024: creek overlap {m:.3}, lines within 2 cells {l:.3}");
+        assert!(m > 0.8 && l > 0.9, "creek overlap {m:.3}, lines {l:.3}");
     }
 
     #[test]
