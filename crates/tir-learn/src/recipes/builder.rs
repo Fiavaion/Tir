@@ -5,6 +5,12 @@ use crate::lesson::{Check, Lesson, Solution, Step, StepKind};
 use tir_core::{Action, Extent, Node, NodeId, ParamValue, PinRef, Unit, Wire};
 use tir_project::{Project, Promoted};
 
+/// Canvas points from one node to the next in a row. A node is up to about 260 wide, so 320
+/// (what Scenes and the app's Auto-arrange use) leaves room for the wires; at 240 nodes touched.
+const COLUMN: f32 = 320.0;
+/// Canvas points from one row to the next.
+const ROW: f32 = 220.0;
+
 pub(super) struct Builder {
     pub(super) project: Project,
     pub(super) cursor: [f32; 2],
@@ -83,7 +89,7 @@ impl Builder {
             locked: false,
             frozen: false,
         };
-        self.cursor[0] += 240.0;
+        self.cursor[0] += COLUMN;
         self.apply(Action::AddNode { node }, caption);
         id
     }
@@ -95,8 +101,8 @@ impl Builder {
         params: &[(&str, ParamValue)],
         caption: &str,
     ) -> NodeId {
-        self.cursor[1] += 220.0;
-        self.cursor[0] -= 240.0;
+        self.cursor[1] += ROW;
+        self.cursor[0] -= COLUMN;
         self.add(type_id, params, caption)
     }
 

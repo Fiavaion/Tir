@@ -162,6 +162,29 @@ mod tests {
     }
 
     #[test]
+    fn no_two_nodes_of_a_recipe_touch() {
+        // A node is up to about 260 wide and 200 tall.
+        for r in all_recipes() {
+            let (p, _) = recipe_in_memory(r.slug).unwrap();
+            let nodes: Vec<_> = p.graph.nodes.values().collect();
+            for (i, a) in nodes.iter().enumerate() {
+                for b in &nodes[i + 1..] {
+                    let (dx, dy) = ((a.pos[0] - b.pos[0]).abs(), (a.pos[1] - b.pos[1]).abs());
+                    assert!(
+                        dx >= 300.0 || dy >= 200.0,
+                        "{}: {} at {:?} and {} at {:?}",
+                        r.slug,
+                        a.type_id,
+                        a.pos,
+                        b.type_id,
+                        b.pos
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_recipe_builds_replays_cooks_and_passes_lesson_check() {
         let reg = tir_nodes::shared_registry();
         let engine = Engine::new(reg.clone());
