@@ -422,7 +422,7 @@ fn a_save_waits_for_a_running_autosave() {
         std::thread::sleep(Duration::from_millis(300));
         write(copy, Some(&d), &m, 1)
     });
-    crate::project_io::save_job(p, dir.clone(), None, Some(slow), &me, None).unwrap();
+    crate::project_io::save_job(p, dir.clone(), None, Some(slow), &me, None, None).unwrap();
     assert!(
         copies(Some(&dir)).is_empty(),
         "the copy before the save is removed"
@@ -441,7 +441,7 @@ fn an_untitled_save_never_removes_another_sessions_copies() {
     write(described(&p, "other window"), None, &live, 1).unwrap();
     write(described(&p, "mine, later"), None, &me, 2).unwrap();
     let dir = tmp.path().join("named.tir");
-    crate::project_io::save_job(p, dir.clone(), None, None, &me, None).unwrap();
+    crate::project_io::save_job(p, dir.clone(), None, None, &me, None, None).unwrap();
     assert!(
         of(None, &me).is_empty(),
         "the session's own untitled copies go"

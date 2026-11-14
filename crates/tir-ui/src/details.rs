@@ -361,7 +361,7 @@ fn header(app: &mut TirApp, ui: &mut Ui, s: &Shown, schema: &NodeSchema) {
         }
         if actions::offers_freeze(app.core.mode, s.frozen) {
             let text = if s.frozen { "Unfreeze" } else { "Freeze" };
-            let tip = "Freeze: keep this node's result as it is now, whatever changes upstream";
+            let tip = "Freeze: keep this node's result as it is now, whatever changes upstream. The result is saved with the project.";
             if flag_toggle(ui, s.frozen, editing, text, "Freeze", tip) {
                 cmd = Some(Command::ToggleFreeze(s.id));
             }

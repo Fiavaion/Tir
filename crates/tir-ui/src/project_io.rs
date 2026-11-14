@@ -8,7 +8,10 @@
 use crate::jobs::{self, Job, Poll};
 use crate::notices::Level;
 use crate::{Core, Mode, TirApp, learn, presets, recent, recovery, tir_home};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tir_core::{CookTarget, NodeId};
 use tir_project::Project;
 
 /// The notice keys for saving and opening.
@@ -144,13 +147,17 @@ pub(crate) fn save_job(
     autosave: Option<Job<anyhow::Result<PathBuf>>>,
     me: &recovery::Session,
     recovered: Option<recovery::Copy>,
+    frozen: Option<FrozenSave>,
 ) -> Result<Saved, String> {
     if let Some(a) = autosave {
         let _ = a.join();
     }
+    let mut warnings = vec![];
+    if let Some(f) = frozen {
+        snapshot.frozen = f.results(&snapshot, &mut warnings);
+    }
     let old = snapshot.dir.clone();
     snapshot.save(&dir).map_err(|e| format!("{e:#}"))?;
-    let mut warnings = vec![];
     if let Err(e) = presets::carry_files(old.as_deref(), &dir) {
         warnings.push(format!("the textures and assets were not copied ({e:#})"));
     }
@@ -179,6 +186,68 @@ pub(crate) fn save_job(
         keep: snapshot.keep,
         warnings,
     })
+}
+
+/// What a save needs to keep the frozen nodes' results with the project: the engine holding
+/// them, the sizes to keep besides the ones they were last shown at (the preview and build
+/// sizes), and the folder their cooks read files from.
+pub(crate) struct FrozenSave {
+    pub(crate) engine: Arc<tir_core::Engine>,
+    pub(crate) preview: CookTarget,
+    pub(crate) build: CookTarget,
+    pub(crate) project_dir: Option<PathBuf>,
+}
+
+impl FrozenSave {
+    /// Each frozen node's results, cooked from what it holds where the engine does not have
+    /// them at hand; runs on the save worker. What could not be kept is said in `warnings`.
+    fn results(
+        &self,
+        p: &Project,
+        warnings: &mut Vec<String>,
+    ) -> BTreeMap<NodeId, Vec<tir_core::FrozenResult>> {
+        let mut out = BTreeMap::new();
+        let frozen: Vec<&tir_core::Node> = p.graph.nodes.values().filter(|n| n.frozen).collect();
+        if frozen.is_empty() {
+            return out;
+        }
+        let mut also = vec![self.preview];
+        let res = self.build.w;
+        match tir_cli::check_build_memory(&p.graph, &self.engine, res, false) {
+            Ok(()) => also.push(self.build),
+            Err(_) => warnings.push(format!(
+                "the frozen nodes' results were not kept at the build size ({res} × {res}): \
+                 this computer has not enough memory to make them now, so a build at that \
+                 size cooks them again"
+            )),
+        }
+        let cancel = tir_core::CancelToken::new();
+        for n in frozen {
+            let dir = self.project_dir.as_deref();
+            match self
+                .engine
+                .held_results(&p.graph, n.id, &also, &cancel, dir)
+            {
+                Ok(r) if !r.is_empty() => {
+                    out.insert(n.id, r);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    let label = self
+                        .engine
+                        .registry
+                        .schema(&n.type_id)
+                        .map_or(n.type_id.clone(), |s| s.label.clone());
+                    warnings.push(format!(
+                        "the result of frozen node {label} (node {}) was not kept ({e}), so it \
+                         cooks again when the project is next opened",
+                        n.id.0
+                    ));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Read what `r` opens, with the unsaved work from elsewhere that session `me` offers for it;
@@ -293,14 +362,23 @@ impl TirApp {
                 .map(Box::new),
             Then::Nothing => None,
         };
+        // The engine's holds match the project being saved: its frozen nodes' results go too.
+        self.sync_holds();
         let snapshot = self.core.project.clone();
         let staging = self.presets.staging_dir(self.core.load_count);
+        let extent = snapshot.meta.extent;
+        let frozen = FrozenSave {
+            engine: self.engine.clone(),
+            preview: CookTarget::square(self.preview_res, extent),
+            build: CookTarget::square(snapshot.meta.build_res, extent),
+            project_dir: snapshot.dir.clone().or_else(|| staging.clone()),
+        };
         let autosave = self.autosave.take_running();
         let (me, recovered) = (self.session.clone(), self.recovered.clone());
         let d = dir.clone();
         self.io = Some(Io::Saving {
             job: Job::spawn("tir-save", move |_| {
-                save_job(snapshot, d, staging, autosave, &me, recovered)
+                save_job(snapshot, d, staging, autosave, &me, recovered, Some(frozen))
             }),
             dir,
             edits: self.core.begin_save(),
