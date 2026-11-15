@@ -370,17 +370,17 @@ fn curvature_finds_a_ridge_crest_and_a_valley_floor() {
 
 #[test]
 fn aspect_selects_slopes_facing_the_chosen_direction() {
-    // Rises to the east, so the ground faces west (180 degrees).
+    // Rises to the east, so the ground faces west (bearing 270).
     let h = hf(|x, _| x as f32 * 50.0);
     let west = out(
         "aspect",
         &[Some(h.clone())],
-        &[("direction", f(180.0)), ("softness", f(60.0))],
+        &[("bearing", f(270.0)), ("softness", f(60.0))],
     );
     let east = out(
         "aspect",
         &[Some(h)],
-        &[("direction", f(0.0)), ("softness", f(60.0))],
+        &[("bearing", f(90.0)), ("softness", f(60.0))],
     );
     assert!(west.get(16, 16) > 0.99 && east.get(16, 16) < 0.01);
 }

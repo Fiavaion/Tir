@@ -8,6 +8,14 @@ meaning only with a version bump, except an optional field that a reader which d
 Version 1 is the original format: no `version` field, no `landscape`. Version 2 manifests still carry every version 1
 field, so old readers keep working; a version 1 manifest (`version` absent, read as 0) is accepted by version 2 readers.
 
+## Frame
+
+Tír's x and y become Unreal's X and Y unmirrored and unturned: column `i` of `terrain.png` lies along +X, row `j`
+along +Y, so the image's top row (Tír's north edge, its −y) is the landscape's −Y edge. That is north as Unreal's
+Georeferencing plugin and GIS heightmaps lay it out in the engine's left-handed frame (east +X, north −Y). Unreal's
+Sun Position and SunSky actors take north as +X unless told otherwise, so their North Offset needs setting (a
+quarter turn) for the sun to agree with Tír's.
+
 ## Folder
 
 `<TIR_BRIDGE_DIR or Documents/Tir/Bridge>/<layer slug>/` (the slug keeps letters and digits, everything else becomes `-`).

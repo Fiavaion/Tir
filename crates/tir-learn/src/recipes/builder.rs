@@ -28,12 +28,12 @@ pub(super) fn e(s: &str) -> ParamValue {
 }
 
 impl Builder {
-    /// The light and camera the Recipe opens with (sun altitude and azimuth in degrees, haze
-    /// multiplier, camera pitch and yaw in degrees, distance as a multiple of the extent).
-    pub(super) fn view(&mut self, alt: f32, az: f32, haze: f32, pitch: f32, yaw: f32, dist: f32) {
+    /// The light and camera the Recipe opens with (sun altitude and compass bearing in degrees,
+    /// haze multiplier, camera pitch and yaw in degrees, distance as a multiple of the extent).
+    pub(super) fn view(&mut self, alt: f32, sun: f32, haze: f32, pitch: f32, yaw: f32, dist: f32) {
         self.project.meta.view = tir_project::ViewMeta {
             sun_altitude: Some(alt),
-            sun_azimuth: Some(az),
+            sun_bearing: Some(sun),
             haze: Some(haze),
             yaw: Some(yaw),
             pitch: Some(pitch),
@@ -228,8 +228,8 @@ pub(super) fn param_check(node: NodeId, param: &str, min: Option<f32>, max: Opti
 }
 
 /// The params of a Surface Colour node: its biome, and Snow and Sea switched on with their
-/// line or level in metres, or off when `None`. The midday sun is in the north, which is what
-/// the recipes were tuned with (shaded faces towards −y, the south side).
+/// line or level in metres, or off when `None`. The midday sun is in the south, which is what
+/// the recipes were tuned with (shaded faces facing north, the top of the map).
 pub(super) fn surface_params(
     biome: &str,
     snow_line: Option<f32>,
@@ -237,7 +237,7 @@ pub(super) fn surface_params(
 ) -> Vec<(&'static str, ParamValue)> {
     let mut p = vec![
         ("biome", ParamValue::Enum(biome.into())),
-        ("sun", ParamValue::Enum("north".into())),
+        ("midday_sun", ParamValue::Enum("south".into())),
     ];
     p.push(("snow", ParamValue::Bool(snow_line.is_some())));
     if let Some(line) = snow_line {

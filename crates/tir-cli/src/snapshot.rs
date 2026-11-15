@@ -17,7 +17,7 @@ pub struct SnapshotOptions {
     pub pitch: Option<f32>,
     pub distance: Option<f32>,
     pub sun_alt: Option<f32>,
-    pub sun_az: Option<f32>,
+    pub sun_bearing: Option<f32>,
     pub haze: Option<f32>,
     pub water: Option<f32>,
     pub no_colour: bool,
@@ -71,7 +71,7 @@ pub fn render_rgba(
     let pitch = o.pitch.or(view.pitch).unwrap_or(30.0);
     let distance = o.distance.or(view.distance).unwrap_or(1.1);
     let sun_alt = o.sun_alt.or(view.sun_altitude).unwrap_or(30.0);
-    let sun_az = o.sun_az.or(view.sun_azimuth).unwrap_or(300.0);
+    let sun_bearing = o.sun_bearing.or(view.sun_bearing).unwrap_or(150.0);
     let haze = o.haze.or(view.haze);
     let node = graph.result_node().context("no nodes")?;
     let target = CookTarget::square(o.res, meta.extent);
@@ -180,7 +180,7 @@ pub fn render_rgba(
     cam.distance = size * distance;
     let mut settings = tir_viewport::ViewSettings {
         sun_altitude_deg: sun_alt,
-        sun_azimuth_deg: sun_az,
+        sun_bearing_deg: sun_bearing,
         textured: !o.no_textures,
         ..Default::default()
     };

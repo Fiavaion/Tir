@@ -265,7 +265,7 @@ type = "surface_colour"
 pos = [1640.0, 320.0]
 
 [nodes.params]
-sun = "north"
+midday_sun = "south"
 biome = "volcanic"
 snow = false
 variation = 1.2

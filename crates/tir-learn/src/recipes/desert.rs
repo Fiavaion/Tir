@@ -5,7 +5,7 @@ use crate::lesson::{Lesson, Solution};
 use tir_core::{Action, Extent, ParamValue, PinRef, Unit, Wire};
 
 pub(super) fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(30.0, 300.0, 0.8, 20.0, 35.0, 0.85);
+    b.view(30.0, 150.0, 0.8, 20.0, 35.0, 0.85);
     let base = b.add(
         "fractal_noise",
         &[
@@ -268,14 +268,14 @@ pub(super) fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(16.0, 240.0, 0.7, 16.0, 30.0, 0.75);
+    b.view(16.0, 210.0, 0.7, 16.0, 30.0, 0.75);
     b.project.meta.extent = Extent::square(8000.0);
     let big = b.add(
         "dunes",
         &[
             ("wavelength", f(1500.0)),
             ("height", f(110.0)),
-            ("wind_bearing", f(120.0)),
+            ("direction", f(60.0)),
             ("wind_spread", f(30.0)),
             ("form", e("transverse")),
             ("seed", ParamValue::Int(2)),
@@ -288,7 +288,7 @@ pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
         &[
             ("wavelength", f(260.0)),
             ("height", f(7.0)),
-            ("wind_bearing", f(114.0)),
+            ("direction", f(66.0)),
             ("wind_spread", f(35.0)),
             ("form", e("transverse")),
             ("seed", ParamValue::Int(5)),
@@ -350,7 +350,7 @@ pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
     );
     b.promote(
         big,
-        "wind_bearing",
+        "direction",
         "Wind direction",
         0.0,
         360.0,
@@ -389,7 +389,7 @@ pub(super) fn sand_sea(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 pub(super) fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(34.0, 300.0, 0.8, 22.0, 35.0, 0.8);
+    b.view(34.0, 150.0, 0.8, 22.0, 35.0, 0.8);
     b.project.meta.extent = Extent::square(8000.0);
     let base = b.add(
         "fractal_noise",
@@ -585,7 +585,7 @@ pub(super) fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 pub(super) fn badlands(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(28.0, 290.0, 0.8, 20.0, 40.0, 0.8);
+    b.view(28.0, 160.0, 0.8, 20.0, 40.0, 0.8);
     let base = b.add(
         "fractal_noise",
         &[

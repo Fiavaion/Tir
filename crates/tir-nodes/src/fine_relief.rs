@@ -536,8 +536,8 @@ mod tests {
         (f(0), f(1))
     }
 
-    /// A hillside rising north (+y) at 25° from a flat floor (south of 400 m) to a flat top
-    /// (north of 1600 m): 4 m cells over 2 km.
+    /// A hillside rising south (+y) at 25° from a flat floor (north of 400 m) to a flat top
+    /// (south of 1600 m): 4 m cells over 2 km.
     fn hillside() -> Field {
         let e = Extent::square(2000.0);
         let rise = 25f32.to_radians().tan();

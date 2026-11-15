@@ -20,6 +20,6 @@ yaw = 25.0
 pitch = 24.0
 distance = 0.85
 sun_altitude = 16.0
-sun_azimuth = 280.0
+sun_bearing = 170.0
 haze = 0.3
 airless = true

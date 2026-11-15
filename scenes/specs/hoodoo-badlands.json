@@ -129,7 +129,7 @@
     "caprock": 3,
     "taper": 0.3,
     "fins": 0.5,
-    "direction": 0,
+    "fin_bearing": 180,
     "min_slope": 35,
     "seed": 7
    }
@@ -164,7 +164,7 @@
   "colour": [
    "surface_colour",
    {
-    "sun": "north",
+    "midday_sun": "south",
     "biome": "desert",
     "snow": false,
     "variation": 0.5,

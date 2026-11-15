@@ -76,11 +76,12 @@ fn hillshade_png(f: &Field, path: &std::path::Path) -> Result<()> {
         f.data[y.clamp(0, h as i64 - 1) as usize * w + x.clamp(0, w as i64 - 1) as usize]
     };
     let (az, alt) = (315f32.to_radians(), 35f32.to_radians());
-    let sun = [az.sin() * alt.cos(), az.cos() * alt.cos(), alt.sin()];
+    // A compass bearing: north is −y, the image's top row.
+    let sun = [az.sin() * alt.cos(), -az.cos() * alt.cos(), alt.sin()];
     let mut px = Vec::with_capacity(w * h);
     for row in 0..h {
-        // Row 0 of the image is the north edge (largest y).
-        let y = (h - 1 - row) as i64;
+        // Row 0 of the image is the north edge, field row 0.
+        let y = row as i64;
         for x in 0..w as i64 {
             let gx = (at(x + 1, y) - at(x - 1, y)) / (2.0 * mpp);
             let gy = (at(x, y + 1) - at(x, y - 1)) / (2.0 * mpp);

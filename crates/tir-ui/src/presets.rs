@@ -415,7 +415,7 @@ impl TirApp {
             pitch: Some(cam.pitch.to_degrees()),
             distance: Some(cam.distance / size),
             sun_alt: Some(s.sun_altitude_deg),
-            sun_az: Some(s.sun_azimuth_deg),
+            sun_bearing: Some(s.sun_bearing_deg),
             haze: Some(s.haze()),
             water: Some(s.water_level_m),
             no_colour: false,

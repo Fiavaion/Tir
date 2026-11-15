@@ -104,7 +104,7 @@
   "colour": [
    "surface_colour",
    {
-    "sun": "north",
+    "midday_sun": "south",
     "biome": "alpine",
     "snow": true,
     "snow_line": 2100,

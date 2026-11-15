@@ -279,9 +279,10 @@ enum Cmd {
         /// Sun height above the horizon in degrees (default: the project's view, else 30).
         #[arg(long)]
         sun_alt: Option<f32>,
-        /// Compass direction the sun shines from (default: the project's view, else 300).
+        /// Compass bearing the sun shines from, degrees clockwise from north at the top of the
+        /// map (default: the project's view, else 150).
         #[arg(long)]
-        sun_az: Option<f32>,
+        sun_bearing: Option<f32>,
         /// Haze: 0 clear, 1 default, 2 thick (default: the project's view, else 1).
         #[arg(long)]
         haze: Option<f32>,
@@ -329,7 +330,7 @@ fn main() -> Result<()> {
             pitch,
             distance,
             sun_alt,
-            sun_az,
+            sun_bearing,
             haze,
             water,
             no_colour,
@@ -355,7 +356,7 @@ fn main() -> Result<()> {
                 pitch,
                 distance,
                 sun_alt,
-                sun_az,
+                sun_bearing,
                 haze,
                 water,
                 no_colour,

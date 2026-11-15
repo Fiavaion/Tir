@@ -63,10 +63,10 @@ fn alternating_at(v: f32, soft: f32, hard: f32, variation: f32, seed: u32) -> (i
     (2 * ki + hard_here as i64, hard_here)
 }
 
-/// The bearing the layers dip towards, from north (+y). Projects saved before north was +y
-/// kept it under `tilt_direction`, measured from −y (its old default 0 is the new 180).
-const DIP: &str = "dip_bearing";
-const OLD_DIP: &str = "tilt_direction";
+/// The bearing the layers dip towards, clockwise from north (−y, the top of the map). Projects
+/// saved on 14 Nov 2026 kept it under `dip_bearing`, measured from +y.
+const DIP: &str = "tilt_direction";
+const OLD_DIP: &str = "dip_bearing";
 
 fn migrate_strata(old: &Params) -> Params {
     let mut p = old.clone();
@@ -136,11 +136,11 @@ node!(
     .param(ParamSchema::float(
         DIP,
         "Tilt direction",
-        "Compass bearing the layers dip towards, clockwise from north (0 north, 90 east, 180 south).",
+        "Compass bearing the layers dip towards, clockwise from north at the top of the map (0 north, 90 east, 180 south).",
         Unit::Degrees,
         0.0,
         360.0,
-        180.0
+        0.0
     ))
     .param(ParamSchema::float(
         "roughness",
@@ -180,10 +180,9 @@ node!(
         let variation = p_f32(p, "variation");
         let contrast = p_f32(p, "contrast");
         let tilt = p_f32(p, "tilt").to_radians().tan();
-        // A bearing from north (+y) turning east (+x), worked through the bearing it was saved
-        // as from −y so converted projects cook exactly as before: (sin b, cos b).
-        let old = tir_core::migrate::bearing_to_minus_y(p_f32(p, DIP), 360.0).to_radians();
-        let (dx, dy) = (old.sin(), -old.cos());
+        // A bearing from north (−y) turning east (+x): (sin b, −cos b).
+        let dir = p_f32(p, DIP).to_radians();
+        let (dx, dy) = (dir.sin(), -dir.cos());
         let rough = p_f32(p, "roughness") * thickness;
         let seed = p_seed(p, "seed");
         let alternate = p_str(p, "pattern") == PATTERNS[1];
@@ -695,7 +694,7 @@ mod tests {
         (p, ramp, out)
     }
 
-    /// Strata as it cooked on mvp/night-1: the dip a bearing `d` from −y.
+    /// Strata as it cooked before 14 Nov 2026: the dip a bearing `d` from −y.
     fn old_hardness(ramp: &Field, d: f32) -> Vec<f32> {
         let p = Strata.schema().default_params();
         let tilt = 8f32.to_radians().tan();
@@ -721,7 +720,9 @@ mod tests {
     }
 
     #[test]
-    fn projects_saved_with_the_old_tilt_direction_cook_the_same_and_convert_once() {
+    fn projects_saved_by_each_older_tir_cook_the_same_and_convert_once() {
+        // Before 14 Nov 2026 the dip was saved from −y under `tilt_direction` (as now); on
+        // 14 Nov from +y under `dip_bearing`.
         for d in [
             None,
             Some(0.0),
@@ -732,25 +733,33 @@ mod tests {
             Some(301.25),
             Some(359.0),
         ] {
-            let set: Vec<(&str, f32)> = d.map(|d| (OLD_DIP, d)).into_iter().collect();
-            let (p, ramp, out) = tilted(&set);
-            let once = Strata.schema().migrate_params(&p);
-            assert_eq!(Strata.schema().migrate_params(&once), once, "{d:?}");
-            assert!(!once.contains_key(OLD_DIP));
-            let got = &out[0].field().unwrap().data;
-            let want = old_hardness(&ramp, d.unwrap_or(0.0));
-            assert!(
-                got.iter()
-                    .zip(&want)
-                    .all(|(a, b)| a.to_bits() == b.to_bits()),
-                "{d:?} differs"
-            );
+            for (key, v) in [
+                (DIP, d),
+                (
+                    OLD_DIP,
+                    d.map(|d| tir_core::migrate::flip_bearing(d, 360.0)),
+                ),
+            ] {
+                let set: Vec<(&str, f32)> = v.map(|v| (key, v)).into_iter().collect();
+                let (p, ramp, out) = tilted(&set);
+                let once = Strata.schema().migrate_params(&p);
+                assert_eq!(Strata.schema().migrate_params(&once), once, "{d:?}");
+                assert!(!once.contains_key(OLD_DIP));
+                let got = &out[0].field().unwrap().data;
+                let want = old_hardness(&ramp, d.unwrap_or(0.0));
+                assert!(
+                    got.iter()
+                        .zip(&want)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "{key} {d:?} differs"
+                );
+            }
         }
         let r = Strata.schema().migrate_slider_for(OLD_DIP).unwrap();
         assert_eq!((r.param, r.range(0.0, 360.0)), (DIP, (0.0, 360.0)));
     }
 
-    /// Tilt direction is a bearing from north (+y, Aspect's north) turning east. Beds that dip
+    /// Tilt direction is a bearing from north (−y, the top of the map) turning east. Beds that dip
     /// towards a bearing lie lower in that direction, so level ground there cuts the beds that
     /// lie higher in the pile: the same beds as level beds under ground rising that way.
     #[test]
@@ -779,7 +788,7 @@ mod tests {
         let c = 1000.0 + tir_core::Extent::square(2000.0).origin_m[1];
         let rise = 10f32.to_radians().tan();
         let level = |_: [f32; 2]| 0.0;
-        let north_up = |pw: [f32; 2]| rise * (pw[1] - c);
+        let north_up = |pw: [f32; 2]| rise * (c - pw[1]);
         let east_up = |pw: [f32; 2]| rise * (pw[0] - c);
         // Rounding in the turned plane may move a boundary across the odd cell.
         let differ = |a: &[f32], b: &[f32]| a.iter().zip(b).filter(|(x, y)| x != y).count();

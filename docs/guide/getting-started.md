@@ -91,7 +91,7 @@ The viewport shows your terrain.
 - **Colour, Shade, Slope, Mask:** Colour is the normal look. Shade is a grey light-and-shadow view. Slope colours steep ground. Mask shows a mask in black and white.
 - **Water 0 m:** adds a flat water level at 0 m. Rivers and Sea nodes draw their own water.
 
-The **View** menu has more: sun direction and height, haze, shadows, ambient occlusion, contour lines and height exaggeration. **Preview resolution** sets the quality of the preview (256², 512², 1024² or 2048²). Tír shows a quick 256² version first, then refines it. The status bar says "refining…" while it works.
+The **View** menu has more: sun direction (a compass bearing: 0 is north, the top of the map; 90 east; 180 south) and height, haze, shadows, ambient occlusion, contour lines and height exaggeration. **Preview resolution** sets the quality of the preview (256², 512², 1024² or 2048²). Tír shows a quick 256² version first, then refines it. The status bar says "refining…" while it works.
 
 **Remember light & camera** stores the current sun and camera in the project.
 
@@ -131,7 +131,7 @@ Steps:
 
 1. Put the file **inside your project folder** (the `.tir` folder). Tír will not read files outside it.
 2. Add a `dem_in` node and type the file name in its `path`, for example `N10E010.hgt`.
-3. Heights are in metres. Tír fills gaps in the data and puts north at the top.
+3. Heights are in metres. Tír fills gaps in the data and puts north at the top of the map, as an exported heightmap has it and as Unreal places it.
 4. The log line shows the true size of the area. Set the project extent to match, or the land is stretched.
 
 ## 10. Build and export

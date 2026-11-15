@@ -400,6 +400,20 @@ mod tests {
         assert!(a > b, "{a} {b}");
     }
 
+    /// The top view draws the map north up, as an exported heightmap and Unreal lay it out:
+    /// field row 0 (world −z, north) at the top of the screen, east (+x) on the right.
+    #[test]
+    fn the_top_down_view_puts_north_at_the_top_and_east_on_the_right() {
+        let mut c = Camera::for_terrain(4000.0, 0.0);
+        c.two_d = true;
+        let f = c.frame(1.0, SceneBounds::new(0.0, 10.0));
+        let at = |x: f32, z: f32| f.project(Vec3::new(x, 0.0, z)).unwrap();
+        let (north, south) = (at(2000.0, 100.0), at(2000.0, 3900.0));
+        assert!(north[1] > 0.5 && south[1] < -0.5, "{north:?} {south:?}");
+        let (west, east) = (at(100.0, 2000.0), at(3900.0, 2000.0));
+        assert!(east[0] > 0.5 && west[0] < -0.5, "{west:?} {east:?}");
+    }
+
     #[test]
     fn the_top_down_view_never_clips_high_ground_when_zoomed_in() {
         let mut c = Camera::for_terrain(4000.0, 100.0);

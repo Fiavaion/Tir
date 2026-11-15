@@ -40,7 +40,7 @@
     "depth": 6,
     "bank": 8,
     "elongation": 0.5,
-    "bearing": 155,
+    "direction": 25,
     "drained": 0.2,
     "seed": 3,
     "shelf": 45,
@@ -59,7 +59,7 @@
   "colour": [
    "surface_colour",
    {
-    "sun": "north",
+    "midday_sun": "south",
     "biome": "tundra",
     "snow": false,
     "variation": 0.8,
@@ -161,7 +161,7 @@
   },
   {
    "node": "lakes",
-   "param": "bearing",
+   "param": "direction",
    "label": "Lake direction",
    "min": 0,
    "max": 180,

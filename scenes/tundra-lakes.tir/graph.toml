@@ -34,7 +34,7 @@ cover = 0.6
 depth = 6
 bank = 8
 elongation = 0.5
-bearing = 155
+direction = 25
 drained = 0.2
 seed = 3
 shelf = 45
@@ -57,7 +57,7 @@ type = "surface_colour"
 pos = [360.0, 320.0]
 
 [nodes.params]
-sun = "north"
+midday_sun = "south"
 biome = "tundra"
 snow = false
 variation = 0.8

@@ -318,7 +318,7 @@ fn shadowed_slopes_get_sky_and_bounce_light_not_black() {
     let mut r = TerrainRenderer::new(&g.device, wgpu::TextureFormat::Rgba8Unorm);
     r.upload(&g.device, &g.queue, &valleys, None, None, None);
     let s = ViewSettings {
-        sun_azimuth_deg: 0.0,
+        sun_bearing_deg: 90.0,
         sun_altitude_deg: 40.0,
         biome: tir_viewport::Biome::Alpine,
         ..play()

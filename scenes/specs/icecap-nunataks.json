@@ -139,7 +139,7 @@
   "colour": [
    "surface_colour",
    {
-    "sun": "north",
+    "midday_sun": "south",
     "biome": "arctic",
     "rock": "basalt",
     "snow": true,

@@ -291,7 +291,8 @@ pub enum Overlay {
 #[derive(Clone, Debug)]
 pub struct ViewSettings {
     pub overlay: Overlay,
-    pub sun_azimuth_deg: f32,
+    /// Compass bearing the sun shines from, degrees clockwise from north (the top of the map).
+    pub sun_bearing_deg: f32,
     pub sun_altitude_deg: f32,
     pub contour_interval_m: f32,
     pub water_level_m: f32,
@@ -364,7 +365,7 @@ impl Default for ViewSettings {
     fn default() -> Self {
         ViewSettings {
             overlay: Overlay::None,
-            sun_azimuth_deg: 300.0,
+            sun_bearing_deg: 150.0,
             sun_altitude_deg: 30.0,
             contour_interval_m: 0.0,
             water_level_m: f32::NEG_INFINITY,
@@ -410,7 +411,7 @@ impl ViewSettings {
         let ex = self.exaggeration;
         let exs = ex.abs().max(1e-3);
         Atmosphere {
-            sun_dir: sun_direction(self.sun_azimuth_deg, self.sun_altitude_deg),
+            sun_dir: sun_direction(self.sun_bearing_deg, self.sun_altitude_deg),
             turbidity: self.turbidity + HAZE_TURBIDITY * self.haze().max(0.0),
             fog_density: self.fog.max(0.0),
             fog_scale_height_m: self.fog_scale_height_m * exs,
@@ -2811,7 +2812,7 @@ mod tests {
             overlay: Overlay::Hillshade,
             shadows: false,
             ambient_occlusion: false,
-            sun_azimuth_deg: 90.0,
+            sun_bearing_deg: 0.0,
             sun_altitude_deg: 30.0,
             contour_interval_m: 1e6,
             ..Default::default()
@@ -2820,7 +2821,7 @@ mod tests {
         cam.target = Vec3::new(2000.0, 0.0, 500.0);
         cam.distance = 800.0;
         cam.two_d = true;
-        let sun = sun_direction(90.0, 30.0);
+        let sun = sun_direction(0.0, 30.0);
         let want = |n: Vec3| {
             let ndl = n.normalize().dot(sun).max(0.0);
             srgb_u8(aces(0.9 * (ndl * 0.85 + 0.15)))

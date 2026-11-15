@@ -255,7 +255,7 @@
   "colour": [
    "surface_colour",
    {
-    "sun": "north",
+    "midday_sun": "south",
     "biome": "tropical",
     "snow": false,
     "variation": 1.0,

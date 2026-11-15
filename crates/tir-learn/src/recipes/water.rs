@@ -5,7 +5,7 @@ use crate::lesson::{Lesson, Solution};
 use tir_core::{Extent, ParamValue, Unit};
 
 pub(super) fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(30.0, 300.0, 1.1, 24.0, 40.0, 0.85);
+    b.view(30.0, 150.0, 1.1, 24.0, 40.0, 0.85);
     let noise = b.add(
         "fractal_noise",
         &[
@@ -176,7 +176,7 @@ pub(super) fn river_valley(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 pub(super) fn archipelago(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(40.0, 300.0, 0.9, 28.0, 30.0, 0.9);
+    b.view(40.0, 150.0, 0.9, 28.0, 30.0, 0.9);
     b.project.meta.extent = Extent::square(8000.0);
     let noise = b.add(
         "fractal_noise",

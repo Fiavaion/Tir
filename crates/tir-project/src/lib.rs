@@ -214,8 +214,12 @@ pub struct ViewMeta {
     /// Sun height above the horizon, degrees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sun_altitude: Option<f32>,
-    /// Compass direction the sun shines from, degrees.
+    /// Compass bearing the sun shines from, degrees clockwise from north (the top of the map).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun_bearing: Option<f32>,
+    /// Read only, from projects saved before 15 Nov 2026: the sun as an angle from east
+    /// turning towards north. Opening the project turns it into `sun_bearing`.
+    #[serde(default, skip_serializing)]
     pub sun_azimuth: Option<f32>,
     /// Haze density, 0 = clear, 1 = the viewer's default, 2 = thick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -768,6 +772,11 @@ fn migrate(meta: &mut ProjectMeta) -> Result<()> {
     } else {
         1.0
     };
+    if let Some(a) = meta.view.sun_azimuth.take() {
+        meta.view
+            .sun_bearing
+            .get_or_insert(tir_core::migrate::bearing_from_azimuth(a));
+    }
     // Future: step through versions here.
     meta.format = FORMAT_VERSION;
     Ok(())
@@ -777,6 +786,24 @@ fn migrate(meta: &mut ProjectMeta) -> Result<()> {
 mod tests {
     use super::*;
     use tir_core::{Action, ParamValue, Params, PinRef, Unit};
+
+    /// A project saved before 15 Nov 2026 kept its sun as `sun_azimuth` (from east towards
+    /// north); it opens as a compass bearing, is saved only as one, and opens the same again.
+    #[test]
+    fn an_old_view_sun_azimuth_opens_as_a_compass_bearing() {
+        let mut old = Project::new("T").meta;
+        old.view = toml::from_str("sun_altitude = 20.0\nsun_azimuth = 300.0\n").unwrap();
+        migrate(&mut old).unwrap();
+        assert_eq!(
+            (old.view.sun_bearing, old.view.sun_azimuth),
+            (Some(150.0), None)
+        );
+        let saved = toml::to_string(&old).unwrap();
+        assert!(!saved.contains("sun_azimuth") && saved.contains("sun_bearing = 150"));
+        let mut again: ProjectMeta = toml::from_str(&saved).unwrap();
+        migrate(&mut again).unwrap();
+        assert_eq!(again.view, old.view);
+    }
 
     #[test]
     fn a_project_keeps_a_4k_preview_size_and_clamps_larger_ones() {

@@ -82,7 +82,7 @@ const RULES: [&str; RULE_COUNT] = [
     "low_fade_m",
     "treeline_m",
     "treeline_fade_m",
-    "sun_dir_deg",
+    "sun_bearing",
     "treeline_shift_m",
     "sun_pref",
     "slope_full_deg",
@@ -98,16 +98,17 @@ const RULES: [&str; RULE_COUNT] = [
 ];
 
 /// Judgement-call defaults per kind, to be tuned with the snapshot loop. Columns as [`RULES`].
-/// Sun direction 270° is due south (0 = east, 90 = north), for the northern hemisphere.
+/// Sun direction is a compass bearing (0 north at the top of the map, 90 east, 180 south). The
+/// presets' 0 keeps the sun the kinds have always had, which lights the north-facing slopes.
 #[rustfmt::skip]
 const PRESETS: [[f32; RULE_COUNT]; 6] = [
     // dens  min_h  lfade  tline  tfade  sun   shift spref sfull szero wdist boost shore  wet   dep   wear  snow  contr
-    [0.8, -100.0, 50.0, 1800.0, 300.0, 270.0, 100.0, 0.0, 25.0, 40.0, 30.0, 0.0, 3.0, -0.2, 0.3, -1.0, 0.3, 1.0], // conifer
-    [0.7, -100.0, 50.0, 1400.0, 300.0, 270.0, 100.0, 0.2, 20.0, 35.0, 30.0, 1.0, 2.0, 0.5, 0.5, -1.0, 0.3, 1.0],  // broadleaf
-    [0.6, -100.0, 50.0, 2000.0, 200.0, 270.0, 100.0, 0.2, 30.0, 45.0, 20.0, 0.3, 1.0, 0.0, 0.2, -0.6, 0.3, 1.0],  // shrubs (krummholz above the treeline)
-    [0.9, -100.0, 20.0, 2800.0, 300.0, 270.0, 100.0, 0.3, 35.0, 50.0, 0.0, 0.0, 0.5, 0.2, 0.2, -0.8, 0.5, 1.0],   // grass, up to the snowline
-    [0.4, -100.0, 20.0, 2600.0, 300.0, 270.0, 100.0, 0.5, 30.0, 45.0, 0.0, 0.0, 1.0, 0.3, 0.1, -0.8, 0.4, 1.0],   // flowers
-    [0.5, -1000.0, 0.0, 9000.0, 0.0, 270.0, 0.0, 0.0, 30.0, 0.0, 0.0, 0.0, 0.0, -0.5, -0.5, 0.8, 1.0, 1.0],       // rocks: denser the steeper
+    [0.8, -100.0, 50.0, 1800.0, 300.0, 0.0, 100.0, 0.0, 25.0, 40.0, 30.0, 0.0, 3.0, -0.2, 0.3, -1.0, 0.3, 1.0], // conifer
+    [0.7, -100.0, 50.0, 1400.0, 300.0, 0.0, 100.0, 0.2, 20.0, 35.0, 30.0, 1.0, 2.0, 0.5, 0.5, -1.0, 0.3, 1.0],  // broadleaf
+    [0.6, -100.0, 50.0, 2000.0, 200.0, 0.0, 100.0, 0.2, 30.0, 45.0, 20.0, 0.3, 1.0, 0.0, 0.2, -0.6, 0.3, 1.0],  // shrubs (krummholz above the treeline)
+    [0.9, -100.0, 20.0, 2800.0, 300.0, 0.0, 100.0, 0.3, 35.0, 50.0, 0.0, 0.0, 0.5, 0.2, 0.2, -0.8, 0.5, 1.0],   // grass, up to the snowline
+    [0.4, -100.0, 20.0, 2600.0, 300.0, 0.0, 100.0, 0.5, 30.0, 45.0, 0.0, 0.0, 1.0, 0.3, 0.1, -0.8, 0.4, 1.0],   // flowers
+    [0.5, -1000.0, 0.0, 9000.0, 0.0, 0.0, 0.0, 0.0, 30.0, 0.0, 0.0, 0.0, 0.0, -0.5, -0.5, 0.8, 1.0, 1.0],       // rocks: denser the steeper
 ];
 
 /// The rule settings a kind fills in when chosen (applied through the node's `on_change` hook,
@@ -123,6 +124,21 @@ fn conifer(name: &str) -> f32 {
 }
 
 /// A float rule setting whose default is the Conifer preset's.
+/// The sun's compass bearing. Projects saved before 15 Nov 2026 kept it under `sun_dir_deg` as
+/// a maths angle (0 east, 90 towards +y, which is south).
+const SUN_BEARING: &str = "sun_bearing";
+const OLD_SUN: &str = "sun_dir_deg";
+
+fn migrate_foliage_layer(old: &Params) -> Params {
+    let mut p = old.clone();
+    tir_core::migrate::move_maths_angle(&mut p, OLD_SUN, SUN_BEARING);
+    p
+}
+
+fn migrate_foliage_layer_slider(old: &str) -> Option<tir_core::SliderRename> {
+    (old == OLD_SUN).then_some(tir_core::migrate::maths_angle_slider(SUN_BEARING))
+}
+
 fn rule(name: &str, label: &str, help: &str, unit: Unit, min: f32, max: f32) -> ParamSchema {
     ParamSchema::float(name, label, help, unit, min, max, conifer(name))
 }
@@ -226,9 +242,9 @@ fn schema() -> NodeSchema {
     )
     .param(
         rule(
-            "sun_dir_deg",
+            SUN_BEARING,
             "Sun direction",
-            "Compass direction the sun shines from (0 = east, 90 = north, 270 = south).",
+            "Compass bearing the sun shines from, clockwise from north at the top of the map (0 north, 90 east, 180 south, 270 west).",
             Unit::Degrees,
             0.0,
             360.0,
@@ -373,6 +389,8 @@ fn schema() -> NodeSchema {
     )
     .reach(500.0)
     .on_change(kind_changed)
+    .migrate(migrate_foliage_layer)
+    .migrate_slider(migrate_foliage_layer_slider)
 }
 
 /// Choosing a Kind fills the rules with its preset (Custom keeps them as they are).
@@ -397,7 +415,8 @@ pub struct Rules {
     pub low_fade_m: f32,
     pub treeline_m: f32,
     pub treeline_fade_m: f32,
-    pub sun_dir_deg: f32,
+    /// Compass bearing the sun shines from (0 north, −y).
+    pub sun_bearing: f32,
     pub treeline_shift_m: f32,
     pub sun_pref: f32,
     pub slope_full_deg: f32,
@@ -421,7 +440,7 @@ impl Rules {
             low_fade_m: f("low_fade_m"),
             treeline_m: f("treeline_m"),
             treeline_fade_m: f("treeline_fade_m"),
-            sun_dir_deg: f("sun_dir_deg"),
+            sun_bearing: f(SUN_BEARING),
             treeline_shift_m: f("treeline_shift_m"),
             sun_pref: f("sun_pref"),
             slope_full_deg: f("slope_full_deg"),
@@ -539,7 +558,9 @@ pub fn suitability(height: &Field, m: &Masks, r: &Rules) -> Field {
     let water_dist = m.water.and_then(distance_to);
     let mx = height.extent.size_m[0] / height.w as f32;
     let my = height.extent.size_m[1] / height.h as f32;
-    let sun = r.sun_dir_deg.to_radians();
+    // Worked through the maths angle (from +x towards +y) the node once saved, so projects
+    // cook exactly as before.
+    let sun = tir_core::migrate::maths_from_bearing(r.sun_bearing).to_radians();
     let (sx, sy) = (sun.cos(), sun.sin());
     let w = height.w;
     let at = |f: Option<&Field>, i: usize| f.map(|f| f.data[i].clamp(0.0, 1.0));

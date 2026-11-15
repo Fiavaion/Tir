@@ -3,7 +3,8 @@
 # cook, not a judge of beauty; see crates/tir-ai/src/bench.rs for what each kind measures.
 #
 # Every brief also gets the universal checks (plan_valid, cook_ok, output_height, no_dangling).
-# Coordinates: u runs west to east, v north to south (row 0 is north, as in the snow code).
+# Coordinates: u runs west to east, v north to south (row 0 is north, the top of the map, as
+# everywhere in Tír).
 # Heights are normalised to the field's 2nd..98th percentile range before comparing.
 # Fictional places only.
 

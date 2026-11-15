@@ -3,7 +3,8 @@
 //!
 //! The checks are honest proxies on a coarse cook, not a judge of beauty. Each kind below says
 //! what it measures and where it cannot express the brief. Conventions: `u` runs west to east,
-//! `v` north to south (row 0 is north, as in the snow code); heights are normalised to the
+//! `v` north to south (row 0 is north: the top of the map and of an exported image, the
+//! convention every Tír compass setting follows); heights are normalised to the
 //! field's 2nd..98th percentile range, so a threshold of 0.1 means "a tenth of the relief".
 
 use anyhow::{Context, Result, bail};

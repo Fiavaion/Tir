@@ -449,8 +449,8 @@ mod tests {
         (f(0), f(1), f(2))
     }
 
-    /// A wall rising northwards (+y) at 55° from 200 m to 900 m, a flat floor south of it and
-    /// a flat top north of it: 4 m cells over 2 km.
+    /// A wall rising southwards (+y) at 55° from 200 m to 900 m, a flat floor north of it and
+    /// a flat top south of it: 4 m cells over 2 km.
     fn wall() -> Field {
         let e = Extent::square(2000.0);
         Field::from_fn(500, 500, e, |_, y| {
@@ -537,7 +537,7 @@ mod tests {
     fn talus_piles_at_the_foot_below_the_resting_angle_and_nowhere_else() {
         let land = wall();
         let (out, _, talus) = cook(&land, &[("talus", 40.0)]);
-        // Some of the foot (just south of 700 m: rows 160..175) is buried.
+        // Some of the foot (just north of 700 m: rows 160..175) is buried.
         let piled = (160..175u32)
             .flat_map(|y| (0..500u32).map(move |x| (x, y)))
             .filter(|&(x, y)| out.get(x, y) - land.get(x, y) > 5.0)
@@ -562,8 +562,8 @@ mod tests {
 
     #[test]
     fn talus_does_not_bridge_a_drop_below_a_narrow_bench() {
-        // A 70° wall rising north from 710 m, a bench 60 m wide at its foot, then a 70° drop
-        // of 300 m to a lower floor south of 541 m (whose own foot gets its own talus): the
+        // A 70° wall rising south from 710 m, a bench 60 m wide at its foot, then a 70° drop
+        // of 300 m to a lower floor north of 541 m (whose own foot gets its own talus): the
         // cones fill the bench, and stop just over its edge rather than run on down over the
         // drop as a ramp at the resting angle.
         let e = Extent::square(2000.0);
@@ -583,9 +583,9 @@ mod tests {
         let t = &talus;
         let bench = (162..178u32).flat_map(|y| (0..500u32).map(move |x| t.get(x, y)));
         assert!(bench.fold(0.0, f32::max) > 0.3, "the bench holds talus");
-        // The middle of the drop (584..624 m north) is bare rock but for the odd gully the
+        // The middle of the drop (584..624 m south) is bare rock but for the odd gully the
         // lower foot's talus climbs, and the lower floor beyond the reach of that talus
-        // (south of 400 m) is untouched: a ramp bridging the drop would cover both.
+        // (north of 400 m) is untouched: a ramp bridging the drop would cover both.
         let drop = (146..156u32).flat_map(|y| (0..500u32).map(move |x| t.get(x, y)));
         let covered = drop.filter(|&v| v > 0.05).count();
         assert!(covered < 500, "{covered} cells of the drop under talus");
@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     fn talus_does_not_stream_down_an_apron_as_steep_as_itself() {
-        // A 70° wall above 700 m north, and below it a 30° apron 500 m long, a little gentler
+        // A 70° wall above 700 m south, and below it a 30° apron 500 m long, a little gentler
         // than the 34° talus: a cone would thin by only 0.1 m a metre and run 400 m down it.
         // It stops within RUN times the 59 m a 40 m pile takes to fall its height.
         let e = Extent::square(2000.0);

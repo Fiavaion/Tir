@@ -20,5 +20,5 @@ yaw = 65.0
 pitch = 22.0
 distance = 0.62
 sun_altitude = 18.0
-sun_azimuth = 120.0
+sun_bearing = 330.0
 haze = 0.8
