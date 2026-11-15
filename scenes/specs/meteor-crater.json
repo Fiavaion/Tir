@@ -1,12 +1,12 @@
 {
  "name": "Meteor Crater",
- "description": "A single fresh impact crater in a flat desert: a sheer rock band under the rim, scree slopes down to a flat floor, and a hummocky ejecta skirt on a plain worn into shallow gullies.",
- "extent": 3600,
+ "description": "A single fresh impact crater in a flat desert: a raised rim of upturned beds with a rock band and ledges under it, gullied scree down to a flat, pale floor, and a hummocky, boulder-strewn ejecta skirt on a plain worn into shallow gullies.",
+ "extent": 6000,
  "output": "detail",
  "camera": {
-  "pitch": 44,
-  "yaw": 30,
-  "distance": 0.55
+  "pitch": 45,
+  "yaw": 265,
+  "distance": 0.4
  },
  "sun": {
   "altitude": 22,
@@ -18,7 +18,7 @@
    "fractal_noise",
    {
     "scale": 1800,
-    "height": 30,
+    "height": 60,
     "octaves": 4,
     "seed": 2
    }
@@ -26,16 +26,20 @@
   "crater": [
    "crater",
    {
-    "depth": 220,
-    "rim": 80,
+    "depth": 240,
+    "rim": 70,
     "radius": 700,
-    "variation": 0.3,
+    "variation": 0.25,
     "complexity": 0,
-    "wall": 70,
-    "talus": 32,
-    "ejecta": 35,
-    "squareness": 0.35,
-    "joint_angle": 20
+    "wall": 60,
+    "talus": 34,
+    "ejecta": 30,
+    "squareness": 0.5,
+    "joint_angle": 20,
+    "flank": 320,
+    "ledges": 25,
+    "gullies": 22,
+    "blocks": 22
    }
   ],
   "sum": [
@@ -55,8 +59,8 @@
   "erosion": [
    "landscape_erosion",
    {
-    "age": 100000,
-    "strength": 0.8,
+    "age": 200000,
+    "strength": 1.0,
     "smoothing": 0.2,
     "talus": 36,
     "detail": 0.3,
@@ -66,8 +70,8 @@
   "scree": [
    "thermal_erode",
    {
-    "angle": 32,
-    "age": 600,
+    "angle": 38,
+    "age": 150,
     "rate": 0.5,
     "hard_steepen": 45,
     "cliff": 200
@@ -76,7 +80,7 @@
   "fine": [
    "fractal_noise",
    {
-    "height": 4,
+    "height": 0.8,
     "octaves": 4,
     "scale": 100,
     "seed": 31
@@ -92,9 +96,9 @@
    "surface_colour",
    {
     "midday_sun": "south",
-    "biome": "red_desert",
+    "biome": "desert",
     "snow": false,
-    "variation": 0.8,
+    "variation": 1.2,
     "pan_cover": "clay",
     "rock": "varnished"
    }
@@ -103,9 +107,21 @@
    "fine_relief",
    {
     "spacing": 50.0,
-    "depth": 3.0,
+    "depth": 1.5,
     "roughness": 1.5,
-    "rubble_size": 8.0
+    "rubble_size": 3.0
+   }
+  ],
+  "beds": [
+   "strata",
+   {
+    "thickness": 22,
+    "variation": 0.8,
+    "contrast": 1.0,
+    "roughness": 0.1,
+    "seed": 6,
+    "pattern": "alternating",
+    "hard_thickness": 8
    }
   ]
  },
@@ -184,7 +200,19 @@
   ],
   [
    "crater",
-   2,
+   3,
+   "beds",
+   0
+  ],
+  [
+   "beds",
+   1,
+   "colour",
+   7
+  ],
+  [
+   "crater",
+   4,
    "colour",
    5
   ]

@@ -4,21 +4,21 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A single fresh impact crater in a flat desert: a sheer rock band under the rim, scree slopes down to a flat floor, and a hummocky ejecta skirt on a plain worn into shallow gullies."
+description = "A single fresh impact crater in a flat desert: a raised rim of upturned beds with a rock band and ledges under it, gullied scree down to a flat, pale floor, and a hummocky, boulder-strewn ejecta skirt on a plain worn into shallow gullies."
 grade = "scene"
 
 [extent]
 origin_m = [0.0, 0.0]
-size_m = [3600.0, 3600.0]
+size_m = [6000.0, 6000.0]
 
 [ue]
 edit_layer = "Tir"
 landscape_size = 2017
 
 [view]
-yaw = 30.0
-pitch = 44.0
-distance = 0.55
+yaw = 265.0
+pitch = 45.0
+distance = 0.4
 sun_altitude = 22.0
 sun_bearing = 340.0
 haze = 0.5

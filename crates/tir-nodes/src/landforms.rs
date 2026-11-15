@@ -455,6 +455,9 @@ const BEND: f32 = 0.6;
 const BEND_SCALE: f32 = 7.0;
 /// Patches of hoodoos and of plain gullied slope are about this many pillar spacings across.
 const PATCH_SCALE: f32 = 9.0;
+/// The Hoodoos node's layouts (saved by name): pillars on bent rows, or fins and pillars
+/// between joint cracks ([`HoodooCfg::jointed`]).
+const HOODOO_LAYOUTS: [&str; 2] = ["rows", "cracks"];
 
 /// The settings that shape every pillar.
 struct HoodooCfg {
@@ -549,6 +552,64 @@ impl HoodooCfg {
         }
         .fbm(u / s, v / (s * 0.6));
         smoothstep(-0.15, 0.15, n)
+    }
+
+    /// A strip of rock between two joints of one set, `s` m apart on average with each joint
+    /// within ±40 % of its regular place: which strip coordinate `c` falls in, and how far it is
+    /// from the strip's nearer joint (m).
+    fn strip(&self, c: f32, s: f32, salt: u32) -> (i32, f32) {
+        let k = (c / s).floor() as i32;
+        let at = |k: i32| (k as f32 + 0.8 * (rnd(k, 0, self.seed, salt) - 0.5)) * s;
+        let k = if c < at(k) {
+            k - 1
+        } else if c >= at(k + 1) {
+            k + 1
+        } else {
+            k
+        };
+        (k, (c - at(k)).min(at(k + 1) - c))
+    }
+
+    /// The jointed layout at (u, v) on ground `here` m high: the height the rock is carved down
+    /// to, and how much of a cap is there (0..1). Rain widens the cracks of two joint sets into
+    /// slots: the set along the fins splits the escarpment into fins, the cross set (each fin's
+    /// cracks offset from the next fin's, and only `1 - fins` of them opened) breaks the fins
+    /// into pillars. The cracks are unevenly spaced and each slot its own width. A column's top
+    /// is held at the top of the hard bed nearest under the ground, so its cap is flat, with a
+    /// sheer edge the caprock's thickness deep; below, the soft shaft flares (Taper) down to
+    /// the slot's floor. A heightfield cannot overhang, so a cap is never wider than its shaft.
+    fn jointed(&self, u: f32, v: f32, here: f32) -> (f32, f32) {
+        let (fin, ea) = self.strip(v, self.sv, 21);
+        let wa = self.sv * (0.14 + 0.16 * rnd(fin, 1, self.seed, 22));
+        // The cross joints run a little oblique to the fins.
+        let uc = u + 0.3 * v + rnd(fin, 2, self.seed, 23) * self.su;
+        let (col, eb) = self.strip(uc, self.su, 24 + (fin & 1) as u32);
+        let opened = rnd(fin, col, self.seed, 25) >= self.fins;
+        let wb = self.su * (0.1 + 0.18 * rnd(fin, col, self.seed, 26));
+        // How far inside its column the point is (negative: out in a slot), and that slot's
+        // half-width.
+        let (inside, slot) = if opened && eb - wb < ea - wa {
+            (eb - wb, wb)
+        } else {
+            (ea - wa, wa)
+        };
+        // Hard beds every half a pillar's height, their levels wandering; some columns have
+        // lost more of their height than others.
+        let bed = (0.5 * self.depth).max(0.5);
+        let jit = 0.35 * gradient(u / (8.0 * self.su), v / (8.0 * self.su), self.seed ^ 0xbed5);
+        let short = self.depth * 0.4 * rnd(fin, col, self.seed, 27).powi(2);
+        let top = ((here / bed + jit).floor() - jit) * bed - short;
+        if inside >= 0.0 {
+            let ce = (0.12 * self.su).max(1e-3);
+            let cap = (inside / ce).min(1.0);
+            return (top - self.cap * (1.0 - cap), cap);
+        }
+        let t = (-inside / slot.max(1e-3)).min(1.0);
+        let fall = t.powf(0.3 + 1.2 * self.taper);
+        (
+            top - self.cap - (self.depth - self.cap).max(0.0) * fall,
+            0.0,
+        )
     }
 
     /// Whether the pillars at sites `i` and `i + 1` of row `j` are still joined by a fin.
@@ -721,6 +782,13 @@ node!(
         "Where the pillars stand and which fins break.",
         1
     ))
+    .param(ParamSchema::enumeration(
+        "layout",
+        "Layout",
+        "Rows: pillars along gently bent rows. Cracks: fins and pillars left standing between unevenly spaced cracks in the rock, widened by rain into slots, their flat caps at the top of a hard bed.",
+        &HOODOO_LAYOUTS,
+        0
+    ))
     .reach(600.0),
     |ctx, inputs, p| {
         let land = fit(ctx, input_field(inputs, 0, "height")?);
@@ -744,6 +812,7 @@ node!(
         // neither start nor stop a field of hoodoos.
         let smooth = gaussian_blur(&land, 1.5 * su * ctx.px_per_metre());
         let lo = p_f32(p, "min_slope");
+        let cracks = p_str(p, "layout") == HOODOO_LAYOUTS[1];
         let e = ctx.extent;
         let (w, h) = (ctx.w, ctx.h);
         let n = (w * h) as usize;
@@ -765,13 +834,19 @@ node!(
                     return (here, 0.0, 0.0);
                 }
                 let (wu, wv) = cfg.bend(u, v);
-                let (top, cap) = cfg.carved(u + wu, v + wv, &land);
+                let (top, cap) = if cracks {
+                    cfg.jointed(u + wu, v + wv, here)
+                } else {
+                    cfg.carved(u + wu, v + wv, &land)
+                };
                 let depth = (here - top).clamp(0.0, cfg.depth);
-                (
-                    here - zone * depth,
-                    zone * (1.0 - depth / cfg.depth),
-                    zone * cap * (1.0 - smoothstep(0.0, cfg.cap.max(0.5), depth)),
-                )
+                // A jointed column's cap is at a bed's top, below the ground it was cut from.
+                let caps = if cracks {
+                    zone * cap
+                } else {
+                    zone * cap * (1.0 - smoothstep(0.0, cfg.cap.max(0.5), depth))
+                };
+                (here - zone * depth, zone * (1.0 - depth / cfg.depth), caps)
             })
             .collect();
         ctx.cancel.check()?;
@@ -1054,6 +1129,71 @@ mod tests {
             })
             .sum();
         assert!(rises >= 20, "{rises} fins along four rows");
+    }
+
+    /// The Cracks layout: fins and pillars between slots opened along two sets of unevenly
+    /// spaced cracks, their caps flat at a bed's top; the rock is only ever cut down, never by
+    /// more than the pillar height, the plateau and floor untouched; and it moves with the seed.
+    #[test]
+    fn the_cracks_layout_leaves_capped_fins_and_pillars_between_slots() {
+        let (_, land) = escarpment(400);
+        let run = |seed: i32| {
+            let mut params = Hoodoos.schema().default_params();
+            for (k, v) in [
+                ("height", 25.0),
+                ("spacing", 16.0),
+                ("fins", 0.3),
+                ("caprock", 3.0),
+            ] {
+                params.insert(k.into(), ParamValue::Float(v));
+            }
+            params.insert("layout".into(), ParamValue::Enum("cracks".into()));
+            params.insert("seed".into(), ParamValue::Int(seed));
+            let cancel = CancelToken::new();
+            let ctx = CookCtx {
+                w: 400,
+                h: 400,
+                extent: land.extent,
+                cancel: &cancel,
+                backend: None,
+                project_dir: None,
+            };
+            let input = [Some(Value::Height(std::sync::Arc::new(land.clone()))), None];
+            Hoodoos.cook(&ctx, &input, &params).unwrap()
+        };
+        let v = run(1);
+        let (out, caps) = (v[0].field().unwrap(), v[2].field().unwrap());
+        let face: Vec<(u32, u32)> = (160..240)
+            .flat_map(|y| (0..400).map(move |x| (x, y)))
+            .collect();
+        let cut = |&(x, y): &(u32, u32)| land.get(x, y) - out.get(x, y);
+        assert!(face.iter().all(|p| (-1e-3..=25.001).contains(&cut(p))));
+        let deep = face.iter().filter(|p| cut(p) > 15.0).count() as f32 / face.len() as f32;
+        let capped =
+            face.iter().filter(|&&(x, y)| caps.get(x, y) > 0.5).count() as f32 / face.len() as f32;
+        assert!(deep > 0.15, "slots cover {deep}");
+        assert!(capped > 0.05, "caps cover {capped}");
+        // A cap is level: up the slope (which rises 0.58 m a cell) a cap cell's neighbour on
+        // the same cap is at nearly the same height.
+        let level = face
+            .iter()
+            .filter(|&&(x, y)| caps.get(x, y) > 0.99 && caps.get(x, y + 1) > 0.99)
+            .filter(|&&(x, y)| (out.get(x, y) - out.get(x, y + 1)).abs() < 0.1)
+            .count();
+        assert!(level > 100, "{level} level cap cells");
+        for y in (0..60).chain(340..400) {
+            for x in 0..400 {
+                assert_eq!(out.get(x, y), land.get(x, y), "({x},{y})");
+            }
+        }
+        let other = run(2);
+        let moved = out
+            .data
+            .iter()
+            .zip(&other[0].field().unwrap().data)
+            .filter(|(a, b)| (*a - *b).abs() > 1.0)
+            .count();
+        assert!(moved > 5000, "the seed moved {moved} cells");
     }
 
     #[test]

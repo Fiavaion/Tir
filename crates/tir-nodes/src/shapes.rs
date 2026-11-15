@@ -283,6 +283,11 @@ node!(
     // Broken rock: the ejecta blanket outside, the scree and floor inside (none without an
     // Ejecta blanket).
     .output(PinSchema::new("ejecta", DataKind::Mask))
+    // The height each point's rock lay at before the impact: the beds bent up into the rim.
+    // Wire it into Strata to colour the upturned beds.
+    .output(PinSchema::new("bedrock", DataKind::Height))
+    // The level floor inside, where silt and playa clay settle.
+    .output(PinSchema::new("floor", DataKind::Mask))
     .param(
         ParamSchema::float(
             "depth",
@@ -436,6 +441,42 @@ node!(
         0.0,
         90.0,
         0.0
+    ))
+    .param(ParamSchema::float(
+        "flank",
+        "Rim flank",
+        "Width of the rim's outer slope. Over 0 the rim rises to a sharp crest, steepest just outside it, as the rock bent up by a fresh impact does. 0 = a rounded rim that fades out over about 0.6 radii.",
+        Unit::Metres,
+        0.0,
+        5000.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "ledges",
+        "Wall ledges",
+        "With a Rim cliff: height of rock between one ledge and the next down the upper wall, where harder beds stand out. The ledges wander and break off round the crater. 0 = none.",
+        Unit::Metres,
+        0.0,
+        500.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "gullies",
+        "Wall gullies",
+        "With a Rim cliff: how deep the gullies cut into the scree below the cliff. They run straight down to the floor, notch the cliff and are unevenly spaced. 0 = none.",
+        Unit::Metres,
+        0.0,
+        200.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "blocks",
+        "Ejecta blocks",
+        "Size of the biggest boulders thrown out onto the ground round the rim; they are thickest near the crest and thin out away from it. 0 = none.",
+        Unit::Metres,
+        0.0,
+        200.0,
+        0.0
     )),
     |ctx, inputs, p| {
         let e = ctx.extent;
@@ -465,19 +506,35 @@ node!(
             p_f32(p, "elongation"),
             p_f32(p, "axis"),
         )
-        .with_joints(p_f32(p, "squareness"), p_f32(p, "joint_angle"));
+        .with_joints(p_f32(p, "squareness"), p_f32(p, "joint_angle"))
+        .with_fresh(
+            p_f32(p, "flank").max(0.0),
+            p_f32(p, "ledges").max(0.0),
+            p_f32(p, "gullies").max(0.0),
+            p_f32(p, "blocks").max(0.0),
+        );
         let ks = from_world(ctx, |x, y| c.hardness(x, y));
         let es = from_world(ctx, |x, y| c.blanket(x, y));
-        let Some(g) = ground else {
-            let hs = from_world(ctx, |x, y| c.at(x, y));
-            return Ok(vec![height(hs), mask(ks), mask(es)]);
+        let (hs, floor) = match ground {
+            None => (from_world(ctx, |x, y| c.at(x, y)), -c.depth),
+            Some(g) => {
+                let floor = c.floor_in(&g);
+                let hs = Field::from_fn(ctx.w, ctx.h, e, |i, j| {
+                    let q = e.world_at(i, j, ctx.w, ctx.h);
+                    c.sunk_into(&g, g.get(i, j), q[0], q[1], floor)
+                });
+                (hs, floor)
+            }
         };
-        let floor = c.floor_in(&g);
-        let hs = Field::from_fn(ctx.w, ctx.h, e, |i, j| {
+        let bs = Field::from_fn(ctx.w, ctx.h, e, |i, j| {
             let q = e.world_at(i, j, ctx.w, ctx.h);
-            c.sunk_into(&g, g.get(i, j), q[0], q[1], floor)
+            hs.get(i, j) - c.uplift(q[0], q[1])
         });
-        Ok(vec![height(hs), mask(ks), mask(es)])
+        let fs = Field::from_fn(ctx.w, ctx.h, e, |i, j| {
+            let q = e.world_at(i, j, ctx.w, ctx.h);
+            c.on_floor(q[0], q[1], hs.get(i, j), floor)
+        });
+        Ok(vec![height(hs), mask(ks), mask(es), height(bs), mask(fs)])
     }
 );
 
@@ -531,7 +588,24 @@ pub(crate) struct CraterShape {
     joint: f32,
     /// The Variation the shape was made with.
     var: f32,
+    /// A fresh crater's finer form, each off at 0 (m): the rim's outer flank, the height
+    /// between wall ledges, the gullies' depth and the biggest ejecta block.
+    flank: f32,
+    ledges: f32,
+    gullies: f32,
+    blocks: f32,
+    /// Hashes the ledges, gullies and blocks from the centre's world position and the seed.
+    salt: u32,
+    roughs: crate::noise::Fractal,
 }
+
+/// Wall gullies round a crater: about this many radii apart on average.
+const CRATER_GULLY_SPACING: f32 = 0.1;
+/// Share of a crater's ledge and gully sites left plain, so they come and go.
+const CRATER_GULLY_GAPS: f32 = 0.2;
+/// Share of the rim's height that is bedrock bent up (the rest is the overturned flap and
+/// ejecta on top of it; Shoemaker 1963).
+const CRATER_UPLIFT: f32 = 0.6;
 
 /// A fresh simple crater's wall below the crest: a cliff `height` m tall over `width` m, then
 /// scree falling at `tan` (eased level over its last [`CRATER_TOE`]) to the floor. With a
@@ -599,7 +673,174 @@ impl CraterShape {
             square: 0.0,
             joint: 0.0,
             var,
+            flank: 0.0,
+            ledges: 0.0,
+            gullies: 0.0,
+            blocks: 0.0,
+            salt: (hash2(qx, qy, seed ^ 0x2c1b_3c6d) * 16_777_216.0) as u32 ^ seed,
+            roughs: crate::noise::Fractal {
+                octaves: 2,
+                lacunarity: 2.0,
+                gain: 0.5,
+                seed: seed ^ 0x3d4e_5f60,
+            },
         }
+    }
+
+    /// A fresh simple crater's finer form (each off at 0, m): a rim that rises to a sharp crest
+    /// with an outer flank `flank` wide; with a rim cliff, ledges every `ledges` of the upper
+    /// wall's height and gullies `gullies` deep down the scree; ejecta blocks up to `blocks`
+    /// across round the rim.
+    pub(crate) fn with_fresh(mut self, flank: f32, ledges: f32, gullies: f32, blocks: f32) -> Self {
+        self.flank = flank;
+        self.ledges = ledges;
+        self.gullies = gullies;
+        self.blocks = blocks;
+        self
+    }
+
+    /// The rim's height `d` radii out (d ≥ 1) as a share of its crest's: with a flank, falling
+    /// steepest just outside the crest and level by the flank's foot.
+    fn outer(&self, d: f32, rr: f32) -> f32 {
+        if self.flank > 0.0 {
+            let t = ((d - 1.0) * rr / self.flank).clamp(0.0, 1.0);
+            (1.0 - t) * (1.0 - t)
+        } else {
+            1.0 - smoothstep(1.0, 1.6, d)
+        }
+    }
+
+    /// How far the beds at (`x`, `y`) were lifted by the impact (m): most at the crest, bending
+    /// down into the wall and out under the flank.
+    pub(crate) fn uplift(&self, x: f32, y: f32) -> f32 {
+        let (d, rr, lift) = self.polar(x, y);
+        let up = CRATER_UPLIFT * self.rim * lift.max(0.0);
+        if d >= 1.0 {
+            up * self.outer(d, rr)
+        } else {
+            up * smoothstep(0.55, 1.0, d)
+        }
+    }
+
+    /// How much of (`x`, `y`), `h` m high, is fine silt and playa clay on the crater's level
+    /// floor at `floor` m (0..1): most in the middle, where the finest silt settles, less
+    /// towards the foot of the wall, none up it.
+    fn on_floor(&self, x: f32, y: f32, h: f32, floor: f32) -> f32 {
+        let (d, _, lift) = self.polar(x, y);
+        if d >= 1.0 {
+            return 0.0;
+        }
+        let total = (self.rim * lift.max(0.0) + self.depth).max(1e-3);
+        let level = 1.0 - smoothstep(0.01 * total, 0.06 * total, h - floor);
+        level * (0.65 - 0.4 * smoothstep(0.05, 0.45, d))
+    }
+
+    /// The wall `h` m high at (`x`, `y`), `d` radii out, with its ledges and gullies: `top` is
+    /// the crest's height and `floor` the floor's on this ray. `h` itself without them.
+    fn fresh_wall(&self, x: f32, y: f32, d: f32, h: f32, top: f32, floor: f32) -> f32 {
+        use tir_core::hash::hash2;
+        let Some(w) = &self.wall else { return h };
+        if d >= 1.0 || (self.ledges <= 0.0 && self.gullies <= 0.0) {
+            return h;
+        }
+        let total = (top - floor).max(1e-3);
+        let scree = (total - w.height).max(0.0);
+        let mut drop = (top - h).max(0.0);
+        if self.ledges > 0.0 {
+            // Harder beds stand out as ledges: the drop held level over part of each bed and
+            // steepened over the rest, the beds' levels wandering round the rim, and each
+            // ledge only in places.
+            let l = self.ledges;
+            let s = 6.0 * l;
+            let jit = 0.7 * self.roughs.fbm(x / s + 3.1, y / s - 1.7);
+            let t = drop / l + jit;
+            let k = t.floor();
+            let stepped = (k + smoothstep(0.35, 0.8, t - k) - jit) * l;
+            let patch = smoothstep(
+                -0.1,
+                0.25,
+                self.roughs
+                    .fbm(x / (4.0 * l) + 1.7 * k, y / (4.0 * l) - 0.9 * k),
+            );
+            let keep = smoothstep(0.0, 0.5 * l, drop)
+                * (1.0 - smoothstep(w.height, w.height + 0.2 * scree, drop));
+            drop = (drop + (stepped - drop) * patch * keep).max(0.0);
+        }
+        if self.gullies > 0.0 {
+            // Gullies down the fall line, unevenly spaced round the crater, each its own
+            // width and depth, some missing. They wander a little as they run down, notch the
+            // foot of the cliff, cut deepest in the scree and fill in at the floor.
+            let (dx, dy) = (x - self.centre[0], y - self.centre[1]);
+            let n = (std::f32::consts::TAU / CRATER_GULLY_SPACING).round();
+            let sp = CRATER_GULLY_SPACING * self.radius;
+            let a = (dy.atan2(dx) / std::f32::consts::TAU).rem_euclid(1.0) * n
+                + 0.9 * self.roughs.fbm(x / (2.0 * sp) + 11.3, y / (2.0 * sp) - 4.1);
+            // How far down the scree (0 at the cliff's foot, 1 at the floor): the gullies
+            // widen as they run down, and drop their load as a fan at the foot.
+            let down = ((drop - w.height) / scree.max(1e-3)).clamp(0.0, 1.0);
+            let base = a.floor() as i32;
+            let (mut cut, mut fan) = (0.0f32, 0.0f32);
+            for c in base - 2..=base + 2 {
+                let id = c.rem_euclid(n as i32);
+                let r = |k: u32| hash2(id, k as i32, self.salt ^ 0x6e11_7f0d);
+                if r(1) < CRATER_GULLY_GAPS {
+                    continue;
+                }
+                let centre = c as f32 + 0.5 + 0.9 * (r(2) - 0.5);
+                let deep = 0.2 + 0.8 * r(4) * r(4);
+                let half = (0.12 + 0.35 * r(3) * r(3)) * (1.0 + 0.8 * down);
+                let off = (a - centre).abs();
+                let v = (1.0 - off / half).max(0.0);
+                cut = cut.max(deep * v * v.sqrt());
+                // The fan spreads to three times the gully's width.
+                let f = (1.0 - off / (3.0 * half)).max(0.0);
+                fan = fan.max(deep * f * f);
+            }
+            let along =
+                smoothstep(0.3 * w.height, w.height, drop) * (1.0 - smoothstep(0.55, 0.85, down));
+            let foot = smoothstep(0.6, 0.85, down) * (1.0 - smoothstep(0.9, 1.0, down));
+            drop += self.gullies * (cut * along - 0.6 * fan * foot);
+            drop = drop.max(0.0);
+        }
+        (top - drop).max(floor)
+    }
+
+    /// Ejecta blocks at (`x`, `y`), `d` radii out: boulders scattered round the rim, thickest
+    /// near the crest and thinning out to about two radii (m of height).
+    fn ejecta_blocks(&self, x: f32, y: f32, d: f32) -> f32 {
+        use tir_core::hash::hash2;
+        if self.blocks <= 0.0 || !(0.97..2.2).contains(&d) {
+            return 0.0;
+        }
+        let cs = 2.5 * self.blocks;
+        let (gx, gy) = ((x / cs).floor() as i32, (y / cs).floor() as i32);
+        let ps = 0.25 * self.radius;
+        let mut top = 0.0f32;
+        for j in gy - 1..=gy + 1 {
+            for i in gx - 1..=gx + 1 {
+                let r = |k: u32| hash2(i, j, self.salt.wrapping_add(k.wrapping_mul(0x9e37_79b9)));
+                let (px, py) = ((i as f32 + r(3)) * cs, (j as f32 + r(4)) * cs);
+                // Thickest near the crest, thinning out by two radii, and strewn in rays and
+                // patches rather than evenly.
+                let (db, _, _) = self.polar(px, py);
+                let patch = smoothstep(-0.3, 0.3, self.roughs.fbm(px / ps + 5.3, py / ps + 2.2));
+                let density = 0.9 * (1.0 - smoothstep(1.0, 1.6, db)).powi(2) * (0.1 + 0.9 * patch);
+                if db < 0.98 || r(1) >= density {
+                    continue;
+                }
+                let size = self.blocks * (0.25 + 0.75 * r(2) * r(2) * r(2));
+                // An angular block: a rounded box turned to its own angle.
+                let ang = std::f32::consts::PI * r(5);
+                let (ca, sa) = (ang.cos(), ang.sin());
+                let (u, v) = ((x - px) * ca + (y - py) * sa, (y - py) * ca - (x - px) * sa);
+                let (hu, hv) = (0.5 * size, 0.5 * size * (0.55 + 0.45 * r(6)));
+                let q = ((u / hu).abs().powi(4) + (v / hv).abs().powi(4)).powf(0.25);
+                if q < 1.0 {
+                    top = top.max(0.55 * size * (1.0 - q * q).sqrt());
+                }
+            }
+        }
+        top
     }
 
     /// Square the outline off by `square` (0 = round, 1 = a square with rounded corners), one
@@ -843,7 +1084,14 @@ impl CraterShape {
 
     fn at(&self, x: f32, y: f32) -> f32 {
         let (d, rr, lift) = self.polar(x, y);
-        self.radial_benched(d, rr, lift, self.bench_at(x, y)) + self.ejecta_at(x, y, d, rr)
+        let h = self.radial_benched(d, rr, lift, self.bench_at(x, y));
+        let h = self.fresh_wall(x, y, d, h, self.rim * lift.max(0.0), -self.depth);
+        let h = h + self.ejecta_at(x, y, d, rr);
+        if self.blocks > 0.0 {
+            h + self.ejecta_blocks(x, y, d)
+        } else {
+            h
+        }
     }
 
     /// The crater's height `d` radii out, where the radius is `rr` and the rim's lift `lift`,
@@ -855,7 +1103,7 @@ impl CraterShape {
     fn radial_benched(&self, d: f32, rr: f32, lift: f32, bench: Option<f32>) -> f32 {
         let rim = self.rim * lift.max(0.0);
         if d >= 1.0 {
-            return rim * (1.0 - smoothstep(1.0, 1.6, d));
+            return rim * self.outer(d, rr);
         }
         let c = self.complexity;
         let peak = c * self.depth * self.peak * (-(d / 0.15).powi(2)).exp();
@@ -903,9 +1151,12 @@ impl CraterShape {
         let (rr, lift) = self.ray(dx, dy);
         let d = (dx * dx + dy * dy).sqrt() / rr;
         let rim = self.rim * lift.max(0.0);
-        let ej = self.ejecta_at(x, y, d, rr);
+        let mut ej = self.ejecta_at(x, y, d, rr);
+        if self.blocks > 0.0 {
+            ej += self.ejecta_blocks(x, y, d);
+        }
         if d >= 1.0 {
-            return here + rim * (1.0 - smoothstep(1.0, 1.6, d)) + ej;
+            return here + rim * self.outer(d, rr) + ej;
         }
         let crest = if d > 1e-6 {
             ground.sample_world(self.centre[0] + dx / d, self.centre[1] + dy / d)
@@ -920,7 +1171,7 @@ impl CraterShape {
                 let total = (top - floor).max(0.0);
                 let bench = self.bench_at(x, y);
                 let (drop, _) = self.wall_drop(w, (1.0 - d) * rr, total, rr, bench);
-                (top - drop).max(floor) + peak
+                self.fresh_wall(x, y, d, (top - drop).max(floor), top, floor) + peak
             }
             None => {
                 // The bowl hangs from the crest at the rim and from the floor's own surroundings
@@ -1603,6 +1854,160 @@ mod tests {
 
     /// Squareness squares the outline off along the joint direction: the corners reach further
     /// out than the sides; at 0 the crater is exactly as before.
+    /// A fresh crater (Barringer-sized, 10 m cells) with each finer setting on its own against
+    /// all of them off.
+    fn fresh(extra: &[(&str, ParamValue)]) -> Vec<Value> {
+        let mut set = vec![
+            ("radius", f(600.0)),
+            ("depth", f(170.0)),
+            ("rim", f(50.0)),
+            ("variation", f(0.0)),
+            ("wall", f(50.0)),
+            ("talus", f(34.0)),
+        ];
+        set.extend_from_slice(extra);
+        cook_outputs(&Crater, 400, 4000.0, &set)
+    }
+
+    /// With a Rim flank the rim rises to a sharp crest: steepest just outside it and level
+    /// past the flank, where the rounded rim still stands well above the plain.
+    #[test]
+    fn a_rim_flank_raises_a_sharp_crest() {
+        let c = [2000.0, 2000.0];
+        let round = fresh(&[]);
+        let sharp = fresh(&[("flank", f(200.0))]);
+        let (r, s) = (round[0].field().unwrap(), sharp[0].field().unwrap());
+        let slope = |fl: &Field, a: f32, b: f32| (ring(fl, c, a).0 - ring(fl, c, b).0) / (b - a);
+        assert!(
+            slope(s, 610.0, 640.0) > 0.3,
+            "flank {}",
+            slope(s, 610.0, 640.0)
+        );
+        assert!(slope(s, 610.0, 640.0) > 3.0 * slope(r, 610.0, 640.0));
+        assert!(ring(s, c, 820.0).0.abs() < 0.5, "{}", ring(s, c, 820.0).0);
+        assert!(ring(r, c, 820.0).0 > 10.0);
+        // Inside the crest the two are the same.
+        assert!((ring(s, c, 300.0).0 - ring(r, c, 300.0).0).abs() < 1e-3);
+    }
+
+    /// Wall ledges and gullies vary the wall round the crater and leave the floor level;
+    /// ledges hold level treads in the upper wall; gullies cut down into the scree.
+    #[test]
+    fn wall_ledges_and_gullies_break_the_wall_round_the_crater() {
+        let c = [2000.0, 2000.0];
+        let plain = fresh(&[]);
+        let ledged = fresh(&[("ledges", f(15.0))]);
+        let gullied = fresh(&[("gullies", f(15.0))]);
+        let (p, l, g) = (
+            plain[0].field().unwrap(),
+            ledged[0].field().unwrap(),
+            gullied[0].field().unwrap(),
+        );
+        // Round the upper scree (480 m out) the plain wall is the same all round.
+        assert!(ring(p, c, 480.0).1 < 0.5);
+        assert!(ring(g, c, 480.0).1 > 1.5, "gullies {}", ring(g, c, 480.0).1);
+        assert!(
+            ring(g, c, 480.0).0 < ring(p, c, 480.0).0 - 0.5,
+            "gullies cut down"
+        );
+        let changed = |fl: &Field| {
+            (0..400u32)
+                .flat_map(|y| (0..400u32).map(move |x| (x, y)))
+                .filter(|&(x, y)| (fl.get(x, y) - p.get(x, y)).abs() > 1.0)
+                .count()
+        };
+        // Ledges only in the cliff band and the top of the scree, a ring about 60 m wide.
+        assert!(changed(l) > 250, "ledges changed {}", changed(l));
+        assert!(changed(g) > 1500, "gullies changed {}", changed(g));
+        for fl in [l, g] {
+            assert!((ring(fl, c, 0.0).0 + 170.0).abs() < 0.5, "floor moved");
+            assert_eq!(ring(fl, c, 1500.0).0, ring(p, c, 1500.0).0);
+        }
+        // Ledges step the upper wall (inside the crest, down to 70 m under it): on 2 m cells,
+        // treads flatter than the plain wall and risers steeper.
+        let fine = |extra: &[(&str, ParamValue)]| {
+            let mut set = vec![
+                ("radius", f(600.0)),
+                ("depth", f(170.0)),
+                ("rim", f(50.0)),
+                ("variation", f(0.0)),
+                ("wall", f(50.0)),
+                ("talus", f(34.0)),
+                ("x", f(50.0)),
+                ("y", f(50.0)),
+            ];
+            set.extend_from_slice(extra);
+            cook_outputs(&Crater, 700, 1400.0, &set)[0]
+                .field()
+                .unwrap()
+                .clone()
+        };
+        let (fp, fl) = (fine(&[]), fine(&[("ledges", f(15.0))]));
+        let mid = [700.0, 700.0];
+        let slope = |g: &Field, x: u32, y: u32| {
+            let gx = (g.get(x + 1, y) - g.get(x - 1, y)) / 4.0;
+            let gy = (g.get(x, y + 1) - g.get(x, y - 1)) / 4.0;
+            gx.hypot(gy)
+        };
+        let upper: Vec<(u32, u32)> = (1..699u32)
+            .flat_map(|y| (1..699u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let q = fp.extent.world_at(x, y, 700, 700);
+                (q[0] - mid[0]).hypot(q[1] - mid[1]) < 595.0
+                    && (-20.0..40.0).contains(&fp.get(x, y))
+            })
+            .collect();
+        let flatter = upper
+            .iter()
+            .filter(|&&(x, y)| slope(&fl, x, y) < 0.7 * slope(&fp, x, y));
+        let steeper = upper
+            .iter()
+            .filter(|&&(x, y)| slope(&fl, x, y) > 1.3 * slope(&fp, x, y));
+        let (a, b) = (flatter.count(), steeper.count());
+        assert!(
+            a > 300 && b > 300,
+            "{a} flatter, {b} steeper of {}",
+            upper.len()
+        );
+    }
+
+    /// Ejecta blocks stand on the ground round the rim, more near it, none past two radii;
+    /// the Bedrock output bends the beds up into the rim; the Floor mask marks the level floor.
+    #[test]
+    fn blocks_bedrock_and_floor_outputs() {
+        let c = [2000.0, 2000.0];
+        let none = fresh(&[]);
+        let strewn = fresh(&[("blocks", f(30.0))]);
+        let (a, b) = (none[0].field().unwrap(), strewn[0].field().unwrap());
+        let lift = |r0: f32, r1: f32| {
+            (0..400u32)
+                .flat_map(|y| (0..400u32).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let q = a.extent.world_at(x, y, 400, 400);
+                    let r = (q[0] - c[0]).hypot(q[1] - c[1]);
+                    (r0..r1).contains(&r)
+                })
+                .filter(|&(x, y)| b.get(x, y) - a.get(x, y) > 3.0)
+                .count()
+        };
+        assert!(
+            lift(600.0, 800.0) > 20,
+            "{} block cells near the rim",
+            lift(600.0, 800.0)
+        );
+        assert!(lift(600.0, 800.0) > 2 * lift(800.0, 1000.0));
+        assert_eq!(lift(1350.0, 1950.0), 0);
+        assert!(b.data.iter().zip(&a.data).all(|(p, q)| p >= q));
+        let (bed, floor) = (none[3].field().unwrap(), none[4].field().unwrap());
+        // The crest stands 50 m up, of which 60 % is bedrock bent up: the beds there lie
+        // 30 m lower than the ground; far out and on the floor they are not lifted.
+        assert!((ring(a, c, 600.0).0 - ring(bed, c, 600.0).0 - 30.0).abs() < 2.0);
+        assert!((ring(bed, c, 1800.0).0 - ring(a, c, 1800.0).0).abs() < 1e-3);
+        assert!((ring(bed, c, 0.0).0 - ring(a, c, 0.0).0).abs() < 1e-3);
+        assert!(ring(floor, c, 0.0).0 > 0.5 && ring(floor, c, 500.0).0 == 0.0);
+        assert!(ring(floor, c, 900.0).0 == 0.0);
+    }
+
     #[test]
     fn squareness_squares_the_outline_along_the_joints() {
         let round = cook_caldera(&caldera(&[("wall", f(0.0))]), None);

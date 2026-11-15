@@ -154,11 +154,14 @@ pos = [1320.0, 320.0]
 
 [nodes.params]
 size = 110.0
-depth = 60.0
-ledge = 45.0
-blocks = 14.0
+depth = 12.0
+ledge = 0.0
+blocks = 0.0
 talus = 60.0
 min_slope = 40.0
+fracture = 35.0
+joint_spacing = 110.0
+bed = 55.0
 
 [[wires]]
 [wires.from]
