@@ -132,7 +132,7 @@
     "caprock": 4,
     "taper": 0.35,
     "fins": 0.3,
-    "direction": 0,
+    "fin_bearing": 180,
     "min_slope": 24,
     "seed": 7,
     "layout": "cracks"
