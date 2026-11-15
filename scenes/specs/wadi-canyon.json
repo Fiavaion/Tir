@@ -425,7 +425,7 @@
    "crags",
    {
     "size": 120.0,
-    "depth": 15.0,
+    "depth": 5.0,
     "ledge": 0.0,
     "blocks": 0.0,
     "talus": 15.0,
@@ -436,7 +436,7 @@
    "fine_relief",
    {
     "spacing": 60.0,
-    "depth": 3.0,
+    "depth": 0.0,
     "roughness": 1.0,
     "rubble_size": 10.0
    }
