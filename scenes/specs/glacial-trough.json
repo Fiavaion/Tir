@@ -856,7 +856,8 @@
  },
  "sun": {
   "altitude": 40,
-  "azimuth": 152,
-  "haze": 1.0
+  "haze": 1.0,
+  "bearing": 298,
+  "visibility": 35000
  }
 }

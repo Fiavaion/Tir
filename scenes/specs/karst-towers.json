@@ -267,9 +267,10 @@
   ]
  ],
  "sun": {
-  "altitude": 24,
-  "azimuth": 120,
-  "haze": 1.6
+  "altitude": 40,
+  "haze": 1.6,
+  "bearing": 330,
+  "visibility": 40000
  },
  "water": {
   "colour": [

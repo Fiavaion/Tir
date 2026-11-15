@@ -106,6 +106,24 @@ fn layer_transmittance(rel: vec3<f32>, f: vec4<f32>) -> f32 {
     return exp(-f.x * length(rel) * at_eye * fog_line_factor(rel.y * f.y));
 }
 
+// As layer_transmittance, for the valley mist, whose scale height is only tens of metres: the
+// eye is then often more than 30 scale heights above the mist's base, where the clamped
+// exponents above stop cancelling and the mist would veil the whole picture. The density
+// integrated along the line is written as (e^−a − e^−b) / (b − a), with a and b the eye's
+// and the point's heights in scale heights over the base, which never overflows.
+fn mist_transmittance(rel: vec3<f32>, f: vec4<f32>) -> f32 {
+    if (f.x <= 0.0) { return 1.0; }
+    let a = max((view.eye.y - f.z) * f.y, -30.0);
+    let b = max((view.eye.y + rel.y - f.z) * f.y, -30.0);
+    var along: f32;
+    if (abs(b - a) < 1e-3) {
+        along = exp(-a) * (1.0 - 0.5 * (b - a));
+    } else {
+        along = (exp(-a) - exp(-b)) / (b - a);
+    }
+    return exp(-f.x * length(rel) * along);
+}
+
 // Share of light from a point `rel` away from the eye that reaches it through the fog.
 fn fog_transmittance(rel: vec3<f32>) -> f32 {
     return layer_transmittance(rel, atmos.fog);
@@ -118,7 +136,7 @@ fn apply_fog(col: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
         return mix(UNDERWATER_FOG, col * vec3<f32>(0.55, 0.8, 0.85), exp(-UNDERWATER_DENSITY * length(rel)));
     }
     var c = col;
-    let tm = layer_transmittance(rel, atmos.mist);
+    let tm = mist_transmittance(rel, atmos.mist);
     if (tm < 1.0) { c = mix(atmos.mist_colour.rgb, c, tm); }
     let t = fog_transmittance(rel);
     if (t >= 1.0) { return c; }

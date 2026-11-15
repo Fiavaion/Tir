@@ -1,92 +1,346 @@
 {
  "name": "Estuary Marsh",
- "description": "A wide tidal estuary: a broad river widening into the sea between flat salt marshes cut by winding creeks, low wooded hills on either side.",
+ "description": "A wide tidal estuary at low tide: a broad channel opening to the sea between sand and mud banks, salt-marsh islands cut by dense, winding, branching creeks, and low farmland on either side.",
  "extent": 8000,
  "output": "rivers",
  "camera": {
-  "pitch": 22,
-  "yaw": 270,
-  "distance": 0.8
+  "pitch": 34,
+  "yaw": 300,
+  "distance": 0.72
  },
  "sun": {
-  "altitude": 30,
-  "azimuth": 300,
+  "altitude": 38,
+  "bearing": 150,
   "haze": 1.2
  },
  "water": {
   "colour": [
-   0.3,
-   0.29,
-   0.23
+   0.36,
+   0.45,
+   0.42
   ],
-  "clarity": 0.6,
-  "surf": 0.1
+  "clarity": 2.5,
+  "surf": 0.05
  },
  "nodes": {
-  "valley": [
-   "ridge_line",
-   {
-    "height": 260,
-    "width": 2600,
-    "angle": 90,
-    "offset": 0
-   }
-  ],
   "hills": [
    "fractal_noise",
    {
-    "scale": 2200,
-    "height": 260,
+    "scale": 2600,
+    "height": 60,
     "octaves": 5,
     "seed": 7
    }
   ],
-  "sum": [
-   "blend",
+  "land": [
+   "remap",
    {
-    "mode": "subtract"
+    "low": 6,
+    "high": 48,
+    "curve": 1.3
    }
   ],
-  "tilt": [
-   "slope_ramp",
+  "basin": [
+   "path",
    {
-    "rise": 40,
-    "angle": 0
+    "profile": "Valley",
+    "edge_m": 1100,
+    "roughness": 0.6,
+    "roughness_size_m": 900,
+    "wander_m": 0.0,
+    "seed": 3,
+    "paths": [
+     {
+      "name": "Estuary",
+      "points": [
+       [
+        -400,
+        4300,
+        3800,
+        60
+       ],
+       [
+        2000,
+        4400,
+        3000,
+        60
+       ],
+       [
+        4000,
+        4400,
+        2000,
+        55
+       ],
+       [
+        6000,
+        4500,
+        1000,
+        45
+       ],
+       [
+        8400,
+        4600,
+        500,
+        35
+       ]
+      ]
+     },
+     {
+      "name": "North arm",
+      "points": [
+       [
+        1800,
+        4500,
+        1400,
+        55
+       ],
+       [
+        3800,
+        5800,
+        1100,
+        50
+       ],
+       [
+        5900,
+        6500,
+        500,
+        40
+       ]
+      ]
+     },
+     {
+      "name": "South arm",
+      "points": [
+       [
+        1400,
+        4100,
+        1100,
+        55
+       ],
+       [
+        3300,
+        2800,
+        800,
+        50
+       ],
+       [
+        4400,
+        2500,
+        400,
+        40
+       ]
+      ]
+     }
+    ]
    }
   ],
-  "sum2": [
+  "lowered": [
    "blend",
    {
     "mode": "add"
    }
   ],
-  "lift": [
-   "remap",
+  "floor": [
+   "clamp",
    {
-    "low": -20,
-    "high": 260,
-    "curve": 1.0
+    "min": 2.0,
+    "max": 9000
+   }
+  ],
+  "flats": [
+   "fractal_noise",
+   {
+    "scale": 500,
+    "height": 3,
+    "octaves": 4,
+    "seed": 11
+   }
+  ],
+  "rough": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "channel": [
+   "path",
+   {
+    "profile": "Channel",
+    "edge_m": 300,
+    "roughness": 0.8,
+    "roughness_size_m": 600,
+    "wander_m": 180.0,
+    "seed": 5,
+    "paths": [
+     {
+      "name": "Main channel",
+      "points": [
+       [
+        -400,
+        4300,
+        1000,
+        9
+       ],
+       [
+        900,
+        4200,
+        850,
+        9
+       ],
+       [
+        2000,
+        4450,
+        650,
+        8
+       ],
+       [
+        3000,
+        4200,
+        480,
+        7.5
+       ],
+       [
+        3900,
+        4500,
+        340,
+        7
+       ],
+       [
+        4700,
+        4250,
+        220,
+        6.5
+       ],
+       [
+        5500,
+        4600,
+        150,
+        6
+       ],
+       [
+        6300,
+        4400,
+        100,
+        5
+       ],
+       [
+        7200,
+        4700,
+        60,
+        4
+       ],
+       [
+        8400,
+        4600,
+        45,
+        3
+       ]
+      ]
+     },
+     {
+      "name": "North channel",
+      "points": [
+       [
+        2000,
+        4500,
+        450,
+        7
+       ],
+       [
+        2900,
+        5300,
+        330,
+        6.5
+       ],
+       [
+        3800,
+        5800,
+        220,
+        6
+       ],
+       [
+        4800,
+        6300,
+        130,
+        5
+       ],
+       [
+        5800,
+        6500,
+        70,
+        4
+       ]
+      ]
+     },
+     {
+      "name": "South channel",
+      "points": [
+       [
+        1500,
+        4100,
+        320,
+        6.5
+       ],
+       [
+        2400,
+        3300,
+        220,
+        6
+       ],
+       [
+        3300,
+        2800,
+        130,
+        5
+       ],
+       [
+        4200,
+        2600,
+        70,
+        4
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "cut": [
+   "blend",
+   {
+    "mode": "add"
    }
   ],
   "erosion": [
    "erosion",
    {
-    "age": 80000,
-    "strength": 0.5,
+    "age": 60000,
+    "strength": 0.4,
     "smoothing": 0.4,
     "talus": 35,
     "deposition": 0.8,
     "detail": 0.6
    }
   ],
+  "creeks": [
+   "tidal_creeks",
+   {
+    "range": 4,
+    "density": 8,
+    "winding": 55,
+    "mouth_spacing": 550,
+    "sea_level": 2,
+    "seed": 2,
+    "mudflat": 350
+   }
+  ],
   "rivers": [
    "rivers",
    {
-    "min_area": 0.6,
+    "min_area": 0.8,
     "start_width": 3,
-    "mouth_width": 100,
-    "depth": 6,
-    "valley": 0.9,
+    "mouth_width": 40,
+    "depth": 4,
+    "valley": 0.6,
     "fill": 0.95,
     "lake_depth": 0
    }
@@ -94,7 +348,7 @@
   "sea": [
    "sea",
    {
-    "level": 2,
+    "level": 0.8,
     "shore": 3
    }
   ],
@@ -108,17 +362,8 @@
     "sea": true,
     "sea_level": 2,
     "beach_width": 30,
-    "forest": 2.0,
+    "forest": 1.0,
     "fields": true
-   }
-  ],
-  "creeks": [
-   "tidal_creeks",
-   {
-    "range": 6,
-    "density": 10,
-    "sea_level": 2,
-    "seed": 2
    }
   ]
  },
@@ -126,35 +371,29 @@
   [
    "hills",
    0,
-   "sum",
+   "land",
    0
   ],
   [
-   "valley",
+   "land",
    0,
-   "sum",
+   "lowered",
+   0
+  ],
+  [
+   "basin",
+   0,
+   "lowered",
    1
   ],
   [
-   "sum",
+   "lowered",
    0,
-   "sum2",
+   "floor",
    0
   ],
   [
-   "tilt",
-   0,
-   "sum2",
-   1
-  ],
-  [
-   "sum2",
-   0,
-   "lift",
-   0
-  ],
-  [
-   "lift",
+   "floor",
    0,
    "erosion",
    0
@@ -162,8 +401,26 @@
   [
    "erosion",
    0,
-   "creeks",
+   "rough",
    0
+  ],
+  [
+   "flats",
+   0,
+   "rough",
+   1
+  ],
+  [
+   "rough",
+   0,
+   "cut",
+   0
+  ],
+  [
+   "channel",
+   0,
+   "cut",
+   1
   ],
   [
    "creeks",
@@ -200,26 +457,32 @@
    3,
    "colour",
    2
+  ],
+  [
+   "cut",
+   0,
+   "creeks",
+   0
   ]
  ],
  "promoted": [
   {
-   "node": "hills",
-   "param": "height",
+   "node": "land",
+   "param": "high",
    "label": "Hill height",
-   "min": 80,
-   "max": 500,
+   "min": 20,
+   "max": 200,
    "unit": "Metres",
-   "help": "Height of the hills either side of the estuary."
+   "help": "Height of the low hills either side of the estuary."
   },
   {
-   "node": "tilt",
-   "param": "rise",
-   "label": "Land slope",
-   "min": 10,
-   "max": 150,
-   "unit": "Metres",
-   "help": "How much the land rises from the coast to the far edge."
+   "node": "creeks",
+   "param": "winding",
+   "label": "Creek winding",
+   "min": 0,
+   "max": 80,
+   "unit": "Degrees",
+   "help": "How far the marsh creeks swing from side to side as they wind."
   },
   {
    "node": "erosion",
@@ -231,13 +494,13 @@
    "help": "How long rain and rivers have worked on the land."
   },
   {
-   "node": "rivers",
-   "param": "mouth_width",
-   "label": "River width",
-   "min": 30,
-   "max": 200,
+   "node": "creeks",
+   "param": "range",
+   "label": "Tidal range",
+   "min": 1,
+   "max": 10,
    "unit": "Metres",
-   "help": "Width of the river channels near the sea."
+   "help": "Height between low and high tide: a bigger tide floods more land and makes a wider marsh."
   },
   {
    "node": "hills",
@@ -270,17 +533,17 @@
    },
    {
     "kind": "modify",
-    "prompt": "Twice a day the tide floods the marsh through its creeks and drains out again, and the creeks branch finer and finer to reach every part of it. Make the creeks denser: set Creeks per km on Tidal Creeks to 15 or more.",
+    "prompt": "Twice a day the tide floods the marsh through its creeks and drains out again, and the creeks branch finer and finer to reach every part of it. Make the creeks denser: set Creeks per km on Tidal Creeks to 20 or more.",
     "hints": [
      "Creeks per km is on the Tidal Creeks node (named creeks)."
     ],
     "check": [
      "creeks",
      "density",
-     15,
+     20,
      null
     ],
-    "solution": 16
+    "solution": 22
    }
   ]
  }

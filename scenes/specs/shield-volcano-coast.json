@@ -10,8 +10,9 @@
  },
  "sun": {
   "altitude": 20,
-  "azimuth": 180,
-  "haze": 1
+  "haze": 1,
+  "bearing": 270,
+  "visibility": 60000
  },
  "water": {
   "colour": [

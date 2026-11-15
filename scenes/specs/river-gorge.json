@@ -10,8 +10,10 @@
  },
  "sun": {
   "altitude": 20,
-  "azimuth": 120,
-  "haze": 1.0
+  "haze": 1.0,
+  "bearing": 330,
+  "visibility": 90000,
+  "valley_fog": 30
  },
  "nodes": {
   "noise": [

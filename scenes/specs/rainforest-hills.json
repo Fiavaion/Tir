@@ -9,9 +9,11 @@
   "distance": 0.8
  },
  "sun": {
-  "altitude": 22,
-  "azimuth": 340,
-  "haze": 1.6
+  "altitude": 30,
+  "haze": 1.6,
+  "bearing": 110,
+  "visibility": 35000,
+  "valley_fog": 60
  },
  "nodes": {
   "noise": [

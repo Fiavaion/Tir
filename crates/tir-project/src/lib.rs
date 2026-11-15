@@ -236,6 +236,10 @@ pub struct ViewMeta {
     /// Depth of a low mist lying in the valleys, metres (0 = none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valley_fog: Option<f32>,
+    /// How far you can see through the haze, metres: land this far off fades almost into the
+    /// sky. Overrides the haze's density; none = the haze sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<f32>,
     /// No air (a moon): a black sky, no haze.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub airless: Option<bool>,
@@ -819,10 +823,11 @@ mod tests {
     #[test]
     fn the_view_keeps_its_air_and_water() {
         let v: ViewMeta = toml::from_str(
-            "haze = 0.9\nvalley_fog = 80.0\nairless = true\n\
+            "haze = 0.9\nvalley_fog = 80.0\nairless = true\nvisibility = 12000.0\n\
              water_colour = [0.03, 0.22, 0.42]\nwater_clarity = 25.0\nsurf = 0.9\n",
         )
         .unwrap();
+        assert_eq!(v.visibility, Some(12000.0));
         assert_eq!(v.water_colour, Some([0.03, 0.22, 0.42]));
         assert_eq!(v.water_clarity, Some(25.0));
         assert_eq!(
@@ -836,6 +841,7 @@ mod tests {
         // Left out, they stay out.
         let plain: ViewMeta = toml::from_str("haze = 1.0\n").unwrap();
         assert!(!toml::to_string(&plain).unwrap().contains("water"));
+        assert!(!toml::to_string(&plain).unwrap().contains("visibility"));
     }
 
     fn sample() -> Project {

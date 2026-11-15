@@ -1,5 +1,5 @@
-next_id = 18
-output = 15
+next_id = 19
+output = 18
 
 [[nodes]]
 id = 1
@@ -182,6 +182,20 @@ blocks = 5.0
 talus = 60.0
 min_slope = 40.0
 
+[[nodes]]
+id = 18
+type = "rivers"
+pos = [1640.0, 540.0]
+
+[nodes.params]
+min_area = 1.0
+start_width = 3
+mouth_width = 35
+depth = 4
+valley = 0.8
+fill = 0.95
+lake_depth = 0
+
 [[wires]]
 [wires.from]
 node = 1
@@ -336,14 +350,6 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 15
-pin = 0
-[wires.to]
-node = 16
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 12
 pin = 1
 [wires.to]
@@ -372,4 +378,20 @@ node = 13
 pin = 0
 [wires.to]
 node = 17
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 15
+pin = 0
+[wires.to]
+node = 18
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 18
+pin = 0
+[wires.to]
+node = 16
 pin = 0
