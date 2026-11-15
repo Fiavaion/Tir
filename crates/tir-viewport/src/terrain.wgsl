@@ -480,9 +480,10 @@ fn surface_detail(q: vec2<f32>, fp: f32, albedo: vec3<f32>, fall: vec2<f32>, woo
     a = mix(a, vec2<f32>(0.025, 0.012), sand);
     let ripple = sand * smoothstep(0.02, 0.1, grade) * (1.0 - smoothstep(0.42, 0.58, grade));
     // Rills on any slope but snow, deepest on bare ground; none where it does not rain (no
-    // air, or a dry sand sea).
+    // air, or a dry sand sea), nor on bare rock steeper than about 40°: drawn down a rock wall
+    // they combed it with fine straight hairs, which read as streaks, not grooves.
     let rill = smoothstep(0.15, 0.6, grade) * (1.0 - snow) * mix(1.0, 0.6, green) * atmos.air.z
-        * (1.0 - 0.8 * woods);
+        * (1.0 - 0.8 * woods) * (1.0 - smoothstep(0.7, 1.0, grade) * (1.0 - green));
     // The fall line's axis, in steps of the rill axes (0 ..< RILL_AXES).
     let theta = atan2(fall.y, fall.x);
     let ax = fract(theta / 3.14159265 + 1.0) * RILL_AXES;
@@ -934,13 +935,23 @@ fn face_plane(s: f32, y: f32, fp: f32) -> vec3<f32> {
             // Each block's own shade and lean ease out towards its joints, so far off a face
             // does not turn into a chequer of flat squares.
             let soft = smoothstep(0.0, 0.3, min(fj, 1.0 - fj)) * smoothstep(0.0, 0.25, min(fb, 1.0 - fb));
-            tone += w * ((r1 - 0.5) * 0.2 * soft - groove * 0.45 - under * 0.18 + ledge * 0.06);
+            // Gentle: with the wall's own shading smooth, a stronger lean lit each block as a
+            // flat panel, and the courses read as rows of pushed-in rectangles.
+            tone += w * ((r1 - 0.5) * 0.12 * soft - groove * 0.45 - under * 0.18 + ledge * 0.06);
             tilt += w * vec2<f32>(
-                (r2 - 0.5) * 0.8 * soft,
-                (r4 - 0.5) * 0.5 * soft + ledge * 0.8 - under * 0.45,
+                (r2 - 0.5) * 0.35 * soft,
+                (r4 - 0.5) * 0.25 * soft + ledge * 0.8 - under * 0.45,
             );
         }
         bed = bed / 3.0;
+    }
+    // Weathering a few metres across, drawn out along the beds: soft swells (ridged creases this
+    // broad read as crumpled foil).
+    let wb = 1.0 - smoothstep(0.2, 0.42, fp / 10.0);
+    if (wb > 0.0) {
+        let g = gnoise_d(vec2<f32>(s / 10.0, y / 4.0) + vec2<f32>(4.3, 7.9));
+        tone += wb * g.x * 0.2;
+        tilt += wb * vec2<f32>(g.y, g.z * 2.5) * 0.1;
     }
     // Grain: ridged noise in the face's own plane, two octaves, each faded by the footprint.
     var lambda = 4.0;
@@ -978,6 +989,53 @@ fn face_detail(wp: vec3<f32>, h: f32, n: vec3<f32>, fp: f32) -> FaceDetail {
     f.tone = max(1.0 + v.x, 0.3);
     f.tilt = v.yz;
     return f;
+}
+
+// ---------- walls ----------
+//
+// A wall steeper than about 60° is only a cell or two across in the height field however
+// tall it is, so everything read by ground position (slope, colour, sky, shadow) holds one
+// value per column of cells all the way down it: heavy vertical streaks, and dark and light
+// teeth along every rim where the cells step. On a wall these are read instead as a weighted
+// average along its contour, WALL_REACH cells either way, which keeps changes down the wall
+// and along it at more than a few cells but not the cell-by-cell columns; the face detail
+// (face_detail, keyed to the drawn height) supplies the grain. Ground gentler than WALL_START
+// reads its own cell as before.
+
+// Angle from flat (radians) where the wall reads start (about 43°) and are whole (about 60°).
+const WALL_START: f32 = 0.75;
+const WALL_FULL: f32 = 1.05;
+// Cells either way along the contour.
+const WALL_REACH: f32 = 2.0;
+
+// How far the reads at a point of slope `sl` (rise per metre, drawn) are wall reads.
+fn wall_weight(sl: vec2<f32>) -> f32 {
+    return smoothstep(WALL_START, WALL_FULL, atan(length(sl)));
+}
+
+// One cell along the contour at uv, in uv. The contour's direction is taken from the slope
+// over a few cells round uv, since a cell's own swings from cell to cell along a stepped rim
+// (and averaging along a direction that swings draws the streaks again, finer).
+fn wall_along(uv: vec2<f32>) -> vec2<f32> {
+    let cell = t.extent.xy / vec2<f32>(textureDimensions(height_tex));
+    let o = 1.5 * cell / t.extent.xy;
+    let sl = textureSampleLevel(slope_tex, csamp, uv, 0.0).rg
+        + textureSampleLevel(slope_tex, csamp, uv + o, 0.0).rg
+        + textureSampleLevel(slope_tex, csamp, uv - o, 0.0).rg
+        + textureSampleLevel(slope_tex, csamp, uv + vec2<f32>(o.x, -o.y), 0.0).rg
+        + textureSampleLevel(slope_tex, csamp, uv + vec2<f32>(-o.x, o.y), 0.0).rg;
+    let g = length(sl);
+    let c = select(vec2<f32>(1.0, 0.0), vec2<f32>(-sl.y, sl.x) / g, g > 1e-6);
+    return c * min(cell.x, cell.y) / t.extent.xy;
+}
+
+// `tex` at uv averaged along the contour (`along` from wall_along): weights 1, 2, 3, 2, 1
+// over steps of WALL_REACH / 2 cells.
+fn wall_avg(tex: texture_2d<f32>, uv: vec2<f32>, along: vec2<f32>) -> vec4<f32> {
+    let s = along * (WALL_REACH * 0.5);
+    return (3.0 * textureSampleLevel(tex, csamp, uv, 0.0)
+        + 2.0 * (textureSampleLevel(tex, csamp, uv + s, 0.0) + textureSampleLevel(tex, csamp, uv - s, 0.0))
+        + textureSampleLevel(tex, csamp, uv + 2.0 * s, 0.0) + textureSampleLevel(tex, csamp, uv - 2.0 * s, 0.0)) / 9.0;
 }
 
 struct Biome {
@@ -1292,8 +1350,13 @@ fn fs_clip(i: VsOut) -> @location(0) vec4<f32> {
 fn shade(i: VsOut) -> vec4<f32> {
     let ex = t.place.z;
     // Drawn slopes along x and z, from the baked slope texture: central differences of the
-    // bilinear height, filtered, so the shading is smooth across the mesh's facets.
-    let sl = textureSample(slope_tex, csamp, i.uv).rg * ex;
+    // bilinear height, filtered, so the shading is smooth across the mesh's facets. On a wall,
+    // read along its contour instead (see "walls" above).
+    let sl_here = textureSample(slope_tex, csamp, i.uv).rg * ex;
+    let along = wall_along(i.uv);
+    let sl_wall = wall_avg(slope_tex, i.uv, along).rg * ex;
+    let wall = wall_weight(sl_wall);
+    let sl = mix(sl_here, sl_wall, wall);
     var dx = sl.x;
     var dy = sl.y;
     let h = height_lin(i.uv);
@@ -1331,10 +1394,18 @@ fn shade(i: VsOut) -> vec4<f32> {
     let n_look = normalize(vec3<f32>(-dx, 1.0, -dy));
     var n = normalize(vec3<f32>(-(dx + mdx), 1.0, -(dy + mdy)));
     let sun = sun_dir();
-    let ao_h = textureSample(ao_tex, csamp, i.uv);
+    var ao_h = textureSample(ao_tex, csamp, i.uv);
+    var shadow = textureSample(shadow_tex, csamp, i.uv).r;
+    // On a wall: its drawn height (the triangle's, which the bilinear height under it only
+    // follows between cells), and sky and shadow read along its contour.
+    var hw = h;
+    if (wall > 0.0) {
+        hw = mix(h, i.world.y / max(ex, 1e-3), wall);
+        ao_h = mix(ao_h, wall_avg(ao_tex, i.uv, along), wall);
+        shadow = mix(shadow, wall_avg(shadow_tex, i.uv, along).r, wall);
+    }
     let ao = select(1.0, ao_h.r, t.look.w > 0.5);
     let hollow = (ao_h.g * 2.0 - 1.0) * HOLLOW_RANGE_M;
-    var shadow = textureSample(shadow_tex, csamp, i.uv).r;
     // Ground level, near the eye: a sharper shadow marched per pixel.
     if (t.detail.y > 0.5 && dist < 400.0 && shadow > 0.0) {
         let near = near_shadow(i.uv, n);
@@ -1357,15 +1428,19 @@ fn shade(i: VsOut) -> vec4<f32> {
         roughness = s.roughness;
     } else if (t.params.w > 0.5) {
         // An sRGB texture: the sampler hands back linear colour.
-        let cs = textureSample(colour_tex, csamp, i.uv);
+        var cs = textureSample(colour_tex, csamp, i.uv);
+        var lifted = textureSample(lifted_tex, csamp, i.uv).r;
+        if (wall > 0.0) {
+            cs = mix(cs, wall_avg(colour_tex, i.uv, along), wall);
+            lifted = mix(lifted, wall_avg(lifted_tex, i.uv, along).r, wall);
+        }
         albedo = cs.rgb;
         woods = select(0.0, cs.a, t.cover.y > 0.5);
         if (t.cover.z > 0.5) {
-            let lifted = textureSample(lifted_tex, csamp, i.uv).r;
             lift = clamp(lifted / max(woods, 1e-3), 0.0, 1.0);
         }
     } else {
-        albedo = surface_albedo(h, n_look, ao, hollow, wp);
+        albedo = surface_albedo(hw, n_look, ao, hollow, wp);
     }
     // Steep faces: the colour texture is stretched over the cliff, so break it up with
     // horizontal bedding bands and 3-D grain keyed to height. This is what stops cliffs
@@ -1376,7 +1451,7 @@ fn shade(i: VsOut) -> vec4<f32> {
         // their spacing changes, never ruler-straight lines repeated over every ridge; and
         // each set fades where one band would be under about three pixels tall, before it
         // aliases into fine stripes and swirls.
-        let hb = h + (vnoise(wp.xz * 0.0021) - 0.5) * 70.0
+        let hb = hw + (vnoise(wp.xz * 0.0021) - 0.5) * 70.0
                    + (vnoise(wp.xz * 0.0093 + vec2<f32>(7.3, 1.9)) - 0.5) * 16.0;
         let n0b = normalize(vec3<f32>(-sl.x, 1.0, -sl.y));
         let facing_b = max(abs(dot(n0b, i.rel)) / max(dist, 1e-3), 0.15);
@@ -1389,7 +1464,7 @@ fn shade(i: VsOut) -> vec4<f32> {
             + (vnoise(vec2<f32>(hb * 0.35, (wp.x - wp.z) * 0.02)) - 0.5) * 0.5 * fade_f;
         let grain = tri_noise(wp, n_look, 0.09);
         // Bedding shows in patches, not everywhere, or every cliff reads as brushed metal.
-        let bedding = smoothstep(0.35, 0.75, vnoise(wp.xz * 0.0025 + vec2<f32>(h * 0.001, 0.0)));
+        let bedding = smoothstep(0.35, 0.75, vnoise(wp.xz * 0.0025 + vec2<f32>(hw * 0.001, 0.0)));
         let tone = 1.0 + ((band - 0.5) * 0.55 * bedding + (grain - 0.5) * 0.3);
         albedo = albedo * mix(1.0, tone, steep);
     }
@@ -1431,11 +1506,15 @@ fn shade(i: VsOut) -> vec4<f32> {
         let green = smoothstep(0.02, 0.1, (albedo.g - max(albedo.r, albedo.b)) / sum);
         let fw = face_weight(n_look) * (1.0 - green) * (1.0 - woods);
         if (fw > 0.0) {
-            let f = face_detail(wp, h, n_look, dist * PIXEL_ANGLE / facing);
-            // The face's own frame: horizontal along it, and up it.
-            let along = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), n_look) + vec3<f32>(1e-5, 0.0, 0.0));
+            // The pixel's own footprint on the face (the view's pixel angle), so a 4K picture
+            // shows the finer grain a smaller one fades out.
+            let f = face_detail(wp, hw, n_look, t.detail.w + dist * t.detail.z / facing);
+            // The face's own frame: horizontal along it, and up it. The detail from above
+            // (projected down the face it is streaks) does not tilt it.
+            let side = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), n_look) + vec3<f32>(1e-5, 0.0, 0.0));
             let up = normalize(vec3<f32>(0.0, 1.0, 0.0) - n_look * n_look.y);
-            let nf = normalize(n + along * f.tilt.x + up * f.tilt.y);
+            let nb = normalize(vec3<f32>(-(dx + mdx + tilt.x * (1.0 - wall)), 1.0, -(dy + mdy + tilt.y * (1.0 - wall))));
+            let nf = normalize(nb + side * f.tilt.x + up * f.tilt.y);
             albedo *= mix(d.tone, f.tone, fw);
             n = normalize(mix(n, nf, fw));
         } else {

@@ -3001,6 +3001,56 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_flat_beside_a_cliff_is_shaded_flat_not_turned_away() {
+        let Some(gpu) = gpu() else { return };
+        // A 200 m step one cell wide across a flat map of 10 m cells, rising towards +x, lit
+        // from the west so its face is lit. The sharpened slope used to ring beside the step:
+        // the flat a cell or two either side read a steep slope facing away, drawn dark.
+        let extent = Extent::square(640.0);
+        let step = Field::from_fn(64, 64, extent, |x, _| match x {
+            0..=31 => 100.0,
+            32 => 200.0,
+            _ => 300.0,
+        });
+        let s = ViewSettings {
+            overlay: Overlay::Hillshade,
+            shadows: false,
+            ambient_occlusion: false,
+            sun_bearing_deg: 270.0,
+            sun_altitude_deg: 30.0,
+            contour_interval_m: 1e6,
+            ..Default::default()
+        };
+        let mut cam = Camera::for_terrain(640.0, 0.0);
+        cam.target = Vec3::new(320.0, 200.0, 320.0);
+        cam.distance = 200.0;
+        cam.two_d = true;
+        let sun = sun_direction(270.0, 30.0);
+        let flat = srgb_u8(aces(0.9 * (Vec3::Y.dot(sun).max(0.0) * 0.85 + 0.15)));
+        let mut r = TerrainRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        r.upload(&gpu.device, &gpu.queue, &step, None, None, None);
+        let img = r
+            .render_to_image(&gpu.device, &gpu.queue, 64, 64, &cam, &s)
+            .unwrap();
+        let shade = |x: u32, y: u32| f32::from(img[((y * 64 + x) * 4) as usize]);
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for y in 16..48 {
+            for x in 16..48 {
+                lo = lo.min(shade(x, y));
+                hi = hi.max(shade(x, y));
+            }
+        }
+        assert!(
+            hi > flat + 10.0,
+            "the lit face shows: brightest {hi}, flat {flat}"
+        );
+        assert!(
+            lo > flat - 3.0,
+            "nothing darker than the flat: darkest {lo}, flat {flat}"
+        );
+    }
+
     fn lake() -> (Field, Field) {
         let ext = Extent::square(2000.0);
         let n = 48;

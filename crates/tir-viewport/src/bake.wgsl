@@ -38,17 +38,28 @@ fn cell_m() -> vec2<f32> {
 // Fourth-order central differences (−h₊₂ + 8h₊₁ − 8h₋₁ + h₋₂) / 12: features three to four
 // cells across keep about 0.6–0.85 of their slope, where the plain two-cell difference kept
 // 0.4–0.65, so the shading shows the detail the height field holds. Exact on a plane.
+// Beside a step the stencil rings: on the flat a cell behind a cliff's rim, or in front of its
+// foot, it reads a slope the wrong way, as steep as the cliff is tall over twelve cells (a
+// 40 m wall on 1 m cells: 73° facing away), which drew dark specks along every rim. Its
+// sharpening is held to at most the two-cell difference's own size, so it never turns the
+// slope round; elsewhere it is the same.
+fn sharpened(a2: f32, a1: f32, b1: f32, b2: f32) -> f32 {
+    let g2 = (a1 - b1) * 0.5;
+    let extra = (g2 - (a2 - b2) * 0.25) / 3.0;
+    return g2 + clamp(extra, -abs(g2), abs(g2));
+}
+
 @fragment
 fn fs_slopes(i: FullOut) -> @location(0) vec4<f32> {
     let texel = 1.0 / vec2<f32>(textureDimensions(height_tex));
     let m = cell_m();
     let ox = vec2<f32>(texel.x, 0.0);
     let oy = vec2<f32>(0.0, texel.y);
-    let gx = 8.0 * (height_lin(i.uv + ox) - height_lin(i.uv - ox))
-        - (height_lin(i.uv + 2.0 * ox) - height_lin(i.uv - 2.0 * ox));
-    let gy = 8.0 * (height_lin(i.uv + oy) - height_lin(i.uv - oy))
-        - (height_lin(i.uv + 2.0 * oy) - height_lin(i.uv - 2.0 * oy));
-    return vec4<f32>(gx / (12.0 * m.x), gy / (12.0 * m.y), 0.0, 1.0);
+    let gx = sharpened(height_lin(i.uv + 2.0 * ox), height_lin(i.uv + ox),
+        height_lin(i.uv - ox), height_lin(i.uv - 2.0 * ox));
+    let gy = sharpened(height_lin(i.uv + 2.0 * oy), height_lin(i.uv + oy),
+        height_lin(i.uv - oy), height_lin(i.uv - 2.0 * oy));
+    return vec4<f32>(gx / m.x, gy / m.y, 0.0, 1.0);
 }
 
 const SHADOW_SHARPNESS: f32 = 14.0;

@@ -436,7 +436,7 @@
    "fine_relief",
    {
     "spacing": 60.0,
-    "depth": 8.0,
+    "depth": 3.0,
     "roughness": 1.0,
     "rubble_size": 10.0
    }

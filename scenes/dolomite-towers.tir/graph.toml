@@ -159,9 +159,9 @@ ledge = 0.0
 blocks = 0.0
 talus = 60.0
 min_slope = 40.0
-fracture = 35.0
+fracture = 25.0
 joint_spacing = 110.0
-bed = 55.0
+bed = 300.0
 
 [[wires]]
 [wires.from]
