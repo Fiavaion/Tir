@@ -1,6 +1,6 @@
 # Tír status
 
-**Last updated:** 15 Nov 2026. Round 8 is complete and on the review page; it waits for the owner's verdicts.
+**Last updated:** 15 Nov 2026 (evening). The owner reviewed round 8 and marked three Scenes for their walls; the wall fix is in and 4K renders of the three wait for the owner.
 
 ## Where things stand
 
@@ -25,6 +25,15 @@
   - **Stop rule:** Meteor Crater, Dolomite Towers and Hoodoo Badlands were rebuilt in round 7 and again here and still have a median of 2. They are put to the owner: keep working, or remove.
   - **Graders and pictures:** in the first pass the image viewer dropped some photos (a limit on images per session). The second pass capped each Scene at two renders and two photos (80 images) and every image loaded. Use that cap from now on.
   - Renders: `.scratch/r8before/` (baseline) and `.scratch/r8final/`, git-ignored. Page sources, notes and grader files: the session scratchpad, `review/`.
+- **Wall fix after the owner's round 8 review (15 Nov, `0025924`, `a5bb408`).** The owner marked Hoodoo Badlands, Dolomite Towers and Wadi Canyon "needs work": "zooming in on the walls looks terrible, like the surface is inverted in places and heavy straight lines, this is a regression", and asked for 4K renders of the three to zoom into. No verdict on the other 25.
+  - **Cause of the straight lines:** a wall of 80 degrees or more is one to three height cells wide however tall it is, and the viewport read slope, colour, shade and shadow by ground position, so each cell column carried one value down the whole wall. Fix: on faces steeper than 43 to 60 degrees these are averaged along the contour, and face detail and bedding use the drawn height (`terrain.wgsl`, "walls" section). Rain rills fade out on bare rock steeper than about 40 degrees.
+  - **Cause of the sawtooth rims:** the slope bake's sharpening rang beside a step, so the flat cell behind a rim read as a steep slope facing away. It is now capped (`bake.wgsl`; GPU test `the_flat_beside_a_cliff_is_shaded_flat_not_turned_away`).
+  - **Cause of the "inverted" look:** not a sign error. On Wadi Canyon, gullies and crag notches cut the rock ledges into knobs that read as dents (Fine Relief depth 8 to 0, Crags depth 15 to 5; ledges now run unbroken). On Dolomite Towers, the round 8 fracture and thin beds made one-cell steps and flat-lit panels (Crags fracture 35 to 25, bed 55 to 300). This walks back part of round 8's blockiness there.
+  - **Still there at 4K:** a few serrated block tops on Dolomite Towers, and its faces are a little soft; short stripe patches on some Hoodoo Badlands cliff bands; Wadi Canyon's ledges read as rounded rolls more than cliff and bench, with a fringe of fall-line hairs at the plateau rim.
+  - **Other Scenes:** all 28 re-rendered against `.scratch/r8final/`. Nine are identical or nearly so; the rest differ only on steep faces (largest: Glacial Trough and Alpine Massif, about 14% of pixels, slightly less streaky). None looks worse.
+  - **A 4096 cook does not help:** the viewport mesh stops at 2048 cells (`MESH_MAX`), and the nodes cook a different shape at that size. Sharper walls from more cells would need the mesh limit raised.
+  - Wadi Canyon's picture was identical in rounds 7 and 8, so its fault was older than round 8; Dolomite Towers and Hoodoo Badlands were rebuilt in round 8.
+  - 4K renders for the owner: `.scratch/walls-4k/after/` and `before/` (git-ignored, this machine).
 - **One compass convention (15 Nov, owner: match standard apps and above all Unreal), `33930b1`:** north is the top of the map: the top of the 2D view, the first row of an exported image, Unreal's -Y; east is +x; every direction setting is a bearing clockwise from north.
   - Thaw Lakes, Dunes and Strata are back on their original keys and values; Surface Colour's setting is `midday_sun` (missing = the old look). Aspect (`bearing`), Hillshade (`sun_bearing`), Foliage Layer (`sun_bearing`), Hoodoos (`fin_bearing`), Image In (`offset_north`) and the view sun (`sun_bearing`, `--sun-bearing`) moved to compass bearings with migrations. Seven Scenes rendered byte-identical before and after.
   - **DEM In no longer flips rows**, so an imported DEM shows north up. A project that already uses DEM In is mirrored north-south against how it looked before; this is the one change that is not identical.
@@ -60,6 +69,7 @@
 
 ## Build and test status
 
+- **Wall fix gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `a5bb408` | ci: 1300 passed, 0 failed, 18 ignored (52 test runs); river_guide left out (no channel or water code changed).
 - **Round 8 gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `7fd037f` | ci: 1299 passed, 0 failed, 18 ignored (52 test runs); river_guide left out.
   - Before the farmland woods fix, on the merged slices: `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `797055d` | ci: 1298 passed, 0 failed, 18 ignored (52 test runs); river_guide left out.
   - **river_guide:** `cargo test --release -p tir-cli --test river_guide` | `6dc86c6` | 13 passed, 0 failed, 1 ignored (3682 s). It covers the Tidal Creeks change. `8bffd35` after it touched only the colour field's cover and the viewport, no channel or water code.
@@ -135,6 +145,8 @@
 ## Decisions for the owner
 
 **From round 8:**
+- **The three wall Scenes at 4K:** good enough now, or keep working? If more sharpness is wanted, the next step is raising the viewport mesh limit above 2048 cells.
+- **Dolomite Towers:** the wall fix gave up some of round 8's blocky fracture. To have both, Crags needs a fade for beds thinner than a few cells (a new setting).
 - **Meteor Crater, Dolomite Towers, Hoodoo Badlands:** two rebuilds each, still a strict 2. Keep working on them or remove them?
 - **Drawn River:** keep the cut-off bends, or set Oxbows to 0?
 - **Appalachian Folds:** distant forest is a little softer after the woods fix (it lost some crisp speckle). Acceptable?
@@ -180,7 +192,7 @@ All of the audit's decisions below are in the form linked above, with a recommen
 
 ## Next, in order
 
-1. **The owner reviews round 8** on the review page (verdict, grade and notes per Scene, then Export or tell me), and decides on the three stop-rule Scenes.
+1. **The owner zooms into the three 4K renders** (`.scratch/walls-4k/after/`) and says whether the walls hold up, and decides on the three stop-rule Scenes.
 2. **Round 9** from that review, only when the owner asks.
 3. Before any merge to `main`: one full gate and one river_guide run on the final commit, and the owner's approval.
 
