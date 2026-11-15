@@ -39,6 +39,33 @@ const RUN: f32 = 2.5;
 /// The finest detail drawn, in cells: anything narrower turns into speckle.
 const MIN_CELLS: f32 = 3.0;
 
+/// Fractured rock (see [`Cfg::fracture`]): the deepest usual set-back of a block (m), the
+/// joints' mean spacing (m), the beds' mean thickness (m) and the two joint sets' normals.
+struct Fracture {
+    depth: f32,
+    spacing: f32,
+    bed: f32,
+    set_a: [f32; 2],
+    set_b: [f32; 2],
+}
+
+impl Fracture {
+    /// The joint sets' directions come from the seed: the second set crosses the first at 75
+    /// to 105°.
+    fn new(depth: f32, spacing: f32, bed: f32, seed: u32) -> Fracture {
+        let r = |k: u32| tir_core::hash::hash2(k as i32, 0, seed ^ 0x0f1e_2d3c);
+        let a = std::f32::consts::PI * r(1);
+        let b = a + (75.0 + 30.0 * r(2)).to_radians();
+        Fracture {
+            depth,
+            spacing: spacing.max(1.0),
+            bed: bed.max(1.0),
+            set_a: [a.cos(), a.sin()],
+            set_b: [b.cos(), b.sin()],
+        }
+    }
+}
+
 struct Cfg {
     size: f32,
     gully: f32,
@@ -111,6 +138,85 @@ impl Cfg {
         let s = smoothstep(0.3, 0.7, t - k);
         let patch = smoothstep(-0.1, 0.25, f.fbm(u * 0.3 + 5.1, v * 0.3 - 2.7));
         (s - (t - k)) * self.ledge * patch * aa
+    }
+
+    /// Fractured rock: how far (m) the face at world (x, y), `h` m high, is set back into the
+    /// wall (negative: stands out). The rock is cut by two sets of near-vertical joints, their
+    /// spacing uneven and the cross joints offset from one column of rock to the next, and
+    /// into beds of uneven thickness that wander in height; every block between them is set
+    /// back its own distance, so ledges step and break off, some blocks stand proud and some
+    /// are gone, and a few joints are open cracks.
+    fn fracture(&self, f: &Fracture, x: f32, y: f32, h: f32) -> f32 {
+        use tir_core::hash::hash2;
+        let seed = self.seed ^ 0x7a3d_19c5;
+        let r = |a: i32, b: i32, c: i32, k: u32| {
+            hash2(
+                a.wrapping_mul(7919) ^ c,
+                b,
+                seed.wrapping_add(k.wrapping_mul(0x9e37_79b9)),
+            )
+        };
+        let wob = self.fractal(41);
+        let s = f.spacing;
+        // A strip of rock between two joints of one set: which strip a coordinate falls in, and
+        // how far it is from the strip's nearer joint (m). Joints sit within ±40 % of a regular
+        // spacing, so strips run from a fifth to nearly twice as wide as the spacing.
+        let strip = |u: f32, salt: i32| -> (i32, f32) {
+            let k = (u / s).floor() as i32;
+            let at = |k: i32| (k as f32 + 0.8 * (r(k, salt, 0, 1) - 0.5)) * s;
+            let k = if u < at(k) {
+                k - 1
+            } else if u >= at(k + 1) {
+                k + 1
+            } else {
+                k
+            };
+            (k, (u - at(k)).min(at(k + 1) - u))
+        };
+        // The joints bend a little, so no two cracks are ruled parallel lines.
+        let bend = s * 0.35 * wob.fbm(x / (4.0 * s), y / (4.0 * s));
+        let ua = x * f.set_a[0] + y * f.set_a[1] + bend;
+        let (ia, ea) = strip(ua, 11);
+        // The cross joints of each column are offset from the next column's.
+        let ub = x * f.set_b[0] + y * f.set_b[1] + r(ia, 13, 0, 2) * s - bend;
+        let (ib, eb) = strip(ub, 17 + (ia & 1));
+        // Beds of uneven thickness, their levels wandering over a few joint spacings.
+        let t = f.bed;
+        let z = h / t + 0.6 * wob.fbm(x / (6.0 * s) + 3.3, y / (6.0 * s) - 1.9);
+        let kb = z.floor() as i32;
+        let cut = |k: i32| k as f32 + 0.9 * (r(k, 23, 0, 3) - 0.5);
+        let kb = if z < cut(kb) {
+            kb - 1
+        } else if z >= cut(kb + 1) {
+            kb + 1
+        } else {
+            kb
+        };
+        // Each block its own set-back: most a little, some a lot, a few standing proud and a
+        // few gone, leaving a recess. Whole beds are harder or softer: a soft bed is worn back
+        // along the whole face into a band that holds a ledge above it.
+        let bed_hard = r(kb, 29, 0, 4);
+        let soft = if bed_hard < 0.25 { 0.9 * f.depth } else { 0.0 };
+        let q = r(ia, ib, kb, 5);
+        let mut back = f.depth * (0.15 + 0.85 * q * q) * (1.3 - 0.6 * bed_hard) + soft;
+        if r(ia, ib, kb, 6) < 0.08 {
+            back = -0.4 * f.depth;
+        } else if r(ia, ib, kb, 7) < 0.1 {
+            back = 1.8 * f.depth;
+        }
+        // Open joints: some cracks in each set are gaps a few metres wide, cut deep.
+        let gap = 0.05 * s;
+        let open_a = r(ia, 31, 0, 8) < 0.35;
+        let open_b = r(ia, ib, 37, 9) < 0.2;
+        let crack = |e: f32, open: bool| {
+            if open {
+                1.0 - smoothstep(0.4 * gap, gap, e)
+            } else {
+                0.0
+            }
+        };
+        let open = crack(ea, open_a).max(crack(eb, open_b));
+        back + open * 1.5 * f.depth
     }
 
     /// Blocky crags: the wall broken along joints into blocks that stand a little proud of or
@@ -231,6 +337,33 @@ node!(
         "Where the gullies, ledges and crags fall.",
         1
     ))
+    .param(ParamSchema::float(
+        "fracture",
+        "Fracture",
+        "How far blocks of rock are set back into the face. Over 0 the face breaks along two sets of unevenly spaced cracks and into beds of uneven thickness: each block stands out or sits back on its own, so ledges step and break off, some blocks are gone and some cracks gape. 0 = none.",
+        Unit::Metres,
+        0.0,
+        200.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "joint_spacing",
+        "Crack spacing",
+        "With Fracture: the usual distance between neighbouring cracks across the face; the spacing varies from a fifth of this to nearly twice it.",
+        Unit::Metres,
+        2.0,
+        1000.0,
+        40.0
+    ))
+    .param(ParamSchema::float(
+        "bed",
+        "Bed thickness",
+        "With Fracture: the usual thickness of one bed of rock, from one ledge to the next.",
+        Unit::Metres,
+        1.0,
+        500.0,
+        20.0
+    ))
     .reach(1500.0),
     |ctx, inputs, p| {
         let land = fit(ctx, input_field(inputs, 0, "height")?);
@@ -247,6 +380,14 @@ node!(
             octaves: octaves.clamp(1, 5),
             mpp,
         };
+        let frac = (p_f32(p, "fracture") > 0.0).then(|| {
+            Fracture::new(
+                p_f32(p, "fracture"),
+                p_f32(p, "joint_spacing"),
+                p_f32(p, "bed"),
+                cfg.seed,
+            )
+        });
         let lo = p_f32(p, "min_slope");
         let talus_h = p_f32(p, "talus").max(0.0);
         let talus_tan = p_f32(p, "talus_angle").clamp(5.0, 60.0).to_radians().tan();
@@ -270,6 +411,34 @@ node!(
             smoothstep(lo, lo + 12.0, slope) * area.as_ref().map_or(1.0, |m| m.data[i].clamp(0.0, 1.0))
         });
 
+        // Fractured rock: the face moved back into the wall by each block's set-back, by reading
+        // the wall that far up the fall line. The steps between blocks are softened over about
+        // a cell, or they alias into combs of single-cell stairs.
+        let fractured = frac.as_ref().map(|f| {
+            let moved: Vec<f32> = (0..n)
+                .into_par_iter()
+                .map(|i| {
+                    let (x, y) = ((i % w as usize) as u32, (i / w as usize) as u32);
+                    let z = zone.data[i];
+                    if z <= 0.0 {
+                        return 0.0;
+                    }
+                    let wp = e.world_at(x, y, w, h);
+                    let (gx, gy) = grad(x, y);
+                    let gl = gx.hypot(gy);
+                    if gl <= 1e-6 {
+                        return 0.0;
+                    }
+                    let here = land.data[i];
+                    let back = cfg.fracture(f, wp[0], wp[1], here);
+                    let moved = land.sample_world(wp[0] - back * gx / gl, wp[1] - back * gy / gl);
+                    z * (moved - here)
+                })
+                .collect();
+            gaussian_blur(&Field::from_data(w, h, e, moved).expect("same size"), 0.75)
+        });
+        ctx.cancel.check()?;
+
         // The rock: gullies, buttresses, ledges and crags on the steep ground.
         let carved: Vec<(f32, f32)> = (0..n)
             .into_par_iter()
@@ -291,7 +460,11 @@ node!(
                 let ly = (land.get_clamped(xi, yi + 1) - land.get_clamped(xi, yi - 1)) / (2.0 * mpp);
                 let g = (gx * gx + gy * gy).sqrt().max((lx * lx + ly * ly).sqrt());
                 let detail = chute + cfg.ledges(wp[0], wp[1], here, g) + cfg.blocks(wp[0], wp[1]);
-                (here + z * detail, z * gully)
+                let base = match &fractured {
+                    Some(f) => here + f.data[i],
+                    None => here,
+                };
+                (base + z * detail, z * gully)
             })
             .collect();
         ctx.cancel.check()?;
@@ -622,6 +795,67 @@ mod tests {
                 assert_eq!(talus.get(x, y), 0.0, "({x},{y}) far down the apron");
             }
         }
+    }
+
+    /// Fracture sets blocks of the face back into the wall by their own amounts: the face is
+    /// moved only back or out along the fall line by up to about twice the setting, the step
+    /// changes from block to block across the face and from bed to bed up it (not along fine
+    /// grooves), and the floor and top far from the wall are untouched. Off by default.
+    #[test]
+    fn fracture_breaks_the_face_into_set_back_blocks() {
+        let land = wall();
+        let base = [
+            ("ledge", 0.0),
+            ("blocks", 0.0),
+            ("talus", 0.0),
+            ("depth", 0.0),
+        ];
+        let (plain, _, _) = cook(&land, &base);
+        let mut set = base.to_vec();
+        set.extend([("fracture", 20.0), ("joint_spacing", 60.0), ("bed", 30.0)]);
+        let (broken, _, _) = cook(&land, &set);
+        let d = |x: u32, y: u32| broken.get(x, y) - plain.get(x, y);
+        // The wall rises 1.43 m a metre: a set-back of up to 1.8 × 20 m (or a crack 1.5 ×
+        // 20 m deeper) drops it by at most about 75 m, a block standing out lifts it 12 m.
+        let rows = 220..260u32;
+        let cells: Vec<f32> = rows
+            .clone()
+            .flat_map(|y| (0..500).map(move |x| d(x, y)))
+            .collect();
+        assert!(
+            cells.iter().all(|&c| (-110.0..20.0).contains(&c)),
+            "out of range"
+        );
+        let moved = cells.iter().filter(|c| c.abs() > 3.0).count();
+        assert!(moved > cells.len() / 2, "only {moved} cells moved");
+        // Blocks: the set-back is nearly the same within a block and changes at its joints, so
+        // neighbouring cells mostly agree while cells a block apart often do not.
+        let step = |dx: u32, dy: u32| {
+            let n = rows.clone().flat_map(|y| (0..480u32).map(move |x| (x, y)));
+            let v: Vec<f32> = n
+                .map(|(x, y)| (d(x, y) - d(x + dx, y + dy)).abs())
+                .collect();
+            v.iter().sum::<f32>() / v.len() as f32
+        };
+        assert!(
+            step(1, 0) < 0.35 * step(15, 0),
+            "{} vs {}",
+            step(1, 0),
+            step(15, 0)
+        );
+        assert!(
+            step(0, 1) < 0.35 * step(0, 12),
+            "{} vs {}",
+            step(0, 1),
+            step(0, 12)
+        );
+        for x in 0..500 {
+            assert_eq!(broken.get(x, 20), land.get(x, 20));
+            assert_eq!(broken.get(x, 480), land.get(x, 480));
+        }
+        let (zero, _, _) = cook(&land, &[("ledge", 0.0), ("fracture", 0.0)]);
+        let (unset, _, _) = cook(&land, &[("ledge", 0.0)]);
+        assert_eq!(zero.data, unset.data);
     }
 
     #[test]

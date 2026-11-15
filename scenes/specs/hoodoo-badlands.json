@@ -1,12 +1,12 @@
 {
  "name": "Hoodoo Badlands",
- "description": "A stepped desert escarpment cut into bays and headlands: hard beds stand as fluted cliff bands over soft slopes, talus aprons scored by rills spread below, a dry wash winds across the floor, and a few hoodoos stand on the spurs. No vegetation.",
+ "description": "A stepped desert escarpment cut into bays and headlands: hard beds of uneven thickness stand as cracked, blocky cliff bands over soft slopes, fins and spires stand along the cliff edges where cracks have opened into slots, talus aprons scored by rills spread below, and a dry wash winds across the floor. No vegetation.",
  "extent": 2000,
  "output": "detail",
  "camera": {
-  "pitch": 30,
-  "yaw": 20,
-  "distance": 0.55
+  "pitch": 24,
+  "yaw": 35,
+  "distance": 0.4
  },
  "sun": {
   "altitude": 20,
@@ -69,13 +69,13 @@
   "strata": [
    "strata",
    {
-    "thickness": 28,
-    "variation": 0.5,
+    "thickness": 55,
+    "variation": 1.0,
     "contrast": 1.0,
     "roughness": 0.15,
     "seed": 4,
     "pattern": "alternating",
-    "hard_thickness": 9
+    "hard_thickness": 18
    }
   ],
   "erosion": [
@@ -104,13 +104,16 @@
    "crags",
    {
     "size": 24.0,
-    "depth": 16.0,
+    "depth": 10.0,
     "ledge": 0.0,
     "blocks": 2.0,
     "min_slope": 38.0,
     "talus": 18.0,
     "talus_angle": 34.0,
-    "seed": 2
+    "seed": 2,
+    "fracture": 12.0,
+    "joint_spacing": 50.0,
+    "bed": 18.0
    }
   ],
   "spurs": [
@@ -124,14 +127,15 @@
   "hoodoos": [
    "hoodoos",
    {
-    "spacing": 22,
-    "height": 25,
-    "caprock": 3,
-    "taper": 0.3,
-    "fins": 0.5,
+    "spacing": 30,
+    "height": 38,
+    "caprock": 4,
+    "taper": 0.35,
+    "fins": 0.3,
     "direction": 0,
-    "min_slope": 35,
-    "seed": 7
+    "min_slope": 24,
+    "seed": 7,
+    "layout": "cracks"
    }
   ],
   "fine": [
@@ -152,13 +156,13 @@
   "beds": [
    "strata",
    {
-    "thickness": 28,
-    "variation": 0.5,
+    "thickness": 55,
+    "variation": 1.0,
     "contrast": 1.0,
     "roughness": 0.15,
     "seed": 4,
     "pattern": "alternating",
-    "hard_thickness": 9
+    "hard_thickness": 18
    }
   ],
   "colour": [

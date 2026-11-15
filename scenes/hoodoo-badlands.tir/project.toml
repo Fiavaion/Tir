@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A stepped desert escarpment cut into bays and headlands: hard beds stand as fluted cliff bands over soft slopes, talus aprons scored by rills spread below, a dry wash winds across the floor, and a few hoodoos stand on the spurs. No vegetation."
+description = "A stepped desert escarpment cut into bays and headlands: hard beds of uneven thickness stand as cracked, blocky cliff bands over soft slopes, fins and spires stand along the cliff edges where cracks have opened into slots, talus aprons scored by rills spread below, and a dry wash winds across the floor. No vegetation."
 grade = "scene"
 
 [extent]
@@ -16,9 +16,9 @@ edit_layer = "Tir"
 landscape_size = 2017
 
 [view]
-yaw = 20.0
-pitch = 30.0
-distance = 0.55
+yaw = 35.0
+pitch = 24.0
+distance = 0.4
 sun_altitude = 20.0
 sun_azimuth = 250.0
 haze = 0.5

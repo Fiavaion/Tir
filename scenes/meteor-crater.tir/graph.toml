@@ -1,4 +1,4 @@
-next_id = 11
+next_id = 12
 output = 8
 
 [[nodes]]
@@ -8,7 +8,7 @@ pos = [40.0, 100.0]
 
 [nodes.params]
 scale = 1800
-height = 30
+height = 60
 octaves = 4
 seed = 2
 
@@ -18,16 +18,20 @@ type = "crater"
 pos = [40.0, 320.0]
 
 [nodes.params]
-depth = 220
-rim = 80
+depth = 240
+rim = 70
 radius = 700
-variation = 0.3
+variation = 0.25
 complexity = 0
-wall = 70
-talus = 32
-ejecta = 35
-squareness = 0.35
+wall = 60
+talus = 34
+ejecta = 30
+squareness = 0.5
 joint_angle = 20
+flank = 320
+ledges = 25
+gullies = 22
+blocks = 22
 
 [[nodes]]
 id = 3
@@ -53,8 +57,8 @@ type = "landscape_erosion"
 pos = [360.0, 320.0]
 
 [nodes.params]
-age = 100000
-strength = 0.8
+age = 200000
+strength = 1.0
 smoothing = 0.2
 talus = 36
 detail = 0.3
@@ -66,8 +70,8 @@ type = "thermal_erode"
 pos = [360.0, 540.0]
 
 [nodes.params]
-angle = 32
-age = 600
+angle = 38
+age = 150
 rate = 0.5
 hard_steepen = 45
 cliff = 200
@@ -78,7 +82,7 @@ type = "fractal_noise"
 pos = [680.0, 100.0]
 
 [nodes.params]
-height = 4
+height = 0.8
 octaves = 4
 scale = 100
 seed = 31
@@ -98,9 +102,9 @@ pos = [680.0, 540.0]
 
 [nodes.params]
 sun = "north"
-biome = "red_desert"
+biome = "desert"
 snow = false
-variation = 0.8
+variation = 1.2
 pan_cover = "clay"
 rock = "varnished"
 
@@ -111,9 +115,23 @@ pos = [1000.0, 100.0]
 
 [nodes.params]
 spacing = 50.0
-depth = 3.0
+depth = 1.5
 roughness = 1.5
-rubble_size = 8.0
+rubble_size = 3.0
+
+[[nodes]]
+id = 11
+type = "strata"
+pos = [1000.0, 320.0]
+
+[nodes.params]
+thickness = 22
+variation = 0.8
+contrast = 1.0
+roughness = 0.1
+seed = 6
+pattern = "alternating"
+hard_thickness = 8
 
 [[wires]]
 [wires.from]
@@ -214,7 +232,23 @@ pin = 1
 [[wires]]
 [wires.from]
 node = 2
-pin = 2
+pin = 3
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 1
+[wires.to]
+node = 9
+pin = 7
+
+[[wires]]
+[wires.from]
+node = 2
+pin = 4
 [wires.to]
 node = 9
 pin = 5

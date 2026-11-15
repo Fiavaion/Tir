@@ -15,7 +15,7 @@ explain = "An impact blasts rock out of the bowl and drops it as a hummocky blan
 op = "set_param"
 node = 2
 name = "ejecta"
-old = 35
+old = 30
 new = 0.0
 
 [[steps]]

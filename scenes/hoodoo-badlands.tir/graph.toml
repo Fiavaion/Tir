@@ -71,13 +71,13 @@ type = "strata"
 pos = [680.0, 100.0]
 
 [nodes.params]
-thickness = 28
-variation = 0.5
+thickness = 55
+variation = 1.0
 contrast = 1.0
 roughness = 0.15
 seed = 4
 pattern = "alternating"
-hard_thickness = 9
+hard_thickness = 18
 
 [[nodes]]
 id = 8
@@ -112,13 +112,16 @@ pos = [1000.0, 100.0]
 
 [nodes.params]
 size = 24.0
-depth = 16.0
+depth = 10.0
 ledge = 0.0
 blocks = 2.0
 min_slope = 38.0
 talus = 18.0
 talus_angle = 34.0
 seed = 2
+fracture = 12.0
+joint_spacing = 50.0
+bed = 18.0
 
 [[nodes]]
 id = 11
@@ -136,14 +139,15 @@ type = "hoodoos"
 pos = [1000.0, 540.0]
 
 [nodes.params]
-spacing = 22
-height = 25
-caprock = 3
-taper = 0.3
-fins = 0.5
+spacing = 30
+height = 38
+caprock = 4
+taper = 0.35
+fins = 0.3
 direction = 0
-min_slope = 35
+min_slope = 24
 seed = 7
+layout = "cracks"
 
 [[nodes]]
 id = 13
@@ -170,13 +174,13 @@ type = "strata"
 pos = [1320.0, 540.0]
 
 [nodes.params]
-thickness = 28
-variation = 0.5
+thickness = 55
+variation = 1.0
 contrast = 1.0
 roughness = 0.15
 seed = 4
 pattern = "alternating"
-hard_thickness = 9
+hard_thickness = 18
 
 [[nodes]]
 id = 16
