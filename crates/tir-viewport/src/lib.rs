@@ -101,6 +101,8 @@ struct TerrainU {
     shore: [f32; 4],
     /// Mean colour of the map's border (linear), present (0/1).
     edge_colour: [f32; 4],
+    /// Tree crown width (m) and whether the colour's alpha is the share under crowns (0/1).
+    cover: [f32; 4],
 }
 
 /// Most near-eye rings at ground level.
@@ -508,6 +510,8 @@ pub struct TerrainRenderer {
     pub origin_m: [f32; 2],
     pub height_range: (f32, f32),
     pub has_colour: bool,
+    /// Crown width (metres) when the colour carries its tree cover (in the colour's alpha).
+    crown_m: Option<f32>,
     pub has_mask: bool,
     /// The map's border: what the ground beyond it continues.
     edge: EdgeLook,
@@ -1023,6 +1027,7 @@ impl TerrainRenderer {
             origin_m: [0.0, 0.0],
             height_range: (0.0, 1.0),
             has_colour: false,
+            crown_m: None,
             has_mask: false,
             edge: EdgeLook {
                 ground_m: 0.0,
@@ -1088,6 +1093,7 @@ impl TerrainRenderer {
             range,
             height,
             colour,
+            crown_m,
             mask,
             water,
             ao,
@@ -1097,6 +1103,7 @@ impl TerrainRenderer {
         let f = &mut self.fields;
         f.height = texture_from(device, queue, &height, wgpu::TextureFormat::R32Float, 4);
         self.has_colour = colour.is_some();
+        self.crown_m = crown_m;
         f.colour = match &colour {
             Some(c) => texture_from(device, queue, c, COLOUR_FORMAT, 4),
             None => make_tex(device, 1, 1, COLOUR_FORMAT),
@@ -1701,6 +1708,10 @@ impl TerrainRenderer {
                 Some(c) => [c[0], c[1], c[2], 1.0],
                 None => [0.0; 4],
             },
+            cover: match self.crown_m {
+                Some(m) if settings.use_colour && self.has_colour => [m.max(1.0), 1.0, 0.0, 0.0],
+                _ => [0.0; 4],
+            },
         };
         queue.write_buffer(&self.terrain_buf, 0, bytemuck::bytes_of(&terrain));
         self.bake_shadows(queue, encoder, atmos.sun_dir, settings);
@@ -2295,13 +2306,49 @@ mod tests {
             eprintln!("no GPU; skipping");
             return;
         };
+        let per = lit_frame_ms(&gpu, None);
+        eprintln!("lit frame: {per:.2} ms ({:.0} fps)", 1e3 / per);
+    }
+
+    /// The same frame over a forest: a green colour field, drawn from its colours alone and
+    /// then with its cover saying it is all under crowns (the canopy's cost). Run with `cargo
+    /// test --release -p tir-viewport forest_frame_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn forest_frame_cost_at_1009() {
+        let Some(gpu) = tir_hal::test_support::gpu() else {
+            eprintln!("no GPU; skipping");
+            return;
+        };
+        // Alternated and the fastest of each kept: the GPU's clocks wander between runs.
+        let (mut plain, mut crowns) = (f64::MAX, f64::MAX);
+        for _ in 0..3 {
+            plain = plain.min(lit_frame_ms(&gpu, Some(false)));
+            crowns = crowns.min(lit_frame_ms(&gpu, Some(true)));
+        }
+        eprintln!("forest frame: {plain:.2} ms from colours alone, {crowns:.2} ms with crowns");
+    }
+
+    /// Milliseconds per lit frame; `forest`: a green colour field, with its tree cover or not.
+    fn lit_frame_ms(gpu: &tir_hal::GpuBackend, forest: Option<bool>) -> f64 {
         let extent = Extent::square(4096.0);
         let res = 1009;
         let f = Field::from_fn(res, res, extent, |x, y| {
             ((x as f32 * 0.02).sin() + (y as f32 * 0.015).cos()) * 300.0 + 600.0
         });
+        let colour = forest.map(|cover| {
+            let mut c = ColourField::new(res, res, extent);
+            c.data.fill([0.02, 0.06, 0.015, 1.0]);
+            if cover {
+                c.cover = Some(Arc::new(tir_core::Cover {
+                    woods: vec![1.0; c.data.len()],
+                    crown_m: 10.0,
+                }));
+            }
+            c
+        });
         let mut r = TerrainRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
-        r.upload(&gpu.device, &gpu.queue, &f, None, None, None);
+        r.upload(&gpu.device, &gpu.queue, &f, colour.as_ref(), None, None);
         let (w, h) = (1600, 1000);
         let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -2335,8 +2382,7 @@ mod tests {
                 .poll(wgpu::PollType::wait_indefinitely())
                 .unwrap();
         }
-        let per = t0.elapsed().as_secs_f64() * 1e3 / frames as f64;
-        eprintln!("lit frame: {per:.2} ms ({:.0} fps)", 1e3 / per);
+        t0.elapsed().as_secs_f64() * 1e3 / frames as f64
     }
 
     /// A texture of `role` filled by `px(x, y)` (RGBA8).
@@ -2385,6 +2431,71 @@ mod tests {
         let cam = Camera::for_terrain(2000.0, 300.0);
         r.render_to_image(&gpu.device, &gpu.queue, 192, 128, &cam, s)
             .unwrap()
+    }
+
+    #[test]
+    fn tree_cover_draws_crowns_on_woods_and_leaves_bare_ground_as_it_was() {
+        let Some(gpu) = tir_hal::test_support::gpu() else {
+            eprintln!("no GPU; skipping");
+            return;
+        };
+        let s = ViewSettings::default();
+        let with_cover = |f: &Field, colour: [f32; 3], woods: f32| {
+            let mut c = ColourField::new(f.w, f.h, f.extent);
+            c.data.fill([colour[0], colour[1], colour[2], 1.0]);
+            c.cover = Some(Arc::new(tir_core::Cover {
+                woods: vec![woods; c.data.len()],
+                crown_m: 12.0,
+            }));
+            c
+        };
+        let luma = |px: &[u8]| {
+            let v: Vec<f64> = px
+                .chunks(4)
+                .map(|p| {
+                    0.2126 * f64::from(p[0]) + 0.7152 * f64::from(p[1]) + 0.0722 * f64::from(p[2])
+                })
+                .collect();
+            let m = v.iter().sum::<f64>() / v.len() as f64;
+            let sd = (v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / v.len() as f64).sqrt();
+            (m, sd)
+        };
+        // Bare rock with a cover of no trees is drawn as it was without one.
+        let rock = [0.1, 0.09, 0.08];
+        let (mut r, f) = scene(&gpu, rock);
+        let plain = shot(&gpu, &mut r, &s);
+        r.upload(
+            &gpu.device,
+            &gpu.queue,
+            &f,
+            Some(&with_cover(&f, rock, 0.0)),
+            None,
+            None,
+        );
+        assert_eq!(plain, shot(&gpu, &mut r, &s), "bare ground changed");
+        // Green ground all under crowns: darker than the field's colour, and broken up.
+        let green = [0.03, 0.09, 0.02];
+        let (mut r, f) = scene(&gpu, green);
+        let flat = luma(&shot(&gpu, &mut r, &s));
+        r.upload(
+            &gpu.device,
+            &gpu.queue,
+            &f,
+            Some(&with_cover(&f, green, 1.0)),
+            None,
+            None,
+        );
+        let woods = luma(&shot(&gpu, &mut r, &s));
+        assert!(
+            woods.0 < flat.0,
+            "canopy not darker: {woods:?} against {flat:?}"
+        );
+        assert!(
+            woods.1 > flat.1,
+            "canopy not broken up: {woods:?} against {flat:?}"
+        );
+        // The same crowns at the same place on every draw.
+        assert_eq!(shot(&gpu, &mut r, &s), shot(&gpu, &mut r, &s));
     }
 
     fn mean_abs_diff(a: &[u8], b: &[u8]) -> f64 {

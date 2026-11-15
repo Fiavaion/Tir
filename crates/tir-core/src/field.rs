@@ -270,6 +270,18 @@ pub struct ColourField {
     pub h: u32,
     pub extent: Extent,
     pub data: Vec<[f32; 4]>,
+    /// What stands on the ground, for the viewport to draw (tree crowns). Not part of the
+    /// colour: exports leave it out, and a colour without it is drawn from its colours alone.
+    pub cover: Option<Arc<Cover>>,
+}
+
+/// The plants a colour field's ground carries, beside its colours.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cover {
+    /// Share of each cell under tree crowns (0..1), row-major like the colours.
+    pub woods: Vec<f32>,
+    /// Width of a typical tree crown (metres).
+    pub crown_m: f32,
 }
 
 impl ColourField {
@@ -279,6 +291,7 @@ impl ColourField {
             h,
             extent,
             data: vec![[0.0; 4]; cells(w, h)],
+            cover: None,
         }
     }
     pub fn from_fn(
@@ -296,10 +309,16 @@ impl ColourField {
                     *v = f(x as u32, y as u32);
                 }
             });
-        ColourField { w, h, extent, data }
+        ColourField {
+            w,
+            h,
+            extent,
+            data,
+            cover: None,
+        }
     }
     pub fn bytes(&self) -> usize {
-        self.data.len() * 16
+        self.data.len() * 16 + self.cover.as_ref().map_or(0, |c| c.woods.len() * 4)
     }
 }
 

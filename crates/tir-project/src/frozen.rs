@@ -228,6 +228,8 @@ pub fn decode(bytes: &[u8], id: NodeId, type_id: &str) -> Result<Vec<FrozenResul
                     h,
                     extent,
                     data: data.as_chunks::<4>().0.to_vec(),
+                    // Not saved: a frozen colour is drawn from its colours alone.
+                    cover: None,
                 })),
                 _ => Value::Direction(Arc::new(DirectionField {
                     w,
@@ -446,6 +448,7 @@ mod tests {
             h: 1,
             extent: e,
             data: vec![[0.1, 0.2, 0.3, 1.0], [0.5, -0.0, 7.0, 0.25]],
+            cover: None,
         }));
         let dirn = Value::Direction(Arc::new(DirectionField {
             w: 2,
