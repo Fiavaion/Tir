@@ -28,7 +28,7 @@ All parameters are in world units: metres, degrees and years. A student sets ero
 | Sea level and shorelines | `sea`, `surface_colour` sea level | Archipelago, Atoll Lagoon, Chalk Sea Cliffs, Fjord Coast |
 | Glacial shapes: wide flat floors and steep walls | `rivers` with a wide valley floor | Glacial Trough, Scottish Glen, Fjord Coast |
 | Ice caps: a smooth ice dome, nunataks and outlet glaciers | `ice_cap` | Icecap Nunataks |
-| Dunes and wind | `dunes` (transverse, barchan, linear, star) | Sand Sea, Erg Sand Sea, Seif Corridors, Star Dune Field |
+| Dunes and wind | `dunes` (transverse, barchan, linear, star) | No Scene; add a Dunes node to a new project |
 | Volcanoes and impacts | `mountain`, `dome`, `crater`, `crater_field` | Volcanic Island, Caldera, Shield Volcano Coast, Crater Field, Meteor Crater |
 | Folding and tilt | `ridge_line`, `slope_ramp` | Appalachian Folds, Salt Flat and Ranges |
 | Limestone and karst | `cells`, `plateau` with a steep apron | Karst Towers |
@@ -72,14 +72,13 @@ About 60 to 90 minutes each. Cut it to four by merging sessions 2 and 3, and 5 a
 
 **Goal:** link rock type and time to landform.
 
-### Session 4: Water, coast and wind
+### Session 4: Water and coast
 
-- Open **Archipelago**, **Fjord Coast**, then **Sand Sea**.
+- Open **Archipelago**, then **Fjord Coast**.
 - Move the sea level. Watch islands appear and vanish.
-- Change dune `form` through all four types.
-- Move the sun low (View ▸ Sun height). Dunes need a low sun to read well.
+- Move the sun low (View ▸ Sun height). Low light shows the shape of the coast.
 
-**Goal:** explain how sea level and wind change a landscape.
+**Goal:** explain how sea level changes a landscape.
 
 ### Session 5: Take a Scene apart
 
@@ -141,11 +140,9 @@ Each Scene's lesson, and the sliders it opens with in the Simple view.
 | Atoll Lagoon | A volcano that sank | Atoll size, Reef height, Sea floor, Reef wiggle |
 | Caldera | When a volcano collapses | Volcano height, Caldera depth, Caldera radius, Resurgent dome, Erosion age |
 | Chalk Sea Cliffs | The sea cuts back the land | Cliff height, Platform slope, Downland roll, Erosion age |
-| Coastal Dunes | Wind, sand and grass | Dune height, Dune spacing, Dune belt, Sand slope |
 | Crater Field | A surface with no weather | Crater spacing, Largest crater, Surface age, Big crater radius, Big crater depth |
 | Dolomite Towers | Hard rock walls | Wall top height, Rock layer thickness, Scree slope, Erosion age, Snow line |
 | Drawn River | Water still runs downhill | Hill height, River wander, Guide width, Plain tilt |
-| Erg Sand Sea | Reading the wind | Dune height, Wind direction, Dune spacing, Small dune height |
 | Estuary Marsh | A drowned valley | Hill height, Land slope, Erosion age, River width |
 | Glacial Trough | U-shaped valleys | Peak height, Trough width, Snow line, Erosion age |
 | Guided Range | Telling the land which way to run | Peak height, Direction reach, Erosion age, Snow line |
@@ -161,9 +158,7 @@ Each Scene's lesson, and the sliders it opens with in the Simple view.
 | Rolling Farmland | Soft, rounded hills | Hill height, Hill size, Curviness, Erosion age |
 | Salt Flat and Ranges | A basin with no way out | First range height, Second range height, Ruggedness, Erosion age |
 | Scottish Glen | Ice, then rain | Hill height, Glen floor width, Loch depth, Erosion age |
-| Seif Corridors | Dunes along the wind | Dune height, Wind direction, Corridor spacing, Small dune height |
 | Shield Volcano Coast | Runny lava, heavy rain | Volcano height, Volcano radius, Island base, Erosion age |
-| Star Dune Field | Winds from every side | Dune height, Dune spacing, Wind direction, Small dune height |
 | Table Mountain | A hard, flat cap | Plateau height, Scree slope, Rock layer thickness, Erosion age |
 | Terraced Hills | Steps made by people | Step height, Hill height, Flattest terraced slope, Erosion age |
 | Tundra Lakes | Water with nowhere to go | Relief, Hollow size, Erosion age |

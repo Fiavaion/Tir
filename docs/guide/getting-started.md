@@ -186,7 +186,7 @@ If something fails, see [Troubleshooting](teachers-guide.md#troubleshooting).
 ```
 tir recipes                      list Recipes
 tir scenes                       list Scenes
-tir new my.tir --recipe sand-sea
+tir new my.tir --recipe archipelago
 tir new my.tir --scene caldera
 tir build my.tir --res 2017 --out out
 tir lesson-check my.tir

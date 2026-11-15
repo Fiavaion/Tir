@@ -60,14 +60,6 @@ A scatter of green islands with beaches in a shallow sea.
 
 **Try this:** Bypass `remap` to see how it lifts the peaks and sinks the lowlands. Then move the `sea` level.
 
-### Sand Sea (`sand-sea`, starter)
-
-![Sand Sea](../../scenes/thumbs/recipe-sand-sea.jpg)
-
-Big dunes with smaller dunes riding on them, all lined up with the wind.
-
-**Try this:** Make the big dunes 200 m tall. Then bypass the small `dunes` node to see what the little ones add.
-
 ### Highland Moor (`highland-moor`, starter)
 
 ![Highland Moor](../../scenes/thumbs/recipe-highland-moor.jpg)

@@ -60,12 +60,6 @@ pub fn all_recipes() -> Vec<Recipe> {
             description: "A scatter of green islands with beaches in a shallow sea.",
         },
         Recipe {
-            slug: "sand-sea",
-            name: "Sand Sea",
-            grade: "starter",
-            description: "Big dunes with smaller dunes riding on them, all lined up with the wind.",
-        },
-        Recipe {
             slug: "highland-moor",
             name: "Highland Moor",
             grade: "starter",
@@ -128,7 +122,6 @@ fn recipe_in_memory(slug: &str) -> Result<(Project, Vec<(String, Lesson)>)> {
         "alpine-range" => mountain::alpine_range(&mut b),
         "river-valley" => water::river_valley(&mut b),
         "archipelago" => water::archipelago(&mut b),
-        "sand-sea" => desert::sand_sea(&mut b),
         "highland-moor" => hills::highland_moor(&mut b),
         "canyonlands" => desert::canyonlands(&mut b),
         "badlands" => desert::badlands(&mut b),
