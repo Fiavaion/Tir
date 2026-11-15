@@ -1,6 +1,6 @@
 # Tír status
 
-**Last updated:** 15 Nov 2026. One compass convention (north is the top of the map); the Sand Sea recipe and all old worktrees are gone; round 8 is running.
+**Last updated:** 15 Nov 2026. Round 8 is complete and on the review page; it waits for the owner's verdicts.
 
 ## Where things stand
 
@@ -13,7 +13,18 @@
   - **The 19 Scenes not reworked** render the same as round 6: 12 are pixel-identical or nearly so, the rest differ only by the new rock detail on faces steeper than about 52 degrees (largest mean difference 0.64 of 255, Glacial Trough).
   - Compare renders at the same settings: the review renders use `--res 2048` and each Scene's saved view. A render at `--res 1009` differs visibly (this caused a false "Estuary Marsh regressed" report during the round).
   - Renders: `.scratch/r7final/` (round 7) and `.scratch/review-r6/` (round 6), both git-ignored. Page sources, notes and grader files: the session scratchpad, `review/`.
-- **Round 8 (15 Nov, owner: "move on to round 8"):** plan in [ROUND8-PLAN.md](ROUND8-PLAN.md). No owner verdicts were left on the round 7 page, so it works from the graders' notes. Baseline renders: `.scratch/r8before/`. Three slices in agent worktrees: ground cover; rock and crater (Meteor Crater, Dolomite Towers, Hoodoo Badlands); air and Scenes (Estuary Marsh, haze, Table Mountain).
+- **Round 8 (15 Nov, owner: "move on to round 8") is complete, pushed and ready for the owner's review.** Plan: [ROUND8-PLAN.md](ROUND8-PLAN.md). No owner verdicts were left on round 7, so it worked on the faults the graders named across many Scenes.
+  - Review page (private, same address): https://claude.ai/artifact/GYZjSmScsotDAFiwzXwRVQ. Feedback saves to its `feedback_r8` collection. "Last round" on the page is round 7.
+  - **Ground cover** (`c404aaf`, `8bffd35`): woods and forest are drawn as tree crowns in the viewport (the woods share travels with the colour field; exported colours are unchanged). Woods among fields are lighter, with ragged edges.
+  - **Air** (`ab1d8e1`): a visibility distance per Scene (spec `sun.visibility`, project `[view] visibility`), and valley mist that stays thin.
+  - **Rock and crater** (`52d1ab0`): Crater has `flank`, `ledges`, `gullies`, `blocks` and "bedrock" and "floor" outputs; Crags has `fracture`, `joint_spacing`, `bed`; Hoodoos has a `layout` of rows or cracks. Every new setting defaults to the old output.
+  - **Scenes:** Estuary Marsh rebuilt with winding tidal creeks (Tidal Creeks gained `winding`, `mouth_spacing`, `mudflat`); Table Mountain stands on a plain with trees and rivers; Meteor Crater, Dolomite Towers and Hoodoo Badlands rebuilt with the new rock settings.
+  - **23 of 28 pictures changed**; Crater Field, Icecap Nunataks, Monument Buttes, Salt Flat Ranges and Wadi Canyon are byte-identical to the baseline.
+  - **Strict grade (three graders, median, 23 changed Scenes): mean 2.39, the same as before.** Up: Rainforest Hills and Table Mountain (2 to 3). Down on paper: Drawn River (3 to 2, since fixed) and Tundra Lakes (3 to 2 for a picture that looks the same; treat as 3). Eleven Scenes at 3, none at 4.
+  - **Fixed after that pass:** Estuary Marsh's platform was painted as mud (Surface Colour `sea_level` 2 to 0); Glacial Trough had too much haze (visibility 35 km to 90 km); farmland woods were dark rectangles with a squiggly texture (`8bffd35`). A second pass by three graders on the 20 pictures that changed afterwards found **none worse than round 7**. That pass used a harsher 1 to 4 scale and gave almost everything 2, so its grades are not comparable with the 2.39; it was used only for "worse or not".
+  - **Stop rule:** Meteor Crater, Dolomite Towers and Hoodoo Badlands were rebuilt in round 7 and again here and still have a median of 2. They are put to the owner: keep working, or remove.
+  - **Graders and pictures:** in the first pass the image viewer dropped some photos (a limit on images per session). The second pass capped each Scene at two renders and two photos (80 images) and every image loaded. Use that cap from now on.
+  - Renders: `.scratch/r8before/` (baseline) and `.scratch/r8final/`, git-ignored. Page sources, notes and grader files: the session scratchpad, `review/`.
 - **One compass convention (15 Nov, owner: match standard apps and above all Unreal), `33930b1`:** north is the top of the map: the top of the 2D view, the first row of an exported image, Unreal's -Y; east is +x; every direction setting is a bearing clockwise from north.
   - Thaw Lakes, Dunes and Strata are back on their original keys and values; Surface Colour's setting is `midday_sun` (missing = the old look). Aspect (`bearing`), Hillshade (`sun_bearing`), Foliage Layer (`sun_bearing`), Hoodoos (`fin_bearing`), Image In (`offset_north`) and the view sun (`sun_bearing`, `--sun-bearing`) moved to compass bearings with migrations. Seven Scenes rendered byte-identical before and after.
   - **DEM In no longer flips rows**, so an imported DEM shows north up. A project that already uses DEM In is mirrored north-south against how it looked before; this is the one change that is not identical.
@@ -49,7 +60,10 @@
 
 ## Build and test status
 
-- **Latest gate (audit decisions):** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `3194d02` | ci: 1272 passed, 0 failed, 17 ignored (52 test runs); river_guide left out.
+- **Round 8 gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `7fd037f` | ci: 1299 passed, 0 failed, 18 ignored (52 test runs); river_guide left out.
+  - Before the farmland woods fix, on the merged slices: `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `797055d` | ci: 1298 passed, 0 failed, 18 ignored (52 test runs); river_guide left out.
+  - **river_guide:** `cargo test --release -p tir-cli --test river_guide` | `6dc86c6` | 13 passed, 0 failed, 1 ignored (3682 s). It covers the Tidal Creeks change. `8bffd35` after it touched only the colour field's cover and the viewport, no channel or water code.
+- **Audit decisions gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `3194d02` | ci: 1272 passed, 0 failed, 17 ignored (52 test runs); river_guide left out.
   - After it, `c52bbb5` (frozen-saving fixes, by the agent in its worktree on the same base): `cargo test --release -p tir-core -p tir-project` 177 passed; `-p tir-cli --test frozen` 1 passed; `-p tir-ui --lib` 406 passed, 4 ignored; clippy `-D warnings` and fmt clean.
   - **river_guide:** `cargo test --release -p tir-cli --test river_guide` | `c52bbb5` | 13 passed, 0 failed, 1 ignored (2655 s).
 - **Round 7 gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `a8c8058` | ci: 1248 passed, 0 failed, 17 ignored (51 test runs); river_guide left out.
@@ -120,6 +134,12 @@
 
 ## Decisions for the owner
 
+**From round 8:**
+- **Meteor Crater, Dolomite Towers, Hoodoo Badlands:** two rebuilds each, still a strict 2. Keep working on them or remove them?
+- **Drawn River:** keep the cut-off bends, or set Oxbows to 0?
+- **Appalachian Folds:** distant forest is a little softer after the woods fix (it lost some crisp speckle). Acceptable?
+- Still open from 15 Nov: Foliage Layer preset bearing (0 or 180), Hillshade default (45 or 315), the DEM In orientation change, and whether to merge `fix/erosion-straight-grooves`.
+
 All of the audit's decisions below are in the form linked above, with a recommendation each.
 
 **From the audit:**
@@ -160,9 +180,9 @@ All of the audit's decisions below are in the form linked above, with a recommen
 
 ## Next, in order
 
-1. **The owner reviews round 6** on the review page (verdict, grade and notes per Scene, then Export or tell me).
-2. **The owner answers the decision form** and exports it.
-3. **Round 7** from that review, plus the decisions that were answered; then thumbnails and baselines, a soak, river_guide and an app rebuild.
+1. **The owner reviews round 8** on the review page (verdict, grade and notes per Scene, then Export or tell me), and decides on the three stop-rule Scenes.
+2. **Round 9** from that review, only when the owner asks.
+3. Before any merge to `main`: one full gate and one river_guide run on the final commit, and the owner's approval.
 
 Carried over, not started: re-baseline the AI benchmark; DX12 or Vulkan for cooking on Windows; the .NET Framework 4.8 SDK.
 
