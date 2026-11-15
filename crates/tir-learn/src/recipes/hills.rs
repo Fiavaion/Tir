@@ -5,7 +5,7 @@ use crate::lesson::{Lesson, Solution};
 use tir_core::{Action, ParamValue, Unit};
 
 pub(super) fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(32.0, 300.0, 1.1, 22.0, 40.0, 0.85);
+    b.view(32.0, 150.0, 1.1, 22.0, 40.0, 0.85);
     let noise = b.add(
         "fractal_noise",
         &[
@@ -184,7 +184,7 @@ pub(super) fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 pub(super) fn highland_moor(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(24.0, 280.0, 1.3, 22.0, 40.0, 0.85);
+    b.view(24.0, 170.0, 1.3, 22.0, 40.0, 0.85);
     let noise = b.add(
         "fractal_noise",
         &[

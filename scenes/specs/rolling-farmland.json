@@ -72,7 +72,7 @@
   "colour": [
    "surface_colour",
    {
-    "sun": "north",
+    "midday_sun": "south",
     "biome": "temperate",
     "snow": false,
     "fields": true,

@@ -596,6 +596,26 @@ impl HoodooCfg {
     }
 }
 
+/// The fins' compass bearing, clockwise from north (−y, the top of the map). Projects saved
+/// before 15 Nov 2026 kept it under `direction`, measured from +y.
+const FIN_BEARING: &str = "fin_bearing";
+const OLD_FIN: &str = "direction";
+
+fn migrate_hoodoos(old: &Params) -> Params {
+    let mut p = old.clone();
+    if let Some(d) = p.remove(OLD_FIN) {
+        p.entry(FIN_BEARING.into())
+            .or_insert(tir_core::ParamValue::Float(
+                tir_core::migrate::flip_bearing(d.as_f32(), 360.0),
+            ));
+    }
+    p
+}
+
+fn migrate_hoodoos_slider(old: &str) -> Option<tir_core::SliderRename> {
+    (old == OLD_FIN).then_some(tir_core::migrate::bearing_slider(FIN_BEARING, 360.0))
+}
+
 node!(
     Hoodoos,
     NodeSchema::new(
@@ -621,6 +641,8 @@ node!(
     .output(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("pillars", DataKind::Mask))
     .output(PinSchema::new("caps", DataKind::Mask))
+    .migrate(migrate_hoodoos)
+    .migrate_slider(migrate_hoodoos_slider)
     .param(
         ParamSchema::float(
             "spacing",
@@ -675,13 +697,13 @@ node!(
     ))
     .param(
         ParamSchema::float(
-            "direction",
+            FIN_BEARING,
             "Fin direction",
-            "Compass direction the fins run in: usually straight down the escarpment.",
+            "Compass bearing the fins run in, clockwise from north at the top of the map (0 or 180 north–south, 90 east–west): usually straight down the escarpment.",
             Unit::Degrees,
             0.0,
             360.0,
-            0.0
+            180.0
         )
         .key()
     )
@@ -704,7 +726,9 @@ node!(
         let land = fit(ctx, input_field(inputs, 0, "height")?);
         let area = opt_field(inputs, 1).map(|m| fit(ctx, m));
         let su = p_f32(p, "spacing").max(0.1);
-        let dir = p_f32(p, "direction").to_radians();
+        // Worked through the bearing from +y the node once saved, so projects cook exactly as
+        // before: along (sin d, cos d).
+        let dir = tir_core::migrate::unflip_bearing(p_f32(p, FIN_BEARING), 360.0).to_radians();
         let cfg = HoodooCfg {
             along: [dir.sin(), dir.cos()],
             across: [dir.cos(), -dir.sin()],
@@ -955,6 +979,43 @@ mod tests {
             &[Some(Value::Height(std::sync::Arc::new(land.clone()))), None],
             set,
         )
+    }
+
+    /// A Hoodoos saved before 15 Nov 2026 (Fin direction from +y under `direction`) carves
+    /// byte for byte the same, converts once, and a promoted slider follows.
+    #[test]
+    fn hoodoos_saved_with_the_old_fin_direction_carve_the_same_and_convert_once() {
+        let (_, land) = escarpment(96);
+        let schema = Hoodoos.schema();
+        for d in [
+            None,
+            Some(0.0),
+            Some(30.0),
+            Some(90.0),
+            Some(200.5),
+            Some(350.0),
+        ] {
+            let mut old = Params::new();
+            old.insert("spacing".into(), ParamValue::Float(14.0));
+            if let Some(d) = d {
+                old.insert(OLD_FIN.into(), ParamValue::Float(d));
+            }
+            let once = schema.migrate_params(&old);
+            assert_eq!(schema.migrate_params(&once), once);
+            assert!(!once.contains_key(OLD_FIN));
+            let back = tir_core::migrate::unflip_bearing(
+                schema.normalise_params(&old)[FIN_BEARING].as_f32(),
+                360.0,
+            );
+            assert_eq!(back.to_bits(), d.unwrap_or(0.0).to_bits(), "{d:?}");
+        }
+        // Fins north–south (bearing 0 or 180) run along y on this face, which rises north to
+        // south; east–west ones (90) across it, so the two carve differently.
+        let a = hoodoos(96, &land, &[(FIN_BEARING, 180.0)]);
+        let b = hoodoos(96, &land, &[(FIN_BEARING, 90.0)]);
+        assert_ne!(a[0].field().unwrap().data, b[0].field().unwrap().data);
+        let r = schema.migrate_slider_for(OLD_FIN).unwrap();
+        assert_eq!((r.param, r.range(0.0, 360.0)), (FIN_BEARING, (0.0, 360.0)));
     }
 
     #[test]

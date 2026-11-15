@@ -554,7 +554,7 @@
   "colour": [
    "surface_colour",
    {
-    "sun": "north",
+    "midday_sun": "south",
     "biome": "moorland",
     "snow": false,
     "variation": 1.3

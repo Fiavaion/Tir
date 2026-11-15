@@ -188,7 +188,7 @@ type = "surface_colour"
 pos = [1640.0, 540.0]
 
 [nodes.params]
-sun = "north"
+midday_sun = "south"
 biome = "moorland"
 snow = false
 variation = 1.3

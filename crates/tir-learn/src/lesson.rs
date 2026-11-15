@@ -366,14 +366,16 @@ pub fn similarity(a: &tir_core::Field, b: &tir_core::Field) -> f32 {
 mod tests {
     use super::*;
 
-    /// A fictional lesson written for the old Thaw Lakes and Dunes bearings (from −y) follows
-    /// them to the new keys, its numbers turned the same way the saved values are.
+    /// A fictional lesson written for the Thaw Lakes and Dunes bearings of 14 Nov 2026 (from
+    /// +y) and for Aspect's maths angle follows them to today's keys, its numbers turned the
+    /// same way the saved values are. One written before 14 Nov (from −y, as now) is left alone.
     #[test]
     fn a_lesson_on_an_old_compass_setting_follows_it() {
         let registry = tir_nodes::registry();
         let mut g = Graph::new();
         let lakes = g.add_node("thaw_lakes", Default::default(), [0.0, 0.0]);
         let dunes = g.add_node("dunes", Default::default(), [0.0, 0.0]);
+        let aspect = g.add_node("aspect", Default::default(), [0.0, 0.0]);
         let step = |node, param: &str, min, max, value: f32| Step {
             kind: StepKind::Modify,
             prompt: "Turn it.".into(),
@@ -404,32 +406,53 @@ mod tests {
             title: "T".into(),
             advanced: false,
             steps: vec![
+                step(lakes, "bearing", Some(140.0), Some(170.0), 150.0),
+                step(dunes, "wind_bearing", Some(180.0), None, 290.0),
                 step(lakes, "direction", Some(10.0), Some(40.0), 30.0),
-                step(dunes, "direction", Some(200.0), None, 250.0),
+                step(aspect, "direction", Some(60.0), Some(120.0), 90.0),
             ],
         };
         migrate_lesson(&mut l, &g, &registry);
-        let [a, b] = &l.steps[..] else { panic!() };
+        let [a, b, older, asp] = &l.steps[..] else {
+            panic!()
+        };
         let c = a.check.as_ref().unwrap();
-        assert_eq!(c.param.as_deref(), Some("bearing"));
-        assert_eq!((c.min, c.max), (Some(140.0), Some(170.0)));
-        assert_eq!(a.solution.as_ref().unwrap().value, ParamValue::Float(150.0));
+        assert_eq!(c.param.as_deref(), Some("direction"));
+        assert_eq!((c.min, c.max), (Some(10.0), Some(40.0)));
+        assert_eq!(a.solution.as_ref().unwrap().value, ParamValue::Float(30.0));
         let Some(Action::SetParam { name, old, new, .. }) = &a.action else {
             panic!()
         };
+        // The step's old value (20) was a +y bearing too: 160 from −y.
         assert_eq!(
             (name.as_str(), old, new),
             (
-                "bearing",
+                "direction",
                 &Some(ParamValue::Float(160.0)),
-                &ParamValue::Float(150.0)
+                &ParamValue::Float(30.0)
             )
         );
-        // Wind at 200° or more from −y: 180° to 340° from north.
+        // Wind at 180° or more from +y: 180° to 360° from north at −y.
         let c = b.check.as_ref().unwrap();
-        assert_eq!(c.param.as_deref(), Some("wind_bearing"));
-        assert_eq!((c.min, c.max), (Some(180.0), Some(340.0)));
-        assert_eq!(b.solution.as_ref().unwrap().value, ParamValue::Float(290.0));
+        assert_eq!(c.param.as_deref(), Some("direction"));
+        assert_eq!((c.min, c.max), (Some(180.0), Some(360.0)));
+        assert_eq!(b.solution.as_ref().unwrap().value, ParamValue::Float(250.0));
+        // Written before 14 Nov: already today's convention.
+        let c = older.check.as_ref().unwrap();
+        assert_eq!(c.param.as_deref(), Some("direction"));
+        assert_eq!((c.min, c.max), (Some(10.0), Some(40.0)));
+        // Aspect's maths 60..120 (towards +y, south) is the bearing 150..210.
+        let c = asp.check.as_ref().unwrap();
+        assert_eq!(c.param.as_deref(), Some("bearing"));
+        assert_eq!((c.min, c.max), (Some(150.0), Some(210.0)));
+        assert_eq!(
+            asp.solution.as_ref().unwrap().value,
+            ParamValue::Float(180.0)
+        );
+        // Migrating again changes nothing.
+        let once = l.clone();
+        migrate_lesson(&mut l, &g, &registry);
+        assert_eq!(l, once);
     }
 
     #[test]

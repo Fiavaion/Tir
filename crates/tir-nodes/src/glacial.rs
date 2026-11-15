@@ -958,7 +958,7 @@ mod tests {
     #[test]
     fn with_no_paths_the_high_valleys_are_carved() {
         let ext = Extent::square(SIZE);
-        // A tilted valley system: high in the north (y large), a trunk down the middle and
+        // A tilted valley system: high in the south (y large), a trunk down the middle and
         // side valleys from east and west.
         let src = Field::from_fn(N, N, ext, |x, y| {
             let p = ext.world_at(x, y, N, N);

@@ -140,7 +140,8 @@ node!(
     }
 );
 
-/// Lambert hillshade; used for thumbnails too (see `hillshade_field`).
+/// Lambert hillshade; used for thumbnails too. `azimuth_deg` is a maths angle (from +x towards
+/// +y); the node's Sun direction is a compass bearing, turned into one on the way in.
 pub fn hillshade_field(
     src: &tir_core::Field,
     azimuth_deg: f32,
@@ -171,15 +172,17 @@ node!(
     .synonyms(&["shade", "light", "sun", "shadow", "relief"])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("mask", DataKind::Mask))
+    .migrate(migrate_hillshade)
+    .migrate_slider(migrate_hillshade_slider)
     .param(
         ParamSchema::float(
-            "azimuth",
+            HILLSHADE_SUN,
             "Sun direction",
-            "Compass direction of the sun (0 = east, 90 = north).",
+            "Compass bearing of the sun, clockwise from north at the top of the map (0 north, 90 east, 180 south, 270 west).",
             Unit::Degrees,
             0.0,
             360.0,
-            315.0
+            45.0
         )
         .key()
     )
@@ -199,11 +202,26 @@ node!(
         let src = input_field(inputs, 0, "height")?;
         Ok(vec![mask(hillshade_field(
             src,
-            p_f32(p, "azimuth"),
+            tir_core::migrate::maths_from_bearing(p_f32(p, HILLSHADE_SUN)),
             p_f32(p, "altitude"),
         ))])
     }
 );
+
+/// Hillshade's sun, a compass bearing. Projects saved before 15 Nov 2026 kept it under
+/// `azimuth` as a maths angle (0 east, 90 towards +y, which is south).
+const HILLSHADE_SUN: &str = "sun_bearing";
+const OLD_HILLSHADE_SUN: &str = "azimuth";
+
+fn migrate_hillshade(old: &Params) -> Params {
+    let mut p = old.clone();
+    tir_core::migrate::move_maths_angle(&mut p, OLD_HILLSHADE_SUN, HILLSHADE_SUN);
+    p
+}
+
+fn migrate_hillshade_slider(old: &str) -> Option<tir_core::SliderRename> {
+    (old == OLD_HILLSHADE_SUN).then_some(tir_core::migrate::maths_angle_slider(HILLSHADE_SUN))
+}
 
 node!(
     SplatMixer,
@@ -301,7 +319,7 @@ mod tests {
         SURFACE_LAYERS.iter().position(|n| *n == name).unwrap()
     }
 
-    /// The hash `surface_colour_saved_without_a_sun_side_paints_as_before` got from the
+    /// The hash `surface_colour_saved_by_each_older_tir_paints_as_before` got from the
     /// colour model on mvp/night-1 (commit 8bf6fc9), before it had a sun side.
     const OLD_PAINT_HASH: u64 = 0x9956_2747_d641_40d6;
 
@@ -364,15 +382,15 @@ mod tests {
         assert!(none[layer("Snow")].iter().all(|&v| v == 0));
     }
 
-    /// Two 20° faces, 50 m below the snow line at their middle, one facing north (+y, Aspect's
-    /// north: the ground falls towards +y) and one south: the share of each under snow, with
+    /// Two 20° faces, 50 m below the snow line at their middle, one facing north (the ground
+    /// falls towards −y, the top of the map) and one south: the share of each under snow, with
     /// the node's Midday sun at `sun` (its default when `None`), and the north face's snow.
     fn snow_on_faces(sun: Option<&str>) -> (f32, f32, Vec<u8>) {
         let e = tir_core::Extent::square(1000.0);
         let rise = 20f32.to_radians().tan() * 1000.0 / 64.0;
         let face = |falls_north: f32| {
             tir_core::Field::from_fn(64, 64, e, move |_, y| {
-                1950.0 - falls_north * (y as f32 - 31.5) * rise
+                1950.0 + falls_north * (y as f32 - 31.5) * rise
             })
         };
         let reg = crate::registry();
@@ -395,7 +413,7 @@ mod tests {
 
     #[test]
     fn snow_lies_lower_on_shaded_faces_and_ends_in_a_crisp_edge() {
-        // A new node has the midday sun in the south: the north-facing (+y) face is shaded.
+        // A new node has the midday sun in the south: the north-facing (−y) face is shaded.
         let (north, south, snow) = snow_on_faces(None);
         assert!(north > south + 0.2, "north {north} south {south}");
         // The edge is a few metres of height, not a haze: few pixels are part-covered.
@@ -406,11 +424,13 @@ mod tests {
         assert!(south > north + 0.2, "north {north} south {south}");
     }
 
-    /// A Surface Colour saved on mvp/night-1 (no Midday sun setting) opens with the sun in the
-    /// north, which is what its shaded faces were (towards −y), and paints byte for byte the
-    /// same; migrating again changes nothing.
+    /// A Surface Colour saved before 14 Nov 2026 (no Midday sun setting) shades the faces
+    /// that are north-facing now (rising towards +y): today's default, a sun in the south. One
+    /// saved on 14 Nov with `sun` = north (north then at +y) paints the same, and becomes a
+    /// sun in the south; its `sun` = south becomes north. Each paints byte for byte as before
+    /// and migrating again changes nothing.
     #[test]
-    fn surface_colour_saved_without_a_sun_side_paints_as_before() {
+    fn surface_colour_saved_by_each_older_tir_paints_as_before() {
         let reg = crate::registry();
         let schema = reg.schema("surface_colour").unwrap();
         let mut old = Params::new();
@@ -418,37 +438,58 @@ mod tests {
         old.insert("snow".into(), ParamValue::Bool(true));
         old.insert("snow_line".into(), ParamValue::Float(2000.0));
         old.insert("tree_line".into(), ParamValue::Float(1900.0));
-        let once = schema.migrate_params(&old);
-        assert_eq!(once[SUN], ParamValue::Enum("north".into()));
-        assert_eq!(schema.migrate_params(&once), once);
         // Hills turned every way, across the snow and tree lines.
         let e = tir_core::Extent::square(2000.0);
         let h = tir_core::Field::from_fn(64, 64, e, |x, y| {
             let (u, v) = (x as f32 / 64.0 * 6.3, y as f32 / 64.0 * 6.3);
             1950.0 + 120.0 * u.sin() * v.cos() + 4.0 * y as f32
         });
-        let p = schema.normalise_params(&old);
-        let got = surface_layers_for_node(&h, &p, [None; SURFACE_MASKS]);
-        let colour = colour_of(&model_for_node(&h, &p, [None; SURFACE_MASKS]));
-        // FNV-1a of the layers and the colour, as mvp/night-1 painted them.
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        let bytes = got.iter().flatten().copied().chain(
-            colour
-                .data
-                .iter()
-                .flat_map(|c| c.iter().flat_map(|v| v.to_bits().to_le_bytes())),
+        // FNV-1a of the layers and the colour.
+        let paint_hash = |p: &Params| {
+            let got = surface_layers_for_node(&h, p, [None; SURFACE_MASKS]);
+            let colour = colour_of(&model_for_node(&h, p, [None; SURFACE_MASKS]));
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            let bytes = got.iter().flatten().copied().chain(
+                colour
+                    .data
+                    .iter()
+                    .flat_map(|c| c.iter().flat_map(|v| v.to_bits().to_le_bytes())),
+            );
+            for b in bytes {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+            }
+            hash
+        };
+        let once = schema.migrate_params(&old);
+        assert_eq!(once, old);
+        assert_eq!(
+            paint_hash(&schema.normalise_params(&old)),
+            OLD_PAINT_HASH,
+            "before 14 Nov"
         );
-        for b in bytes {
-            hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-        }
-        assert_eq!(hash, OLD_PAINT_HASH, "{hash:#x}");
-        // A new node shades the other side, so the picture differs.
-        let mut new = p.clone();
-        new.insert(SUN.into(), ParamValue::Enum("south".into()));
-        assert_ne!(
-            got,
-            surface_layers_for_node(&h, &new, [None; SURFACE_MASKS])
+        let mut nov14 = old.clone();
+        nov14.insert(OLD_SUN.into(), ParamValue::Enum("north".into()));
+        let once = schema.migrate_params(&nov14);
+        assert_eq!(once[SUN], ParamValue::Enum("south".into()));
+        assert!(!once.contains_key(OLD_SUN));
+        assert_eq!(schema.migrate_params(&once), once);
+        assert_eq!(
+            paint_hash(&schema.normalise_params(&nov14)),
+            OLD_PAINT_HASH,
+            "14 Nov, sun north"
         );
+        // A node made on 14 Nov (its sun at −y then, "south") shades the other side, as it did.
+        nov14.insert(OLD_SUN.into(), ParamValue::Enum("south".into()));
+        let once = schema.migrate_params(&nov14);
+        assert_eq!(once[SUN], ParamValue::Enum("north".into()));
+        assert_eq!(schema.migrate_params(&once), once);
+        let mut north = schema.normalise_params(&old);
+        north.insert(SUN.into(), ParamValue::Enum("north".into()));
+        assert_eq!(
+            paint_hash(&schema.normalise_params(&nov14)),
+            paint_hash(&north)
+        );
+        assert_ne!(paint_hash(&north), OLD_PAINT_HASH);
     }
 
     fn cook(
@@ -507,7 +548,7 @@ mod tests {
             x as f32 * 30.0
         })));
         let mut p = Hillshade.schema().default_params();
-        p.insert("azimuth".into(), tir_core::ParamValue::Float(0.0));
+        p.insert(HILLSHADE_SUN.into(), tir_core::ParamValue::Float(90.0));
         let east = cook(
             &Hillshade,
             17,
@@ -515,7 +556,7 @@ mod tests {
             std::slice::from_ref(&Some(h.clone())),
             &p,
         );
-        p.insert("azimuth".into(), tir_core::ParamValue::Float(180.0));
+        p.insert(HILLSHADE_SUN.into(), tir_core::ParamValue::Float(270.0));
         let west = cook(&Hillshade, 17, e, &[Some(h)], &p);
         let at = |v: &[Value]| v[0].field().unwrap().get(8, 8);
         // The slope rises to the east, so it faces west: a western sun lights it.
@@ -526,6 +567,80 @@ mod tests {
             at(&east)
         );
         assert!(at(&east) >= 0.0 && at(&west) <= 1.0);
+    }
+
+    /// A sun at bearing 0 is in the north, at the top of the map (−y): it lights slopes that
+    /// face it, falling towards −y.
+    #[test]
+    fn a_hillshade_sun_in_the_north_lights_the_slopes_facing_the_top_of_the_map() {
+        let e = tir_core::Extent::square(1000.0);
+        let h = Value::Height(Arc::new(tir_core::Field::from_fn(17, 17, e, |_, y| {
+            y as f32 * 30.0
+        })));
+        let mut p = Hillshade.schema().default_params();
+        p.insert(HILLSHADE_SUN.into(), tir_core::ParamValue::Float(0.0));
+        let north = cook(
+            &Hillshade,
+            17,
+            e,
+            std::slice::from_ref(&Some(h.clone())),
+            &p,
+        );
+        p.insert(HILLSHADE_SUN.into(), tir_core::ParamValue::Float(180.0));
+        let south = cook(&Hillshade, 17, e, &[Some(h)], &p);
+        let at = |v: &[Value]| v[0].field().unwrap().get(8, 8);
+        assert!(at(&north) > at(&south) + 0.2);
+    }
+
+    /// A Hillshade saved before 15 Nov 2026 (a maths `azimuth`) shades byte for byte as its
+    /// old formula did, converts to a bearing once, and its promoted slider follows.
+    #[test]
+    fn a_hillshade_saved_with_a_maths_azimuth_shades_the_same_and_converts_once() {
+        let e = tir_core::Extent::square(1000.0);
+        let f = tir_core::Field::from_fn(17, 17, e, |x, y| {
+            ((x as f32 * 0.7).sin() + (y as f32 * 0.4).cos()) * 60.0
+        });
+        let h = Value::Height(Arc::new(f.clone()));
+        let schema = Hillshade.schema();
+        for az in [
+            None,
+            Some(0.0),
+            Some(90.0),
+            Some(135.5),
+            Some(270.0),
+            Some(315.0),
+        ] {
+            let mut old = Params::new();
+            if let Some(a) = az {
+                old.insert(OLD_HILLSHADE_SUN.into(), tir_core::ParamValue::Float(a));
+            }
+            let once = schema.migrate_params(&old);
+            assert_eq!(schema.migrate_params(&once), once);
+            assert!(!once.contains_key(OLD_HILLSHADE_SUN));
+            let got = cook(
+                &Hillshade,
+                17,
+                e,
+                std::slice::from_ref(&Some(h.clone())),
+                &schema.normalise_params(&old),
+            );
+            let want = hillshade_field(&f, az.unwrap_or(315.0), 45.0);
+            assert!(
+                got[0]
+                    .field()
+                    .unwrap()
+                    .data
+                    .iter()
+                    .zip(&want.data)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{az:?}"
+            );
+        }
+        let r = schema.migrate_slider_for(OLD_HILLSHADE_SUN).unwrap();
+        assert_eq!(
+            (r.param, r.range(0.0, 360.0)),
+            (HILLSHADE_SUN, (0.0, 360.0))
+        );
     }
 
     #[test]
@@ -1078,9 +1193,9 @@ mod tests {
     #[test]
     fn rock_faces_vary_in_beds_and_stains_and_the_variation_setting_scales_it() {
         // A 62° limestone wall rising 600 m: many beds, streaks and blotches across it. It
-        // faces north (+y), the shaded side with the default midday sun, so moss shows too.
+        // faces north (−y), the shaded side with the default midday sun, so moss shows too.
         let e = tir_core::Extent::square(400.0);
-        let wall = tir_core::Field::from_fn(128, 128, e, |_, y| 1000.0 + (127 - y) as f32 * 6.0);
+        let wall = tir_core::Field::from_fn(128, 128, e, |_, y| 1000.0 + y as f32 * 6.0);
         let spread = |variation: f32| {
             let (c, _) = paint_with(
                 &wall,
@@ -2302,7 +2417,8 @@ pub struct SurfaceLook<'a> {
     /// into small mottled patches, pans and lit crowns.
     pub pattern: f32,
     /// The midday sun is in the north (south of the tropics), so the shaded faces are the
-    /// south-facing ones; false, the usual case, puts it in the south.
+    /// south-facing ones; false, the usual case, puts it in the south. North is −y, the top of
+    /// the map.
     pub sun_in_north: bool,
 }
 
@@ -2323,16 +2439,6 @@ impl Default for SurfaceLook<'_> {
             pattern: 0.0,
             sun_in_north: false,
         }
-    }
-}
-
-/// The look the colour model had before it had a sun side: shaded faces towards −y, which
-/// with north at +y puts the midday sun in the north. The fallbacks for graphs without a
-/// Surface Colour node keep it, so their exports do not change.
-fn unchanged_look() -> SurfaceLook<'static> {
-    SurfaceLook {
-        sun_in_north: true,
-        ..SurfaceLook::default()
     }
 }
 
@@ -2411,8 +2517,9 @@ struct SurfaceModel<'a> {
     bedding: f32,
     /// A Strata node's Layer mask: each bed its own colour on bare rock and scree.
     beds: Option<&'a tir_core::Field>,
-    /// +1 with the midday sun in the north (shaded faces rise towards +y), −1 with it in the
-    /// south (shaded, north-facing faces rise towards −y). See [`SurfaceModel::away`].
+    /// +1 with the midday sun in the south (shaded, north-facing faces rise towards +y, away
+    /// from north at −y), −1 with it in the north (shaded faces rise towards −y). See
+    /// [`SurfaceModel::away`].
     sun_y: f32,
 }
 
@@ -2655,7 +2762,7 @@ impl<'a> SurfaceModel<'a> {
                 },
             },
             beds: None,
-            sun_y: if look.sun_in_north { 1.0 } else { -1.0 },
+            sun_y: if look.sun_in_north { -1.0 } else { 1.0 },
         }
     }
 
@@ -2704,8 +2811,8 @@ impl<'a> SurfaceModel<'a> {
     }
 
     /// How far the ground rises towards the midday sun along y (rise per metre): positive on a
-    /// face turned away from the sun, the shaded side. With the sun in the south (north = +y)
-    /// that is a north-facing face, whose ground rises towards −y.
+    /// face turned away from the sun, the shaded side. With the sun in the south (north = −y)
+    /// that is a north-facing face, whose ground rises towards +y.
     #[inline]
     fn away(&self, grad: [f32; 2]) -> f32 {
         self.sun_y * grad[1]
@@ -4063,7 +4170,7 @@ pub fn surface_colour(
         seed,
         variation,
         sea_level_m,
-        &unchanged_look(),
+        &SurfaceLook::default(),
     );
     colour_of(&m)
 }
@@ -4106,7 +4213,7 @@ pub fn surface_layers(
         seed,
         variation,
         sea_level_m,
-        &unchanged_look(),
+        &SurfaceLook::default(),
     );
     layers_of(&m)
 }
@@ -4204,15 +4311,24 @@ fn migrate_surface_colour(old: &Params) -> Params {
             p.insert("sea_level".into(), Float(0.0));
         }
     }
-    // Before it had a Midday sun setting the model shaded the faces towards −y: with north at
-    // +y, a sun in the north. New nodes are saved with the setting (south by default).
-    p.entry(SUN.into())
-        .or_insert(tir_core::ParamValue::Enum(SUN_SIDES[1].into()));
+    // On 14 Nov 2026 the Midday sun was saved under `sun` with north at +y, so its south and
+    // north were today's north and south. Before that there was no setting, and the faces
+    // shaded were today's north-facing ones: the default, a sun in the south.
+    if let Some(v) = p.remove(OLD_SUN) {
+        let side = if v.as_str() == SUN_SIDES[0] {
+            SUN_SIDES[1]
+        } else {
+            SUN_SIDES[0]
+        };
+        p.entry(SUN.into())
+            .or_insert(tir_core::ParamValue::Enum(side.into()));
+    }
     p
 }
 
 /// Which side of the sky the midday sun is on: the shaded faces look the other way.
-const SUN: &str = "sun";
+const SUN: &str = "midday_sun";
+const OLD_SUN: &str = "sun";
 const SUN_SIDES: [&str; 2] = ["south", "north"];
 
 /// The snow line a Surface Colour node starts with (used once Snow is switched on).

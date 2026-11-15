@@ -5,7 +5,7 @@ use crate::lesson::{Lesson, Solution};
 use tir_core::{Extent, ParamValue, Unit};
 
 pub(super) fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(30.0, 300.0, 1.0, 26.0, 30.0, 0.9);
+    b.view(30.0, 150.0, 1.0, 26.0, 30.0, 0.9);
     b.project.meta.extent = Extent::square(7000.0);
     let cone = b.add(
         "mountain",
@@ -264,7 +264,7 @@ pub(super) fn volcanic_island(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 pub(super) fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(26.0, 290.0, 1.1, 24.0, 40.0, 0.9);
+    b.view(26.0, 160.0, 1.1, 24.0, 40.0, 0.9);
     b.project.meta.extent = Extent::square(8000.0);
     let ridges = b.add(
         "ridged_noise",
@@ -507,7 +507,7 @@ pub(super) fn alpine_range(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 pub(super) fn fjord_coast(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(26.0, 290.0, 1.1, 20.0, 40.0, 0.9);
+    b.view(26.0, 160.0, 1.1, 20.0, 40.0, 0.9);
     b.project.meta.extent = Extent::square(9000.0);
     let ridges = b.add(
         "ridged_noise",

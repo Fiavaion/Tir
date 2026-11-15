@@ -100,7 +100,7 @@ type = "surface_colour"
 pos = [1000.0, 100.0]
 
 [nodes.params]
-sun = "north"
+midday_sun = "south"
 biome = "wetland"
 snow = false
 variation = 1.3

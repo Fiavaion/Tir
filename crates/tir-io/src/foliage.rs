@@ -21,7 +21,7 @@ pub const FOLIAGE_FORMAT_VERSION: u32 = 1;
 /// One placed plant or rock, in Tír world units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FoliageInstance {
-    /// World position, metres (x east, y north; the same frame as the heightmap's extent).
+    /// World position, metres (x east, y south; the same frame as the heightmap's extent).
     pub x_m: f32,
     pub y_m: f32,
     /// Ground height under the instance, metres.
@@ -98,8 +98,8 @@ pub struct FoliageManifest {
     pub seed: u32,
 }
 
-/// A 0..1 density field to a 16-bit linear greyscale PNG (row 0 = the extent's lower edge,
-/// as in the heightmap PNG).
+/// A 0..1 density field to a 16-bit linear greyscale PNG (row 0 = the extent's lower-y edge,
+/// north, as in the heightmap PNG).
 pub fn export_density_png16(f: &Field, path: &Path) -> Result<()> {
     check_dims(f.w, f.h, f.data.len())?;
     let bytes: Vec<u8> = f

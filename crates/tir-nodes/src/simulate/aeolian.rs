@@ -80,9 +80,8 @@ impl Form {
 pub(crate) struct DuneParams {
     pub spacing: f32,
     pub height: f32,
-    /// Direction the wind blows towards, degrees, as a bearing from −y turning towards +x:
-    /// the frame the dune model was built in (the node's Wind direction, from north = +y, is
-    /// turned into it on the way in, so saved projects cook exactly as before).
+    /// Direction the wind blows towards, degrees, as a compass bearing: clockwise from north
+    /// (−y, the top of the map) towards east (+x).
     pub direction: f32,
     /// How far the wind swings either way, degrees.
     pub spread: f32,
@@ -519,10 +518,10 @@ fn level_specks(f: &mut Field, top: f32, least: usize) {
 const DUNES_SINUOSITY_BASE_DEG: f32 = 5.0;
 const DUNES_SINUOSITY_DEG: f32 = 50.0;
 
-/// The wind's bearing, from north (+y) turning east. Projects saved before north was +y kept
-/// it under `direction`, measured from −y.
-const WIND: &str = "wind_bearing";
-const OLD_WIND: &str = "direction";
+/// The wind's bearing, clockwise from north (−y, the top of the map). Projects saved on
+/// 14 Nov 2026 kept it under `wind_bearing`, measured from +y.
+const WIND: &str = "direction";
+const OLD_WIND: &str = "wind_bearing";
 
 fn migrate_dunes(old: &Params) -> Params {
     let mut p = old.clone();
@@ -599,7 +598,7 @@ node!(
     .param(ParamSchema::float(
         WIND,
         "Wind direction",
-        "Compass bearing the wind blows towards, clockwise from north (0 north, 90 east, 180 south); the steep slip faces are on that side.",
+        "Compass bearing the wind blows towards, clockwise from north at the top of the map (0 north, 90 east, 180 south); the steep slip faces are on that side.",
         Unit::Degrees,
         0.0,
         360.0,
@@ -672,7 +671,7 @@ node!(
         let params = DuneParams {
             spacing: p_f32(p, "wavelength").max(1.0),
             height: p_f32(p, "height"),
-            direction: tir_core::migrate::bearing_to_minus_y(p_f32(p, WIND), 360.0),
+            direction: p_f32(p, WIND),
             spread: p_f32(p, "wind_spread"),
             variation: p_f32(p, "variation").clamp(0.0, 1.0),
             supply: p_f32(p, "supply").max(0.0),
@@ -778,7 +777,7 @@ mod tests {
                 &[
                     ("wavelength", f(wl)),
                     ("height", f(hgt)),
-                    (WIND, f(145.0)),
+                    (WIND, f(35.0)),
                     ("form", e(form)),
                 ],
             );
@@ -831,8 +830,8 @@ mod tests {
     /// agree wherever they are both sampled.
     #[test]
     fn resolutions_agree() {
-        let coarse = transverse(160, 110.0);
-        let fine = transverse(320, 110.0);
+        let coarse = transverse(160, 70.0);
+        let fine = transverse(320, 70.0);
         let (mut diff, mut size) = (0.0f64, 0.0f64);
         for y in 0..coarse.h {
             for x in 0..coarse.w {
@@ -851,8 +850,8 @@ mod tests {
             .num_threads(1)
             .build()
             .unwrap()
-            .install(|| transverse(128, 130.0));
-        let many = transverse(128, 130.0);
+            .install(|| transverse(128, 50.0));
+        let many = transverse(128, 50.0);
         assert!(
             one.data
                 .iter()
@@ -865,7 +864,7 @@ mod tests {
             &[
                 ("wavelength", f(150.0)),
                 ("height", f(12.0)),
-                (WIND, f(130.0)),
+                (WIND, f(50.0)),
                 ("seed", ParamValue::Int(7)),
             ],
         );
@@ -877,7 +876,7 @@ mod tests {
     /// spread puts there (the audit's gate, 1.15).
     #[test]
     fn no_grid_alignment() {
-        let fl = transverse(400, 150.0);
+        let fl = transverse(400, 30.0);
         let lock = crate::relief_metrics::axis_lock(&fl, 60.0);
         assert!(lock <= 1.15, "axis lock {lock}");
         // Nor combed: crest directions spread, though transverse ridges do run across the wind,
@@ -893,7 +892,7 @@ mod tests {
         let along = |fl: &Field, deg: f32| -> f32 {
             // Mean of cos 2(θ − wind) over gradients, weighted by their squared length.
             let w = deg.to_radians();
-            let (wx, wy) = (w.sin(), w.cos());
+            let (wx, wy) = (w.sin(), -w.cos());
             let (mut s, mut t) = (0.0f64, 0.0f64);
             for y in 1..fl.h - 1 {
                 for x in 1..fl.w - 1 {
@@ -910,18 +909,18 @@ mod tests {
             }
             (s / t.max(1e-30)) as f32
         };
-        let tr = transverse(256, 140.0);
+        let tr = transverse(256, 40.0);
         let lin = cook(
             256,
             1200.0,
             &[
                 ("wavelength", f(150.0)),
                 ("height", f(15.0)),
-                (WIND, f(140.0)),
+                (WIND, f(40.0)),
                 ("form", ParamValue::Enum("linear".into())),
             ],
         );
-        let (a, b) = (along(&tr, 140.0), along(&lin, 140.0));
+        let (a, b) = (along(&tr, 40.0), along(&lin, 40.0));
         // Crescentic crests bend round into horns, so less of their energy lies square to the
         // wind than straight ridges'; still clearly more than across it.
         assert!(a > 0.1, "transverse {a}");
@@ -1087,11 +1086,11 @@ mod tests {
         assert!(!g.nodes[&id].params.contains_key("sinuosity"));
     }
 
-    /// A project saved on mvp/night-1 (Wind direction a bearing from −y under `direction`)
-    /// cooks byte for byte as it did, through both the drawn and the grown dune models, and
-    /// converts once.
+    /// A project saved before 14 Nov 2026 (Wind direction a bearing from −y under `direction`,
+    /// as now) or on 14 Nov (from +y under `wind_bearing`) cooks byte for byte as the first
+    /// did, through both the drawn and the grown dune models, and converts once.
     #[test]
-    fn projects_saved_with_the_old_wind_cook_the_same_and_convert_once() {
+    fn projects_saved_by_each_older_tir_cook_the_same_and_convert_once() {
         let cancel = CancelToken::new();
         let ctx = CookCtx {
             w: 96,
@@ -1111,55 +1110,62 @@ mod tests {
                 Some(271.5),
                 Some(330.0),
             ] {
-                let mut old = Params::new();
-                old.insert("form".into(), ParamValue::Enum(form.into()));
-                old.insert("wavelength".into(), f(150.0));
-                if let Some(d) = d {
-                    old.insert(OLD_WIND.into(), f(d));
+                for key in [WIND, OLD_WIND] {
+                    let mut old = Params::new();
+                    old.insert("form".into(), ParamValue::Enum(form.into()));
+                    old.insert("wavelength".into(), f(150.0));
+                    if let Some(d) = d {
+                        let v = if key == OLD_WIND {
+                            tir_core::migrate::flip_bearing(d, 360.0)
+                        } else {
+                            d
+                        };
+                        old.insert(key.into(), f(v));
+                    }
+                    let once = Dunes.schema().migrate_params(&old);
+                    assert_eq!(Dunes.schema().migrate_params(&once), once);
+                    assert!(!once.contains_key(OLD_WIND));
+                    let p = Dunes.schema().normalise_params(&old);
+                    let got = Dunes.cook(&ctx, &[None], &p).unwrap();
+                    // The old cook: the saved bearing straight into the model.
+                    let n = Dunes.schema().normalise_params(&Params::new());
+                    let want = dune_field(
+                        &ctx,
+                        Form::parse(form),
+                        DuneParams {
+                            spacing: 150.0,
+                            height: p_f32(&n, "height"),
+                            direction: d.unwrap_or(90.0),
+                            spread: p_f32(&n, "wind_spread"),
+                            variation: p_f32(&n, "variation"),
+                            supply: 0.0,
+                            seed: p_seed(&n, "seed"),
+                            small_height: 0.0,
+                            small_spacing: 0.0,
+                        },
+                        None,
+                    )
+                    .unwrap();
+                    let same = |a: &Field, b: &Field| {
+                        a.data
+                            .iter()
+                            .zip(&b.data)
+                            .all(|(x, y)| x.to_bits() == y.to_bits())
+                    };
+                    assert!(
+                        same(got[0].field().unwrap(), &want.0),
+                        "{form} {d:?} height"
+                    );
+                    assert!(same(got[1].field().unwrap(), &want.1), "{form} {d:?} sand");
                 }
-                let once = Dunes.schema().migrate_params(&old);
-                assert_eq!(Dunes.schema().migrate_params(&once), once);
-                assert!(!once.contains_key(OLD_WIND));
-                let p = Dunes.schema().normalise_params(&old);
-                let got = Dunes.cook(&ctx, &[None], &p).unwrap();
-                // The old cook: the saved bearing straight into the model.
-                let n = Dunes.schema().normalise_params(&Params::new());
-                let want = dune_field(
-                    &ctx,
-                    Form::parse(form),
-                    DuneParams {
-                        spacing: 150.0,
-                        height: p_f32(&n, "height"),
-                        direction: d.unwrap_or(90.0),
-                        spread: p_f32(&n, "wind_spread"),
-                        variation: p_f32(&n, "variation"),
-                        supply: 0.0,
-                        seed: p_seed(&n, "seed"),
-                        small_height: 0.0,
-                        small_spacing: 0.0,
-                    },
-                    None,
-                )
-                .unwrap();
-                let same = |a: &Field, b: &Field| {
-                    a.data
-                        .iter()
-                        .zip(&b.data)
-                        .all(|(x, y)| x.to_bits() == y.to_bits())
-                };
-                assert!(
-                    same(got[0].field().unwrap(), &want.0),
-                    "{form} {d:?} height"
-                );
-                assert!(same(got[1].field().unwrap(), &want.1), "{form} {d:?} sand");
             }
         }
     }
 
-    /// Wind direction is a bearing from north (+y, as Aspect's north) turning east: a wind
-    /// towards the north puts the slip faces on the north (+y) side, facing +y.
+    /// Wind direction is a bearing from north (−y, the top of the map) turning east: a wind
+    /// towards the north puts the slip faces on the north (−y) side, facing −y.
     #[test]
-    fn a_wind_towards_north_drives_the_sand_towards_plus_y() {
+    fn a_wind_towards_north_drives_the_sand_towards_minus_y() {
         let fl = transverse(256, 0.0);
         let cell = fl.extent.metres_per_px(fl.w);
         let steep = 28f32.to_radians().tan();
@@ -1167,21 +1173,21 @@ mod tests {
         for y in 1..fl.h - 1 {
             for x in 0..fl.w {
                 let dhdy = (fl.get(x, y + 1) - fl.get(x, y - 1)) / (2.0 * cell);
-                if dhdy < -steep {
+                if dhdy > steep {
                     north += 1;
-                } else if dhdy > steep {
+                } else if dhdy < -steep {
                     south += 1;
                 }
             }
         }
         assert!(
             north > 2 * south.max(1),
-            "{north} faces to +y, {south} to −y"
+            "{north} faces to −y, {south} to +y"
         );
         // And a promoted slider on the old key follows, the whole circle staying whole.
         let r = Dunes.schema().migrate_slider_for(OLD_WIND).unwrap();
         assert_eq!((r.param, r.range(0.0, 360.0)), (WIND, (0.0, 360.0)));
-        assert_eq!(r.range(200.0, 300.0), (240.0, 340.0));
+        assert_eq!(r.range(240.0, 340.0), (200.0, 300.0));
     }
 
     /// The Sand supply help quotes the numbers the code uses.

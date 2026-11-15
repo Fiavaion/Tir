@@ -91,12 +91,47 @@ fn trees_vanish_above_the_treeline_and_thin_below_it() {
     assert!(mean(&suitability(&constant(1850.0), &none(), &rules("shrubs"))) > 0.1);
 }
 
+/// A Foliage Layer saved before 15 Nov 2026 kept its sun as `sun_dir_deg`, a maths angle (0
+/// east, 270 towards −y); it opens as the compass bearing of the same sun (270 is north, 0),
+/// grows the same plants, converts once, and a promoted slider follows.
+#[test]
+fn a_foliage_sun_saved_as_a_maths_angle_opens_as_the_same_bearing() {
+    let reg = crate::registry();
+    let schema = reg.schema(FOLIAGE_LAYER).unwrap();
+    let hill = Field::from_fn(48, 48, Extent::square(480.0), |x, y| {
+        1700.0 + 40.0 * ((x as f32 * 0.2).sin() + (y as f32 * 0.15).cos())
+    });
+    for (old_deg, bearing) in [(270.0, 0.0), (0.0, 90.0), (90.0, 180.0), (200.5, 290.5)] {
+        let mut old = Params::new();
+        old.insert("sun_dir_deg".into(), ParamValue::Float(old_deg));
+        old.insert("sun_pref".into(), ParamValue::Float(0.8));
+        let once = schema.migrate_params(&old);
+        assert_eq!(schema.migrate_params(&once), once);
+        assert_eq!(once["sun_bearing"], ParamValue::Float(bearing));
+        assert!(!once.contains_key("sun_dir_deg"));
+        let r = Rules::from_params(&schema.normalise_params(&old));
+        let mut want = r;
+        want.sun_bearing = bearing;
+        assert_eq!(
+            suitability(&hill, &none(), &r).data,
+            suitability(&hill, &none(), &want).data
+        );
+    }
+    // The kinds' sun is the one they always had: 270 as a maths angle, bearing 0.
+    assert_eq!(rules("conifer").sun_bearing, 0.0);
+    let s = schema.migrate_slider_for("sun_dir_deg").unwrap();
+    assert_eq!(
+        (s.param, s.range(0.0, 360.0)),
+        ("sun_bearing", (0.0, 360.0))
+    );
+}
+
 #[test]
 fn the_treeline_climbs_on_slopes_facing_the_sun() {
     let r = rules("conifer");
     // 20° slopes at 1750 m facing east and west; a sun in the east favours the east face.
     let mut r_east = r;
-    r_east.sun_dir_deg = 0.0;
+    r_east.sun_bearing = 90.0;
     let west_facing = suitability(&tilted(1750.0 - 320.0 * 0.364, 20.0), &none(), &r_east);
     let east_facing = suitability(
         &Field::from_fn(64, 64, Extent::square(640.0), |x, _| {

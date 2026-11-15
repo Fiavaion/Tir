@@ -687,8 +687,8 @@ impl PartialEq for OnChange {
 /// Where a promoted slider (or a lesson) that named a replaced param goes: the new param, and
 /// how old values map onto the new (`new = offset + scale * old`; a negative scale flips the
 /// range, whose ends are then swapped). `wrap` is the period of a compass param (360°): a
-/// mapped value below 0 comes round by one period. `unit` replaces the slider's unit when the
-/// meaning changed.
+/// mapped value below 0 or above the period comes round by one period. `unit` replaces the
+/// slider's unit when the meaning changed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SliderRename {
     pub param: &'static str,
@@ -715,12 +715,14 @@ impl SliderRename {
         let v = self.offset + self.scale * old;
         match self.wrap {
             Some(period) if v < 0.0 => v + period,
+            Some(period) if v > period => v - period,
             _ => v,
         }
     }
 
     /// An old range (`min` ≤ `max`) in the new param's terms, low end first. A compass range
-    /// that the flip carries across 0 has no single span left and becomes the whole circle.
+    /// that the mapping carries across 0 (or the period) has no single span left and becomes the
+    /// whole circle.
     pub fn range(&self, min: f32, max: f32) -> (f32, f32) {
         let (a, b) = (
             self.offset + self.scale * min,
@@ -730,6 +732,8 @@ impl SliderRename {
         match self.wrap {
             Some(period) if hi <= 0.0 && lo < 0.0 => (lo + period, hi + period),
             Some(period) if lo < 0.0 => (0.0, period),
+            Some(period) if lo >= period && hi > period => (lo - period, hi - period),
+            Some(period) if hi > period => (0.0, period),
             _ => (lo, hi),
         }
     }

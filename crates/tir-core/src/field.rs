@@ -304,7 +304,8 @@ impl ColourField {
 }
 
 /// "Which way should the land run here?" (ADVANCED-PLAN decision 5): per cell, a unit axis in
-/// world space (x east, y north) and a strength, 0 (no preference) to 1.
+/// world space (x east, y south: north is −y, the top of the map) and a strength, 0 (no
+/// preference) to 1.
 ///
 /// It is an axis, not an arrow: (x, y) and (−x, −y) say the same thing, so every value is kept
 /// with x ≥ 0 (see [`axis`]) and anything that reads it must not depend on the sign: a

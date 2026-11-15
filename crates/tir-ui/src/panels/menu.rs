@@ -396,7 +396,8 @@ fn look_menu(app: &mut TirApp, ui: &mut Ui) {
             .custom_formatter(|v, _| format!("{:.0}", v * 1e6)),
     );
     sea_level_control(ui, s);
-    ui.add(egui::Slider::new(&mut s.sun_azimuth_deg, 0.0..=360.0).text("Sun direction"));
+    ui.add(egui::Slider::new(&mut s.sun_bearing_deg, 0.0..=360.0).text("Sun direction"))
+        .on_hover_text("Compass bearing the sun shines from: 0 north (the top of the map), 90 east, 180 south, 270 west.");
     ui.add(egui::Slider::new(&mut s.sun_altitude_deg, 5.0..=85.0).text("Sun height"));
     ui.add(egui::Slider::new(&mut s.exaggeration, 0.2..=4.0).text("Height exaggeration"));
     ui.add(egui::Slider::new(&mut s.contour_interval_m, 0.0..=500.0).text("Contours (m, 0 = off)"));

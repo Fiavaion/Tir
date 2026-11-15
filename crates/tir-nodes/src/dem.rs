@@ -3,8 +3,9 @@
 //! Formats are parsed here with no GDAL: `.hgt` by hand, GeoTIFF with the MIT/Apache `tiff`
 //! crate, `.asc` as text. Every reader returns a [`Dem`] with heights in metres, rows in file
 //! order (north first), voids filled from neighbours, and the real-world size when known.
-//! The node flips the rows so that field y increases northwards, then stretches the DEM over
-//! the project extent. 16-bit PNG heightmaps have no geography; use Image In for those.
+//! The node keeps that order: field row 0 is the north edge, the top of the map on screen and
+//! the top row of an exported image (north is −y), then stretches the DEM over the project
+//! extent. 16-bit PNG heightmaps have no geography; use Image In for those.
 
 use crate::shapes::node;
 use crate::util::*;
@@ -351,18 +352,13 @@ fn read_dem_sized(path: &Path, bytes: u64) -> anyhow::Result<Dem> {
     }
 }
 
-/// Turn a DEM into a field with y increasing northwards, over `extent`.
+/// Turn a DEM into a field over `extent`, north edge first (row 0, −y).
 fn to_field(dem: &Dem, extent: tir_core::Extent) -> Field {
-    let (w, h) = (dem.w as usize, dem.h as usize);
-    let mut data = Vec::with_capacity(w * h);
-    for row in (0..h).rev() {
-        data.extend_from_slice(&dem.data[row * w..(row + 1) * w]);
-    }
     Field {
         w: dem.w,
         h: dem.h,
         extent,
-        data,
+        data: dem.data.clone(),
     }
 }
 
@@ -521,6 +517,62 @@ mod tests {
         assert!((y - 111_132.0).abs() < 1.0);
     }
 
+    /// A DEM read by DEM In, exported as Export Height writes it and read back by Image In
+    /// keeps north at the top: the north edge is row 0 of the field (−y, the top of the map
+    /// in the viewport's top view) and the top row of the exported picture.
+    #[test]
+    fn a_dem_exported_and_read_back_keeps_north_at_the_top() {
+        let dir = tempfile::tempdir().unwrap();
+        // 4 x 4, north row 900 m, falling 200 m a row southwards, and the east column 50 m
+        // higher, so a flip either way shows.
+        let b = hgt_bytes(4, |x, y| 900 - 200 * y as i16 + if x == 3 { 50 } else { 0 });
+        std::fs::write(dir.path().join("N10E010.hgt"), b).unwrap();
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 4,
+            h: 4,
+            extent: Extent::square(1000.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: Some(dir.path()),
+        };
+        let mut p = DemIn.schema().default_params();
+        p.insert(
+            "path".into(),
+            tir_core::ParamValue::Text("N10E010.hgt".into()),
+        );
+        let dem = DemIn.cook(&ctx, &[], &p).unwrap();
+        let f = dem[0].field().unwrap();
+        assert_eq!(
+            (f.get(0, 0), f.get(3, 0), f.get(0, 3)),
+            (900.0, 950.0, 300.0)
+        );
+        // Exported: the picture's first row is the north edge, its last column the east.
+        let (img, side) = tir_io::export_height(f, "png16", &dir.path().join("out"), &[]).unwrap();
+        let raw = image::open(&img).unwrap().to_luma16();
+        assert!(raw.get_pixel(0, 0).0[0] > raw.get_pixel(0, 3).0[0]);
+        assert!(raw.get_pixel(3, 0).0[0] > raw.get_pixel(0, 0).0[0]);
+        // Read back by Image In between the exported heights: the same field, north first.
+        let mut q = crate::registry()
+            .schema("image_in")
+            .unwrap()
+            .default_params();
+        q.insert(
+            "path".into(),
+            tir_core::ParamValue::Text(img.file_name().unwrap().to_string_lossy().into()),
+        );
+        q.insert("low".into(), tir_core::ParamValue::Float(side.height_min_m));
+        q.insert(
+            "high".into(),
+            tir_core::ParamValue::Float(side.height_max_m),
+        );
+        let back = crate::image_in::ImageIn.cook(&ctx, &[], &q).unwrap();
+        let g = back[0].field().unwrap();
+        for (a, b) in f.data.iter().zip(&g.data) {
+            assert!((a - b).abs() < 0.05, "{a} vs {b}");
+        }
+    }
+
     #[test]
     fn node_puts_north_up_and_resamples_over_the_extent() {
         let dir = tempfile::tempdir().unwrap();
@@ -543,9 +595,9 @@ mod tests {
         );
         let out = DemIn.cook(&ctx, &[], &p).unwrap();
         let f = out[0].field().unwrap();
-        // Field y grows northwards, so the last row is the 900 m north edge.
-        assert_eq!(f.get(1, 2), 900.0);
-        assert_eq!(f.get(1, 0), 100.0);
+        // North is the top of the map (row 0, −y), as in the file.
+        assert_eq!(f.get(1, 0), 900.0);
+        assert_eq!(f.get(1, 2), 100.0);
 
         p.insert(
             "path".into(),

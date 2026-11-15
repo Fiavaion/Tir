@@ -5,7 +5,7 @@ use crate::lesson::{Lesson, Solution};
 use tir_core::{Action, Extent, ParamValue, PinRef, Unit, Wire};
 
 pub(super) fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(30.0, 300.0, 0.8, 20.0, 35.0, 0.85);
+    b.view(30.0, 150.0, 0.8, 20.0, 35.0, 0.85);
     let base = b.add(
         "fractal_noise",
         &[
@@ -268,7 +268,7 @@ pub(super) fn desert_mesas(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 pub(super) fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(34.0, 300.0, 0.8, 22.0, 35.0, 0.8);
+    b.view(34.0, 150.0, 0.8, 22.0, 35.0, 0.8);
     b.project.meta.extent = Extent::square(8000.0);
     let base = b.add(
         "fractal_noise",
@@ -464,7 +464,7 @@ pub(super) fn canyonlands(b: &mut Builder) -> Vec<(String, Lesson)> {
 }
 
 pub(super) fn badlands(b: &mut Builder) -> Vec<(String, Lesson)> {
-    b.view(28.0, 290.0, 0.8, 20.0, 40.0, 0.8);
+    b.view(28.0, 160.0, 0.8, 20.0, 40.0, 0.8);
     let base = b.add(
         "fractal_noise",
         &[

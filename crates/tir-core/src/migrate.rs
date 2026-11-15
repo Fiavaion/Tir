@@ -87,17 +87,36 @@ pub fn hydraulic_rain_slider(old: &str) -> Option<crate::schema::SliderRename> {
     })
 }
 
-/// Thaw Lakes, Dunes and Strata once measured compass bearings from −y; north is +y now. A
-/// bearing `b` from −y turning towards +x is the bearing 180° − `b` from +y turning towards +x
-/// (east stays east, north and south swap), brought into 0..`period` (360° for a direction,
-/// 180° for an axis, whose ends are the same).
-pub fn bearing_from_minus_y(b: f32, period: f32) -> f32 {
+// Compass directions. North is −y: the top of the map on screen, the first row of an exported
+// image and Unreal's −Y (the Georeferencing plugin's north), with east +x to the right. A
+// bearing counts clockwise from north, the unit vector (sin b, −cos b). Settings saved in two
+// other frames are brought into it here:
+// - bearings measured from +y (Thaw Lakes, Dunes and Strata between 14 and 15 Nov 2026, and
+//   Hoodoos before that): north and south swap, east stays east;
+// - maths angles, 0 = east turning towards +y (Aspect, Hillshade, Foliage Layer and the view's
+//   sun): the bearing is the angle plus 90°.
+
+/// A bearing measured from one end of the y axis, measured from the other: 180° − `b`, brought
+/// into 0..`period` (360° for a direction, 180° for an axis, whose ends are the same). Its own
+/// inverse in exact arithmetic; [`unflip_bearing`] undoes it bit for bit in f32.
+pub fn flip_bearing(b: f32, period: f32) -> f32 {
     let n = 180.0 - b;
     if n < 0.0 { n + period } else { n }
 }
 
-/// Where a promoted slider (or lesson) on an old −y bearing goes: `param`, the range flipped
-/// as [`bearing_from_minus_y`] flips the values.
+/// Undo [`flip_bearing`] bit for bit (exact for every bearing a few bits short of full f32
+/// precision: all whole and simple decimal degrees), so a cook can keep an old formula's
+/// arithmetic and give byte-identical output.
+pub fn unflip_bearing(n: f32, period: f32) -> f32 {
+    if n <= 180.0 {
+        180.0 - n
+    } else {
+        180.0 + period - n
+    }
+}
+
+/// Where a promoted slider (or lesson) on a bearing from the other end of y goes: `param`, the
+/// range flipped as [`flip_bearing`] flips the values.
 pub const fn bearing_slider(param: &'static str, period: f32) -> crate::schema::SliderRename {
     crate::schema::SliderRename {
         param,
@@ -108,23 +127,55 @@ pub const fn bearing_slider(param: &'static str, period: f32) -> crate::schema::
     }
 }
 
-/// Undo [`bearing_from_minus_y`] for a cook: the old bearing a converted one came from, so the
-/// cook can keep the old formula's arithmetic and give byte-identical output. Exact for every
-/// old bearing a few bits short of full f32 precision (all whole and simple decimal degrees).
-pub fn bearing_to_minus_y(n: f32, period: f32) -> f32 {
-    if n <= 180.0 {
-        180.0 - n
-    } else {
-        180.0 + period - n
-    }
-}
-
-/// Move an old −y bearing at `old_key` to `new_key` in the +y convention (see
-/// [`bearing_from_minus_y`]). A value already saved under `new_key` wins.
+/// Move a bearing from +y saved under `old_key` to `new_key`, from north (−y). The value is
+/// [`unflip_bearing`] of the saved one, exactly what the cook of 14 Nov 2026 worked with, so
+/// the result is byte for byte the same. A value already saved under `new_key` wins.
 pub fn move_bearing(p: &mut Params, old_key: &str, new_key: &str, period: f32) {
     if let Some(b) = p.remove(old_key) {
         p.entry(new_key.into())
-            .or_insert(ParamValue::Float(bearing_from_minus_y(b.as_f32(), period)));
+            .or_insert(ParamValue::Float(unflip_bearing(b.as_f32(), period)));
+    }
+}
+
+/// A maths angle (degrees from +x turning towards +y) as a compass bearing from north (−y):
+/// the angle plus 90°, in 0..360.
+pub fn bearing_from_maths(a: f32) -> f32 {
+    let b = a + 90.0;
+    if b >= 360.0 { b - 360.0 } else { b }
+}
+
+/// Undo [`bearing_from_maths`] bit for bit (for whole and simple decimal degrees), so a cook
+/// keeps the old formula's arithmetic.
+pub fn maths_from_bearing(b: f32) -> f32 {
+    let a = b - 90.0;
+    if a < 0.0 { a + 360.0 } else { a }
+}
+
+/// Move a maths angle saved under `old_key` to a bearing under `new_key` (see
+/// [`bearing_from_maths`]). A value already saved under `new_key` wins.
+pub fn move_maths_angle(p: &mut Params, old_key: &str, new_key: &str) {
+    if let Some(a) = p.remove(old_key) {
+        p.entry(new_key.into())
+            .or_insert(ParamValue::Float(bearing_from_maths(a.as_f32())));
+    }
+}
+
+/// The view's sun, saved before 15 Nov 2026 as an azimuth from east turning towards north
+/// (anticlockwise on the map), as a compass bearing: 90° − `a`, in 0..360. The same formula
+/// turns a bearing back into that azimuth, bit for bit for whole and simple decimal degrees.
+pub fn bearing_from_azimuth(a: f32) -> f32 {
+    let b = 90.0 - a;
+    if b < 0.0 { b + 360.0 } else { b }
+}
+
+/// Where a promoted slider (or lesson) on a maths angle goes: `param`, the range turned by 90°.
+pub const fn maths_angle_slider(param: &'static str) -> crate::schema::SliderRename {
+    crate::schema::SliderRename {
+        param,
+        scale: 1.0,
+        offset: 90.0,
+        unit: None,
+        wrap: Some(360.0),
     }
 }
 
@@ -151,23 +202,26 @@ mod tests {
     }
 
     /// East and west stay put, north and south swap; whole-degree and simple decimal bearings
-    /// come back bit for bit, so a cook through `bearing_to_minus_y` matches the old one.
+    /// come back bit for bit either way round, so a cook through the inverse matches the old one.
     #[test]
-    fn a_bearing_from_minus_y_turns_into_one_from_north_and_back() {
-        assert_eq!(bearing_from_minus_y(90.0, 360.0), 90.0);
-        assert_eq!(bearing_from_minus_y(270.0, 360.0), 270.0);
-        assert_eq!(bearing_from_minus_y(0.0, 360.0), 180.0);
-        assert_eq!(bearing_from_minus_y(180.0, 360.0), 0.0);
-        assert_eq!(bearing_from_minus_y(30.0, 360.0), 150.0);
-        assert_eq!(bearing_from_minus_y(300.0, 360.0), 240.0);
-        assert_eq!(bearing_from_minus_y(25.0, 180.0), 155.0);
+    fn a_bearing_from_the_other_end_of_y_flips_and_back() {
+        assert_eq!(flip_bearing(90.0, 360.0), 90.0);
+        assert_eq!(flip_bearing(270.0, 360.0), 270.0);
+        assert_eq!(flip_bearing(0.0, 360.0), 180.0);
+        assert_eq!(flip_bearing(180.0, 360.0), 0.0);
+        assert_eq!(flip_bearing(30.0, 360.0), 150.0);
+        assert_eq!(flip_bearing(300.0, 360.0), 240.0);
+        assert_eq!(flip_bearing(25.0, 180.0), 155.0);
+        assert_eq!(unflip_bearing(240.0, 360.0), 300.0);
         for period in [180.0, 360.0] {
             for k in 0..=(period as i32 * 4) {
                 let b = k as f32 * 0.25;
                 if b >= period {
                     continue;
                 }
-                let back = bearing_to_minus_y(bearing_from_minus_y(b, period), period);
+                let back = unflip_bearing(flip_bearing(b, period), period);
+                assert_eq!(back.to_bits(), b.to_bits(), "{b} over {period}");
+                let back = flip_bearing(unflip_bearing(b, period), period);
                 assert_eq!(back.to_bits(), b.to_bits(), "{b} over {period}");
             }
         }
@@ -178,6 +232,48 @@ mod tests {
         // Carried across north it has no one span left: the whole circle.
         assert_eq!(s.range(100.0, 300.0), (0.0, 360.0));
         assert_eq!(s.value(250.0), 290.0);
+    }
+
+    /// 0 = east, 90 = +y (south) and 270 = −y (north) as maths angles are bearings 90, 180 and
+    /// 0; the cook's way back is exact, and sliders turn with the values.
+    #[test]
+    fn a_maths_angle_turns_into_a_bearing_and_back() {
+        assert_eq!(bearing_from_maths(0.0), 90.0);
+        assert_eq!(bearing_from_maths(90.0), 180.0);
+        assert_eq!(bearing_from_maths(270.0), 0.0);
+        assert_eq!(bearing_from_maths(315.0), 45.0);
+        for k in 0..1440 {
+            let a = k as f32 * 0.25;
+            assert_eq!(
+                maths_from_bearing(bearing_from_maths(a)).to_bits(),
+                a.to_bits()
+            );
+        }
+        let s = maths_angle_slider("bearing");
+        assert_eq!(s.range(0.0, 360.0), (0.0, 360.0));
+        assert_eq!(s.range(20.0, 90.0), (110.0, 180.0));
+        assert_eq!(s.range(280.0, 300.0), (10.0, 30.0));
+        assert_eq!(s.range(200.0, 300.0), (0.0, 360.0));
+        assert_eq!(s.value(300.0), 30.0);
+        let mut p = Params::new();
+        p.insert("direction".into(), ParamValue::Float(90.0));
+        move_maths_angle(&mut p, "direction", "bearing");
+        assert_eq!(p["bearing"], ParamValue::Float(180.0));
+        assert!(!p.contains_key("direction"));
+    }
+
+    /// The view's old azimuth: 0 east, 90 north (−y), 300 south-south-east.
+    #[test]
+    fn a_view_azimuth_turns_into_a_bearing_and_back() {
+        assert_eq!(bearing_from_azimuth(0.0), 90.0);
+        assert_eq!(bearing_from_azimuth(90.0), 0.0);
+        assert_eq!(bearing_from_azimuth(180.0), 270.0);
+        assert_eq!(bearing_from_azimuth(300.0), 150.0);
+        for k in 0..1440 {
+            let a = k as f32 * 0.25;
+            let back = bearing_from_azimuth(bearing_from_azimuth(a));
+            assert_eq!(back.to_bits(), a.to_bits(), "{a}");
+        }
     }
 
     #[test]

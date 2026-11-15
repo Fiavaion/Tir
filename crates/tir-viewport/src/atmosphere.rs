@@ -76,7 +76,7 @@ pub struct Atmosphere {
 impl Default for Atmosphere {
     fn default() -> Self {
         Atmosphere {
-            sun_dir: sun_direction(300.0, 30.0),
+            sun_dir: sun_direction(150.0, 30.0),
             sun_colour: Vec3::from(SUN_COLOUR) * SUN_INTENSITY,
             ambient: AMBIENT,
             turbidity: CLEAR_TURBIDITY,
@@ -92,10 +92,13 @@ impl Default for Atmosphere {
     }
 }
 
-/// Unit vector towards a sun at `azimuth_deg` (clockwise from +x seen from above, as the
-/// viewport's sun control) and `altitude_deg` above the horizon.
-pub fn sun_direction(azimuth_deg: f32, altitude_deg: f32) -> Vec3 {
-    let (az, alt) = (azimuth_deg.to_radians(), altitude_deg.to_radians());
+/// Unit vector towards a sun at compass bearing `bearing_deg` (clockwise from north, which is
+/// −z, the map's −y and the top of the 2D view; east is +x) and `altitude_deg` above the
+/// horizon. Worked through the azimuth from east the view once saved, so old projects light
+/// exactly as before.
+pub fn sun_direction(bearing_deg: f32, altitude_deg: f32) -> Vec3 {
+    let az = tir_core::migrate::bearing_from_azimuth(bearing_deg);
+    let (az, alt) = (az.to_radians(), altitude_deg.to_radians());
     Vec3::new(az.cos() * alt.cos(), alt.sin(), -az.sin() * alt.cos()).normalize()
 }
 
@@ -350,7 +353,7 @@ mod tests {
     #[test]
     fn haze_pales_the_sky_and_a_clear_day_keeps_the_old_colours() {
         let clear = Atmosphere {
-            sun_dir: sun_direction(0.0, 60.0),
+            sun_dir: sun_direction(90.0, 60.0),
             ..Default::default()
         };
         assert!(
@@ -379,7 +382,7 @@ mod tests {
     #[test]
     fn a_low_sun_is_warmer_dimmer_and_casts_deeper_shadows() {
         let at = |alt: f32| Atmosphere {
-            sun_dir: sun_direction(0.0, alt),
+            sun_dir: sun_direction(90.0, alt),
             ..Default::default()
         };
         let (high, low) = (at(60.0), at(6.0));
@@ -401,7 +404,7 @@ mod tests {
             airless: true,
             fog_density: 1e-3,
             turbidity: 6.0,
-            sun_dir: sun_direction(0.0, 5.0),
+            sun_dir: sun_direction(90.0, 5.0),
             ..Default::default()
         };
         let away = Vec3::new(-1.0, 0.2, 0.0).normalize();

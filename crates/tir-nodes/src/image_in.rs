@@ -40,9 +40,9 @@ fn luma(r: f32, g: f32, b: f32) -> f32 {
 
 /// Decode a picture to grey samples, 0..1 for 8 and 16-bit pictures (a float picture keeps
 /// its values, which may pass 1). Colour is turned to its brightness. The picture's top row
-/// stays field row 0, which is how Export Height writes a picture, so an exported height reads
-/// back the way it went out (DEM In differs: geographic files start at the north edge and are
-/// flipped).
+/// stays field row 0, the north edge at the top of the map, which is how Export Height writes a
+/// picture and how DEM In reads a geographic file, so an exported height reads back the way it
+/// went out.
 pub fn decode_grey(path: &Path) -> anyhow::Result<Field> {
     let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
     reader.limits(image_limits());
@@ -82,6 +82,30 @@ pub fn decode_grey(path: &Path) -> anyhow::Result<Field> {
     })
 }
 
+/// How far north (−y, the top of the map) the picture's centre is moved. Projects saved before
+/// 15 Nov 2026 kept the move along +y, which is south, under `offset_y`.
+const OFFSET_NORTH: &str = "offset_north";
+const OLD_OFFSET: &str = "offset_y";
+
+fn migrate_image_in(old: &Params) -> Params {
+    let mut p = old.clone();
+    if let Some(v) = p.remove(OLD_OFFSET) {
+        p.entry(OFFSET_NORTH.into())
+            .or_insert(tir_core::ParamValue::Float(-v.as_f32()));
+    }
+    p
+}
+
+fn migrate_image_in_slider(old: &str) -> Option<tir_core::SliderRename> {
+    (old == OLD_OFFSET).then_some(tir_core::SliderRename {
+        param: OFFSET_NORTH,
+        scale: -1.0,
+        offset: 0.0,
+        unit: None,
+        wrap: None,
+    })
+}
+
 /// The last picture decoded, so a cook after a slider change does not decode it again.
 static IMAGE_CACHE: FileCache<Field> = FileCache::new();
 
@@ -106,9 +130,10 @@ pub struct Placement {
 fn placement(ctx: &CookCtx, p: &Params) -> Option<Placement> {
     let e = ctx.extent;
     let sized = p_str(p, "placement") == PLACEMENTS[1];
+    // North is −y, the top of the map.
     let (dx, dy, deg) = (
         p_f32(p, "offset_x"),
-        p_f32(p, "offset_y"),
+        -p_f32(p, OFFSET_NORTH),
         p_f32(p, "rotation"),
     );
     let edges = match p_str(p, "edges") {
@@ -156,7 +181,8 @@ pub fn place(img: &Field, ctx: &CookCtx, pl: &Placement) -> Field {
     Field::from_fn(ctx.w, ctx.h, e, |x, y| {
         let [wx, wy] = e.world_at(x, y, ctx.w, ctx.h);
         let (dx, dy) = (wx - pl.centre[0], wy - pl.centre[1]);
-        // Into the picture's own frame: turn back by its angle (anticlockwise seen from above).
+        // Into the picture's own frame: turn back by its angle (clockwise on the map, with
+        // north at the top).
         let u = (dx * c + dy * s) / pl.size[0] + 0.5;
         let v = (-dx * s + dy * c) / pl.size[1] + 0.5;
         match pl.edges {
@@ -181,6 +207,8 @@ impl NodeImpl for ImageIn {
                 .synonyms(&["image", "picture", "photo", "load", "import", "heightmap", "png", "jpeg", "tiff", "exr", "stencil", "mask", "texture", "file"])
                 .output(PinSchema::new("height", DataKind::Height))
                 .output(PinSchema::new("mask", DataKind::Mask))
+                .migrate(migrate_image_in)
+                .migrate_slider(migrate_image_in_slider)
                 .param(ParamSchema::file("path", "File", "The picture to load (PNG, JPEG, TIFF or EXR), kept in the project folder.", &IMAGE_EXTENSIONS).key())
                 .param(ParamSchema::float("low", "Black height", "Height of the darkest part of the picture.", Unit::Metres, -5000.0, 9000.0, 0.0))
                 .param(ParamSchema::float("high", "White height", "Height of the brightest part of the picture.", Unit::Metres, -5000.0, 9000.0, 1000.0).key())
@@ -188,8 +216,8 @@ impl NodeImpl for ImageIn {
                 .param(ParamSchema::float("width", "Width", "How wide the picture is, east to west.", Unit::Metres, 1.0, 200_000.0, 2000.0).log().group("Placement").when("placement", sized()))
                 .param(ParamSchema::float("length", "Length", "How long the picture is, north to south.", Unit::Metres, 1.0, 200_000.0, 2000.0).log().group("Placement").when("placement", sized()))
                 .param(ParamSchema::float("offset_x", "Move east", "Moves the picture's centre east (or west, below zero) of the map's centre.", Unit::Metres, -100_000.0, 100_000.0, 0.0).slider(-10_000.0, 10_000.0).group("Placement"))
-                .param(ParamSchema::float("offset_y", "Move north", "Moves the picture's centre north (or south, below zero) of the map's centre.", Unit::Metres, -100_000.0, 100_000.0, 0.0).slider(-10_000.0, 10_000.0).group("Placement"))
-                .param(ParamSchema::float("rotation", "Turn", "Turns the picture anticlockwise, seen from above.", Unit::Degrees, -180.0, 180.0, 0.0).group("Placement"))
+                .param(ParamSchema::float(OFFSET_NORTH, "Move north", "Moves the picture's centre north, towards the top of the map (or south, below zero), of the map's centre.", Unit::Metres, -100_000.0, 100_000.0, 0.0).slider(-10_000.0, 10_000.0).group("Placement"))
+                .param(ParamSchema::float("rotation", "Turn", "Turns the picture clockwise as seen on the map, north at the top (anticlockwise below zero).", Unit::Degrees, -180.0, 180.0, 0.0).group("Placement"))
                 .param(ParamSchema::enumeration("edges", "Outside the picture", "What lies past the picture's edges: its edge stretched on, the picture repeated, or nothing (black).", &EDGES, 0).group("Placement"))
         })
     }
@@ -417,14 +445,15 @@ mod tests {
     fn size_offset_and_turn_place_the_picture_in_metres() {
         let dir = tempfile::tempdir().unwrap();
         checker(dir.path());
-        // A 400 m picture moved 200 m east and 100 m north of a 2 km map's centre.
+        // A 400 m picture moved 200 m east and 100 m south (+y, down the map) of a 2 km
+        // map's centre.
         let base = [
             ("path", text("c.png")),
             ("placement", choice(PLACEMENTS[1])),
             ("width", ParamValue::Float(400.0)),
             ("length", ParamValue::Float(400.0)),
             ("offset_x", ParamValue::Float(200.0)),
-            ("offset_y", ParamValue::Float(100.0)),
+            (OFFSET_NORTH, ParamValue::Float(-100.0)),
             ("edges", choice(EDGES[2])),
         ];
         let out = cook_in(dir.path(), 200, 2000.0, &base).unwrap();
@@ -436,7 +465,7 @@ mod tests {
         assert!(m.sample_world(1100.0, 1200.0) > 0.95);
         // Outside: empty.
         assert_eq!(m.sample_world(500.0, 500.0), 0.0);
-        // Turned 90° anticlockwise: the white quarter east of centre moves north of it.
+        // Turned 90° clockwise on the map: the white quarter east of centre moves south of it.
         let mut turned = base.to_vec();
         turned.push(("rotation", ParamValue::Float(90.0)));
         let out = cook_in(dir.path(), 200, 2000.0, &turned).unwrap();
@@ -445,6 +474,48 @@ mod tests {
         assert!(t.sample_world(1300.0, 1200.0) > 0.95);
         // Picture point (-100, -100) (black) goes to world (+100, -100).
         assert!(t.sample_world(1300.0, 1000.0) < 0.05);
+    }
+
+    /// An Image In saved before 15 Nov 2026 (`offset_y`, a move towards +y) lands in the same
+    /// place, converts once, and a promoted slider follows.
+    #[test]
+    fn a_picture_moved_along_y_by_an_older_tir_lands_in_the_same_place() {
+        let dir = tempfile::tempdir().unwrap();
+        checker(dir.path());
+        let schema = ImageIn.schema();
+        let mut old = Params::new();
+        for (k, v) in [
+            ("path", text("c.png")),
+            ("placement", choice(PLACEMENTS[1])),
+            ("width", ParamValue::Float(400.0)),
+            ("length", ParamValue::Float(400.0)),
+            (OLD_OFFSET, ParamValue::Float(130.5)),
+            ("rotation", ParamValue::Float(30.0)),
+        ] {
+            old.insert(k.into(), v);
+        }
+        let once = schema.migrate_params(&old);
+        assert_eq!(schema.migrate_params(&once), once);
+        assert_eq!(once[OFFSET_NORTH], ParamValue::Float(-130.5));
+        let opened = schema.normalise_params(&old);
+        let set: Vec<(&str, ParamValue)> = opened
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        let got = cook_in(dir.path(), 200, 2000.0, &set).unwrap();
+        let m = got[1].field().unwrap();
+        // The picture's centre is 130.5 m towards +y of the map's: its black quarter (picture
+        // point (−100, −100), turned 30° clockwise) lies there.
+        let (s, c) = 30f32.to_radians().sin_cos();
+        let (px, py) = (-100.0 * c + 100.0 * s, -100.0 * s - 100.0 * c);
+        assert!(m.sample_world(1000.0 + px, 1130.5 + py) < 0.05);
+        let (px, py) = (100.0 * c + 100.0 * s, 100.0 * s - 100.0 * c);
+        assert!(m.sample_world(1000.0 + px, 1130.5 + py) > 0.95);
+        let r = schema.migrate_slider_for(OLD_OFFSET).unwrap();
+        assert_eq!(
+            (r.param, r.range(-500.0, 2000.0)),
+            (OFFSET_NORTH, (-2000.0, 500.0))
+        );
     }
 
     #[test]
