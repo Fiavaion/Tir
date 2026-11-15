@@ -710,6 +710,55 @@ mod tests {
     }
 
     #[test]
+    fn the_colour_carries_the_share_under_tree_crowns_and_the_crown_width() {
+        let e = tir_core::Extent::square(2000.0);
+        let flat = tir_core::Field::from_fn(32, 32, e, |_, _| 200.0);
+        let share = |c: &ColourField| {
+            let cv = c.cover.as_ref().expect("cover");
+            assert_eq!(cv.woods.len(), c.data.len());
+            cv.woods.iter().sum::<f32>() / cv.woods.len() as f32
+        };
+        // Rainforest is all crowns; with Forest at 0, none; on bare desert, none.
+        let (rain, _) = paint_with(&flat, &[("biome", en("tropical"))], [None; SURFACE_MASKS]);
+        assert!(share(&rain) > 0.95, "rainforest {}", share(&rain));
+        let (open, _) = paint_with(
+            &flat,
+            &[
+                ("biome", en("tropical")),
+                ("forest", tir_core::ParamValue::Float(0.0)),
+            ],
+            [None; SURFACE_MASKS],
+        );
+        assert_eq!(share(&open), 0.0);
+        let (desert, _) = paint_with(&flat, &[("biome", en("desert"))], [None; SURFACE_MASKS]);
+        assert_eq!(share(&desert), 0.0);
+        // Snow over the woods hides them.
+        let (snowed, _) = paint_with(
+            &flat,
+            &[
+                ("biome", en("tropical")),
+                ("snow", tir_core::ParamValue::Bool(true)),
+                ("snow_line", tir_core::ParamValue::Float(0.0)),
+            ],
+            [None; SURFACE_MASKS],
+        );
+        assert!(share(&snowed) < 0.05, "under snow {}", share(&snowed));
+        // Rainforest crowns are broader than temperate ones, and spruce narrower still.
+        let crown = |set: &[(&str, tir_core::ParamValue)]| {
+            let (c, _) = paint_with(&flat, set, [None; SURFACE_MASKS]);
+            c.cover.as_ref().unwrap().crown_m
+        };
+        let temperate = crown(&[("biome", en("temperate"))]);
+        assert!(crown(&[("biome", en("tropical"))]) > temperate);
+        assert!(
+            crown(&[
+                ("biome", en("temperate")),
+                ("conifer", tir_core::ParamValue::Float(1.0)),
+            ]) < temperate
+        );
+    }
+
+    #[test]
     fn steepest_plants_keeps_a_steep_wall_wooded_and_zero_keeps_the_biome() {
         // A 65° wall, as on a karst tower.
         let e = tir_core::Extent::square(1000.0);
@@ -2244,14 +2293,25 @@ const MOSS_SRGB: [f32; 3] = [0.27, 0.33, 0.15];
 /// each layer is showing, so paint layers and colours come from one model.
 trait Brush {
     fn mix(&mut self, layer: usize, colour: [f32; 3], t: f32);
+    /// As `mix`, where `trees` (0..1) of what is laid down stands as tree crowns.
+    fn mix_trees(&mut self, layer: usize, colour: [f32; 3], t: f32, _trees: f32) {
+        self.mix(layer, colour, t);
+    }
     fn shade(&mut self, f: f32);
 }
 
-struct ColourBrush([f32; 3]);
+/// The colour, and how much of what shows is tree crowns (0..1): whatever is laid over the
+/// crowns later (scree, snow, a channel) hides that share of them.
+struct ColourBrush([f32; 3], f32);
 
 impl Brush for ColourBrush {
     fn mix(&mut self, _layer: usize, colour: [f32; 3], t: f32) {
         self.0 = mix3(self.0, colour, t);
+        self.1 *= 1.0 - t.clamp(0.0, 1.0);
+    }
+    fn mix_trees(&mut self, layer: usize, colour: [f32; 3], t: f32, trees: f32) {
+        self.mix(layer, colour, t);
+        self.1 += t.clamp(0.0, 1.0) * trees.clamp(0.0, 1.0);
     }
     fn shade(&mut self, f: f32) {
         self.0 = scale3(self.0, f);
@@ -2353,6 +2413,8 @@ struct SurfaceModel<'a> {
     conifer: f32,
     rock_zone: f32,
     crown_m: f32,
+    /// Width of a tree crown as the viewport draws the woods (metres).
+    tree_crown_m: f32,
     pattern: f32,
     fields: bool,
     beach_m: f32,
@@ -2629,6 +2691,13 @@ impl<'a> SurfaceModel<'a> {
             } else {
                 11.0
             },
+            // Real crowns, whatever size the canopy colour's pattern has: rainforest crowns
+            // are broad, the few trees of moor and marsh small, spruce and fir narrow.
+            tree_crown_m: match biome {
+                "tropical" => 14.0,
+                "moorland" | "coastal" | "wetland" => 7.0,
+                _ => 10.0,
+            } * (1.0 - 0.4 * look.conifer.clamp(0.0, 1.0)),
             pattern: look.pattern.clamp(0.0, 1.0),
             fields: look.fields,
             beach_m: look.beach_m.max(0.0),
@@ -3596,8 +3665,13 @@ impl<'a> SurfaceModel<'a> {
                 // reading as holes.
                 let wood =
                     |amount: f32| mix3(self.canopy(p, above, FLAT_LAND), lin(CROPS[1].0), amount);
+                // How much of the parcel is woods (a wood parcel, or its copse).
+                let trees;
                 let crop = match parcel.crop {
-                    None => wood(WOODLAND_LIFT),
+                    None => {
+                        trees = 1.0;
+                        wood(WOODLAND_LIFT)
+                    }
                     Some(n) => {
                         // Inside the parcel: crop rows on arable, mottling on grass.
                         let arable = matches!(n, 3..=6);
@@ -3631,10 +3705,11 @@ impl<'a> SurfaceModel<'a> {
                         } else {
                             0.0
                         };
+                        trees = copse;
                         mix3(crop, wood(0.35), copse)
                     }
                 };
-                b.mix(GRASS, crop, farmed);
+                b.mix_trees(GRASS, crop, farmed, trees);
                 b.mix(GRASS, pal.forest_dark, hedge * farmed * 0.4);
                 // A few lanes: a pale track between hedges.
                 let lane = 1.0 - smoothstep(0.5 * reach, 1.4 * reach, parcel.lane_edge + wobble);
@@ -3646,7 +3721,7 @@ impl<'a> SurfaceModel<'a> {
                 let line = 1.0 - smoothstep(0.8 * reach, 2.4 * reach, hedge_edge);
                 let tree = line * whole * smoothstep(0.5, 0.7, thin) * farmed;
                 if tree > 0.0 && parcel.crop.is_some() {
-                    b.mix(GRASS, mix3(pal.forest, pal.forest_dark, 0.35), tree);
+                    b.mix_trees(GRASS, mix3(pal.forest, pal.forest_dark, 0.35), tree, 1.0);
                 }
             }
         }
@@ -3790,7 +3865,7 @@ impl<'a> SurfaceModel<'a> {
                     crest: smoothstep(2.0, 12.0, -hollow),
                     gully: smoothstep(2.0, 12.0, hollow),
                 };
-                b.mix(GRASS, self.canopy(p, above, land), f);
+                b.mix_trees(GRASS, self.canopy(p, above, land), f, 1.0);
             }
         }
 
@@ -4068,13 +4143,28 @@ pub fn surface_colour(
     colour_of(&m)
 }
 
+/// The colours, with the share of each cell under tree crowns as the field's cover.
 fn colour_of(m: &SurfaceModel) -> ColourField {
+    use rayon::prelude::*;
     let height = m.height;
-    ColourField::from_fn(height.w, height.h, height.extent, |x, y| {
-        let mut b = ColourBrush(m.pal.ground);
-        m.paint(x, y, &mut b);
-        [b.0[0], b.0[1], b.0[2], 1.0]
-    })
+    let w = height.w as usize;
+    let mut px = vec![([0.0f32; 4], 0.0f32); w * height.h as usize];
+    px.par_chunks_mut(w.max(1))
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, out) in row.iter_mut().enumerate() {
+                let mut b = ColourBrush(m.pal.ground, 0.0);
+                m.paint(x as u32, y as u32, &mut b);
+                *out = ([b.0[0], b.0[1], b.0[2], 1.0], b.1.clamp(0.0, 1.0));
+            }
+        });
+    let mut c = ColourField::new(height.w, height.h, height.extent);
+    c.data = px.iter().map(|p| p.0).collect();
+    c.cover = Some(Arc::new(tir_core::Cover {
+        woods: px.iter().map(|p| p.1).collect(),
+        crown_m: m.tree_crown_m,
+    }));
+    c
 }
 
 /// The same model as `surface_colour`, as paint-layer weights: one 8-bit image per entry of

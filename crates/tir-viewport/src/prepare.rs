@@ -105,7 +105,11 @@ pub struct PreparedView {
     pub(crate) field: Arc<Field>,
     pub(crate) range: (f32, f32),
     pub(crate) height: Texels,
+    /// The colours, with the share under tree crowns in alpha when the colour field carries
+    /// its cover.
     pub(crate) colour: Option<Texels>,
+    /// The cover's crown width (metres), when the colour carries one.
+    pub(crate) crown_m: Option<f32>,
     pub(crate) mask: Option<MaskTexels>,
     /// Water levels and the highest of them (metres).
     pub(crate) water: Option<(Texels, f32)>,
@@ -225,6 +229,11 @@ pub fn prepare(inputs: ViewInputs, budget: ViewBudget) -> PreparedView {
         }
     };
     let edge = edge_look(&height, colour.as_deref(), water.as_deref());
+    let crown_m = colour
+        .as_ref()
+        .and_then(|c| c.cover.as_ref())
+        .filter(|cv| cv.woods.len() == colour.as_ref().map_or(0, |c| c.data.len()))
+        .map(|cv| cv.crown_m);
     let colour = colour.map(|c| colour_texels(&c, budget.factor(c.w, c.h, 4)));
     let mask = mask.map(|m| mask_texels(m, budget));
     let water = water.map(|wf| water_texels(&wf, budget.factor(wf.w, wf.h, 4)));
@@ -242,6 +251,7 @@ pub fn prepare(inputs: ViewInputs, budget: ViewBudget) -> PreparedView {
         range,
         height: height_tex,
         colour,
+        crown_m,
         mask,
         water,
         ao,
@@ -344,9 +354,15 @@ pub(crate) fn linear_to_srgb_u8(c: f32) -> u8 {
 }
 
 /// The colour field as sRGB RGBA8 (the texture decodes it back to linear exactly), averaged
-/// down by `k` in linear light.
+/// down by `k` in linear light. Alpha is the share under tree crowns when the field carries
+/// its cover (the shader reads no other alpha).
 fn colour_texels(c: &ColourField, k: u32) -> Texels {
     let (w, h) = (reduced(c.w, k), reduced(c.h, k));
+    let woods = c
+        .cover
+        .as_ref()
+        .map(|cv| cv.woods.as_slice())
+        .filter(|wd| wd.len() == c.data.len());
     let mut bytes = vec![0u8; (w * h * 4) as usize];
     bytes
         .par_chunks_mut((w * 4) as usize)
@@ -360,7 +376,11 @@ fn colour_texels(c: &ColourField, k: u32) -> Texels {
                 let mut sum = [0.0f32; 4];
                 for yy in y0..y1 {
                     for xx in x0..x1 {
-                        let p = c.data[(yy * c.w + xx) as usize];
+                        let i = (yy * c.w + xx) as usize;
+                        let mut p = c.data[i];
+                        if let Some(wd) = woods {
+                            p[3] = wd[i];
+                        }
                         for (s, v) in sum.iter_mut().zip(p) {
                             *s += v;
                         }

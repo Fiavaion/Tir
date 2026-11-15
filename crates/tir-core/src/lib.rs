@@ -24,7 +24,7 @@ pub mod validate;
 
 pub use action::{Action, FollowUpOf, History, LogEntry, plan_edits_frozen, plan_edits_locked};
 pub use cook::{CookTarget, Engine, EngineStats, FrozenResult, HoldEvent, HoldStep};
-pub use field::{ColourField, DataKind, DirectionField, Extent, Field, Value, axis};
+pub use field::{ColourField, Cover, DataKind, DirectionField, Extent, Field, Value, axis};
 pub use graph::{Graph, Group, GroupId, Node, NodeId, PinRef, Wire};
 pub use material::{Blend, LayerMask, MaterialLayer, Materials};
 pub use node::{CancelToken, CookCtx, CookError, NodeImpl, Registry};
