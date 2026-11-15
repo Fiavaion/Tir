@@ -221,6 +221,25 @@ impl Atmosphere {
         (-depth).exp()
     }
 
+    /// Share of light from `p` that reaches `eye` through the valley mist. Mirrors
+    /// `mist_transmittance` in atmosphere.wgsl: the density integrated along the line as
+    /// (e^−a − e^−b) / (b − a), a and b the ends' heights over the base in scale heights, which
+    /// stays exact when the eye is hundreds of scale heights above a thin mist.
+    pub fn mist_transmittance(&self, eye: Vec3, p: Vec3) -> f32 {
+        if self.mist_density <= 0.0 || self.airless {
+            return 1.0;
+        }
+        let inv_h = 1.0 / self.mist_scale_height_m.max(1e-3);
+        let a = ((eye.y - self.mist_base_m) * inv_h).max(-30.0);
+        let b = ((p.y - self.mist_base_m) * inv_h).max(-30.0);
+        let along = if (b - a).abs() < 1e-3 {
+            (-a).exp() * (1.0 - 0.5 * (b - a))
+        } else {
+            ((-a).exp() - (-b).exp()) / (b - a)
+        };
+        (-self.mist_density * (p - eye).length() * along).exp()
+    }
+
     pub(crate) fn uniform(&self, fog_on: bool) -> AtmosphereU {
         let v = |c: Vec3| [c.x, c.y, c.z, 0.0];
         let on = fog_on && !self.airless;
@@ -414,5 +433,37 @@ mod tests {
         // White sunlight even near the horizon.
         assert_eq!(a.sun_light(), a.sun_colour);
         assert_eq!(a.uniform(true).fog[0], 0.0);
+    }
+
+    /// A 20 m valley mist seen from 1.5 km up: a ray to the plain through it is veiled, one to
+    /// a cliff 300 m above the mist is clear, and the integral matches a numerical one.
+    #[test]
+    fn thin_valley_mist_veils_only_the_low_ground() {
+        let a = Atmosphere {
+            mist_density: MIST_DENSITY,
+            mist_scale_height_m: 20.0,
+            mist_base_m: 0.0,
+            ..Default::default()
+        };
+        let eye = Vec3::new(0.0, 1500.0, 0.0);
+        let low = Vec3::new(6000.0, 0.0, 0.0);
+        let cliff = Vec3::new(6000.0, 300.0, 0.0);
+        let numeric = |p: Vec3| {
+            let n = 200_000;
+            let step = (p - eye).length() / n as f32;
+            let depth: f32 = (0..n)
+                .map(|i| {
+                    let y = eye.y + (p.y - eye.y) * (i as f32 + 0.5) / n as f32;
+                    MIST_DENSITY * (-(y / 20.0)).exp() * step
+                })
+                .sum();
+            (-depth).exp()
+        };
+        for p in [low, cliff] {
+            let (t, want) = (a.mist_transmittance(eye, p), numeric(p));
+            assert!((t - want).abs() < 2e-3, "{p}: {t} vs {want}");
+        }
+        assert!(a.mist_transmittance(eye, low) < 0.8);
+        assert!(a.mist_transmittance(eye, cliff) > 0.99);
     }
 }

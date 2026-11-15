@@ -22,3 +22,4 @@ distance = 0.9
 sun_altitude = 20.0
 sun_bearing = 70.0
 haze = 1.1
+visibility = 60000.0

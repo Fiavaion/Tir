@@ -374,6 +374,7 @@ impl TirApp {
             pitch: Some(cam.pitch.to_degrees()),
             distance: Some(cam.distance / size),
             valley_fog: (s.valley_fog_m > 0.0).then_some(s.valley_fog_m),
+            visibility: s.visibility_m,
             airless: s.airless.then_some(true),
             dry: s.dry.then_some(true),
             water_colour: Some(s.water.colour),

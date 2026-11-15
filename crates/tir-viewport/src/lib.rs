@@ -326,6 +326,9 @@ pub struct ViewSettings {
     pub dry: bool,
     /// Depth of a low mist lying in the valleys, metres (0 = none).
     pub valley_fog_m: f32,
+    /// How far you can see through the haze at the lowest ground, metres: land this far off
+    /// fades almost into the sky. `None` takes the fog's density from the haze (`fog`).
+    pub visibility_m: Option<f32>,
     /// How lakes, rivers and the sea look.
     pub water: WaterLook,
     /// In perspective, draw the ground (or sea) beyond the map out to the horizon and the
@@ -337,6 +340,9 @@ pub struct ViewSettings {
 pub const DEFAULT_FOG: f32 = 2.2e-5;
 /// How much haze raises the sky's turbidity: haze 1 is a fine day, 2 a hazy one.
 const HAZE_TURBIDITY: f32 = 1.0;
+/// Optical depth at which land meets the sky at 2% contrast: −ln 0.02, the meteorological
+/// definition of visibility.
+const KOSCHMIEDER: f32 = 3.912;
 
 /// How water looks: the colour of deep water, how clear it is, and the surf on its shores.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -386,6 +392,7 @@ impl Default for ViewSettings {
             airless: false,
             dry: false,
             valley_fog_m: 0.0,
+            visibility_m: None,
             water: WaterLook::default(),
             map_edge: true,
         }
@@ -404,16 +411,26 @@ impl ViewSettings {
         self.fog = DEFAULT_FOG * haze.max(0.0);
     }
 
+    /// Fog density per metre at the lowest ground: from the visibility when one is set
+    /// (Koschmieder: land fades to 2% contrast over the visibility distance), else the haze's.
+    pub fn fog_density(&self) -> f32 {
+        match self.visibility_m {
+            Some(v) if v > 0.0 => KOSCHMIEDER / v.max(1.0),
+            _ => self.fog.max(0.0),
+        }
+    }
+
     /// The sky and the fog these settings describe over terrain whose lowest point is
     /// `lowest_m` (metres). Heights scale with the exaggeration, as the terrain does. Haze
-    /// thickens the fog and pales the sky; valley fog lies on the lowest ground.
+    /// thickens the fog and pales the sky; a visibility, when set, gives the fog's density
+    /// instead; valley fog lies on the lowest ground.
     pub fn atmosphere(&self, lowest_m: f32) -> Atmosphere {
         let ex = self.exaggeration;
         let exs = ex.abs().max(1e-3);
         Atmosphere {
             sun_dir: sun_direction(self.sun_bearing_deg, self.sun_altitude_deg),
             turbidity: self.turbidity + HAZE_TURBIDITY * self.haze().max(0.0),
-            fog_density: self.fog.max(0.0),
+            fog_density: self.fog_density(),
             fog_scale_height_m: self.fog_scale_height_m * exs,
             fog_base_m: self.fog_base_m.unwrap_or(lowest_m) * ex,
             mist_density: if self.valley_fog_m > 0.0 {
@@ -3048,6 +3065,33 @@ mod tests {
                 &img[i..i + 3]
             );
         }
+    }
+
+    /// Visibility sets the fog's density in metres you can see, whatever the map's size; left
+    /// unset the haze sets it as before, and the sky's paleness stays the haze's either way.
+    #[test]
+    fn visibility_sets_how_far_the_land_fades() {
+        let d = ViewSettings::default();
+        assert_eq!(d.visibility_m, None);
+        assert_eq!(d.atmosphere(0.0).fog_density, DEFAULT_FOG);
+        let s = ViewSettings {
+            visibility_m: Some(12_000.0),
+            ..Default::default()
+        };
+        let a = s.atmosphere(0.0);
+        assert_eq!(a.turbidity, d.atmosphere(0.0).turbidity);
+        // Level ground 12 km off, seen from the lowest ground, keeps 2% of its contrast; at
+        // 3 km it keeps most of it.
+        let eye = Vec3::ZERO;
+        let far = a.transmittance(eye, Vec3::new(12_000.0, 0.0, 0.0));
+        let near = a.transmittance(eye, Vec3::new(3_000.0, 0.0, 0.0));
+        assert!((far - 0.02).abs() < 1e-3, "{far}");
+        assert!(near > 0.35 && near < 0.5, "{near}");
+        // The default haze leaves a 12 km view almost clear.
+        let clear = d
+            .atmosphere(0.0)
+            .transmittance(eye, Vec3::new(12_000.0, 0.0, 0.0));
+        assert!(clear > 0.7, "{clear}");
     }
 
     #[test]

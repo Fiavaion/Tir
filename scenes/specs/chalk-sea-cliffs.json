@@ -14,7 +14,7 @@
    0.25,
    0.25
   ],
-  "clarity": 4,
+  "clarity": 2,
   "surf": 0.6
  },
  "nodes": {
@@ -225,8 +225,9 @@
  ],
  "sun": {
   "altitude": 20,
-  "azimuth": 80,
-  "haze": 0.9
+  "haze": 0.9,
+  "bearing": 10,
+  "visibility": 70000
  },
  "promoted": [
   {

@@ -231,8 +231,9 @@
  ],
  "sun": {
   "altitude": 20,
-  "azimuth": 20,
-  "haze": 1.1
+  "haze": 1.1,
+  "bearing": 70,
+  "visibility": 60000
  },
  "promoted": [
   {

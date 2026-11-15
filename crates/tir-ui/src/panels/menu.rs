@@ -390,11 +390,25 @@ fn look_menu(app: &mut TirApp, ui: &mut Ui) {
     let s = &mut app.viewport.settings;
     ui.checkbox(&mut s.shadows, "Sun shadows");
     ui.checkbox(&mut s.ambient_occlusion, "Ambient occlusion");
-    ui.add(
-        egui::Slider::new(&mut s.fog, 0.0..=0.0002)
-            .text("Haze")
-            .custom_formatter(|v, _| format!("{:.0}", v * 1e6)),
-    );
+    // A project that sets how far you can see (its Visibility) shows that in place of the
+    // haze density, which it overrides.
+    if let Some(v) = &mut s.visibility_m {
+        ui.add(
+            egui::Slider::new(v, 1000.0..=100_000.0)
+                .logarithmic(true)
+                .text("Visibility")
+                .custom_formatter(|v, _| format!("{:.1} km", v / 1000.0)),
+        )
+        .on_hover_text(
+            "How far you can see through the haze: land this far off fades into the sky.",
+        );
+    } else {
+        ui.add(
+            egui::Slider::new(&mut s.fog, 0.0..=0.0002)
+                .text("Haze")
+                .custom_formatter(|v, _| format!("{:.0}", v * 1e6)),
+        );
+    }
     sea_level_control(ui, s);
     ui.add(egui::Slider::new(&mut s.sun_bearing_deg, 0.0..=360.0).text("Sun direction"))
         .on_hover_text("Compass bearing the sun shines from: 0 north (the top of the map), 90 east, 180 south, 270 west.");

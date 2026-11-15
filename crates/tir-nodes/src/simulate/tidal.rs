@@ -28,6 +28,14 @@ pub struct TidalParams {
     pub range: f32,
     /// Creeks crossed per kilometre walked across the marsh.
     pub density: f32,
+    /// Most a creek turns from its course as it grows (degrees); 0 keeps the original growth,
+    /// which follows the marsh's pull with a small wobble.
+    pub winding_deg: f32,
+    /// Distance between creek mouths along the marsh edge (metres); 0 = 1.2 creek spacings.
+    pub mouth_spacing_m: f32,
+    /// Width of the mudflats between the low-tide water and the marsh (metres); 0 = 1.5
+    /// creek spacings.
+    pub mudflat_m: f32,
     pub seed: u32,
 }
 
@@ -37,6 +45,9 @@ impl TidalParams {
             sea_level: p_f32(p, "sea_level"),
             range: p_f32(p, "range"),
             density: p_f32(p, "density"),
+            winding_deg: p_f32(p, "winding"),
+            mouth_spacing_m: p_f32(p, "mouth_spacing"),
+            mudflat_m: p_f32(p, "mudflat"),
             seed: p_seed_or(p, "seed", 1),
         }
     }
@@ -62,6 +73,10 @@ struct Node {
     pos: P2,
     down: Option<usize>,
     tips: u32,
+    /// Distance along the creek from its mouth (metres) and the phase of its bends (radians,
+    /// drawn from the mouth's place in the world): only Winding uses them.
+    along: f32,
+    phase: f32,
 }
 
 /// The tide on a grid: open water at low tide, the intertidal zone (all the land the high tide,
@@ -82,6 +97,42 @@ fn tide(f: &Field, sea: f32, range: f32) -> Tide {
     let shore = dist_cells.iter().map(|d| d * mpp).collect();
     Tide { low, zone, shore }
 }
+
+/// The way on for a creek growing from node `i` when Winding is set: a sine-generated course
+/// (Langbein and Leopold, "River meanders: theory of minimum variance", USGS PP 422-H, 1966).
+/// The creek's heading swings either side of the marsh's pull (`pull`, unit) by an angle that
+/// rises and falls as a sine of the distance along the creek from its mouth, up to
+/// `winding_deg`; the bend's length and swing drift with noise in world coordinates, and the
+/// creek keeps part of its last heading, so bends follow on from each other instead of kinking.
+fn winding_heading(nodes: &[Node], i: usize, pull: P2, p: &TidalParams, spacing: f32) -> P2 {
+    let pos = nodes[i].pos;
+    let max = p.winding_deg.min(85.0).to_radians();
+    let theta = std::f32::consts::TAU * nodes[i].along / (MEANDER_SPACINGS * spacing)
+        + nodes[i].phase
+        + 2.0 * fbm(p.seed, 14, pos, 2.0 * spacing);
+    // Big creeks near the mouth swing widest; the small heads far up the marsh run straighter.
+    let head = (-nodes[i].along / (HEAD_SPACINGS * spacing)).exp();
+    let swing =
+        (0.8 + 0.6 * fbm(p.seed, 13, pos, 3.0 * spacing)).clamp(0.4, 1.1) * (0.35 + 0.65 * head);
+    let a = max * swing * theta.sin();
+    let (s, c) = a.sin_cos();
+    let swung = [pull[0] * c - pull[1] * s, pull[0] * s + pull[1] * c];
+    let last = nodes[i].down.map(|d| {
+        let q = nodes[d].pos;
+        let (dx, dy) = (pos[0] - q[0], pos[1] - q[1]);
+        let l = dx.hypot(dy).max(1e-6);
+        [dx / l, dy / l]
+    });
+    match last {
+        Some(h) => [0.75 * swung[0] + 0.25 * h[0], 0.75 * swung[1] + 0.25 * h[1]],
+        None => swung,
+    }
+}
+
+/// A winding creek's bend length (one full swing left and right), in creek spacings.
+const MEANDER_SPACINGS: f32 = 2.2;
+/// How far up a winding creek (in creek spacings) its swing falls to about half.
+const HEAD_SPACINGS: f32 = 6.0;
 
 pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
     let (w, hh) = (src.w as usize, src.h as usize);
@@ -115,7 +166,12 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
         return out;
     }
     let (zone, shore) = (&ct.zone, &ct.shore);
-    let mud_w = (1.5 * spacing).max(2.0 * pm);
+    let mud_w = if p.mudflat_m > 0.0 {
+        p.mudflat_m
+    } else {
+        1.5 * spacing
+    }
+    .max(2.0 * pm);
     // Platform and mudflats.
     let mut height = src.data.clone();
     let mut marsh = vec![0.0f32; n];
@@ -164,7 +220,11 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
     }
     let mut nodes: Vec<Node> = vec![];
     // Roots: a point on the platform edge every spacing or so (greedy, in a fixed order).
-    let rgrid = 1.2 * spacing;
+    let rgrid = if p.mouth_spacing_m > 0.0 {
+        p.mouth_spacing_m.max(spacing)
+    } else {
+        1.2 * spacing
+    };
     let mut roots: Vec<P2> = vec![];
     for c in 0..plan.data.len() {
         if !pt.zone[c] || (pt.shore[c] - mud_w).abs() > 0.75 * pm.max(0.1 * mud_w) {
@@ -176,10 +236,18 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
         }
     }
     for &r in &roots {
+        let phase = std::f32::consts::TAU
+            * tir_core::hash::hash2(
+                (r[0] / rgrid).floor() as i32,
+                (r[1] / rgrid).floor() as i32,
+                p.seed ^ 0x6d65,
+            );
         nodes.push(Node {
             pos: r,
             down: None,
             tips: 0,
+            along: 0.0,
+            phase,
         });
     }
     let step = (0.22 * spacing).max(0.7 * pm);
@@ -192,6 +260,7 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
         hash.entry(key(nd.pos)).or_default().push(i);
     }
     let mut alive = vec![true; attract.len()];
+    let mut has_child = vec![false; nodes.len()];
     for _ in 0..2000 {
         // Each attractor pulls its nearest node within reach.
         let mut pull: std::collections::BTreeMap<usize, P2> = Default::default();
@@ -227,13 +296,17 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
         let mut grown = vec![];
         for (i, v) in pull {
             let pos = nodes[i].pos;
-            // Winding: the way on wanders with noise in world coordinates.
-            let wig = [
-                fbm(p.seed, 11, pos, 0.8 * spacing),
-                fbm(p.seed, 12, pos, 0.8 * spacing),
-            ];
             let l = v[0].hypot(v[1]).max(1e-6);
-            let d = [v[0] / l + 0.9 * wig[0], v[1] / l + 0.9 * wig[1]];
+            let d = if p.winding_deg > 0.0 {
+                winding_heading(&nodes, i, [v[0] / l, v[1] / l], p, spacing)
+            } else {
+                // Winding: the way on wanders with noise in world coordinates.
+                let wig = [
+                    fbm(p.seed, 11, pos, 0.8 * spacing),
+                    fbm(p.seed, 12, pos, 0.8 * spacing),
+                ];
+                [v[0] / l + 0.9 * wig[0], v[1] / l + 0.9 * wig[1]]
+            };
             let dl = d[0].hypot(d[1]).max(1e-6);
             let q = [pos[0] + d[0] / dl * step, pos[1] + d[1] / dl * step];
             if cell_at(&plan, q).is_none_or(|c| !pt.zone[c]) {
@@ -246,11 +319,28 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
         }
         for (q, i) in grown {
             let id = nodes.len();
+            // A side branch (its parent already has a creek going on) bends to its own rhythm,
+            // drawn from where it leaves, so neighbouring branches do not wind in step.
+            let phase = if has_child[i] {
+                std::f32::consts::TAU
+                    * tir_core::hash::hash2(
+                        (q[0] / step).floor() as i32,
+                        (q[1] / step).floor() as i32,
+                        p.seed ^ 0x6272,
+                    )
+            } else {
+                nodes[i].phase
+            };
+            has_child[i] = true;
+            let along = nodes[i].along + dist(nodes[i].pos, q);
             nodes.push(Node {
                 pos: q,
                 down: Some(i),
                 tips: 0,
+                along,
+                phase,
             });
+            has_child.push(false);
             hash.entry(key(q)).or_default().push(id);
             let (kx, ky) = key(q);
             let _ = (kx, ky);
@@ -416,6 +506,33 @@ node!(
         9000.0,
         0.0
     ).key())
+    .param(ParamSchema::float(
+        "winding",
+        "Winding",
+        "How far the creeks swing from side to side as they wind across the marsh, as the largest angle they turn from their course. 0 keeps them nearly straight.",
+        Unit::Degrees,
+        0.0,
+        80.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "mouth_spacing",
+        "Creek mouths apart",
+        "Distance between the creeks' mouths along the marsh edge. Wider apart, each creek branches more to reach its part of the marsh. 0 sets it from Creeks per km.",
+        Unit::Metres,
+        0.0,
+        5000.0,
+        0.0
+    ))
+    .param(ParamSchema::float(
+        "mudflat",
+        "Mudflat width",
+        "Width of the bare mud and sand between the low-tide water and the marsh. 0 sets it from Creeks per km.",
+        Unit::Metres,
+        0.0,
+        3000.0,
+        0.0
+    ))
     .param(ParamSchema::seed_with(
         "seed",
         "Changes where the creeks branch and wind, without changing how many there are.",
@@ -457,8 +574,130 @@ mod tests {
             sea_level: 0.0,
             range: 3.0,
             density: 6.0,
+            winding_deg: 0.0,
+            mouth_spacing_m: 0.0,
+            mudflat_m: 0.0,
             seed: 4,
         }
+    }
+
+    /// Mudflat width sets the band of bare mud: wider than the default band when asked, and
+    /// the marsh platform behind it smaller.
+    #[test]
+    fn mudflat_width_sets_the_band_of_mud() {
+        let f = coast(400);
+        let count = |m: &Field| m.data.iter().filter(|&&v| v > 0.5).count();
+        let base = tidal_creeks(&f, &params());
+        let wide = tidal_creeks(
+            &f,
+            &TidalParams {
+                mudflat_m: 900.0,
+                ..params()
+            },
+        );
+        // The coast is 6 km long: the default band is 1.5 creek spacings (250 m) wide.
+        let (bm, wm) = (count(&base.mud) as f32, count(&wide.mud) as f32);
+        let cell2 = (6000.0f32 / 400.0).powi(2);
+        let (bw, ww) = (bm * cell2 / 6000.0, wm * cell2 / 6000.0);
+        eprintln!("mud band: default {bw:.0} m, asked 900 m: {ww:.0} m");
+        assert!((150.0..400.0).contains(&bw), "default {bw}");
+        assert!((700.0..1100.0).contains(&ww), "wide {ww}");
+        assert!(count(&wide.marsh) < count(&base.marsh));
+    }
+
+    /// Sinuosity of the big creeks: for every tip, the lowest six creek spacings of its creek
+    /// (the trunk it drains through to the mouth), their length along the creek over the
+    /// straight distance, averaged over the tips whose creek is at least that long.
+    fn sinuosity(r: &TidalResult) -> f32 {
+        let reach = 6.0 * 1000.0 / 6.0;
+        // Rebuild the tree from the segments: each segment's start leads to its end.
+        let key = |q: P2| ((q[0] * 8.0).round() as i64, (q[1] * 8.0).round() as i64);
+        let mut down: std::collections::HashMap<(i64, i64), P2> = Default::default();
+        let mut has_up: std::collections::HashSet<(i64, i64)> = Default::default();
+        for s in &r.segments {
+            down.insert(key(s.0), s.1);
+            has_up.insert(key(s.1));
+        }
+        let (mut sum, mut n) = (0.0, 0);
+        for s in &r.segments {
+            if has_up.contains(&key(s.0)) {
+                continue;
+            }
+            let mut line = vec![s.0];
+            while let Some(&nq) = down.get(&key(*line.last().unwrap())) {
+                line.push(nq);
+                if line.len() > 100_000 {
+                    break;
+                }
+            }
+            // From the mouth back up the creek until `reach` along it.
+            let mouth = *line.last().unwrap();
+            let (mut len, mut top) = (0.0, mouth);
+            for w in line.windows(2).rev() {
+                if len >= reach {
+                    break;
+                }
+                len += dist(w[0], w[1]);
+                top = w[0];
+            }
+            if len >= reach {
+                sum += len / dist(top, mouth).max(1.0);
+                n += 1;
+            }
+        }
+        sum / n.max(1) as f32
+    }
+
+    /// Winding makes the creeks swing from side to side: their courses are clearly longer than
+    /// the straight line, where the default grows them nearly straight. Off by default.
+    #[test]
+    fn winding_makes_creeks_meander() {
+        let f = coast(400);
+        let straight = sinuosity(&tidal_creeks(&f, &params()));
+        let wound = tidal_creeks(
+            &f,
+            &TidalParams {
+                winding_deg: 60.0,
+                ..params()
+            },
+        );
+        let s = sinuosity(&wound);
+        eprintln!("sinuosity: default {straight:.3}, winding 60 {s:.3}");
+        assert!(s > straight + 0.05, "default {straight:.3}, winding {s:.3}");
+        assert!(wound.mouths >= 3, "{} mouths", wound.mouths);
+    }
+
+    /// Mouths set wider apart give fewer creek mouths, each draining a larger, more branched
+    /// tree; 0 keeps today's spacing.
+    #[test]
+    fn mouth_spacing_sets_fewer_more_branched_creeks() {
+        let f = coast(400);
+        let base = tidal_creeks(&f, &params());
+        let wide = tidal_creeks(
+            &f,
+            &TidalParams {
+                mouth_spacing_m: 800.0,
+                ..params()
+            },
+        );
+        eprintln!(
+            "mouths: default {}, 800 m apart {}",
+            base.mouths, wide.mouths
+        );
+        assert!(
+            wide.mouths < base.mouths,
+            "{} vs {}",
+            wide.mouths,
+            base.mouths
+        );
+        assert!(
+            wide.mouths >= 3 && wide.mouths <= 9,
+            "{} mouths",
+            wide.mouths
+        );
+        // The marsh is still drained: about as much creek as before.
+        let cells = |r: &TidalResult| r.creeks.data.iter().filter(|&&v| v > 0.0).count() as f32;
+        assert!(cells(&wide) > 0.6 * cells(&base), "creek area");
     }
 
     /// The same coast at two map sizes grows the same creeks: the creek mask, reduced to the

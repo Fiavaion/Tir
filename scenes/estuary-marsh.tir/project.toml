@@ -4,7 +4,7 @@ units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A wide tidal estuary: a broad river widening into the sea between flat salt marshes cut by winding creeks, low wooded hills on either side."
+description = "A wide tidal estuary at low tide: a broad channel opening to the sea between sand and mud banks, salt-marsh islands cut by dense, winding, branching creeks, and low farmland on either side."
 grade = "scene"
 
 [extent]
@@ -16,12 +16,12 @@ edit_layer = "Tir"
 landscape_size = 2017
 
 [view]
-yaw = 270.0
-pitch = 22.0
-distance = 0.8
-sun_altitude = 30.0
+yaw = 300.0
+pitch = 34.0
+distance = 0.72
+sun_altitude = 38.0
 sun_bearing = 150.0
 haze = 1.2
-water_colour = [0.3, 0.29, 0.23]
-water_clarity = 0.6
-surf = 0.1
+water_colour = [0.36, 0.45, 0.42]
+water_clarity = 2.5
+surf = 0.05

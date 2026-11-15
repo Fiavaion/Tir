@@ -1,5 +1,5 @@
 [[sliders]]
-node = 2
+node = 1
 param = "seed"
 label = "Pattern"
 min = 1.0
@@ -9,24 +9,24 @@ help = "Try another version of this landscape with the same settings."
 
 [[sliders]]
 node = 2
-param = "height"
+param = "high"
 label = "Hill height"
-min = 80.0
-max = 500.0
+min = 20.0
+max = 200.0
 unit = "Metres"
-help = "Height of the hills either side of the estuary."
+help = "Height of the low hills either side of the estuary."
 
 [[sliders]]
-node = 4
-param = "rise"
-label = "Land slope"
-min = 10.0
-max = 150.0
-unit = "Metres"
-help = "How much the land rises from the coast to the far edge."
+node = 11
+param = "winding"
+label = "Creek winding"
+min = 0.0
+max = 80.0
+unit = "Degrees"
+help = "How far the marsh creeks swing from side to side as they wind."
 
 [[sliders]]
-node = 7
+node = 10
 param = "age"
 label = "Erosion age"
 min = 20000.0
@@ -35,10 +35,10 @@ unit = "Years"
 help = "How long rain and rivers have worked on the land."
 
 [[sliders]]
-node = 8
-param = "mouth_width"
-label = "River width"
-min = 30.0
-max = 200.0
+node = 11
+param = "range"
+label = "Tidal range"
+min = 1.0
+max = 10.0
 unit = "Metres"
-help = "Width of the river channels near the sea."
+help = "Height between low and high tide: a bigger tide floods more land and makes a wider marsh."

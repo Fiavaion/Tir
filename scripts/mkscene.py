@@ -13,7 +13,9 @@ spec = {
   "camera": {"pitch": 24, "yaw": 40, "distance": 0.9},     # optional: saved as [view] (the app and snapshots use it)
   "sun": {"altitude": 30, "bearing": 150, "haze": 1.0},      # optional: likewise (bearing clockwise from north,
                                      #   the top of the map; older specs give "azimuth", 90 - bearing); also
-                                     #   "valley_fog": metres of low mist, "airless": true (a moon), "dry": true (a sand sea: no rills)
+                                     #   "valley_fog": metres of low mist, "visibility": metres you can see through
+                                     #   the haze (land that far off fades into the sky; overrides haze's density),
+                                     #   "airless": true (a moon), "dry": true (a sand sea: no rills)
   "water": {"colour": [0.1, 0.24, 0.27], "clarity": 4, "surf": 0.3},  # optional: deep water's
                                      #   sRGB colour, metres the bottom stays visible, surf 0..1
   "promoted": [                                              # Simple-view sliders -> promoted.toml
@@ -108,7 +110,8 @@ if bearing is None and sun.get("azimuth") is not None:
     bearing = (90.0 - float(sun["azimuth"])) % 360.0
 view = {"yaw": cam.get("yaw"), "pitch": cam.get("pitch"), "distance": cam.get("distance"),
         "sun_altitude": sun.get("altitude"), "sun_bearing": bearing, "haze": sun.get("haze"),
-        "valley_fog": sun.get("valley_fog"), "airless": sun.get("airless"), "dry": sun.get("dry"),
+        "valley_fog": sun.get("valley_fog"), "visibility": sun.get("visibility"),
+        "airless": sun.get("airless"), "dry": sun.get("dry"),
         "water_colour": water.get("colour"), "water_clarity": water.get("clarity"),
         "surf": water.get("surf")}
 view = {k: v for k, v in view.items() if v is not None}
