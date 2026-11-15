@@ -35,7 +35,8 @@ struct Terrain {
     water: vec4<f32>,        // deep water's colour (linear), depth its bottom fades out at (m)
     shore: vec4<f32>,        // surf (0..1), height of the ground beyond the map (m), it is sea (0/1)
     edge_colour: vec4<f32>,  // mean colour of the map's border (linear), present (0/1)
-    cover: vec4<f32>,        // tree crown width (m), the colour's alpha is the woods share (0/1)
+    cover: vec4<f32>,        // tree crown width (m), the colour's alpha is the woods share (0/1),
+                             // lifted_tex holds lifted crowns (0/1)
 };
 @group(1) @binding(0) var<uniform> t: Terrain;
 @group(1) @binding(1) var height_tex: texture_2d<f32>;
@@ -47,6 +48,7 @@ struct Terrain {
 @group(1) @binding(7) var water_tex: texture_2d<f32>;
 @group(1) @binding(8) var slope_tex: texture_2d<f32>;   // dh/dx, dh/dz (m per m)
 @group(1) @binding(9) var shadow_tex: texture_2d<f32>;  // 1 = sunlit
+@group(1) @binding(10) var lifted_tex: texture_2d<f32>; // share under lifted crowns (t.cover.z)
 
 // Landscape material (textured preview). Weights: two RGBA slices, layers 0–3 and 4–7.
 struct MatLayer {
@@ -550,9 +552,14 @@ fn surface_detail(q: vec2<f32>, fp: f32, albedo: vec3<f32>, fall: vec2<f32>, woo
 // grid one crown apart, and each stands or not by the woods share at its centre, so a wood's
 // edge breaks into single trees and clumps instead of a soft blend. Where a crown spans less
 // than about three pixels it fades to its average: darker than the colour field, since the
-// gaps and shaded sides are still there, only unresolved. Clumps of crowns, as broad bumps a
-// few crowns and tens of crowns across, carry the texture on into the distance and fade in
-// turn the same way.
+// gaps and shaded sides are still there, only unresolved. Groups of crowns, as rounded domes
+// a few crowns and tens of crowns across, carry the texture on into the distance and fade in
+// turn the same way. They are smooth, with no creases (the billowed noise they replace drew
+// hair-thin creases that, foreshortened, read as squiggles), so the canopy grows calm with
+// distance instead.
+// Small woods among fields come lifted (their colour is already the wood seen from above):
+// their crowns are drawn about that colour, and where they thin out the ground between them
+// is open grass, not the shade of the floor.
 
 // Tone of the floor between crowns, which sees little sky, against a crown's top.
 const CANOPY_GAP_TONE: f32 = 0.4;
@@ -570,23 +577,34 @@ const EMERGENT_LIFT: f32 = 0.5;
 const CANOPY_FAR_TONE: f32 = 0.86;
 const CANOPY_FAR_SUN_HIGH: f32 = 0.80;
 const CANOPY_FAR_SUN_LOW: f32 = 0.72;
-// Clumps of crowns: the coarsest is this many crowns across, then halving, down to one crown;
-// their relief (rise per metre, RMS of one octave) and tone contrast.
-const CLUMP_COARSEST: f32 = 16.0;
-const CLUMP_OCTAVES: u32 = 5u;
-// Mean of |gnoise|: billowed octaves are centred on it, so the canopy's average tone holds.
-const BILLOW_MEAN: f32 = 0.175;
-const CLUMP_SLOPE: f32 = 0.16;
-const CLUMP_TONE: f32 = 0.14;
-// Cycles per pixel over which an octave of clumps fades: later than other detail, since a
-// canopy's grain is what a photo of it shows down to its pixels, and smooth bumps this fine
-// still hold still as the view moves.
-const CLUMP_FADE_START: f32 = 0.24;
-const CLUMP_FADE_END: f32 = 0.48;
+// Groups of crowns: the finest is clusters of branches half a crown apart as smooth domes
+// (which hold still further off than the sharp crowns), each next level GROUP_STEP times
+// wider; their relief (height against width) and tone contrast.
+const GROUP_FINEST: f32 = 0.5;
+const GROUP_STEP: f32 = 2.5;
+const GROUP_LEVELS: u32 = 6u;
+const GROUP_RELIEF: f32 = 0.15;
+const GROUP_TONE: f32 = 0.4;
+// Mean of the summed domes of one level (see `bumps`), so the canopy's average tone holds.
+const BUMP_MEAN: f32 = 0.6;
+// Footprint per group spacing over which a level fades: gone as a group shrinks to about two
+// pixels. The domes are smooth, so they hold still that small.
+const GROUP_FADE_START: f32 = 0.32;
+const GROUP_FADE_END: f32 = 0.56;
+// A level is strongest while a group spans no more than about seven pixels, and only this
+// strong once it spans twenty or more: the grain a photo shows is the finest it resolves,
+// so a near wood is crowns, not broad blotches, and a far one still has its grain.
+const GROUP_BROAD: f32 = 0.25;
 // How far the canopy's colour is greyed: shade among the crowns, lit by the sky, dulls it.
 const CANOPY_GREY: f32 = 0.3;
 // Open ground against canopy at a wood's edge: how much lighter.
 const OPEN_OVER_CANOPY: f32 = 2.0;
+// Lifted woods: their mean against their colour, and open grass at their thinned edge.
+const LIFTED_TONE: f32 = 0.82;
+const LIFTED_OPEN: f32 = 1.5;
+const LIFTED_OPEN_GREY: f32 = 0.25;
+// Open ground's tint against the canopy: yellower.
+const OPEN_TINT: vec3<f32> = vec3<f32>(1.08, 1.0, 0.85);
 
 struct Crown {
     z: f32,           // canopy top (m) above the ground
@@ -650,23 +668,59 @@ fn canopy_top(q: vec2<f32>, cell: f32, share: f32) -> Crown {
     return a;
 }
 
+// Rounded domes on a jittered grid `cell` metres apart, one per cell, each 0.6..0.9 cells in
+// radius and 0.4..1.6 high, summed: (height, d/dx, d/dz) with height per unit of radius.
+// Smooth everywhere, so it has no creases to alias.
+fn bumps(q: vec2<f32>, cell: f32, salt: f32) -> vec3<f32> {
+    var s = vec3<f32>(0.0);
+    let base = floor(q / cell);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let id = base + vec2<f32>(f32(i), f32(j));
+            let k = id + vec2<f32>(salt * 71.3, salt * 37.9);
+            let c = (id + vec2<f32>(0.2) + 0.6 * vec2<f32>(hash2(k + vec2<f32>(13.1, 7.7)),
+                                                          hash2(k + vec2<f32>(3.9, 29.3)))) * cell;
+            let rad = cell * mix(0.6, 0.9, hash2(k + vec2<f32>(41.7, 17.1)));
+            let d = q - c;
+            let u2 = dot(d, d) / (rad * rad);
+            if (u2 < 1.0) {
+                let a = 1.0 - u2;
+                let tall = mix(0.4, 1.6, hash2(k + vec2<f32>(61.1, 5.3)));
+                s += tall * vec3<f32>(a * a, d * (-4.0 * a / (rad * rad)));
+            }
+        }
+    }
+    return s;
+}
+
 struct Canopy {
     tone: vec3<f32>,   // albedo multiplier
     sun: f32,          // direct sun multiplier
     slope: vec2<f32>,  // added rise per metre along x and z
+    grey: f32,         // how far the colour is greyed first (0..1)
 };
 
-// The canopy at world point q for a pixel footprint of `fp` metres, where `woods` of the
-// ground is under crowns, in light from `sun`.
-fn canopy(q: vec2<f32>, fp: f32, woods: f32, sun: vec3<f32>) -> Canopy {
+// The canopy at world point q, where `woods` of the ground is under crowns, `lift` of them
+// lifted woods, in light from `sun`. The sharp-rimmed crowns fade by the pixel's longer side
+// on the ground (`fp`, metres), the smooth domes of the groups by its geometric mean (`fpg`).
+fn canopy(q: vec2<f32>, fp: f32, fpg: f32, woods: f32, lift: f32, sun: vec3<f32>) -> Canopy {
     let cell = t.cover.x;
     let w = 1.0 - smoothstep(CROWN_FADE_START, CROWN_FADE_END, fp / cell);
     let far_sun = mix(CANOPY_FAR_SUN_LOW, CANOPY_FAR_SUN_HIGH, smoothstep(0.2, 0.8, sun.y));
+    // Lifted woods keep their colour's tone on average: the crowns' shade is scaled out.
+    let k_tone = mix(1.0, LIFTED_TONE / CANOPY_FAR_TONE, lift);
+    let k_sun = mix(1.0, 1.0 / far_sun, lift);
     var c: Canopy;
-    // Unresolved: the canopy's share of the ground at its average, the rest open.
-    c.tone = vec3<f32>(mix(1.0, CANOPY_FAR_TONE, woods));
-    c.sun = mix(1.0, far_sun, woods);
+    // Unresolved: the canopy's share of the ground at its average, the rest open (grass,
+    // paler and duller than a lifted wood's colour). Only inside a lifted wood's thinned
+    // edge, where the colour is still the wood's: a lifted wood never thins below a quarter,
+    // so less than that is the colour texture's blend into the field beside it.
+    let lift_open = lift * smoothstep(0.1, 0.22, woods);
+    let open_far = mix(vec3<f32>(1.0), LIFTED_OPEN * OPEN_TINT, lift_open);
+    c.tone = mix(open_far, vec3<f32>(CANOPY_FAR_TONE * k_tone), woods);
+    c.sun = mix(1.0, far_sun * k_sun, woods);
     c.slope = vec2<f32>(0.0);
+    c.grey = CANOPY_GREY * woods * (1.0 - 0.6 * lift) + LIFTED_OPEN_GREY * lift_open * (1.0 - woods);
     if (w > 0.0) {
         // Inside a wood every crown stands: the share is read at each crown only near an edge.
         let top = canopy_top(q, cell, select(-1.0, woods, woods > 0.97));
@@ -674,14 +728,15 @@ fn canopy(q: vec2<f32>, fp: f32, woods: f32, sun: vec3<f32>) -> Canopy {
         var lit = 1.0;
         // Canopy and open ground at a wood's edge split the field's blended colour between
         // them: crowns darker, the ground between lighter and yellower, the same on average.
-        let kc = 1.0 / (woods + (1.0 - woods) * OPEN_OVER_CANOPY);
+        // A lifted wood's colour is its crowns' already.
+        let kc = mix(1.0 / (woods + (1.0 - woods) * OPEN_OVER_CANOPY), 1.0, lift) * k_tone;
         if (top.id >= 0.0) {
             // Shade from the crowns towards the sun: probe the canopy one step that way.
             let horiz = max(length(sun.xz), 1e-3);
             let step = 0.6 * cell;
             let probe = canopy_top(q + sun.xz / horiz * step, cell, woods);
             let over = probe.z - top.z - step * sun.y / horiz;
-            lit = 1.0 - smoothstep(0.0, 0.2 * cell, over);
+            lit = (1.0 - smoothstep(0.0, 0.2 * cell, over)) * k_sun;
             // A crown's rim and the gaps see less sky than its top; crowns differ a little in
             // shade and hue (yellower, bluer).
             let amb = mix(CANOPY_GAP_TONE + 0.3, 1.0, smoothstep(0.0, 0.6, top.top));
@@ -696,40 +751,32 @@ fn canopy(q: vec2<f32>, fp: f32, woods: f32, sun: vec3<f32>) -> Canopy {
         } else {
             // A gap: the floor in the shade of the crowns round it, or open ground at an edge.
             let open = 1.0 - smoothstep(0.6, 0.95, woods);
-            tone = mix(vec3<f32>(CANOPY_GAP_TONE) * kc,
-                       vec3<f32>(1.08, 1.0, 0.85) * kc * OPEN_OVER_CANOPY, open);
-            lit = mix(0.35, 1.0, open);
+            let open_tone = mix(kc * OPEN_OVER_CANOPY, mix(1.0, LIFTED_OPEN, lift_open), lift);
+            tone = mix(vec3<f32>(CANOPY_GAP_TONE) * kc, OPEN_TINT * open_tone, open);
+            lit = mix(0.35 * k_sun, 1.0, open);
         }
         c.tone = mix(c.tone, tone, w);
         c.sun = mix(c.sun, lit, w);
     }
-    // Clumps of crowns, as broad bumps of the canopy, lighter where they stand higher; the
-    // finest octaves, a crown or two across, are the crowns themselves as smooth bumps, which
-    // stay in view (as grain) further than the single crowns can without shimmering.
-    var lambda = cell * CLUMP_COARSEST;
+    // Groups of crowns, as rounded domes of the canopy, lighter where they stand higher and
+    // lit or shaded by their slope; the finest resolved groups strongest, since a canopy's
+    // contrast is mostly in its finer parts.
+    var lambda = cell * GROUP_FINEST;
     var v = 0.0;
     var g = vec2<f32>(0.0);
-    for (var k = 0u; k < CLUMP_OCTAVES; k++) {
-        let wk = 1.0 - smoothstep(CLUMP_FADE_START, CLUMP_FADE_END, fp / lambda);
+    for (var k = 0u; k < GROUP_LEVELS; k++) {
+        let px = fpg / lambda;
+        let wk = 1.0 - smoothstep(GROUP_FADE_START, GROUP_FADE_END, px);
         if (wk > 0.0) {
-            // Finer octaves stronger: the canopy's contrast is mostly crown against gap.
-            let amp = wk * mix(0.6, 1.4, f32(k) / f32(CLUMP_OCTAVES - 1u));
-            let ang = f32(k) * 2.39996 + 0.7;
-            let cs = cos(ang);
-            let sn = sin(ang);
-            let p = vec2<f32>(cs * q.x - sn * q.y, sn * q.x + cs * q.y) / lambda
-                + vec2<f32>(f32(k) * 9.7 + 3.1, f32(k) * 4.3 + 8.9);
-            // Billowed: rounded tops and dark creases between them, the cauliflower look of a
-            // canopy, rather than soft hills and hollows.
-            let n = gnoise_d(p);
-            let sg = select(-1.0, 1.0, n.x >= 0.0);
-            v += amp * (abs(n.x) - BILLOW_MEAN) * 2.0;
-            g += amp * sg * vec2<f32>(cs * n.y + sn * n.z, -sn * n.y + cs * n.z);
+            let amp = wk * mix(GROUP_BROAD, 1.2, smoothstep(0.05, 0.15, px));
+            let b = bumps(q, lambda, 3.0 + f32(k));
+            v += amp * (b.x - BUMP_MEAN);
+            g += amp * b.yz * (GROUP_RELIEF * 0.75 * lambda);
         }
-        lambda *= 0.5;
+        lambda *= GROUP_STEP;
     }
-    c.tone *= max(1.0 + CLUMP_TONE * woods * v / DETAIL_RMS.x, 0.3);
-    c.slope += g * woods * CLUMP_SLOPE / DETAIL_RMS.y;
+    c.tone *= max(1.0 + GROUP_TONE * woods * v, 0.3);
+    c.slope += g * woods;
     return c;
 }
 
@@ -1297,6 +1344,8 @@ fn shade(i: VsOut) -> vec4<f32> {
     var albedo: vec3<f32>;
     // Share of the ground under tree crowns, when the colour field carries it.
     var woods = 0.0;
+    // How much of those crowns are lifted woods (0..1).
+    var lift = 0.0;
     // Shading normal: the terrain's, tilted by the material's normal maps when textured.
     var ns = n;
     var roughness = 1.0;
@@ -1311,6 +1360,10 @@ fn shade(i: VsOut) -> vec4<f32> {
         let cs = textureSample(colour_tex, csamp, i.uv);
         albedo = cs.rgb;
         woods = select(0.0, cs.a, t.cover.y > 0.5);
+        if (t.cover.z > 0.5) {
+            let lifted = textureSample(lifted_tex, csamp, i.uv).r;
+            lift = clamp(lifted / max(woods, 1e-3), 0.0, 1.0);
+        }
     } else {
         albedo = surface_albedo(h, n_look, ao, hollow, wp);
     }
@@ -1362,11 +1415,12 @@ fn shade(i: VsOut) -> vec4<f32> {
             }
         }
         if (woods > 0.004) {
-            // Crowns are fine and contrasty: faded by a footprint nearer its foreshortened
-            // length, or seen at a glancing angle they alias into streaks down the slope.
-            let fpc = t.detail.w + dist * t.detail.z / pow(facing, 0.8);
-            let cp = canopy(wp.xz, fpc, woods, sun);
-            albedo = mix(albedo, vec3<f32>(luma(albedo)), CANOPY_GREY * woods) * cp.tone;
+            // Crowns have sharp rims: faded by the pixel's foreshortened length on the ground,
+            // or seen at a glancing angle they alias into streaks and squiggles. The groups'
+            // domes are smooth and keep the usual footprint, so a far wood keeps its grain.
+            let fpc = t.detail.w + dist * t.detail.z / facing;
+            let cp = canopy(wp.xz, fpc, fp, woods, lift, sun);
+            albedo = mix(albedo, vec3<f32>(luma(albedo)), cp.grey) * cp.tone;
             shadow *= cp.sun;
             tilt += cp.slope;
         }

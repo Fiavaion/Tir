@@ -249,6 +249,7 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SLOPE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
+const LIFTED_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const COLOUR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Reverse-Z: nothing drawn is farther than 0.
 const DEPTH_CLEAR: f32 = 0.0;
@@ -473,6 +474,8 @@ struct Fields {
     water: wgpu::Texture,
     slope: wgpu::Texture,
     shadow: wgpu::Texture,
+    /// Share under lifted crowns (R8, the colours' size), or 1 × 1 when there are none.
+    lifted: wgpu::Texture,
 }
 
 pub struct TerrainRenderer {
@@ -529,6 +532,8 @@ pub struct TerrainRenderer {
     pub has_colour: bool,
     /// Crown width (metres) when the colour carries its tree cover (in the colour's alpha).
     crown_m: Option<f32>,
+    /// Whether the cover has lifted crowns (in `Fields::lifted`).
+    has_lifted: bool,
     pub has_mask: bool,
     /// The map's border: what the ground beyond it continues.
     edge: EdgeLook,
@@ -710,6 +715,7 @@ impl TerrainRenderer {
                 texture_entry(7, vf, false),
                 texture_entry(8, vf, true),
                 texture_entry(9, S::FRAGMENT, true),
+                texture_entry(10, S::FRAGMENT, true),
             ],
         );
         let material_layout = layout(
@@ -951,6 +957,7 @@ impl TerrainRenderer {
             water: make_tex(device, 1, 1, wgpu::TextureFormat::R32Float),
             slope: make_target(device, 1, 1, SLOPE_FORMAT),
             shadow: make_target(device, 1, 1, SHADOW_FORMAT),
+            lifted: make_tex(device, 1, 1, LIFTED_FORMAT),
         };
         let material = MaterialGpu {
             arrays: TexRole::ALL.map(|r| make_array(device, r.format(), 1, 1, 1, 1)),
@@ -1045,6 +1052,7 @@ impl TerrainRenderer {
             height_range: (0.0, 1.0),
             has_colour: false,
             crown_m: None,
+            has_lifted: false,
             has_mask: false,
             edge: EdgeLook {
                 ground_m: 0.0,
@@ -1111,6 +1119,7 @@ impl TerrainRenderer {
             height,
             colour,
             crown_m,
+            lifted,
             mask,
             water,
             ao,
@@ -1121,6 +1130,11 @@ impl TerrainRenderer {
         f.height = texture_from(device, queue, &height, wgpu::TextureFormat::R32Float, 4);
         self.has_colour = colour.is_some();
         self.crown_m = crown_m;
+        self.has_lifted = lifted.is_some();
+        f.lifted = match &lifted {
+            Some(l) => texture_from(device, queue, l, LIFTED_FORMAT, 1),
+            None => make_tex(device, 1, 1, LIFTED_FORMAT),
+        };
         f.colour = match &colour {
             Some(c) => texture_from(device, queue, c, COLOUR_FORMAT, 4),
             None => make_tex(device, 1, 1, COLOUR_FORMAT),
@@ -1726,7 +1740,9 @@ impl TerrainRenderer {
                 None => [0.0; 4],
             },
             cover: match self.crown_m {
-                Some(m) if settings.use_colour && self.has_colour => [m.max(1.0), 1.0, 0.0, 0.0],
+                Some(m) if settings.use_colour && self.has_colour => {
+                    [m.max(1.0), 1.0, self.has_lifted as u32 as f32, 0.0]
+                }
                 _ => [0.0; 4],
             },
         };
@@ -2100,8 +2116,8 @@ fn make_terrain_group(
     sampler: &wgpu::Sampler,
     colour_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
-    let [height, colour, mask, ao, water, slope, shadow] = [
-        &f.height, &f.colour, &f.mask, &f.ao, &f.water, &f.slope, &f.shadow,
+    let [height, colour, mask, ao, water, slope, shadow, lifted] = [
+        &f.height, &f.colour, &f.mask, &f.ao, &f.water, &f.slope, &f.shadow, &f.lifted,
     ]
     .map(|t| t.create_view(&Default::default()));
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2121,6 +2137,7 @@ fn make_terrain_group(
             view_entry(7, &water),
             view_entry(8, &slope),
             view_entry(9, &shadow),
+            view_entry(10, &lifted),
         ],
     })
 }
@@ -2359,6 +2376,7 @@ mod tests {
             if cover {
                 c.cover = Some(Arc::new(tir_core::Cover {
                     woods: vec![1.0; c.data.len()],
+                    lifted: Vec::new(),
                     crown_m: 10.0,
                 }));
             }
@@ -2462,6 +2480,7 @@ mod tests {
             c.data.fill([colour[0], colour[1], colour[2], 1.0]);
             c.cover = Some(Arc::new(tir_core::Cover {
                 woods: vec![woods; c.data.len()],
+                lifted: Vec::new(),
                 crown_m: 12.0,
             }));
             c
@@ -2513,6 +2532,16 @@ mod tests {
         );
         // The same crowns at the same place on every draw.
         assert_eq!(shot(&gpu, &mut r, &s), shot(&gpu, &mut r, &s));
+        // Lifted woods (among fields) keep nearer their colour's tone, still broken up.
+        let mut lifted = with_cover(&f, green, 1.0);
+        Arc::make_mut(lifted.cover.as_mut().unwrap()).lifted = vec![1.0; lifted.data.len()];
+        r.upload(&gpu.device, &gpu.queue, &f, Some(&lifted), None, None);
+        let parcel = luma(&shot(&gpu, &mut r, &s));
+        assert!(
+            (parcel.0 - flat.0).abs() < (woods.0 - flat.0).abs(),
+            "lifted woods {parcel:?}, woods {woods:?}, colour {flat:?}"
+        );
+        assert!(parcel.1 > flat.1, "lifted woods not broken up: {parcel:?}");
     }
 
     fn mean_abs_diff(a: &[u8], b: &[u8]) -> f64 {

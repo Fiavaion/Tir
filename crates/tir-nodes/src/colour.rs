@@ -908,6 +908,24 @@ mod tests {
     }
 
     #[test]
+    fn woods_among_fields_are_lifted_crowns_thinning_to_a_ragged_edge() {
+        let e = tir_core::Extent::square(4000.0);
+        let flat = tir_core::Field::from_fn(400, 400, e, |_, _| 100.0);
+        let on = [("fields", tir_core::ParamValue::Bool(true))];
+        let (farmed, _) = paint_with(&flat, &on, [None; SURFACE_MASKS]);
+        let cv = farmed.cover.as_ref().expect("cover");
+        assert_eq!(cv.lifted.len(), cv.woods.len());
+        assert!(cv.lifted.iter().zip(&cv.woods).all(|(l, w)| *l <= *w));
+        // Wood parcels: whole woods inside, a band of thinner crowns towards their sides.
+        let full = cv.lifted.iter().filter(|&&l| l > 0.95).count();
+        let thin = cv.lifted.iter().filter(|&&l| l > 0.2 && l < 0.9).count();
+        assert!(full > 0 && thin > full / 10, "full {full}, thinning {thin}");
+        // Forest away from fields is not lifted, and a cover without lifted woods is empty.
+        let (wild, _) = paint_with(&flat, &[("biome", en("tropical"))], [None; SURFACE_MASKS]);
+        assert!(wild.cover.as_ref().unwrap().lifted.is_empty());
+    }
+
+    #[test]
     fn fields_are_crisp_parcels_on_low_flat_temperate_ground_and_never_alpine() {
         let e = tir_core::Extent::square(4000.0);
         // About 10 m cells, as a render: hedges are a cell wide.
@@ -2364,8 +2382,8 @@ struct Parcel {
     crop: Option<usize>,
     /// Crop colour with this parcel's own tone (linear).
     colour: [f32; 3],
-    /// Metres to the nearest side, hedged or not. Tests measure slivers with it.
-    #[allow(dead_code)]
+    /// Metres to the nearest side, hedged or not. Tests measure slivers with it; a wood's
+    /// crowns thin out towards it.
     edge: f32,
     /// Metres to the nearest hedged side.
     hedge_edge: f32,
@@ -2408,25 +2426,32 @@ const MOSS_SRGB: [f32; 3] = [0.27, 0.33, 0.15];
 /// each layer is showing, so paint layers and colours come from one model.
 trait Brush {
     fn mix(&mut self, layer: usize, colour: [f32; 3], t: f32);
-    /// As `mix`, where `trees` (0..1) of what is laid down stands as tree crowns.
-    fn mix_trees(&mut self, layer: usize, colour: [f32; 3], t: f32, _trees: f32) {
+    /// As `mix`, where `trees` (0..1) of what is laid down stands as tree crowns; `lifted`
+    /// when `colour` is already the wood as seen from above (see `Cover::lifted`).
+    fn mix_trees(&mut self, layer: usize, colour: [f32; 3], t: f32, _trees: f32, _lifted: bool) {
         self.mix(layer, colour, t);
     }
     fn shade(&mut self, f: f32);
 }
 
-/// The colour, and how much of what shows is tree crowns (0..1): whatever is laid over the
-/// crowns later (scree, snow, a channel) hides that share of them.
-struct ColourBrush([f32; 3], f32);
+/// The colour, how much of what shows is tree crowns (0..1), and how much is lifted crowns
+/// (part of the crowns): whatever is laid over the crowns later (scree, snow, a channel)
+/// hides that share of them.
+struct ColourBrush([f32; 3], f32, f32);
 
 impl Brush for ColourBrush {
     fn mix(&mut self, _layer: usize, colour: [f32; 3], t: f32) {
         self.0 = mix3(self.0, colour, t);
         self.1 *= 1.0 - t.clamp(0.0, 1.0);
+        self.2 *= 1.0 - t.clamp(0.0, 1.0);
     }
-    fn mix_trees(&mut self, layer: usize, colour: [f32; 3], t: f32, trees: f32) {
+    fn mix_trees(&mut self, layer: usize, colour: [f32; 3], t: f32, trees: f32, lifted: bool) {
         self.mix(layer, colour, t);
-        self.1 += t.clamp(0.0, 1.0) * trees.clamp(0.0, 1.0);
+        let added = t.clamp(0.0, 1.0) * trees.clamp(0.0, 1.0);
+        self.1 += added;
+        if lifted {
+            self.2 += added;
+        }
     }
     fn shade(&mut self, f: f32) {
         self.0 = scale3(self.0, f);
@@ -3776,7 +3801,13 @@ impl<'a> SurfaceModel<'a> {
                 let trees;
                 let crop = match parcel.crop {
                     None => {
-                        trees = 1.0;
+                        // The crowns (not the colour) thin out towards the parcel's sides
+                        // along a ragged line, so the viewport draws a wood's edge as single
+                        // trees and bays, not the ruler-straight side of the parcel.
+                        let ragged = parcel.edge
+                            + 24.0 * crate::noise::gradient(p[0] / 70.0, p[1] / 70.0, seed ^ 0x4f)
+                            + 9.0 * crate::noise::gradient(p[0] / 23.0, p[1] / 23.0, seed ^ 0x50);
+                        trees = 0.25 + 0.75 * smoothstep(4.0, 28.0, ragged);
                         wood(WOODLAND_LIFT)
                     }
                     Some(n) => {
@@ -3812,11 +3843,14 @@ impl<'a> SurfaceModel<'a> {
                         } else {
                             0.0
                         };
-                        trees = copse;
+                        // Crowns only where the copse's colour mostly shows: its soft rim is
+                        // crop in the colour already, and thinned crowns there would be drawn
+                        // with grass between them, a pale ring round the copse.
+                        trees = smoothstep(0.36, 0.44, copse);
                         mix3(crop, wood(0.35), copse)
                     }
                 };
-                b.mix_trees(GRASS, crop, farmed, trees);
+                b.mix_trees(GRASS, crop, farmed, trees, true);
                 b.mix(GRASS, pal.forest_dark, hedge * farmed * 0.4);
                 // A few lanes: a pale track between hedges.
                 let lane = 1.0 - smoothstep(0.5 * reach, 1.4 * reach, parcel.lane_edge + wobble);
@@ -3828,7 +3862,13 @@ impl<'a> SurfaceModel<'a> {
                 let line = 1.0 - smoothstep(0.8 * reach, 2.4 * reach, hedge_edge);
                 let tree = line * whole * smoothstep(0.5, 0.7, thin) * farmed;
                 if tree > 0.0 && parcel.crop.is_some() {
-                    b.mix_trees(GRASS, mix3(pal.forest, pal.forest_dark, 0.35), tree, 1.0);
+                    b.mix_trees(
+                        GRASS,
+                        mix3(pal.forest, pal.forest_dark, 0.35),
+                        tree,
+                        1.0,
+                        false,
+                    );
                 }
             }
         }
@@ -3972,7 +4012,7 @@ impl<'a> SurfaceModel<'a> {
                     crest: smoothstep(2.0, 12.0, -hollow),
                     gully: smoothstep(2.0, 12.0, hollow),
                 };
-                b.mix_trees(GRASS, self.canopy(p, above, land), f, 1.0);
+                b.mix_trees(GRASS, self.canopy(p, above, land), f, 1.0, false);
             }
         }
 
@@ -4255,20 +4295,27 @@ fn colour_of(m: &SurfaceModel) -> ColourField {
     use rayon::prelude::*;
     let height = m.height;
     let w = height.w as usize;
-    let mut px = vec![([0.0f32; 4], 0.0f32); w * height.h as usize];
+    let mut px = vec![([0.0f32; 4], 0.0f32, 0.0f32); w * height.h as usize];
     px.par_chunks_mut(w.max(1))
         .enumerate()
         .for_each(|(y, row)| {
             for (x, out) in row.iter_mut().enumerate() {
-                let mut b = ColourBrush(m.pal.ground, 0.0);
+                let mut b = ColourBrush(m.pal.ground, 0.0, 0.0);
                 m.paint(x as u32, y as u32, &mut b);
-                *out = ([b.0[0], b.0[1], b.0[2], 1.0], b.1.clamp(0.0, 1.0));
+                let woods = b.1.clamp(0.0, 1.0);
+                *out = ([b.0[0], b.0[1], b.0[2], 1.0], woods, b.2.clamp(0.0, woods));
             }
         });
     let mut c = ColourField::new(height.w, height.h, height.extent);
     c.data = px.iter().map(|p| p.0).collect();
+    let lifted = if px.iter().any(|p| p.2 > 0.0) {
+        px.iter().map(|p| p.2).collect()
+    } else {
+        Vec::new()
+    };
     c.cover = Some(Arc::new(tir_core::Cover {
         woods: px.iter().map(|p| p.1).collect(),
+        lifted,
         crown_m: m.tree_crown_m,
     }));
     c

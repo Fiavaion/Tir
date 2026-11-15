@@ -110,6 +110,9 @@ pub struct PreparedView {
     pub(crate) colour: Option<Texels>,
     /// The cover's crown width (metres), when the colour carries one.
     pub(crate) crown_m: Option<f32>,
+    /// The share under lifted crowns (`Cover::lifted`), one byte per texel at the colours'
+    /// size, when the cover has any.
+    pub(crate) lifted: Option<Texels>,
     pub(crate) mask: Option<MaskTexels>,
     /// Water levels and the highest of them (metres).
     pub(crate) water: Option<(Texels, f32)>,
@@ -234,6 +237,10 @@ pub fn prepare(inputs: ViewInputs, budget: ViewBudget) -> PreparedView {
         .and_then(|c| c.cover.as_ref())
         .filter(|cv| cv.woods.len() == colour.as_ref().map_or(0, |c| c.data.len()))
         .map(|cv| cv.crown_m);
+    let lifted = colour
+        .as_ref()
+        .filter(|_| crown_m.is_some())
+        .and_then(|c| lifted_texels(c, budget.factor(c.w, c.h, 4)));
     let colour = colour.map(|c| colour_texels(&c, budget.factor(c.w, c.h, 4)));
     let mask = mask.map(|m| mask_texels(m, budget));
     let water = water.map(|wf| water_texels(&wf, budget.factor(wf.w, wf.h, 4)));
@@ -252,6 +259,7 @@ pub fn prepare(inputs: ViewInputs, budget: ViewBudget) -> PreparedView {
         height: height_tex,
         colour,
         crown_m,
+        lifted,
         mask,
         water,
         ao,
@@ -398,6 +406,42 @@ fn colour_texels(c: &ColourField, k: u32) -> Texels {
         h,
         bytes: TexBytes::Owned(bytes),
     }
+}
+
+/// The cover's share under lifted crowns as R8 texels, averaged down by `k` like the colours;
+/// `None` when the cover has no lifted crowns.
+fn lifted_texels(c: &ColourField, k: u32) -> Option<Texels> {
+    let lifted = c
+        .cover
+        .as_ref()
+        .map(|cv| cv.lifted.as_slice())
+        .filter(|l| l.len() == c.data.len())?;
+    let (w, h) = (reduced(c.w, k), reduced(c.h, k));
+    let mut bytes = vec![0u8; (w * h) as usize];
+    bytes
+        .par_chunks_mut(w as usize)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let y0 = y as u32 * k;
+            let y1 = (y0 + k).min(c.h);
+            for (x, px) in row.iter_mut().enumerate() {
+                let x0 = x as u32 * k;
+                let x1 = (x0 + k).min(c.w);
+                let mut sum = 0.0f32;
+                for yy in y0..y1 {
+                    for xx in x0..x1 {
+                        sum += lifted[(yy * c.w + xx) as usize];
+                    }
+                }
+                let n = ((x1 - x0) * (y1 - y0)) as f32;
+                *px = ((sum / n).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+        });
+    Some(Texels {
+        w,
+        h,
+        bytes: TexBytes::Owned(bytes),
+    })
 }
 
 /// Water levels with every dry cell as [`DRY_TEXEL`]; averaged down by `k` over the wet cells
