@@ -17,4 +17,7 @@ ignore = [
     { id = "RUSTSEC-2026-0371", reason = "zbus_names via egui/accesskit (Linux only): merged into zbus 6, no vulnerability; reviewed 2026-11-05" },
     { id = "RUSTSEC-2026-0370", reason = "zvariant via egui/accesskit (Linux only): merged into zbus 6, no vulnerability; reviewed 2026-11-05" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive via egui/accesskit (Linux only): merged into zbus 6, no vulnerability; reviewed 2026-11-05" },
+    # chrono, via trash (the Recycle Bin / Trash) in tir-ui: unmaintained, no vulnerability.
+    # Goes when trash moves to jiff or time, or Tír drops trash.
+    { id = "RUSTSEC-2026-0543", reason = "chrono via trash: unmaintained, no vulnerability; reviewed 2026-11-19" },
 ]
