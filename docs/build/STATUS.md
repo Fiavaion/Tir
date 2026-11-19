@@ -1,6 +1,6 @@
 # Tír status
 
-**Last updated:** 15 Nov 2026 (evening). The owner reviewed round 8 and marked three Scenes for their walls; the wall fix is in and 4K renders of the three wait for the owner.
+**Last updated:** 19 Nov 2026. Second wall pass after the owner's 4K review ("an improvement but not enough … a problem with the modes and the node structure"): detail laid out in face space, walls with room, and the ten cliff Scenes at 4K on the review page, waiting for the owner.
 
 ## Where things stand
 
@@ -34,6 +34,13 @@
   - **A 4096 cook does not help:** the viewport mesh stops at 2048 cells (`MESH_MAX`), and the nodes cook a different shape at that size. Sharper walls from more cells would need the mesh limit raised.
   - Wadi Canyon's picture was identical in rounds 7 and 8, so its fault was older than round 8; Dolomite Towers and Hoodoo Badlands were rebuilt in round 8.
   - 4K renders for the owner: `.scratch/walls-4k/after/` and `before/` (git-ignored, this machine).
+- **Second wall pass (19 Nov, owner's "go" on steps 1 to 3; `9cff3f4`, `68f9249`, `cf7687a`, `8ac5cbd`, thumbnails `de5f902`).** The owner judged the 4K renders after the first fix: still not enough, and the cause is in the nodes and the view, not one Scene. A UV unwrap was considered and rejected (an Unreal Landscape has no custom UVs, an unwrap swims with every edit and size, and it does not fix the geometry); the face's own coordinates (height up it, distance along it) do the job.
+  - **Nodes:** Crags has `face_angle` ("Face layout": above this slope, gullies, buttresses, crags and Fracture's joints are laid out up and along the face from 3D noise, `solid.rs`; thin beds fade into whole columns) and `max_face` ("Steepest face": block and ledge edges steeper than this are cut back, so a wall spans a few cells). Fine Relief has `face_angle` for its rubble. All default to 90 (off): two untouched Scenes cook byte-identical heights, and each node has a default-equals-old test.
+  - **Viewport:** no tree crowns on bare faces steeper than 40 to 50 degrees; each bed its own shade, changing up the face; crisper ledges, open joints, broken partings and grain; face detail from 40 degrees (was 52); rills fade on pale ground and steep slopes; shadow on walls marched from the drawn point (the baked shadow ran a rim's shadow down the whole wall as a stain), and a wall turned from the sun stays in its own shadow (without that, the face detail caught the sun in specks on Glacial Trough). GPU test `no_tree_crowns_on_faces_too_steep_to_hold_trees`.
+  - **Scenes:** Dolomite Towers, Hoodoo Badlands, Wadi Canyon and Table Mountain use Face layout and Steepest face 78. Table Mountain and Dolomite Towers have wider joints (220 m); Dolomite keeps its massif's steepest face at 72 so the towers stay sheer and flat-topped.
+  - **Checked at 4K, wall crops at full size against `.scratch/wallcheck/now/` (c712995):** Table Mountain reads as bedded, jointed sandstone with no crowns on the face (was smeared and hairy); Dolomite Towers lost its wedge teeth and plaster panels and shows columns and beds; Hoodoo Badlands' upper cliffs are bedded blocks instead of streaks and waffle. Wadi Canyon has less rim fur and more stepped ledges, but its hard beds are one or two cells tall, so benches stay soft. Monument Buttes, Chalk Sea Cliffs, Karst Towers, River Gorge and Meteor Crater are about equal (faint joints and bedding added).
+  - **All 28 at review settings against `.scratch/r8final/`:** none worse. Unchanged or nearly (mean under 0.3 of 255): 14. Alpine Massif, Icecap Nunataks, Guided Range and Mountain Lakes change on their 40 to 56 degree slopes (more rock texture; Icecap's shaded faces a little lighter). Renders: `.scratch/r9now/` and `.scratch/wallcheck/new/` (git-ignored).
+  - **Still wrong:** fall-line streaks in the colour field itself (Surface Colour) on rims and scree: the remaining hair on Table Mountain's rim, Dolomite's scree and Meteor Crater's inner wall; a soft dark buttress shadow on Table Mountain; bed partings a little line-like on Table Mountain and Monument Buttes; a few saw-toothed edges on Dolomite; level beds show as curves on Glacial Trough's polished U-wall. The colour field also puts woods on cliff feet (it tests a smoothed slope), which the viewport now hides.
 - **One compass convention (15 Nov, owner: match standard apps and above all Unreal), `33930b1`:** north is the top of the map: the top of the 2D view, the first row of an exported image, Unreal's -Y; east is +x; every direction setting is a bearing clockwise from north.
   - Thaw Lakes, Dunes and Strata are back on their original keys and values; Surface Colour's setting is `midday_sun` (missing = the old look). Aspect (`bearing`), Hillshade (`sun_bearing`), Foliage Layer (`sun_bearing`), Hoodoos (`fin_bearing`), Image In (`offset_north`) and the view sun (`sun_bearing`, `--sun-bearing`) moved to compass bearings with migrations. Seven Scenes rendered byte-identical before and after.
   - **DEM In no longer flips rows**, so an imported DEM shows north up. A project that already uses DEM In is mirrored north-south against how it looked before; this is the one change that is not identical.
@@ -69,6 +76,7 @@
 
 ## Build and test status
 
+- **Second wall pass gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `4283957` | ci: 1310 passed, 0 failed, 18 ignored (52 test runs); river_guide left out (no channel or water code changed). The first run stopped at `cargo deny` on the new chrono advisory (see Decisions).
 - **Wall fix gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `a5bb408` | ci: 1300 passed, 0 failed, 18 ignored (52 test runs); river_guide left out (no channel or water code changed).
 - **Round 8 gate:** `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `7fd037f` | ci: 1299 passed, 0 failed, 18 ignored (52 test runs); river_guide left out.
   - Before the farmland woods fix, on the merged slices: `pwsh scripts/ci.ps1 -SkipSlow -RequireGpu` | `797055d` | ci: 1298 passed, 0 failed, 18 ignored (52 test runs); river_guide left out.
@@ -144,9 +152,16 @@
 
 ## Decisions for the owner
 
+**From the second wall pass (19 Nov):**
+- **The ten cliff Scenes at 4K** (review page): do the walls hold up now? If not, the next causes in line are the colour field's fall-line streaks (Surface Colour) and the viewport mesh limit of 2048 cells.
+- **Face detail from 40 degrees everywhere:** needed to remove the rim fur, but Alpine Massif, Icecap Nunataks, Guided Range and Mountain Lakes look a little more rocky on their 40 to 56 degree slopes. Keep?
+- **Crowns on faces green all the way up** (Karst Towers, Rainforest Hills) are kept: stripping them left flat green sheets.
+- **Step 4, a cliff mask exported for Unreal** (so an Unreal material can put rock on the same faces): not started, waiting for a go.
+- **cargo deny:** a new advisory marks `chrono` unmaintained (no vulnerability). It comes only through `trash` (the Recycle Bin) and is ignored in `deny.toml` like the earlier ones. Replace `trash` later?
+- **Wall shadow cost** in the live view is not measured (up to 40 lookups per wall pixel); the ignored `lit_frame_cost_at_1009` benchmark would show it.
+
 **From round 8:**
-- **The three wall Scenes at 4K:** good enough now, or keep working? If more sharpness is wanted, the next step is raising the viewport mesh limit above 2048 cells.
-- **Dolomite Towers:** the wall fix gave up some of round 8's blocky fracture. To have both, Crags needs a fade for beds thinner than a few cells (a new setting).
+- **Dolomite Towers:** the blocky fracture is back with the face-space Crags (thin beds now fade into whole columns).
 - **Meteor Crater, Dolomite Towers, Hoodoo Badlands:** two rebuilds each, still a strict 2. Keep working on them or remove them?
 - **Drawn River:** keep the cut-off bends, or set Oxbows to 0?
 - **Appalachian Folds:** distant forest is a little softer after the woods fix (it lost some crisp speckle). Acceptable?
@@ -192,7 +207,7 @@ All of the audit's decisions below are in the form linked above, with a recommen
 
 ## Next, in order
 
-1. **The owner zooms into the three 4K renders** (`.scratch/walls-4k/after/`) and says whether the walls hold up, and decides on the three stop-rule Scenes.
+1. **The owner zooms into the ten cliff Scenes at 4K** on the review page and says whether the walls hold up, and decides on the three stop-rule Scenes.
 2. **Round 9** from that review, only when the owner asks.
 3. Before any merge to `main`: one full gate and one river_guide run on the final commit, and the owner's approval.
 
