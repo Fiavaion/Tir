@@ -325,7 +325,12 @@ fn near_shadow(uv: vec2<f32>, ns: vec3<f32>) -> f32 {
 // by how near the ray passes the ground.
 fn wall_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
     let l = sun_dir();
-    if (l.y <= 0.02 || dot(n, l) <= -0.1) { return 1.0; }
+    if (l.y <= 0.02) { return 1.0; }
+    // A wall turned away from the sun is in its own shadow. Called lit, it let the face
+    // detail's lean catch the sun in specks all over shaded walls; faded, so the turn
+    // shows no line.
+    let facing = smoothstep(-0.25, -0.05, dot(n, l));
+    if (facing <= 0.0) { return 0.0; }
     let ex = t.place.z;
     let cell = min(t.extent.x / t.grid.x, t.extent.y / t.grid.y);
     let start = p + n * (0.5 * cell);
@@ -342,7 +347,7 @@ fn wall_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
         if (s <= 0.0) { return 0.0; }
         d += max(0.75 * cell, 0.2 * d);
     }
-    return clamp(s, 0.0, 1.0);
+    return clamp(s, 0.0, 1.0) * facing;
 }
 
 // Water surface height (bilinear over the wet texels only, so a dry neighbour never drags the
