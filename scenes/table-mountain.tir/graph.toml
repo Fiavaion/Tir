@@ -183,7 +183,7 @@ talus = 60.0
 min_slope = 40.0
 face_angle = 50
 fracture = 25
-joint_spacing = 120
+joint_spacing = 220
 bed = 70
 max_face = 78
 
