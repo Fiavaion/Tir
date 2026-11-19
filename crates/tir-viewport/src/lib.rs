@@ -2553,6 +2553,61 @@ mod tests {
     }
 
     #[test]
+    fn no_tree_crowns_on_faces_too_steep_to_hold_trees() {
+        let Some(gpu) = tir_hal::test_support::gpu() else {
+            eprintln!("no GPU; skipping");
+            return;
+        };
+        let s = ViewSettings::default();
+        let rock = [0.12, 0.1, 0.08];
+        // A four-sided pyramid over the whole 2 km map, its faces `deg` steep, drawn the colour
+        // of bare rock with no trees and then with a belt of woods 100 m wide round its lower
+        // slopes (the face above it bare, as woods at a cliff's foot).
+        let pair = |deg: f32| {
+            let rise = deg.to_radians().tan();
+            let ring = |x: f32, y: f32| (x - 63.5).abs().max((y - 63.5).abs()) * 2000.0 / 127.0;
+            let f = Field::from_fn(128, 128, Extent::square(2000.0), |x, y| {
+                (1000.0 - ring(x as f32, y as f32)) * rise
+            });
+            let mut r = TerrainRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+            let cam = Camera::for_terrain(2000.0, 500.0 * rise);
+            let mut shot = |share: f32| {
+                let mut c = ColourField::new(f.w, f.h, f.extent);
+                c.data.fill([rock[0], rock[1], rock[2], 1.0]);
+                let w = c.data.len() / 128;
+                let woods = (0..c.data.len())
+                    .map(|i| {
+                        let d = ring((i % w) as f32, (i / w) as f32);
+                        if (550.0..650.0).contains(&d) {
+                            share
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect();
+                c.cover = Some(Arc::new(tir_core::Cover {
+                    woods,
+                    lifted: Vec::new(),
+                    crown_m: 12.0,
+                }));
+                r.upload(&gpu.device, &gpu.queue, &f, Some(&c), None, None);
+                r.render_to_image(&gpu.device, &gpu.queue, 192, 128, &cam, &s)
+                    .unwrap()
+            };
+            let open = shot(0.0);
+            mean_abs_diff(&open, &shot(1.0))
+        };
+        // At 30° the crowns are drawn; at 60° none are, and the face is as if bare.
+        let gentle = pair(30.0);
+        let steep = pair(60.0);
+        assert!(gentle > 0.5, "no crowns on a 30° slope: {gentle}");
+        assert!(
+            steep < 0.05,
+            "crowns on a 60° face: {steep} (30°: {gentle})"
+        );
+    }
+
+    #[test]
     fn textured_preview_matches_mean_colours_for_a_flat_texture_and_falls_back() {
         let Some(gpu) = tir_hal::test_support::gpu() else {
             eprintln!("no GPU; skipping");
