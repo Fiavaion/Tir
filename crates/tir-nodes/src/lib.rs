@@ -28,6 +28,7 @@ pub mod path;
 mod relief_metrics;
 pub mod shapes;
 pub mod simulate;
+pub mod solid;
 pub mod thaw_lakes;
 pub mod unreal;
 pub mod util;

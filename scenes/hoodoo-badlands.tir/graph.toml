@@ -91,7 +91,7 @@ smoothing = 0.02
 talus = 45
 deposition = 0.15
 detail = 0.5
-hard_steepen = 40
+hard_steepen = 34
 
 [[nodes]]
 id = 9
@@ -102,7 +102,7 @@ pos = [680.0, 540.0]
 angle = 36
 age = 30
 rate = 0.5
-hard_steepen = 40
+hard_steepen = 36
 cliff = 40
 
 [[nodes]]
@@ -112,7 +112,7 @@ pos = [1000.0, 100.0]
 
 [nodes.params]
 size = 24.0
-depth = 10.0
+depth = 4
 ledge = 0.0
 blocks = 2.0
 min_slope = 38.0
@@ -122,6 +122,8 @@ seed = 2
 fracture = 12.0
 joint_spacing = 50.0
 bed = 18.0
+face_angle = 50
+max_face = 78
 
 [[nodes]]
 id = 11

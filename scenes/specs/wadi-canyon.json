@@ -429,7 +429,12 @@
     "ledge": 0.0,
     "blocks": 0.0,
     "talus": 15.0,
-    "min_slope": 40.0
+    "min_slope": 40.0,
+    "face_angle": 50,
+    "fracture": 8,
+    "joint_spacing": 400,
+    "bed": 44,
+    "max_face": 78
    }
   ],
   "relief": [
@@ -438,7 +443,8 @@
     "spacing": 60.0,
     "depth": 0.0,
     "roughness": 1.0,
-    "rubble_size": 10.0
+    "rubble_size": 10.0,
+    "face_angle": 50
    }
   ]
  },

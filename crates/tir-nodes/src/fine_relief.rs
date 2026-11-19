@@ -75,6 +75,12 @@ const MAX_LEN: f32 = 40.0;
 const GULLY_WIDTH: f32 = 0.8;
 /// Gully spacing, in cells, below which gullies fade out (too fine for the grid).
 const MIN_CELLS: (f32, f32) = (3.0, 6.0);
+/// Face layout (the `face_angle` setting): the steepness is judged over this many cells, faces
+/// this many degrees under the setting are blended from the plan's layout to the face's, and
+/// rubble standing out square to a face is raised at most this many times its height.
+const FACE_BLUR_CELLS: f32 = 2.0;
+const FACE_BLEND_DEG: f32 = 10.0;
+const FACE_MAX_LIFT: f32 = 4.0;
 
 /// Rubble at world (x, y): mounds `size` metres across on average, up to about `height`.
 fn rubble(x: f32, y: f32, size: f32, height: f32, seed: u32) -> f32 {
@@ -103,6 +109,39 @@ fn rubble(x: f32, y: f32, size: f32, height: f32, seed: u32) -> f32 {
         top
     };
     height * (mound(size, 0x9e37_79b9) + 0.5 * mound(3.7 * size, 0x7f4a_7c15))
+}
+
+/// Rubble laid out on a face (see the `face_angle` setting): [`rubble`]'s mounds as lumps of a
+/// solid pattern of (x, y, height `z`), so they are as big up a wall as along it; how far the
+/// rock stands out from the face, square to it (m).
+fn rubble_on_face(x: f32, y: f32, z: f32, size: f32, height: f32, seed: u32) -> f32 {
+    let lump = |scale: f32, salt: u32| {
+        let (u, v, t) = (x / scale, y / scale, z / scale);
+        let (ix, iy, iz) = (u.floor() as i32, v.floor() as i32, t.floor() as i32);
+        let mut top = 0.0f32;
+        for oz in -1..=1 {
+            for oy in -1..=1 {
+                for ox in -1..=1 {
+                    let (cx, cy, cz) = (ix + ox, iy + oy, iz + oz);
+                    let s = seed ^ salt ^ (cz as u32).wrapping_mul(0x68e3_1da4);
+                    let px = cx as f32 + hash2(cx, cy, s);
+                    let py = cy as f32 + hash2(cx, cy, s ^ 0x5bd1_e995);
+                    let pz = cz as f32 + hash2(cx, cy, s ^ 0x1b87_3593);
+                    let k = hash2(cx, cy, s ^ 0x2545_f491);
+                    let r = 0.3 + 0.4 * k;
+                    let hgt = 0.25 + 0.75 * k * hash2(cx, cy, s ^ 0x68e3_1da4).sqrt();
+                    let d2 =
+                        ((px - u) * (px - u) + (py - v) * (py - v) + (pz - t) * (pz - t)) / (r * r);
+                    if d2 < 1.0 {
+                        let t = 1.0 - d2;
+                        top = top.max(hgt * t * t);
+                    }
+                }
+            }
+        }
+        top
+    };
+    height * (lump(size, 0x9e37_79b9) + 0.5 * lump(3.7 * size, 0x7f4a_7c15))
 }
 
 /// The points of the gullies drawn so far, bucketed for "is a gully near here".
@@ -243,6 +282,15 @@ node!(
         "Where the gullies start and where the mounds lie.",
         1
     ))
+    .param(ParamSchema::float(
+        "face_angle",
+        "Face layout",
+        "Faces steeper than this have their rubble laid out up the face and along it, lumps as big on a wall as on gentle ground and standing out square to the face. 90 = laid out over the ground plan everywhere, which draws every lump out into a streak down a steep wall.",
+        Unit::Degrees,
+        30.0,
+        90.0,
+        90.0
+    ))
     .reach(100000.0)
     .approximate(),
     |ctx, inputs, p| {
@@ -277,7 +325,37 @@ node!(
 
         // Rubble, fading out where the mounds are too small for the grid.
         let raa = smoothstep(1.0, 2.5, rsize / mpp);
-        if rough > 0.0 && raa > 0.0 {
+        let face_deg = p_f32(p, "face_angle");
+        if rough > 0.0 && raa > 0.0 && face_deg < 90.0 {
+            // Face layout: by the steepness over a couple of cells, the plan's mounds on gentle
+            // ground and the face's lumps on steep faces, standing out square to the face.
+            let rs = seed.wrapping_mul(0x85eb_ca77) ^ 0x27d4_eb2f;
+            let near = gaussian_blur(&land, FACE_BLUR_CELLS);
+            out.par_iter_mut().enumerate().for_each(|(i, o)| {
+                let (x, y) = ((i % ws) as u32, (i / ws) as u32);
+                let m = mask_at(x as f32 + 0.5, y as f32 + 0.5);
+                if m <= 0.0 {
+                    return;
+                }
+                let (xi, yi) = (x as i64, y as i64);
+                let gx = (near.get_clamped(xi + 1, yi) - near.get_clamped(xi - 1, yi)) / (2.0 * mpp);
+                let gy = (near.get_clamped(xi, yi + 1) - near.get_clamped(xi, yi - 1)) / (2.0 * mpp);
+                let g = gx.hypot(gy);
+                let wf = smoothstep(face_deg - FACE_BLEND_DEG, face_deg, g.atan().to_degrees());
+                let wp = e.world_at(x, y, w, h);
+                let mut r = 0.0;
+                if wf < 1.0 {
+                    r += (1.0 - wf) * rubble(wp[0], wp[1], rsize, rough, rs);
+                }
+                if wf > 0.0 {
+                    // Standing out square to the face lifts the ground by the secant.
+                    let lift = (1.0 + g * g).sqrt().min(FACE_MAX_LIFT);
+                    let z = land.data[i];
+                    r += wf * lift * rubble_on_face(wp[0], wp[1], z, rsize, rough, rs);
+                }
+                *o += m * raa * r;
+            });
+        } else if rough > 0.0 && raa > 0.0 {
             let rs = seed.wrapping_mul(0x85eb_ca77) ^ 0x27d4_eb2f;
             out.par_iter_mut().enumerate().for_each(|(i, o)| {
                 let (x, y) = ((i % ws) as u32, (i / ws) as u32);
@@ -713,6 +791,63 @@ mod tests {
         }
         let mean = step / (200.0 * 199.0);
         assert!(mean > 0.1, "mean step {mean} m a cell");
+    }
+
+    /// A 70° wall rising south from a flat floor to a flat top: 1 m cells over 400 m.
+    fn rubble_wall() -> Field {
+        let e = Extent::square(400.0);
+        let rise = 70f32.to_radians().tan();
+        Field::from_fn(400, 400, e, |_, y| {
+            let wy = y as f32 + 0.5;
+            (100.0 + (wy - 120.0) * rise).clamp(100.0, 500.0)
+        })
+    }
+
+    /// Face layout at its default (90°) cooks exactly as Fine Relief did before it.
+    #[test]
+    fn face_layout_at_its_default_changes_nothing() {
+        let land = rubble_wall();
+        let set = [("depth", 0.0), ("roughness", 2.0), ("rubble_size", 16.0)];
+        let (a, ga) = cook(&land, &set);
+        let mut with = set.to_vec();
+        with.push(("face_angle", 90.0));
+        let (b, gb) = cook(&land, &with);
+        assert_eq!((a.data, ga.data), (b.data, gb.data));
+    }
+
+    /// Rubble on a 70° wall: over the plan a mound a few metres across spans three times as
+    /// much face up the wall, so the lumps change far more slowly up the face than along it;
+    /// laid out on the face they are about as big either way. Gentle ground keeps the plan's
+    /// mounds exactly.
+    #[test]
+    fn face_layout_makes_rubble_as_big_up_a_wall_as_along_it() {
+        let land = rubble_wall();
+        let rise = 70f32.to_radians().tan();
+        let set = [("depth", 0.0), ("roughness", 2.0), ("rubble_size", 16.0)];
+        let (plan, _) = cook(&land, &set);
+        let mut with = set.to_vec();
+        with.push(("face_angle", 50.0));
+        let (face, _) = cook(&land, &with);
+        // Mid-face: the wall spans rows 120..265.
+        let ratio = |f: &Field| {
+            let d = |x: u32, y: u32| f.get(x, y) - land.get(x, y);
+            let (mut up, mut along) = (0.0, 0.0);
+            for y in 150..235u32 {
+                for x in 5..395u32 {
+                    up += (d(x, y + 1) - d(x, y)).abs();
+                    along += (d(x + 1, y) - d(x, y)).abs();
+                }
+            }
+            (up / (1.0 + rise * rise).sqrt()) / along
+        };
+        let (r_plan, r_face) = (ratio(&plan), ratio(&face));
+        assert!(r_plan < 0.5, "plan layout: {r_plan}");
+        assert!(r_face > 0.6 && r_face < 1.6, "face layout: {r_face}");
+        for x in 0..400 {
+            for y in [30u32, 380] {
+                assert_eq!(face.get(x, y), plan.get(x, y), "({x},{y})");
+            }
+        }
     }
 
     #[test]

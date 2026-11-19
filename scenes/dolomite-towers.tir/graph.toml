@@ -43,6 +43,7 @@ cliff = 0.85
 apron = 34
 lip = 0.15
 toe = 0.3
+max_face = 66
 
 [[nodes]]
 id = 5
@@ -118,7 +119,7 @@ spacing = 150
 talus = 36
 deposition = 0.4
 detail = 0.5
-hard_steepen = 50
+hard_steepen = 36
 
 [[nodes]]
 id = 12
@@ -129,7 +130,7 @@ pos = [1000.0, 540.0]
 angle = 34
 age = 800
 rate = 0.5
-hard_steepen = 50
+hard_steepen = 36
 cliff = 1500
 
 [[nodes]]
@@ -154,14 +155,16 @@ pos = [1320.0, 320.0]
 
 [nodes.params]
 size = 110.0
-depth = 12.0
+depth = 4
 ledge = 0.0
-blocks = 0.0
+blocks = 6
 talus = 60.0
 min_slope = 40.0
-fracture = 25.0
+fracture = 30
 joint_spacing = 110.0
-bed = 300.0
+bed = 60
+face_angle = 50
+max_face = 78
 
 [[wires]]
 [wires.from]

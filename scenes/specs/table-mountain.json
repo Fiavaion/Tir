@@ -156,11 +156,16 @@
    "crags",
    {
     "size": 150.0,
-    "depth": 35.0,
+    "depth": 8,
     "ledge": 0.0,
-    "blocks": 5.0,
+    "blocks": 4,
     "talus": 60.0,
-    "min_slope": 40.0
+    "min_slope": 40.0,
+    "face_angle": 50,
+    "fracture": 25,
+    "joint_spacing": 120,
+    "bed": 70,
+    "max_face": 78
    }
   ],
   "rivers": [
