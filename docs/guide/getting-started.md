@@ -86,7 +86,8 @@ To list every node on the command line, run `tir nodes`.
 
 The viewport shows your terrain.
 
-- **Move the view:** drag to orbit. Right-drag, middle-drag or shift-drag to pan. Scroll to zoom.
+- **Move the view:** drag to orbit. Right-drag, middle-drag or shift-drag to pan. Scroll to zoom. The Maya and Unreal controls work too: Alt + left / middle / right mouse orbits, pans and zooms.
+- **Move the sun:** hold Alt+L over the 3D view and move the mouse. Left and right turn the sun round, up and down change its height. The bearing and height show on the view. It is the same as the Sun direction and Sun height sliders in the View menu.
 - **3D / 2D:** 3D is the lit landscape. 2D is a top-down map. Hover over the terrain to read its position, height and slope.
 - **Colour, Shade, Slope, Mask:** Colour is the normal look. Shade is a grey light-and-shadow view. Slope colours steep ground. Mask shows a mask in black and white.
 - **Water 0 m:** adds a flat water level at 0 m. Rivers and Sea nodes draw their own water.

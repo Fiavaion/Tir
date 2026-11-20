@@ -116,6 +116,59 @@ pub(crate) enum ViewportPick {
 pub(crate) const OVERLAY_FILL: egui::Color32 =
     egui::Color32::from_rgba_premultiplied(14, 16, 20, 200);
 
+/// The viewport's mouse controls in plain words, shown when hovering the 3D button.
+const VIEW_CONTROLS_HELP: &str = "Drag to orbit. Right-drag, middle-drag or Shift-drag to pan. Scroll to zoom.\nAlt + left / middle / right mouse: orbit, pan, zoom.\nHold Alt+L and move the mouse: move the sun.";
+
+/// What a mouse drag does to the camera.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Nav {
+    Orbit,
+    Pan,
+    Dolly,
+}
+
+/// The range the sun's height can take, in degrees (the View menu slider uses it too).
+pub(crate) const SUN_HEIGHT_RANGE: std::ops::RangeInclusive<f32> = 5.0..=85.0;
+
+/// What dragging with `button` does. Without Alt: left orbits (unless a brush is active, then it
+/// paints, and with Shift erases), right and middle pan, and Shift makes any other drag pan.
+/// With Alt (the Maya and Unreal controls): left orbits, middle pans, right zooms, even with a
+/// brush active.
+pub(crate) fn nav_for(
+    button: egui::PointerButton,
+    alt: bool,
+    shift: bool,
+    painting: bool,
+) -> Option<Nav> {
+    use egui::PointerButton::*;
+    match (button, alt) {
+        (Primary, true) if !shift => Some(Nav::Orbit),
+        (Middle, true) => Some(Nav::Pan),
+        (Secondary, true) => Some(Nav::Dolly),
+        (Primary, false) if painting => None,
+        (Primary, false) if !shift => Some(Nav::Orbit),
+        (Secondary | Middle, false) => Some(Nav::Pan),
+        _ if shift => Some(Nav::Pan),
+        _ => None,
+    }
+}
+
+/// How much one drag step scales the camera distance: dragging right or up moves in, left or
+/// down moves out, in proportion to the distance dragged.
+pub(crate) fn dolly_factor(dx: f32, dy: f32) -> f32 {
+    (-(dx - dy) * 0.005).exp().clamp(0.5, 2.0)
+}
+
+/// The sun's compass bearing and height (degrees) after the mouse moves by (`dx`, `dy`) points
+/// while Alt + L is held: right turns it on, up raises it. The bearing wraps round; the height
+/// stays within [`SUN_HEIGHT_RANGE`].
+pub(crate) fn sun_after_drag(bearing: f32, height: f32, dx: f32, dy: f32) -> (f32, f32) {
+    (
+        (bearing + dx * 0.4).rem_euclid(360.0),
+        (height - dy * 0.25).clamp(*SUN_HEIGHT_RANGE.start(), *SUN_HEIGHT_RANGE.end()),
+    )
+}
+
 pub struct ViewportWidget {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -164,6 +217,8 @@ pub struct ViewportWidget {
     pub(crate) menu_pick: Option<ViewportPick>,
     /// The Play button was pressed this frame.
     pub(crate) play_clicked: bool,
+    /// Alt + L is held: the mouse moves the sun (set by the play code while walking).
+    pub(crate) sun_drag: bool,
 }
 
 impl ViewportWidget {
@@ -201,6 +256,19 @@ impl ViewportWidget {
             menu_at: None,
             menu_pick: None,
             play_clicked: false,
+            sun_drag: false,
+        }
+    }
+
+    /// Move the sun as the mouse moves by (`dx`, `dy`) with Alt + L held. Lighting only: the
+    /// view is drawn again, nothing is cooked.
+    pub(crate) fn drag_sun(&mut self, dx: f32, dy: f32) {
+        let s = &mut self.settings;
+        let (bearing, height) = sun_after_drag(s.sun_bearing_deg, s.sun_altitude_deg, dx, dy);
+        if bearing != s.sun_bearing_deg || height != s.sun_altitude_deg {
+            s.sun_bearing_deg = bearing;
+            s.sun_altitude_deg = height;
+            self.dirty = true;
         }
     }
 
@@ -231,31 +299,46 @@ impl ViewportWidget {
 
         // Input: left-drag orbits, right/middle-drag or shift-drag pans, scroll zooms. While a
         // brush is active the left button paints (Shift + left-drag erases, so it does not
-        // pan), and Alt + left-drag orbits. In first person the play code moves the camera
-        // instead.
-        let alt = ui.input(|i| i.modifiers.alt);
-        let tool_drag = self.painting && !alt && resp.dragged_by(egui::PointerButton::Primary);
-        let orbit = (!self.painting || alt) && self.walk.is_none();
+        // pan). Alt + left / middle / right drag also orbits, pans and zooms, as in Maya and
+        // Unreal, brush or not. In first person the play code moves the camera instead.
+        let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
         let free = self.walk.is_none();
-        if orbit
-            && resp.dragged_by(egui::PointerButton::Primary)
-            && !ui.input(|i| i.modifiers.shift)
-        {
+        let nav = [
+            egui::PointerButton::Primary,
+            egui::PointerButton::Secondary,
+            egui::PointerButton::Middle,
+            egui::PointerButton::Extra1,
+            egui::PointerButton::Extra2,
+        ]
+        .into_iter()
+        .filter(|b| free && resp.dragged_by(*b))
+        .find_map(|b| nav_for(b, alt, shift, self.painting));
+        if let Some(nav) = nav {
             let d = resp.drag_delta();
-            if self.camera.two_d {
-                self.camera.pan(d.x, d.y);
-            } else {
-                self.camera.orbit(-d.x, d.y);
+            match nav {
+                Nav::Orbit if self.camera.two_d => self.camera.pan(d.x, d.y),
+                Nav::Orbit => self.camera.orbit(-d.x, d.y),
+                Nav::Pan => self.camera.pan(d.x, d.y),
+                Nav::Dolly => self.camera.zoom(dolly_factor(d.x, d.y)),
             }
             self.dirty = true;
-        } else if free
-            && (resp.dragged_by(egui::PointerButton::Secondary)
-                || resp.dragged_by(egui::PointerButton::Middle)
-                || (resp.dragged() && !tool_drag && ui.input(|i| i.modifiers.shift)))
-        {
-            let d = resp.drag_delta();
-            self.camera.pan(d.x, d.y);
-            self.dirty = true;
+        }
+
+        // Alt + L held over the view: the mouse moves the sun (lighting only, no cook). While
+        // walking the play code owns the mouse and does this itself.
+        if free {
+            let (l_held, delta) = ui.input(|i| {
+                (
+                    i.modifiers.alt && i.key_down(egui::Key::L),
+                    i.pointer.delta(),
+                )
+            });
+            let typing = ui.ctx().text_edit_focused();
+            self.sun_drag = l_held && !typing && (self.sun_drag || resp.hovered());
+            if self.sun_drag {
+                self.drag_sun(delta.x, delta.y);
+                ui.ctx().request_repaint();
+            }
         }
         if resp.hovered() && free {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -516,6 +599,23 @@ impl ViewportWidget {
             );
             painter.galley(label_pos, label, egui::Color32::WHITE);
         }
+        if self.sun_drag {
+            let label = painter.layout_no_wrap(
+                format!(
+                    "Sun: bearing {:.0}°, height {:.0}°",
+                    self.settings.sun_bearing_deg, self.settings.sun_altitude_deg
+                ),
+                egui::FontId::proportional(13.0),
+                egui::Color32::WHITE,
+            );
+            let pos = egui::pos2(rect.center().x - label.size().x * 0.5, rect.bottom() - 48.0);
+            painter.rect_filled(
+                egui::Rect::from_min_size(pos, label.size()).expand2(egui::vec2(8.0, 5.0)),
+                6.0,
+                OVERLAY_FILL,
+            );
+            painter.galley(pos, label, egui::Color32::WHITE);
+        }
         let overlay_rect = egui::Rect::from_min_max(
             rect.left_top() + egui::vec2(8.0, 8.0),
             rect.right_bottom() - egui::vec2(8.0, 8.0),
@@ -543,6 +643,10 @@ impl ViewportWidget {
     /// while a brush or the path editor has the viewport.
     fn context_menu(&mut self, resp: &egui::Response, shown: bool) {
         if self.painting || !shown {
+            return;
+        }
+        // Alt + right mouse is the zoom: a click with Alt held opens no menu.
+        if resp.secondary_clicked() && resp.ctx.input(|i| i.modifiers.alt) {
             return;
         }
         if resp.secondary_clicked() {
@@ -693,7 +797,11 @@ impl ViewportWidget {
             ui.ctx().request_repaint();
         }
         ui.separator();
-        if ui.selectable_label(!self.camera.two_d, "3D").clicked() {
+        if ui
+            .selectable_label(!self.camera.two_d, "3D")
+            .on_hover_text(VIEW_CONTROLS_HELP)
+            .clicked()
+        {
             self.camera.two_d = false;
             self.dirty = true;
         }
@@ -817,5 +925,48 @@ mod tests {
             "{} < {floor}",
             w.camera.eye().y
         );
+    }
+
+    use egui::PointerButton::*;
+
+    #[test]
+    fn alt_buttons_orbit_pan_and_dolly_even_with_a_brush() {
+        for painting in [false, true] {
+            assert_eq!(nav_for(Primary, true, false, painting), Some(Nav::Orbit));
+            assert_eq!(nav_for(Middle, true, false, painting), Some(Nav::Pan));
+            assert_eq!(nav_for(Secondary, true, false, painting), Some(Nav::Dolly));
+        }
+    }
+
+    #[test]
+    fn without_alt_the_old_mapping_holds() {
+        assert_eq!(nav_for(Primary, false, false, false), Some(Nav::Orbit));
+        assert_eq!(nav_for(Primary, false, false, true), None);
+        assert_eq!(nav_for(Primary, false, true, false), Some(Nav::Pan));
+        // With a brush, Shift + left-drag erases: it must not pan.
+        assert_eq!(nav_for(Primary, false, true, true), None);
+        assert_eq!(nav_for(Secondary, false, false, false), Some(Nav::Pan));
+        assert_eq!(nav_for(Middle, false, false, true), Some(Nav::Pan));
+    }
+
+    #[test]
+    fn dolly_right_or_up_moves_in_left_or_down_out() {
+        assert!(dolly_factor(10.0, 0.0) < 1.0);
+        assert!(dolly_factor(0.0, -10.0) < 1.0);
+        assert!(dolly_factor(-10.0, 0.0) > 1.0);
+        assert!(dolly_factor(0.0, 10.0) > 1.0);
+        assert!(dolly_factor(40.0, 0.0) < dolly_factor(10.0, 0.0));
+        assert_eq!(dolly_factor(0.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn sun_drag_turns_and_raises_within_limits() {
+        let (az, h) = sun_after_drag(300.0, 30.0, 10.0, -20.0);
+        assert!(az > 300.0 && h > 30.0);
+        assert!(sun_after_drag(350.0, 30.0, 100.0, 0.0).0 < 360.0);
+        assert!(sun_after_drag(5.0, 30.0, -100.0, 0.0).0 >= 0.0);
+        assert_eq!(sun_after_drag(0.0, 80.0, 0.0, -1000.0).1, 85.0);
+        assert_eq!(sun_after_drag(0.0, 10.0, 0.0, 1000.0).1, 5.0);
+        assert_eq!(sun_after_drag(300.0, 30.0, 0.0, 0.0), (300.0, 30.0));
     }
 }

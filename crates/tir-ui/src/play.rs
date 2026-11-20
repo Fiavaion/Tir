@@ -246,13 +246,14 @@ impl TirApp {
                 raw,
                 raw_any,
                 i.pointer.latest_pos().filter(|_| pointer_moved),
+                keyboard && i.modifiers.alt && i.key_down(Key::L),
             );
             // Nothing else acts on a key while playing (or types it).
             i.events
                 .retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
             read
         });
-        let (esc, input, jump, fly, wheel, raw, raw_any, pointer) = read;
+        let (esc, input, jump, fly, wheel, raw, raw_any, pointer, sun) = read;
         if esc {
             self.stop_play(ctx);
             return;
@@ -271,8 +272,14 @@ impl TirApp {
                 _ => egui::Vec2::ZERO,
             }
         };
-        st.walker
-            .look(look.x * LOOK_RAD_PER_UNIT, -look.y * LOOK_RAD_PER_UNIT);
+        // Alt + L held: the mouse moves the sun instead of the view.
+        self.viewport.sun_drag = sun;
+        if sun {
+            self.viewport.drag_sun(look.x, look.y);
+        } else {
+            st.walker
+                .look(look.x * LOOK_RAD_PER_UNIT, -look.y * LOOK_RAD_PER_UNIT);
+        }
         if fly {
             st.walker.toggle_fly(&ground);
         }
