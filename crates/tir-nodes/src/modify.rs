@@ -281,41 +281,50 @@ fn crest_cut(s: f32, k: f32, w: f32, round: f32) -> f32 {
 /// Crest Sharpen rounds its edges over this many cells either side of the crest line.
 const CREST_ROUND_CELLS: f32 = 2.5;
 
-/// The cuts `raw` (zero or negative; with whether each is a real cut, and whether it is held)
-/// made into one surface with no step in it. A held cut stays as it is. Every other cell takes
-/// the lowest of what its neighbours have plus `step` metres per cell of distance (√2 `step` on
-/// a diagonal), and never more than its own cut if that is real, or zero if not: so the cut
-/// fades out beyond the held cells, and a cut that is not held can never stand above deeper
-/// cuts beside it. Two chamfer sweeps: exact for that metric and deterministic.
-fn lipschitz_fade(w: u32, h: u32, raw: &[(f32, bool, bool)], step: f32) -> Vec<f32> {
+/// The cuts `raw` (zero or negative; with whether each is a real cut, and how steeply it may
+/// rise above its neighbours, in metres per metre) made into one surface with no step in it.
+/// Every cell takes the lowest of what its neighbours have plus its rise times the distance
+/// (`cell` metres, √2 `cell` on a diagonal), and never more than its own cut if that is real,
+/// or zero if not: so the cut fades out beyond the edge, and no cut stands above deeper cuts
+/// beside it by more than its rise allows. Chamfer sweeps, forward and back, repeated until
+/// nothing changes (two suffice where the rise is the same everywhere): deterministic.
+fn lipschitz_fade(w: u32, h: u32, raw: &[(f32, bool, f32)], cell: f32) -> Vec<f32> {
     let (w, h) = (w as usize, h as usize);
     let mut e: Vec<f32> = raw
         .iter()
         .map(|&(c, real, _)| if real { c.min(0.0) } else { 0.0 })
         .collect();
-    let diag = step * std::f32::consts::SQRT_2;
     let back = [
-        (-1i64, 0i64, step),
-        (-1, -1, diag),
-        (0, -1, step),
-        (1, -1, diag),
+        (-1i64, 0i64, 1.0f32),
+        (-1, -1, std::f32::consts::SQRT_2),
+        (0, -1, 1.0),
+        (1, -1, std::f32::consts::SQRT_2),
     ];
-    for pass in 0..2 {
-        for k in 0..w * h {
-            let i = if pass == 0 { k } else { w * h - 1 - k };
-            if raw[i].2 {
-                continue;
-            }
-            let (x, y) = ((i % w) as i64, (i / w) as i64);
-            let mut v = e[i];
-            for &(dx, dy, c) in &back {
-                let (dx, dy) = if pass == 0 { (dx, dy) } else { (-dx, -dy) };
-                let (nx, ny) = (x + dx, y + dy);
-                if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
-                    v = v.min(e[ny as usize * w + nx as usize] + c);
+    // Each round settles every chain of differing rises one turn further; a few always do.
+    for _round in 0..8 {
+        let mut changed = false;
+        for pass in 0..2 {
+            for k in 0..w * h {
+                let i = if pass == 0 { k } else { w * h - 1 - k };
+                let step = raw[i].2 * cell;
+                let (x, y) = ((i % w) as i64, (i / w) as i64);
+                let mut v = e[i];
+                for &(dx, dy, c) in &back {
+                    let (dx, dy) = if pass == 0 { (dx, dy) } else { (-dx, -dy) };
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                        v = v.min(e[ny as usize * w + nx as usize] + c * step);
+                    }
+                }
+                let v = v.min(0.0);
+                if v < e[i] {
+                    e[i] = v;
+                    changed = true;
                 }
             }
-            e[i] = v.min(0.0);
+        }
+        if !changed {
+            break;
         }
     }
     e
@@ -390,9 +399,13 @@ node!(
             let (x, y) = (x as i64, y as i64);
             (at(x, y + 1) - at(x, y - 1)) / (2.0 * d)
         });
-        // The cut, whether each cell lies on a rounded top within reach of its crest, and
-        // whether its cut is held (see below).
-        let raw: Vec<(f32, bool, bool)> = (0..(b.w * b.h) as usize)
+        // The cut, whether each cell lies on a rounded top within reach of its crest, and how
+        // steeply its cut may rise above its neighbours' (see below). Where the rounded top
+        // gives way to a straight flank the curvature, and with it the cut, stops within a
+        // cell or two, which left a groove beside every crest. Beyond the deepest part of the
+        // cut it fades out instead, rising at most `FADE` metres per metre.
+        const FADE: f32 = 0.15;
+        let raw: Vec<(f32, bool, f32)> = (0..(b.w * b.h) as usize)
             .into_par_iter()
             .map(|i| {
             let (x, y) = ((i % b.w as usize) as u32, (i / b.w as usize) as u32);
@@ -422,9 +435,14 @@ node!(
             let signed = gx * ex + gy * ey;
             let across = signed.abs();
             let cut = crest_cut(across, -k1, width, CREST_ROUND_CELLS * d);
+            // How steeply a held cut may rise above its neighbours: as steeply as the edge's
+            // own cut does (`crest_cut` rises at most about 1.45 `m`, where the easing ends),
+            // and no more. A held cell on the crest of a faint spur kept almost no cut beside
+            // neighbours the fade had cut ten metres deeper: a fin one cell wide.
+            let held = (1.5 * amount * 0.5 * -k1 * width).max(FADE);
             if cut == 0.0 {
                 let crest = k1 < 0.0 && across < 1e-6;
-                return (0.0, crest, crest);
+                return (0.0, crest, if crest { held } else { FADE });
             }
             // Only a real crest: where the rounded top this point seems to lie below is, the
             // slope across it must have died away. A convex bend in a long flank (the land
@@ -434,22 +452,26 @@ node!(
             let s = signed.signum();
             let (cx, cy) = (px + s * ex * x_px, py + s * ey * x_px);
             let at_crest = (grad_x.sample(cx, cy) * ex + grad_y.sample(cx, cy) * ey).abs();
-            let real = 1.0 - smoothstep(0.2, 0.5, at_crest / across.max(1e-6));
-            // A doubtful crest is not a real cut: the fade below decides it. A real one is
-            // held from the crest line out to where the cut is deepest, a third of the width:
-            // that is the edge. Further out it may be lowered by the fade, because there the
+            // Next to the crest line both slopes die away, and their ratio flipped from cell
+            // to cell: a cell judged doubtful took the fade and sank among held neighbours, a
+            // dotted line along the crest. So the slope left at the crest is weighed against
+            // the slope one rounding width out, at least: within the rounded edge a cell is
+            // real unless the land clearly rises on past it.
+            let scale = across.max(-k1 * CREST_ROUND_CELLS * d).max(1e-6);
+            let is_real = at_crest / scale <= 0.35;
+            // A doubtful crest is not a real cut: the fade below decides it. A real one takes
+            // the whole cut, never a share of it: a held cell kept half its cut where the doubt
+            // came close, and stood as a line of teeth across a flank cut 25 m deep. It is held
+            // from the crest line out to where the cut is deepest, a third of the width: that
+            // is the edge. Further out it fades like any other cell, because there the
             // distance to the crest is the least sure, and a cell held at almost no cut stood
             // as a tooth among neighbours the fade had cut ten metres deeper.
-            let is_real = real >= 0.5;
-            (amount * cut * real, is_real, is_real && x_px * d <= width / 3.0)
+            let rise = if is_real && x_px * d <= width / 3.0 { held } else { FADE };
+            (amount * cut, is_real, rise)
         })
         .collect();
         ctx.cancel.check()?;
-        // Where the rounded top gives way to a straight flank the curvature, and with it the
-        // cut, stops within a cell or two, which left a groove beside every crest. Beyond the
-        // deepest part of the cut it fades out instead, rising at most `FADE` metres per metre.
-        const FADE: f32 = 0.15;
-        let cut = lipschitz_fade(b.w, b.h, &raw, FADE * d);
+        let cut = lipschitz_fade(b.w, b.h, &raw, d);
         let cut = Field::from_data(b.w, b.h, b.extent, cut).expect("same size");
         Ok(vec![height(zip(src, &cut, |v, c| v + c))])
     }
@@ -849,5 +871,28 @@ mod tests {
             let step = (cut(x + 1) - cut(x)).abs();
             assert!(step < 3.0, "cut changes {step} m between {x} and {}", x + 1);
         }
+    }
+
+    /// A line of held cells with almost no cut across a flank cut 12 m deep (the crest of a
+    /// faint spur) is lowered to meet its neighbours, by no more than its rise allows: it no
+    /// longer stands as a fin one cell wide. Cells away from it keep their cut.
+    #[test]
+    fn crest_sharpen_fade_lowers_a_held_line_standing_proud() {
+        let (w, h) = (9u32, 9u32);
+        let mut raw = vec![(-12.0f32, true, 0.15f32); (w * h) as usize];
+        for y in 0..h {
+            raw[(y * w + 4) as usize] = (-0.2, true, 1.0);
+        }
+        let e = lipschitz_fade(w, h, &raw, 5.0);
+        for y in 0..h as usize {
+            let row = &e[y * w as usize..(y + 1) * w as usize];
+            assert!((row[4] - -7.0).abs() < 1e-4, "held line at {}", row[4]);
+            assert_eq!(row[0], -12.0);
+            assert_eq!(row[3], -12.0);
+        }
+        // A held crest among cuts only a little deeper keeps its own cut.
+        let mut raw = vec![(-1.0f32, true, 0.15f32); (w * h) as usize];
+        raw[40] = (0.0, true, 1.0);
+        assert_eq!(lipschitz_fade(w, h, &raw, 5.0)[40], 0.0);
     }
 }
