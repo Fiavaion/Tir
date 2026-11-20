@@ -2,6 +2,8 @@
 
 **How to use:** on the work desktop, tell Claude: "Read 000_switchMA.md and carry on from where we left off." Claude then follows this file top to bottom. Written 20 Nov 2026 on the home Windows PC, in the middle of Phase A of the walkthrough fixes. The older `000_start.md` (1 Nov, the move from the Mac) is out of date; use this file.
 
+> **Update, 20 Nov, work desktop: Phase A is finished** (sections 7 steps 1 to 6 done, gate `ci: 1339 passed, 0 failed, 19 ignored` at `ce6a9d5`). The current state is in `docs/build/STATUS.md`. The next step is Phase B (rivers), on the owner's word only. The rest of this file is the hand-off as written.
+
 ## 1. Where things stand
 
 - **Branch:** `mvp/night-1`, pushed to https://github.com/Fiavaion/Tir (private). Nothing merges to `main` without the owner's approval. Pushing `mvp/night-1` is approved.

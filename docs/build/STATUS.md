@@ -1,12 +1,18 @@
 # Tír status
 
-**Last updated:** 20 Nov 2026. Phase A of the walkthrough fixes is part done and committed as work in progress (`0fb748c` to `71a06c5`); **the full gate has not been run on it**. Work moves to the owner's work desktop: start from [000_switchMA.md](../../000_switchMA.md), which lists what is done, what was tested and the next steps in order.
+**Last updated:** 20 Nov 2026 (work desktop). **Phase A of the walkthrough fixes is done**, gated and pushed (`0fb748c` to the thumbnails commit after `ce6a9d5`). Phase B (rivers) starts only on the owner's word.
 
 ## Where things stand
 
-- **Walkthrough fixes, Phase A (20 Nov, in progress).** The owner walked all 28 Scenes in the app and exported notes and grabs; their answers and the phase order (A lines, rims and navigation; B rivers; C forest maps; D start shapes; E paint) are in `notes/claude-memory/tir-walkthrough-20nov.md`.
+- **Walkthrough fixes, Phase A (20 Nov, done).** The owner walked all 28 Scenes in the app and exported notes and grabs; their answers and the phase order (A lines, rims and navigation; B rivers; C forest maps; D start shapes; E paint) are in `notes/claude-memory/tir-walkthrough-20nov.md`.
   - Done: the 3D view draws no lines; Alt navigation and Alt+L sun; Crags rework; edges at least about 2.5 cells wide in Strata, Delta, Hoodoos and Rivers; Ice Cap edge spikes; Crags out of five Scenes; Monument Buttes and River Gorge re-tuned.
-  - Not finished: Crest Sharpen still leaves dotted one-cell lines along some crests (Icecap: cells over 3 m proud 0.54% to 0.36%, 0.18% with the node bypassed); shadows with teeth in the view are not investigated; 21 Scenes not yet looked at close up; no full gate, no review pass, thumbnails stale.
+  - **Crest Sharpen sawtooth** (`15170a8`): a held crest cell no longer stands proud of its cut neighbours (the fade carries a rise per cell and repeats until nothing changes). Icecap cells over 3 m proud 0.36% to 0.21% (0.18% with the node bypassed), worst 18.8 m to 10.5 m; the other seven Crest Sharpen Scenes the same or better.
+  - **Shadow teeth** (`40a5731`, `ce6a9d5`): the baked shadow steps at least a quarter cell where a ray passes close (it hopped over sharp rims), and the near-eye shadow steps by the cell size. Shadow edges along rims are a smooth fade. The owner's Monument Buttes teeth did not reproduce on the current tree.
+  - `tir snapshot --at x,y --ground` orbits a point (metres from the north-west corner) and draws as Play mode does: close looks without the app.
+  - **Gate:** `pwsh scripts/ci.ps1 -RequireGpu | ce6a9d5 | ci: 1339 passed, 0 failed, 19 ignored` (river_guide included). One verify pass on `60b4f4f..HEAD`; its findings fixed in `ce6a9d5`.
+  - **Open, seen in close looks:** Meteor Crater's inner wall shows faint dashes like ladder rungs; not in the heights, textures or colour field and not from Crater ledges or gullies; likely the view's slope read on the 34° talus just below the 40° wall read. Phase B: Shield Volcano Coast's stream is a grid staircase; Estuary Marsh's creeks are one-cell grooves; Table Mountain's river bank is ragged; Caldera's walls show fine vertical striping. Hoodoo Badlands still blocky.
+  - **Question for the owner:** sand ripples in the view are drawn along six fixed directions (view only, stretched 7×); keep, or follow the wind?
+  - For the owner's second pass: 4K renders of all 28 in `.scratch/phaseA-4k/` (git-ignored, work desktop); the walkthrough page (private) https://claude.ai/artifact/HwjRwf9Zs7oyuffqoA6G2q shows each Scene's Phase A changes and the 20 Nov verdict, and saves the new pass to its `pass2` collection (the 20 Nov notes stay in `scenes`).
   - The question form the owner answered: [questions/2026-11-20-walkthrough.html](questions/2026-11-20-walkthrough.html).
 
 - **Branch:** `mvp/night-1` is pushed. Nothing is on `main`; merging needs the owner's approval.

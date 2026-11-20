@@ -27,4 +27,5 @@ On 20 Nov 2026 the owner stopped the automated render-and-grade loop ("we're goi
 - Check Scenes close up (a low, near camera or wall crops at full size), not only from the saved view. See [[tir-look-round-renders]].
 - Judge the bare heights too: a hillshade of the built height map and a count of cells standing proud of both neighbours find faults the coloured view hides.
 - Fix one-cell faults in the node that makes them, by making the edge at least about 2.5 cells wide; do not blur the output.
+- Close looks without the app: `tir snapshot <scene> --at x,y --distance 0.05 --ground` orbits a point (metres from the north-west corner) and draws as Play mode does. Phase A finished 20 Nov (gate at `ce6a9d5`); Phase B waits for the owner.
 - Related: [[tir-owner-review-12nov]], [[tir-water-invariants]] (rivers phase), [[tir-dune-scenes-removed]].
