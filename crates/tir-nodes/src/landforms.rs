@@ -459,6 +459,29 @@ const PATCH_SCALE: f32 = 9.0;
 /// between joint cracks ([`HoodooCfg::jointed`]).
 const HOODOO_LAYOUTS: [&str; 2] = ["rows", "cracks"];
 
+/// Half-width, in cells, over which a jointed column's top eases from one hard bed to the next.
+const BED_EASE_CELLS: f32 = 1.25;
+
+/// The mean of `floor` over `q ± a`: `floor(q)` away from a whole number, a straight ramp
+/// across one (`a` 0 or not finite: `floor(q)`).
+fn box_floor(q: f32, a: f32) -> f32 {
+    if !(a > 0.0 && a.is_finite() && q.is_finite()) {
+        return q.floor();
+    }
+    // Over a span of many whole numbers the mean is half a step below the middle.
+    if a > 32.0 {
+        return q - 0.5;
+    }
+    let (lo, hi) = (q - a, q + a);
+    let mut s = lo.floor();
+    let mut m = s + 1.0;
+    while m <= hi {
+        s += (hi - m) / (hi - lo);
+        m += 1.0;
+    }
+    s
+}
+
 /// The settings that shape every pillar.
 struct HoodooCfg {
     /// Unit vector along the fins, and across them.
@@ -578,7 +601,12 @@ impl HoodooCfg {
     /// is held at the top of the hard bed nearest under the ground, so its cap is flat, with a
     /// sheer edge the caprock's thickness deep; below, the soft shaft flares (Taper) down to
     /// the slot's floor. A heightfield cannot overhang, so a cap is never wider than its shaft.
-    fn jointed(&self, u: f32, v: f32, here: f32) -> (f32, f32) {
+    ///
+    /// `rise` is how much the ground rises over one cell here: the hard bed a column's top is
+    /// held at changes over about two and a half cells across the line where the ground
+    /// crosses a bed's top (see [`box_floor`]), so that step is a smooth line at any angle to
+    /// the grid instead of a staircase of one-cell cliffs.
+    fn jointed(&self, u: f32, v: f32, here: f32, rise: f32) -> (f32, f32) {
         let (fin, ea) = self.strip(v, self.sv, 21);
         let wa = self.sv * (0.14 + 0.16 * rnd(fin, 1, self.seed, 22));
         // The cross joints run a little oblique to the fins.
@@ -598,7 +626,8 @@ impl HoodooCfg {
         let bed = (0.5 * self.depth).max(0.5);
         let jit = 0.35 * gradient(u / (8.0 * self.su), v / (8.0 * self.su), self.seed ^ 0xbed5);
         let short = self.depth * 0.4 * rnd(fin, col, self.seed, 27).powi(2);
-        let top = ((here / bed + jit).floor() - jit) * bed - short;
+        let q = here / bed + jit;
+        let top = (box_floor(q, BED_EASE_CELLS * rise / bed) - jit) * bed - short;
         if inside >= 0.0 {
             let ce = (0.12 * self.su).max(1e-3);
             let cap = (inside / ce).min(1.0);
@@ -816,6 +845,11 @@ node!(
         let e = ctx.extent;
         let (w, h) = (ctx.w, ctx.h);
         let n = (w * h) as usize;
+        let rise = if cracks {
+            crate::geology::rise_per_cell(&land.data, w as usize, h as usize)
+        } else {
+            Vec::new()
+        };
         let res: Vec<(f32, f32, f32)> = (0..n)
             .into_par_iter()
             .map(|i| {
@@ -835,7 +869,7 @@ node!(
                 }
                 let (wu, wv) = cfg.bend(u, v);
                 let (top, cap) = if cracks {
-                    cfg.jointed(u + wu, v + wv, here)
+                    cfg.jointed(u + wu, v + wv, here, rise[i])
                 } else {
                     cfg.carved(u + wu, v + wv, &land)
                 };
@@ -1194,6 +1228,63 @@ mod tests {
             .filter(|(a, b)| (*a - *b).abs() > 1.0)
             .count();
         assert!(moved > 5000, "the seed moved {moved} cells");
+    }
+
+    /// Where the ground crosses a hard bed's top at 27° or 45° to the grid, the jointed
+    /// columns' tops step from one bed to the next along a straight line: the step's half-way
+    /// contour runs within a third of a cell of the true line and no cell along it stands out
+    /// as a tooth. Each cell took its own bed (a floor of its height), so the step was a
+    /// one-cell cliff on a staircase. Joints far apart: no slot in the way.
+    #[test]
+    fn a_column_top_steps_between_beds_along_a_straight_line() {
+        let cfg = HoodooCfg {
+            along: [0.0, 1.0],
+            across: [1.0, 0.0],
+            su: 1.0e5,
+            sv: 1.0e5 * ROW_SPACING,
+            depth: 20.0,
+            cap: 2.0,
+            taper: 0.35,
+            fins: 1.0,
+            seed: 7,
+        };
+        let n = 120u32;
+        let bed = 10.0;
+        // The window sits mid-column, far from any joint, where the jitter is all but constant.
+        let (u0, v0) = (3.3e5, 4.1e5);
+        let jit = 0.35 * gradient(u0 / 8.0e5, v0 / 8.0e5, cfg.seed ^ 0xbed5);
+        for deg in [27.0f32, 45.0] {
+            let nrm = [deg.to_radians().cos(), deg.to_radians().sin()];
+            let o = [60.0f32, 60.0];
+            // Ground rising 0.5 m a cell along `nrm` (a bed every 20 cells); a bed's top crosses
+            // it on the line through o.
+            let rise = 0.5;
+            let ground = |x: f32, y: f32| {
+                (3.0 - jit) * bed + rise * ((x - o[0]) * nrm[0] + (y - o[1]) * nrm[1])
+            };
+            let f = Field::from_fn(n, n, Extent::square(n as f32), |x, y| {
+                let (x, y) = (x as f32, y as f32);
+                cfg.jointed(u0 + x, v0 + y, ground(x, y), rise).0
+            });
+            let near = |d: f32| {
+                (0..n * n).map(|i| (i % n, i / n)).find(|&(x, y)| {
+                    ((x as f32 - o[0]) * nrm[0] + (y as f32 - o[1]) * nrm[1] - d).abs() < 0.5
+                })
+            };
+            // The tops either side of the step, and their half-way height.
+            let (lo, hi) = (near(-8.0).unwrap(), near(8.0).unwrap());
+            let (lo, hi) = (f.get(lo.0, lo.1), f.get(hi.0, hi.1));
+            assert!((hi - lo - bed).abs() < 0.5, "{deg}°: a step of {}", hi - lo);
+            let offs = crate::relief_metrics::edge_offsets(&f, 0.5 * (lo + hi), o, nrm, 4.0);
+            assert!(offs.len() > 40, "{deg}°: only {} crossings", offs.len());
+            let worst = offs.iter().fold(0.0f32, |m, d| m.max(d.abs()));
+            assert!(worst < 1.0 / 3.0, "{deg}°: the step wanders {worst} cells");
+            let tooth = crate::relief_metrics::edge_tooth(&f, o, nrm, 3.0);
+            assert!(
+                tooth < 0.2 * bed,
+                "{deg}°: teeth {tooth} m high on the step"
+            );
+        }
     }
 
     #[test]

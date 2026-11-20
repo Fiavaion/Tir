@@ -1640,6 +1640,12 @@ fn rivers_on_courses(
             let t = d / hw;
             height[c] = height[c].min(bed + dp * t * t);
             rmask[c] = 1.0;
+            // A channel cut through a rim is part of the cut. Left out, the cut's mask dipped
+            // where it was blurred (below) at the channel's edge, and the cells there kept part
+            // of the uncut ground: teeth standing proud along both banks.
+            if profile.lowered[c] > 0.25 && profile.ground[c] > lv + 0.3 {
+                gorge[c] = 1.0;
+            }
         } else {
             // Bank roughness: the valley floor's width and the banks' steepness wander along
             // the river (noise in world coordinates), so the line where the bank meets the
@@ -3242,6 +3248,86 @@ mod sea_and_wall_tests {
         // The channels keep their beds.
         assert_eq!(height[2], 585.0);
         assert_eq!(height[14], 995.0);
+    }
+
+    /// A river leaving a deep hollow through a cut in its rim, its trough at 27° or 45° to the
+    /// grid. The cut's walls rise from the banks: no carved cell beside the channel stands
+    /// above the next cell landward of it, and the bank's edge is a smooth line. The cell at
+    /// the channel's edge was in neither the channel nor the cut, so it kept part of the
+    /// uncut ground (hundreds of metres up) and was only cut back to a 75° cliff over the
+    /// water: a row of teeth standing proud along both banks.
+    #[test]
+    fn banks_cut_through_a_rim_at_any_angle_rise_from_the_water_without_teeth() {
+        let n = 128usize;
+        for deg in [27.0f32, 45.0] {
+            let (s, c) = deg.to_radians().sin_cos();
+            let src = Field::from_fn(n as u32, n as u32, Extent::square(1280.0), |x, y| {
+                let (dx, dy) = (x as f32 - 64.0, y as f32 - 64.0);
+                let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
+                let r = (dx * dx + dy * dy).sqrt();
+                u * 0.5 + v.abs() * 6.0 + 100.0 - 200.0 * (1.0 - r / 30.0).max(0.0)
+            });
+            let r = rivers(
+                &src,
+                3.0e4,
+                40.0,
+                40.0 * 2.0,
+                4.0,
+                0.3,
+                0.85,
+                30.0,
+                0.0,
+                1,
+                None,
+            );
+            let deepest = (0..n * n)
+                .map(|i| src.data[i] - r.height.data[i])
+                .fold(0.0f32, f32::max);
+            assert!(deepest > 80.0, "{deg}°: the rim is cut, {deepest:.0} m");
+            // Distance (cells) from the channel; a carved cell beside it may stand no higher
+            // than any neighbour farther from the channel.
+            let channel: Vec<bool> = r.channel.clone();
+            let dist = crate::geology::distance_to(&channel, n, n);
+            let mut worst = (0.0f32, 0usize);
+            for i in 0..n * n {
+                let (x, y) = ((i % n) as i64, (i / n) as i64);
+                // Only the cut through the rim (carved deep), downstream of the hollow and its
+                // lake, clear of the map's border (where the cut runs off it).
+                let (dx, dy) = (x as f32 - 64.0, y as f32 - 64.0);
+                let outlet = dx * c + dy * s < 0.0 && dx.hypot(dy) > 34.0;
+                let inner = (6..n as i64 - 6).contains(&x) && (6..n as i64 - 6).contains(&y);
+                if !outlet
+                    || !inner
+                    || channel[i]
+                    || dist[i] > 4.0
+                    || r.height.data[i] >= src.data[i] - 20.0
+                {
+                    continue;
+                }
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx >= n as i64 || ny >= n as i64 {
+                        continue;
+                    }
+                    let j = ny as usize * n + nx as usize;
+                    if dist[j] >= dist[i] + 0.5 {
+                        let up = r.height.data[i] - r.height.data[j];
+                        if up > worst.0 {
+                            worst = (up, i);
+                        }
+                    }
+                }
+            }
+            assert!(
+                // The river falls along its course, so a cell may stand a little above a
+                // neighbour downstream of it.
+                worst.0 < 1.0,
+                "{deg}°: a bank cell at {},{} stands {:.1} m above the land behind it",
+                worst.1 % n,
+                worst.1 / n,
+                worst.0
+            );
+        }
     }
 
     #[test]

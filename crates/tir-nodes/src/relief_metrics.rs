@@ -83,6 +83,81 @@ pub fn aniso(f: &Field, sigma_m: f32) -> f32 {
     ((c * c + s * s).sqrt() / tot.max(1e-30)) as f32
 }
 
+/// The field at (x, y) in cell coordinates, bilinear between the four cells around it.
+fn bilinear(f: &Field, x: f32, y: f32) -> f32 {
+    let (x, y) = (
+        x.clamp(0.0, (f.w - 1) as f32),
+        y.clamp(0.0, (f.h - 1) as f32),
+    );
+    let (x0, y0) = (x.floor() as u32, y.floor() as u32);
+    let (x1, y1) = ((x0 + 1).min(f.w - 1), (y0 + 1).min(f.h - 1));
+    let (tx, ty) = (x - x0 as f32, y - y0 as f32);
+    let top = f.get(x0, y0) + (f.get(x1, y0) - f.get(x0, y0)) * tx;
+    let bot = f.get(x0, y1) + (f.get(x1, y1) - f.get(x0, y1)) * tx;
+    top + (bot - top) * ty
+}
+
+/// How far the `level` contour of `f` lies from the straight line through `o` (cell
+/// coordinates) with unit normal `n`, in cells along `n`. Per row (or per column, whichever
+/// runs closer to `n`), the crossing is placed to a fraction of a cell by linear interpolation
+/// and the one nearest the line within `search` cells is taken; rows with no crossing there, or
+/// whose search would leave the grid, are skipped.
+pub fn edge_offsets(f: &Field, level: f32, o: [f32; 2], n: [f32; 2], search: f32) -> Vec<f32> {
+    let along_x = n[0].abs() >= n[1].abs();
+    let (len, lines) = if along_x { (f.w, f.h) } else { (f.h, f.w) };
+    let at = |s: u32, l: u32| if along_x { f.get(s, l) } else { f.get(l, s) };
+    // Coordinates (along the scan, across it) of o and n.
+    let (o_s, o_l, n_s, n_l) = if along_x {
+        (o[0], o[1], n[0], n[1])
+    } else {
+        (o[1], o[0], n[1], n[0])
+    };
+    let mut out = Vec::new();
+    for l in 0..lines {
+        let ideal = o_s - (l as f32 - o_l) * n_l / n_s;
+        let (lo, hi) = ((ideal - search).floor(), (ideal + search).ceil());
+        if lo < 0.0 || hi > (len - 1) as f32 {
+            continue;
+        }
+        let mut best: Option<f32> = None;
+        for s in lo as u32..hi as u32 {
+            let (a, b) = (at(s, l), at(s + 1, l));
+            if a == b || (a - level) * (b - level) > 0.0 {
+                continue;
+            }
+            let c = s as f32 + (level - a) / (b - a);
+            let d = (c - o_s) * n_s + (l as f32 - o_l) * n_l;
+            if best.is_none_or(|e| d.abs() < e.abs()) {
+                best = Some(d);
+            }
+        }
+        out.extend(best);
+    }
+    out
+}
+
+/// The most any cell within `band` cells of the straight line through `o` with unit normal `n`
+/// stands above both of its neighbours one cell along the line either way (sampled
+/// bilinearly): the height of the single-cell teeth of an edge that stair-steps across the
+/// grid. Bilinear sampling itself rounds a smooth edge's profile by a little of its step.
+pub fn edge_tooth(f: &Field, o: [f32; 2], n: [f32; 2], band: f32) -> f32 {
+    let t = [-n[1], n[0]];
+    let mut tooth = 0.0f32;
+    for y in 1..f.h - 1 {
+        for x in 1..f.w - 1 {
+            let (px, py) = (x as f32, y as f32);
+            if ((px - o[0]) * n[0] + (py - o[1]) * n[1]).abs() > band {
+                continue;
+            }
+            let c = f.get(x, y);
+            let a = bilinear(f, px + t[0], py + t[1]);
+            let b = bilinear(f, px - t[0], py - t[1]);
+            tooth = tooth.max(c - a.max(b));
+        }
+    }
+    tooth
+}
+
 /// Percent of cells steeper than 10° whose curvature is under 5e-4 /m: flat facets, measured
 /// after a one-cell blur as the audit does.
 pub fn planar_pct(f: &Field) -> f32 {

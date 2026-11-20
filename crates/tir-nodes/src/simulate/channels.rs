@@ -453,6 +453,16 @@ const FRONT_LOBES: f32 = 0.12;
 /// open between the mouths.
 const FRONT_NARROW: f32 = 0.5;
 
+/// How much of a Delta channel's cut a cell takes, `de` m from the channel's centre line where
+/// its bank is `hw` m out, on cells `mpp` m across: 1 in the channel, 0 on the plain, eased
+/// over about two cells across the bank's true line, so a channel running at any angle to the
+/// grid has a smooth edge, not a staircase of one-cell drops. A channel only a few cells wide
+/// is eased over less, so it keeps its full depth.
+fn bank_cut(de: f32, hw: f32, mpp: f32) -> f32 {
+    let ease = mpp.min(0.5 * hw);
+    1.0 - smoothstep(hw - ease, hw + ease, de)
+}
+
 pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
     let (w, hh) = (src.w as usize, src.h as usize);
     let n = w * hh;
@@ -751,8 +761,9 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         // Banks are ragged, not smooth curves.
         let rag = BANK_RAGGED * hw * 2.0 * fbm(p.seed, 1000, q, (0.8 * wd).max(3.0 * mpp));
         let de = d + rag;
-        if de < hw {
-            let f = (de / hw).max(0.0);
+        if de < hw + mpp {
+            let cut = bank_cut(de, hw, mpp);
+            let f = (de / hw).clamp(0.0, 1.0);
             let deep = (p.depth * (wd / p.width).sqrt()).max(0.8);
             // A flat-floored channel with steep banks, so it reads as water bank to bank.
             let bed = sea - deep * (1.0 - f * f * f * f) - 0.3;
@@ -780,8 +791,9 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
             if bar > 0.12 {
                 z = (sea - 0.1 + 3.0 * (bar - 0.12)).min(sea + ISLE_M);
             }
-            height[c] = height[c].min(z);
-            if z < sea {
+            let h = height[c];
+            height[c] = h + (h.min(z) - h) * cut;
+            if de < hw && z < sea {
                 chan[c] = 1.0 - f * f;
             }
         }
@@ -944,6 +956,38 @@ mod tests {
             top: 2.5,
             seed: 2,
         }
+    }
+
+    /// A Delta channel's bank crossing the grid at 27° or 45°, cut from a plain 6 m above its
+    /// bed as the node cuts it: the bank's half-height contour runs within a third of a cell of
+    /// the true bank line, and no cell along it stands out as a tooth. Cut by whether each
+    /// cell's centre fell inside, the bank was a 6 m drop in one cell on a staircase.
+    #[test]
+    fn a_delta_bank_at_any_angle_to_the_grid_is_a_straight_line() {
+        let (n, mpp) = (120u32, 4.0f32);
+        let extent = Extent::square(n as f32 * mpp);
+        let (plain, bed, hw) = (9.0f32, 3.0f32, 40.0f32);
+        for deg in [27.0f32, 45.0] {
+            let nrm = [deg.to_radians().cos(), deg.to_radians().sin()];
+            // The channel's centre line through (30, 30) cells; its bank `hw` m out along `nrm`.
+            let o = [30.0f32, 30.0];
+            let f = Field::from_fn(n, n, extent, |x, y| {
+                let de = ((x as f32 - o[0]) * nrm[0] + (y as f32 - o[1]) * nrm[1]).abs() * mpp;
+                plain + (plain.min(bed) - plain) * bank_cut(de, hw, mpp)
+            });
+            let bank = [o[0] + hw / mpp * nrm[0], o[1] + hw / mpp * nrm[1]];
+            let offs = crate::relief_metrics::edge_offsets(&f, 0.5 * (plain + bed), bank, nrm, 4.0);
+            assert!(offs.len() > 40, "{deg}°: only {} crossings", offs.len());
+            let worst = offs.iter().fold(0.0f32, |m, d| m.max(d.abs()));
+            assert!(worst < 1.0 / 3.0, "{deg}°: the bank wanders {worst} cells");
+            let tooth = crate::relief_metrics::edge_tooth(&f, bank, nrm, 3.0);
+            assert!(
+                tooth < 0.2 * (plain - bed),
+                "{deg}°: teeth {tooth} m high on the bank"
+            );
+        }
+        // A channel two cells wide still reaches its full depth on its centre line.
+        assert_eq!(bank_cut(0.0, mpp, mpp), 1.0);
     }
 
     /// Channels crossing a circle of `r` metres about the apex.

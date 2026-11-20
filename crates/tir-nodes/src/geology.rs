@@ -54,13 +54,76 @@ fn alternating_at(v: f32, soft: f32, hard: f32, variation: f32, seed: u32) -> (i
     let period = soft + hard;
     let k = (v / period).floor();
     let ki = k as i64;
-    let r = hash01(
-        seed.wrapping_mul(31)
-            .wrapping_add((ki as u32).wrapping_mul(7919)),
-    );
-    let hk = (hard * (1.0 + (r * 2.0 - 1.0) * variation)).clamp(0.15 * hard, period - 0.15 * soft);
+    let hk = hard_bed_thickness(ki, soft, hard, variation, seed);
     let hard_here = v - k * period >= period - hk;
     (2 * ki + hard_here as i64, hard_here)
+}
+
+/// Thickness of the hard bed of pair `k` in the alternating pattern.
+fn hard_bed_thickness(k: i64, soft: f32, hard: f32, variation: f32, seed: u32) -> f32 {
+    let period = soft + hard;
+    let r = hash01(
+        seed.wrapping_mul(31)
+            .wrapping_add((k as u32).wrapping_mul(7919)),
+    );
+    (hard * (1.0 + (r * 2.0 - 1.0) * variation)).clamp(0.15 * hard, period - 0.15 * soft)
+}
+
+/// Half-width, in cells, of the filter a bed boundary is eased over (see [`tent_cdf`]): the
+/// hardness changes over about 2.5 cells across the boundary, so a bed edge running at any
+/// angle to the grid is a smooth line at its true position, not a staircase of whole cells.
+const BED_FILTER_CELLS: f32 = 1.25;
+
+/// Most bed periods (or layer thicknesses) the filter reaches either side: past this, on a
+/// face so steep many beds pass through one cell, the share is already their mean.
+const MAX_FILTER_SPAN: f32 = 64.0;
+
+/// The share of a tent filter centred on `v` and reaching `r` either side that lies below `x`.
+fn tent_cdf(x: f32, v: f32, r: f32) -> f32 {
+    let t = ((x - v) / r).clamp(-1.0, 1.0);
+    if t < 0.0 {
+        0.5 * (1.0 + t) * (1.0 + t)
+    } else {
+        1.0 - 0.5 * (1.0 - t) * (1.0 - t)
+    }
+}
+
+/// The share of the tent over `v ± r` that lies in hard beds of the alternating pattern
+/// (`r` 0 or not finite: whether `v` itself is in a hard bed).
+fn alternating_hard_share(v: f32, r: f32, soft: f32, hard: f32, variation: f32, seed: u32) -> f32 {
+    if !(r > 0.0 && r.is_finite() && v.is_finite()) {
+        return alternating_at(v, soft, hard, variation, seed).1 as u8 as f32;
+    }
+    let period = soft + hard;
+    let r = r.min(MAX_FILTER_SPAN * period);
+    let k0 = ((v - r) / period).floor() as i64;
+    let k1 = ((v + r) / period).floor() as i64;
+    (k0..=k1)
+        .map(|k| {
+            let top = (k + 1) as f32 * period;
+            let hk = hard_bed_thickness(k, soft, hard, variation, seed);
+            tent_cdf(top, v, r) - tent_cdf(top - hk, v, r)
+        })
+        .sum::<f32>()
+        .clamp(0.0, 1.0)
+}
+
+/// The rise of `v` over one cell at every cell: the steeper step to a neighbour along x and
+/// along y, combined (one-sided, so a crest or a trough still has its footprint).
+pub(crate) fn rise_per_cell(v: &[f32], w: usize, h: usize) -> Vec<f32> {
+    (0..w * h)
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let c = v[i];
+            let step = |j: usize| (v[j] - c).abs();
+            let l = if x > 0 { step(i - 1) } else { 0.0 };
+            let r = if x + 1 < w { step(i + 1) } else { 0.0 };
+            let u = if y > 0 { step(i - w) } else { 0.0 };
+            let d = if y + 1 < h { step(i + w) } else { 0.0 };
+            l.max(r).hypot(u.max(d))
+        })
+        .collect()
 }
 
 /// The bearing the layers dip towards, clockwise from north (−y, the top of the map). Projects
@@ -209,7 +272,9 @@ node!(
         let (w, h) = (src.w, src.h);
         let mut hard = Field::new(w, h, ext);
         let mut layer = Field::new(w, h, ext);
-        let data: Vec<(f32, f32)> = (0..w * h)
+        // Each cell's height in the pile of layers.
+        let vs: Vec<f32> = (0..w * h)
+            .into_par_iter()
             .map(|i| {
                 let (x, y) = (i % w, i / w);
                 let pw = ext.world_at(x, y, w, h);
@@ -218,17 +283,46 @@ node!(
                 } else {
                     0.0
                 };
-                let v = src.get(x, y) + tilt * ((pw[0] - cx) * dx + (pw[1] - cy) * dy) + wob;
-                let shown = exposure.as_ref().map_or(1.0, |m| m.data[i as usize].clamp(0.0, 1.0));
+                src.get(x, y) + tilt * ((pw[0] - cx) * dx + (pw[1] - cy) * dy) + wob
+            })
+            .collect();
+        // A cell covers the pile from about `v − rise` to `v + rise`: its hardness is the mean
+        // over that span, so a bed's edge eases across the grid at its true place.
+        let rise = rise_per_cell(&vs, w as usize, h as usize);
+        // Most layers middling; a few very hard (caprock) and a few very soft.
+        let random_bias = |li: u32| {
+            let r = hash01(seed.wrapping_mul(977).wrapping_add(li.wrapping_mul(2654435761)));
+            let bias = (r - 0.5) * 2.0;
+            bias.signum() * bias.abs().powf(0.6)
+        };
+        let random_filtered = |v: f32, r: f32| -> f32 {
+            if !(r > 0.0 && r.is_finite() && v.is_finite()) {
+                return random_bias(layer_at(v) as u32);
+            }
+            let r = r.min(MAX_FILTER_SPAN * thickness);
+            let mut i = layer_at(v - r);
+            let mut sum = 0.0;
+            loop {
+                let lo = if i == 0 { f32::NEG_INFINITY } else { b[i] };
+                let hi = b.get(i + 1).copied().unwrap_or(f32::INFINITY);
+                sum += random_bias(i as u32) * (tent_cdf(hi, v, r) - tent_cdf(lo, v, r));
+                if hi >= v + r || i + 1 >= b.len() {
+                    break sum;
+                }
+                i += 1;
+            }
+        };
+        let data: Vec<(f32, f32)> = (0..(w * h) as usize)
+            .into_par_iter()
+            .map(|i| {
+                let (v, r) = (vs[i], BED_FILTER_CELLS * rise[i]);
+                let shown = exposure.as_ref().map_or(1.0, |m| m.data[i].clamp(0.0, 1.0));
                 let (li, bias) = if alternate {
-                    let (k, hard_bed) = alternating_at(v, thickness, hard_t, variation, seed);
-                    (k as u32, if hard_bed { 1.0f32 } else { -1.0 })
+                    let (k, _) = alternating_at(v, thickness, hard_t, variation, seed);
+                    let share = alternating_hard_share(v, r, thickness, hard_t, variation, seed);
+                    (k as u32, 2.0 * share - 1.0)
                 } else {
-                    let li = layer_at(v) as u32;
-                    let r = hash01(seed.wrapping_mul(977).wrapping_add(li.wrapping_mul(2654435761)));
-                    // Most layers middling; a few very hard (caprock) and a few very soft.
-                    let bias = (r - 0.5) * 2.0;
-                    (li, bias.signum() * bias.abs().powf(0.6))
+                    (layer_at(v) as u32, random_filtered(v, r))
                 };
                 let hv = 0.5 + 0.5 * bias * contrast * shown;
                 (hv.clamp(0.0, 1.0), hash01(li.wrapping_mul(7).wrapping_add(seed)))
@@ -658,12 +752,71 @@ mod tests {
         let out = Strata.cook(&ctx, &[Some(height(ramp)), None], &p).unwrap();
         let k = out[0].field().unwrap();
         let row: Vec<f32> = (0..64).map(|x| k.get(x, 0)).collect();
-        assert!(row.iter().all(|&v| v == 0.0 || v == 1.0), "{row:?}");
-        let hard_cells = row.iter().filter(|&&v| v == 1.0).count();
+        // Soft between the beds, the two-cell beds hard, eased only across a boundary.
+        assert!(row.iter().all(|v| (0.0..=1.0).contains(v)), "{row:?}");
+        assert!(row.iter().filter(|&&v| v == 0.0).count() >= 16, "{row:?}");
+        assert!(row.iter().fold(0.0f32, |m, &v| m.max(v)) > 0.9, "{row:?}");
+        let hard_cells: f32 = row.iter().sum();
         // 320 m of ramp: a quarter of it in hard beds.
-        assert!((12..=20).contains(&hard_cells), "{hard_cells} hard cells");
-        let switches = row.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(
+            (12.0..=20.0).contains(&hard_cells),
+            "{hard_cells} hard cells"
+        );
+        let switches = row
+            .windows(2)
+            .filter(|w| (w[0] >= 0.25) != (w[1] >= 0.25))
+            .count();
         assert!(switches >= 14, "only {switches} bed boundaries");
+    }
+
+    /// A bed's edge is band-limited to the grid: where beds cross the grid at 27° or 45°, the
+    /// hardness's half-way contour runs within a third of a cell of the true boundary, and no
+    /// cell along it stands out as a tooth. Per-cell hardness put it on whole cells: a
+    /// staircase whose steps hard-rock steepening turned into a row of teeth along every
+    /// cliff band.
+    #[test]
+    fn a_bed_edge_at_any_angle_to_the_grid_is_a_straight_line() {
+        let n = 160u32;
+        let cancel = tir_core::CancelToken::new();
+        let extent = tir_core::Extent::square(n as f32 - 1.0);
+        let ctx = CookCtx {
+            w: n,
+            h: n,
+            extent,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut p = Strata.schema().default_params();
+        p.insert("pattern".into(), ParamValue::Enum("alternating".into()));
+        for (k, v) in [
+            ("thickness", 30.0),
+            ("hard_thickness", 10.0),
+            ("variation", 0.0),
+            ("roughness", 0.0),
+            ("contrast", 1.0),
+        ] {
+            p.insert(k.into(), ParamValue::Float(v));
+        }
+        for deg in [27.0f32, 45.0] {
+            // Ground rising 0.4 m per cell along `nrm`; the soft-to-hard boundary at 30 m.
+            let nrm = [deg.to_radians().cos(), deg.to_radians().sin()];
+            let o = [40.0f32, 40.0];
+            let ground = Field::from_fn(n, n, extent, |x, y| {
+                30.0 + 0.4 * ((x as f32 - o[0]) * nrm[0] + (y as f32 - o[1]) * nrm[1])
+            });
+            let out = Strata
+                .cook(&ctx, &[Some(height(ground)), None], &p)
+                .unwrap();
+            let k = out[0].field().unwrap();
+            let offs = crate::relief_metrics::edge_offsets(k, 0.5, o, nrm, 6.0);
+            assert!(offs.len() > 60, "{deg}°: only {} crossings", offs.len());
+            let worst = offs.iter().fold(0.0f32, |m, d| m.max(d.abs()));
+            assert!(worst < 1.0 / 3.0, "{deg}°: the edge wanders {worst} cells");
+            // Of the bed's full step (0 to 1); a staircase stands out by up to half of it.
+            let tooth = crate::relief_metrics::edge_tooth(k, o, nrm, 4.0);
+            assert!(tooth < 0.2, "{deg}°: teeth {tooth} high along the edge");
+        }
     }
 
     /// Alternating beds on a gentle ramp, tilted 8°; `set` on top of that.
@@ -707,14 +860,26 @@ mod tests {
             ext.origin_m[0] + ext.size_m[0] * 0.5,
             ext.origin_m[1] + ext.size_m[1] * 0.5,
         );
-        (0..ramp.w * ramp.h)
+        let vs: Vec<f32> = (0..ramp.w * ramp.h)
             .map(|i| {
                 let (x, y) = (i % ramp.w, i / ramp.w);
                 let pw = ext.world_at(x, y, ramp.w, ramp.h);
-                let v = ramp.get(x, y) + tilt * ((pw[0] - cx) * dx + (pw[1] - cy) * dy) + 0.0;
-                let hard_bed = alternating_at(v, soft, hard, 0.0, p_seed(&p, "seed")).1;
-                let bias = if hard_bed { 1.0f32 } else { -1.0 };
-                (0.5 + 0.5 * bias * contrast * 1.0).clamp(0.0, 1.0)
+                ramp.get(x, y) + tilt * ((pw[0] - cx) * dx + (pw[1] - cy) * dy) + 0.0
+            })
+            .collect();
+        let rise = rise_per_cell(&vs, ramp.w as usize, ramp.h as usize);
+        vs.iter()
+            .zip(&rise)
+            .map(|(&v, &r)| {
+                let share = alternating_hard_share(
+                    v,
+                    BED_FILTER_CELLS * r,
+                    soft,
+                    hard,
+                    0.0,
+                    p_seed(&p, "seed"),
+                );
+                (0.5 + 0.5 * (2.0 * share - 1.0) * contrast * 1.0).clamp(0.0, 1.0)
             })
             .collect()
     }
