@@ -341,6 +341,7 @@ mod tests {
             // Crags carve only steep ground; the test slope is gentle, so let them carve it.
             if schema.type_id == "crags" {
                 params.insert("min_slope".into(), ParamValue::Float(5.0));
+                params.insert("rock_slope".into(), ParamValue::Float(5.0));
             }
             // Fine Relief's gullies are finer than the test grid's 40 m cells, so give it
             // rubble on that grid.
