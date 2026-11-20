@@ -257,7 +257,11 @@ node!(
 /// slope of `m`, so the top becomes an edge, and fades out with zero slope at `x = w`, so the
 /// flank below has no step. The crest line itself, straight flanks and hollows are left alone:
 /// summits keep their height and nothing rises.
-fn crest_cut(s: f32, k: f32, w: f32) -> f32 {
+///
+/// Within `round` metres of the crest line the cut is eased in (by `1 − exp(−(x/round)²)`), so
+/// the edge is as wide as the grid can hold. Cut right up to the line, the crest was a blade
+/// one cell wide, which broke into teeth wherever it ran across the grid.
+fn crest_cut(s: f32, k: f32, w: f32, round: f32) -> f32 {
     if k <= 0.0 {
         return 0.0;
     }
@@ -266,18 +270,28 @@ fn crest_cut(s: f32, k: f32, w: f32) -> f32 {
         return 0.0;
     }
     let u = 1.0 - x / w;
-    -0.5 * k * w * x * u * u
+    let edge = if round > 0.0 {
+        1.0 - (-(x / round).powi(2)).exp()
+    } else {
+        1.0
+    };
+    -0.5 * k * w * x * edge * u * u
 }
 
-/// The cuts `raw` (zero or negative) kept as they are on the cells marked `true`, and spread
-/// over the rest so that the cut never changes by more than `step` metres a cell (√2 `step` on
-/// a diagonal): the lowest of each fixed cut plus `step` per cell of distance, never above
-/// zero. Two chamfer sweeps, so the result is exact for that metric and deterministic.
-fn lipschitz_fade(w: u32, h: u32, raw: &[(f32, bool)], step: f32) -> Vec<f32> {
+/// Crest Sharpen rounds its edges over this many cells either side of the crest line.
+const CREST_ROUND_CELLS: f32 = 2.5;
+
+/// The cuts `raw` (zero or negative; with whether each is a real cut, and whether it is held)
+/// made into one surface with no step in it. A held cut stays as it is. Every other cell takes
+/// the lowest of what its neighbours have plus `step` metres per cell of distance (√2 `step` on
+/// a diagonal), and never more than its own cut if that is real, or zero if not: so the cut
+/// fades out beyond the held cells, and a cut that is not held can never stand above deeper
+/// cuts beside it. Two chamfer sweeps: exact for that metric and deterministic.
+fn lipschitz_fade(w: u32, h: u32, raw: &[(f32, bool, bool)], step: f32) -> Vec<f32> {
     let (w, h) = (w as usize, h as usize);
     let mut e: Vec<f32> = raw
         .iter()
-        .map(|&(c, fixed)| if fixed { c.min(0.0) } else { 0.0 })
+        .map(|&(c, real, _)| if real { c.min(0.0) } else { 0.0 })
         .collect();
     let diag = step * std::f32::consts::SQRT_2;
     let back = [
@@ -289,7 +303,7 @@ fn lipschitz_fade(w: u32, h: u32, raw: &[(f32, bool)], step: f32) -> Vec<f32> {
     for pass in 0..2 {
         for k in 0..w * h {
             let i = if pass == 0 { k } else { w * h - 1 - k };
-            if raw[i].1 {
+            if raw[i].2 {
                 continue;
             }
             let (x, y) = ((i % w) as i64, (i / w) as i64);
@@ -376,8 +390,9 @@ node!(
             let (x, y) = (x as i64, y as i64);
             (at(x, y + 1) - at(x, y - 1)) / (2.0 * d)
         });
-        // The cut, and whether each cell lies on a rounded top within reach of its crest.
-        let raw: Vec<(f32, bool)> = (0..(b.w * b.h) as usize)
+        // The cut, whether each cell lies on a rounded top within reach of its crest, and
+        // whether its cut is held (see below).
+        let raw: Vec<(f32, bool, bool)> = (0..(b.w * b.h) as usize)
             .into_par_iter()
             .map(|i| {
             let (x, y) = ((i % b.w as usize) as u32, (i / b.w as usize) as u32);
@@ -406,9 +421,10 @@ node!(
             let (ex, ey) = (ex / n, ey / n);
             let signed = gx * ex + gy * ey;
             let across = signed.abs();
-            let cut = crest_cut(across, -k1, width);
+            let cut = crest_cut(across, -k1, width, CREST_ROUND_CELLS * d);
             if cut == 0.0 {
-                return (0.0, k1 < 0.0 && across < 1e-6);
+                let crest = k1 < 0.0 && across < 1e-6;
+                return (0.0, crest, crest);
             }
             // Only a real crest: where the rounded top this point seems to lie below is, the
             // slope across it must have died away. A convex bend in a long flank (the land
@@ -419,14 +435,19 @@ node!(
             let (cx, cy) = (px + s * ex * x_px, py + s * ey * x_px);
             let at_crest = (grad_x.sample(cx, cy) * ex + grad_y.sample(cx, cy) * ey).abs();
             let real = 1.0 - smoothstep(0.2, 0.5, at_crest / across.max(1e-6));
-            // A doubtful crest is not held at its own cut: the fade below decides it.
-            (amount * cut * real, real >= 0.5)
+            // A doubtful crest is not a real cut: the fade below decides it. A real one is
+            // held from the crest line out to where the cut is deepest, a third of the width:
+            // that is the edge. Further out it may be lowered by the fade, because there the
+            // distance to the crest is the least sure, and a cell held at almost no cut stood
+            // as a tooth among neighbours the fade had cut ten metres deeper.
+            let is_real = real >= 0.5;
+            (amount * cut * real, is_real, is_real && x_px * d <= width / 3.0)
         })
         .collect();
         ctx.cancel.check()?;
         // Where the rounded top gives way to a straight flank the curvature, and with it the
         // cut, stops within a cell or two, which left a groove beside every crest. Beyond the
-        // rounded tops the cut fades out instead, rising at most `FADE` metres per metre.
+        // deepest part of the cut it fades out instead, rising at most `FADE` metres per metre.
         const FADE: f32 = 0.15;
         let cut = lipschitz_fade(b.w, b.h, &raw, FADE * d);
         let cut = Field::from_data(b.w, b.h, b.extent, cut).expect("same size");
@@ -735,5 +756,98 @@ mod tests {
         let var =
             |d: &[f32], m: f32| d.iter().map(|v| (v - m).powi(2)).sum::<f32>() / d.len() as f32;
         assert!(var(&f.data, mean2) < var(&src.data, mean) * 0.5);
+    }
+
+    /// A rounded ridge running across the grid at 27° and at 45°: sharpened, its crest is an
+    /// even edge, with no cell standing up as a tooth between its neighbours along the crest.
+    #[test]
+    fn crest_sharpen_leaves_no_teeth_on_a_crest_across_the_grid() {
+        let cancel = CancelToken::new();
+        let n = 129;
+        let e = Extent::square(1290.0); // 10 m cells
+        let ctx = CookCtx {
+            w: n,
+            h: n,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut p = CrestSharpen.schema().default_params();
+        p.insert("width".into(), tir_core::ParamValue::Float(150.0));
+        p.insert("amount".into(), tir_core::ParamValue::Float(1.0));
+        for deg in [27.0f32, 45.0] {
+            // The crest line runs through the centre; `nrm` points across it.
+            let nrm = [-deg.to_radians().sin(), deg.to_radians().cos()];
+            let o = [64.0, 64.0];
+            // A parabolic top 60 m either side of the line over straight 31° flanks.
+            let src = Field::from_fn(n, n, e, |x, y| {
+                let d = ((x as f32 - o[0]) * nrm[0] + (y as f32 - o[1]) * nrm[1]).abs() * 10.0;
+                if d < 60.0 {
+                    300.0 - d * d / 200.0
+                } else {
+                    300.0 - 18.0 - (d - 60.0) * 0.6
+                }
+            });
+            let out = CrestSharpen
+                .cook(&ctx, &[Some(Value::Height(Arc::new(src.clone())))], &p)
+                .unwrap();
+            let sharp = out[0].field().unwrap();
+            // It is sharpened: 30 m off the crest the ground is cut well below the old top.
+            let (sx, sy) = (
+                (o[0] + 3.0 * nrm[0]).round() as u32,
+                (o[1] + 3.0 * nrm[1]).round() as u32,
+            );
+            assert!(
+                sharp.get(sx, sy) < src.get(sx, sy) - 5.0,
+                "{deg}°: shoulder {} vs {}",
+                sharp.get(sx, sy),
+                src.get(sx, sy)
+            );
+            let tooth = crate::relief_metrics::edge_tooth(sharp, o, nrm, 1.0);
+            assert!(tooth < 1.0, "{deg}°: a crest cell stands {tooth} m proud");
+        }
+    }
+
+    /// A ridge whose rounded top is wider than the crest width: the cut dies away down the
+    /// flank without a step. (Cells just inside the width were held at almost no cut beside
+    /// cells the fade had cut ten metres deeper.)
+    #[test]
+    fn crest_sharpen_fades_out_down_a_wide_top_without_a_step() {
+        let cancel = CancelToken::new();
+        let n = 129;
+        let e = Extent::square(1290.0); // 10 m cells
+        let ctx = CookCtx {
+            w: n,
+            h: n,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut p = CrestSharpen.schema().default_params();
+        p.insert("width".into(), tir_core::ParamValue::Float(150.0));
+        p.insert("amount".into(), tir_core::ParamValue::Float(1.0));
+        // A parabolic ridge along y, convex all the way down.
+        let src = Field::from_fn(n, n, e, |x, _| {
+            let d = (x as f32 - 64.0) * 10.0;
+            1000.0 - 0.008 * d * d
+        });
+        let out = CrestSharpen
+            .cook(&ctx, &[Some(Value::Height(Arc::new(src.clone())))], &p)
+            .unwrap();
+        let sharp = out[0].field().unwrap();
+        let cut = |x: u32| sharp.get(x, 64) - src.get(x, 64);
+        assert!(
+            cut(64).abs() < 0.1,
+            "the crest keeps its height: {}",
+            cut(64)
+        );
+        assert!(cut(69) < -15.0, "the shoulder is cut: {}", cut(69));
+        // From the deepest part outwards no cell is cut more than 3 m apart from the next.
+        for x in 70..120 {
+            let step = (cut(x + 1) - cut(x)).abs();
+            assert!(step < 3.0, "cut changes {step} m between {x} and {}", x + 1);
+        }
     }
 }

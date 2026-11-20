@@ -194,13 +194,21 @@ fn crest_sharpen_narrows_a_rounded_ridge_and_keeps_its_top_and_floor() {
     for (a, b) in sharp.data.iter().zip(&src.data) {
         assert!(*a <= b + 1e-3, "nothing rises: {a} > {b}");
     }
-    // The shoulders are cut back: the first step off the crest drops much further.
-    let drop = |f: &tir_core::Field| f.get(16, 16) - f.get(17, 16);
+    // The shoulders are cut back: two cells off the crest the ground drops well further. (The
+    // edge itself is rounded over a couple of cells, so on this coarse 100 m grid the first
+    // cell off the crest is cut less than the second.)
+    let drop = |f: &tir_core::Field, x: u32| f.get(16, 16) - f.get(x, 16);
     assert!(
-        drop(&sharp) > 2.0 * drop(&src),
+        drop(&sharp, 17) > 1.3 * drop(&src, 17),
         "{} vs {}",
-        drop(&sharp),
-        drop(&src)
+        drop(&sharp, 17),
+        drop(&src, 17)
+    );
+    assert!(
+        drop(&sharp, 18) > drop(&src, 18) + 10.0,
+        "{} vs {}",
+        drop(&sharp, 18),
+        drop(&src, 18)
     );
     // Where the rounded top meets the straight flank (300 m out) the cut fades away instead
     // of stopping dead, which left a groove beside every crest: no cell of the flank is cut
