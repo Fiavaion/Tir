@@ -69,7 +69,7 @@ pub struct Atmosphere {
     pub mist_base_m: f32,
     /// No air: a black sky, no haze, no skylight, white sunlight.
     pub airless: bool,
-    /// No rain to speak of (loose sand): the ground carries no rills.
+    /// No rain to speak of (loose sand): the bare ground is smooth, wind-rippled sand.
     pub dry: bool,
 }
 

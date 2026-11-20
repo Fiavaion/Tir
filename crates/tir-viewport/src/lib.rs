@@ -325,7 +325,7 @@ pub struct ViewSettings {
     pub show_foliage: bool,
     /// No air (a moon): a black sky, no haze and no skylight.
     pub airless: bool,
-    /// No rain to speak of (a sand sea): the ground carries no rills.
+    /// No rain to speak of (a sand sea): the bare ground is smooth, wind-rippled sand.
     pub dry: bool,
     /// Depth of a low mist lying in the valleys, metres (0 = none).
     pub valley_fog_m: f32,
