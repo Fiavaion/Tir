@@ -26,6 +26,8 @@
 Git-ignored extras that are in the zip because the next phases need them:
 - `.scratch/tir-walkthrough-2026-11-20/`: the owner's export (`walkthrough.md`, `walkthrough.json`, `shots/` with 33 grabs) and `answers.json` (their form answers). **Source for Phases B to E.**
 - `.scratch/tools/`: `hillshade.py`, `grooves.py`, `teeth.py` (need numpy and Pillow; run plain `python`), `drop_crags.py`, and `walkthrough-page/index.html` (source of the owner's walkthrough page).
+- `.scratch/r9now/` (all 28 Scenes at review settings) and `.scratch/wallcheck/` (the cliff Scenes at 4K): renders from **before** Phase A, for before-and-after comparison.
+- `.scratch/worktree-archive/`: the patch files of old uncommitted edits that `STATUS.md` mentions.
 
 If you clone from GitHub instead, everything except those two folders and `.env` is there.
 
