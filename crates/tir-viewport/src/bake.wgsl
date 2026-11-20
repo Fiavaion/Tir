@@ -79,7 +79,10 @@ fn fs_shadow(i: FullOut) -> @location(0) vec4<f32> {
     var t = step * 1.5;
     var s = 1.0;
     let hmax = b.extent.z * ex;
-    for (var k = 0; k < 64; k++) {
+    // Steps of at least a quarter cell where the ray passes close: at a whole cell a ray could
+    // step over the very top of a sharp rim, and whether it did changed from one texel to the
+    // next, so a rim's shadow had teeth along its edge.
+    for (var k = 0; k < 160; k++) {
         let q = p + l * t;
         if (q.y > hmax) { break; }
         let uv = vec2<f32>(q.x / b.extent.x, q.z / b.extent.y);
@@ -88,7 +91,7 @@ fn fs_shadow(i: FullOut) -> @location(0) vec4<f32> {
         if (d < 0.0) { return vec4<f32>(0.0); }
         // Penumbra width: a narrow one, so shaded faces read as shadow, not a soft smudge.
         s = min(s, SHADOW_SHARPNESS * d / t);
-        t += clamp(d * 0.6, step, step * 24.0);
+        t += clamp(d * 0.6, step * 0.25, step * 24.0);
     }
     return vec4<f32>(clamp(s, 0.0, 1.0));
 }

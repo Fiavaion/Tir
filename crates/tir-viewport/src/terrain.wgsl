@@ -308,14 +308,19 @@ fn near_shadow(uv: vec2<f32>, ns: vec3<f32>) -> f32 {
     let start = vec3<f32>(uv.x * t.extent.x, height_lin(uv) * ex, uv.y * t.extent.y) + ns * 0.2;
     var s = 1.0;
     var d = 0.5;
-    for (var k = 0; k < 20; k++) {
+    // Steps grow by 45% but never past two cells or a tenth of the way out: a step 100 m out
+    // was 30 m long and hopped over rims, so whether a rim shaded the ground changed pixel to
+    // pixel (teeth along the shadow's edge). It still reaches some 600 m, so far ridges keep
+    // the soft shade they cast.
+    let cell = min(t.extent.x / t.grid.x, t.extent.y / t.grid.y);
+    for (var k = 0; k < 64; k++) {
         let q = start + l * d;
         let quv = vec2<f32>(q.x / t.extent.x, q.z / t.extent.y);
         if (any(quv < vec2<f32>(0.0)) || any(quv > vec2<f32>(1.0)) || q.y > t.extent.w * ex) { break; }
         let gap = q.y - height_lin(quv) * ex;
         if (gap < 0.0) { return 0.0; }
         s = min(s, 8.0 * gap / d);
-        d *= 1.45;
+        d += min(0.45 * d, max(2.0 * cell, 0.1 * d));
     }
     return clamp(s, 0.0, 1.0);
 }

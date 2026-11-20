@@ -298,7 +298,20 @@ enum Cmd {
         mask: Option<u64>,
         #[arg(long = "set")]
         set: Vec<String>,
+        /// Orbit this point instead of the centre: "x,y" in metres east and south of the
+        /// map's north-west corner. With a short --distance, a close look at one place.
+        #[arg(long, value_parser = parse_xy)]
+        at: Option<[f32; 2]>,
+        /// Draw as Play mode does at ground level (fine detail, sharper shadows near the eye).
+        #[arg(long)]
+        ground: bool,
     },
+}
+
+fn parse_xy(s: &str) -> Result<[f32; 2], String> {
+    let (x, y) = s.split_once(',').ok_or("expected x,y in metres")?;
+    let num = |v: &str| v.trim().parse::<f32>().map_err(|e| e.to_string());
+    Ok([num(x)?, num(y)?])
 }
 
 /// `--scale` overrides the project's "Size in Unreal" for this run (the project is not saved).
@@ -337,6 +350,8 @@ fn main() -> Result<()> {
             no_textures,
             mask,
             set,
+            at,
+            ground,
         } => {
             let p = Project::load(&project)?;
             let engine = make_engine(false);
@@ -363,6 +378,8 @@ fn main() -> Result<()> {
                 materials: p.materials.clone(),
                 no_textures,
                 mask: mask.map(tir_core::NodeId),
+                at,
+                ground_level: ground,
             };
             let bytes =
                 tir_cli::snapshot::render_png(&engine, &graph, &p.meta, p.dir.as_deref(), &opts)?;

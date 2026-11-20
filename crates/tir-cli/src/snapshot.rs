@@ -28,10 +28,15 @@ pub struct SnapshotOptions {
     /// Show this node's first output as a mask on the terrain, in grey (the viewport's Mask
     /// view, as when the node is selected).
     pub mask: Option<tir_core::NodeId>,
+    /// Orbit this point (metres east and south of the map's north-west corner, on the ground)
+    /// instead of the map's centre: with a short distance, a close look at one place.
+    pub at: Option<[f32; 2]>,
+    /// Draw as Play mode does at ground level: fine detail and sharper shadows near the eye.
+    pub ground_level: bool,
 }
 
 impl SnapshotOptions {
-    /// The small picture the assistant judges (768×480 from a 512² cook).
+    /// The small picture the assistant judges (768Ã—480 from a 512Â² cook).
     pub fn assistant() -> Self {
         SnapshotOptions {
             res: 512,
@@ -59,7 +64,7 @@ pub fn apply_air_and_water(view: &tir_project::ViewMeta, s: &mut tir_viewport::V
     };
 }
 
-/// Render `graph` to RGBA8 (`width × height`). Needs an engine with a GPU backend.
+/// Render `graph` to RGBA8 (`width Ã— height`). Needs an engine with a GPU backend.
 pub fn render_rgba(
     engine: &Engine,
     graph: &Graph,
@@ -179,10 +184,16 @@ pub fn render_rgba(
     cam.yaw = yaw.to_radians();
     cam.pitch = pitch.to_radians();
     cam.distance = size * distance;
+    if let Some([x, z]) = o.at {
+        let px = |v: f32, n: u32| ((v / size * n as f32) as i64).clamp(0, n as i64 - 1) as u32;
+        let ground = field.get(px(x, field.w), px(z, field.h));
+        cam.target = tir_viewport::glam::Vec3::new(x, ground, z);
+    }
     let mut settings = tir_viewport::ViewSettings {
         sun_altitude_deg: sun_alt,
         sun_bearing_deg: sun_bearing,
         textured: !o.no_textures,
+        ground_level: o.ground_level,
         ..Default::default()
     };
     apply_air_and_water(
