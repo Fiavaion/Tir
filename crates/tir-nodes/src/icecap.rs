@@ -23,8 +23,8 @@
 //! height inside the ice are filled. Along those valleys the ice also streams: its yield stress
 //! falls by up to three quarters, so outlet glaciers have lower, flatter surfaces that draw the
 //! ice down towards them. The surface is then smoothed over about 60 m, capped at Greatest
-//! thickness above the bed, and given a few metres of broad undulation. Rock steeper than about
-//! 40° sheds thin ice.
+//! thickness above the bed, and given a few metres of broad undulation. Rock faces steeper than
+//! about 40° (over some 60 m, not cell by cell) shed thin ice.
 
 use crate::shapes::node;
 use crate::simulate::flow::{drainage_seed, flow_accumulation};
@@ -69,6 +69,10 @@ const UNDULATION_MAX_M: f32 = 300.0;
 const SHED_DEG: (f32, f32) = (35.0, 45.0);
 /// Ice under this thickness (m) is shed from steep rock; over the second it holds.
 const SHED_THICK_M: (f32, f32) = (10.0, 40.0);
+/// How steep the rock is, for shedding, is read off the bed smoothed over this many metres:
+/// the face as a whole sheds its ice. Read cell by cell off the rough bed, single cells kept
+/// their ice beside bare ones, as teeth all along the ice's edge.
+const SHED_SMOOTH_M: f32 = 60.0;
 /// The ice mask is 0 at the first thickness (m) and 1 from the second.
 const MASK_THICK_M: (f32, f32) = (0.5, 4.0);
 
@@ -271,6 +275,7 @@ pub(crate) fn ice_cap(
             .collect(),
     };
     let smooth = gaussian_blur(&capped, SURFACE_SMOOTH_M / mpp);
+    let face = gaussian_blur(bed, SHED_SMOOTH_M / mpp);
     cancel.check()?;
     let seed = ice.seed ^ 0x1ce_ca9;
     let thickness = Field::from_fn(w, h, e, |x, y| {
@@ -285,7 +290,7 @@ pub(crate) fn ice_cap(
             * UNDULATION_SHARE
             * t.min(UNDULATION_MAX_M);
         let t = (t + wave).max(0.0);
-        let shed = smoothstep(SHED_DEG.0, SHED_DEG.1, bed.slope_deg(x, y))
+        let shed = smoothstep(SHED_DEG.0, SHED_DEG.1, face.slope_deg(x, y))
             * (1.0 - smoothstep(SHED_THICK_M.0, SHED_THICK_M.1, t));
         t * (1.0 - shed)
     });
@@ -516,5 +521,40 @@ mod tests {
         );
         // Bare where the bed is below the edge away from the valley.
         assert_eq!(without.get(5, 2), 0.0);
+    }
+
+    /// Ice against a steep, rough rock face thins out up the face as one edge: no single cell
+    /// keeps a column of ice beside bare neighbours.
+    #[test]
+    fn thin_ice_on_a_rough_steep_face_leaves_no_teeth() {
+        let n = 161;
+        let e = Extent::square(1600.0); // 10 m cells
+        // A plateau, then a 40° face whose cells are 0..3 m out of true: cell by cell its
+        // slope runs from about 35° to 45°, right across the shedding band.
+        let bed = Field::from_fn(n, n, e, |x, y| {
+            let edge = x.min(y).min(n - 1 - x).min(n - 1 - y);
+            if edge < 2 {
+                return 0.0;
+            }
+            let rough = ((x * 7 + y * 13) % 5) as f32 * 0.75;
+            500.0 + (x as f32 - 60.0).max(0.0) * 8.4 + rough
+        });
+        let c = CancelToken::new();
+        let (s, t, _) = ice_cap(&bed, &ice(100.0), &c).unwrap();
+        // The ice does thin out on the face.
+        let row = n / 2;
+        assert!(t.get(40, row) > 40.0 && t.get(120, row) == 0.0);
+        // The most any cell stands above both neighbours along a row, column or diagonal.
+        let mut tooth = 0.0f32;
+        for y in 4..n - 4 {
+            for x in 4..n - 4 {
+                for (dx, dy) in [(1i32, 0i32), (0, 1), (1, 1), (1, -1)] {
+                    let a = s.get((x as i32 + dx) as u32, (y as i32 + dy) as u32);
+                    let b = s.get((x as i32 - dx) as u32, (y as i32 - dy) as u32);
+                    tooth = tooth.max(s.get(x, y) - a.max(b));
+                }
+            }
+        }
+        assert!(tooth < 4.0, "a cell stands {tooth} m above both neighbours");
     }
 }
