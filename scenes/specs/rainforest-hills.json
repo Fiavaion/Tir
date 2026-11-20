@@ -115,17 +115,6 @@
     "conifer": 0.3
    }
   ],
-  "crags": [
-   "crags",
-   {
-    "size": 90.0,
-    "depth": 25.0,
-    "ledge": 0.0,
-    "blocks": 8.0,
-    "talus": 0.0,
-    "min_slope": 26.0
-   }
-  ],
   "relief": [
    "fine_relief",
    {
@@ -178,7 +167,7 @@
    0
   ],
   [
-   "crags",
+   "scree",
    0,
    "detail",
    0
@@ -223,12 +212,6 @@
    "erosion",
    0,
    "crests",
-   0
-  ],
-  [
-   "scree",
-   0,
-   "crags",
    0
   ],
   [

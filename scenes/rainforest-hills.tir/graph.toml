@@ -1,4 +1,4 @@
-next_id = 14
+next_id = 13
 output = 10
 
 [[nodes]]
@@ -124,21 +124,8 @@ conifer = 0.3
 
 [[nodes]]
 id = 12
-type = "crags"
-pos = [1000.0, 540.0]
-
-[nodes.params]
-size = 90.0
-depth = 25.0
-ledge = 0.0
-blocks = 8.0
-talus = 0.0
-min_slope = 26.0
-
-[[nodes]]
-id = 13
 type = "fine_relief"
-pos = [1320.0, 100.0]
+pos = [1000.0, 540.0]
 
 [nodes.params]
 spacing = 60.0
@@ -202,7 +189,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 12
+node = 7
 pin = 0
 [wires.to]
 node = 9
@@ -218,7 +205,7 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 13
+node = 12
 pin = 0
 [wires.to]
 node = 10
@@ -266,16 +253,8 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 7
-pin = 0
-[wires.to]
-node = 12
-pin = 0
-
-[[wires]]
-[wires.from]
 node = 9
 pin = 0
 [wires.to]
-node = 13
+node = 12
 pin = 0

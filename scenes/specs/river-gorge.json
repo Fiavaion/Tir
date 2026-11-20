@@ -449,10 +449,15 @@
    {
     "size": 160.0,
     "depth": 45.0,
-    "ledge": 25.0,
+    "ledge": 0.0,
     "blocks": 10.0,
     "talus": 0.0,
-    "min_slope": 30.0
+    "min_slope": 30.0,
+    "fracture": 25,
+    "joint_spacing": 200,
+    "bed": 60,
+    "face_angle": 50,
+    "max_face": 78
    }
   ],
   "relief": [

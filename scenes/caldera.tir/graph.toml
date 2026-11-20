@@ -1,4 +1,4 @@
-next_id = 17
+next_id = 16
 output = 13
 
 [[nodes]]
@@ -161,19 +161,6 @@ pos = [1320.0, 540.0]
 [nodes.params]
 mode = "add"
 
-[[nodes]]
-id = 16
-type = "crags"
-pos = [1640.0, 100.0]
-
-[nodes.params]
-size = 140.0
-depth = 45.0
-ledge = 25.0
-blocks = 10.0
-talus = 15.0
-min_slope = 38.0
-
 [[wires]]
 [wires.from]
 node = 1
@@ -256,7 +243,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 16
+node = 10
 pin = 0
 [wires.to]
 node = 12
@@ -317,11 +304,3 @@ pin = 0
 [wires.to]
 node = 15
 pin = 1
-
-[[wires]]
-[wires.from]
-node = 10
-pin = 0
-[wires.to]
-node = 16
-pin = 0
