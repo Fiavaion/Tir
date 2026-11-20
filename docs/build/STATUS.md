@@ -1,8 +1,13 @@
 # Tír status
 
-**Last updated:** 19 Nov 2026. Second wall pass after the owner's 4K review ("an improvement but not enough … a problem with the modes and the node structure"): detail laid out in face space, walls with room, and the ten cliff Scenes at 4K on the review page, waiting for the owner.
+**Last updated:** 20 Nov 2026. Phase A of the walkthrough fixes is part done and committed as work in progress (`0fb748c` to `71a06c5`); **the full gate has not been run on it**. Work moves to the owner's work desktop: start from [000_switchMA.md](../../000_switchMA.md), which lists what is done, what was tested and the next steps in order.
 
 ## Where things stand
+
+- **Walkthrough fixes, Phase A (20 Nov, in progress).** The owner walked all 28 Scenes in the app and exported notes and grabs; their answers and the phase order (A lines, rims and navigation; B rivers; C forest maps; D start shapes; E paint) are in `notes/claude-memory/tir-walkthrough-20nov.md`.
+  - Done: the 3D view draws no lines; Alt navigation and Alt+L sun; Crags rework; edges at least about 2.5 cells wide in Strata, Delta, Hoodoos and Rivers; Ice Cap edge spikes; Crags out of five Scenes; Monument Buttes and River Gorge re-tuned.
+  - Not finished: Crest Sharpen still leaves dotted one-cell lines along some crests (Icecap: cells over 3 m proud 0.54% to 0.36%, 0.18% with the node bypassed); shadows with teeth in the view are not investigated; 21 Scenes not yet looked at close up; no full gate, no review pass, thumbnails stale.
+  - The question form the owner answered: [questions/2026-11-20-walkthrough.html](questions/2026-11-20-walkthrough.html).
 
 - **Branch:** `mvp/night-1` is pushed. Nothing is on `main`; merging needs the owner's approval.
 - **Round 7** (from the owner's 12 Nov verdicts: 18 approved, 7 needs work, 6 rejected) is complete, pushed and **ready for the owner's review**. Plan and rules: [ROUND7-PLAN.md](ROUND7-PLAN.md).

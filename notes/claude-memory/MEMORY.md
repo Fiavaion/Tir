@@ -8,3 +8,14 @@
 - [Questions as HTML form](questions-as-html-form.md) — ask via local HTML form with Export + mic dictation, not chat
 - [Tír Windows move](tir-windows-move.md) — 1 Nov: final Mac pass, then dev on Windows PC; GitHub Fiavaion/Tir private, push approved
 - [Rassel repo is gospel](rassel-repo-is-gospel.md) — ~/.claude conflicts: the remote wins; pull --rebase first
+- [Tír AI providers](tir-ai-providers.md) — Spark gateway default, Ollama, Claude for benchmarking only; key rules and Spark limits
+- [Tír AI graph goal](tir-ai-graph-goal.md) — brief → full network matching layout + materials; edge-mountains + lava crater benchmark and its gaps
+- [Claude bench models](tir-claude-bench-models.md) — benchmarks on Haiku 5.5 / Sonnet 5.5 only; ask before Opus
+- [Tír MVP decisions](tir-mvp-decisions.md) — 4 Nov: MVP = student loop + pro tool; no tech debt; details panel, Play here, foliage via PCG, C++ UE plugin; branch mvp/night-1
+- [Owner review round 5](tir-owner-review-round5.md) — 8 Nov: owner mean 2.53 (graders too kind), fields opt-in, protected Scenes, feedback store on review page
+- [Owner review round 6](tir-owner-review-round6.md) — 11 Nov: owner mean 3.21; dunes rethink, 'refs more detailed' x12, noise-driven cover is CG
+- [Owner review 12 Nov](tir-owner-review-12nov.md) — look round 6: 18 approved, 7 needs work, 6 rejected (dunes, Drawn River, Hoodoo); hoodoo target is the Gaea viewport ref
+- [Tír audit Nov 2026](tir-audit-2026-11.md) — unattended audit; headless UI pictures (TIR_UI_SHOTS), measure perf claims first, heredoc backslash gotcha, no unasked review page
+- [Look round renders](tir-look-round-renders.md) — review renders are res 2048 + saved view; compare untouched Scenes first; grader image cap and same scale each pass; round 8 outcome; owner zooms into walls, check cliff Scenes at 4K first
+- [Dune Scenes removed](tir-dune-scenes-removed.md) — 14 Nov: owner dropped all four dune Scenes; do not re-add or propose a dune round unasked
+- [Owner walkthrough 20 Nov](tir-walkthrough-20nov.md) — owner walks Scenes close up in Play mode; form answers; phases A–E (lines/nav, rivers, forest maps, start shapes, paint)

@@ -1,5 +1,7 @@
 # 000_start: pick up Tír on a new machine
 
+> **Out of date (written 1 Nov 2026).** For the current state and next steps read [000_switchMA.md](000_switchMA.md) (20 Nov 2026). The toolchain table and the memory-restore steps below still hold.
+
 **How to use:** on the new machine, tell Claude: "Read 000_start.md and get this project running." Then Claude follows this file top to bottom. Written 1 Nov 2026 on the Mac, at the end of the final Mac pass. From now on the main development machine is a Windows PC.
 
 ## 1. Where things stand
