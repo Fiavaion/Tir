@@ -185,16 +185,19 @@ impl Joints {
             cells: [(0, 0.0); 27],
             len: 0,
         };
+        // The ramp's width from the position and the slope alone: the steepest any joint can
+        // cross the plan (`plan_rate` of a unit normal is at most this). Taken from the joint
+        // with the nearest cell, it jumped where the nearest cell changed, and with it a third
+        // block's share: a step along joints near where three blocks meet.
+        let tw = 0.5 * ramp.max(band * (1.0 + slope[0] * slope[0] + slope[1] * slope[1]).sqrt());
         for (i, &(key, d, _)) in self.cells.iter().enumerate() {
             let w = if i == self.near {
                 1.0
             } else {
                 let gap = (d - d0) / (2.0 * JOINT_GAP) * self.s;
-                if gap >= ramp.max(band * 3.0) {
+                if gap >= tw {
                     continue;
                 }
-                let (n, _) = self.joint(i);
-                let tw = 0.5 * ramp.max(band * Self::plan_rate(n, slope));
                 1.0 - smoothstep(0.0, tw, gap)
             };
             if w > 0.0 {
@@ -665,7 +668,7 @@ node!(
         ParamSchema::float(
             "min_slope",
             "Steepness",
-            "Ground steeper than this gets rock detail; flatter ground (plateaus, valley floors, channels) is left alone.",
+            "Ground steeper than this counts as rock: the rock mask covers it and it sheds talus. Flatter ground (plateaus, valley floors, channels) is left alone; the rock is carved from Rock from up.",
             Unit::Degrees,
             5.0,
             80.0,

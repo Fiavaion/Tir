@@ -109,18 +109,18 @@ pub(super) fn panel(
         pick: None,
         show: st.show,
     };
-    for i in 0..n {
+    for (i, layer) in m.layers.iter_mut().enumerate() {
         let cx = RowCx {
             standard,
             advanced: mode.advanced(),
             dragging,
             layers: n,
-            swatch: st.swatch(dir, &m.layers[i]),
-            mask_text: mask_label(&core.project.graph, &core.registry, &m.layers[i].mask),
+            swatch: st.swatch(dir, layer),
+            mask_text: mask_label(&core.project.graph, &core.registry, &layer.mask),
             masks: &masks,
         };
         ui.separator();
-        ui.push_id(i, |ui| layer_row(ui, st, &mut m.layers[i], i, &cx, &mut e));
+        ui.push_id(i, |ui| layer_row(ui, st, layer, i, &cx, &mut e));
     }
     ui.separator();
     let stop = footer(ui, &mut m, standard, &mut e);

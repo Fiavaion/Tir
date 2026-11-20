@@ -36,7 +36,7 @@ pub struct SnapshotOptions {
 }
 
 impl SnapshotOptions {
-    /// The small picture the assistant judges (768Ã—480 from a 512Â² cook).
+    /// The small picture the assistant judges (768×480 from a 512² cook).
     pub fn assistant() -> Self {
         SnapshotOptions {
             res: 512,
@@ -64,7 +64,7 @@ pub fn apply_air_and_water(view: &tir_project::ViewMeta, s: &mut tir_viewport::V
     };
 }
 
-/// Render `graph` to RGBA8 (`width Ã— height`). Needs an engine with a GPU backend.
+/// Render `graph` to RGBA8 (`width × height`). Needs an engine with a GPU backend.
 pub fn render_rgba(
     engine: &Engine,
     graph: &Graph,
@@ -185,8 +185,11 @@ pub fn render_rgba(
     cam.pitch = pitch.to_radians();
     cam.distance = size * distance;
     if let Some([x, z]) = o.at {
-        let px = |v: f32, n: u32| ((v / size * n as f32) as i64).clamp(0, n as i64 - 1) as u32;
-        let ground = field.get(px(x, field.w), px(z, field.h));
+        let px = |v: f32, side: f32, n: u32| {
+            ((v / side * n as f32) as i64).clamp(0, n as i64 - 1) as u32
+        };
+        let [sx, sz] = meta.extent.size_m;
+        let ground = field.get(px(x, sx, field.w), px(z, sz, field.h));
         cam.target = tir_viewport::glam::Vec3::new(x, ground, z);
     }
     let mut settings = tir_viewport::ViewSettings {
