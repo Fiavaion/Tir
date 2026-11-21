@@ -438,6 +438,9 @@ const POND_LAND_M: f32 = 2.0;
 const ISLE_M: f32 = 0.6;
 /// How far a bank's edge is ragged in or out (share of the half-width).
 const BANK_RAGGED: f32 = 0.3;
+/// The length of a bank's bays and points, in channel widths, and at least (metres).
+const BANK_RAG_WIDTHS: f32 = 3.0;
+const BANK_RAG_MIN_M: f32 = 90.0;
 /// Where a channel splits, its branches set off between its own heading and the line out from
 /// the apex by this share, so the tree fans out the way a delta's front grows instead of
 /// running on side by side (a comb).
@@ -758,8 +761,30 @@ pub fn delta(src: &Field, p: &DeltaParams) -> DeltaResult {
         height[c] = new;
         lobe[c] = (land * fan).clamp(0.0, 1.0);
         // Channels, cut below sea level all the way, so the sea fills them.
-        // Banks are ragged, not smooth curves.
-        let rag = BANK_RAGGED * hw * 2.0 * fbm(p.seed, 1000, q, (0.8 * wd).max(3.0 * mpp));
+        // Banks are ragged, not smooth curves: bays and points a few channel widths long, in
+        // two octaves. With a third octave at under a channel width, each bank was edged with
+        // little points a few cells apart that, seen from low down, stood in a row like teeth.
+        // The noise is read where the cell's nearest point on the channel's line lies (a value
+        // per side), so it moves the bank in and out along the channel, never across it.
+        let rag = if d.is_finite() {
+            let l = lines[which[c] as usize];
+            let t = near.t[c].clamp(0.0, (l.len() - 1) as f32);
+            let k = (t.floor() as usize).min(l.len() - 1);
+            let (a, b) = (l[k], l[(k + 1).min(l.len() - 1)]);
+            let f = t - k as f32;
+            let on = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+            let salt: u32 = if near.side[c] > 0.0 { 1000 } else { 1001 };
+            let rag_m = (BANK_RAG_WIDTHS * wd).max(BANK_RAG_MIN_M).max(12.0 * mpp);
+            let noise = crate::noise::Fractal {
+                octaves: 2,
+                lacunarity: 2.0,
+                gain: 0.5,
+                seed: tir_core::hash::hash_u32(p.seed ^ salt.wrapping_mul(0x9e37_79b9)),
+            };
+            BANK_RAGGED * hw * 2.0 * noise.fbm(on[0] / rag_m, on[1] / rag_m)
+        } else {
+            0.0
+        };
         let de = d + rag;
         if de < hw + mpp {
             let cut = bank_cut(de, hw, mpp);
@@ -942,6 +967,84 @@ mod tests {
             let (wx, wy) = ((x as f32 + 0.5) * c, (y as f32 + 0.5) * c);
             -4.0 + 0.004 * (wy - 1000.0) + 0.002 * (wx - 5000.0).abs()
         })
+    }
+
+    /// Along a delta's first channel (from the apex), every metre: how far out from its line
+    /// its bank stands on each side. Then the turns in that offset (a bay to a point and back)
+    /// per kilometre, for turns of at least `min_m`.
+    fn bank_turns_per_km(r: &DeltaResult, mpp: f32, min_m: f32) -> f32 {
+        let (line, _) = &r.segments[0];
+        let f = &r.channels;
+        let at = |q: P2| {
+            let (x, y) = (q[0] / mpp, q[1] / mpp);
+            if x < 0.0 || y < 0.0 || x >= f.w as f32 - 1.0 || y >= f.h as f32 - 1.0 {
+                return 0.0;
+            }
+            f.data[y as usize * f.w as usize + x as usize]
+        };
+        let (mut turns, mut len) = (0usize, 0.0f32);
+        for side in [-1.0f32, 1.0] {
+            let mut offs = vec![];
+            for wv in line.windows(2) {
+                let (a, b) = (wv[0], wv[1]);
+                let l = dist(a, b);
+                let (tx, ty) = ((b[0] - a[0]) / l.max(1e-6), (b[1] - a[1]) / l.max(1e-6));
+                let nrm = [-ty * side, tx * side];
+                let mut s = 0.0;
+                while s < l {
+                    let o = [a[0] + tx * s, a[1] + ty * s];
+                    if at(o) >= 0.5 {
+                        let mut d = 0.0;
+                        while d < 400.0 && at([o[0] + nrm[0] * d, o[1] + nrm[1] * d]) >= 0.5 {
+                            d += 0.25 * mpp;
+                        }
+                        offs.push(d);
+                    }
+                    s += mpp;
+                }
+                len += l;
+            }
+            // Turns of the offset by at least `min_m` (a hysteresis walk).
+            let (mut lo, mut hi, mut up) = (f32::INFINITY, f32::NEG_INFINITY, None::<bool>);
+            for &o in &offs {
+                lo = lo.min(o);
+                hi = hi.max(o);
+                match up {
+                    None if hi - lo >= min_m => up = Some(o >= hi),
+                    Some(true) if hi - o >= min_m => {
+                        turns += 1;
+                        up = Some(false);
+                        lo = o;
+                    }
+                    Some(false) if o - lo >= min_m => {
+                        turns += 1;
+                        up = Some(true);
+                        hi = o;
+                    }
+                    _ => {}
+                }
+                if up == Some(true) {
+                    hi = hi.max(o);
+                } else if up == Some(false) {
+                    lo = lo.min(o);
+                }
+            }
+        }
+        turns as f32 / (len / 1000.0).max(1e-3)
+    }
+
+    /// A delta's banks wander in bays and points a few channel widths long, not in a fringe of
+    /// little points: along its first channel, the bank turns in or out by 10 m or more about 9
+    /// times a kilometre (with the noise read at each cell in three octaves, 19).
+    #[test]
+    fn delta_banks_run_in_bays_and_points_not_teeth() {
+        let r = delta(&coast(1024), &dparams());
+        let turns = bank_turns_per_km(&r, 10000.0 / 1024.0, 10.0);
+        assert!(
+            turns > 2.0,
+            "the banks barely wander: {turns:.1} turns a km"
+        );
+        assert!(turns < 13.0, "the banks are toothed: {turns:.1} turns a km");
     }
 
     fn dparams() -> DeltaParams {

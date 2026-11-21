@@ -133,6 +133,10 @@ fn winding_heading(nodes: &[Node], i: usize, pull: P2, p: &TidalParams, spacing:
 const MEANDER_SPACINGS: f32 = 2.2;
 /// How far up a winding creek (in creek spacings) its swing falls to about half.
 const HEAD_SPACINGS: f32 = 6.0;
+/// Most a creek's way across the mudflat swings from straight down to the low-tide water.
+const MUD_SWING_DEG: f32 = 35.0;
+/// A creek's width at its head, in creek spacings.
+const HEAD_WIDTH: f32 = 0.015;
 
 pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
     let (w, hh) = (src.w as usize, src.h as usize);
@@ -177,6 +181,7 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
     let mut marsh = vec![0.0f32; n];
     let mut mud = vec![0.0f32; n];
     let platform = sea + 0.5 * range;
+    let low_tide = sea - 0.5 * range;
     for c in 0..n {
         if !zone[c] {
             continue;
@@ -351,13 +356,15 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
             }
         }
     }
-    // Tips gathered: every node with nothing upstream is a tip; children come after parents.
+    // Tips gathered, and the length of creek draining through each node (the marsh it drains):
+    // every node with nothing upstream is a tip; children come after parents.
     let mut has_up = vec![false; nodes.len()];
     for nd in &nodes {
         if let Some(d) = nd.down {
             has_up[d] = true;
         }
     }
+    let mut drained = vec![0.0f32; nodes.len()];
     for i in (0..nodes.len()).rev() {
         if !has_up[i] {
             nodes[i].tips += 1;
@@ -365,26 +372,33 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
         if let Some(d) = nodes[i].down {
             let t = nodes[i].tips;
             nodes[d].tips += t;
+            drained[i] += dist(nodes[i].pos, nodes[d].pos);
+            drained[d] += drained[i];
         }
     }
-    let max_tips = nodes.iter().map(|n| n.tips).max().unwrap_or(1).max(1) as f32;
+    // A creek starts as a thin gully at its head and widens towards its mouth with the length
+    // of creek above it, so even one that never branches tapers from head to mouth.
+    let most = drained.iter().cloned().fold(0.0f32, f32::max).max(1e-3);
     let wmax = 0.3 * spacing;
-    let width_of = |tips: u32| (wmax * (tips as f32 / max_tips).sqrt()).max(0.04 * spacing);
+    let width_of = |i: usize| (wmax * (drained[i] / most).sqrt()).max(HEAD_WIDTH * spacing);
     // Segments: each node to the one downstream; each root runs down to the low-tide sea.
-    for nd in &nodes {
+    for (i, nd) in nodes.iter().enumerate() {
         if let Some(d) = nd.down {
-            out.segments.push((nd.pos, nodes[d].pos, width_of(nd.tips)));
+            out.segments.push((nd.pos, nodes[d].pos, width_of(i)));
         }
     }
-    for nd in nodes.iter().take(roots.len()) {
+    for (i, nd) in nodes.iter().enumerate().take(roots.len()) {
         if nd.tips == 0 {
             continue;
         }
         out.mouths += 1;
-        // Down the mudflat to the nearest low-tide water (on the planning grid).
+        // Down the mudflat to the nearest low-tide water (on the planning grid), in short steps
+        // that swing either side of the way down as a sine of the distance walked (as Winding
+        // swings the creeks above), so it wanders across the mud instead of ruling a line.
         let (pw, ph) = (plan.w as i64, plan.h as i64);
         let mut q = nd.pos;
-        for _ in 0..200 {
+        let mut along = 0.0f32;
+        for _ in 0..400 {
             let Some(c) = cell_at(&plan, q) else { break };
             if pt.low[c] {
                 break;
@@ -406,13 +420,26 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
             if best.1 == c {
                 break;
             }
-            let nq = cell_world(&plan, best.1);
-            out.segments.push((q, nq, width_of(nd.tips)));
+            let b = cell_world(&plan, best.1);
+            let (bx, by) = (b[0] - q[0], b[1] - q[1]);
+            let l = bx.hypot(by).max(1e-6);
+            let down = [bx / l, by / l];
+            let theta = std::f32::consts::TAU * along / (MEANDER_SPACINGS * spacing)
+                + nd.phase
+                + 2.0 * fbm(p.seed, 15, q, 2.0 * spacing);
+            let (sn, cs) = (MUD_SWING_DEG.to_radians() * theta.sin()).sin_cos();
+            let d = [down[0] * cs - down[1] * sn, down[0] * sn + down[1] * cs];
+            let nq = [q[0] + d[0] * step, q[1] + d[1] * step];
+            out.segments.push((q, nq, width_of(i)));
+            along += step;
             q = nq;
         }
     }
     // Carve: a creek's bed lies below mean sea level once it is a tenth of the biggest's width,
-    // so the sea floods it; smaller heads are shallow dry gullies in the platform.
+    // so the sea floods it; smaller heads are shallow dry gullies in the platform. Across the
+    // mudflat the cut fades out as the mud falls from mean sea level to the low-tide water, so a
+    // creek shallows across the lower mud and ends at the channel it drains into instead of
+    // running on as a groove under the water.
     let lines: Vec<[P2; 2]> = out.segments.iter().map(|s| [s.0, s.1]).collect();
     let refs: Vec<&[P2]> = lines.iter().map(|l| l.as_slice()).collect();
     let widths: Vec<f32> = out.segments.iter().map(|s| s.2).collect();
@@ -431,9 +458,10 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
         let deep = 0.5 * range + 0.3 + 2.0 * range * share.sqrt();
         let depth = deep * smoothstep(0.03, 0.12, share).max(0.35);
         let top = height[c].min(platform);
-        let bed = top - depth * (1.0 - f * f);
+        let ends = smoothstep(low_tide, sea, top);
+        let bed = top - depth * (1.0 - f * f) * ends;
         height[c] = height[c].min(bed);
-        creeks[c] = creeks[c].max(1.0 - f * f);
+        creeks[c] = creeks[c].max((1.0 - f * f) * ends);
     }
     out.height = Field {
         data: height,
@@ -646,6 +674,76 @@ mod tests {
             }
         }
         sum / n.max(1) as f32
+    }
+
+    /// A creek starts as a thin gully at its head and widens towards its mouth: no segment is
+    /// wider than the one below it, the heads are thin, and the mouths several times wider,
+    /// even where a creek never branches.
+    #[test]
+    fn creeks_widen_from_head_to_mouth() {
+        let r = tidal_creeks(&coast(400), &params());
+        let key = |q: P2| ((q[0] * 8.0).round() as i64, (q[1] * 8.0).round() as i64);
+        let mut from: std::collections::HashMap<(i64, i64), f32> = Default::default();
+        let mut has_up: std::collections::HashSet<(i64, i64)> = Default::default();
+        for s in &r.segments {
+            from.insert(key(s.0), s.2);
+            has_up.insert(key(s.1));
+        }
+        for s in &r.segments {
+            if let Some(&below) = from.get(&key(s.1)) {
+                assert!(
+                    s.2 <= below + 1e-3,
+                    "a creek narrows downstream: {} then {below}",
+                    s.2
+                );
+            }
+        }
+        let spacing = 1000.0 / params().density;
+        let heads: Vec<f32> = r
+            .segments
+            .iter()
+            .filter(|s| !has_up.contains(&key(s.0)))
+            .map(|s| s.2)
+            .collect();
+        let mouths: Vec<f32> = r
+            .segments
+            .iter()
+            .filter(|s| !from.contains_key(&key(s.1)))
+            .map(|s| s.2)
+            .collect();
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+        eprintln!(
+            "creek widths: heads {:.1} m, mouths {:.1} m",
+            mean(&heads),
+            mean(&mouths)
+        );
+        assert!(
+            mean(&heads) < 0.03 * spacing,
+            "heads {} m wide",
+            mean(&heads)
+        );
+        assert!(
+            mean(&mouths) > 4.0 * mean(&heads),
+            "mouths {} m",
+            mean(&mouths)
+        );
+    }
+
+    /// A creek ends at the low-tide water it drains into: the floor under that water is left as
+    /// it was, with no groove where the creek's line runs on into it, and no creek mask there.
+    #[test]
+    fn creeks_leave_the_low_tide_water_alone() {
+        let f = coast(400);
+        let p = params();
+        let r = tidal_creeks(&f, &p);
+        let low = open_sea(&f, p.sea_level - 0.5 * p.range);
+        let cut = (0..f.data.len())
+            .filter(|&i| low[i] && (r.height.data[i] < f.data[i] - 1e-3 || r.creeks.data[i] > 0.0))
+            .count();
+        assert_eq!(
+            cut, 0,
+            "{cut} cells under the low-tide water carved or marked"
+        );
     }
 
     /// Winding makes the creeks swing from side to side: their courses are clearly longer than
