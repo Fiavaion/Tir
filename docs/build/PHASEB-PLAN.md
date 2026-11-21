@@ -48,3 +48,4 @@ Then: one full GPU gate with river_guide, one verify pass on the phase's diff, t
   - Caldera's outlet and Table Mountain's bank: clean in close-ups after slices 1–2; no Scene change.
   - Still open: Table Mountain's plateau-top river runs a straight line at a true angle (the plateau top is a smooth plane); the Glen's thin streams run along the crease where its hillsides meet the floor.
   - `water_check --all`: no uphill or sea-above cells; perched no worse than the baseline anywhere (Terraced Hills 0, Table Mountain 0, Scottish Glen 0.08%, Alpine Range 0.12%); sheets at most 3 cells.
+- **Review (one verify pass, fixed in `33e2966`)**: Tidal Creeks cut a bed no lower than the low-tide water instead of fading its depth (the fade left big creeks as closed basins at low tide); Rivers gives no width spread on a reach too steep to measure across (a V valley falling 5–8.7% spread into its sides); a test for the steep bank outside a bend and the bar inside.

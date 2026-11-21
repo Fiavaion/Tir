@@ -1,8 +1,16 @@
 # Tír status
 
-**Last updated:** 20 Nov 2026 (work desktop). **Phase A of the walkthrough fixes is done**, gated and pushed (`0fb748c` to the thumbnails commit after `ce6a9d5`). Phase B (rivers) starts only on the owner's word.
+**Last updated:** 21 Nov 2026 (work desktop). **Phase B (rivers) of the walkthrough fixes is done**, gated and pushed. Phase C (forest maps) starts only on the owner's word.
 
 ## Where things stand
+
+- **Walkthrough fixes, Phase B: rivers (21 Nov, done).** Plan and progress: [PHASEB-PLAN.md](PHASEB-PLAN.md).
+  - Done: channels and shores follow a smoothed centre line (no grid stair-steps or one-cell teeth); width variation along a river, spreading only across its floor; Tidal Creeks widen from head to mouth, wind across the mud and cut no lower than the low-tide water; Delta banks run in bays and points; Terraced Hills, Tundra Lakes, Scottish Glen and Drawn River re-tuned. Caldera's outlet and Table Mountain's bank are clean in close looks.
+  - **Not done:** slice 3's joins. Where a side stream runs into a river, the river's surface moves by about a metre over the side stream's last cells. Five fixes each broke an approved guard; the fix needs two fully smoothed profile sets per cell (PHASEB-PLAN, Progress).
+  - **Open, seen in close looks:** Table Mountain's plateau-top river runs a straight line at a true angle (the top is a smooth plane); the Glen's thin streams run along the crease where hillside meets floor; Estuary Marsh's dry creeks on the upper marsh still read as dark, ragged lines; Caldera's walls show fine vertical striping. Review nits left: no test for the winding mud walk; the Delta rag may step where the nearest branch changes at a fork.
+  - `water_check --all`: no uphill or sea-above cells; perched no worse than the baseline at `410812e` (Terraced Hills 1.25% to 0, Table Mountain 0.04% to 0, Scottish Glen 0.08%, Alpine Range 0.12%); sheets at most 3 cells.
+  - **Gate:** `pwsh scripts/ci.ps1 -RequireGpu | 33e2966 | ci: 1348 passed, 0 failed, 19 ignored` (river_guide included, real GPU). One verify pass on `410812e..5ed54ec`; its findings fixed in `33e2966`.
+  - The walkthrough page (private) https://claude.ai/artifact/HwjRwf9Zs7oyuffqoA6G2q now shows each river Scene's Phase B changes and close looks rendered after Phase B; notes still save to `pass2`.
 
 - **Walkthrough fixes, Phase A (20 Nov, done).** The owner walked all 28 Scenes in the app and exported notes and grabs; their answers and the phase order (A lines, rims and navigation; B rivers; C forest maps; D start shapes; E paint) are in `notes/claude-memory/tir-walkthrough-20nov.md`.
   - Done: the 3D view draws no lines; Alt navigation and Alt+L sun; Crags rework; edges at least about 2.5 cells wide in Strata, Delta, Hoodoos and Rivers; Ice Cap edge spikes; Crags out of five Scenes; Monument Buttes and River Gorge re-tuned.

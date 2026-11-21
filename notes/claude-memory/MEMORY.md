@@ -18,4 +18,4 @@
 - [Tír audit Nov 2026](tir-audit-2026-11.md) — unattended audit; headless UI pictures (TIR_UI_SHOTS), measure perf claims first, heredoc backslash gotcha, no unasked review page
 - [Look round renders](tir-look-round-renders.md) — review renders are res 2048 + saved view; compare untouched Scenes first; grader image cap and same scale each pass; round 8 outcome; owner zooms into walls, check cliff Scenes at 4K first
 - [Dune Scenes removed](tir-dune-scenes-removed.md) — 14 Nov: owner dropped all four dune Scenes; do not re-add or propose a dune round unasked
-- [Owner walkthrough 20 Nov](tir-walkthrough-20nov.md) — owner walks Scenes close up in Play mode; form answers; phases A–E (lines/nav, rivers, forest maps, start shapes, paint)
+- [Owner walkthrough 20 Nov](tir-walkthrough-20nov.md) — owner walks Scenes close up in Play mode; form answers; phases A–E (lines/nav, rivers, forest maps, start shapes, paint); A and B done 21 Nov

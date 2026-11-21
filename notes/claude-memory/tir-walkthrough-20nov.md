@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: project
   originSessionId: 49d73aa6-1f16-4238-9799-b10a66449671
-  modified: 2026-11-20T18:51:08.021Z
+  modified: 2026-11-21T12:00:00.000Z
 ---
 
 On 20 Nov 2026 the owner stopped the automated render-and-grade loop ("we're going nowhere with this") and walked all 28 starter Scenes in the app themselves, mostly in Play mode, flying close to the ground. Their export (notes + 33 grabs) and form answers set the work that follows.
@@ -27,5 +27,5 @@ On 20 Nov 2026 the owner stopped the automated render-and-grade loop ("we're goi
 - Check Scenes close up (a low, near camera or wall crops at full size), not only from the saved view. See [[tir-look-round-renders]].
 - Judge the bare heights too: a hillshade of the built height map and a count of cells standing proud of both neighbours find faults the coloured view hides.
 - Fix one-cell faults in the node that makes them, by making the edge at least about 2.5 cells wide; do not blur the output.
-- Close looks without the app: `tir snapshot <scene> --at x,y --distance 0.05 --ground` orbits a point (metres from the north-west corner) and draws as Play mode does. Phase A finished 20 Nov (gate at `ce6a9d5`); Phase B waits for the owner.
+- Close looks without the app: `tir snapshot <scene> --at x,y --distance 0.05 --ground` orbits a point (metres from the north-west corner) and draws as Play mode does. Phase A finished 20 Nov (gate at `ce6a9d5`). Phase B (rivers) finished 21 Nov (gate at `33e2966`): smooth channels and shores, width varying along a river, bend banks, creeks that taper and end level with the low-tide water; tributary joins (plan slice 3) were not done. Still open after B: Table Mountain's straight plateau river, Scottish Glen's crease streams, Caldera wall striping. Phase C (forest maps) waits for the owner.
 - Related: [[tir-owner-review-12nov]], [[tir-water-invariants]] (rivers phase), [[tir-dune-scenes-removed]].
