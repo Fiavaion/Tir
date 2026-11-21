@@ -1372,6 +1372,12 @@ fn shade(i: VsOut) -> vec4<f32> {
         if (t.cover.z > 0.5) {
             lift = clamp(lifted / max(woods, 1e-3), 0.0, 1.0);
         }
+        // No trees stand in water: where the colour field's woods reach under a river or a
+        // lake (the river spread wider than the land the colour was painted on), the crowns
+        // showed through the water as a drowned wood.
+        if (woods > 0.0 && t.place.w > 0.5) {
+            woods *= 1.0 - smoothstep(0.0, 0.3, water_lin(i.uv) - height_lin(i.uv));
+        }
         // No trees stand on a bare face too steep to hold them. The colour field is only a
         // cell or two across a cliff, so its woods at the foot bleed onto the face; there the
         // face takes the colour from up it, where fewer trees stand (the bare rock or scree
@@ -1540,10 +1546,10 @@ fn through_water(col: vec3<f32>, depth: f32) -> vec3<f32> {
 }
 
 // Surf on the shore at `depth` metres: the swash at the water's edge and a line of breakers
-// further out, broken into streaks. Calm water keeps only a thin edge.
-fn surf_foam(depth: f32, q: vec2<f32>) -> f32 {
-    let s = t.shore.x;
-    let band = 0.3 + 2.2 * s;
+// further out, broken into streaks, for surf `s` (0 calm, 1 open-ocean breakers). Calm water
+// keeps only a thin edge.
+fn surf_foam(depth: f32, q: vec2<f32>, s: f32) -> f32 {
+    let band = 0.15 + 2.35 * s;
     let streak = vnoise(q * 0.06) * 0.55 + vnoise(q * 0.23 + vec2<f32>(5.1, 2.3)) * 0.45;
     let swash = 1.0 - smoothstep(0.0, band * 0.5, depth);
     let x = (depth - band) / (0.35 * band);
@@ -1587,7 +1593,11 @@ fn fs_water(i: VsOut) -> @location(0) vec4<f32> {
     let sky = sky_colour(vec3<f32>(refl.x, abs(refl.y), refl.z));
     let sheen = pow(max(dot(refl, sun), 0.0), 12.0) * 0.18 * murk;
     let glint = atmos.sun_colour.rgb * (pow(max(dot(refl, sun), 0.0), 200.0) * 0.65 + sheen);
-    let foam = surf_foam(depth, wp.xz);
+    // The surf breaks on the sea only. Rivers and lakes are calm: the sea's surf drew a white
+    // rim down both banks of every river in a Scene with a rough coast, and turned a stream
+    // a few metres wide white from bank to bank.
+    let on_sea = t.shore.z > 0.5 && level <= t.shore.y + 0.5;
+    let foam = surf_foam(depth, wp.xz, select(0.0, t.shore.x, on_sea));
     let foam_col = (atmos.sun_colour.rgb * max(sun.y, 0.0) + ambient_light(vec3<f32>(0.0, 1.0, 0.0), 1.0)) * 0.8;
     let a = clamp(fres + foam + luma(glint), 0.0, 1.0);
     if (a <= 1e-4) { discard; }

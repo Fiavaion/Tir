@@ -302,6 +302,8 @@ struct ProfileSettings {
     ground: Vec<f32>,
     lowered: Vec<f32>,
     wall: Vec<f32>,
+    /// Bend asymmetry ([`bends`] on flat floors, times the width variation).
+    bend: Vec<f32>,
 }
 
 impl ProfileSettings {
@@ -315,6 +317,7 @@ impl ProfileSettings {
         level: &[f32],
         wall: &[f32],
         fill: f32,
+        bend: &[f32],
     ) -> ProfileSettings {
         let sigma = PROFILE_SMOOTH_M / src.cell_m();
         let smooth = |at: &(dyn Fn(usize) -> f32 + Sync)| -> Vec<f32> {
@@ -334,6 +337,7 @@ impl ProfileSettings {
             ground: smooth(&|c| src.data[s(c)]),
             lowered: smooth(&|c| src.data[s(c)] - dep[s(c)] * (1.0 - fill) - level[s(c)]),
             wall: smooth(&|c| wall[s(c)]),
+            bend: smooth(&|c| bend[s(c)]),
         }
     }
 }
@@ -990,6 +994,12 @@ const BANK_SLOPE: f32 = 0.05;
 /// Lowest ground across the channel at river cell `i`, out to `reach` metres either side:
 /// sampled along the perpendicular to the course a few cells downstream.
 fn bank_floor(src: &Field, rcv: &[u32], i: usize, reach: f32, mpp: f32) -> f32 {
+    across(src, rcv, i, reach, mpp).map_or(f32::INFINITY, |(lo, _)| lo)
+}
+
+/// Lowest and highest ground across the channel at river cell `i`, out to `reach` metres
+/// either side, as [`bank_floor`] samples it; `None` on a steep reach.
+fn across(src: &Field, rcv: &[u32], i: usize, reach: f32, mpp: f32) -> Option<(f32, f32)> {
     let w = src.w as usize;
     let mut k = i;
     for _ in 0..3 {
@@ -1003,21 +1013,23 @@ fn bank_floor(src: &Field, rcv: &[u32], i: usize, reach: f32, mpp: f32) -> f32 {
     // On a steep reach the banks stand above the water anyway, and a sideways step off a
     // course that runs in 45° steps lands downstream, not on a bank.
     if len == 0.0 || (src.data[i] - src.data[k]) / (len * mpp) > BANK_SLOPE {
-        return f32::INFINITY;
+        return None;
     }
     let (px, py) = (-dy / len, dx / len);
     let (x, y) = ((i % w) as f32, (i / w) as f32);
     let steps = (reach / mpp).ceil().max(1.0) as i32;
-    let mut lo = f32::INFINITY;
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
     for t in 1..=steps {
         for side in [-1.0f32, 1.0] {
             let d = t as f32 * side;
             let sx = (x + px * d).round().clamp(0.0, src.w as f32 - 1.0) as u32;
             let sy = (y + py * d).round().clamp(0.0, src.h as f32 - 1.0) as u32;
-            lo = lo.min(src.get(sx, sy));
+            let g = src.get(sx, sy);
+            lo = lo.min(g);
+            hi = hi.max(g);
         }
     }
-    lo
+    Some((lo, hi))
 }
 
 /// Running minimum of the water level from upstream to downstream along the river courses:
@@ -1278,6 +1290,8 @@ pub struct RiverResult {
 /// widens a gentle valley floor.
 /// `seed` picks the routing across flats and the bank roughness ([`stream_seeds`]). A `guide`
 /// steers the courses near it along it where that is still downhill ([`guided_receivers`]).
+/// The width is the one its flow gives it, with no variation along the course
+/// ([`rivers_varied`] with `width_variation` 0).
 #[allow(clippy::too_many_arguments)]
 pub fn rivers(
     src: &Field,
@@ -1289,6 +1303,40 @@ pub fn rivers(
     fill: f32,
     lake_depth: f32,
     bank_noise: f32,
+    seed: u32,
+    guide: Option<&Guide>,
+) -> RiverResult {
+    rivers_varied(
+        src,
+        min_area_m2,
+        start_width,
+        mouth_width,
+        depth,
+        valley,
+        fill,
+        lake_depth,
+        bank_noise,
+        0.0,
+        seed,
+        guide,
+    )
+}
+
+/// [`rivers`] with `width_variation` (0 to 1): how much the width wanders along a course
+/// (pools and narrows), widens round bends, and on flat floors how much steeper the bank
+/// outside a bend stands than the bar inside it.
+#[allow(clippy::too_many_arguments)]
+pub fn rivers_varied(
+    src: &Field,
+    min_area_m2: f32,
+    start_width: f32,
+    mouth_width: f32,
+    depth: f32,
+    valley: f32,
+    fill: f32,
+    lake_depth: f32,
+    bank_noise: f32,
+    width_variation: f32,
     seed: u32,
     guide: Option<&Guide>,
 ) -> RiverResult {
@@ -1339,6 +1387,7 @@ pub fn rivers(
         fill,
         lake_depth,
         bank_noise,
+        width_variation,
         bank_seed,
     )
 }
@@ -1417,6 +1466,223 @@ struct RiverCourses {
     a0: f32,
 }
 
+/// The width's wander along a course: noise at this many channel widths' wavelength (held
+/// between the two lengths, m), scaled as exp(amp * variation * noise).
+const WIDTH_NOISE_SALT: u32 = 0x7769_6474;
+const WIDTH_NOISE_WIDTHS: f32 = 14.0;
+const WIDTH_NOISE_MIN_M: f32 = 80.0;
+const WIDTH_NOISE_MAX_M: f32 = 2500.0;
+const WIDTH_NOISE_AMP: f32 = 1.6;
+/// A bend is measured over this many channel widths up- and downstream (held between the two
+/// counts of cells) and is full at a turn of `BEND_FULL_DEG`.
+const BEND_REACH_WIDTHS: f32 = 2.0;
+const BEND_REACH_MIN: f32 = 4.0;
+const BEND_REACH_MAX: f32 = 40.0;
+const BEND_FULL_DEG: f32 = 50.0;
+/// The width spreads (by its wander or round a bend) fully on land gentler than this (degrees,
+/// smoothed over `BANK_LAND_BLUR_M`) and not at all on land steeper than `CONFINED_DEG`.
+const OPEN_FLOOR_DEG: f32 = 5.0;
+const CONFINED_DEG: f32 = 15.0;
+/// Round a full bend the water is this much wider, at width variation 1.
+const BEND_WIDEN: f32 = 0.8;
+/// Outside a full bend at width variation 1 the cross-section's exponent is exp(this) times
+/// two (deep to the bank) and inside exp(-this) times two (a bar); banks steeper or gentler by
+/// `BEND_BANK` per unit.
+const BEND_PROFILE: f32 = 0.9;
+const BEND_BANK: f32 = 1.5;
+/// A floor flatter than this (degrees, the land smoothed over `BANK_LAND_BLUR_M`) shows the
+/// bank and bar of a bend fully; steeper than `STEEP_FLOOR_DEG`, not at all.
+const FLAT_FLOOR_DEG: f32 = 2.0;
+const STEEP_FLOOR_DEG: f32 = 8.0;
+
+/// Off the channel the water surface stays at least this far under the ground (m), and a
+/// further half metre per metre out.
+const SHORE_MARGIN_M: f32 = 0.25;
+
+/// Rounds of smoothing along a course for its centre line: enough to take out the 45° steps
+/// (a wiggle two or three cells long), not the wandering of a course across a flat.
+const LINE_ROUNDS: usize = 4;
+/// How far (cells) the centre line may leave its course cells at most; [`centre_lines`] keeps
+/// it inside the channel, and narrower for a narrow one.
+const LINE_REACH_MAX: f32 = 2.5;
+/// Cells searched round the nearest course cell for the nearest piece of centre line.
+const LINE_WINDOW: i64 = 4;
+/// Beyond this distance (cells) from a course the distance eases from the line's to the
+/// course cells' (they differ by at most [`LINE_REACH_MAX`]), so far-off banks cost nothing.
+const LINE_NEAR: f32 = 24.0;
+const LINE_FAR: f32 = 48.0;
+/// A channel's half width is drawn at least this many cells, however narrow the river: a line
+/// passes within 0.71 cells of some cell centre everywhere, so a stream narrower than a cell
+/// has no gaps between cells. Its depth is still scaled to its width.
+const CHANNEL_MIN_HALF: f32 = 0.71;
+
+/// Per course cell, the biggest course flowing into it (`u32::MAX` at a course's head).
+fn main_donor(inside: &[bool], rcv: &[u32], area: &[f32]) -> Vec<u32> {
+    let mut up = vec![u32::MAX; inside.len()];
+    for i in 0..inside.len() {
+        let r = rcv[i] as usize;
+        if !inside[i] || r == i || !inside[r] {
+            continue;
+        }
+        let u = up[r];
+        if u == u32::MAX || area[i] > area[u as usize] {
+            up[r] = i as u32;
+        }
+    }
+    up
+}
+
+/// How sharply each course cell's course turns (signed: positive turning right, seen from
+/// above with north up, so the outside of the bend is on the left), from the course a few
+/// channel widths up- and downstream: 1 at [`BEND_FULL_DEG`] or more. `width` is a channel
+/// width (m) per course cell.
+fn bends(inside: &[bool], rcv: &[u32], up: &[u32], width: &[f32], w: usize, mpp: f32) -> Vec<f32> {
+    (0..inside.len())
+        .into_par_iter()
+        .map(|i| {
+            if !inside[i] {
+                return 0.0;
+            }
+            let k =
+                (BEND_REACH_WIDTHS * width[i] / mpp).clamp(BEND_REACH_MIN, BEND_REACH_MAX) as usize;
+            let (mut a, mut b) = (i, i);
+            for _ in 0..k {
+                match up[a] {
+                    u32::MAX => break,
+                    u => a = u as usize,
+                }
+            }
+            for _ in 0..k {
+                let r = rcv[b] as usize;
+                if r == b || !inside[r] {
+                    break;
+                }
+                b = r;
+            }
+            if a == i || b == i {
+                return 0.0;
+            }
+            let at = |j: usize| [(j % w) as f32, (j / w) as f32];
+            let (pa, pi, pb) = (at(a), at(i), at(b));
+            let (ux, uy) = (pi[0] - pa[0], pi[1] - pa[1]);
+            let (dx, dy) = (pb[0] - pi[0], pb[1] - pi[1]);
+            let turn = (ux * dy - uy * dx).atan2(ux * dx + uy * dy);
+            (turn / BEND_FULL_DEG.to_radians()).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
+/// Smoothed centre lines of the courses: per course cell a position (in cells, x right, y down)
+/// near its centre. Each round moves a cell towards the mean of its downstream neighbour and
+/// the biggest course flowing into it, so the 45° steps of the routing even out; a cell never
+/// strays further from its centre than half a cell on a narrow stream, nor so far on a wide
+/// one that it leaves the channel. Mouths (and the map border) stay put.
+fn centre_lines(
+    inside: &[bool],
+    rcv: &[u32],
+    up: &[u32],
+    half: &[f32],
+    w: usize,
+    hh: usize,
+    mpp: f32,
+) -> Vec<[f32; 2]> {
+    let n = w * hh;
+    let home = |i: usize| [(i % w) as f32, (i / w) as f32];
+    let reach: Vec<f32> = (0..n)
+        .map(|i| {
+            if inside[i] {
+                (half[i].max(CHANNEL_MIN_HALF * mpp) / mpp - 0.75).clamp(0.5, LINE_REACH_MAX)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mut p: Vec<[f32; 2]> = (0..n).map(home).collect();
+    let mut next = p.clone();
+    for _ in 0..LINE_ROUNDS {
+        next.par_iter_mut().enumerate().for_each(|(i, q)| {
+            if !inside[i] {
+                return;
+            }
+            let r = rcv[i] as usize;
+            if r == i || !inside[r] {
+                return;
+            }
+            let dn = p[r];
+            let un = if up[i] != u32::MAX {
+                p[up[i] as usize]
+            } else {
+                p[i]
+            };
+            let h = home(i);
+            let mut dx = 0.25 * (un[0] + 2.0 * p[i][0] + dn[0]) - h[0];
+            let mut dy = 0.25 * (un[1] + 2.0 * p[i][1] + dn[1]) - h[1];
+            let l = (dx * dx + dy * dy).sqrt();
+            if l > reach[i] {
+                dx *= reach[i] / l;
+                dy *= reach[i] / l;
+            }
+            *q = [h[0] + dx, h[1] + dy];
+        });
+        std::mem::swap(&mut p, &mut next);
+    }
+    p
+}
+
+/// Distance (cells) from each cell's centre to the nearest centre line ([`centre_lines`]: the
+/// pieces from each course cell to its downstream neighbour), and the course cell at the nearer
+/// end of that piece. Far from any course it eases into the plain distance to the course cells.
+fn distance_to_lines(
+    inside: &[bool],
+    rcv: &[u32],
+    line: &[[f32; 2]],
+    w: usize,
+    hh: usize,
+) -> (Vec<f32>, Vec<u32>) {
+    let (d0, near) = nearest_to(inside, w, hh);
+    (0..w * hh)
+        .into_par_iter()
+        .map(|c| {
+            if d0[c] >= LINE_FAR {
+                return (d0[c], near[c]);
+            }
+            let (cx, cy) = ((c % w) as f32, (c / w) as f32);
+            let s = near[c] as usize;
+            let (sx, sy) = ((s % w) as i64, (s / w) as i64);
+            let (mut best, mut at) = (f32::INFINITY, near[c]);
+            for y in (sy - LINE_WINDOW).max(0)..=(sy + LINE_WINDOW).min(hh as i64 - 1) {
+                for x in (sx - LINE_WINDOW).max(0)..=(sx + LINE_WINDOW).min(w as i64 - 1) {
+                    let j = y as usize * w + x as usize;
+                    if !inside[j] {
+                        continue;
+                    }
+                    let r = rcv[j] as usize;
+                    let a = line[j];
+                    let b = if r != j && inside[r] { line[r] } else { a };
+                    let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+                    let len2 = ex * ex + ey * ey;
+                    let t = if len2 > 1e-12 {
+                        (((cx - a[0]) * ex + (cy - a[1]) * ey) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let (px, py) = (a[0] + t * ex - cx, a[1] + t * ey - cy);
+                    let d = (px * px + py * py).sqrt();
+                    if d < best {
+                        best = d;
+                        at = if t > 0.5 { r as u32 } else { j as u32 };
+                    }
+                }
+            }
+            if !best.is_finite() {
+                return (d0[c], near[c]);
+            }
+            let k = smoothstep(LINE_NEAR, LINE_FAR, d0[c]);
+            (best + (d0[c] - best) * k, at)
+        })
+        .unzip()
+}
+
 /// The channels, banks and water of [`rivers`] on courses already routed (at least one river
 /// cell).
 #[allow(clippy::too_many_arguments)]
@@ -1430,6 +1696,7 @@ fn rivers_on_courses(
     fill: f32,
     lake_depth: f32,
     bank_noise: f32,
+    vary: f32,
     bank_seed: u32,
 ) -> RiverResult {
     let RiverCourses {
@@ -1460,18 +1727,69 @@ fn rivers_on_courses(
     // `start_width` and the largest river on the map ends at `mouth_width`.
     let grow_max = (a_max / a0).sqrt() - 1.0;
     let mouth_width = mouth_width.max(start_width);
-    for i in 0..n {
-        if inside[i] {
-            let ratio = area[i] / a0;
+    let by_area: Vec<f32> = (0..n)
+        .map(|i| {
+            if !inside[i] {
+                return 0.0;
+            }
             let grow = if grow_max > 1e-6 {
-                ((ratio.sqrt() - 1.0) / grow_max).clamp(0.0, 1.0)
+                (((area[i] / a0).sqrt() - 1.0) / grow_max).clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            let by_area = start_width + (mouth_width - start_width) * grow;
+            start_width + (mouth_width - start_width) * grow
+        })
+        .collect();
+    let up = main_donor(&inside, &rcv, &area);
+    let turn = bends(&inside, &rcv, &up, &by_area, w, mpp);
+    let land = gaussian_blur(src, BANK_LAND_BLUR_M / mpp);
+    // Width wanders along a course with noise in world coordinates, at a wavelength of some
+    // channel widths, so pools and narrows come and go along the river.
+    let width_noise = Fractal {
+        octaves: 2,
+        lacunarity: 2.0,
+        gain: 0.5,
+        seed: bank_seed.wrapping_add(WIDTH_NOISE_SALT),
+    };
+    // Per course cell, how far the bank outside a bend stands steeper than the bar inside:
+    // the bend's sharpness, on flat floors only (a river in a valley winds round its spurs).
+    let mut bend_floor = vec![0.0f32; n];
+    for i in 0..n {
+        if inside[i] {
+            let ratio = area[i] / a0;
+            let by_area = by_area[i];
             let reach = SLOPE_REACH_M.max(SLOPE_REACH_WIDTHS * by_area);
             let sf = slope_factor(&src.data, &rcv, i, w, mpp, reach);
-            let wid = by_area * sf;
+            let [wx, wy] = src
+                .extent
+                .world_at((i % w) as u32, (i / w) as u32, src.w, src.h);
+            let wave = (WIDTH_NOISE_WIDTHS * by_area).clamp(WIDTH_NOISE_MIN_M, WIDTH_NOISE_MAX_M);
+            let wander = (WIDTH_NOISE_AMP * vary * width_noise.fbm(wx / wave, wy / wave)).exp();
+            let (x, y) = ((i % w) as u32, (i / w) as u32);
+            let slope = land.slope_deg(x, y);
+            let flat = 1.0 - smoothstep(FLAT_FLOOR_DEG, STEEP_FLOOR_DEG, slope);
+            // A meander on a flat floor widens round its bends; a river in a valley winds round
+            // its spurs at its own width (widened there, its banks reached out under a side
+            // stream and left it standing above the land they had lowered).
+            let bend = 1.0 + BEND_WIDEN * vary * turn[i].abs() * flat;
+            // A river between steep sides (a gorge, a cut through a rim) narrows but does not
+            // spread: widened there, it undercut the land beside it and left side streams
+            // standing high above its floor.
+            let open = 1.0 - smoothstep(OPEN_FLOOR_DEG, CONFINED_DEG, slope);
+            let spread = wander * bend;
+            // It spreads across its floor only: where the ground across the wider channel
+            // rises more than a channel's depth, the wider channel would cut into the valley's
+            // sides (and leave a side stream on a terrace above standing over a lowered floor).
+            let spread = if spread > 1.0 {
+                let reach = 0.5 * by_area * sf * spread + mpp;
+                let rise = across(src, &rcv, i, reach, mpp).map_or(0.0, |(_, hi)| hi - src.data[i]);
+                let floor = 1.0 - smoothstep(0.5 * depth, depth, rise);
+                1.0 + (spread - 1.0) * open * floor
+            } else {
+                spread
+            };
+            let wid = by_area * sf * spread;
+            bend_floor[i] = turn[i] * flat * vary;
             half[i] = 0.5 * wid;
             // A channel narrower than a pixel counts in the mask in proportion to its width.
             cover[i] = (wid / mpp).min(1.0);
@@ -1528,26 +1846,13 @@ fn rivers_on_courses(
             }
         }
     }
-    // Parameters come from the nearest true river cell; the distance comes from a smoothed
-    // outline of the channel, so the 45° steps of steepest-descent routing round off.
-    let (_, idx) = nearest_to(&inside, w, hh);
-    let outline = gaussian_blur(
-        &Field {
-            w: src.w,
-            h: src.h,
-            extent: src.extent,
-            data: inside.iter().map(|&b| if b { 1.0 } else { 0.0 }).collect(),
-        },
-        1.6,
-    );
-    // Union with the true cells so one-cell streams survive the blur.
-    let rounded: Vec<bool> = outline
-        .data
-        .iter()
-        .zip(&inside)
-        .map(|(&v, &b)| b || v >= 0.42)
-        .collect();
-    let (dist, _) = nearest_to(&rounded, w, hh);
+    // The channel is drawn round a smoothed centre line through the courses, not round the
+    // course cells: steepest-descent routing turns in 45° steps, and distance to the cells
+    // drew those steps as a staircase along narrow streams and a serrated edge along wide ones.
+    // Distance is to the line, to a fraction of a cell; a cell's parameters come from the
+    // course cell at the nearer end of the nearest piece of line.
+    let line = centre_lines(&inside, &rcv, &up, &half, w, hh, mpp);
+    let (dist, idx) = distance_to_lines(&inside, &rcv, &line, w, hh);
     // Across a channel the water is level: a cell takes the mean level of the course cells
     // within the channel's half width of it (on a steep reach, the single nearest course cell
     // can sit a step up- or downstream of a neighbour across the channel). Only courses at least
@@ -1601,7 +1906,17 @@ fn rivers_on_courses(
             }
         })
         .collect();
-    let mut profile = ProfileSettings::new(src, &idx, &cross, &half, &dep, &level, &wall_s, fill);
+    let mut profile = ProfileSettings::new(
+        src,
+        &idx,
+        &cross,
+        &half,
+        &dep,
+        &level,
+        &wall_s,
+        fill,
+        &bend_floor,
+    );
     // Smoothing can lift a course's water a little where a steep reach meets a gentle one, and
     // pull it down above a small lake with a steep outlet: a lake keeps its own level, no course
     // above a lake stands below that lake, and no course's water climbs downstream.
@@ -1629,16 +1944,37 @@ fn rivers_on_courses(
     // Per cell, the steepest a bank may rise towards it (rise over run; infinite away from
     // the banks).
     let mut bank_limit = vec![f32::INFINITY; n];
-    let land = gaussian_blur(src, BANK_LAND_BLUR_M / mpp);
     for c in 0..n {
         let d = dist[c] * mpp;
-        let hw = profile.half[c];
+        let hw = profile.half[c].max(CHANNEL_MIN_HALF * mpp);
         let lv = profile.level[c];
         let dp = profile.depth[c];
         let bed = lv - dp * fill;
+        // Outside a bend (positive) the channel stays deep up to a steep bank; inside it, the
+        // bed rises early into a low bar under a gentle bank.
+        let outer = {
+            let s = idx[c] as usize;
+            let a = match up[s] {
+                u32::MAX => line[s],
+                u => line[u as usize],
+            };
+            let r = rcv[s] as usize;
+            let b = if r != s && inside[r] {
+                line[r]
+            } else {
+                line[s]
+            };
+            let (ox, oy) = ((c % w) as f32 - line[s][0], (c / w) as f32 - line[s][1]);
+            let side = (b[0] - a[0]) * oy - (b[1] - a[1]) * ox;
+            if side == 0.0 {
+                0.0
+            } else {
+                -side.signum() * profile.bend[c]
+            }
+        };
         if d <= hw {
             let t = d / hw;
-            height[c] = height[c].min(bed + dp * t * t);
+            height[c] = height[c].min(bed + dp * t.powf(2.0 * (BEND_PROFILE * outer).exp()));
             rmask[c] = 1.0;
             // A channel cut through a rim is part of the cut. Left out, the cut's mask dipped
             // where it was blurred (below) at the channel's edge, and the cells there kept part
@@ -1665,7 +2001,7 @@ fn rivers_on_courses(
             };
             let (r0, r1, r2) = (rough(0), rough(1), rough(2));
             let vw = vw_of(hw, valley) * (1.0 + 0.8 * r0).max(0.3);
-            let bank = bank * (1.0 + 0.6 * r1).max(0.4);
+            let bank = bank * (1.0 + 0.6 * r1).max(0.4) * (1.0 + BEND_BANK * outer).clamp(0.4, 2.5);
             // Only where the level was lowered below the cell's own (out of a hollow, over a
             // rim) is the channel a cut through the ground; a channel as deep as its Depth asks
             // keeps its own banks. In a cut the banks are no steeper than its walls. The cut
@@ -1728,7 +2064,18 @@ fn rivers_on_courses(
     // The mask handed on is fractional where a channel is narrower than a pixel; the carving
     // below still uses the full-strength mask.
     let channel: Vec<bool> = rmask.iter().map(|&v| v >= 1.0).collect();
-    let shown: Vec<f32> = (0..n).map(|c| rmask[c] * cover[idx[c] as usize]).collect();
+    // A stream narrower than a cell is carved [`CHANNEL_MIN_HALF`] cells either side of its
+    // line, but masked as what it covers: its width's share of a cell, spread over the cells
+    // within one cell of the line (summed across the stream, its width in cells), so the mask
+    // does not widen a thin stream into a band.
+    let shown: Vec<f32> = (0..n)
+        .map(|c| {
+            let cv = cover[idx[c] as usize];
+            let wide = rmask[c] * cv;
+            let thin = cv * (1.0 - dist[c]).max(0.0);
+            thin + (wide - thin) * smoothstep(0.35, CHANNEL_MIN_HALF, profile.half[c] / mpp)
+        })
+        .collect();
     // Steepest-descent paths turn in 45° steps; a one-cell blur inside the channel takes the
     // staircase off the banks and the water surface.
     let rmask = mk(rmask);
@@ -1796,9 +2143,14 @@ fn rivers_on_courses(
                 {
                     return lake_level[lake[c] as usize];
                 }
+                // The margin starts small at the channel's edge: the view finds the shore where
+                // the level meets the ground between cells, and a surface dropped two metres in
+                // the first cell off the channel pinned the shore to the wet cells' centres, a
+                // zigzag along every bank. Beside a bank that rises above the water the drop
+                // (above) keeps it under the ground anyway.
                 let out = outside[c];
                 if out > 0.0 {
-                    v.min(h - 2.0 - out * 0.5).max(hmin - 50.0)
+                    v.min(h - SHORE_MARGIN_M - out * 0.5).max(hmin - 50.0)
                 } else {
                     v
                 }
@@ -1876,7 +2228,7 @@ pub fn rivers_with(src: &Field, guide: Option<&Field>, p: &Params) -> RiverResul
         width: p_f32(p, "guide_width"),
         strength: p_f32(p, "guide_strength"),
     });
-    rivers(
+    rivers_varied(
         src,
         p_f32(p, "min_area") * 1.0e6,
         p_f32(p, "start_width"),
@@ -1886,6 +2238,7 @@ pub fn rivers_with(src: &Field, guide: Option<&Field>, p: &Params) -> RiverResul
         p_f32(p, "fill"),
         p_f32(p, "lake_depth"),
         p_f32(p, "bank_noise"),
+        p_f32(p, "width_variation"),
         p_seed_or(p, "seed", ROUTING_DEFAULT_SEED),
         guide.as_ref(),
     )
@@ -1998,6 +2351,15 @@ node!(
         1.0,
         0.6
     ))
+    .param(ParamSchema::float(
+        "width_variation",
+        "Width variation",
+        "How much the river's width changes along its course: wider pools and narrower runs, wider water round bends, and on flat floors a steep bank outside each bend and a low bar inside it. 0 = the width its flow gives it, with even banks.",
+        Unit::Ratio,
+        0.0,
+        1.0,
+        0.5
+    ))
     .param(ParamSchema::seed_with(
         "seed",
         "Changes the river's exact course across flat ground and the wobble of its banks, without changing how big it is.",
@@ -2037,6 +2399,162 @@ node!(
 mod tests {
     use super::*;
     use tir_core::Extent;
+
+    /// A valley 2.56 km long falling east, with a floor 160 m wide dipping gently to the middle
+    /// row, so one river runs its length, grows as the sides drain into it, and has room on its
+    /// floor to widen.
+    fn valley_case() -> Field {
+        let e = Extent {
+            origin_m: [0.0, 0.0],
+            size_m: [2560.0, 640.0],
+        };
+        Field::from_fn(256, 64, e, |x, y| {
+            let dy = (y as f32 - 32.0).abs();
+            300.0 - 0.4 * x as f32 + 0.1 * dy + 3.0 * (dy - 8.0).max(0.0)
+        })
+    }
+
+    /// The river's width in each column (cells it fills at half its peak strength or more).
+    fn widths(r: &RiverResult, w: usize, hh: usize) -> Vec<f32> {
+        let peak = r.rivers.data.iter().cloned().fold(0.0f32, f32::max);
+        (0..w)
+            .map(|x| {
+                (0..hh)
+                    .filter(|&y| r.rivers.data[y * w + x] >= 0.5 * peak)
+                    .count() as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn width_variation_makes_pools_and_narrows_along_a_river() {
+        let f = valley_case();
+        let run =
+            |v: f32| rivers_varied(&f, 0.05e6, 20.0, 80.0, 3.0, 0.0, 0.85, 0.0, 0.0, v, 1, None);
+        let (even, varied) = (run(0.0), run(1.0));
+        let (w0, w1) = (widths(&even, 256, 64), widths(&varied, 256, 64));
+        // Over the river's lower half, where it is a few cells wide: the even river widens
+        // steadily, the varied one by more and less than that from place to place.
+        let ratio: Vec<f32> = (128..240)
+            .filter(|&x| w0[x] >= 3.0)
+            .map(|x| w1[x] / w0[x])
+            .collect();
+        assert!(ratio.len() > 60, "a river forms: {w0:?}");
+        let mean = ratio.iter().sum::<f32>() / ratio.len() as f32;
+        let sd =
+            (ratio.iter().map(|r| (r - mean).powi(2)).sum::<f32>() / ratio.len() as f32).sqrt();
+        assert!(sd / mean > 0.08, "width barely wanders: {ratio:?}");
+        assert!(
+            (0.6..1.6).contains(&mean),
+            "width variation changes the river's size, not just its shape: mean ratio {mean}"
+        );
+        // With no variation the width only grows downstream.
+        let steps_down = (129..240).filter(|&x| w0[x] + 1.0 < w0[x - 1]).count();
+        assert_eq!(steps_down, 0, "the even river narrows downstream: {w0:?}");
+    }
+
+    /// In a V valley, with no floor to spread across, a varied river narrows in places but never
+    /// widens into its sides.
+    #[test]
+    fn width_variation_does_not_widen_a_river_into_its_valley_sides() {
+        let e = Extent {
+            origin_m: [0.0, 0.0],
+            size_m: [2560.0, 640.0],
+        };
+        let f = Field::from_fn(256, 64, e, |x, y| {
+            300.0 - 0.4 * x as f32 + 3.0 * (y as f32 - 32.0).abs()
+        });
+        let run =
+            |v: f32| rivers_varied(&f, 0.05e6, 20.0, 80.0, 3.0, 0.0, 0.85, 0.0, 0.0, v, 1, None);
+        let (even, varied) = (run(0.0), run(1.0));
+        let (w0, w1) = (widths(&even, 256, 64), widths(&varied, 256, 64));
+        let wider = (128..240).filter(|&x| w1[x] > w0[x]).count();
+        assert_eq!(wider, 0, "widened into the valley's sides: {w0:?} {w1:?}");
+    }
+
+    /// A course running east, then turning south (to the right, seen from above with north
+    /// up), then running south.
+    #[test]
+    fn a_right_turn_is_a_positive_bend() {
+        let (w, hh) = (40usize, 40usize);
+        let n = w * hh;
+        let mut inside = vec![false; n];
+        let mut rcv: Vec<u32> = (0..n as u32).collect();
+        let mut area = vec![0.0f32; n];
+        let mut chain: Vec<(usize, usize)> = (2..20).map(|x| (x, 5)).collect();
+        chain.extend((6..30).map(|y| (19, y)));
+        for (k, &(x, y)) in chain.iter().enumerate() {
+            let i = y * w + x;
+            inside[i] = true;
+            area[i] = 1.0 + k as f32;
+            if let Some(&(nx, ny)) = chain.get(k + 1) {
+                rcv[i] = (ny * w + nx) as u32;
+            }
+        }
+        let up = main_donor(&inside, &rcv, &area);
+        let turn = bends(&inside, &rcv, &up, &vec![1.0; n], w, 1.0);
+        assert!(turn[5 * w + 19] > 0.9, "the corner: {}", turn[5 * w + 19]);
+        assert!(
+            turn[5 * w + 8].abs() < 1e-6,
+            "the straight run: {}",
+            turn[5 * w + 8]
+        );
+    }
+
+    /// A course stepping east, south-east, east, south-east… (the way steepest descent runs
+    /// along a line at 27°): its centre line runs straight along that line, not round the steps,
+    /// and the distance across it is the same at every step.
+    #[test]
+    fn centre_line_runs_straight_through_a_staircase_of_cells() {
+        let (w, hh) = (48usize, 40usize);
+        let n = w * hh;
+        let mut inside = vec![false; n];
+        let mut rcv: Vec<u32> = (0..n as u32).collect();
+        let mut area = vec![0.0f32; n];
+        let mut chain = vec![(2usize, 10usize)];
+        for k in 0..40 {
+            let (x, y) = *chain.last().unwrap();
+            chain.push((x + 1, y + (k % 2)));
+        }
+        for (k, &(x, y)) in chain.iter().enumerate() {
+            let i = y * w + x;
+            inside[i] = true;
+            area[i] = 1.0 + k as f32;
+            if let Some(&(nx, ny)) = chain.get(k + 1) {
+                rcv[i] = (ny * w + nx) as u32;
+            }
+        }
+        let half = vec![1.0f32; n];
+        let up = main_donor(&inside, &rcv, &area);
+        let line = centre_lines(&inside, &rcv, &up, &half, w, hh, 1.0);
+        // The staircase's own cells stand 0.22 cells either side of its mean line
+        // y = 9.75 + (x - 2) / 2.
+        let off = |x: f32, y: f32| ((y - 9.75) - (x - 2.0) * 0.5) / 1.25f32.sqrt();
+        let mut worst = 0.0f32;
+        for &(x, y) in &chain[8..chain.len() - 8] {
+            let p = line[y * w + x];
+            worst = worst.max(off(p[0], p[1]).abs());
+        }
+        assert!(
+            worst < 0.06,
+            "centre line still steps: {worst} cells off the line"
+        );
+        // Cells three cells above the line (perpendicular) all measure about three cells.
+        let (dist, _) = distance_to_lines(&inside, &rcv, &line, w, hh);
+        let mut ds = Vec::new();
+        for x in 12..36 {
+            let y = 9.75 + (x as f32 - 2.0) * 0.5 - 3.0 * 1.25f32.sqrt();
+            let yi = y.round() as usize;
+            let want = -off(x as f32, yi as f32);
+            ds.push(dist[yi * w + x] - want);
+        }
+        let spread = ds.iter().cloned().fold(f32::MIN, f32::max)
+            - ds.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(
+            spread < 0.15,
+            "distance across the line steps: spread {spread} cells"
+        );
+    }
 
     /// A plane falling 0.05 towards x = 0 and a guide drawn across it at about 27° to the
     /// fall line, from (118, 10) to (10, 65), 3 cells wide.
@@ -2673,7 +3191,10 @@ mod tests {
             1,
             None,
         );
-        let chan: Vec<bool> = r.rivers.data.iter().map(|&v| v > 0.0).collect();
+        // The river as drawn: a stream narrower than a cell is masked as a faint fringe either
+        // side of its line, which would join into a straight band at any strength above zero.
+        let peak = r.rivers.data.iter().cloned().fold(0.0f32, f32::max);
+        let chan: Vec<bool> = r.rivers.data.iter().map(|&v| v >= 0.5 * peak).collect();
         assert!(chan.iter().filter(|&&c| c).count() > 100, "a river forms");
         let run = crate::simulate::flow::tests::longest_grid_line(&chan, 200, 200);
         assert!(run < 30, "straight run of {run} cells across the flat");

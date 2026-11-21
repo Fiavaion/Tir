@@ -355,7 +355,8 @@ pub struct WaterLook {
     /// Depth at which the bottom fades out of sight, metres: about 25 over tropical sand, 1 in
     /// a muddy estuary.
     pub clarity_m: f32,
-    /// Surf on the shores: 0 calm, 1 open-ocean breakers.
+    /// Surf on the sea's shores: 0 calm, 1 open-ocean breakers. Rivers and lakes are always
+    /// calm.
     pub surf: f32,
 }
 
