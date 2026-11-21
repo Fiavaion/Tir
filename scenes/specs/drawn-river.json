@@ -114,7 +114,7 @@
    "fractal_noise",
    {
     "scale": 2500,
-    "height": 15,
+    "height": 25,
     "octaves": 5,
     "seed": 9
    }

@@ -25,7 +25,7 @@ pos = [40.0, 320.0]
 
 [nodes.params]
 scale = 2500
-height = 15
+height = 25
 octaves = 5
 seed = 9
 

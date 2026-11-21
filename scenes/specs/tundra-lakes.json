@@ -85,7 +85,7 @@
    {
     "min_area": 0.3,
     "start_width": 3,
-    "mouth_width": 10,
+    "mouth_width": 18,
     "depth": 1.0,
     "valley": 0.0,
     "fill": 0.9,

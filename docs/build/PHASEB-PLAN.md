@@ -40,3 +40,11 @@ Then: one full GPU gate with river_guide, one verify pass on the phase's diff, t
   
   A fix needs the carving to take the lower of two fully smoothed profiles per cell (two sets of profile settings), a larger change than this phase. The owner's own report, Estuary Marsh creeks marking the river, is the Tidal Creeks node: slice 4.
 - **Slice 4 (channel nodes)**: done. Tidal Creeks: a creek's width grows with the length of creek draining through it, so every creek starts as a thin gully and widens to its mouth; across the mudflat its cut fades out as the mud falls to low tide, so it ends at the channel instead of grooving the floor under the water; its way across the mud winds instead of running straight. Delta: bank raggedness is two octaves a few channel widths long, read along the channel's line, so banks run in bays and points instead of a fringe of teeth (turns of 10 m or more along the first channel: 9 a km, from 19).
+- **Slice 5 (Scenes)**: done.
+  - Terraced Hills: streams start at 0.5 km² (from 0.16) and 4 m wide; the hillside streams that ran along terrace treads, started mid-hill and doubled back are gone (perched cells 1.25% → 0).
+  - Tundra Lakes: the streams' mouth width 18 m (from 10), so the width visibly grows down a course.
+  - Scottish Glen: the Rivers node no longer follows the drawn glen line; Meanders still does, so the main river is unchanged and the side streams wind down their own fall lines instead of running along the guide in straight reaches with a V corner.
+  - Drawn River: the low hills are 25 m high (from 15), so side streams bend round them instead of running straight down the tilt (river cells on a 24-cell grid line: 9.6%, from 18%); the drawn river keeps its one course.
+  - Caldera's outlet and Table Mountain's bank: clean in close-ups after slices 1–2; no Scene change.
+  - Still open: Table Mountain's plateau-top river runs a straight line at a true angle (the plateau top is a smooth plane); the Glen's thin streams run along the crease where its hillsides meet the floor.
+  - `water_check --all`: no uphill or sea-above cells; perched no worse than the baseline anywhere (Terraced Hills 0, Table Mountain 0, Scottish Glen 0.08%, Alpine Range 0.12%); sheets at most 3 cells.

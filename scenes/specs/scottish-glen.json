@@ -547,9 +547,7 @@
     "depth": 1.5,
     "valley": 0.2,
     "fill": 0.8,
-    "lake_depth": 80.0,
-    "guide_width": 500,
-    "guide_strength": 1.0
+    "lake_depth": 80.0
    }
   ],
   "colour": [
@@ -707,12 +705,6 @@
    1,
    "glen",
    2
-  ],
-  [
-   "course",
-   1,
-   "glen",
-   1
   ],
   [
    "glen",
