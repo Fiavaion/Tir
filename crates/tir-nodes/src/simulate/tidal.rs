@@ -436,10 +436,10 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
         }
     }
     // Carve: a creek's bed lies below mean sea level once it is a tenth of the biggest's width,
-    // so the sea floods it; smaller heads are shallow dry gullies in the platform. Across the
-    // mudflat the cut fades out as the mud falls from mean sea level to the low-tide water, so a
-    // creek shallows across the lower mud and ends at the channel it drains into instead of
-    // running on as a groove under the water.
+    // so the sea floods it; smaller heads are shallow dry gullies in the platform. No bed is cut
+    // below the low-tide water: a creek ends level with the channel it drains into instead of
+    // running on as a groove under the water, and its bed never rises towards the sea (which
+    // would leave a closed basin at low tide).
     let lines: Vec<[P2; 2]> = out.segments.iter().map(|s| [s.0, s.1]).collect();
     let refs: Vec<&[P2]> = lines.iter().map(|l| l.as_slice()).collect();
     let widths: Vec<f32> = out.segments.iter().map(|s| s.2).collect();
@@ -459,7 +459,7 @@ pub fn tidal_creeks(src: &Field, p: &TidalParams) -> TidalResult {
         let depth = deep * smoothstep(0.03, 0.12, share).max(0.35);
         let top = height[c].min(platform);
         let ends = smoothstep(low_tide, sea, top);
-        let bed = top - depth * (1.0 - f * f) * ends;
+        let bed = (top - depth * (1.0 - f * f)).max(top.min(low_tide));
         height[c] = height[c].min(bed);
         creeks[c] = creeks[c].max((1.0 - f * f) * ends);
     }
@@ -746,6 +746,20 @@ mod tests {
         );
     }
 
+    /// No creek bed is cut below the low-tide water where the ground stands above it, so a
+    /// creek's bed never rises towards the sea and leaves no closed basin at low tide.
+    #[test]
+    fn creek_beds_hold_no_basin_at_low_tide() {
+        let f = coast(400);
+        let p = params();
+        let r = tidal_creeks(&f, &p);
+        let low_tide = p.sea_level - 0.5 * p.range;
+        let deep = (0..f.data.len())
+            .filter(|&i| r.creeks.data[i] > 0.0 && r.height.data[i] < low_tide - 1e-3)
+            .count();
+        assert_eq!(deep, 0, "{deep} creek cells cut below the low-tide water");
+    }
+
     /// Winding makes the creeks swing from side to side: their courses are clearly longer than
     /// the straight line, where the default grows them nearly straight. Off by default.
     #[test]
@@ -827,7 +841,8 @@ mod tests {
         let r = tidal_creeks(&f, &params());
         assert!(r.mouths >= 5, "{} mouths", r.mouths);
         // Each creek cell lies in a creek network joined to the open sea at low tide: its
-        // connected creek cells reach a cell the sea floods.
+        // connected creek cells reach a cell the sea floods, or run off the map's edge (their
+        // beds lie at low tide there, and the water leaves the map).
         let (w, n) = (400usize, 400 * 400);
         let on: Vec<bool> = r.creeks.data.iter().map(|&v| v > 0.0).collect();
         let low = open_sea(&r.height, -1.5);
@@ -843,6 +858,7 @@ mod tests {
             let mut sea = false;
             while let Some(i) = todo.pop() {
                 let (x, y) = (i % w, i / w);
+                sea |= x == 0 || y == 0 || x + 1 == w || y + 1 == w;
                 for dy in -1i64..=1 {
                     for dx in -1i64..=1 {
                         let (nx, ny) = (x as i64 + dx, y as i64 + dy);

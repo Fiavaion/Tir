@@ -1780,10 +1780,12 @@ fn rivers_on_courses(
             // It spreads across its floor only: where the ground across the wider channel
             // rises more than a channel's depth, the wider channel would cut into the valley's
             // sides (and leave a side stream on a terrace above standing over a lowered floor).
+            // A reach too steep to measure across has no floor to spread over.
             let spread = if spread > 1.0 {
                 let reach = 0.5 * by_area * sf * spread + mpp;
-                let rise = across(src, &rcv, i, reach, mpp).map_or(0.0, |(_, hi)| hi - src.data[i]);
-                let floor = 1.0 - smoothstep(0.5 * depth, depth, rise);
+                let floor = across(src, &rcv, i, reach, mpp).map_or(0.0, |(_, hi)| {
+                    1.0 - smoothstep(0.5 * depth, depth, hi - src.data[i])
+                });
                 1.0 + (spread - 1.0) * open * floor
             } else {
                 spread
@@ -2461,15 +2463,60 @@ mod tests {
             origin_m: [0.0, 0.0],
             size_m: [2560.0, 640.0],
         };
+        // Falling 4% and 6% along the valley (either side of the reach steepness at which
+        // the ground across a course is no longer measured).
+        for fall in [0.4f32, 0.6] {
+            let f = Field::from_fn(256, 64, e, |x, y| {
+                300.0 - fall * x as f32 + 3.0 * (y as f32 - 32.0).abs()
+            });
+            let run = |v: f32| {
+                rivers_varied(&f, 0.05e6, 20.0, 80.0, 3.0, 0.0, 0.85, 0.0, 0.0, v, 1, None)
+            };
+            let (even, varied) = (run(0.0), run(1.0));
+            let (w0, w1) = (widths(&even, 256, 64), widths(&varied, 256, 64));
+            let wider = (128..240).filter(|&x| w1[x] > w0[x]).count();
+            assert_eq!(
+                wider, 0,
+                "falling {fall}: widened into the valley's sides: {w0:?} {w1:?}"
+            );
+        }
+    }
+
+    /// Round a bend on a flat floor the channel is deeper towards the bank outside the bend
+    /// than at the same distance towards the bar inside it.
+    #[test]
+    fn a_bend_has_its_steep_bank_outside_and_its_bar_inside() {
+        let e = Extent {
+            origin_m: [0.0, 0.0],
+            size_m: [2560.0, 640.0],
+        };
+        // A floor falling 0.5% to the east, the river held to a wave by low sides.
+        let centre = |x: f32| 32.0 + 12.0 * (std::f32::consts::TAU * x / 128.0).sin();
         let f = Field::from_fn(256, 64, e, |x, y| {
-            300.0 - 0.4 * x as f32 + 3.0 * (y as f32 - 32.0).abs()
+            300.0 - 0.05 * x as f32 + 0.3 * (y as f32 - centre(x as f32)).abs()
         });
         let run =
             |v: f32| rivers_varied(&f, 0.05e6, 20.0, 80.0, 3.0, 0.0, 0.85, 0.0, 0.0, v, 1, None);
-        let (even, varied) = (run(0.0), run(1.0));
-        let (w0, w1) = (widths(&even, 256, 64), widths(&varied, 256, 64));
-        let wider = (128..240).filter(|&x| w1[x] > w0[x]).count();
-        assert_eq!(wider, 0, "widened into the valley's sides: {w0:?} {w1:?}");
+        // Outside minus inside, one and two cells either side of the deepest cell, at the
+        // wave's apexes (the outside is north at x = 96 and 224, south at x = 160).
+        let lean = |r: &RiverResult| -> f32 {
+            let mut sum = 0.0;
+            for (x, outside) in [(96usize, -1i64), (160, 1), (224, -1)] {
+                let col: Vec<f32> = (0..64).map(|y| r.height.data[y * 256 + x]).collect();
+                let low = (0..64).min_by(|&a, &b| col[a].total_cmp(&col[b])).unwrap() as i64;
+                for k in 1..=2i64 {
+                    let (o, i) = ((low + outside * k) as usize, (low - outside * k) as usize);
+                    sum += col[o] - col[i];
+                }
+            }
+            sum
+        };
+        // Without width variation the bend makes no difference across the channel.
+        let (even, varied) = (lean(&run(0.0)), lean(&run(1.0)));
+        assert!(
+            varied < even - 0.5,
+            "outside minus inside: {varied:.2} m with bends, {even:.2} m without"
+        );
     }
 
     /// A course running east, then turning south (to the right, seen from above with north
