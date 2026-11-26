@@ -80,6 +80,8 @@ namespace TirBridge
 		TArray<FString> PaintLayers;
 		TArray<FString> Splines;
 		TArray<FString> Foliage;
+		/** Foliage layers left out for want of chosen meshes ("foliage_empty"). */
+		TArray<FString> FoliageEmpty;
 		bool bWriteSplines = true;
 		FString Landscape;
 

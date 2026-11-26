@@ -28,4 +28,14 @@ namespace TirBridge
 
 	/** /Game/Tir/M_TirLayers, created on first use (tir_import.ensure_material). */
 	UMaterialInterface* EnsureSimpleMaterial(bool bSaveAssets, FRunLog& Log);
+
+	/**
+	 * Apply to level: build the landscape's textured Tír material again from the current set-up slots and the last
+	 * push's material spec and folder (kept on its instance as the TirLastPush metadata tag), and put it on the
+	 * landscape. The push folder may be pruned meanwhile: a texture whose file is gone comes from its asset imported by
+	 * that push (/Game/Tir/Materials/Textures/T_<stem>_<role>), and a layer with a slot material needs neither. False
+	 * with OutError when the landscape has no textured Tír material, no push is recorded on it, or a texture is neither
+	 * in the folder nor imported.
+	 */
+	bool ReapplyLandscapeMaterial(ALandscape* Land, bool bSaveAssets, TArray<FString>& OutWarnings, FRunLog& Log, FString& OutError);
 }

@@ -571,7 +571,8 @@ MAT_DIR = "/Game/Tir/Materials"
 TEX_DIR = "/Game/Tir/Materials/Textures"
 # Bump when the base material's graph changes, so existing projects get a new base, not a stale one.
 # 3: triplanar layers, a second larger tiling blended in with distance, macro colour variation.
-GRAPH_VERSION = 3
+# 4: roughness through "<L> Roughness Channel" (ORM maps), height maps, height centred on "<L> Height Centre".
+GRAPH_VERSION = 4
 # Each layer's far tiling, as a multiple of its tiling: "<L> Far Tiling (m)" starts at this many times "<L> Tiling (m)".
 FAR_TILING_FACTOR = 8.0
 # Material-wide parameters (group "Tir Distance"), in Unreal metres, with Tir's defaults. Tir sets them on the
@@ -593,7 +594,10 @@ SENT_TAG = "TirSent"
 MIN_TILING_M = 0.05
 # Texture asset suffix per role: one file used as albedo and as roughness becomes two assets, each with the
 # right sRGB and compression settings.
-ROLE_SUFFIX = {"albedo": "C", "normal": "N", "roughness": "R"}
+ROLES = ("albedo", "normal", "roughness", "height")
+ROLE_SUFFIX = {"albedo": "C", "normal": "N", "roughness": "R", "height": "H"}
+# Rec. 709 luminance of a linear colour, as the graph's height blend computes it.
+LUM_WEIGHTS = (0.2126, 0.7152, 0.0722)
 
 
 def _number(v, what, lo=None, hi=None):
@@ -639,7 +643,7 @@ def parse_material(spec, folder):
             raise ValueError("material layer %s appears twice" % n)
         seen.add(n)
         out = {"name": n}
-        for role in ("albedo", "normal", "roughness"):
+        for role in ROLES:
             f = l.get(role)
             if f is None:
                 out[role] = None
@@ -664,22 +668,48 @@ def parse_material(spec, folder):
         out["triplanar"] = l.get("triplanar", False)
         if not isinstance(out["triplanar"], bool):
             raise ValueError("%s triplanar must be true or false, got %r" % (n, out["triplanar"]))
+        out["roughness_channel"] = l.get("roughness_channel", "r")
+        if out["roughness_channel"] not in ("r", "g"):
+            raise ValueError("%s roughness_channel must be r or g, got %r" % (n, out["roughness_channel"]))
         layers.append(out)
     return {"normal_convention": conv, "layers": layers}
 
 
 def material_sig(spec):
-    """Short hash of the base material's structure: layer names, which maps exist, blend types, triplanar."""
+    """Short hash of the base material's structure: layer names, which maps exist, blend types, triplanar, whether a
+    height map exists and the roughness channel. (The plugin adds a slot texture's own sampler types; slots are
+    plugin-only.)"""
     import hashlib
     shape = [GRAPH_VERSION] + [[l["name"], l["albedo"] is not None, l["normal"] is not None,
-                                l["roughness"] is not None, l["blend"], l["triplanar"]] for l in spec["layers"]]
+                                l["roughness"] is not None, l["blend"], l["triplanar"], l["height"] is not None,
+                                l["roughness_channel"]] for l in spec["layers"]]
     return hashlib.sha1(json.dumps(shape).encode()).hexdigest()[:10]
 
 
+def uses(l, role):
+    """The base material samples this role: a height map only for a height-blend layer."""
+    return l[role] is not None and (role != "height" or l["blend"] == "height")
+
+
+def _srgb_to_linear(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def height_centre(l):
+    """The layer's "<L> Height Centre": the mean of what its height blend reads, so a dark or a light texture still
+    averages 0.5 and a 50/50 edge between two height layers stays theirs. The plugin measures the texture's source
+    image; here the colour map's mean is the sidecar's fallback (Tir writes the colour texture's mean there, in sRGB),
+    and a height map's mean is taken as 0.5."""
+    if l["blend"] != "height" or uses(l, "height") or l["albedo"] is None:
+        return 0.5
+    lin = [_srgb_to_linear(c) for c in l["fallback"]]
+    return min(1.0, max(0.0, sum(w * c for w, c in zip(LUM_WEIGHTS, lin))))
+
+
 def import_material_texture(path, name, role, convention):
-    """/Game/Tir/Materials/Textures/<name>, imported once per content hash and role (T_tex_<hash>_<C|N|R>) and
+    """/Game/Tir/Materials/Textures/<name>, imported once per content hash and role (T_tex_<hash>_<C|N|R|H>) and
     reused after that. Albedo is sRGB; normal maps get normal-map compression (green flipped for OpenGL-convention files);
-    roughness is linear."""
+    roughness and height are linear."""
     eal = unreal.EditorAssetLibrary
     asset = "%s/%s" % (TEX_DIR, name)
     fresh = False
@@ -700,7 +730,8 @@ def import_material_texture(path, name, role, convention):
     want = {"albedo": (("srgb", True), ("compression_settings", unreal.TextureCompressionSettings.TC_DEFAULT)),
             "normal": (("srgb", False), ("compression_settings", unreal.TextureCompressionSettings.TC_NORMALMAP),
                        ("flip_green_channel", convention == "opengl")),
-            "roughness": (("srgb", False), ("compression_settings", unreal.TextureCompressionSettings.TC_MASKS))}[role]
+            "roughness": (("srgb", False), ("compression_settings", unreal.TextureCompressionSettings.TC_MASKS)),
+            "height": (("srgb", False), ("compression_settings", unreal.TextureCompressionSettings.TC_MASKS))}[role]
     changed = False
     for key, value in want:
         if tex.get_editor_property(key) != value:
@@ -711,12 +742,19 @@ def import_material_texture(path, name, role, convention):
     return tex
 
 
-SAMPLER = {"albedo": "SAMPLERTYPE_COLOR", "normal": "SAMPLERTYPE_NORMAL", "roughness": "SAMPLERTYPE_MASKS"}
+SAMPLER = {"albedo": "SAMPLERTYPE_COLOR", "normal": "SAMPLERTYPE_NORMAL", "roughness": "SAMPLERTYPE_MASKS",
+           "height": "SAMPLERTYPE_MASKS"}
 
 
 def texture_param_name(layer, role):
     # The roughness texture is "<L> Roughness Map": "<L> Roughness" is the scalar that scales it.
-    return "%s %s" % (layer, {"albedo": "Albedo", "normal": "Normal", "roughness": "Roughness Map"}[role])
+    return "%s %s" % (layer, {"albedo": "Albedo", "normal": "Normal", "roughness": "Roughness Map",
+                              "height": "Height Map"}[role])
+
+
+def channel_colour(channel):
+    """The layer's "<L> Roughness Channel": which channel of its roughness map is roughness (G of an ORM map)."""
+    return unreal.LinearColor(0.0, 1.0, 0.0, 0.0) if channel == "g" else unreal.LinearColor(1.0, 0.0, 0.0, 0.0)
 
 
 def _out(expr, *wanted):
@@ -733,8 +771,10 @@ def build_base_material(path, spec, textures):
     "<L> Roughness Map") sampled at "<L> Tiling (m)" up close and at "<L> Far Tiling (m)" far away, faded between
     by camera distance ("Far Start (m)" to "Far End (m)") so repeats do not show from 100 m up; a triplanar layer
     (rock) is projected from the sides as well as from above, so walls do not streak. Colour times "<L> Tint";
-    roughness map times "<L> Roughness". Three Landscape Layer Blends (base colour, normal, roughness), weight or
-    height blend; height blend uses the colour's luminance, sharpened by "<L> Sharpness". Missing maps fall back to
+    roughness map's channel "<L> Roughness Channel" picks (R, or G of an ORM map) times "<L> Roughness". Three
+    Landscape Layer Blends (base colour, normal, roughness), weight or height blend; height blend uses
+    "<L> Height Map", else the colour's luminance, centred on "<L> Height Centre" (that texture's mean, set by Tir)
+    and sharpened by "<L> Sharpness". Missing maps fall back to
     the layer's colour, a flat normal and a constant roughness. The blended colour is then lightened and darkened
     in large patches ("Macro Size (m)", "Macro Strength"). All samples use the shared wrap sampler, so 8 layers fit
     the sampler limit. Where the paint layers' weights add up to less than 1 (an import gap), the first layer fills
@@ -851,8 +891,8 @@ def build_base_material(path, spec, textures):
         tiling = scalar("%s Tiling (m)" % n, l["tiling_m"], -3400, y, group)
         far_tiling = scalar("%s Far Tiling (m)" % n, l["tiling_m"] * FAR_TILING_FACTOR, -3400, y + 100, group)
         objs = {}
-        for k, role in enumerate(("albedo", "normal", "roughness")):
-            if l[role] is not None:
+        for k, role in enumerate(ROLES):
+            if uses(l, role):
                 objs[role] = node("MaterialExpressionTextureObjectParameter", -3400, y + 250 + k * 120,
                                   parameter_name=texture_param_name(n, role), texture=textures[(n, role)],
                                   group=group, sampler_type=getattr(unreal.MaterialSamplerType, SAMPLER[role]))
@@ -911,8 +951,12 @@ def build_base_material(path, spec, textures):
         link(normal[0], blends["normal"], "Layer " + n, normal[1])
         rscale = scalar("%s Roughness" % n, l["roughness_scale"], -1200, y + 400, group)
         if "roughness" in objs:
-            rmap, rout = sample("roughness", tiling, "near", "R", -2800, y + 900)
-            rough = mul(rmap, rscale, -1000, y + 400, rout)
+            # roughness = the map's channel "<L> Roughness Channel" picks * "<L> Roughness"
+            rmap, rout = sample("roughness", tiling, "near", "RGB", -2800, y + 900)
+            channel = node("MaterialExpressionVectorParameter", -1500, y + 450, parameter_name="%s Roughness Channel" % n,
+                           default_value=channel_colour(l["roughness_channel"]), group=group)
+            rvalue = op("MaterialExpressionDotProduct", rmap, channel, -1200, y + 450, rout, _out(channel, "RGB"))
+            rough = mul(rvalue, rscale, -1000, y + 400)
         else:
             rough = node("MaterialExpressionMultiply", -1000, y + 400, const_a=0.85)
             link(rscale, rough, "B")
@@ -920,16 +964,20 @@ def build_base_material(path, spec, textures):
         if i == 0:
             first = {"base": (base, ""), "normal": normal, "rough": (rough, "")}
         if l["blend"] == "height":
-            # height = saturate((luminance - 0.5) * (1 + 15 * sharpness) + 0.5)
+            # height = saturate((h - "<L> Height Centre") * (1 + 15 * sharpness) + 0.5), h the height map or the
+            # colour's luminance, the centre that texture's mean (set by Tir every push).
             sharp = scalar("%s Sharpness" % n, l["sharpness"], -1200, y + 550, group)
-            if "albedo" in objs:
-                lum = node("MaterialExpressionDotProduct", -1000, y + 550)
-                link(colour, lum, "A", colour_out)
-                link(lum_w, lum, "B")
+            h_out = ""
+            if "height" in objs:
+                h0, h_out = sample("height", tiling, "near", "R", -2400, y + 900)
+            elif "albedo" in objs:
+                h0 = node("MaterialExpressionDotProduct", -1000, y + 550)
+                link(colour, h0, "A", colour_out)
+                link(lum_w, h0, "B")
             else:
-                lum = node("MaterialExpressionConstant", -1000, y + 550, r=0.5)
-            centred = node("MaterialExpressionSubtract", -850, y + 550, const_b=0.5)
-            link(lum, centred, "A")
+                h0 = node("MaterialExpressionConstant", -1000, y + 550, r=0.5)
+            centre = scalar("%s Height Centre" % n, height_centre(l), -1200, y + 700, group)
+            centred = op("MaterialExpressionSubtract", h0, centre, -850, y + 550, h_out)
             gain = node("MaterialExpressionMultiply", -850, y + 650, const_a=15.0)
             link(sharp, gain, "B")
             gain1 = node("MaterialExpressionAdd", -700, y + 650, const_b=1.0)
@@ -1082,7 +1130,7 @@ def ensure_landscape_material(land, raw, folder):
     conv = spec["normal_convention"]
     textures = {}
     for l in spec["layers"]:
-        for role in ("albedo", "normal", "roughness"):
+        for role in ROLES:
             if l[role] is not None:
                 textures[(l["name"], role)] = import_material_texture(l[role][0], l[role][1], role, conv)
     finish_compiling()
@@ -1101,8 +1149,17 @@ def ensure_landscape_material(land, raw, folder):
     if mi.get_editor_property("parent") != base:
         mel.set_material_instance_parent(mi, base)
         log("%s now uses %s" % (name, base.get_name()))
+    layer_of = {l["name"]: l for l in spec["layers"]}
     for (n, role), tex in textures.items():
-        mel.set_material_instance_texture_parameter_value(mi, texture_param_name(n, role), tex)
+        if uses(layer_of[n], role):
+            mel.set_material_instance_texture_parameter_value(mi, texture_param_name(n, role), tex)
+    for l in spec["layers"]:
+        # Not student values: set every push.
+        if l["roughness"] is not None:
+            mel.set_material_instance_vector_parameter_value(mi, "%s Roughness Channel" % l["name"],
+                                                             channel_colour(l["roughness_channel"]))
+        if l["blend"] == "height":
+            mel.set_material_instance_scalar_parameter_value(mi, "%s Height Centre" % l["name"], height_centre(l))
     for l in spec["layers"]:
         if l["albedo"] is None:
             fb = [c ** 2.2 for c in l["fallback"]]

@@ -8,7 +8,6 @@
 #include "TirMaterials.h"
 
 #include "AssetToolsModule.h"
-#include "Containers/StringConv.h"
 #include "Dom/JsonValue.h"
 #include "EditorAssetLibrary.h"
 #include "Engine/Texture2D.h"
@@ -16,6 +15,7 @@
 #include "Factories/MaterialInstanceConstantFactoryNew.h"
 #include "HAL/FileManager.h"
 #include "IAssetTools.h"
+#include "ImageCore.h"
 #include "Landscape.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
@@ -43,14 +43,18 @@
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureObjectParameter.h"
 #include "Materials/MaterialExpressionTextureSample.h"
+#include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/Paths.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "TirSetup.h"
 
 namespace TirBridge
 {
@@ -62,7 +66,8 @@ namespace TirBridge
 	static const TCHAR* TexDir = TEXT("/Game/Tir/Materials/Textures");
 	// Bump when the base material's graph changes, so existing projects get a new base, not a stale one.
 	// 3: triplanar layers, a second larger tiling blended in with distance, macro colour variation.
-	static constexpr int32 GraphVersion = 3;
+	// 4: roughness through "<L> Roughness Channel" (ORM maps), height maps, height centred on "<L> Height Centre".
+	static constexpr int32 GraphVersion = 4;
 	// Each layer's far tiling, as a multiple of its tiling.
 	static constexpr double FarTilingFactor = 8.0;
 	// Material-wide parameters (group "Tir Distance"), in Unreal metres, with Tír's defaults.
@@ -99,25 +104,41 @@ namespace TirBridge
 		{TEXT("Sand"), {0.80, 0.72, 0.56}},
 	};
 
-	// Texture roles, in tir_import's order: albedo, normal, roughness.
-	static constexpr int32 NumRoles = 3;
-	static const TCHAR* RoleNames[NumRoles] = {TEXT("albedo"), TEXT("normal"), TEXT("roughness")};
+	// Texture roles, in tir_import's order: albedo, normal, roughness, height.
+	static constexpr int32 NumRoles = 4;
+	static constexpr int32 HeightRole = 3;
+	static const TCHAR* RoleNames[NumRoles] = {TEXT("albedo"), TEXT("normal"), TEXT("roughness"), TEXT("height")};
 	// Texture asset suffix per role (ROLE_SUFFIX).
-	static const TCHAR* RoleSuffix[NumRoles] = {TEXT("C"), TEXT("N"), TEXT("R")};
+	static const TCHAR* RoleSuffix[NumRoles] = {TEXT("C"), TEXT("N"), TEXT("R"), TEXT("H")};
 	// texture_param_name: the roughness texture is "<L> Roughness Map"; "<L> Roughness" is the scalar that scales it.
-	static const TCHAR* RoleParam[NumRoles] = {TEXT("Albedo"), TEXT("Normal"), TEXT("Roughness Map")};
-	static const EMaterialSamplerType RoleSampler[NumRoles] = {SAMPLERTYPE_Color, SAMPLERTYPE_Normal, SAMPLERTYPE_Masks};
+	static const TCHAR* RoleParam[NumRoles] = {TEXT("Albedo"), TEXT("Normal"), TEXT("Roughness Map"), TEXT("Height Map")};
+	static const EMaterialSamplerType RoleSampler[NumRoles] = {SAMPLERTYPE_Color, SAMPLERTYPE_Normal, SAMPLERTYPE_Masks, SAMPLERTYPE_Masks};
+	// Rec. 709 luminance of a linear colour, as the graph's height blend computes it.
+	static const double LumWeights[3] = {0.2126, 0.7152, 0.0722};
+	// Metadata tag on the instance caching each layer's height centre: "<texture path>|<source id>|<role>|<value>".
+	static const TCHAR* CentreTag = TEXT("TirHeightCentre");
+	// Metadata tag on the instance with the last push's material spec and folder, for Apply to level:
+	// {"folder": "<push folder>", "material": <ue.material as the sidecar has it>}.
+	static const TCHAR* LastPushTag = TEXT("TirLastPush");
 
 	// ------------------------------------------------------------------------------------------ the parsed spec
 
 	struct FMatLayer
 	{
 		FString Name;
-		bool bHas[NumRoles] = {false, false, false};
-		/** Resolved file in the push folder and texture asset name (T_<stem>_<C|N|R>), per role. */
+		bool bHas[NumRoles] = {false, false, false, false};
+		/** Resolved file in the push folder and texture asset name (T_<stem>_<C|N|R|H>), per role. */
 		FString File[NumRoles];
 		FString Asset[NumRoles];
-		UTexture2D* Texture[NumRoles] = {nullptr, nullptr, nullptr};
+		UTexture2D* Texture[NumRoles] = {nullptr, nullptr, nullptr, nullptr};
+		/** How each role's texture is sampled: Tír's own textures as RoleSampler, a slot's as its texture needs. */
+		EMaterialSamplerType Sampler[NumRoles] = {RoleSampler[0], RoleSampler[1], RoleSampler[2], RoleSampler[3]};
+		/** "r", or "g" for an ORM map whose green channel is roughness. */
+		FString RoughChannel = TEXT("r");
+		/** The checked slot material the textures come from; empty for the push's own textures. */
+		FString SlotPath;
+		/** The mean of the texture the height blend reads (colour luminance, or the height map), 0.5 without one. */
+		double HeightCentre = 0.5;
 		double TilingM = 4.0;
 		double Tint[3] = {1.0, 1.0, 1.0};
 		double RoughnessScale = 1.0;
@@ -127,6 +148,8 @@ namespace TirBridge
 		bool bTriplanar = false;
 
 		bool IsHeight() const { return Blend == TEXT("height"); }
+		/** The base material samples this role: a height map only for a height-blend layer. */
+		bool Uses(int32 Role) const { return bHas[Role] && (Role != HeightRole || IsHeight()); }
 	};
 
 	struct FMatSpec
@@ -329,9 +352,10 @@ namespace TirBridge
 
 	/**
 	 * Validate the sidecar's ue.material (untrusted input), with texture paths resolved inside the push folder
-	 * (tir_import.parse_material). False with the ValueError's message.
+	 * (tir_import.parse_material). False with the ValueError's message. Without `bRequireFiles` (Apply to level, whose
+	 * push folder may be pruned) a texture file need not exist: the caller falls back to its imported asset.
 	 */
-	static bool ParseMaterial(const TSharedPtr<FJsonValue>& Raw, const FString& Folder, FMatSpec& Spec, FString& Error)
+	static bool ParseMaterial(const TSharedPtr<FJsonValue>& Raw, const FString& Folder, FMatSpec& Spec, FString& Error, bool bRequireFiles = true)
 	{
 		if (!Raw.IsValid() || Raw->Type != EJson::Object)
 		{
@@ -422,7 +446,7 @@ namespace TirBridge
 				{
 					return false;
 				}
-				if (!IFileManager::Get().FileExists(*Path))
+				if (bRequireFiles && !IFileManager::Get().FileExists(*Path))
 				{
 					Error = FString::Printf(TEXT("%s %s: %s is missing from the push"), *N, RoleNames[R], *F);
 					return false;
@@ -474,21 +498,50 @@ namespace TirBridge
 				}
 				Out.bTriplanar = Tri->AsBool();
 			}
+			if (const TSharedPtr<FJsonValue> ChannelV = L->TryGetField(TEXT("roughness_channel")))
+			{
+				if (ChannelV->Type != EJson::String || (ChannelV->AsString() != TEXT("r") && ChannelV->AsString() != TEXT("g")))
+				{
+					Error = FString::Printf(TEXT("%s roughness_channel must be r or g, got %s"), *N, *PyReprJson(ChannelV));
+					return false;
+				}
+				Out.RoughChannel = ChannelV->AsString();
+			}
 			Spec.Layers.Add(MoveTemp(Out));
 		}
 		return true;
 	}
 
-	/** Short hash of the base material's structure (tir_import.material_sig): sha1 of json.dumps, 10 hex digits. */
+	/**
+	 * Short hash of the base material's structure (tir_import.material_sig): sha1 of json.dumps, 10 hex digits. A
+	 * slot's texture that needs another sampler type than Tír's own (a virtual texture, a greyscale map) adds the
+	 * layer's sampler types, which the Python bridge (no slots) never has.
+	 */
 	static FString MaterialSig(const FMatSpec& Spec)
 	{
 		auto B = [](bool V) { return V ? TEXT("true") : TEXT("false"); };
 		FString Shape = FString::Printf(TEXT("[%d"), GraphVersion);
 		for (const FMatLayer& L : Spec.Layers)
 		{
-			// Names pass LayerNameOk (ASCII letters, digits, _) and blend is weight/height: nothing to escape.
-			Shape += FString::Printf(TEXT(", [\"%s\", %s, %s, %s, \"%s\", %s]"), *L.Name, B(L.bHas[0]), B(L.bHas[1]), B(L.bHas[2]),
-				*L.Blend, B(L.bTriplanar));
+			// Names pass LayerNameOk (ASCII letters, digits, _), blend is weight/height and the channel r/g: nothing
+			// to escape.
+			Shape += FString::Printf(TEXT(", [\"%s\", %s, %s, %s, \"%s\", %s, %s, \"%s\""), *L.Name, B(L.bHas[0]), B(L.bHas[1]),
+				B(L.bHas[2]), *L.Blend, B(L.bTriplanar), B(L.bHas[HeightRole]), *L.RoughChannel);
+			bool bOwnSamplers = false;
+			for (int32 R = 0; R < NumRoles; ++R)
+			{
+				bOwnSamplers |= L.bHas[R] && L.Sampler[R] != RoleSampler[R];
+			}
+			if (bOwnSamplers)
+			{
+				TArray<FString> Types;
+				for (int32 R = 0; R < NumRoles; ++R)
+				{
+					Types.Add(FString::FromInt(L.bHas[R] ? static_cast<int32>(L.Sampler[R]) : -1));
+				}
+				Shape += TEXT(", [") + FString::Join(Types, TEXT(", ")) + TEXT("]");
+			}
+			Shape += TEXT("]");
 		}
 		Shape += TEXT("]");
 		return Sha1Hex(Shape, 10);
@@ -690,9 +743,11 @@ namespace TirBridge
 	 * M_TirLandscape_<sig> (tir_import.build_base_material). Per layer: its textures (texture object parameters
 	 * "<L> Albedo", "<L> Normal", "<L> Roughness Map") sampled at "<L> Tiling (m)" up close and at "<L> Far Tiling (m)"
 	 * far away, faded between by camera distance; a triplanar layer is projected from the sides as well as from above.
-	 * Three Landscape Layer Blends (base colour, normal, roughness); height blend uses the colour's luminance sharpened
-	 * by "<L> Sharpness". Missing maps fall back to the layer's colour, a flat normal and a constant roughness; the
-	 * blended colour gets large lighter and darker patches; the first layer fills weight gaps.
+	 * Three Landscape Layer Blends (base colour, normal, roughness); roughness is the channel of "<L> Roughness Map"
+	 * that "<L> Roughness Channel" picks; height blend uses "<L> Height Map", else the colour's luminance, centred on
+	 * "<L> Height Centre" and sharpened by "<L> Sharpness". Missing maps fall back to the layer's colour, a flat normal
+	 * and a constant roughness; the blended colour gets large lighter and darker patches; the first layer fills weight
+	 * gaps.
 	 */
 	static UMaterial* BuildBaseMaterial(const FString& Path, const FMatSpec& Spec, bool bSave, FRunLog& Log, FString& Error)
 	{
@@ -818,10 +873,10 @@ namespace TirBridge
 			const FString Group = N;
 			UMaterialExpression* Tiling = G.Scalar(N + TEXT(" Tiling (m)"), L.TilingM, -3400, Y, Group);
 			UMaterialExpression* FarTiling = G.Scalar(N + TEXT(" Far Tiling (m)"), L.TilingM * FarTilingFactor, -3400, Y + 100, Group);
-			UMaterialExpression* Objs[NumRoles] = {nullptr, nullptr, nullptr};
+			UMaterialExpression* Objs[NumRoles] = {nullptr, nullptr, nullptr, nullptr};
 			for (int32 K = 0; K < NumRoles; ++K)
 			{
-				if (L.bHas[K])
+				if (L.Uses(K))
 				{
 					Objs[K] = G.Node<UMaterialExpressionTextureObjectParameter>(-3400, Y + 250 + K * 120,
 						[&](UMaterialExpressionTextureObjectParameter& E)
@@ -829,7 +884,7 @@ namespace TirBridge
 							E.ParameterName = FName(*FString::Printf(TEXT("%s %s"), *N, RoleParam[K]));
 							E.Texture = L.Texture[K];
 							E.Group = FName(*Group);
-							E.SamplerType = RoleSampler[K];
+							E.SamplerType = L.Sampler[K];
 						});
 				}
 			}
@@ -863,11 +918,12 @@ namespace TirBridge
 				const TArray<UMaterialExpression*> Planes = PlaneUvs(Tile, Key, SX - 300, SY);
 				for (int32 J = 0; J < Planes.Num(); ++J)
 				{
+					const EMaterialSamplerType Type = L.Sampler[Role];
 					UMaterialExpression* T = G.Node<UMaterialExpressionTextureSample>(SX, SY + 160 * J,
-						[Role](UMaterialExpressionTextureSample& E)
+						[Type](UMaterialExpressionTextureSample& E)
 						{
 							E.SamplerSource = SSM_Wrap_WorldGroupSettings;
-							E.SamplerType = RoleSampler[Role];
+							E.SamplerType = Type;
 						});
 					G.Link(Objs[Role], T, TEXT("Tex"));
 					G.Link(Planes[J], T, TEXT("UVs"));
@@ -939,8 +995,16 @@ namespace TirBridge
 			UMaterialExpression* Rough = nullptr;
 			if (L.bHas[2])
 			{
-				const FPin RMap = Sample(2, Tiling, TEXT("near"), TEXT("R"), -2800, Y + 900);
-				Rough = G.Mul(RMap.E, RScale, -1000, Y + 400, RMap.Out);
+				// roughness = the map's channel "<L> Roughness Channel" picks (R, or G of an ORM map) * "<L> Roughness"
+				const FPin RMap = Sample(2, Tiling, TEXT("near"), TEXT("RGB"), -2800, Y + 900);
+				UMaterialExpression* Channel = G.Node<UMaterialExpressionVectorParameter>(-1500, Y + 450, [&](UMaterialExpressionVectorParameter& E)
+				{
+					E.ParameterName = FName(*(N + TEXT(" Roughness Channel")));
+					E.DefaultValue = L.RoughChannel == TEXT("g") ? FLinearColor(0.0f, 1.0f, 0.0f, 0.0f) : FLinearColor(1.0f, 0.0f, 0.0f, 0.0f);
+					E.Group = FName(*Group);
+				});
+				UMaterialExpression* RValue = G.Op<UMaterialExpressionDotProduct>(RMap.E, Channel, -1200, Y + 450, RMap.Out, OutPin(Channel, TEXT("RGB")));
+				Rough = G.Mul(RValue, RScale, -1000, Y + 400);
 			}
 			else
 			{
@@ -956,21 +1020,27 @@ namespace TirBridge
 			}
 			if (L.IsHeight())
 			{
-				// height = saturate((luminance - 0.5) * (1 + 15 * sharpness) + 0.5)
+				// height = saturate((h - "<L> Height Centre") * (1 + 15 * sharpness) + 0.5), h the height map or the
+				// colour's luminance, the centre that texture's mean (set by Tír): a dark or a light texture still
+				// averages 0.5, so a 50/50 edge between two height layers stays theirs.
 				UMaterialExpression* Sharp = G.Scalar(N + TEXT(" Sharpness"), L.Sharpness, -1200, Y + 550, Group);
-				UMaterialExpression* Lum = nullptr;
-				if (L.bHas[0])
+				FPin H0;
+				if (L.Uses(HeightRole))
 				{
-					Lum = G.Node<UMaterialExpressionDotProduct>(-1000, Y + 550);
-					G.Link(Colour.E, Lum, TEXT("A"), Colour.Out);
-					G.Link(LumW, Lum, TEXT("B"));
+					H0 = Sample(HeightRole, Tiling, TEXT("near"), TEXT("R"), -2400, Y + 900);
+				}
+				else if (L.bHas[0])
+				{
+					H0.E = G.Node<UMaterialExpressionDotProduct>(-1000, Y + 550);
+					G.Link(Colour.E, H0.E, TEXT("A"), Colour.Out);
+					G.Link(LumW, H0.E, TEXT("B"));
 				}
 				else
 				{
-					Lum = G.Node<UMaterialExpressionConstant>(-1000, Y + 550, [](UMaterialExpressionConstant& E) { E.R = 0.5f; });
+					H0.E = G.Node<UMaterialExpressionConstant>(-1000, Y + 550, [](UMaterialExpressionConstant& E) { E.R = 0.5f; });
 				}
-				UMaterialExpression* Centred = G.Node<UMaterialExpressionSubtract>(-850, Y + 550, [](UMaterialExpressionSubtract& E) { E.ConstB = 0.5f; });
-				G.Link(Lum, Centred, TEXT("A"));
+				UMaterialExpression* CentreP = G.Scalar(N + TEXT(" Height Centre"), L.HeightCentre, -1200, Y + 700, Group);
+				UMaterialExpression* Centred = G.Op<UMaterialExpressionSubtract>(H0.E, CentreP, -850, Y + 550, H0.Out);
 				UMaterialExpression* Gain = G.Node<UMaterialExpressionMultiply>(-850, Y + 650, [](UMaterialExpressionMultiply& E) { E.ConstA = 15.0f; });
 				G.Link(Sharp, Gain, TEXT("B"));
 				UMaterialExpression* Gain1 = G.Node<UMaterialExpressionAdd>(-700, Y + 650, [](UMaterialExpressionAdd& E) { E.ConstB = 1.0f; });
@@ -1233,35 +1303,10 @@ namespace TirBridge
 		return Path;
 	}
 
-	/** tir_import._label: the actor label with anything but ASCII letters and digits as "_", at most 40 characters. */
-	static FString Label(const ALandscape* Land)
-	{
-		FString Label = Land->GetActorLabel();
-		if (Label.IsEmpty())
-		{
-			Label = Land->GetName();
-		}
-		FString Out;
-		for (int32 I = 0; I < Label.Len(); ++I)
-		{
-			const TCHAR C = Label[I];
-			// One "_" per code point, as Python iterates a str: a surrogate pair is one character.
-			if (StringConv::IsHighSurrogate(C) && I + 1 < Label.Len() && StringConv::IsLowSurrogate(Label[I + 1]))
-			{
-				++I;
-			}
-			const bool bAsciiAlnum = (C >= '0' && C <= '9') || (C >= 'a' && C <= 'z') || (C >= 'A' && C <= 'Z');
-			Out.AppendChar(bAsciiAlnum ? C : TEXT('_'));
-		}
-		Out.TrimCharInline(TEXT('_'), nullptr);
-		Out.LeftInline(40);
-		return Out.IsEmpty() ? FString(TEXT("Landscape")) : Out;
-	}
-
 	/** MI_Tir_<label>_<6 hex of the actor's path>: two landscapes with the same label get their own instance. */
 	static FString InstanceName(const ALandscape* Land)
 	{
-		return FString::Printf(TEXT("MI_Tir_%s_%s"), *Label(Land), *Sha1Hex(Land->GetPathName(), 6));
+		return TEXT("MI_Tir_") + LandscapeKey(Land);
 	}
 
 	/** The base material at BasePath, built when missing; a build that fails part-way is deleted. */
@@ -1292,7 +1337,7 @@ namespace TirBridge
 	static bool AdoptOldInstance(ALandscape* Land, const FString& MiPath, FRunLog& Log)
 	{
 		UMaterialInterface* Current = Land->LandscapeMaterial;
-		const FString OldPath = FString::Printf(TEXT("%s/MI_Tir_%s"), MatDir, *Label(Land));
+		const FString OldPath = FString::Printf(TEXT("%s/MI_Tir_%s"), MatDir, *LandscapeLabel(Land));
 		if (!Current || PackagePathOf(Current) != OldPath)
 		{
 			return false;
@@ -1314,24 +1359,309 @@ namespace TirBridge
 		return true;
 	}
 
+	// ------------------------------------------------------------------------------------- slot materials (D4)
+
+	/** What a slot material's texture parameter holds. */
+	enum class ESlotRole : uint8
+	{
+		None,
+		Colour,
+		Normal,
+		Orm,
+		Rough,
+		Height
+	};
+
+	/** A parameter name lower-cased without spaces, "_" and "-": "Base_Color" and "base color" are "basecolor". */
+	static FString Squash(const FString& Name)
+	{
+		FString Out = Name.ToLower();
+		Out.ReplaceInline(TEXT(" "), TEXT(""));
+		Out.ReplaceInline(TEXT("_"), TEXT(""));
+		Out.ReplaceInline(TEXT("-"), TEXT(""));
+		return Out;
+	}
+
+	static bool ContainsAny(const FString& S, std::initializer_list<const TCHAR*> Words)
+	{
+		for (const TCHAR* W : Words)
+		{
+			if (S.Contains(W, ESearchCase::CaseSensitive))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * A texture parameter's role from its name: Normal; then ORM, MetallicRoughness, ARM, Packed or Mask (roughness in
+	 * green); then Rough (roughness in red); then Height, Displacement or Disp; then BaseColor, Albedo, Diffuse or
+	 * Color. Normal comes first because "normal" contains "orm"; an opacity mask is none of these.
+	 */
+	static ESlotRole RoleByName(const FString& Param)
+	{
+		const FString N = Squash(Param);
+		if (N.Contains(TEXT("opacity"), ESearchCase::CaseSensitive))
+		{
+			return ESlotRole::None;
+		}
+		if (N.Contains(TEXT("normal"), ESearchCase::CaseSensitive))
+		{
+			return ESlotRole::Normal;
+		}
+		if (ContainsAny(N, {TEXT("orm"), TEXT("metallicroughness"), TEXT("arm"), TEXT("packed"), TEXT("mask")}))
+		{
+			return ESlotRole::Orm;
+		}
+		if (N.Contains(TEXT("rough"), ESearchCase::CaseSensitive))
+		{
+			return ESlotRole::Rough;
+		}
+		if (ContainsAny(N, {TEXT("height"), TEXT("displacement"), TEXT("disp")}))
+		{
+			return ESlotRole::Height;
+		}
+		if (ContainsAny(N, {TEXT("basecolor"), TEXT("albedo"), TEXT("diffuse"), TEXT("color"), TEXT("colour")}))
+		{
+			return ESlotRole::Colour;
+		}
+		return ESlotRole::None;
+	}
+
+	/** A texture's role from its settings, for a parameter whose name says nothing: normal-map compression, sRGB, Masks. */
+	static ESlotRole RoleBySettings(const UTexture2D* Tex)
+	{
+		if (Tex->CompressionSettings == TC_Normalmap)
+		{
+			return ESlotRole::Normal;
+		}
+		if (Tex->SRGB)
+		{
+			return ESlotRole::Colour;
+		}
+		return Tex->CompressionSettings == TC_Masks ? ESlotRole::Orm : ESlotRole::None;
+	}
+
+	/**
+	 * The layer's textures from a slot material instead of the push: the texture parameters of the material instance
+	 * and its parents (the values it renders with), classified by name, else by texture settings. Of several for one
+	 * role, a name match wins over a settings match, then the shortest name, then the first by name. A roughness map
+	 * wins over an ORM map. The source texture assets are referenced as they are: nothing is copied or changed. False
+	 * (the layer keeps the push's textures) when the material has no colour texture.
+	 */
+	static bool TakeSlotTextures(FMatLayer& L, UMaterialInterface* Slot)
+	{
+		TArray<FMaterialParameterInfo> Infos;
+		TArray<FGuid> Ids;
+		Slot->GetAllTextureParameterInfo(Infos, Ids);
+		struct FCandidate
+		{
+			ESlotRole Role;
+			int32 Rank;
+			FString Key;
+			UTexture2D* Tex;
+		};
+		TArray<FCandidate> Found;
+		for (const FMaterialParameterInfo& Info : Infos)
+		{
+			if (Info.Association != GlobalParameter)
+			{
+				continue;
+			}
+			UTexture* Value = nullptr;
+			UTexture2D* Tex = Slot->GetTextureParameterValue(FHashedMaterialParameterInfo(Info), Value) ? Cast<UTexture2D>(Value) : nullptr;
+			if (!Tex)
+			{
+				continue;
+			}
+			const FString Name = Info.Name.ToString();
+			ESlotRole Role = RoleByName(Name);
+			int32 Rank = 0;
+			if (Role == ESlotRole::None)
+			{
+				Role = RoleBySettings(Tex);
+				Rank = 1;
+			}
+			if (Role != ESlotRole::None)
+			{
+				Found.Add({Role, Rank, Squash(Name), Tex});
+			}
+		}
+		Found.Sort([](const FCandidate& A, const FCandidate& B)
+		{
+			if (A.Rank != B.Rank)
+			{
+				return A.Rank < B.Rank;
+			}
+			return A.Key.Len() != B.Key.Len() ? A.Key.Len() < B.Key.Len() : A.Key < B.Key;
+		});
+		auto Pick = [&Found](ESlotRole Role) -> UTexture2D*
+		{
+			const FCandidate* C = Found.FindByPredicate([Role](const FCandidate& X) { return X.Role == Role; });
+			return C ? C->Tex : nullptr;
+		};
+		UTexture2D* Colour = Pick(ESlotRole::Colour);
+		if (!Colour)
+		{
+			return false;
+		}
+		UTexture2D* Rough = Pick(ESlotRole::Rough);
+		L.RoughChannel = TEXT("r");
+		if (!Rough)
+		{
+			Rough = Pick(ESlotRole::Orm);
+			if (Rough)
+			{
+				L.RoughChannel = TEXT("g");
+			}
+		}
+		UTexture2D* const Got[NumRoles] = {Colour, Pick(ESlotRole::Normal), Rough, Pick(ESlotRole::Height)};
+		for (int32 R = 0; R < NumRoles; ++R)
+		{
+			L.bHas[R] = Got[R] != nullptr;
+			L.Texture[R] = Got[R];
+			L.Sampler[R] = Got[R] ? MaterialExpressionUtils::GetSamplerTypeForTexture(Got[R]) : RoleSampler[R];
+			L.File[R].Reset();
+			L.Asset[R].Reset();
+		}
+		L.SlotPath = PackagePathOf(Slot);
+		return true;
+	}
+
+	/** Height centres computed in this editor session, by texture path, source id and role. */
+	static TMap<FString, double>& CentreCache()
+	{
+		static TMap<FString, double> Cache;
+		return Cache;
+	}
+
+	/** The mean linear luminance (a colour map) or red (a height map) of a texture's source image; false without one. */
+	static bool SourceMean(UTexture2D* Tex, bool bLuminance, const FString& Key, double& Out)
+	{
+		if (const double* Have = CentreCache().Find(Key))
+		{
+			Out = *Have;
+			return true;
+		}
+		FImage Image;
+		if (!Tex->Source.IsValid() || !Tex->Source.GetMipImage(Image, 0))
+		{
+			return false;
+		}
+		// Converted to linear from the source's own gamma (sRGB for a colour map).
+		const FLinearColor Mean = FImageCore::ComputeImageLinearAverage(Image);
+		const double V = bLuminance ? LumWeights[0] * Mean.R + LumWeights[1] * Mean.G + LumWeights[2] * Mean.B : Mean.R;
+		Out = FMath::Clamp(V, 0.0, 1.0);
+		CentreCache().Add(Key, Out);
+		return true;
+	}
+
+	/**
+	 * "<L> Height Centre" of each height-blend layer, set every push (not a student value): the mean of the texture its
+	 * height blend reads, the height map or else the colour map's luminance; 0.5 without either. Computed once per
+	 * texture source and kept on the instance as "TirHeightCentre.<L>" = "<texture>|<source id>|<role>|<value>", so a
+	 * Fab texture is never modified to cache it.
+	 */
+	static void SetHeightCentres(UMaterialInstanceConstant* Mi, FMatSpec& Spec, FRunLog& Log)
+	{
+		for (FMatLayer& L : Spec.Layers)
+		{
+			if (!L.IsHeight())
+			{
+				continue;
+			}
+			const int32 Role = L.Uses(HeightRole) ? HeightRole : (L.bHas[0] ? 0 : INDEX_NONE);
+			L.HeightCentre = 0.5;
+			if (Role != INDEX_NONE && L.Texture[Role])
+			{
+				UTexture2D* Tex = L.Texture[Role];
+				const FString Key = FString::Printf(TEXT("%s|%s|%s"), *Tex->GetPathName(), *Tex->Source.GetId().ToString(), RoleNames[Role]);
+				const FName Tag(*FString::Printf(TEXT("%s.%s"), CentreTag, *L.Name));
+				const FString Cached = UEditorAssetLibrary::GetMetadataTag(Mi, Tag);
+				FString CachedKey, CachedValue;
+				if (Cached.Split(TEXT("|"), &CachedKey, &CachedValue, ESearchCase::CaseSensitive, ESearchDir::FromEnd) && CachedKey == Key
+					&& FCString::IsNumeric(*CachedValue))
+				{
+					L.HeightCentre = FMath::Clamp(FCString::Atod(*CachedValue), 0.0, 1.0);
+				}
+				else if (SourceMean(Tex, Role == 0, Key, L.HeightCentre))
+				{
+					UEditorAssetLibrary::SetMetadataTag(Mi, Tag, Key + TEXT("|") + JsonNumber(L.HeightCentre));
+					Log.Add(FString::Printf(TEXT("%s Height Centre = %s (mean of %s)"), *L.Name, *PyG(L.HeightCentre), *Tex->GetName()));
+				}
+				else
+				{
+					Log.Add(FString::Printf(TEXT("WARNING: %s has no source image, so %s Height Centre is 0.5"), *Tex->GetName(), *L.Name));
+				}
+			}
+			UMaterialEditingLibrary::SetMaterialInstanceScalarParameterValue(Mi, FName(*(L.Name + TEXT(" Height Centre"))),
+				static_cast<float>(L.HeightCentre));
+		}
+	}
+
+	/**
+	 * Layers whose slot in the set-up (the landscape's own, else the project's) holds a checked material take their
+	 * textures from it. A guessed or empty slot, or a material without a colour texture, keeps the push's textures.
+	 */
+	static void ApplySlots(const ALandscape* Land, FMatSpec& Spec, TArray<FString>& Warnings, FRunLog& Log)
+	{
+		for (FMatLayer& L : Spec.Layers)
+		{
+			const FTirMaterialSlot Slot = UTirSetup::ResolveMaterial(Land, L.Name);
+			if (!Slot.IsSet() || Slot.bGuess)
+			{
+				continue;
+			}
+			UMaterialInterface* Mat = Slot.Material.LoadSynchronous();
+			if (!Mat)
+			{
+				Warnings.Add(FString::Printf(TEXT("the %s material %s could not be loaded; %s uses Tir's textures"), *L.Name,
+					*Slot.Material.ToString(), *L.Name));
+			}
+			else if (!TakeSlotTextures(L, Mat))
+			{
+				Warnings.Add(FString::Printf(TEXT("the %s material %s has no colour texture; %s uses Tir's textures"), *L.Name,
+					*Mat->GetName(), *L.Name));
+			}
+			else
+			{
+				Log.Add(FString::Printf(TEXT("%s takes its textures from %s"), *L.Name, *L.SlotPath));
+			}
+		}
+	}
+
 	/**
 	 * Build (or reuse) the textured base material for this structure and the landscape's instance of it, with
-	 * textures always set and the student's tweaks kept (tir_import.ensure_landscape_material).
+	 * textures always set and the student's tweaks kept (tir_import.ensure_landscape_material). `bReapply` (Apply to
+	 * level): the push folder may be pruned, so a texture whose file is gone is taken from its asset imported earlier
+	 * (/Game/Tir/Materials/Textures/T_<stem>_<role>), and a slot layer needs neither.
 	 */
 	static UMaterialInstanceConstant* EnsureLandscapeMaterial(ALandscape* Land, const TSharedPtr<FJsonValue>& Raw, const FString& Folder,
-		bool bSave, TArray<FString>& OutNames, TArray<FString>& OutWarnings, FRunLog& Log, FString& Error)
+		bool bSave, bool bReapply, TArray<FString>& OutNames, TArray<FString>& OutWarnings, FRunLog& Log, FString& Error)
 	{
 		FMatSpec Spec;
-		if (!ParseMaterial(Raw, Folder, Spec, Error))
+		if (!ParseMaterial(Raw, Folder, Spec, Error, !bReapply))
 		{
 			return nullptr;
 		}
+		UTirSetup::EnsureProject(bSave, Log);
+		TArray<FString> SlotWarnings;
+		ApplySlots(Land, Spec, SlotWarnings, Log);
 		for (FMatLayer& L : Spec.Layers)
 		{
-			for (int32 R = 0; R < NumRoles; ++R)
+			// A slot layer's textures are the slot's own assets: the push's files for it are not imported.
+			for (int32 R = 0; R < NumRoles && L.SlotPath.IsEmpty(); ++R)
 			{
 				if (L.bHas[R])
 				{
+					if (bReapply && !IFileManager::Get().FileExists(*L.File[R])
+						&& !UEditorAssetLibrary::DoesAssetExist(FString::Printf(TEXT("%s/%s"), TexDir, *L.Asset[R])))
+					{
+						Error = FString::Printf(TEXT("%s %s: %s is gone from the push folder and %s/%s was never imported"), *L.Name, RoleNames[R],
+							*FPaths::GetCleanFilename(L.File[R]), TexDir, *L.Asset[R]);
+						return nullptr;
+					}
 					L.Texture[R] = ImportMaterialTexture(L.File[R], L.Asset[R], R, Spec.NormalConvention, bSave, Log, Error);
 					if (!L.Texture[R])
 					{
@@ -1381,13 +1711,21 @@ namespace TirBridge
 		{
 			for (int32 R = 0; R < NumRoles; ++R)
 			{
-				if (L.bHas[R])
+				if (L.Uses(R))
 				{
 					UMaterialEditingLibrary::SetMaterialInstanceTextureParameterValue(Mi, FName(*FString::Printf(TEXT("%s %s"), *L.Name, RoleParam[R])),
 						L.Texture[R]);
 				}
 			}
+			if (L.bHas[2])
+			{
+				// Which channel of the roughness map is roughness: the push's say, or the slot texture's kind. Not a
+				// student value.
+				UMaterialEditingLibrary::SetMaterialInstanceVectorParameterValue(Mi, FName(*(L.Name + TEXT(" Roughness Channel"))),
+					L.RoughChannel == TEXT("g") ? FLinearColor(0.0f, 1.0f, 0.0f, 0.0f) : FLinearColor(1.0f, 0.0f, 0.0f, 0.0f));
+			}
 		}
+		SetHeightCentres(Mi, Spec, Log);
 		for (const FMatLayer& L : Spec.Layers)
 		{
 			if (!L.bHas[0])
@@ -1399,6 +1737,16 @@ namespace TirBridge
 		UMaterialEditingLibrary::SetMaterialInstanceVectorParameterValue(Mi, FName(QuadParam),
 			FLinearColor(static_cast<float>(S.X / 100.0), static_cast<float>(S.Y / 100.0), 0.0f, 0.0f));
 		OutWarnings = SetStudentParams(Mi, Spec);
+		OutWarnings.Append(SlotWarnings);
+		{
+			TSharedRef<FJsonObject> Last = MakeShared<FJsonObject>();
+			Last->SetStringField(TEXT("folder"), Folder);
+			Last->SetField(TEXT("material"), Raw);
+			FString Text;
+			const TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Text);
+			FJsonSerializer::Serialize(Last, Writer);
+			UEditorAssetLibrary::SetMetadataTag(Mi, FName(LastPushTag), Text);
+		}
 		UMaterialEditingLibrary::UpdateMaterialInstance(Mi);
 		SaveTirAsset(Mi, bSave, Log);
 		OutNames.Reset();
@@ -1526,7 +1874,7 @@ namespace TirBridge
 		TArray<FString> Names;
 		TArray<FString> Warnings;
 		FString Error;
-		UMaterialInstanceConstant* Mi = EnsureLandscapeMaterial(Land, Raw, PushFolder, bSaveAssets, Names, Warnings, Log, Error);
+		UMaterialInstanceConstant* Mi = EnsureLandscapeMaterial(Land, Raw, PushFolder, bSaveAssets, false, Names, Warnings, Log, Error);
 		if (!Mi)
 		{
 			Log.Add(FString::Printf(TEXT("STEP FAILED: landscape material: %s"), *Error));
@@ -1554,5 +1902,49 @@ namespace TirBridge
 		}
 		OutWarnings.Append(Warnings);
 		return Mi;
+	}
+
+	bool ReapplyLandscapeMaterial(ALandscape* Land, bool bSaveAssets, TArray<FString>& OutWarnings, FRunLog& Log, FString& OutError)
+	{
+		UMaterialInstanceConstant* Mi = Land ? Cast<UMaterialInstanceConstant>(Land->LandscapeMaterial) : nullptr;
+		if (!Mi || !Mi->GetPathName().StartsWith(FString(MatDir) + TEXT("/"), ESearchCase::CaseSensitive))
+		{
+			OutError = Land ? FString::Printf(TEXT("%s does not carry Tir's textured material; push from Tir once"), *Land->GetActorLabel())
+							: FString(TEXT("there is no landscape"));
+			return false;
+		}
+		const FString Text = UEditorAssetLibrary::GetMetadataTag(Mi, FName(LastPushTag));
+		TSharedPtr<FJsonValue> Value;
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
+		// Numbers keep their text, as the push's sidecar was read.
+		if (Text.IsEmpty() || !FJsonSerializer::Deserialize(Reader, Value, FJsonSerializer::EFlags::StoreNumbersAsStrings) || !Value.IsValid()
+			|| Value->Type != EJson::Object)
+		{
+			OutError = FString::Printf(TEXT("no push is recorded on %s; push from Tir once"), *Mi->GetName());
+			return false;
+		}
+		const TSharedPtr<FJsonObject> Last = Value->AsObject();
+		FString Folder;
+		const TSharedPtr<FJsonValue> Raw = Field(Last, TEXT("material"));
+		if (!Last->TryGetStringField(TEXT("folder"), Folder) || !Raw.IsValid())
+		{
+			OutError = FString::Printf(TEXT("the push recorded on %s is incomplete; push from Tir again"), *Mi->GetName());
+			return false;
+		}
+		TArray<FString> Names;
+		FString Error;
+		UMaterialInstanceConstant* Built = EnsureLandscapeMaterial(Land, Raw, Folder, bSaveAssets, true, Names, OutWarnings, Log, Error);
+		if (!Built)
+		{
+			OutError = FString::Printf(TEXT("the material was not rebuilt (%s); push from Tir again"), *Error);
+			return false;
+		}
+		Land->Modify();
+		Land->LandscapeMaterial = Built;
+		FPropertyChangedEvent MaterialChanged(FindFieldChecked<FProperty>(ALandscapeProxy::StaticClass(), TEXT("LandscapeMaterial")));
+		Land->PostEditChangeProperty(MaterialChanged);
+		Log.Add(FString::Printf(TEXT("applied the set-up to %s's material %s (layers %s)"), *Land->GetActorLabel(), *Built->GetName(),
+			*FString::Join(Names, TEXT(", "))));
+		return true;
 	}
 }

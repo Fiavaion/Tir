@@ -111,8 +111,8 @@ enum Cmd {
         /// meshes setting, for this push).
         #[arg(long)]
         road_meshes: bool,
-        /// Send the ground only, without the Foliage Scatter's foliage (the Send to Unreal
-        /// node's Send foliage, for this push).
+        /// Send the ground only, without the Foliage Scatter's trees, plants and rocks (the
+        /// Send to Unreal node's Send foliage, for this push).
         #[arg(long)]
         no_foliage: bool,
         /// Name of the Landscape actor to write to (default: the level's only landscape; with
@@ -469,6 +469,9 @@ fn main() -> Result<()> {
             println!("sidecar {}", rep.sidecar_path.display());
             if let Some(c) = rep.colour_path {
                 println!("colour  {}", c.display());
+            }
+            for f in &rep.forest_maps {
+                println!("forest  {}", f.display());
             }
             if !rep.layers.is_empty() {
                 println!("layers  {}", rep.layers.join(", "));

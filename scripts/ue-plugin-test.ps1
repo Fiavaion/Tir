@@ -4,7 +4,8 @@
 #    plugin's own sources are listed and fail the run.
 # 2. Copy the probe project (without Content, Saved, Intermediate, DerivedDataCache) to ue-test\plugin\TirProbe and
 #    put the built plugin in its Plugins folder.
-# 3. `tir push` Rolling Hills with --fit into a scratch bridge folder (TIR_HOME and TIR_BRIDGE_DIR both point into
+# 3. `tir push` Rolling Hills (with a Foliage Scatter planting its Surface Colour's woods, as the wooded starter
+#    Scenes have) with --fit into a scratch bridge folder (TIR_HOME and TIR_BRIDGE_DIR both point into
 #    ue-test\plugin, never Documents\Tir), and `tir pull`.
 # 4. Run the editor on the copy with run_plugin.py (-TirBridgeNoWatch: the script drives the plugin's steps itself).
 #    It imports the push through the plugin, checks the paint layers against the weightmaps, the ground heights
@@ -13,10 +14,19 @@
 # 6. The Python bridge's own spline and material end-to-end checks (ue-spline-test.ps1, ue-material-e2e.ps1), run
 #    through the plugin's C++ ports on the copy (TIR_VIA_PLUGIN=1).
 # 7. Live: the watcher ON in a ticking editor (run_plugin_live.py). The flag heartbeat and tir_bridge.py standing
-#    aside; Rolling Hills pushed while it runs, then the same terrain with foliage (make_foliage_project.py):
-#    ISM instances per layer == instances.bin, placement and yaw sign against the format, an artist's mesh choice
-#    surviving Rebuild foliage and a re-push, density maps, the level saved under /Game/TirScratch.
-# TIR_PLUGIN_STAGES=splines,material,live picks the stages after 5 (default all).
+#    aside; Rolling Hills pushed while it runs (its woods bundle: its layers left out and reported while the set-up's
+#    slots are empty or guessed, then placed from the slots by Rebuild foliage and a re-push), then the same terrain
+#    with a Foliage Scatter (make_foliage_project.py): instances per layer == instances.bin, placement, sink, size,
+#    tilt and yaw sign against the format and the slots, the mesh picked by weight, an artist's mesh choice in
+#    /Game/Tir/TirSetup surviving Rebuild foliage and a re-push, an engine skinned asset placed as instanced skinned
+#    meshes (reported untested when none loads), density maps, the level saved under /Game/TirScratch.
+# 8. Set-up (run_plugin_setup.py, -TirBridgeNoWatch): on probe content under /Game/Fab, the first push's folder search
+#    (guesses in the right slots, the decoy nowhere, a checked slot untouched), no window in the unattended run (the
+#    layers logged), the project settings check and Fix (a probe DefaultEngine.ini whose every line must survive;
+#    restored afterwards), Apply to level without a push and with the push folder gone, a separate set-up for the
+#    landscape, and decided slots (Use these through use_setup_choices: none as a choice, a slot decided meanwhile
+#    skipped, the next push asking nothing).
+# TIR_PLUGIN_STAGES=splines,material,setup,live picks the stages after 5 (default all).
 # Missing UE prints SKIPPED (exit 0; TIR_UE_REQUIRED=1 makes it exit 1). Exit 0 with "plugin test: PASS" only when
 # the build, every check and the ack agree and no editor run asserted or crashed. TIR_PLUGIN_SKIP_BUILD=1 reuses
 # the last build in ue-test\plugin\TirBridgePkg.
@@ -87,6 +97,7 @@ $tir = Join-Path $Root 'target\release\tir.exe'
 $proj = Join-Path $work 'proj.tir'
 Remove-Safe $proj
 & $tir new $proj --recipe rolling-hills | Out-Null
+python "$Spike\make_foliage_project.py" $proj --woods | Out-Null
 & $tir push $proj --res 505 --layer Tir --fit
 & $tir pull --layer Tir --res 505
 $bridge = Join-Path $bridgeRoot 'Tir'
@@ -136,9 +147,36 @@ function Invoke-Twin([string]$Name, [hashtable]$Env) {
         ForEach-Object { Write-Host "  $($_.Line)" }
     if ($code -ne 0) { Fail "$Name through the plugin (log: $work\$Name.txt)" } else { Write-Host "$Name through the plugin: PASS" }
 }
-$stages = if ($env:TIR_PLUGIN_STAGES) { $env:TIR_PLUGIN_STAGES -split ',' } else { @('splines', 'material', 'live') }
+$stages = if ($env:TIR_PLUGIN_STAGES) { $env:TIR_PLUGIN_STAGES -split ',' } else { @('splines', 'material', 'setup', 'live') }
 if ($stages -contains 'splines') { Invoke-Twin 'ue-spline-test.ps1' @{ TIR_UE_WORK = (Join-Path $work 'splines') } }
 if ($stages -contains 'material') { Invoke-Twin 'ue-material-e2e.ps1' @{ TIR_E2E_OUT = (Join-Path $work 'material-e2e') } }
+
+# Set-up: the folder search, the window, the project settings check and Fix, Apply to level, a separate set-up, on a
+# push of its own into the Setup layer folder.
+if ($stages -contains 'setup') {
+    Remove-Safe "$probe\Content"
+    $ini = "$probe\Config\DefaultEngine.ini"
+    $env:TIR_BRIDGE_DIR = $bridgeRoot
+    & $tir push $proj --res 505 --layer Setup --fit | Select-String 'push \d' | ForEach-Object { Write-Host "setup: $($_.Line)" }
+    $setupDir = Join-Path $bridgeRoot 'Setup'
+    $env:TIR_BRIDGE = $setupDir
+    try {
+        Invoke-Ue 'run_plugin_setup.py' "$work\ue-setup.log" -Project "$probe\TirProbe.uproject" -Extra @('-TirBridgeNoWatch')
+    } finally {
+        # The stages after this one run with the probe's own settings.
+        Copy-Item "$Spike\Config\DefaultEngine.ini" $ini -Force
+        $env:TIR_BRIDGE = $bridge
+    }
+    Select-String -Path "$work\ue-setup.log" -Pattern 'TIRSETUP (check|failed)' |
+        ForEach-Object { $l = $_.Line -replace '^.*?TIRSETUP', 'TIRSETUP'; $l.Substring(0, [Math]::Min(400, $l.Length)) } | ForEach-Object { Write-Host $_ }
+    if (Test-Path "$setupDir\setup-check.json") {
+        $c = Get-Content -Raw "$setupDir\setup-check.json" | ConvertFrom-Json
+        foreach ($u in $c.untested) { Write-Host "  UNTESTED: $u" }
+        if ($c.error) { Write-Host $c.error }
+    }
+    if (-not (Test-JsonOk "$setupDir\setup-check.json")) { Fail "the set-up check (log: $work\ue-setup.log)" }
+    if (Test-Crash @("$work\ue-setup.log")) { Fail 'the set-up editor run asserted or crashed (log above)' }
+}
 
 # Live: the watcher ON in a ticking editor; pushes are dropped into the bridge folder while it runs
 # (docs/spikes/ue-headless/run_plugin_live.py drives the stages and quits the editor).
@@ -181,15 +219,13 @@ if ($stages -contains 'live') {
     if (Test-Path "$live\live-check.json") {
         $c = Get-Content -Raw "$live\live-check.json" | ConvertFrom-Json
         foreach ($k in $c.checks.PSObject.Properties) { Write-Host ('  {0,-4} {1}' -f $(if ($k.Value) { 'ok' } else { 'FAIL' }), $k.Name) }
-        foreach ($k in $c.counts.PSObject.Properties) { Write-Host "  $($k.Name): instances.bin $($k.Value.instances_bin), ISM $($k.Value.ism)" }
+        foreach ($k in $c.counts.PSObject.Properties) { Write-Host "  $($k.Name): instances.bin $($k.Value.instances_bin), placed $($k.Value.ism)" }
         if ($c.placement) { Write-Host "  placement: $($c.placement | ConvertTo-Json -Compress)" }
+        if ($c.skinned_asset) { Write-Host "  skinned asset: $($c.skinned_asset)" }
+        foreach ($u in $c.untested) { Write-Host "  UNTESTED: $u" }
         if ($c.error) { Write-Host $c.error }
     }
     if (-not (Test-JsonOk "$live\live-check.json")) { Fail "the live watcher and foliage check (log: $work\ue-live.log)" }
-    if (Select-String -Path "$work\ue-live.log" -Pattern 'LogPCG: Error' -Quiet) {
-        Select-String -Path "$work\ue-live.log" -Pattern 'LogPCG: Error' | Select-Object -First 5 | ForEach-Object { Write-Host $_.Line }
-        Fail 'PCG reported errors during the foliage generation'
-    }
     if (Test-Crash @("$work\ue-live.log")) { Fail 'the live editor run asserted or crashed (log above)' }
 }
 

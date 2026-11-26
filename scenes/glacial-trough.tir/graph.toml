@@ -1,4 +1,4 @@
-next_id = 19
+next_id = 20
 output = 17
 
 [[nodes]]
@@ -198,6 +198,19 @@ variation = 1.0
 tree_line = 1200
 rock = "granite"
 
+[[nodes]]
+id = 19
+type = "foliage_scatter"
+pos = [1960.0, 100.0]
+
+[nodes.params]
+spacing_1 = 6.0
+clearance_1 = 3.0
+spacing_2 = 8.0
+clearance_2 = 4.0
+spacing_6 = 5.0
+max_instances = 400000
+
 [[wires]]
 [wires.from]
 node = 1
@@ -381,3 +394,35 @@ pin = 0
 [wires.to]
 node = 13
 pin = 0
+
+[[wires]]
+[wires.from]
+node = 17
+pin = 0
+[wires.to]
+node = 19
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 18
+pin = 1
+[wires.to]
+node = 19
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 18
+pin = 2
+[wires.to]
+node = 19
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 18
+pin = 3
+[wires.to]
+node = 19
+pin = 6

@@ -409,8 +409,14 @@ fn fields(app: &mut TirApp, ui: &mut egui::Ui) {
             "The material's {} layers, their textures and the paint layers that place them",
             m.layers.len()
         ),
+        None if app.core.project.materials_error.is_none() => {
+            "Tír's default grass, rock and snow materials, their textures and the paint layers \
+             that place them (choose your own in Unreal's Tír tab)"
+                .into()
+        }
         None => {
-            "Grass, rock, snow, sand… as landscape paint layers, from this graph's surface colours"
+            "Grass, rock, snow, sand… as landscape paint layers, from this graph's surface colours \
+             (the project's materials.toml could not be read)"
                 .into()
         }
     };

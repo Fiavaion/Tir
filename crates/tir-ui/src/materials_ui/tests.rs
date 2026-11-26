@@ -598,3 +598,54 @@ fn layer_names_that_collide_get_the_next_free_number() {
         .push(MaterialLayer::new(&format!("Layer_{}", n + 1)));
     assert_eq!(new_layer_name(&m), format!("Layer_{}", n + 2));
 }
+
+#[test]
+fn without_a_materials_file_the_panel_shows_tirs_defaults_and_the_first_edit_writes_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = standard_core(None);
+    core.project.dir = Some(dir.path().to_path_buf());
+    let text = panel_text(&mut core);
+    assert!(text.contains("default materials"), "{text}");
+    assert!(
+        ["Grass", "Rock", "Snow"].iter().all(|n| text.contains(n)),
+        "{text}"
+    );
+    assert!(text.contains("ORM map (roughness in green)"), "{text}");
+    assert!(text.contains("Height"), "{text}");
+    // Drawing changed nothing.
+    assert!(core.project.materials.is_none());
+    assert!(!core.project.history.can_undo());
+    // The first edit (a picked file for a default layer) makes the material the project's.
+    let mut st = MaterialsState::default();
+    land_pick(
+        &mut core,
+        &mut st,
+        "Rock",
+        Slot::Height,
+        "materials/rock-height.png".into(),
+    );
+    let m = core.project.materials.clone().unwrap();
+    assert_eq!(m.layers.len(), 3);
+    assert_eq!(
+        m.layers[1].height.as_deref(),
+        Some("materials/rock-height.png")
+    );
+    assert_eq!(m.layers[1].albedo, Materials::starter().layers[1].albedo);
+    core.project.save(dir.path()).unwrap();
+    assert!(dir.path().join("materials.toml").exists());
+    assert!(
+        dir.path()
+            .join("materials/starter-grass-albedo.jpg")
+            .exists()
+    );
+}
+
+#[test]
+fn a_broken_materials_file_keeps_the_empty_state_not_the_defaults() {
+    let mut core = standard_core(None);
+    core.project.materials_error = Some("materials.toml: expected a number".into());
+    assert!(editable(&core).is_none());
+    let text = panel_text(&mut core);
+    assert!(text.contains("Use a material"), "{text}");
+    assert!(!text.contains("default materials"), "{text}");
+}

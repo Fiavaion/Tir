@@ -874,6 +874,100 @@ mod tests {
     }
 
     #[test]
+    fn the_cover_carries_the_conifer_share_of_the_woods() {
+        // Rainforest up a hillside to the tree line: broadleaf low, conifer near the line.
+        let e = tir_core::Extent::square(4000.0);
+        let hill = tir_core::Field::from_fn(48, 48, e, |x, _| 100.0 + x as f32 * 22.0);
+        let line = ("tree_line", tir_core::ParamValue::Float(1000.0));
+        let check = |c: &ColourField| {
+            let cv = c.cover.as_ref().expect("cover");
+            assert_eq!(cv.conifer.len(), cv.woods.len());
+            for (k, w) in cv.conifer.iter().zip(&cv.woods) {
+                assert!((0.0..=1.0).contains(k), "share {k}");
+                if *w == 0.0 {
+                    assert_eq!(*k, 0.0, "no share without woods");
+                }
+            }
+            cv.conifer
+                .iter()
+                .zip(&cv.woods)
+                .filter(|(_, w)| **w > 0.0)
+                .map(|(k, _)| *k)
+                .collect::<Vec<f32>>()
+        };
+        let (mixed, _) = paint_with(
+            &hill,
+            &[("biome", en("tropical")), line.clone()],
+            [None; SURFACE_MASKS],
+        );
+        let shares = check(&mixed);
+        assert!(!shares.is_empty(), "the hillside is wooded");
+        assert!(shares.iter().any(|k| *k < 0.5), "broadleaf woods");
+        assert!(shares.iter().any(|k| *k > 0.5), "conifer woods");
+        // Dark conifer at 1 turns every wood to spruce and fir.
+        let (spruce, _) = paint_with(
+            &hill,
+            &[
+                ("biome", en("tropical")),
+                line.clone(),
+                ("conifer", tir_core::ParamValue::Float(1.0)),
+            ],
+            [None; SURFACE_MASKS],
+        );
+        assert!(check(&spruce).iter().all(|k| *k > 0.999));
+        // No woods, no conifers.
+        let (desert, _) = paint_with(&hill, &[("biome", en("desert"))], [None; SURFACE_MASKS]);
+        assert!(check(&desert).is_empty());
+    }
+
+    #[test]
+    fn the_woods_and_scree_outputs_show_where_the_colour_paints_them() {
+        // Temperate hillside from the valley floor up through the tree line to a scree slope.
+        let e = tir_core::Extent::square(4000.0);
+        let hill = tir_core::Field::from_fn(48, 48, e, |x, y| {
+            100.0 + x as f32 * 40.0 + if x > 30 { (x - 30) as f32 * 60.0 } else { 0.0 } + y as f32
+        });
+        let mut p = SurfaceColour.schema().default_params();
+        p.insert("tree_line".into(), tir_core::ParamValue::Float(1200.0));
+        let mut inputs = vec![Some(Value::Height(Arc::new(hill.clone())))];
+        inputs.extend((0..SURFACE_MASKS + 1).map(|_| None));
+        let out = cook(&SurfaceColour, hill.w, hill.extent, &inputs, &p);
+        assert_eq!(out.len(), 4, "colour, conifers, broadleaves, scree");
+        let Value::Colour(c) = &out[0] else {
+            panic!("colour")
+        };
+        let field = |v: &Value| v.field().expect("a mask").clone();
+        let (conifers, broadleaves, scree) = (field(&out[1]), field(&out[2]), field(&out[3]));
+        let cv = c.cover.as_ref().expect("cover");
+        for i in 0..cv.woods.len() {
+            let (k, b) = (conifers.data[i], broadleaves.data[i]);
+            assert!((0.0..=1.0).contains(&k) && (0.0..=1.0).contains(&b));
+            assert!(
+                (k + b - cv.woods[i]).abs() < 1e-5,
+                "the kinds add up to the woods"
+            );
+        }
+        assert!(
+            conifers.data.iter().any(|v| *v > 0.1),
+            "conifers near the line"
+        );
+        assert!(
+            broadleaves.data.iter().any(|v| *v > 0.1),
+            "broadleaves lower"
+        );
+        // Scree is the Scree paint layer's weight, the same as the layers sent to Unreal.
+        let layers = surface_layers_for_node(&hill, &p, [None; SURFACE_MASKS]);
+        let paint = &layers[layer("Scree")];
+        assert!(paint.iter().any(|v| *v > 64), "the steep slope is scree");
+        for (s, l) in scree.data.iter().zip(paint) {
+            assert!(
+                (s * 255.0 - f32::from(*l)).abs() <= 1.0,
+                "scree {s} vs layer {l}"
+            );
+        }
+    }
+
+    #[test]
     fn steepest_plants_keeps_a_steep_wall_wooded_and_zero_keeps_the_biome() {
         // A 65° wall, as on a karst tower.
         let e = tir_core::Extent::square(1000.0);
@@ -1258,6 +1352,62 @@ mod tests {
     }
 
     #[test]
+    fn fall_line_patterns_change_smoothly_from_cell_to_cell_far_from_the_origin() {
+        // A point 5 km out whose downhill direction turns by 0.01 rad, as fine relief turns it
+        // from one cell to the next: the streak there must barely change, else neighbouring
+        // cells land on unrelated parts of it and it breaks into one-cell dashes. Laid along
+        // each cell's own direction from the world position, the turn moved it 50 m across.
+        let p = [5000.0f32, 4200.0];
+        let mut worst = 0.0f32;
+        for k in 0..400 {
+            let a = k as f32 * 0.0157;
+            let (s, c) = a.sin_cos();
+            let (s2, c2) = (a + 0.01).sin_cos();
+            let n1 = Fall::new(p, [c, s]).noise(4.5, 160.0, 7);
+            let n2 = Fall::new(p, [c2, s2]).noise(4.5, 160.0, 7);
+            worst = worst.max((n1 - n2).abs());
+        }
+        assert!(worst < 0.1, "a 0.01 rad turn changes the streak by {worst}");
+        // And it does not jump where the fall line turns past the end of the axes (half a
+        // turn round is the same line).
+        let a = Fall::new(p, [1.0, 1e-4]).noise(8.0, 90.0, 3);
+        let b = Fall::new(p, [-1.0, 1e-4]).noise(8.0, 90.0, 3);
+        let c = Fall::new(p, [1.0, -1e-4]).noise(8.0, 90.0, 3);
+        assert!((a - b).abs() < 0.02 && (a - c).abs() < 0.02, "{a} {b} {c}");
+    }
+
+    #[test]
+    fn rock_far_from_the_origin_has_no_one_cell_specks_where_fine_relief_turns_the_slope() {
+        // A 60° granite face 5 km out in 1.5 m cells, its fall line turned a little from cell
+        // to cell by fine ripples (as fine relief turns a 4K build's): the tone of neighbouring
+        // cells must stay close. Laid along each cell's own direction, the streaks broke into
+        // one-cell dashes here.
+        let e = tir_core::Extent {
+            origin_m: [5000.0, 4200.0],
+            size_m: [192.0, 192.0],
+        };
+        let face = tir_core::Field::from_fn(128, 128, e, |x, y| {
+            1000.0 + y as f32 * 2.6 + 0.4 * (x as f32 * 1.9).sin() * (y as f32 * 1.3).cos()
+        });
+        let (c, _) = paint_with(
+            &face,
+            &[("biome", en("desert")), ("rock", en("granite"))],
+            [None; SURFACE_MASKS],
+        );
+        let l = |x: usize, y: usize| luma(c.data[y * 128 + x]);
+        let (mut step, mut sum) = (0.0f32, 0.0f32);
+        for y in 16..112 {
+            for x in 16..112 {
+                step += (l(x + 1, y) - l(x, y)).abs();
+                sum += l(x, y);
+            }
+        }
+        // About 0.034 of the tone; 0.099 with the streaks laid along each cell's direction.
+        let rel = step / sum;
+        assert!(rel < 0.06, "neighbouring cells differ by {rel} of the tone");
+    }
+
+    #[test]
     fn rock_faces_vary_in_beds_and_stains_and_the_variation_setting_scales_it() {
         // A 62° limestone wall rising 600 m: many beds, streaks and blotches across it. It
         // faces north (−y), the shaded side with the default midday sun, so moss shows too.
@@ -1283,7 +1433,9 @@ mod tests {
             var.sqrt() / mean
         };
         let (flat, rich) = (spread(0.0), spread(1.0));
-        assert!(rich > 0.1, "rock tone varies by {rich}");
+        // About 0.08 here (it was over 0.1): the streaks and stains down the fall line were
+        // made softer and shorter so a slope no longer reads as drawn lines.
+        assert!(rich > 0.07, "rock tone varies by {rich}");
         assert!(rich > flat * 1.5, "variation 1 {rich} against 0 {flat}");
     }
 
@@ -2235,6 +2387,66 @@ fn tree_line_shift(shade: f32) -> f32 {
     -220.0 * shade.max(0.0) + 120.0 * (-shade).max(0.0)
 }
 
+/// Fixed axes that patterns drawn down the fall line are laid along (over half a turn).
+const FALL_AXES: u32 = 12;
+
+/// Where a point lies along and across the fall line, for patterns drawn down it (streaks,
+/// stains, flushes, crevasses).
+///
+/// A pattern laid along each cell's own downhill direction, from its world position, jumps
+/// wherever that direction turns: a world point thousands of metres out moves several
+/// metres across the pattern for a thousandth of a radian, so on a finely detailed slope
+/// neighbouring cells landed on unrelated parts of it and the streaks broke into one-cell
+/// dashes, worse at every finer build. Instead each pattern is laid along a few fixed axes,
+/// whose coordinates change smoothly with position, and the two axes either side of the fall
+/// line are blended by how near it each lies.
+pub(crate) struct Fall {
+    p: [f32; 2],
+    /// The two axes either side of the fall line (index into the fixed axes).
+    axes: [u32; 2],
+    /// Their blend weights (sum 1).
+    w: [f32; 2],
+}
+
+impl Fall {
+    /// At world point `p` (metres) with unit downhill direction `dir`.
+    pub(crate) fn new(p: [f32; 2], dir: [f32; 2]) -> Self {
+        let turn = dir[1].atan2(dir[0]) / std::f32::consts::PI;
+        let ax = (turn + 2.0).rem_euclid(1.0) * FALL_AXES as f32;
+        let j0 = (ax.floor() as u32).min(FALL_AXES - 1);
+        let t = (ax - j0 as f32).clamp(0.0, 1.0);
+        Fall {
+            p,
+            axes: [j0, (j0 + 1) % FALL_AXES],
+            w: [1.0 - t, t],
+        }
+    }
+
+    /// `f(along, across, salt)` on the two axes either side of the fall line, blended.
+    /// `salt` differs per axis, so each axis has its own pattern.
+    pub(crate) fn blend(&self, f: impl Fn(f32, f32, u32) -> f32) -> f32 {
+        let at = |j: u32| {
+            let phi = j as f32 * std::f32::consts::PI / FALL_AXES as f32;
+            let (s, c) = phi.sin_cos();
+            let along = self.p[0] * c + self.p[1] * s;
+            let across = -self.p[0] * s + self.p[1] * c;
+            f(along, across, j.wrapping_mul(0x9e37_79b9))
+        };
+        self.w[0] * at(self.axes[0]) + self.w[1] * at(self.axes[1])
+    }
+
+    /// Gradient noise (about -1..1) stretched down the fall line: features about `across_m`
+    /// wide and `along_m` long. The blend keeps the noise's spread (weights over their norm).
+    pub(crate) fn noise(&self, across_m: f32, along_m: f32, seed: u32) -> f32 {
+        let norm = (self.w[0] * self.w[0] + self.w[1] * self.w[1])
+            .sqrt()
+            .max(1e-6);
+        self.blend(|along, across, salt| {
+            crate::noise::gradient(across / across_m, along / along_m, seed ^ salt)
+        }) / norm
+    }
+}
+
 /// How wet the ground is (0..1) by the lie of the land: along water (`river`, 0..1), in
 /// hollows (`hollow`, metres the ground around stands above), low in a valley (`lower`, 0..1)
 /// and on the shaded side (`shade`). `drift` (-1..1, broad noise) only nudges it.
@@ -2426,29 +2638,51 @@ const MOSS_SRGB: [f32; 3] = [0.27, 0.33, 0.15];
 /// each layer is showing, so paint layers and colours come from one model.
 trait Brush {
     fn mix(&mut self, layer: usize, colour: [f32; 3], t: f32);
-    /// As `mix`, where `trees` (0..1) of what is laid down stands as tree crowns; `lifted`
-    /// when `colour` is already the wood as seen from above (see `Cover::lifted`).
-    fn mix_trees(&mut self, layer: usize, colour: [f32; 3], t: f32, _trees: f32, _lifted: bool) {
+    /// As `mix`, where `trees` (0..1) of what is laid down stands as tree crowns, `conifer`
+    /// (0..1) of them conifers; `lifted` when `colour` is already the wood as seen from above
+    /// (see `Cover::lifted`).
+    fn mix_trees(
+        &mut self,
+        layer: usize,
+        colour: [f32; 3],
+        t: f32,
+        _trees: f32,
+        _conifer: f32,
+        _lifted: bool,
+    ) {
         self.mix(layer, colour, t);
     }
     fn shade(&mut self, f: f32);
 }
 
-/// The colour, how much of what shows is tree crowns (0..1), and how much is lifted crowns
-/// (part of the crowns): whatever is laid over the crowns later (scree, snow, a channel)
-/// hides that share of them.
-struct ColourBrush([f32; 3], f32, f32);
+/// The colour, how much of what shows is tree crowns (0..1), how much is lifted crowns
+/// (part of the crowns) and how much is conifer crowns (part of the crowns): whatever is laid
+/// over the crowns later (scree, snow, a channel) hides that share of them. Last, the Scree
+/// paint layer's weight, as the weight brush works it out.
+struct ColourBrush([f32; 3], f32, f32, f32, f32);
 
 impl Brush for ColourBrush {
-    fn mix(&mut self, _layer: usize, colour: [f32; 3], t: f32) {
+    fn mix(&mut self, layer: usize, colour: [f32; 3], t: f32) {
         self.0 = mix3(self.0, colour, t);
-        self.1 *= 1.0 - t.clamp(0.0, 1.0);
-        self.2 *= 1.0 - t.clamp(0.0, 1.0);
+        let t = t.clamp(0.0, 1.0);
+        self.1 *= 1.0 - t;
+        self.2 *= 1.0 - t;
+        self.3 *= 1.0 - t;
+        self.4 = self.4 * (1.0 - t) + if layer == SCREE { t } else { 0.0 };
     }
-    fn mix_trees(&mut self, layer: usize, colour: [f32; 3], t: f32, trees: f32, lifted: bool) {
+    fn mix_trees(
+        &mut self,
+        layer: usize,
+        colour: [f32; 3],
+        t: f32,
+        trees: f32,
+        conifer: f32,
+        lifted: bool,
+    ) {
         self.mix(layer, colour, t);
         let added = t.clamp(0.0, 1.0) * trees.clamp(0.0, 1.0);
         self.1 += added;
+        self.3 += added * conifer.clamp(0.0, 1.0);
         if lifted {
             self.2 += added;
         }
@@ -2553,6 +2787,9 @@ struct SurfaceModel<'a> {
     flow: Option<tir_core::Field>,
     /// How far the ground around lies above each cell, over `HOLLOW_M` (metres; + hollow).
     hollow: tir_core::Field,
+    /// The height smoothed over `HOLLOW_M`: its downhill direction steers the patterns drawn
+    /// down the fall line ([`Surface::fall_dir`]).
+    broad: tir_core::Field,
     /// Distance from each cell to the open sea (water joined to the map edge), in metres.
     sea_dist: Option<Vec<f32>>,
     /// How far each cell stands above what still counts as low ground around it (metres;
@@ -2836,6 +3073,7 @@ impl<'a> SurfaceModel<'a> {
             mpp,
             flow,
             hollow,
+            broad: blurred,
             sea_dist,
             deposit,
             wear,
@@ -2904,6 +3142,21 @@ impl<'a> SurfaceModel<'a> {
         ]
     }
 
+    /// The fall line's direction at a pixel (unit, along x and y; it points uphill, which the
+    /// patterns laid along it do not mind) of the ground smoothed over `HOLLOW_M`, so it turns
+    /// smoothly from cell to cell; (1, 0) on flat ground.
+    fn fall_dir(&self, x: u32, y: u32) -> [f32; 2] {
+        let (xi, yi) = (x as i64, y as i64);
+        let at = |dx: i64, dy: i64| self.broad.get_clamped(xi + dx, yi + dy);
+        let g = [at(1, 0) - at(-1, 0), at(0, 1) - at(0, -1)];
+        let l = (g[0] * g[0] + g[1] * g[1]).sqrt();
+        if l < 1e-9 {
+            [1.0, 0.0]
+        } else {
+            [g[0] / l, g[1] / l]
+        }
+    }
+
     /// How far the ground rises towards the midday sun along y (rise per metre): positive on a
     /// face turned away from the sun, the shaded side. With the sun in the south (north = −y)
     /// that is a north-facing face, whose ground rises towards +y.
@@ -2952,7 +3205,7 @@ impl<'a> SurfaceModel<'a> {
     /// a few degrees), turning to bluer bare ice where it steepens into an icefall or a
     /// tongue's snout, crossed there by crevasses across the flow in patches. All of it is the
     /// Snow paint layer.
-    fn paint_ice<B: Brush>(&self, s: f32, p: [f32; 2], grad: [f32; 2], b: &mut B) {
+    fn paint_ice<B: Brush>(&self, s: f32, p: [f32; 2], grad: [f32; 2], fall: &Fall, b: &mut B) {
         if s <= 0.0 {
             return;
         }
@@ -2965,17 +3218,22 @@ impl<'a> SurfaceModel<'a> {
             return;
         }
         let seed = self.seed ^ 0x1ce;
-        let (dx, dy) = (grad[0] / gl, grad[1] / gl);
-        let along = p[0] * dx + p[1] * dy;
-        let across = -p[0] * dy + p[1] * dx;
-        let wobble = crate::noise::gradient(across / 150.0, along / 150.0, seed) * 25.0;
-        let wave = ((along + wobble) / CREVASSE_M * std::f32::consts::TAU).cos();
+        // Each axis's crevasses are cut before the two are blended: blending the waves first
+        // left only the overlaps of two crest families above the cut, short dashes.
+        let cracks = fall.blend(|along, across, k| {
+            let wobble = crate::noise::gradient(across / 150.0, along / 150.0, seed ^ k) * 25.0;
+            smoothstep(
+                0.7,
+                0.95,
+                ((along + wobble) / CREVASSE_M * std::f32::consts::TAU).cos(),
+            )
+        });
         let patch = smoothstep(
             0.0,
             0.35,
             crate::noise::gradient(p[0] / 400.0, p[1] / 400.0, seed ^ 0x9),
         );
-        let crevasse = smoothstep(0.7, 0.95, wave) * steep * patch;
+        let crevasse = cracks * steep * patch;
         b.mix(SNOW, scale3(blue, 0.45), crevasse * s * 0.8);
     }
 
@@ -3144,8 +3402,8 @@ impl<'a> SurfaceModel<'a> {
     /// The canopy colour at a point: conifers near the tree line, broadleaf lower, in patches of
     /// species of different hue (yellower, bluer), with crowns and clumps of crowns in and out
     /// of shadow, the odd gap where a tree has fallen, darker on the shaded side and in
-    /// gullies and lighter on crests.
-    fn canopy(&self, p: [f32; 2], above: f32, land: Land) -> [f32; 3] {
+    /// gullies and lighter on crests. Also the share of those crowns that are conifers (0..1).
+    fn canopy(&self, p: [f32; 2], above: f32, land: Land) -> ([f32; 3], f32) {
         use crate::noise::gradient as g;
         let seed = self.seed ^ 0xca70;
         let pal = &self.pal;
@@ -3158,6 +3416,8 @@ impl<'a> SurfaceModel<'a> {
         let conifer = smoothstep(-800.0, -200.0, above).max(smoothstep(0.65, 0.8, stands) * 0.6);
         let mut base = mix3(pal.forest, pal.conifer, conifer);
         base = mix3(base, lin(DARK_CONIFER_SRGB), self.conifer);
+        // Dark conifer turns the rest of the woods to spruce and fir as it turns their colour.
+        let share = conifer + (1.0 - conifer) * self.conifer.clamp(0.0, 1.0);
         let species = 1.0 - 0.8 * self.conifer;
         // Species patches: a yellower broadleaf or regrowth, a bluer-green stand. Kept
         // subtle and gradual: from the air a wood is one mass that drifts in hue, not a
@@ -3205,7 +3465,10 @@ impl<'a> SurfaceModel<'a> {
             pal.forest_dark,
             (land.shaded * 0.3 + land.gully * 0.3).min(0.5) * v * (1.0 + 0.8 * self.pattern),
         );
-        scale3(c, 1.0 + (0.2 + 0.3 * self.pattern) * land.crest * v)
+        (
+            scale3(c, 1.0 + (0.2 + 0.3 * self.pattern) * land.crest * v),
+            share,
+        )
     }
 
     /// Layered rock bands of irregular thickness (roughly 4 to 25 m), warped by slow noise so
@@ -3232,7 +3495,7 @@ impl<'a> SurfaceModel<'a> {
     /// Bare rock at a point: beds of different tone and warmth, crags at several scales,
     /// dark water and varnish streaks down steep faces, lighter fresh rock on the steepest
     /// faces and darker weathered rock on the ledges, moss and lichen on the shaded, damp
-    /// faces, pale ribs and dark gullies. `fall` is (along, across) the fall line.
+    /// faces, pale ribs and dark gullies.
     #[allow(clippy::too_many_arguments)]
     fn rock_colour(
         &self,
@@ -3242,13 +3505,12 @@ impl<'a> SurfaceModel<'a> {
         grad: [f32; 2],
         hollow: f32,
         fl: f32,
-        fall: [f32; 2],
+        fall: &Fall,
     ) -> [f32; 3] {
         use crate::noise::gradient as g;
         let (pal, v) = (&self.pal, self.variation.min(1.5));
         let rk = &pal.rock;
         let seed = self.seed ^ 0x40c;
-        let [along, across] = fall;
         let rib = smoothstep(2.0, 14.0, -hollow);
         let gully = smoothstep(2.0, 14.0, hollow).max(smoothstep(0.35, 0.8, fl));
         let mut c = mix3(mix3(rk.rock, rk.pale, rib * 0.45), rk.dark, gully * 0.65);
@@ -3264,13 +3526,15 @@ impl<'a> SurfaceModel<'a> {
             + g(p[0] / 17.0, p[1] / 17.0, seed ^ 1) * 0.3
             + g(p[0] / 5.5, p[1] / 5.5, seed ^ 2) * 0.2;
         c = scale3(c, 1.0 + 0.18 * crag * v);
-        // Streaks run down the fall line: noise stretched along the gradient.
-        let streak = g(across / 8.0, along / 90.0, self.seed ^ 0x57) * 0.5 + 0.5;
+        // Streaks run down the fall line: noise stretched along the gradient, soft and only a
+        // few times longer than wide (longer, a slope reads as brushed: drawn lines down it).
+        let streak = fall.noise(10.0, 30.0, self.seed ^ 0x57) * 0.5 + 0.5;
         c = scale3(c, 1.0 + (streak - 0.5) * 0.35 * v.min(1.0));
-        // Water and varnish stains: narrow dark runs down steep faces.
-        let run = g(across / 4.5, along / 160.0, self.seed ^ 0x5a1) * 0.5 + 0.5;
-        let stain = smoothstep(0.55, 0.8, run) * smoothstep(0.5, 1.0, slope);
-        c = mix3(c, scale3(rk.dark, 0.85), stain * 0.7 * v);
+        // Water and varnish stains: darker runs down steep faces, soft-edged and a few cells
+        // wide at any build size (thin runs drew dark lines at 4K and 8K).
+        let run = fall.noise(8.0, 24.0, self.seed ^ 0x5a1) * 0.5 + 0.5;
+        let stain = smoothstep(0.5, 0.85, run) * smoothstep(0.5, 1.0, slope);
+        c = mix3(c, scale3(rk.dark, 0.85), stain * 0.5 * v);
         // Fresh pale rock where it is steepest, weathered dark rock on the ledges.
         let fresh = smoothstep(0.9, 1.3, slope);
         c = mix3(c, rk.pale, fresh * 0.2 * v.min(1.0));
@@ -3536,11 +3800,8 @@ impl<'a> SurfaceModel<'a> {
         let slope = height.slope_deg(x, y).to_radians();
         let grad = self.gradient(x, y);
         let hollow = self.hollow.get(x, y);
-        // Coordinates along and across the fall line.
-        let gl = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt().max(1e-6);
-        let (dx, dy) = (grad[0] / gl, grad[1] / gl);
-        let along = p[0] * dx + p[1] * dy;
-        let across = -p[0] * dy + p[1] * dx;
+        // The fall line, for patterns drawn down it.
+        let fall = Fall::new(p, self.fall_dir(x, y));
         let n1 = (crate::noise::gradient(p[0] * 0.004, p[1] * 0.004, seed) * 0.6
             + crate::noise::gradient(p[0] * 0.02, p[1] * 0.02, seed ^ 0x9e37) * 0.4)
             * 0.5
@@ -3629,11 +3890,8 @@ impl<'a> SurfaceModel<'a> {
                 drained * (0.5 + 0.5 * sunny) * (0.4 + 0.6 * lower) + 0.35 * bn - 0.1,
             );
             b.mix(GRASS, pal.patch, bracken * 0.65 * v1);
-            let flush = smoothstep(
-                0.55,
-                0.8,
-                g(across / 18.0, along / 140.0, seed ^ 0x6e6) * 0.5 + 0.5,
-            ) * smoothstep(0.08, 0.25, slope)
+            let flush = smoothstep(0.55, 0.8, fall.noise(18.0, 140.0, seed ^ 0x6e6) * 0.5 + 0.5)
+                * smoothstep(0.08, 0.25, slope)
                 * (0.3 + 0.7 * smoothstep(0.0, 8.0, hollow));
             b.mix(
                 GRASS,
@@ -3718,7 +3976,7 @@ impl<'a> SurfaceModel<'a> {
             let pavement =
                 smoothstep(250.0, 700.0, stony_at) * (1.0 - smoothstep(0.0, 5.0, hollow));
             if pavement > 0.0 {
-                let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, [along, across]);
+                let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, &fall);
                 let l = lum3(rock) * 0.8;
                 let weathered = mix3(mix3(rock, pal.rock.dark, 0.4), [l, l, l], 0.6);
                 b.mix(ROCK, weathered, pavement * 0.75);
@@ -3795,8 +4053,8 @@ impl<'a> SurfaceModel<'a> {
                 // Small woods among fields are seen from above as sunlit crowns, a little
                 // lighter than a forest's mass, so they sit in the patchwork instead of
                 // reading as holes.
-                let wood =
-                    |amount: f32| mix3(self.canopy(p, above, FLAT_LAND), lin(CROPS[1].0), amount);
+                let (canopy, conifer) = self.canopy(p, above, FLAT_LAND);
+                let wood = |amount: f32| mix3(canopy, lin(CROPS[1].0), amount);
                 // How much of the parcel is woods (a wood parcel, or its copse).
                 let trees;
                 let crop = match parcel.crop {
@@ -3850,7 +4108,7 @@ impl<'a> SurfaceModel<'a> {
                         mix3(crop, wood(0.35), copse)
                     }
                 };
-                b.mix_trees(GRASS, crop, farmed, trees, true);
+                b.mix_trees(GRASS, crop, farmed, trees, conifer, true);
                 b.mix(GRASS, pal.forest_dark, hedge * farmed * 0.4);
                 // A few lanes: a pale track between hedges.
                 let lane = 1.0 - smoothstep(0.5 * reach, 1.4 * reach, parcel.lane_edge + wobble);
@@ -3867,6 +4125,7 @@ impl<'a> SurfaceModel<'a> {
                         mix3(pal.forest, pal.forest_dark, 0.35),
                         tree,
                         1.0,
+                        0.0,
                         false,
                     );
                 }
@@ -4012,7 +4271,8 @@ impl<'a> SurfaceModel<'a> {
                     crest: smoothstep(2.0, 12.0, -hollow),
                     gully: smoothstep(2.0, 12.0, hollow),
                 };
-                b.mix_trees(GRASS, self.canopy(p, above, land), f, 1.0, false);
+                let (canopy, conifer) = self.canopy(p, above, land);
+                b.mix_trees(GRASS, canopy, f, 1.0, conifer, false);
             }
         }
 
@@ -4021,8 +4281,7 @@ impl<'a> SurfaceModel<'a> {
         if pal.forest_cover >= 0.9 && !self.clings {
             let steep = smoothstep(0.45, 0.8, slope);
             if steep > 0.0 {
-                let s_n =
-                    crate::noise::gradient(across / 30.0, along / 120.0, seed ^ 0x5ca) * 0.5 + 0.5;
+                let s_n = fall.noise(30.0, 120.0, seed ^ 0x5ca) * 0.5 + 0.5;
                 let scar = smoothstep(0.62, 0.76, s_n) * steep;
                 let earth = mix3(pal.bare, pal.rock.rock, 0.3);
                 // With the fine pattern on, the scars are small, dark, wet earth.
@@ -4038,7 +4297,7 @@ impl<'a> SurfaceModel<'a> {
                     crate::noise::gradient(p[0] / 55.0, p[1] / 55.0, seed ^ 0x0c1) * 0.5 + 0.5;
                 let crag = smoothstep(0.72, 0.84, c_n) * steep;
                 if crag > 0.0 {
-                    let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, [along, across]);
+                    let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, &fall);
                     b.mix(ROCK, rock, crag * 0.8 * v1);
                 }
             }
@@ -4086,12 +4345,7 @@ impl<'a> SurfaceModel<'a> {
                 // ring of bare rock circles a tower at one slope.
                 .max(
                     0.9 * (1.0
-                        - smoothstep(
-                            0.35,
-                            0.6,
-                            crate::noise::gradient(across / 14.0, along / 80.0, seed ^ 0xc1) * 0.5
-                                + 0.5,
-                        )),
+                        - smoothstep(0.35, 0.6, fall.noise(14.0, 80.0, seed ^ 0xc1) * 0.5 + 0.5)),
                 )
         } else {
             0.0
@@ -4142,7 +4396,7 @@ impl<'a> SurfaceModel<'a> {
                 bare_slope + scree_jitter,
             ) * if self.clings { 0.3 } else { 1.0 },
         );
-        let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, [along, across]);
+        let rock = self.rock_colour(p, hm, slope, grad, hollow, fl, &fall);
         b.mix(
             ROCK,
             rock,
@@ -4164,7 +4418,7 @@ impl<'a> SurfaceModel<'a> {
             let lobes = smoothstep(
                 0.44,
                 0.62,
-                crate::noise::gradient(across / 70.0, along / 500.0, seed ^ 0x1a7) * 0.5
+                fall.noise(70.0, 500.0, seed ^ 0x1a7) * 0.5
                     + 0.5
                     + 0.12 * crate::noise::gradient(p[0] / 60.0, p[1] / 60.0, seed ^ 0x1a8),
             );
@@ -4190,7 +4444,7 @@ impl<'a> SurfaceModel<'a> {
             );
         }
         if let Some(m) = self.ice {
-            self.paint_ice(m.get(x, y).clamp(0.0, 1.0), p, grad, b);
+            self.paint_ice(m.get(x, y).clamp(0.0, 1.0), p, grad, &fall, b);
         }
         // Bare sand where the caller says so (dune crests, blowouts), whatever the biome. A
         // field of dunes is one sand. Desert sand is far less saturated than the iron-stained
@@ -4292,18 +4546,36 @@ pub fn surface_colour(
 
 /// The colours, with the share of each cell under tree crowns as the field's cover.
 fn colour_of(m: &SurfaceModel) -> ColourField {
+    paint_of(m).0
+}
+
+/// [`colour_of`], and the Scree paint layer's weight per cell (row-major, the height's size),
+/// worked out in the same pass.
+fn paint_of(m: &SurfaceModel) -> (ColourField, Vec<f32>) {
     use rayon::prelude::*;
     let height = m.height;
     let w = height.w as usize;
-    let mut px = vec![([0.0f32; 4], 0.0f32, 0.0f32); w * height.h as usize];
+    let mut px = vec![([0.0f32; 4], 0.0f32, 0.0f32, 0.0f32, 0.0f32); w * height.h as usize];
     px.par_chunks_mut(w.max(1))
         .enumerate()
         .for_each(|(y, row)| {
             for (x, out) in row.iter_mut().enumerate() {
-                let mut b = ColourBrush(m.pal.ground, 0.0, 0.0);
+                let mut b = ColourBrush(m.pal.ground, 0.0, 0.0, 0.0, 0.0);
                 m.paint(x as u32, y as u32, &mut b);
                 let woods = b.1.clamp(0.0, 1.0);
-                *out = ([b.0[0], b.0[1], b.0[2], 1.0], woods, b.2.clamp(0.0, woods));
+                // The conifer share of the crowns that show, none where there are none.
+                let conifer = if b.1 > 0.0 {
+                    (b.3 / b.1).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                *out = (
+                    [b.0[0], b.0[1], b.0[2], 1.0],
+                    woods,
+                    b.2.clamp(0.0, woods),
+                    conifer,
+                    b.4.clamp(0.0, 1.0),
+                );
             }
         });
     let mut c = ColourField::new(height.w, height.h, height.extent);
@@ -4316,9 +4588,26 @@ fn colour_of(m: &SurfaceModel) -> ColourField {
     c.cover = Some(Arc::new(tir_core::Cover {
         woods: px.iter().map(|p| p.1).collect(),
         lifted,
+        conifer: px.iter().map(|p| p.3).collect(),
         crown_m: m.tree_crown_m,
     }));
-    c
+    (c, px.iter().map(|p| p.4).collect())
+}
+
+/// Where a colour's woods stand, split by kind: (conifers, broadleaves), each 0..1 = the share
+/// of the cell under that kind's crowns, at the colour's size.
+pub fn woods_masks(c: &ColourField) -> (tir_core::Field, tir_core::Field) {
+    let n = c.data.len();
+    let (woods, conifer) = match c.cover.as_deref() {
+        Some(cv) => (cv.woods.as_slice(), cv.conifer.as_slice()),
+        None => (&[][..], &[][..]),
+    };
+    let at = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+    let split = |share: &dyn Fn(usize) -> f32| {
+        let data = (0..n).map(|i| at(woods, i) * share(i)).collect();
+        tir_core::Field::from_data(c.w, c.h, c.extent, data).expect("the colour's size")
+    };
+    (split(&|i| at(conifer, i)), split(&|i| 1.0 - at(conifer, i)))
 }
 
 /// The same model as `surface_colour`, as paint-layer weights: one 8-bit image per entry of
@@ -4490,7 +4779,7 @@ node!(
         "surface_colour",
         "Surface Colour",
         "Colour",
-        "Paints the land the way it would look from the air: fields and forest low down, meadow above the tree line, rock on cliffs, snow up high, darker in the river channels."
+        "Paints the land the way it would look from the air: fields and forest low down, meadow above the tree line, rock on cliffs, snow up high, darker in the river channels. Its Conifers, Broadleaves and Scree outputs show where it paints them, for a Foliage Scatter to plant trees and rocks."
     )
     .beginner()
     .synonyms(&[
@@ -4525,6 +4814,9 @@ node!(
     .input(PinSchema::optional("ice", DataKind::Mask))
     .input(PinSchema::optional("beds", DataKind::Mask))
     .output(PinSchema::new("colour", DataKind::Colour))
+    .output(PinSchema::new(SURFACE_CONIFERS, DataKind::Mask))
+    .output(PinSchema::new(SURFACE_BROADLEAVES, DataKind::Mask))
+    .output(PinSchema::new(SURFACE_SCREE, DataKind::Mask))
     .migrate(migrate_surface_colour)
     .param(ParamSchema::enumeration(
         "biome",
@@ -4687,7 +4979,21 @@ node!(
         let mut model = model_for_node(src, p, masks);
         // A Strata node's Layer mask: each bed its own colour (it changes no paint layer).
         model.beds = opt_field(inputs, 7).map(|f| &**f);
-        let c = colour_of(&model);
-        Ok(vec![Value::Colour(Arc::new(c))])
+        let (c, scree) = paint_of(&model);
+        let (conifers, broadleaves) = woods_masks(&c);
+        let scree = tir_core::Field::from_data(c.w, c.h, c.extent, scree)
+            .map_err(|e| CookError::Node(e.to_string()))?;
+        Ok(vec![
+            Value::Colour(Arc::new(c)),
+            mask(conifers),
+            mask(broadleaves),
+            mask(scree),
+        ])
     }
 );
+
+/// Surface Colour's outputs after the colour (pins 1, 2, 3): where it paints conifer woods,
+/// broadleaf woods and scree, as 0..1 masks.
+pub const SURFACE_CONIFERS: &str = "conifers";
+pub const SURFACE_BROADLEAVES: &str = "broadleaves";
+pub const SURFACE_SCREE: &str = "scree";

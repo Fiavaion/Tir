@@ -1,8 +1,37 @@
 # Tír status
 
-**Last updated:** 21 Nov 2026 (work desktop). **Phase B (rivers) of the walkthrough fixes is done**, gated and pushed. Phase C (forest maps) starts only on the owner's word.
+**Last updated:** 26 Nov 2026 (work desktop). **Unreal kit phase (with Phase C forest maps) is built and gated, not committed.** It waits for the owner's hands-on try in TirViewer and the word to commit.
 
 ## Where things stand
+
+- **Unreal kit: materials and foliage from the user's own assets, with Phase C (24 Nov, built, uncommitted).**
+  - **Plan:** [UEKIT-PLAN.md](UEKIT-PLAN.md). Owner answers: [form](questions/2026-11-24-landscape-material.html).
+  - **Tír:**
+    - Trees and rocks are optional and come from a node (amended 26 Nov). Surface Colour has Conifers, Broadleaves and Scree outputs; wired into a Foliage Scatter they become the layers Conifers, Broadleaves and Rocks. The 20 wooded starter Scenes ship with that scatter. A push without a Foliage Scatter sends the ground only.
+    - `forest-conifer.png` and `forest-broadleaf.png` are written when the graph plants the Conifers or Broadleaves output.
+    - With no `materials.toml`, builds and pushes use Tír's default grass, rock and snow materials.
+    - Materials gain a `height` texture and an ORM roughness channel.
+  - **Unreal plugin:**
+    - A setup asset `/Game/Tir/TirSetup` holds the Grass, Rock and Snow material slots and per-layer mesh lists (static meshes and skinned Megaplants, weighted). Each slot has guess and decided states. A landscape can have its own override.
+    - The folder search (default `/Game/Fab`) fills slots with guesses.
+    - The Tír tab gains a details view and the buttons Search folders, Apply to level, Use a separate set-up and Check settings (with Fix).
+    - A non-modal window lists layers still to decide after a push.
+    - Instanced static and skinned foliage replaces PCG and the placeholders. Rocks are sized from their bounds and set into the ground.
+    - The height-blend white stroke is fixed (GraphVersion 4: each height is centred on the texture's mean, or uses a height map).
+  - **Gates:**
+    - After the 26 Nov woods-as-nodes amendment: `pwsh scripts/ci.ps1 -RequireGpu | uncommitted on 864402f | ci: 1360 passed, 0 failed, 19 ignored` (river_guide included, real GPU; three woods-only tests removed, one Surface Colour outputs test added).
+    - `TIR_UE_REQUIRED=1 pwsh scripts/ue-plugin-test.ps1 | uncommitted on 864402f | build 0 warnings, run_plugin ok, splines PASS, material 31/31, setup 29/29, live 38/38, PASS` (26 Nov; push 1 now through a Foliage Scatter planting the colour's woods).
+    - One verify pass; its findings were fixed in one pass: the ini Fix keeps every line, the decided state, the window never overwrites, Apply works without the push folder, foliage is keyed per landscape, and the strings are fixed.
+  - **In the app (owner's choice, 26 Nov):** a scatter's planted trees show only while the Foliage Scatter node itself is viewed, and in Play. Viewing the terrain shows the ground alone, so the wooded Scenes look as reviewed. Snapshots and thumbnails do not draw foliage.
+  - **Not yet seen by a person:**
+    - the window and the details-view editing (headless tests drive the same code through Python);
+    - Megaplants rendering through the plugin;
+    - the Fix in a real restart.
+  - **Gaps:**
+    - The eight Scenes without woods (deserts, craters, ice, tundra) ship without a scatter, so they send no rocks.
+    - The recipes behind `tir new --recipe` have no scatter either.
+    - The viewport preview does not show the default materials until the first edit, so "Show on terrain" is greyed out until then.
+    - The Python bridge has the material graph only: no slots and no foliage.
 
 - **Walkthrough fixes, Phase B: rivers (21 Nov, done).** Plan and progress: [PHASEB-PLAN.md](PHASEB-PLAN.md).
   - Done: channels and shores follow a smoothed centre line (no grid stair-steps or one-cell teeth); width variation along a river, spreading only across its floor; Tidal Creeks widen from head to mouth, wind across the mud and cut no lower than the low-tide water; Delta banks run in bays and points; Terraced Hills, Tundra Lakes, Scottish Glen and Drawn River re-tuned. Caldera's outlet and Table Mountain's bank are clean in close looks.
@@ -215,6 +244,7 @@ All of the audit's decisions below are in the form linked above, with a recommen
 
 **Real defects, found by the audit and not fixed:**
 - **The frame and sea beyond the map show pale under water** in the 3D view.
+- **A white stroke where grass meets rock in Unreal** (found 24 Nov): fixed in the Unreal kit phase (GraphVersion 4 height centre; uncommitted). The workaround of setting Snow to LB Weight Blend is no longer needed after the new plugin and a push.
 
 **Checked and left alone:**
 - Rivers' level averaging across a channel was reported as slow at wide rivers. Measured: River Gorge at 2049 builds in 33 s at 150 m and 35 s at 1000 m. Not a problem.

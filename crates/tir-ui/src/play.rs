@@ -29,6 +29,16 @@ use tir_viewport::{Camera, PlantBins, PlantInstance};
 
 /// Turn per unit of raw mouse motion (about a pixel), radians.
 pub(crate) const LOOK_RAD_PER_UNIT: f32 = 0.0025;
+
+/// Largest believable raw mouse motion in one event. Remote-control tools and pen tablets
+/// send absolute positions (0 to 65535 across the screen) that winit passes on as motion;
+/// one such reading would swing the view to the ground and every later one keep it there.
+const RAW_MOTION_MAX: f32 = 1000.0;
+
+/// This raw "motion" is really an absolute position (see [`RAW_MOTION_MAX`]).
+fn raw_is_absolute(d: egui::Vec2) -> bool {
+    d.x.abs() > RAW_MOTION_MAX || d.y.abs() > RAW_MOTION_MAX
+}
 /// Scroll points per mouse-wheel notch.
 const POINTS_PER_NOTCH: f32 = 50.0;
 /// The one-line tutorial shown in Learning mode.
@@ -55,6 +65,8 @@ pub(crate) struct PlayState {
     last_time: Option<f64>,
     /// Raw mouse motion has arrived (else the pointer is re-centred and its offset read).
     raw_seen: bool,
+    /// Raw motion has carried absolute positions: it is ignored and the pointer read instead.
+    raw_absolute: bool,
     /// The pointer has been put back in the middle once. Until then its offset from the middle
     /// is where the user clicked to start Play, not motion, and must not turn the view.
     centred: bool,
@@ -153,6 +165,7 @@ impl TirApp {
             saved_exaggeration,
             last_time: None,
             raw_seen: false,
+            raw_absolute: false,
             centred: false,
             ground_key: self.viewport.ground_key(),
             rect: None,
@@ -219,11 +232,13 @@ impl TirApp {
             };
             let mut raw = egui::Vec2::ZERO;
             let mut raw_any = false;
+            let mut raw_absolute = false;
             let mut pointer_moved = false;
             let mut wheel = 0.0;
             for e in &i.events {
                 match e {
                     egui::Event::PointerMoved(_) => pointer_moved = true,
+                    egui::Event::MouseMoved(d) if raw_is_absolute(*d) => raw_absolute = true,
                     egui::Event::MouseMoved(d) => {
                         raw += *d;
                         raw_any = true;
@@ -245,6 +260,7 @@ impl TirApp {
                 wheel,
                 raw,
                 raw_any,
+                raw_absolute,
                 i.pointer.latest_pos().filter(|_| pointer_moved),
                 keyboard && i.modifiers.alt && i.key_down(Key::L),
             );
@@ -253,17 +269,24 @@ impl TirApp {
                 .retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
             read
         });
-        let (esc, input, jump, fly, wheel, raw, raw_any, pointer, sun) = read;
+        let (esc, input, jump, fly, wheel, raw, raw_any, raw_absolute, pointer, sun) = read;
         if esc {
             self.stop_play(ctx);
             return;
         }
         let st = self.play.as_mut().expect("playing");
         st.raw_seen |= raw_any;
-        let look = if st.raw_seen {
+        if raw_absolute && !st.raw_absolute {
+            // Switching to the pointer: it was never put back in the middle while raw motion
+            // was read, so its first offset is where it happens to be, not motion.
+            st.centred = false;
+        }
+        st.raw_absolute |= raw_absolute;
+        let use_raw = st.raw_seen && !st.raw_absolute;
+        let look = if use_raw {
             raw
         } else {
-            // No raw motion from this platform: the pointer is put back in the middle every
+            // No (believable) raw motion from this platform: the pointer is put back in the middle every
             // frame, so its offset from there is the motion. Only a pointer that moved this
             // frame counts, and only once it has been centred: before that it rests where the
             // user clicked to start Play, which is not motion.
@@ -292,9 +315,7 @@ impl TirApp {
         let dt = st.last_time.map_or(0.0, |t| (now - t) as f32);
         st.last_time = Some(now);
         st.walker.update(&ground, input, dt);
-        if !st.raw_seen
-            && let Some(r) = st.rect
-        {
+        if !use_raw && let Some(r) = st.rect {
             ctx.send_viewport_cmd(egui::ViewportCommand::CursorPosition(r.center()));
             st.centred = true;
         }
@@ -430,7 +451,9 @@ pub(crate) fn plant_shape(kind: Option<FoliageKind>, slot: u32) -> u32 {
 
 impl TirApp {
     /// The Foliage Scatter whose plants go on the shown terrain: the viewed node itself, else
-    /// one scattering on the viewed node's result, else (while playing) the project's only one.
+    /// (while playing) the project's only one. Viewing the terrain a scatter stands on shows
+    /// the ground alone, so a wooded Scene looks as its colour paints it until its scatter is
+    /// viewed or walked in.
     pub(crate) fn foliage_source(&self) -> Option<NodeId> {
         let g = self.core.graph();
         let viewed = self.core.solo.or(g.result_node())?;
@@ -442,13 +465,8 @@ impl TirApp {
         if is_scatter(&viewed) {
             return Some(viewed);
         }
-        let mut scatters: Vec<NodeId> = g.nodes.keys().copied().filter(is_scatter).collect();
-        scatters.sort();
-        let on_viewed = scatters.iter().copied().find(|&s| {
-            g.input_wire(tir_core::PinRef { node: s, pin: 0 })
-                .is_some_and(|w| w.from.node == viewed)
-        });
-        on_viewed.or_else(|| (self.playing() && scatters.len() == 1).then(|| scatters[0]))
+        let scatters: Vec<NodeId> = g.nodes.keys().copied().filter(is_scatter).collect();
+        (self.playing() && scatters.len() == 1).then(|| scatters[0])
     }
 
     /// The cook key of scatter `node` at `res`: it changes exactly when the scatter would

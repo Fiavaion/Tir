@@ -36,6 +36,10 @@ pub struct BuildReport {
     pub height_path: PathBuf,
     pub sidecar_path: PathBuf,
     pub colour_path: Option<PathBuf>,
+    /// The forest maps written beside the heightmap (`forest-conifer.png`,
+    /// `forest-broadleaf.png`) when the graph plants Surface Colour's woods, each only where
+    /// that kind of tree grows somewhere.
+    pub forest_maps: Vec<PathBuf>,
     pub cheat_sheet_path: PathBuf,
     pub python_path: PathBuf,
     /// Paint layers written as `<name>.layer-<layer>.png` (empty when not asked for).
@@ -246,6 +250,18 @@ pub fn check_build_memory(
     })
 }
 
+/// The material a build sends: the project's own, else Tír's starter Grass, Rock and Snow
+/// (their textures are built into the app, so nothing is written into the project). A project
+/// whose `materials.toml` could not be read keeps no material: the error is shown, and the
+/// surface colours paint plain layers, as before.
+pub fn effective_materials(project: &Project) -> Option<tir_core::Materials> {
+    match (&project.materials, &project.materials_error) {
+        (Some(m), _) => Some(m.clone()),
+        (None, None) => Some(tir_core::Materials::starter()),
+        (None, Some(_)) => None,
+    }
+}
+
 pub fn build(
     project: &Project,
     engine: &Engine,
@@ -271,8 +287,9 @@ pub fn build(
     let target = CookTarget::square(opts.res, project.meta.extent);
     // One cook for the height, the paint-layer sources and the colour preview: at full size
     // the cache holds only a few fields, and separate cooks would run the erosion again.
+    let material = effective_materials(project);
     let (out_node, colour_node, nodes) =
-        build_request(&graph, engine, opts.layers, project.materials.as_ref())?;
+        build_request(&graph, engine, opts.layers, material.as_ref())?;
     let dir = project.dir.as_deref();
     let (mut cooked, stats) = match colour_node {
         Some(cn) => {
@@ -289,10 +306,11 @@ pub fn build(
         }
         None => engine.cook_nodes(&graph, &nodes, &target, cancel, dir)?,
     };
-    let colour = colour_node.and_then(|cn| match cooked.remove(&cn)?.first() {
+    let colour_out = colour_node.and_then(|cn| cooked.remove(&cn));
+    let colour = match colour_out.as_deref().and_then(|v| v.first()) {
         Some(Value::Colour(c)) => Some(c.clone()),
         _ => None,
-    });
+    };
     let height = cooked
         .get(&out_node)
         .and_then(|v| v.first())
@@ -301,6 +319,15 @@ pub fn build(
         .clone();
     let height = &*height;
     std::fs::create_dir_all(&opts.out)?;
+    // Forest maps beside the heightmap when the graph plants the colour's woods: its Conifers
+    // and Broadleaves outputs, cooked at the height's size with it (a kind that grows nowhere
+    // gets no map).
+    let planted = colour_node.is_some_and(|cn| foliage::plants_woods(&graph, cn));
+    let woods_map = |pin: usize| {
+        let f = colour_out.as_ref()?.get(pin)?.field()?;
+        (planted && f.data.iter().any(|v| *v > 0.0)).then_some(&**f)
+    };
+    let forest_maps = foliage::write_forest_maps(woods_map(1), woods_map(2), &opts.out)?;
     let base = opts
         .name
         .clone()
@@ -333,7 +360,7 @@ pub fn build(
     imp.paths = paths;
     if opts.layers {
         // A material's layers replace the surface model's; its extra masks still go.
-        let images = match &project.materials {
+        let images = match &material {
             Some(m) => {
                 let surface = layers::surface_layers(&graph, engine, &cooked, colour_node, height)?;
                 let w = materials::weights(m, &surface, &cooked, height.data.len());
@@ -378,6 +405,7 @@ pub fn build(
         height_path,
         sidecar_path,
         colour_path,
+        forest_maps,
         cheat_sheet_path,
         python_path,
         layers: imp.layers.iter().map(|l| l.name.clone()).collect(),

@@ -2378,6 +2378,7 @@ mod tests {
                 c.cover = Some(Arc::new(tir_core::Cover {
                     woods: vec![1.0; c.data.len()],
                     lifted: Vec::new(),
+                    conifer: Vec::new(),
                     crown_m: 10.0,
                 }));
             }
@@ -2482,6 +2483,7 @@ mod tests {
             c.cover = Some(Arc::new(tir_core::Cover {
                 woods: vec![woods; c.data.len()],
                 lifted: Vec::new(),
+                conifer: Vec::new(),
                 crown_m: 12.0,
             }));
             c
@@ -2589,6 +2591,7 @@ mod tests {
                 c.cover = Some(Arc::new(tir_core::Cover {
                     woods,
                     lifted: Vec::new(),
+                    conifer: Vec::new(),
                     crown_m: 12.0,
                 }));
                 r.upload(&gpu.device, &gpu.queue, &f, Some(&c), None, None);

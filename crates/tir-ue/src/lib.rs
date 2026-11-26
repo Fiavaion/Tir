@@ -188,6 +188,15 @@ pub struct MaterialLayerSpec {
     /// do not show stretched streaks. Absent means false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub triplanar: bool,
+    /// A height texture file in the push folder; absent when the layer has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<String>,
+    /// Which channel of `roughness` holds roughness: "r" (default, omitted) or "g" (ORM map).
+    #[serde(
+        default,
+        skip_serializing_if = "tir_core::RoughnessChannel::is_default"
+    )]
+    pub roughness_channel: tir_core::RoughnessChannel,
 }
 
 /// One paint layer (weightmap) for the landscape material: an 8-bit greyscale PNG the size of
@@ -588,6 +597,8 @@ mod tests {
                 sharpness: 0.5,
                 fallback: [0.2, 0.3, 0.1],
                 triplanar: false,
+                height: None,
+                roughness_channel: tir_core::RoughnessChannel::R,
             }],
         });
         let s = cheat_sheet(&i, "t.png");

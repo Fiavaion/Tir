@@ -542,8 +542,8 @@ fn the_build_dialog_lists_its_files_and_keeps_format_and_size_with_the_project()
     assert!(
         files
             .iter()
-            .any(|f| f.contains(".layer-grass.png") && f.contains("weightmap")),
-        "{files:?}"
+            .any(|f| f.contains(".layer-Grass.png") && f.contains("weightmap")),
+        "Tír's default materials name the weightmaps: {files:?}"
     );
     // Another project brings its own choice.
     let mut other = tir_project::Project::new("Other");

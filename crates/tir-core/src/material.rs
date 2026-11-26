@@ -45,6 +45,22 @@ pub enum Blend {
     Height,
 }
 
+/// Which channel of the roughness texture holds roughness: red for a plain roughness map,
+/// green for an ORM map (occlusion, roughness, metal).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoughnessChannel {
+    #[default]
+    R,
+    G,
+}
+
+impl RoughnessChannel {
+    pub fn is_default(&self) -> bool {
+        *self == RoughnessChannel::R
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MaterialLayer {
     /// The paint layer's name in Unreal.
@@ -76,6 +92,13 @@ pub struct MaterialLayer {
     /// [`MaterialLayer::triplanar`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triplanar: Option<bool>,
+    /// A height texture (project-relative): the height blend uses it instead of the colour's
+    /// brightness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<String>,
+    /// Where the roughness texture keeps roughness (see [`RoughnessChannel`]).
+    #[serde(default, skip_serializing_if = "RoughnessChannel::is_default")]
+    pub roughness_channel: RoughnessChannel,
 }
 
 fn default_tiling() -> f32 {
@@ -136,6 +159,8 @@ impl MaterialLayer {
             blend: Blend::Weight,
             sharpness: 0.5,
             triplanar: None,
+            height: None,
+            roughness_channel: RoughnessChannel::R,
         }
     }
 
@@ -164,7 +189,7 @@ impl MaterialLayer {
     }
 
     /// Which field differs from `other`, in a fixed order; used to merge drags into one step.
-    fn changed_fields(&self, other: &MaterialLayer) -> [bool; 11] {
+    fn changed_fields(&self, other: &MaterialLayer) -> [bool; 13] {
         [
             self.name != other.name,
             self.mask != other.mask,
@@ -177,6 +202,8 @@ impl MaterialLayer {
             self.blend != other.blend,
             self.sharpness != other.sharpness,
             self.triplanar != other.triplanar,
+            self.height != other.height,
+            self.roughness_channel != other.roughness_channel,
         ]
     }
 }
@@ -227,7 +254,12 @@ impl Materials {
             l.tint = l.tint.map(|c| finite_or(c, 1.0).clamp(0.0, 4.0));
             l.roughness_scale = finite_or(l.roughness_scale, 1.0).clamp(0.0, 2.0);
             l.sharpness = finite_or(l.sharpness, 0.5).clamp(0.0, 1.0);
-            for tex in [&mut l.albedo, &mut l.normal, &mut l.roughness] {
+            for tex in [
+                &mut l.albedo,
+                &mut l.normal,
+                &mut l.roughness,
+                &mut l.height,
+            ] {
                 if tex.as_deref().is_some_and(|p| !is_project_relative(p)) {
                     *tex = None;
                 }

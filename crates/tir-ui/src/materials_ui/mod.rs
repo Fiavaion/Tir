@@ -22,16 +22,18 @@ pub enum Slot {
     Albedo,
     Normal,
     Roughness,
+    Height,
 }
 
 impl Slot {
-    const ALL: [Slot; 3] = [Slot::Albedo, Slot::Normal, Slot::Roughness];
+    const ALL: [Slot; 4] = [Slot::Albedo, Slot::Normal, Slot::Roughness, Slot::Height];
 
     fn key(self) -> &'static str {
         match self {
             Slot::Albedo => "albedo",
             Slot::Normal => "normal",
             Slot::Roughness => "roughness",
+            Slot::Height => "height",
         }
     }
 
@@ -40,6 +42,7 @@ impl Slot {
             Slot::Albedo => "Colour",
             Slot::Normal => "Bumps (normal map)",
             Slot::Roughness => "Roughness",
+            Slot::Height => "Height",
         }
     }
 
@@ -51,6 +54,9 @@ impl Slot {
                  the DirectX style (sometimes labelled DX)."
             }
             Slot::Roughness => "White is rough and matt, black is smooth and shiny.",
+            Slot::Height => {
+                "A grey picture of the ground's bumps, white high and black low. Where layers meet with the Height blend, the high bits of one poke through the others."
+            }
         }
     }
 
@@ -59,7 +65,19 @@ impl Slot {
             Slot::Albedo => &mut l.albedo,
             Slot::Normal => &mut l.normal,
             Slot::Roughness => &mut l.roughness,
+            Slot::Height => &mut l.height,
         }
+    }
+}
+
+/// The material the panel edits: the project's own, else Tír's starter layers (what a push
+/// sends when there is no `materials.toml`). `None` when the file could not be read, so the
+/// panel offers to replace it instead.
+pub fn editable(core: &Core) -> Option<Materials> {
+    match (&core.project.materials, &core.project.materials_error) {
+        (Some(m), _) => Some(m.clone()),
+        (None, None) => Some(Materials::starter()),
+        (None, Some(_)) => None,
     }
 }
 
@@ -330,7 +348,7 @@ fn start_pick(app: &mut TirApp, layer: String, slot: Slot) {
 /// Put a picked texture on the layer it was chosen for, wherever that layer is now. A pick
 /// for a layer that was renamed or removed meanwhile is dropped with a message.
 fn land_pick(core: &mut Core, st: &mut MaterialsState, layer: &str, slot: Slot, path: String) {
-    let mut m = core.project.materials.clone();
+    let mut m = editable(core);
     match m
         .as_mut()
         .and_then(|m| m.layers.iter_mut().find(|l| l.name == layer))

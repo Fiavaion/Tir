@@ -1804,6 +1804,41 @@ mask = { node = 12, pin = 0 }
     }
 
     #[test]
+    fn height_and_roughness_channel_are_read_checked_and_left_out_when_unset() {
+        use tir_core::RoughnessChannel;
+        let plain = materials_to_toml(&Materials::starter()).unwrap();
+        assert!(!plain.contains("height") && !plain.contains("roughness_channel"));
+        let text = "[[layer]]
+name = \"Rock\"
+height = \"materials/h.png\"
+                    roughness_channel = \"g\"
+                    [[layer]]
+name = \"Bad\"
+height = \"../outside.png\"
+";
+        let m = materials_from_toml(text).unwrap().unwrap();
+        assert_eq!(m.layers[0].height.as_deref(), Some("materials/h.png"));
+        assert_eq!(m.layers[0].roughness_channel, RoughnessChannel::G);
+        // A height file outside the project folder is dropped, like any other texture.
+        assert_eq!(m.layers[1].height, None);
+        assert_eq!(m.layers[1].roughness_channel, RoughnessChannel::R);
+        let back = materials_from_toml(&materials_to_toml(&m).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(back, m);
+        // Any channel but r or g is an error the panel reports, not a silent default.
+        assert!(
+            materials_from_toml(
+                "[[layer]]
+name = \"A\"
+roughness_channel = \"b\"
+"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn a_broken_material_file_does_not_stop_the_project_or_get_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let mut p = sample();

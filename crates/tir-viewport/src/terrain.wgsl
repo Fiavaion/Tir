@@ -168,7 +168,7 @@ fn gnoise(p: vec2<f32>) -> f32 {
 }
 
 fn fn_grad(i: vec2<f32>) -> vec2<f32> {
-    let a = hash2(i) * 6.2831853;
+    let a = lattice_hash(i) * 6.2831853;
     return vec2<f32>(cos(a), sin(a));
 }
 
@@ -391,6 +391,25 @@ fn water_lin(uv: vec2<f32>) -> f32 {
 fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VsOut {
     let uv = grid_uv(vi, ii);
     return vertex_out(uv, height_lin(uv) * t.place.z);
+}
+
+// A noise lattice corner's random value (0..1), from its whole-number coordinates `i`.
+// The noises reach each corner from every cell around it (floor(p) + 1 in one, floor(p) in
+// the next), and a float hash of `i` thousands of metres out turns the last-bit difference the
+// compiler leaves between those two sums into a different value: the cells on either side of
+// a lattice line disagreed about its corners and the noise jumped there, which the micro-relief
+// and surface detail drew as thin bright and dark slivers. Hashed as integers (PCG2D: Jarzynski
+// and Olano, "Hash Functions for GPU Rendering", JCGT 9(3), 2020) every cell agrees exactly.
+fn lattice_hash(i: vec2<f32>) -> f32 {
+    var v = bitcast<vec2<u32>>(vec2<i32>(round(i)));
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    return f32(v.x >> 8u) / 16777216.0;
 }
 
 fn hash2(p: vec2<f32>) -> f32 {
@@ -814,10 +833,10 @@ fn vnoise(p: vec2<f32>) -> f32 {
     let i = floor(p);
     let f = fract(p);
     let s = f * f * (3.0 - 2.0 * f);
-    let a = hash2(i);
-    let b = hash2(i + vec2<f32>(1.0, 0.0));
-    let c = hash2(i + vec2<f32>(0.0, 1.0));
-    let d = hash2(i + vec2<f32>(1.0, 1.0));
+    let a = lattice_hash(i);
+    let b = lattice_hash(i + vec2<f32>(1.0, 0.0));
+    let c = lattice_hash(i + vec2<f32>(0.0, 1.0));
+    let d = lattice_hash(i + vec2<f32>(1.0, 1.0));
     return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 

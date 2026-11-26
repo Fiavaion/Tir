@@ -7,6 +7,7 @@
 #include "Landscape.h"
 #include "Misc/DateTime.h"
 #include "Misc/Paths.h"
+#include "STirSetupWindow.h"
 #include "TirBridgeSettings.h"
 #include "TirLandscapeImporter.h"
 #include "TirPython.h"
@@ -199,7 +200,7 @@ void FTirBridgeWatcher::PollAll()
 	TGuardValue<bool> Busy(bBusy, true);
 	for (const FString& Folder : LayerFolders())
 	{
-		ProcessPush(Folder, false);
+		ProcessPush(Folder, false, true);
 		ProcessPull(Folder, false);
 	}
 }
@@ -210,7 +211,7 @@ static FString ValueError(const FString& Message)
 	return TEXT("exception: ValueError: ") + Message;
 }
 
-TSharedPtr<FJsonObject> FTirBridgeWatcher::ProcessPush(const FString& Folder, bool bForce)
+TSharedPtr<FJsonObject> FTirBridgeWatcher::ProcessPush(const FString& Folder, bool bForce, bool bAsk)
 {
 	FFolderState& State = States.FindOrAdd(Folder);
 	const FString LatestPath = FPaths::Combine(Folder, TEXT("latest.json"));
@@ -259,6 +260,8 @@ TSharedPtr<FJsonObject> FTirBridgeWatcher::ProcessPush(const FString& Folder, bo
 	FRunLog Log;
 	FAck Ack;
 	Ack.Seq = Seq;
+	TWeakObjectPtr<ALandscape> PushedLand;
+	TArray<FTirSetupAsk> Asks;
 	auto Fail = [&](const FString& Message)
 	{
 		Ack.Message = Message;
@@ -318,6 +321,7 @@ TSharedPtr<FJsonObject> FTirBridgeWatcher::ProcessPush(const FString& Folder, bo
 		Ack.PaintLayers = Result.PaintLayers;
 		Ack.Splines = Result.Splines;
 		Ack.Foliage = Result.Foliage;
+		Ack.FoliageEmpty = Result.FoliageEmpty;
 		Ack.Landscape = Result.Landscape;
 		if (Ack.bOk)
 		{
@@ -327,6 +331,8 @@ TSharedPtr<FJsonObject> FTirBridgeWatcher::ProcessPush(const FString& Folder, bo
 			if (ALandscape* Land = SelectLandscape(Result.Landscape, Ignored, Error, Log))
 			{
 				RecordSizeInUnreal(Land, Result.SizeInUnreal);
+				PushedLand = Land;
+				Asks = PendingLayers(Land, Result.MaterialLayers, Result.FoliageEmpty, Result.FoliageKinds);
 			}
 			else
 			{
@@ -334,6 +340,19 @@ TSharedPtr<FJsonObject> FTirBridgeWatcher::ProcessPush(const FString& Folder, bo
 					"will come back at this size: %s"), *PyG(Result.SizeInUnreal), *Error));
 			}
 		}
+	}
+	const bool bWindow = !Asks.IsEmpty() && bAsk && STirSetupWindow::CanOpen();
+	FString AskLine;
+	if (!Asks.IsEmpty())
+	{
+		TArray<FString> Names;
+		for (const FTirSetupAsk& A : Asks)
+		{
+			Names.Add(A.Describe());
+		}
+		AskLine = FString::Printf(TEXT("layers without a confirmed choice in the set-up: %s; %s"), *FString::Join(Names, TEXT(", ")),
+			bWindow ? TEXT("opened the set-up window") : TEXT("the set-up window was not opened (unattended or script-driven run): choose them in the Tir tab"));
+		Log.Add(AskLine);
 	}
 	Log.Flush(FPaths::Combine(Folder, TEXT("tir_import.log")));
 	const TSharedRef<FJsonObject> Json = Ack.ToJson();
@@ -344,6 +363,14 @@ TSharedPtr<FJsonObject> FTirBridgeWatcher::ProcessPush(const FString& Folder, bo
 	for (const FString& W : Ack.Warnings)
 	{
 		Note(TEXT("  warning: ") + W);
+	}
+	if (!AskLine.IsEmpty())
+	{
+		Note(TEXT("  ") + AskLine);
+	}
+	if (bWindow)
+	{
+		STirSetupWindow::Open(PushedLand.Get(), Asks);
 	}
 	return Json;
 }

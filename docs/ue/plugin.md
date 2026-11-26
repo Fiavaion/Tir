@@ -12,7 +12,7 @@ it watches Tír's bridge folder, imports each push onto the landscape, answers p
 2. Copy the built plugin folder (it holds `TirBridge.uplugin`, `Binaries/`, `Content/`, `Source/`) to
    `<YourProject>/Plugins/TirBridge/`.
 3. Open the project. The plugin is enabled by default; it also turns on the engine plugins it needs (Landscape
-   Patch, PCG, Python Editor Script Plugin (for the fallback switch), Editor Scripting Utilities).
+   Patch, Python Editor Script Plugin (for the fallback switch), Editor Scripting Utilities).
 
 A Blueprint-only project needs nothing else: the binaries are already built. In a C++ project you can instead put
 the source folder (`unreal/TirBridge`) in `Plugins/` and let the project build it.
@@ -37,8 +37,14 @@ headless on the copy and checks the ack, the paint layers, the heights, a pull a
 
 ## Use
 
-- **Window > Tír** opens the tab: the bridge folder (and why it is that folder), the last push, a log of every push
-  and pull this session, **Pull to Tír**, and **Use Python bridge instead**.
+- **Window > Tír** opens the tab. From the top:
+  - the bridge folder (and why it is that folder), with **Open folder**;
+  - the last push, then **Pull to Tír**, **Rebuild foliage** and **Use Python bridge instead**;
+  - **Materials and meshes**: which set-up is shown (the project's, or the selected landscape's own), the buttons
+    **Search folders**, **Apply to level**, **Use a separate set-up for this landscape** and **Check settings**, a
+    line saying what the last button did, the settings check when it applies, and the set-up itself in a details
+    view (below);
+  - a log of every push and pull this session, under a splitter.
 - Push from Tír (Send to Unreal, or `tir push`). Within half a second the plugin imports it and writes `ack.json`,
   which Tír shows.
 - **Pull to Tír** exports the landscape's heights into the bridge folder now, answering Tír's last pull request
@@ -70,12 +76,16 @@ the Python bridge freely:
 - Writes `ack.json` and `tir_import.log` in the layer folder.
 
 - Landscape material (C++ port of `tir_import.choose_material`): the student's own material is kept (with a
-  warning); without a material in the push, the simple colour material `/Game/Tir/M_TirLayers`; with one, the
-  textured base `/Game/Tir/Materials/M_TirLandscape_<sig>` and the landscape's instance `MI_Tir_<label>_<hash>`,
-  keeping the student's tweaks (`TirSent.*` metadata tags). Textures `/Game/Tir/Materials/Textures/T_<name>_<C|N|R>`.
+  warning); without a material in the push (an old Tír), the simple colour material `/Game/Tir/M_TirLayers`; with
+  one (every push from a current Tír: its own materials, or the default Grass, Rock and Snow), the textured base
+  `/Game/Tir/Materials/M_TirLandscape_<sig>` and the landscape's instance `MI_Tir_<label>_<hash>`, keeping the
+  student's tweaks (`TirSent.*` metadata tags). Textures `/Game/Tir/Materials/Textures/T_<name>_<C|N|R|H>`. A layer
+  whose slot in the set-up holds a checked material takes its textures from that material instead (below).
 - Drawn paths as Landscape Splines (C++ port of `tir_import.apply_splines`): one T3D level import, actors tagged
   `TirPath`, `TirPathId:<id>`, `TirPathActor:<name>` and labelled `TirPath <name>`; a student's splines stay.
 - Foliage, when the push carries a bundle (below).
+- When the project's set-up has nothing chosen at all (a first push), a folder search fills it with guesses first,
+  and after the push the set-up window asks about every layer whose slot is not decided yet or only a guess (below).
 
 Python is not needed for any of this; `Content/Python/tir_plugin_glue.py` only starts and stops the Python bridge
 for the fallback switch. The existing end-to-end checks of the Python bridge (`run_splines.py`,
@@ -99,38 +109,152 @@ Without the plugin, the console line Tír shows still starts the Python bridge a
 `unreal.TirBridgeLibrary` (Python) / *Tir Bridge* (Blueprint): `process_push(layer_folder, force)`,
 `process_pull(layer_folder, force)` (each returns the ack JSON, or "" when there was nothing new),
 `get_bridge_root()`, `is_watching()`. Start the editor with `-TirBridgeNoWatch` to keep the watcher off and drive
-these yourself (the headless test does); commandlets never watch.
+these yourself (the headless test does); commandlets never watch. A push a script drives never opens the set-up
+window.
 
-`foliage_status()` (instances per Tír foliage volume) and `spline_t3d_text(name)` are there for checks too. The Tír tab's buttons are the same calls: `pull_now()` (Pull to Tír), `rebuild_foliage()` (Rebuild foliage) and `set_use_python_bridge(bool)` / `uses_python_bridge()` (Use Python bridge instead); `scripts/ue-plugin-test.ps1` drives them in its live stage.
+The Tír tab's buttons are the same calls: `pull_now()` (Pull to Tír), `rebuild_foliage()` (Rebuild foliage),
+`set_use_python_bridge(bool)` / `uses_python_bridge()` (Use Python bridge instead), `search_setup_folders()`
+(Search folders), `apply_to_level()` (Apply to level), `use_separate_setup(landscape)` (Use a separate set-up for
+this landscape), `check_project_settings()` and `fix_project_settings()` (Check settings and Fix). The set-up
+window's Use these: `use_setup_choices(landscape, choices_json)`. The set-up:
+`get_setup(create)`, `set_material_slot(layer, material, guess)`, `resolve_material_slot(landscape, layer)`. For
+checks: `foliage_status()`, `foliage_instance_transforms(component)` and `spline_t3d_text(name)`.
+`scripts/ue-plugin-test.ps1` drives them in its setup and live stages.
 
-## Foliage (PCG)
+## The set-up: your own materials and meshes
 
-When the project has a Foliage Scatter node, `tir push` (and Send to Unreal) adds the foliage bundle of
-`tir foliage` to the push, cooked at the push's size (`docs/foliage/format.md`), and names it in `latest.json`
-(`foliage`). For each foliage layer the plugin:
+`/Game/Tir/TirSetup` (a data asset, made on the first push) says which of the project's own assets Tír's layers
+are drawn with. The Tír tab shows it in a details view; you can also open it from the Content Browser.
 
-- turns Tír's exact instances (`instances.bin`) into PCG point data, `/Game/Tir/Foliage/Points/PCGD_<layer>`,
-  placed on the landscape the same way as the heightmap and the splines (texel-centre remap, Size in Unreal), with
-  Tír's yaw and scale (Unreal Yaw = +Tír yaw: both turn from +x towards +y, and x, y map to X, Y unmirrored);
-- makes a PCG graph once, `/Game/Tir/Foliage/Graphs/PCG_<layer>` (Load PCG Data Asset, then Static Mesh Spawner),
-  on a PCG Volume over the terrain labelled `TirFoliage <layer>`, and generates it;
-- imports the layer's density map as `/Game/Tir/Foliage/Density/T_Density_<layer>` (linear, no mips, grayscale
-  uncompressed) for artists who build their own PCG scatter (a re-scatter is close to Tír's, not exact).
+- **Search Folders**: where Search folders looks, `/Game/Fab` by default (where Fab puts downloads).
+- **Materials**: one slot per Tír material layer (Grass, Rock and Snow are always there), each a material or
+  material instance, such as a Fab surface. Its colour, normal, roughness (or ORM) and height maps replace Tír's
+  textures for that layer; the material's own textures are used as they are, never copied. Tiling, tint and the
+  other values stay on Tír's material instance, as before.
+- **Layers** and **Kinds**: foliage slots, by Tír layer name or by kind (conifer, broadleaf, shrubs, grass,
+  flowers, rocks, custom). A layer's own slot wins over its kind's. Each slot holds meshes with weights (a static
+  mesh, or a skinned asset such as an animated tree) and how they sit on the ground: **Size M** (the largest
+  horizontal size in metres, picked between the two numbers per instance; 0 keeps each mesh's own size),
+  **Sink M**, **Sink Fraction** (a share of the mesh's height) and **Tilt Deg**. A new kind slot starts from that
+  kind's defaults: rocks 1.5 to 4 m, sunk 0.3 of their height, leaning up to 12°; trees sunk 0.25 m at their own
+  size; other kinds sunk 0.05 m.
+- **Guess (untick when right)** on each slot: the folder search's guesses are not used until you untick it. Until
+  then a material layer uses Tír's own textures, and a foliage layer is left out (its trees or rocks are not
+  placed, and the ack says so).
+- **Decided** on each slot: you have chosen for this layer, even if the choice is "none". The set-up window sets it
+  for every layer it lists when you press Use these, and editing a slot in the tab sets it too. An empty decided
+  material slot means Tír's own textures; an empty decided foliage slot means the layer is left out (the ack lists
+  it in `foliage_empty`, without a warning). A push asks only about layers whose slot is not decided or is a guess,
+  so a student with no assets of their own answers once. A slot set and unticked counts as decided (slots made
+  before this mark).
 
-A later push replaces the points and maps and generates again. Volumes of layers the push no longer has are
-removed (their assets stay). The graphs read points only, never the landscape's paint layers, so 5.8's PCG issue
-with landscape layer weights on the GPU does not apply.
+A push never changes a decided slot, so your choices survive every push. Each change made in the tab is saved at
+once.
 
-To send the ground only, untick **Send foliage** on the Send to Unreal node, or use `tir push --no-foliage`. A push
-of more than 5 million instances still goes, with a warning that says how to thin it (raise the Foliage Scatter's
-spacing, lower its Most instances, or leave foliage out): the editor slows down well before PCG's own limits.
+**Search folders** looks through the search folders (the Asset Registry) and puts what fits into slots that are
+not decided, or are guesses, as guesses; a decided slot (an empty one included) is never changed. Fab and Megascans names are often codes, so it matches the words of each asset's name and its
+folder path, as whole words (so "ash" does not match "splash", nor "ice" "device"):
+- surfaces: material instances under a `/Surfaces/` folder, or named after a slot: Grass (grass, meadow, moss,
+  turf), Rock (rock, cliff, stone, granite), Snow (snow, ice). A surface that fits only one slot wins over one that
+  fits two (a snowy rock);
+- meshes: conifer (pine, spruce, fir, cypress, larch, cedar, conifer), broadleaf (oak, birch, alder, poplar, maple,
+  beech, ash, willow, cherry, broadleaf), shrubs (shrub, bush), grass (fern, grass) and rocks (rock, boulder,
+  stone; static meshes only). A mesh that fits several kinds goes to the first in that order;
+- matches are taken in path order, up to eight meshes a slot, weight 1. Tír's own `/Game/Tir` is never searched.
 
-### Swapping the meshes
+**Apply to level** builds the landscape material again from the slots as they are now and places the foliage
+again, without a push. Each push leaves its material description and folder on the landscape's material instance
+for this. Tír keeps only the newest pushes in the bridge folder, so a texture whose file is gone is taken from the
+asset that push imported (`/Game/Tir/Materials/Textures/T_<name>_<C|N|R|H>`), and a layer with a slot material
+needs neither. Only when a texture is in neither place does the tab say to push from Tír again.
 
-Open `/Game/Tir/Foliage/TirFoliageLayers` (a data asset). **Kinds** maps a layer kind (conifer, broadleaf, shrubs,
-grass, flowers, rocks, custom) to a list of meshes with weights; **Layers** maps a Tír layer name to a list and wins
-over its kind. Change the meshes there, then press **Rebuild foliage** in the Tír tab (or push again). The plugin
-only adds kinds it has not seen, with placeholder meshes it makes under `/Game/Tir/Foliage/Meshes` (a cone tree, a
-round-crowned tree, a shrub, a crossed-card plant, a flowering plant, a rock, a marker box), tinted with material instances of `/Game/Tir/Foliage/Materials/M_TirFoliage` (`MI_TirFoliage_<Bark|Conifer|Broadleaf|Shrub|Grass|Flower|Rock|Marker>`: dark green conifers, green broadleaves, olive shrubs, light green grass, magenta flower heads, grey rocks). Materials and meshes are made once; a material you change, or a material you put on a placeholder mesh, is kept. It never
-changes an entry that exists, so your choices survive every push. Edit meshes in the data asset, not in the graphs:
-the spawner's mesh list is rewritten from the data asset on every push and rebuild.
+**Use a separate set-up for this landscape** copies the project's set-up to `/Game/Tir/Setups/TirSetup_<label>`
+and tags the selected landscape (or the level's only one) `TirSetup=<path>`. That landscape then uses its own copy
+first; a slot left empty there falls back to the project's. The tab shows the selected landscape's own set-up
+when it has one.
+
+## The set-up window
+
+After a push in an interactive editor, if any of the push's layers has no decided choice (a material layer whose
+slot is not decided or is a guess, or a foliage layer left out for that reason), a small window opens (not modal)
+and lists them. Each layer has a picker (materials for a material layer; static meshes and skinned assets for a
+foliage layer, one picker per mesh and an empty one to add another), filled with the search's guesses, and a box to
+choose none: **Use Tír's textures** for a material layer, **Leave this layer out** for a foliage layer.
+
+- **Use these** marks every listed layer decided with what the window shows (the guesses are unticked; a ticked
+  box, or a picker left empty, decides the layer as none, and it is not asked about again), saves the set-up and
+  does Apply to level. The set-up is read again at that moment: a layer you decided in the tab while the window was
+  open keeps the tab's choice, and the window's status line names it.
+- **Later** closes the window; the tab has the same slots.
+
+The landscape and every decided slot are built whatever you choose. The window never opens in an unattended or
+commandlet run, with `-TirBridgeNoWatch`, or for a push a script drives (`process_push`): the layers are written to
+`tir_import.log` and the tab's log instead ("layers without a confirmed choice in the set-up: ...").
+
+## Project settings for animated trees
+
+Skinned assets (animated trees from Fab's plant packs, say) need Nanite foliage, DirectX 12 and Shader Model 6.
+The tab shows their state from the project's `Config/DefaultEngine.ini` whenever the set-up holds a skinned asset,
+and always after **Check settings**. `DefaultGraphicsRHI=DefaultGraphicsRHI_Default` (or no such line) counts as
+DirectX 12, which it is on Windows 10 and later, and the tab says so. **Fix** writes what is missing and never
+removes a line: a key is set by changing only its last plain line in the section (or adding one), and the `-`/`+`
+lines go after the section's own lines, because Unreal applies them in order (so an earlier
+`!D3D12TargetedShaderFormats=ClearArray` or `-D3D12TargetedShaderFormats=PCD3D_SM6` line stays, and is
+overridden). What it writes:
+
+```ini
+[/Script/Engine.RendererSettings]
+r.Nanite.Foliage=True
+
+[/Script/WindowsTargetPlatform.WindowsTargetSettings]
+DefaultGraphicsRHI=DefaultGraphicsRHI_DX12
+-D3D12TargetedShaderFormats=PCD3D_SM5
++D3D12TargetedShaderFormats=PCD3D_SM6
+```
+
+The editor reads these when it starts, so restart it after Fix (the tab says so).
+
+## Foliage
+
+A push carries a foliage bundle (`docs/foliage/format.md`, named in `latest.json` as `foliage`) when the project
+has a Foliage Scatter node (its layers; the wooded starter Scenes plant Conifers, Broadleaves and Rocks from their
+Surface Colour). Everything is kept per landscape, by the landscape's key
+`<label>_<hash>` (the label and six hex digits of a hash of the actor's path, as in `MI_Tir_<label>_<hash>`), so two
+landscapes with the same layer names, in one level or in two, never share points or actors. For each foliage layer
+the plugin:
+
+- keeps Tír's exact instances (`instances.bin`) in `/Game/Tir/Foliage/Points/TirPoints_<key>_<layer>`, so **Rebuild
+  foliage** and **Apply to level** work without the push folder;
+- places them on one plain actor per landscape and layer, labelled `TirFoliage <layer> (<landscape label>)` (tag
+  `TirFoliageLayer:<key>/<layer>`, outliner folder `Tir/Foliage`), with one instanced component per mesh of the
+  layer's slot: an instanced static
+  mesh component for a static mesh, an instanced skinned mesh component for a skinned asset. No PCG is involved;
+- picks each instance's mesh by weight from a hash of its world position and the layer name, so the same push
+  always gives the same picks;
+- sizes it: with Size M set, the mesh's largest horizontal extent becomes a size between the two numbers (by hash)
+  times Tír's instance scale; otherwise the mesh's own size times Tír's scale;
+- stands it on the ground: Tír's ground height, then (with Size M set, as for rocks) lifted so the mesh's bounds
+  bottom touches the ground, then sunk by Sink M times the scale and Sink Fraction times the mesh's height, leaning
+  up to Tilt Deg (by hash) and turned by Tír's yaw (Unreal Yaw = +Tír yaw), at the place the format says
+  (texel-centre remap, Size in Unreal);
+- imports the layer's density map as `/Game/Tir/Foliage/Density/T_Density_<key>_<layer>` (linear, no mips,
+  grayscale) for artists who build their own scatter (a re-scatter is close to Tír's, not exact).
+
+A layer whose slot is empty or only guessed is left out: its actor stays without meshes, the ack lists it in
+`foliage_empty` with a warning, and a later Rebuild foliage, Apply to level or push places it once the slot is
+filled (a layer decided as left out has no warning). A later push to a landscape replaces that landscape's points
+and maps and builds again; its actors of layers the push no longer has are removed (their points stay). Other
+landscapes' actors are left alone, except those whose landscape is no longer in the level (its path changed, say
+after Save As, so they could never be rebuilt). Actors and points of pushes from before the landscape key (tagged
+`TirFoliageLayer:<layer>`, `TirPoints_<layer>`) of the pushed landscape are removed by its next push. **Rebuild
+foliage** places each layer of the landscapes in the current level from that landscape's own points, and leaves
+an actor of an older push or of a landscape not in the level as it is, with a warning. Placement follows the slots
+as they are at that moment, so changing a slot and pressing Rebuild foliage (or Apply to level) is enough.
+
+To send the ground only, untick **Send foliage** on the Send to Unreal node, or use `tir push --no-foliage`.
+
+## What the Python bridge does not do
+
+`tir_bridge.py` builds the same landscape material graph (same signature, so the two can share a project) but has
+no set-up: no slots, no folder search, no window, no settings check, and no foliage (its ack says that only the
+plugin places foliage).

@@ -46,6 +46,15 @@ namespace TirBridge
 	/** The first 2*Bytes hex digits of the SHA-1 of `Text` (UTF-8), as Python's hashlib.sha1(...).hexdigest()[:n]. */
 	FString Sha1Hex(const FString& Text, int32 Digits);
 
+	/** tir_import._label: the actor label with anything but ASCII letters and digits as "_", at most 40 characters. */
+	FString LandscapeLabel(const ALandscape* Land);
+
+	/**
+	 * <label>_<6 hex of the SHA-1 of the actor's path>: what Tír's assets of one landscape are named by (MI_Tir_<key>,
+	 * the foliage points and actors), so two landscapes with the same label, or in two levels, keep their own.
+	 */
+	FString LandscapeKey(const ALandscape* Land);
+
 	/**
 	 * Import `File` as a texture asset `<Dir>/<Name>` (replacing an existing one when `bReplace`), or null with
 	 * OutError. Settings are the caller's.

@@ -125,7 +125,7 @@ node!(
     .param(ParamSchema::boolean(
         "send_foliage",
         "Send foliage",
-        "Also send the trees, plants and rocks of the graph's Foliage Scatter, placed by Unreal's PCG. Turn off to send only the ground.",
+        "Also send the trees, plants and rocks from the graph's Foliage Scatter, shown in Unreal with the meshes chosen in its Tír tab. Turn off to send only the ground.",
         true
     ))
     .migrate(migrate_landscape_size),

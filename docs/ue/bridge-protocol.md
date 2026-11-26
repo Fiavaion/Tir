@@ -37,11 +37,13 @@ The sequence number is one past the highest of `latest.json`, the `push-<n>` fol
 | `time` | integer | Unix seconds. |
 | `paint_layers` | text[] | Paint layers sent. |
 | `landscape` | text, optional | Landscape actor to write to, matched against the actor name, then the label. Absent: the only landscape in the level; with several, the first, plus a warning in the ack. An unknown name is an error ack listing the landscapes that exist. |
-| `foliage` | text, optional | The push's foliage bundle (`foliage.json`, [format](../foliage/format.md)), relative like `sidecar` and untrusted the same way. Written when the project has a Foliage Scatter. The editor plugin places it through PCG; `tir_bridge.py` ignores it and says so in the ack's warnings. |
+| `foliage` | text, optional | The push's foliage bundle (`foliage.json`, [format](../foliage/format.md)), relative like `sidecar` and untrusted the same way. Written when the push carries foliage: the graph's Foliage Scatter's. The editor plugin places it as instanced meshes; `tir_bridge.py` ignores it and says so in the ack's warnings. |
 
 ## ack.json (written by the editor, tmp + rename)
 
-`seq`, `ok`, `message`, `warnings[]`, `layers[]`, `paint_layers[]`, `splines[]`, `foliage[]` (layers placed; the plugin only), `time`, and optional `landscape`
+`seq`, `ok`, `message`, `warnings[]`, `layers[]`, `paint_layers[]`, `splines[]`, `foliage[]` (layers placed; the plugin only),
+`foliage_empty[]` (the plugin only: layers of the bundle left out because the project's set-up has no confirmed meshes for
+them, only guesses or nothing; each also gets a warning), `time`, and optional `landscape`
 (the actor name the push went to; the next pull reads from it). An unreadable `latest.json` gets an ack with
 `seq` 0, `ok` false and the reason, once per distinct error. An unsupported `version` gets an ack with `ok` false.
 
@@ -50,7 +52,7 @@ The sequence number is one past the highest of `latest.json`, the `push-<n>` fol
 `layout{vertices, components_per_side, sections_per_component, quads_per_section}`, `xy_scale` (100 x m per vertex),
 `z_scale` (range_m x 100 / 512), `location_z_cm`, `scale` ("Size in Unreal", absent at 1), `height_min_m`,
 `height_max_m`, `raw_zero_m`, `edit_layer`, `layers[{name, file, weight_blend}]`, `material{version = 1,
-normal_convention, layers[]}`, `paths[]` (splines), `spline_meshes`. The real transform is value x scale; the heightmap
+normal_convention, layers[{..., height?, roughness_channel?}]}` (every push carries one: with no `materials.toml` it is Tír's default Grass, Rock and Snow; `height` is a texture file, `roughness_channel` is `"g"` for an ORM map and absent for `"r"`), `paths[]` (splines), `spline_meshes`. The real transform is value x scale; the heightmap
 is stretched edge to edge.
 
 ## Pull
@@ -82,4 +84,8 @@ runs (headless tests) always act. Tír itself does not read or write this file.
 Assets live under `/Game/Tir` (Layers, Patches, Materials, Textures); heights go onto a LandscapeTexturePatch edit layer.
 The push's size factor is kept on the Landscape actor as tags `TirSizeInUnreal=` and `TirScaleAtPush=x,y,z`.
 
-Foliage assets (plugin): `/Game/Tir/Foliage` (TirFoliageLayers, Meshes, Points, Graphs, Density); volumes labelled `TirFoliage <layer>`, tagged `TirFoliage:<layer>`.
+The plugin's set-up is `/Game/Tir/TirSetup` (a landscape tagged `TirSetup=<path>` uses its own, under `/Game/Tir/Setups`).
+Foliage assets (plugin): `/Game/Tir/Foliage` (Points, Density), per landscape key `<label>_<hash>` (as in `MI_Tir_<key>`);
+one actor per landscape and layer labelled `TirFoliage <layer> (<landscape label>)`, tagged `TirFoliageLayer:<key>/<layer>`,
+in the outliner folder `Tir/Foliage`. The landscape's material instance keeps the last push's
+material spec and folder as its `TirLastPush` metadata tag, for Apply to level.

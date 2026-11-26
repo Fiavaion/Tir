@@ -1,4 +1,4 @@
-next_id = 35
+next_id = 36
 output = 32
 
 [[nodes]]
@@ -308,6 +308,19 @@ variation = 1.0
 sea = true
 sea_level = 0
 
+[[nodes]]
+id = 35
+type = "foliage_scatter"
+pos = [3560.0, 320.0]
+
+[nodes.params]
+spacing_1 = 6.0
+clearance_1 = 3.0
+spacing_2 = 8.0
+clearance_2 = 4.0
+spacing_6 = 5.0
+max_instances = 400000
+
 [[wires]]
 [wires.from]
 node = 1
@@ -587,3 +600,35 @@ pin = 0
 [wires.to]
 node = 34
 pin = 0
+
+[[wires]]
+[wires.from]
+node = 32
+pin = 0
+[wires.to]
+node = 35
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 34
+pin = 1
+[wires.to]
+node = 35
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 34
+pin = 2
+[wires.to]
+node = 35
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 34
+pin = 3
+[wires.to]
+node = 35
+pin = 6

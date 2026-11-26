@@ -28,8 +28,12 @@ public:
 	void SetUsePythonBridge(bool bUsePython);
 	bool UsesPythonBridge() const;
 
-	/** Import the push in `Folder` if it is new (or always, with bForce). The ack written, or null. */
-	TSharedPtr<FJsonObject> ProcessPush(const FString& Folder, bool bForce);
+	/**
+	 * Import the push in `Folder` if it is new (or always, with bForce). The ack written, or null. Layers left without a
+	 * confirmed material or meshes are logged; with `bAsk` (the watcher's own polling, never a script) and an
+	 * interactive editor the set-up window opens for them.
+	 */
+	TSharedPtr<FJsonObject> ProcessPush(const FString& Folder, bool bForce, bool bAsk = false);
 	/** Answer the pull request in `Folder` if it is new (or always, with bForce). The pull ack written, or null. */
 	TSharedPtr<FJsonObject> ProcessPull(const FString& Folder, bool bForce);
 	/** "Pull to Tír": export the landscape now for the pull request in the active layer folder (or a new one). */

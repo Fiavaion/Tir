@@ -26,7 +26,7 @@ pub use action::{Action, FollowUpOf, History, LogEntry, plan_edits_frozen, plan_
 pub use cook::{CookTarget, Engine, EngineStats, FrozenResult, HoldEvent, HoldStep};
 pub use field::{ColourField, Cover, DataKind, DirectionField, Extent, Field, Value, axis};
 pub use graph::{Graph, Group, GroupId, Node, NodeId, PinRef, Wire};
-pub use material::{Blend, LayerMask, MaterialLayer, Materials};
+pub use material::{Blend, LayerMask, MaterialLayer, Materials, RoughnessChannel};
 pub use node::{CancelToken, CookCtx, CookError, NodeImpl, Registry};
 pub use paths::{CurveSample, PATHS_PARAM, Path, PathList, PathPoint, Wander};
 pub use promoted::{Promoted, Section};

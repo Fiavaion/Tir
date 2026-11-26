@@ -284,6 +284,9 @@ pub struct Cover {
     /// (small woods among fields, lifted towards the patchwork round them): the viewport draws
     /// those crowns about that colour instead of darker than it. Empty, or as long as `woods`.
     pub lifted: Vec<f32>,
+    /// Share of each cell's crowns that are conifers (0..1; the rest broadleaf), 0 where there
+    /// are no crowns. Empty (all broadleaf), or as long as `woods`.
+    pub conifer: Vec<f32>,
     /// Width of a typical tree crown (metres).
     pub crown_m: f32,
 }
@@ -323,10 +326,9 @@ impl ColourField {
     }
     pub fn bytes(&self) -> usize {
         self.data.len() * 16
-            + self
-                .cover
-                .as_ref()
-                .map_or(0, |c| (c.woods.len() + c.lifted.len()) * 4)
+            + self.cover.as_ref().map_or(0, |c| {
+                (c.woods.len() + c.lifted.len() + c.conifer.len()) * 4
+            })
     }
 }
 

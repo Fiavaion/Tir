@@ -63,7 +63,7 @@ def heights(folder, n=5):
 
 def check(folder, expected_names=None, tag="TIRBR"):
     """{ok, layers: {name: stats}, target_layers, material}. ok needs every layer within 0.2 mean absolute
-    difference, cells the weightmap calls "mostly this layer" (> 0.7) above 0.4, any layer with weight in its
+    difference, cells the weightmap calls "mostly this layer" (> 0.7) above 0.4 when there are at least three, any layer with weight in its
     weightmap (> 0.05 at a sample) reading some weight back, and some weight somewhere."""
     out = {"ok": False, "layers": {}}
     try:
@@ -83,7 +83,9 @@ def check(folder, expected_names=None, tag="TIRBR"):
                     for j in range(n) for i in range(n)]
             diff = sum(abs(a - b) for a, b in zip(want, got[l["name"]])) / len(want)
             strong = [g for a, g in zip(want, got[l["name"]]) if a > 0.7]
-            held = all(g > 0.4 for g in strong)
+            # A thin layer (a one-cell river line in Flow) can have a lone strong sample that the editor's
+            # coarser landscape averages down; only a layer with a few strong samples must hold them.
+            held = len(strong) < 3 or all(g > 0.4 for g in strong)
             # A layer that reads all zero where its weightmap has weight never arrived. Thin mask layers
             # (Flow, Deposit) stay under the mean-difference bar even then, so check it on its own.
             arrived = max(got[l["name"]]) > 0 or max(want) <= 0.05

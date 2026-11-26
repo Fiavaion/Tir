@@ -3,43 +3,24 @@
 #include "TirFoliageImporter.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
-#include "Builders/CubeBuilder.h"
+#include "Components/InstancedSkinnedMeshComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "EditorAssetLibrary.h"
 #include "Editor.h"
-#include "Elements/IO/PCGLoadAssetElement.h"
-#include "Elements/PCGStaticMeshSpawner.h"
+#include "Engine/CollisionProfile.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/SkinnedAsset.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 #include "EngineUtils.h"
 #include "Landscape.h"
-#include "AssetToolsModule.h"
-#include "IAssetTools.h"
-#include "Factories/MaterialFactoryNew.h"
-#include "Factories/MaterialInstanceConstantFactoryNew.h"
-#include "MaterialEditingLibrary.h"
-#include "Materials/Material.h"
-#include "Materials/MaterialExpressionScalarParameter.h"
-#include "Materials/MaterialExpressionVectorParameter.h"
-#include "Materials/MaterialInstanceConstant.h"
-#include "MeshDescription.h"
-#include "MeshSelectors/PCGMeshSelectorWeighted.h"
+#include "Misc/Crc.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
-#include "PCGCommon.h"
-#include "PCGComponent.h"
-#include "PCGData.h"
-#include "PCGDataAsset.h"
-#include "PCGGraph.h"
-#include "PCGNode.h"
-#include "PCGVolume.h"
-#include "Subsystems/PCGSubsystem.h"
-#include "Data/PCGPointData.h"
-#include "StaticMeshAttributes.h"
 #include "Subsystems/EditorActorSubsystem.h"
 #include "TirBridgeProtocol.h"
 #include "TirEditorUtil.h"
-#include "TirFoliageLayers.h"
+#include "TirSetup.h"
 #include "UObject/Package.h"
 
 using namespace TirBridge;
@@ -47,9 +28,17 @@ using namespace TirBridge;
 namespace
 {
 	const TCHAR* FoliageDir = TEXT("/Game/Tir/Foliage");
-	const TCHAR* LayersAsset = TEXT("/Game/Tir/Foliage/TirFoliageLayers");
-	const TCHAR* VolumeTag = TEXT("TirFoliage:");
+	const TCHAR* PointsDir = TEXT("/Game/Tir/Foliage/Points");
+	/**
+	 * The tag on a layer's actor: TirFoliageLayer:<landscape key>/<layer slug> (LandscapeKey). Pushes before the key
+	 * tagged TirFoliageLayer:<layer slug>; such actors go on the next push of their landscape.
+	 */
+	const TCHAR* LayerTag = TEXT("TirFoliageLayer:");
+	/** The tag on the PCG volumes of pushes before the instanced placement; such actors are removed. */
+	const TCHAR* LegacyTag = TEXT("TirFoliage:");
+	const TCHAR* OutlinerFolder = TEXT("Tir/Foliage");
 	constexpr int64 MaxInstances = 50'000'000;
+	constexpr int32 FloatsPerRecord = 5;
 
 	/** An asset-name-safe form of a layer name: ASCII letters and digits, everything else "_". */
 	FString Slug(const FString& Name)
@@ -68,473 +57,362 @@ namespace
 		return Out.IsEmpty() ? FString(TEXT("Layer")) : Out.Left(48);
 	}
 
-	template <typename T>
-	T* NewAsset(const FString& Dir, const FString& Name)
-	{
-		UPackage* Package = CreatePackage(*FString::Printf(TEXT("%s/%s"), *Dir, *Name));
-		T* Asset = NewObject<T>(Package, *Name, RF_Public | RF_Standalone | RF_Transactional);
-		FAssetRegistryModule::AssetCreated(Asset);
-		Package->MarkPackageDirty();
-		return Asset;
-	}
-
-	template <typename T>
-	T* LoadTirAsset(const FString& Path)
-	{
-		return UEditorAssetLibrary::DoesAssetExist(Path) ? Cast<T>(UEditorAssetLibrary::LoadAsset(Path)) : nullptr;
-	}
-
-	// ----------------------------------------------------------------------------------- placeholder meshes
-
-	/** Triangles (three corners each) for a placeholder mesh, in centimetres, base at Z 0. */
-	struct FShape
-	{
-		TArray<FVector3f> Tris;
-		/** Material slot of each triangle (0 trunk or stem, 1 crown, head or the whole). */
-		TArray<int32> Slots;
-		int32 Slot = 0;
-
-		void Tri(const FVector3f& A, const FVector3f& B, const FVector3f& C)
-		{
-			Tris.Append({A, B, C});
-			Slots.Add(Slot);
-		}
-		void Quad(const FVector3f& A, const FVector3f& B, const FVector3f& C, const FVector3f& D)
-		{
-			Tri(A, B, C);
-			Tri(A, C, D);
-		}
-		/** A ring of `Sides` from radius R0 at Z0 to R1 at Z1 (R1 0: a cone), closed at the bottom. */
-		void Frustum(float R0, float R1, float Z0, float Z1, int32 Sides)
-		{
-			for (int32 I = 0; I < Sides; ++I)
-			{
-				const float A0 = 2.f * PI * I / Sides, A1 = 2.f * PI * (I + 1) / Sides;
-				const FVector3f B0(R0 * FMath::Cos(A0), R0 * FMath::Sin(A0), Z0), B1(R0 * FMath::Cos(A1), R0 * FMath::Sin(A1), Z0);
-				const FVector3f T0(R1 * FMath::Cos(A0), R1 * FMath::Sin(A0), Z1), T1(R1 * FMath::Cos(A1), R1 * FMath::Sin(A1), Z1);
-				Quad(B0, B1, T1, T0);
-				Tri(FVector3f(0, 0, Z0), B1, B0);
-				if (R1 > 0.f)
-				{
-					Tri(FVector3f(0, 0, Z1), T0, T1);
-				}
-			}
-		}
-		/** An octahedron with half-sizes RX, RY, RZ around C. */
-		void Octahedron(const FVector3f& C, float RX, float RY, float RZ)
-		{
-			const FVector3f P[6] = {C + FVector3f(RX, 0, 0), C + FVector3f(0, RY, 0), C + FVector3f(-RX, 0, 0), C + FVector3f(0, -RY, 0),
-				C + FVector3f(0, 0, RZ), C + FVector3f(0, 0, -RZ)};
-			for (int32 I = 0; I < 4; ++I)
-			{
-				Tri(P[I], P[(I + 1) % 4], P[4]);
-				Tri(P[(I + 1) % 4], P[I], P[5]);
-			}
-		}
-		/** Two crossed upright cards, W wide and H tall. */
-		void Cross(float W, float H)
-		{
-			Quad(FVector3f(-W / 2, 0, 0), FVector3f(W / 2, 0, 0), FVector3f(W / 2, 0, H), FVector3f(-W / 2, 0, H));
-			Quad(FVector3f(0, -W / 2, 0), FVector3f(0, W / 2, 0), FVector3f(0, W / 2, H), FVector3f(0, -W / 2, H));
-		}
-		void Box(float S)
-		{
-			const float H = S / 2;
-			const FVector3f V[8] = {{-H, -H, 0}, {H, -H, 0}, {H, H, 0}, {-H, H, 0}, {-H, -H, S}, {H, -H, S}, {H, H, S}, {-H, H, S}};
-			Quad(V[0], V[1], V[2], V[3]);
-			Quad(V[4], V[5], V[6], V[7]);
-			for (int32 I = 0; I < 4; ++I)
-			{
-				Quad(V[I], V[(I + 1) % 4], V[(I + 1) % 4 + 4], V[I + 4]);
-			}
-		}
-	};
-
-	/** /Game/Tir/Foliage/Materials/M_TirFoliage: one colour ("Colour") and a roughness, made once. */
-	UMaterial* FoliageBaseMaterial(bool bSave, FRunLog& Log)
-	{
-		const FString Dir = FString(FoliageDir) + TEXT("/Materials");
-		if (UMaterial* Have = LoadTirAsset<UMaterial>(Dir + TEXT("/M_TirFoliage")))
-		{
-			return Have;
-		}
-		UMaterial* Mat = Cast<UMaterial>(FAssetToolsModule::GetModule().Get().CreateAsset(TEXT("M_TirFoliage"), Dir, UMaterial::StaticClass(),
-			NewObject<UMaterialFactoryNew>()));
-		if (!Mat)
-		{
-			return nullptr;
-		}
-		auto* Colour = Cast<UMaterialExpressionVectorParameter>(
-			UMaterialEditingLibrary::CreateMaterialExpression(Mat, UMaterialExpressionVectorParameter::StaticClass(), -400, 0));
-		Colour->ParameterName = TEXT("Colour");
-		Colour->DefaultValue = FLinearColor(0.2f, 0.2f, 0.2f, 1.f);
-		UMaterialEditingLibrary::ConnectMaterialProperty(Colour, FString(), MP_BaseColor);
-		auto* Rough = Cast<UMaterialExpressionScalarParameter>(
-			UMaterialEditingLibrary::CreateMaterialExpression(Mat, UMaterialExpressionScalarParameter::StaticClass(), -400, 200));
-		Rough->ParameterName = TEXT("Roughness");
-		Rough->DefaultValue = 0.85f;
-		UMaterialEditingLibrary::ConnectMaterialProperty(Rough, FString(), MP_Roughness);
-		UMaterialEditingLibrary::RecompileMaterial(Mat);
-		Log.Add(FString::Printf(TEXT("created material %s/M_TirFoliage"), *Dir));
-		SaveTirAsset(Mat, bSave, Log);
-		return Mat;
-	}
-
-	/** MI_TirFoliage_<Name>, a tint of M_TirFoliage, made once: an artist's later change to it is kept. */
-	UMaterialInterface* FoliageMaterial(const FString& Name, const FLinearColor& Colour, bool bSave, FRunLog& Log)
-	{
-		const FString Dir = FString(FoliageDir) + TEXT("/Materials");
-		const FString AssetName = TEXT("MI_TirFoliage_") + Name;
-		if (UMaterialInterface* Have = LoadTirAsset<UMaterialInterface>(Dir + TEXT("/") + AssetName))
-		{
-			return Have;
-		}
-		UMaterial* Base = FoliageBaseMaterial(bSave, Log);
-		UMaterialInstanceConstant* Mi = Base ? Cast<UMaterialInstanceConstant>(FAssetToolsModule::GetModule().Get().CreateAsset(AssetName, Dir,
-			UMaterialInstanceConstant::StaticClass(), NewObject<UMaterialInstanceConstantFactoryNew>())) : nullptr;
-		if (!Mi)
-		{
-			return nullptr;
-		}
-		UMaterialEditingLibrary::SetMaterialInstanceParent(Mi, Base);
-		UMaterialEditingLibrary::SetMaterialInstanceVectorParameterValue(Mi, TEXT("Colour"), Colour);
-		UMaterialEditingLibrary::UpdateMaterialInstance(Mi);
-		SaveTirAsset(Mi, bSave, Log);
-		return Mi;
-	}
-
-	/** True for a slot nobody has chosen a material for (empty, or the engine's default). */
-	bool UnsetMaterial(const UMaterialInterface* M)
-	{
-		return M == nullptr || M == UMaterial::GetDefaultMaterial(MD_Surface);
-	}
-
 	/**
-	 * /Game/Tir/Foliage/Meshes/<Name> from `Shape`, made once (an existing mesh is never replaced). `Materials` go
-	 * into its slots; on a mesh that exists they fill only slots still on the default material (meshes made before
-	 * the tinted materials), never one an artist changed.
+	 * A Tír layer actor's landscape key ("" for an actor of an older push, tagged by layer alone) and layer slug, from
+	 * its TirFoliageLayer: tag. False for an actor that is not a Tír layer.
 	 */
-	UStaticMesh* PlaceholderMesh(const FString& Name, const FShape& Shape, const TArray<UMaterialInterface*>& Materials, bool bSave, FRunLog& Log)
+	bool LayerTagOf(const AActor* Actor, FString& OutKey, FString& OutSlug)
 	{
-		const FString Dir = FString(FoliageDir) + TEXT("/Meshes");
-		if (UStaticMesh* Have = LoadTirAsset<UStaticMesh>(Dir + TEXT("/") + Name))
+		for (const FName& Tag : Actor->Tags)
 		{
-			bool bChanged = false;
-			TArray<FStaticMaterial>& Slots = Have->GetStaticMaterials();
-			for (int32 I = 0; I < Slots.Num() && I < Materials.Num(); ++I)
+			const FString T = Tag.ToString();
+			if (T.StartsWith(LayerTag, ESearchCase::CaseSensitive))
 			{
-				if (Materials[I] && UnsetMaterial(Slots[I].MaterialInterface))
+				const FString Rest = T.RightChop(FCString::Strlen(LayerTag));
+				if (!Rest.Split(TEXT("/"), &OutKey, &OutSlug))
 				{
-					if (!bChanged)
-					{
-						Have->Modify();
-					}
-					Slots[I].MaterialInterface = Materials[I];
-					bChanged = true;
+					OutKey.Reset();
+					OutSlug = Rest;
 				}
-			}
-			if (bChanged)
-			{
-				Have->PostEditChange();
-				SaveTirAsset(Have, bSave, Log);
-			}
-			return Have;
-		}
-		FMeshDescription Desc;
-		FStaticMeshAttributes Attr(Desc);
-		Attr.Register();
-		int32 NumSlots = 1;
-		for (int32 S : Shape.Slots)
-		{
-			NumSlots = FMath::Max(NumSlots, S + 1);
-		}
-		TArray<FPolygonGroupID> Groups;
-		for (int32 S = 0; S < NumSlots; ++S)
-		{
-			const FPolygonGroupID G = Desc.CreatePolygonGroup();
-			Attr.GetPolygonGroupMaterialSlotNames()[G] = FName(*FString::Printf(TEXT("Slot%d"), S));
-			Groups.Add(G);
-		}
-		TVertexAttributesRef<FVector3f> Positions = Attr.GetVertexPositions();
-		TVertexInstanceAttributesRef<FVector3f> Normals = Attr.GetVertexInstanceNormals();
-		TVertexInstanceAttributesRef<FVector2f> UVs = Attr.GetVertexInstanceUVs();
-		// Every face both ways round, so the placeholders show from any side with any material.
-		for (int32 Side = 0; Side < 2; ++Side)
-		{
-			for (int32 T = 0; T + 2 < Shape.Tris.Num(); T += 3)
-			{
-				FVector3f C[3] = {Shape.Tris[T], Shape.Tris[T + 1], Shape.Tris[T + 2]};
-				if (Side)
-				{
-					Swap(C[1], C[2]);
-				}
-				const FVector3f N = FVector3f::CrossProduct(C[2] - C[0], C[1] - C[0]).GetSafeNormal();
-				TArray<FVertexInstanceID, TFixedAllocator<3>> Corners;
-				for (const FVector3f& P : C)
-				{
-					const FVertexID V = Desc.CreateVertex();
-					Positions[V] = P;
-					const FVertexInstanceID I = Desc.CreateVertexInstance(V);
-					Normals[I] = N;
-					UVs[I] = FVector2f(P.X / 100.f, P.Z / 100.f);
-					Corners.Add(I);
-				}
-				Desc.CreateTriangle(Groups[Shape.Slots[T / 3]], Corners);
+				return !OutSlug.IsEmpty();
 			}
 		}
-		UStaticMesh* Mesh = NewAsset<UStaticMesh>(Dir, Name);
-		for (int32 S = 0; S < NumSlots; ++S)
-		{
-			UMaterialInterface* M = Materials.IsValidIndex(S) && Materials[S] ? Materials[S] : UMaterial::GetDefaultMaterial(MD_Surface);
-			const FName SlotName(*FString::Printf(TEXT("Slot%d"), S));
-			Mesh->GetStaticMaterials().Add(FStaticMaterial(M, SlotName, SlotName));
-		}
-		FStaticMeshSourceModel& Source = Mesh->AddSourceModel();
-		Source.BuildSettings.bRecomputeNormals = false;
-		Source.BuildSettings.bRecomputeTangents = true;
-		Source.BuildSettings.bGenerateLightmapUVs = false;
-		Mesh->CreateMeshDescription(0, MoveTemp(Desc));
-		Mesh->CommitMeshDescription(0);
-		Mesh->Build(true);
-		Mesh->PostEditChange();
-		Log.Add(FString::Printf(TEXT("made placeholder mesh %s/%s"), *Dir, *Name));
-		SaveTirAsset(Mesh, bSave, Log);
-		return Mesh;
+		return false;
 	}
 
-	/**
-	 * Placeholder mesh per layer kind, made on first use, each with tinted materials (two slots for trees and flowers:
-	 * trunk or stem, then crown or head). Colours are linear.
-	 */
-	TMap<FString, UStaticMesh*> Placeholders(bool bSave, FRunLog& Log)
+	/** The level's landscapes by LandscapeKey. */
+	TMap<FString, ALandscape*> LandscapesByKey()
 	{
-		auto Mat = [bSave, &Log](const TCHAR* Name, float R, float G, float B) { return FoliageMaterial(Name, FLinearColor(R, G, B, 1.f), bSave, Log); };
-		UMaterialInterface* Bark = Mat(TEXT("Bark"), 0.10f, 0.06f, 0.03f);
-		UMaterialInterface* Grass = Mat(TEXT("Grass"), 0.22f, 0.42f, 0.10f);
-		FShape Conifer;
-		Conifer.Frustum(30.f, 25.f, 0.f, 200.f, 8);
-		Conifer.Slot = 1;
-		Conifer.Frustum(300.f, 0.f, 150.f, 1000.f, 10);
-		FShape Broadleaf;
-		Broadleaf.Frustum(35.f, 30.f, 0.f, 350.f, 8);
-		Broadleaf.Slot = 1;
-		Broadleaf.Octahedron(FVector3f(0, 0, 600.f), 380.f, 380.f, 300.f);
-		FShape Shrub;
-		Shrub.Octahedron(FVector3f(0, 0, 70.f), 90.f, 90.f, 70.f);
-		FShape Plant;
-		Plant.Cross(60.f, 50.f);
-		FShape Flowers;
-		Flowers.Cross(50.f, 45.f);
-		Flowers.Slot = 1;
-		Flowers.Octahedron(FVector3f(12.f, 0, 50.f), 7.f, 7.f, 6.f);
-		Flowers.Octahedron(FVector3f(-10.f, 8.f, 46.f), 6.f, 6.f, 5.f);
-		Flowers.Octahedron(FVector3f(0, -12.f, 42.f), 6.f, 6.f, 5.f);
-		FShape Rock;
-		Rock.Octahedron(FVector3f(0, 0, 25.f), 90.f, 70.f, 55.f);
-		FShape Marker;
-		Marker.Box(100.f);
-		TMap<FString, UStaticMesh*> Out;
-		Out.Add(TEXT("conifer"), PlaceholderMesh(TEXT("SM_TirConifer"), Conifer, {Bark, Mat(TEXT("Conifer"), 0.02f, 0.08f, 0.03f)}, bSave, Log));
-		Out.Add(TEXT("broadleaf"), PlaceholderMesh(TEXT("SM_TirBroadleaf"), Broadleaf, {Bark, Mat(TEXT("Broadleaf"), 0.06f, 0.20f, 0.04f)}, bSave, Log));
-		Out.Add(TEXT("shrubs"), PlaceholderMesh(TEXT("SM_TirShrub"), Shrub, {Mat(TEXT("Shrub"), 0.16f, 0.17f, 0.05f)}, bSave, Log));
-		Out.Add(TEXT("grass"), PlaceholderMesh(TEXT("SM_TirPlant"), Plant, {Grass}, bSave, Log));
-		Out.Add(TEXT("flowers"), PlaceholderMesh(TEXT("SM_TirFlowers"), Flowers, {Grass, Mat(TEXT("Flower"), 0.75f, 0.18f, 0.45f)}, bSave, Log));
-		Out.Add(TEXT("rocks"), PlaceholderMesh(TEXT("SM_TirRock"), Rock, {Mat(TEXT("Rock"), 0.25f, 0.25f, 0.24f)}, bSave, Log));
-		Out.Add(TEXT("custom"), PlaceholderMesh(TEXT("SM_TirMarker"), Marker, {Mat(TEXT("Marker"), 0.60f, 0.30f, 0.05f)}, bSave, Log));
+		TMap<FString, ALandscape*> Out;
+		UWorld* World = EditorWorld();
+		for (TActorIterator<ALandscape> It(World); World && It; ++It)
+		{
+			Out.Add(LandscapeKey(*It), *It);
+		}
 		return Out;
 	}
 
-	/** TirFoliageLayers, created on first use; kinds it lacks get their placeholder. Existing entries are never changed. */
-	UTirFoliageLayers* EnsureLayersAsset(const TArray<FTirFoliageLayer>& Layers, bool bSave, FRunLog& Log)
+	bool IsLegacyVolume(const AActor* Actor)
 	{
-		UTirFoliageLayers* Asset = LoadTirAsset<UTirFoliageLayers>(LayersAsset);
-		const bool bNew = Asset == nullptr;
-		if (bNew)
+		return Actor->Tags.ContainsByPredicate([](const FName& T) { return T.ToString().StartsWith(LegacyTag, ESearchCase::CaseSensitive); });
+	}
+
+	/** /Game/Tir/Foliage/Points/TirPoints_<landscape key>_<layer slug>. */
+	FString PointsPath(const FString& Key, const FString& LayerSlug)
+	{
+		return FString::Printf(TEXT("%s/TirPoints_%s_%s"), PointsDir, *Key, *LayerSlug);
+	}
+
+	// ----------------------------------------------------------------------------------- per-instance hash
+
+	/** SplitMix64's finaliser. */
+	uint64 Mix(uint64 Z)
+	{
+		Z += 0x9E3779B97F4A7C15ull;
+		Z = (Z ^ (Z >> 30)) * 0xBF58476D1CE4E5B9ull;
+		Z = (Z ^ (Z >> 27)) * 0x94D049BB133111EBull;
+		return Z ^ (Z >> 31);
+	}
+
+	/** An instance's hash: its world position in Tír (to the millimetre) and its layer name; never its index. */
+	uint64 InstanceHash(uint32 LayerHash, float XM, float YM)
+	{
+		const uint64 Qx = static_cast<uint64>(FMath::RoundToInt64(static_cast<double>(XM) * 1000.0));
+		const uint64 Qy = static_cast<uint64>(FMath::RoundToInt64(static_cast<double>(YM) * 1000.0));
+		return Mix(Mix(Mix(LayerHash) ^ Qx) ^ Qy);
+	}
+
+	/** A number in [0, 1) from an instance's hash, one stream per `Salt` (mesh, size, tilt amount, tilt direction). */
+	double Unit(uint64 Hash, uint64 Salt)
+	{
+		return static_cast<double>(Mix(Hash ^ Mix(Salt)) >> 11) * (1.0 / 9007199254740992.0);
+	}
+
+	// ----------------------------------------------------------------------------------- placement
+
+	/** One mesh of a slot, loaded. */
+	struct FMeshChoice
+	{
+		UStaticMesh* Static = nullptr;
+		USkinnedAsset* Skinned = nullptr;
+		int32 Weight = 1;
+		/** The mesh's own bounds, cm. */
+		FBox Box = FBox(ForceInit);
+		TArray<FTransform> Transforms;
+	};
+
+	/** The slot's meshes that load as a static mesh or a skinned asset; a mesh that does not is a warning. */
+	TArray<FMeshChoice> LoadMeshes(const FTirFoliageSlot& Slot, const FString& LayerName, TArray<FString>& Warnings)
+	{
+		TArray<FMeshChoice> Out;
+		for (const FTirFoliageMesh& M : Slot.Meshes)
 		{
-			Asset = NewAsset<UTirFoliageLayers>(FoliageDir, TEXT("TirFoliageLayers"));
-			Log.Add(FString::Printf(TEXT("created %s (choose the foliage meshes there)"), LayersAsset));
-		}
-		bool bChanged = bNew;
-		TMap<FString, UStaticMesh*> Defaults;
-		for (const FTirFoliageLayer& L : Layers)
-		{
-			const FString Kind = L.Kind.IsEmpty() ? FString(TEXT("custom")) : L.Kind;
-			if (Asset->Kinds.Contains(Kind))
+			if (M.Mesh.IsNull())
 			{
 				continue;
 			}
-			if (Defaults.IsEmpty())
+			UObject* Object = M.Mesh.LoadSynchronous();
+			FMeshChoice C;
+			C.Weight = FMath::Max(1, M.Weight);
+			C.Static = Cast<UStaticMesh>(Object);
+			C.Skinned = C.Static ? nullptr : Cast<USkinnedAsset>(Object);
+			if (C.Static)
 			{
-				Defaults = Placeholders(bSave, Log);
+				C.Box = C.Static->GetBoundingBox();
 			}
-			UStaticMesh* Mesh = Defaults.Contains(Kind) ? Defaults[Kind] : Defaults[TEXT("custom")];
-			FTirFoliageMeshList List;
-			List.Meshes.Add(FTirFoliageMesh{Mesh, 1});
-			Asset->Modify();
-			Asset->Kinds.Add(Kind, List);
-			bChanged = true;
-		}
-		if (bChanged)
-		{
-			Asset->MarkPackageDirty();
-			SaveTirAsset(Asset, bSave, Log);
-		}
-		return Asset;
-	}
-
-	/** The meshes for a layer: by name, else by kind, else custom. */
-	TArray<FTirFoliageMesh> MeshesFor(const UTirFoliageLayers* Asset, const FString& Name, const FString& Kind)
-	{
-		if (const FTirFoliageMeshList* ByName = Asset->Layers.Find(Name); ByName && !ByName->Meshes.IsEmpty())
-		{
-			return ByName->Meshes;
-		}
-		if (const FTirFoliageMeshList* ByKind = Asset->Kinds.Find(Kind); ByKind && !ByKind->Meshes.IsEmpty())
-		{
-			return ByKind->Meshes;
-		}
-		if (const FTirFoliageMeshList* Custom = Asset->Kinds.Find(TEXT("custom")))
-		{
-			return Custom->Meshes;
-		}
-		return {};
-	}
-
-	// ----------------------------------------------------------------------------------- PCG
-
-	void SetSpawnerMeshes(UPCGStaticMeshSpawnerSettings* Spawner, const TArray<FTirFoliageMesh>& Meshes)
-	{
-		Spawner->Modify();
-		Spawner->SetMeshSelectorType(UPCGMeshSelectorWeighted::StaticClass());
-		UPCGMeshSelectorWeighted* Selector = CastChecked<UPCGMeshSelectorWeighted>(Spawner->MeshSelectorParameters);
-		Selector->MeshEntries.Reset();
-		for (const FTirFoliageMesh& M : Meshes)
-		{
-			if (!M.Mesh.IsNull())
+			else if (USkeletalMesh* Skeletal = Cast<USkeletalMesh>(C.Skinned))
 			{
-				Selector->MeshEntries.Emplace(M.Mesh, FMath::Max(1, M.Weight));
+				C.Box = Skeletal->GetImportedBounds().GetBox();
 			}
-		}
-		// Changes the settings' identity, so PCG does not reuse a cached result with the old meshes.
-		Spawner->PostEditChange();
-	}
-
-	/** The graph's Load PCG Data Asset and Static Mesh Spawner nodes' settings. */
-	void FindNodes(UPCGGraph* Graph, UPCGLoadDataAssetSettings*& OutLoad, UPCGStaticMeshSpawnerSettings*& OutSpawner)
-	{
-		OutLoad = nullptr;
-		OutSpawner = nullptr;
-		for (UPCGNode* Node : Graph->GetNodes())
-		{
-			if (!Node)
+			else if (C.Skinned)
 			{
+				C.Box = C.Skinned->GetBounds().GetBox();
+			}
+			if (!C.Static && !C.Skinned)
+			{
+				Warnings.Add(FString::Printf(TEXT("foliage layer %s: %s is not a static mesh or skinned asset and was left out"), *LayerName,
+					*M.Mesh.ToString()));
 				continue;
 			}
-			if (UPCGLoadDataAssetSettings* L = Cast<UPCGLoadDataAssetSettings>(Node->GetSettings()))
-			{
-				OutLoad = L;
-			}
-			if (UPCGStaticMeshSpawnerSettings* S = Cast<UPCGStaticMeshSpawnerSettings>(Node->GetSettings()))
-			{
-				OutSpawner = S;
-			}
+			Out.Add(MoveTemp(C));
 		}
+		return Out;
 	}
 
-	/** PCG_<slug>: Load PCG Data Asset (the layer's points) -> Static Mesh Spawner (the layer's meshes). */
-	UPCGGraph* EnsureGraph(const FString& LayerSlug, UPCGDataAsset* Points, const TArray<FTirFoliageMesh>& Meshes, bool bSave, FRunLog& Log)
+	/** Each of `Meshes` gets the transforms of the layer's instances that picked it, placed as `Slot` says. */
+	void PlaceInstances(const UTirFoliagePoints& P, const FTirFoliageSlot& Slot, TArray<FMeshChoice>& Meshes)
 	{
-		const FString Dir = FString(FoliageDir) + TEXT("/Graphs");
-		const FString Name = TEXT("PCG_") + LayerSlug;
-		UPCGGraph* Graph = LoadTirAsset<UPCGGraph>(Dir + TEXT("/") + Name);
-		UPCGLoadDataAssetSettings* Load = nullptr;
-		UPCGStaticMeshSpawnerSettings* Spawner = nullptr;
-		if (Graph)
+		int64 TotalWeight = 0;
+		for (const FMeshChoice& C : Meshes)
 		{
-			FindNodes(Graph, Load, Spawner);
+			TotalWeight += C.Weight;
 		}
-		if (!Graph || !Load || !Spawner)
+		const uint32 LayerHash = FCrc::StrCrc32(*P.LayerName);
+		const double S = P.UeScale;
+		const double Cm = 100.0 * S;
+		// Tír's pixel centres sit at (i + 0.5) / n of the span; Unreal lays the height image's texel centres edge to edge
+		// (docs/foliage/format.md "Placing instances in Unreal"), the same remap as the drawn-path splines.
+		auto LandscapeM = [](double Rel, double Span, double N) { return (Rel / Span * N - 0.5) / (N - 1.0) * Span; };
+		// SizeM: one side 0 means that size alone.
+		const double SizeLo = Slot.SizeM.X > 0.0 ? Slot.SizeM.X : Slot.SizeM.Y;
+		const double SizeHi = Slot.SizeM.Y > 0.0 ? Slot.SizeM.Y : Slot.SizeM.X;
+		const bool bSized = SizeHi > 0.0;
+		for (FMeshChoice& C : Meshes)
 		{
-			if (!Graph)
+			C.Transforms.Reset();
+		}
+		for (int32 I = 0; I < P.Count; ++I)
+		{
+			const float* R = P.Records.GetData() + static_cast<int64>(I) * FloatsPerRecord;
+			const uint64 Hash = InstanceHash(LayerHash, R[0], R[1]);
+			int64 Pick = static_cast<int64>(Unit(Hash, 1) * static_cast<double>(TotalWeight));
+			int32 Which = 0;
+			while (Which + 1 < Meshes.Num() && Pick >= Meshes[Which].Weight)
 			{
-				Graph = NewAsset<UPCGGraph>(Dir, Name);
+				Pick -= Meshes[Which].Weight;
+				++Which;
 			}
-			UPCGSettings* LoadSettings = nullptr;
-			UPCGNode* LoadNode = Graph->AddNodeOfType(UPCGLoadDataAssetSettings::StaticClass(), LoadSettings);
-			UPCGSettings* SpawnSettings = nullptr;
-			UPCGNode* SpawnNode = Graph->AddNodeOfType(UPCGStaticMeshSpawnerSettings::StaticClass(), SpawnSettings);
-			Load = CastChecked<UPCGLoadDataAssetSettings>(LoadSettings);
-			Spawner = CastChecked<UPCGStaticMeshSpawnerSettings>(SpawnSettings);
-			Load->Asset = Points;
-			Load->bSynchronousLoad = true;
-			Load->UpdateFromData(true);
-			LoadNode->UpdateAfterSettingsChangeDuringCreation();
-			Graph->AddEdge(LoadNode, PCGPinConstants::DefaultOutputLabel, SpawnNode, PCGPinConstants::DefaultInputLabel);
-			Log.Add(FString::Printf(TEXT("created PCG graph %s/%s"), *Dir, *Name));
+			FMeshChoice& C = Meshes[Which];
+			// Tír's instance scale at this Size in Unreal; a sized slot fits the mesh's largest horizontal extent.
+			const double Base = static_cast<double>(R[4]) * S;
+			const FVector Extent = C.Box.IsValid ? C.Box.GetSize() : FVector::ZeroVector;
+			const double Horizontal = FMath::Max(Extent.X, Extent.Y);
+			double K = Base;
+			if (bSized && Horizontal > 1e-3)
+			{
+				K = FMath::Lerp(SizeLo, SizeHi, Unit(Hash, 2)) * 100.0 / Horizontal * Base;
+			}
+			// A sized slot (rocks) stands the mesh's bounds bottom on the ground, so a rock with its pivot at its centre
+			// sits on the ground before it sinks; trees and other unsized meshes stand on their pivot.
+			const double Bottom = bSized && C.Box.IsValid ? C.Box.Min.Z * K : 0.0;
+			const double Z = static_cast<double>(R[2]) * Cm - Bottom - Slot.SinkM * 100.0 * Base - Slot.SinkFraction * Extent.Z * K;
+			const FVector Location(P.CornerCm.X + LandscapeM(R[0] - P.OriginM.X, P.SizeM.X, P.HeightRes.X) * Cm,
+				P.CornerCm.Y + LandscapeM(R[1] - P.OriginM.Y, P.SizeM.Y, P.HeightRes.Y) * Cm, Z);
+			// Tír's yaw turns +x towards +y; Unreal's yaw turns +X towards +Y, and the landscape maps x to X and y to Y
+			// without a flip (row 0, the north edge, is the landscape's -Y edge), so the angle carries over as it is.
+			// The lean (pitch and roll, applied before the yaw) leaves the heading unchanged.
+			const double Lean = Unit(Hash, 3) * Slot.TiltDeg;
+			const double Toward = Unit(Hash, 4) * 2.0 * PI;
+			const FRotator Rotation(Lean * FMath::Cos(Toward), R[3], Lean * FMath::Sin(Toward));
+			C.Transforms.Emplace(Rotation, Location, FVector(K));
 		}
-		else if (Load->Asset.Get() != Points)
-		{
-			Load->Modify();
-			Load->Asset = Points;
-			Load->UpdateFromData(true);
-		}
-		SetSpawnerMeshes(Spawner, Meshes);
-		Graph->ForceNotificationForEditor(EPCGChangeType::Settings);
-		Graph->MarkPackageDirty();
-		SaveTirAsset(Graph, bSave, Log);
-		return Graph;
 	}
 
-	/** The volume carrying a layer's graph: found by its tag, else made, over the whole terrain. */
-	APCGVolume* EnsureVolume(const FString& LayerSlug, const FString& LayerName, const FBox& Bounds, FRunLog& Log)
+	/**
+	 * The actor of a landscape's layer: found by its tag, else spawned at the origin with a static root, in the
+	 * Tir/Foliage folder, labelled "TirFoliage <layer> (<landscape label>)".
+	 */
+	AActor* EnsureLayerActor(const FString& Key, const FString& LayerSlug, const FString& LayerName, const ALandscape* Land, FRunLog& Log)
 	{
 		UWorld* World = EditorWorld();
-		const FName Tag(*(FString(VolumeTag) + LayerSlug));
-		APCGVolume* Volume = nullptr;
-		for (TActorIterator<APCGVolume> It(World); It; ++It)
+		if (!World)
+		{
+			return nullptr;
+		}
+		const FName Tag(*FString::Printf(TEXT("%s%s/%s"), LayerTag, *Key, *LayerSlug));
+		for (TActorIterator<AActor> It(World); It; ++It)
 		{
 			if (It->Tags.Contains(Tag))
 			{
-				Volume = *It;
-				break;
+				return *It;
 			}
 		}
-		if (!Volume)
+		AActor* Actor = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity);
+		if (!Actor)
 		{
-			UEditorActorSubsystem* Actors = GEditor->GetEditorSubsystem<UEditorActorSubsystem>();
-			Volume = Cast<APCGVolume>(Actors->SpawnActorFromClass(APCGVolume::StaticClass(), Bounds.GetCenter()));
-			if (!Volume)
-			{
-				return nullptr;
-			}
-			UCubeBuilder* Builder = NewObject<UCubeBuilder>();
-			Builder->X = Builder->Y = Builder->Z = 200.f;
-			Builder->Build(World, Volume);
-			Volume->Tags.Add(Tag);
-			Log.Add(FString::Printf(TEXT("created PCG volume for foliage layer %s"), *LayerName));
+			return nullptr;
 		}
-		Volume->Modify();
-		Volume->SetActorLabel(TEXT("TirFoliage ") + LayerName);
-		const FVector Size = Bounds.GetSize().ComponentMax(FVector(100.0));
-		const FTransform Want(FRotator::ZeroRotator, Bounds.GetCenter(), Size / 200.0);
-		if (!Volume->GetActorTransform().Equals(Want, 0.01))
-		{
-			// What PCG generated is attached to the volume and would move and scale with it, and a regeneration that
-			// reuses those components keeps the stale transform; clear it first, so it is generated afresh in place.
-			if (Volume->PCGComponent)
-			{
-				Volume->PCGComponent->CleanupLocalImmediate(true);
-			}
-			Volume->SetActorTransform(Want);
-		}
-		return Volume;
+		USceneComponent* Root = NewObject<USceneComponent>(Actor, TEXT("Root"), RF_Transactional);
+		Root->SetMobility(EComponentMobility::Static);
+		Actor->SetRootComponent(Root);
+		Actor->AddInstanceComponent(Root);
+		Root->RegisterComponent();
+		Actor->Tags.Add(Tag);
+		Actor->SetActorLabel(FString::Printf(TEXT("TirFoliage %s (%s)"), *LayerName, *Land->GetActorLabel()));
+		Actor->SetFolderPath(OutlinerFolder);
+		Log.Add(FString::Printf(TEXT("created the foliage actor for layer %s of %s"), *LayerName, *Land->GetActorLabel()));
+		return Actor;
 	}
 
-	/** Linear, grayscale, no mips: the density as PCG's texture sampler should read it. */
-	void ImportDensity(const FString& File, const FString& LayerSlug, bool bSave, TArray<FString>& Warnings, FRunLog& Log)
+	/** Remove the instanced components a layer actor holds (what an earlier push or rebuild placed). */
+	void ClearLayerActor(AActor* Actor)
+	{
+		TArray<UPrimitiveComponent*> Old;
+		for (UActorComponent* Comp : Actor->GetComponents())
+		{
+			if (Cast<UInstancedStaticMeshComponent>(Comp) || Cast<UInstancedSkinnedMeshComponent>(Comp))
+			{
+				Old.Add(CastChecked<UPrimitiveComponent>(Comp));
+			}
+		}
+		if (Old.IsEmpty())
+		{
+			return;
+		}
+		Actor->Modify();
+		for (UPrimitiveComponent* Comp : Old)
+		{
+			Actor->RemoveInstanceComponent(Comp);
+			Comp->DestroyComponent();
+		}
+	}
+
+	/** One instanced component on `Actor` per mesh that got instances; the number of instances placed. */
+	int64 AddComponents(AActor* Actor, TArray<FMeshChoice>& Meshes)
+	{
+		int64 Placed = 0;
+		USceneComponent* Root = Actor->GetRootComponent();
+		for (FMeshChoice& C : Meshes)
+		{
+			if (C.Transforms.IsEmpty())
+			{
+				continue;
+			}
+			UObject* Asset = C.Static ? static_cast<UObject*>(C.Static) : static_cast<UObject*>(C.Skinned);
+			if (C.Static)
+			{
+				const FName Name = MakeUniqueObjectName(Actor, UInstancedStaticMeshComponent::StaticClass(), *(TEXT("ISM_") + Asset->GetName()));
+				UInstancedStaticMeshComponent* Ism = NewObject<UInstancedStaticMeshComponent>(Actor, Name, RF_Transactional);
+				Ism->SetMobility(EComponentMobility::Static);
+				Ism->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
+				Ism->SetStaticMesh(C.Static);
+				Ism->SetupAttachment(Root);
+				Actor->AddInstanceComponent(Ism);
+				Ism->RegisterComponent();
+				Ism->AddInstances(C.Transforms, false, true, false);
+			}
+			else
+			{
+				const FName Name = MakeUniqueObjectName(Actor, UInstancedSkinnedMeshComponent::StaticClass(), *(TEXT("ISKM_") + Asset->GetName()));
+				UInstancedSkinnedMeshComponent* Iskm = NewObject<UInstancedSkinnedMeshComponent>(Actor, Name, RF_Transactional);
+				Iskm->SetCollisionProfileName(UCollisionProfile::NoCollision_ProfileName);
+				Iskm->SetSkinnedAsset(C.Skinned);
+				Iskm->SetupAttachment(Root);
+				Actor->AddInstanceComponent(Iskm);
+				Iskm->RegisterComponent();
+				TArray<int32> Animations;
+				Animations.SetNumZeroed(C.Transforms.Num());
+				Iskm->AddInstances(C.Transforms, Animations, false, true);
+			}
+			Placed += C.Transforms.Num();
+		}
+		return Placed;
+	}
+
+	/**
+	 * Place a layer's points on its actor from the current slots: true with the instances placed, false (no meshes left
+	 * on the actor) when the slot is empty or only guessed.
+	 */
+	bool BuildLayer(AActor* Actor, const UTirFoliagePoints& P, const ALandscape* Land, int64& OutPlaced, TArray<FString>& Warnings, FRunLog& Log)
+	{
+		OutPlaced = 0;
+		ClearLayerActor(Actor);
+		FTirFoliageSlot Slot;
+		const bool bSet = UTirSetup::ResolveFoliage(Land, P.LayerName, P.Kind.IsEmpty() ? FString(TEXT("custom")) : P.Kind, Slot);
+		if (bSet && Slot.bDecided && !Slot.bGuess && !Slot.IsSet())
+		{
+			// Chosen in the set-up: this layer has no meshes (Leave this layer out). Not a problem to warn about.
+			Log.Add(FString::Printf(TEXT("foliage layer %s: %d points, left out (chosen in the set-up)"), *P.LayerName, P.Count));
+			return false;
+		}
+		TArray<FMeshChoice> Meshes = bSet && !Slot.bGuess ? LoadMeshes(Slot, P.LayerName, Warnings) : TArray<FMeshChoice>();
+		if (Meshes.IsEmpty())
+		{
+			Warnings.Add(FString::Printf(TEXT("foliage layer %s was left out: no meshes are chosen for it (layer %s or kind %s) in %s%s"), *P.LayerName,
+				*P.LayerName, *P.Kind, UTirSetup::ProjectPath, bSet && Slot.bGuess ? TEXT(", only guesses") : TEXT("")));
+			Log.Add(FString::Printf(TEXT("foliage layer %s: %d points, left out (no meshes chosen)"), *P.LayerName, P.Count));
+			return false;
+		}
+		PlaceInstances(P, Slot, Meshes);
+		OutPlaced = AddComponents(Actor, Meshes);
+		Log.Add(FString::Printf(TEXT("foliage layer %s: %lld instance(s) of %d mesh(es)"), *P.LayerName, OutPlaced, Meshes.Num()));
+		return true;
+	}
+
+	/** The landscape's layer's points asset, created on first use, replaced by this push's instances. */
+	UTirFoliagePoints* WritePoints(const FString& Key, const FString& LayerSlug, const FTirFoliageLayer& L, const ALandscape* Land,
+		const TArray<const FTirFoliageInstance*>& Mine, const FVector2D& Corner, const double (&Origin)[2], const double (&Size)[2], const double (&Res)[2],
+		double S, bool bSave, FRunLog& Log)
+	{
+		const FString Path = PointsPath(Key, LayerSlug);
+		UTirFoliagePoints* P = UEditorAssetLibrary::DoesAssetExist(Path) ? Cast<UTirFoliagePoints>(UEditorAssetLibrary::LoadAsset(Path)) : nullptr;
+		if (!P)
+		{
+			UPackage* Package = CreatePackage(*Path);
+			P = NewObject<UTirFoliagePoints>(Package, *FPaths::GetBaseFilename(Path), RF_Public | RF_Standalone | RF_Transactional);
+			FAssetRegistryModule::AssetCreated(P);
+		}
+		P->Modify();
+		P->LayerName = L.Name;
+		P->Kind = L.Kind.IsEmpty() ? FString(TEXT("custom")) : L.Kind;
+		P->Landscape = Land->GetName();
+		P->LandscapeKey = Key;
+		P->Count = Mine.Num();
+		P->Records.SetNumUninitialized(Mine.Num() * FloatsPerRecord);
+		for (int32 I = 0; I < Mine.Num(); ++I)
+		{
+			float* R = P->Records.GetData() + static_cast<int64>(I) * FloatsPerRecord;
+			R[0] = Mine[I]->XM;
+			R[1] = Mine[I]->YM;
+			R[2] = Mine[I]->ZM;
+			R[3] = Mine[I]->YawDeg;
+			R[4] = Mine[I]->Scale;
+		}
+		P->CornerCm = Corner;
+		P->OriginM = FVector2D(Origin[0], Origin[1]);
+		P->SizeM = FVector2D(Size[0], Size[1]);
+		P->HeightRes = FVector2D(Res[0], Res[1]);
+		P->UeScale = S;
+		P->MarkPackageDirty();
+		SaveTirAsset(P, bSave, Log);
+		return P;
+	}
+
+	/** Linear, grayscale, no mips: the density as a PCG texture sampler should read it. T_Density_<landscape key>_<layer>. */
+	void ImportDensity(const FString& File, const FString& Key, const FString& LayerSlug, bool bSave, TArray<FString>& Warnings, FRunLog& Log)
 	{
 		FString Error;
-		UTexture2D* Tex = ImportTexture(File, FString(FoliageDir) + TEXT("/Density"), TEXT("T_Density_") + LayerSlug, true, Error);
+		UTexture2D* Tex = ImportTexture(File, FString(FoliageDir) + TEXT("/Density"), FString::Printf(TEXT("T_Density_%s_%s"), *Key, *LayerSlug), true, Error);
 		if (!Tex)
 		{
 			Warnings.Add(FString::Printf(TEXT("the density map %s was not imported: %s"), *FPaths::GetCleanFilename(File), *Error));
@@ -547,9 +425,21 @@ namespace
 		Tex->PostEditChange();
 		SaveTirAsset(Tex, bSave, Log);
 	}
+
+	void DestroyActors(const TArray<AActor*>& Actors)
+	{
+		UEditorActorSubsystem* Subsystem = GEditor ? GEditor->GetEditorSubsystem<UEditorActorSubsystem>() : nullptr;
+		for (AActor* A : Actors)
+		{
+			if (Subsystem)
+			{
+				Subsystem->DestroyActor(A);
+			}
+		}
+	}
 }
 
-bool FTirPcgFoliageImporter::ReadInstances(const FString& Path, TArray<FTirFoliageInstance>& Out, FString& OutError)
+bool FTirInstancedFoliageImporter::ReadInstances(const FString& Path, TArray<FTirFoliageInstance>& Out, FString& OutError)
 {
 	TArray<uint8> Bytes;
 	if (!FFileHelper::LoadFileToArray(Bytes, *Path))
@@ -601,15 +491,8 @@ static bool NumberAt(const TSharedPtr<FJsonObject>& O, const TCHAR* Field, int32
 	return FMath::IsFinite(Out);
 }
 
-FTirFoliageResult FTirPcgFoliageImporter::Import(const FTirFoliageRequest& Request, FRunLog& Log)
+FTirFoliageResult FTirInstancedFoliageImporter::Import(const FTirFoliageRequest& Request, FRunLog& Log)
 {
-	// A push replaces each layer's points under the same asset path, so the graphs' settings look unchanged to PCG:
-	// drop its cached results first, or a volume generated earlier would get the old points again. (This also runs a
-	// garbage collection in the editor, so it comes before this import holds any new object.)
-	if (UPCGSubsystem* Pcg = UPCGSubsystem::GetInstance(EditorWorld()))
-	{
-		Pcg->FlushCache();
-	}
 	FTirFoliageResult Result;
 	auto Fail = [&Result, &Log](const FString& Why)
 	{
@@ -688,33 +571,27 @@ FTirFoliageResult FTirPcgFoliageImporter::Import(const FTirFoliageRequest& Reque
 	{
 		return Fail(Error);
 	}
-	ALandscape* Land = Request.Landscape;
-	const FVector2D Corner = TerrainCorner(Land);
-	// Tír's pixel centres sit at (i + 0.5) / n of the span; Unreal lays the height image's texel centres edge to edge
-	// (docs/foliage/format.md "Placing instances in Unreal"), the same remap as the drawn-path splines.
-	auto LandscapeM = [](double Rel, double Span, double N) { return (Rel / Span * N - 0.5) / (N - 1.0) * Span; };
-	const double Cm = 100.0 * S;
-
-	UTirFoliageLayers* MeshAsset = EnsureLayersAsset(Layers, Request.bSaveAssets, Log);
-	FBox Bounds(ForceInit);
-	TMap<int32, TArray<FPCGPoint>> Points;
-	for (int32 I = 0; I < Instances.Num(); ++I)
+	UWorld* World = EditorWorld();
+	if (!World)
 	{
-		const FTirFoliageInstance& D = Instances[I];
-		const FVector Location(Corner.X + LandscapeM(D.XM - Origin[0], Size[0], Res[0]) * Cm, Corner.Y + LandscapeM(D.YM - Origin[1], Size[1], Res[1]) * Cm,
-			D.ZM * Cm);
-		// Tír's yaw turns +x towards +y; Unreal's yaw turns +X towards +Y, and the landscape maps x to X and y to Y
-		// without a flip (the heightmap's row 0 is the south edge, as in Unreal), so the angle carries over as it is.
-		FPCGPoint P(FTransform(FRotator(0.0, D.YawDeg, 0.0), Location, FVector(D.Scale * S)), 1.f,
-			static_cast<int32>(HashCombineFast(D.Layer + 1, static_cast<uint32>(I))));
-		Points.FindOrAdd(static_cast<int32>(D.Layer)).Add(P);
-		Bounds += Location;
+		return Fail(TEXT("there is no editor level"));
 	}
-	// The volumes cover the whole terrain, a little above and below its instances.
-	const FVector Lo(Corner.X, Corner.Y, Bounds.IsValid ? Bounds.Min.Z - 1000.0 : Land->GetActorLocation().Z - 1000.0);
-	const FVector Hi(Corner.X + Size[0] * Cm, Corner.Y + Size[1] * Cm, Bounds.IsValid ? Bounds.Max.Z + 3000.0 : Land->GetActorLocation().Z + 1000.0);
-	const FBox VolumeBox(Lo, Hi);
+	ALandscape* Land = Request.Landscape;
+	if (!Land)
+	{
+		return Fail(TEXT("there is no landscape for it"));
+	}
+	const FVector2D Corner = TerrainCorner(Land);
+	// Everything of this push is this landscape's: two landscapes (here or in another level) keep their own.
+	const FString Key = LandscapeKey(Land);
+	// The project's set-up exists from the first foliage push on, so the meshes can be chosen there.
+	UTirSetup::EnsureProject(Request.bSaveAssets, Log);
 
+	TMap<uint32, TArray<const FTirFoliageInstance*>> ByLayer;
+	for (const FTirFoliageInstance& D : Instances)
+	{
+		ByLayer.FindOrAdd(D.Layer).Add(&D);
+	}
 	TSet<FString> Placed;
 	for (const FTirFoliageLayer& L : Layers)
 	{
@@ -728,121 +605,151 @@ FTirFoliageResult FTirPcgFoliageImporter::Import(const FTirFoliageRequest& Reque
 		FString MapPath, MapError;
 		if (!L.Map.IsEmpty() && ResolveInside(Request.BundleFolder, L.Map, MapPath, MapError))
 		{
-			ImportDensity(MapPath, LayerSlug, Request.bSaveAssets, Result.Warnings, Log);
+			ImportDensity(MapPath, Key, LayerSlug, Request.bSaveAssets, Result.Warnings, Log);
 		}
 		else if (!L.Map.IsEmpty())
 		{
 			Result.Warnings.Add(MapError);
 		}
-		// The layer's points, replaced on every push.
-		const FString PointsDir = FString(FoliageDir) + TEXT("/Points");
-		const FString PointsName = TEXT("PCGD_") + LayerSlug;
-		UPCGDataAsset* PointsAsset = LoadTirAsset<UPCGDataAsset>(PointsDir + TEXT("/") + PointsName);
-		if (!PointsAsset)
+		Result.Kinds.Add(L.Name, L.Kind.IsEmpty() ? FString(TEXT("custom")) : L.Kind);
+		static const TArray<const FTirFoliageInstance*> None;
+		const TArray<const FTirFoliageInstance*>* Mine = ByLayer.Find(static_cast<uint32>(L.Index));
+		UTirFoliagePoints* Points = WritePoints(Key, LayerSlug, L, Land, Mine ? *Mine : None, Corner, Origin, Size, Res, S, Request.bSaveAssets, Log);
+		AActor* Actor = EnsureLayerActor(Key, LayerSlug, L.Name, Land, Log);
+		if (!Actor)
 		{
-			PointsAsset = NewAsset<UPCGDataAsset>(PointsDir, PointsName);
-		}
-		PointsAsset->Modify();
-		UPCGPointData* Data = NewObject<UPCGPointData>(PointsAsset);
-		const TArray<FPCGPoint>* LayerPoints = Points.Find(L.Index);
-		Data->SetPoints(LayerPoints ? *LayerPoints : TArray<FPCGPoint>());
-		PointsAsset->Data.TaggedData.Reset();
-		FPCGTaggedData& Tagged = PointsAsset->Data.TaggedData.Emplace_GetRef();
-		Tagged.Data = Data;
-		Tagged.Pin = PCGPinConstants::DefaultOutputLabel;
-		PointsAsset->Name = L.Name;
-		PointsAsset->Description = FText::FromString(FString::Printf(TEXT("Tír foliage layer %s (%s): %d instances"), *L.Name, *L.Kind,
-			LayerPoints ? LayerPoints->Num() : 0));
-		PointsAsset->MarkPackageDirty();
-		SaveTirAsset(PointsAsset, Request.bSaveAssets, Log);
-
-		UPCGGraph* Graph = EnsureGraph(LayerSlug, PointsAsset, MeshesFor(MeshAsset, L.Name, L.Kind.IsEmpty() ? TEXT("custom") : L.Kind),
-			Request.bSaveAssets, Log);
-		APCGVolume* Volume = EnsureVolume(LayerSlug, L.Name, VolumeBox, Log);
-		if (!Volume || !Volume->PCGComponent)
-		{
-			Result.Warnings.Add(FString::Printf(TEXT("foliage layer %s: the PCG volume could not be made"), *L.Name));
+			Result.Warnings.Add(FString::Printf(TEXT("foliage layer %s: its actor could not be made"), *L.Name));
 			continue;
 		}
-		UPCGComponent* Comp = Volume->PCGComponent;
-		Comp->Modify();
-		Comp->GenerationTrigger = EPCGComponentGenerationTrigger::GenerateOnDemand;
-		if (Comp->GetGraph() != Graph)
+		int64 Count = 0;
+		if (BuildLayer(Actor, *Points, Land, Count, Result.Warnings, Log))
 		{
-			Comp->SetGraph(Graph);
+			Result.Layers.Add(L.Name);
+			Result.Instances += Count;
 		}
-		Comp->Generate(true);
-		Result.Layers.Add(L.Name);
-		Result.Instances += LayerPoints ? LayerPoints->Num() : 0;
-		Log.Add(FString::Printf(TEXT("foliage layer %s: %d points, generating with %s"), *L.Name, LayerPoints ? LayerPoints->Num() : 0,
-			*Graph->GetName()));
-	}
-	// Layers the push no longer has: their volumes (and what they generated) go; the assets stay.
-	TArray<APCGVolume*> Stale;
-	for (TActorIterator<APCGVolume> It(EditorWorld()); It; ++It)
-	{
-		for (const FName& Tag : It->Tags)
+		else
 		{
-			const FString T = Tag.ToString();
-			if (T.StartsWith(VolumeTag) && !Placed.Contains(T.RightChop(FCString::Strlen(VolumeTag))))
+			Result.EmptyLayers.Add(L.Name);
+		}
+	}
+	// This landscape's layers the push no longer has lose their actors (the points assets stay). Other landscapes'
+	// actors are left alone, except those whose landscape is no longer in the level (its path changed, as with Save
+	// As: they can never be rebuilt, and would double the new ones). The PCG volumes of older pushes go, and so do
+	// the actors and points of pushes before the landscape key that were this landscape's.
+	const TMap<FString, ALandscape*> Lands = LandscapesByKey();
+	TArray<AActor*> Stale;
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		FString ActorKey, LayerSlug;
+		if (IsLegacyVolume(*It))
+		{
+			Stale.Add(*It);
+		}
+		else if (LayerTagOf(*It, ActorKey, LayerSlug))
+		{
+			if (ActorKey.IsEmpty())
+			{
+				// Before the key: TirPoints_<layer> names the landscape it was pushed to by actor name.
+				const FString OldPath = FString::Printf(TEXT("%s/TirPoints_%s"), PointsDir, *LayerSlug);
+				const UTirFoliagePoints* Old =
+					UEditorAssetLibrary::DoesAssetExist(OldPath) ? Cast<UTirFoliagePoints>(UEditorAssetLibrary::LoadAsset(OldPath)) : nullptr;
+				if (!Old || Old->Landscape == Land->GetName() || Lands.Num() == 1)
+				{
+					Stale.Add(*It);
+				}
+			}
+			else if ((ActorKey == Key && !Placed.Contains(LayerSlug)) || !Lands.Contains(ActorKey))
 			{
 				Stale.Add(*It);
 			}
 		}
 	}
-	for (APCGVolume* V : Stale)
+	if (!Stale.IsEmpty())
 	{
-		if (V->PCGComponent)
-		{
-			V->PCGComponent->CleanupLocalImmediate(true);
-		}
-		GEditor->GetEditorSubsystem<UEditorActorSubsystem>()->DestroyActor(V);
-		Log.Add(TEXT("removed a foliage volume whose layer this push does not have"));
+		DestroyActors(Stale);
+		Log.Add(FString::Printf(TEXT("removed %d foliage actor(s) of layers this push does not have, of a landscape no longer in the level, or of an older push"),
+			Stale.Num()));
 	}
-	Result.bOk = !Result.Layers.IsEmpty();
+	// Points with a landscape key are known from the Asset Registry without loading them (they can be large).
+	TArray<FString> OldPoints;
+	TArray<FAssetData> PointAssets;
+	IAssetRegistry::GetChecked().GetAssetsByPath(FName(PointsDir), PointAssets, false);
+	for (const FAssetData& A : PointAssets)
+	{
+		FString HasKey;
+		if (A.GetTagValue(GET_MEMBER_NAME_CHECKED(UTirFoliagePoints, LandscapeKey), HasKey) && !HasKey.IsEmpty())
+		{
+			continue;
+		}
+		const UTirFoliagePoints* P = Cast<UTirFoliagePoints>(A.GetAsset());
+		if (P && P->LandscapeKey.IsEmpty() && P->Landscape == Land->GetName())
+		{
+			OldPoints.Add(A.PackageName.ToString());
+		}
+	}
+	for (const FString& Path : OldPoints)
+	{
+		UEditorAssetLibrary::DeleteAsset(Path);
+		Log.Add(FString::Printf(TEXT("removed %s (points of an older push, before the landscape key)"), *Path));
+	}
+	Result.bOk = true;
 	return Result;
 }
 
-int32 FTirPcgFoliageImporter::RebuildAll(FRunLog& Log)
+FTirFoliageResult FTirInstancedFoliageImporter::RebuildAll(FRunLog& Log)
 {
-	UTirFoliageLayers* MeshAsset = LoadTirAsset<UTirFoliageLayers>(LayersAsset);
-	if (!MeshAsset)
+	FTirFoliageResult Result;
+	UWorld* World = EditorWorld();
+	if (!World)
 	{
-		return 0;
+		return Result;
 	}
-	int32 Done = 0;
-	for (TActorIterator<APCGVolume> It(EditorWorld()); It; ++It)
+	// Only this level's landscapes' layers, each from its own landscape's points.
+	const TMap<FString, ALandscape*> Lands = LandscapesByKey();
+	TArray<AActor*> Actors;
+	for (TActorIterator<AActor> It(World); It; ++It)
 	{
-		const bool bTir = It->Tags.ContainsByPredicate([](const FName& T) { return T.ToString().StartsWith(VolumeTag); });
-		UPCGComponent* Comp = It->PCGComponent;
-		UPCGGraph* Graph = Comp ? Cast<UPCGGraph>(Comp->GetGraph()) : nullptr;
-		if (!bTir || !Graph)
+		FString ActorKey, LayerSlug;
+		if (LayerTagOf(*It, ActorKey, LayerSlug))
 		{
+			Actors.Add(*It);
+		}
+	}
+	for (AActor* Actor : Actors)
+	{
+		FString ActorKey, LayerSlug;
+		LayerTagOf(Actor, ActorKey, LayerSlug);
+		ALandscape* const* Land = Lands.Find(ActorKey);
+		if (ActorKey.IsEmpty() || !Land)
+		{
+			Result.Warnings.Add(FString::Printf(TEXT("%s was left as it is (%s); push from Tir again"), *Actor->GetActorLabel(),
+				ActorKey.IsEmpty() ? TEXT("it is from an older push") : TEXT("its landscape is not in this level")));
 			continue;
 		}
-		UPCGLoadDataAssetSettings* Load = nullptr;
-		UPCGStaticMeshSpawnerSettings* Spawner = nullptr;
-		FindNodes(Graph, Load, Spawner);
-		UPCGDataAsset* Points = Load ? Load->Asset.LoadSynchronous() : nullptr;
-		if (!Spawner || !Points)
+		const FString Path = PointsPath(ActorKey, LayerSlug);
+		const UTirFoliagePoints* P = UEditorAssetLibrary::DoesAssetExist(Path) ? Cast<UTirFoliagePoints>(UEditorAssetLibrary::LoadAsset(Path)) : nullptr;
+		if (!P || P->Records.Num() != P->Count * FloatsPerRecord)
 		{
+			Result.Warnings.Add(FString::Printf(TEXT("%s has no usable points at %s; push from Tír again"), *Actor->GetActorLabel(), *Path));
 			continue;
 		}
-		FString Kind = TEXT("custom");
-		const FString Desc = Points->Description.ToString();
-		int32 Open = INDEX_NONE, Close = INDEX_NONE;
-		if (Desc.FindChar(TEXT('('), Open) && Desc.FindChar(TEXT(')'), Close) && Close > Open)
+		Result.Kinds.Add(P->LayerName, P->Kind);
+		int64 Count = 0;
+		if (BuildLayer(Actor, *P, *Land, Count, Result.Warnings, Log))
 		{
-			Kind = Desc.Mid(Open + 1, Close - Open - 1);
+			Result.Layers.Add(P->LayerName);
+			Result.Instances += Count;
 		}
-		SetSpawnerMeshes(Spawner, MeshesFor(MeshAsset, Points->Name, Kind));
-		Graph->ForceNotificationForEditor(EPCGChangeType::Settings);
-		Graph->MarkPackageDirty();
-		// The points have not changed, so clear what was generated and generate afresh with the new meshes.
-		Comp->CleanupLocalImmediate(true);
-		Comp->Generate(true);
-		++Done;
+		else
+		{
+			Result.EmptyLayers.Add(P->LayerName);
+		}
 	}
-	Log.Add(FString::Printf(TEXT("rebuilt %d foliage layer(s) from %s"), Done, LayersAsset));
-	return Done;
+	for (const FString& W : Result.Warnings)
+	{
+		Log.Add(TEXT("WARNING: ") + W);
+	}
+	Log.Add(FString::Printf(TEXT("rebuilt %d foliage layer(s) from %s (%d left out)"), Result.Layers.Num(), UTirSetup::ProjectPath, Result.EmptyLayers.Num()));
+	Result.bOk = true;
+	return Result;
 }

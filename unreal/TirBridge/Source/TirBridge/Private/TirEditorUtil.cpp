@@ -5,6 +5,7 @@
 #include "AssetCompilingManager.h"
 #include "AssetImportTask.h"
 #include "AssetToolsModule.h"
+#include "Containers/StringConv.h"
 #include "EditorAssetLibrary.h"
 #include "Editor.h"
 #include "Engine/Texture2D.h"
@@ -75,6 +76,35 @@ namespace TirBridge
 		FSHA1::HashBuffer(Utf8.Get(), Utf8.Length(), Hash);
 		FString Hex = BytesToHex(Hash, FSHA1::DigestSize).ToLower();
 		return Hex.Left(Digits);
+	}
+
+	FString LandscapeLabel(const ALandscape* Land)
+	{
+		FString Label = Land->GetActorLabel();
+		if (Label.IsEmpty())
+		{
+			Label = Land->GetName();
+		}
+		FString Out;
+		for (int32 I = 0; I < Label.Len(); ++I)
+		{
+			const TCHAR C = Label[I];
+			// One "_" per code point, as Python iterates a str: a surrogate pair is one character.
+			if (StringConv::IsHighSurrogate(C) && I + 1 < Label.Len() && StringConv::IsLowSurrogate(Label[I + 1]))
+			{
+				++I;
+			}
+			const bool bAsciiAlnum = (C >= '0' && C <= '9') || (C >= 'a' && C <= 'z') || (C >= 'A' && C <= 'Z');
+			Out.AppendChar(bAsciiAlnum ? C : TEXT('_'));
+		}
+		Out.TrimCharInline(TEXT('_'), nullptr);
+		Out.LeftInline(40);
+		return Out.IsEmpty() ? FString(TEXT("Landscape")) : Out;
+	}
+
+	FString LandscapeKey(const ALandscape* Land)
+	{
+		return FString::Printf(TEXT("%s_%s"), *LandscapeLabel(Land), *Sha1Hex(Land->GetPathName(), 6));
 	}
 
 	UTexture2D* ImportTexture(const FString& File, const FString& Dir, const FString& Name, bool bReplace, FString& OutError)

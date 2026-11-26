@@ -276,6 +276,7 @@ namespace TirBridge
 		{
 			O->SetArrayField(TEXT("splines"), StringArray(Splines));
 			O->SetArrayField(TEXT("foliage"), StringArray(Foliage));
+			O->SetArrayField(TEXT("foliage_empty"), StringArray(FoliageEmpty));
 		}
 		if (!Landscape.IsEmpty())
 		{

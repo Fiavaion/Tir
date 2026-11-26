@@ -1,5 +1,6 @@
 //! `tir foliage`: cook a project's Foliage Scatter node and write the foliage bundle (one
 //! density map per layer, the instance file and `foliage.json`; see `docs/foliage/format.md`).
+//! Also the forest maps a build writes when the graph plants Surface Colour's woods.
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,13 @@ use tir_nodes::foliage::{
 pub const MANIFEST: &str = "foliage.json";
 /// The instance file's name inside the output folder.
 pub const INSTANCES: &str = "instances.bin";
+/// The forest maps a build writes beside its heightmap when the graph plants Surface Colour's
+/// woods (wires its Conifers or Broadleaves output somewhere): those two outputs.
+pub const FOREST_CONIFER: &str = "forest-conifer.png";
+pub const FOREST_BROADLEAF: &str = "forest-broadleaf.png";
+/// The Surface Colour node, whose Conifers, Broadleaves and Scree outputs (pins 1 to 3) can
+/// feed a scatter.
+const SURFACE_COLOUR: &str = "surface_colour";
 
 pub struct FoliageOptions {
     /// Cook resolution (cells per side) for the height and the instances.
@@ -72,11 +80,21 @@ pub fn find_scatter(graph: &Graph, chosen: Option<NodeId>) -> Result<NodeId> {
     }
 }
 
-/// A layer's name and kind, from the Foliage Layer feeding the slot (through a Foliage Mix).
+/// A layer's name and kind, from the Foliage Layer feeding the slot (through a Foliage Mix), or
+/// from the Surface Colour output feeding it: Conifers, Broadleaves, or Rocks on its scree.
 fn layer_identity(graph: &Graph, mut from: PinRef, slot: usize) -> (String, String) {
     for _ in 0..8 {
         let Ok(n) = graph.node(from.node) else { break };
         match n.type_id.as_str() {
+            SURFACE_COLOUR => {
+                let (name, kind) = match from.pin {
+                    1 => ("Conifers", FoliageKind::Conifer),
+                    2 => ("Broadleaves", FoliageKind::Broadleaf),
+                    3 => ("Rocks", FoliageKind::Rocks),
+                    _ => break,
+                };
+                return (name.into(), kind.id().into());
+            }
             FOLIAGE_MIX => match graph.input_wire(PinRef {
                 node: from.node,
                 pin: from.pin,
@@ -330,6 +348,41 @@ pub fn export_foliage(
         instance_count: instances.len(),
         seconds: t0.elapsed().as_secs_f32(),
     })
+}
+
+/// True when the graph wires Surface Colour node `colour`'s Conifers or Broadleaves output
+/// into anything.
+pub fn plants_woods(graph: &Graph, colour: NodeId) -> bool {
+    graph
+        .wires
+        .iter()
+        .any(|w| w.from.node == colour && matches!(w.from.pin, 1 | 2))
+}
+
+/// Write the forest maps that are not `None` into `out`; their paths. A map that is `None`
+/// removes the file an earlier build left there, so a folder never holds woods the build no
+/// longer plants.
+pub fn write_forest_maps(
+    conifer: Option<&Field>,
+    broadleaf: Option<&Field>,
+    out: &Path,
+) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for (map, file) in [(conifer, FOREST_CONIFER), (broadleaf, FOREST_BROADLEAF)] {
+        let path = out.join(file);
+        match map {
+            Some(map) => {
+                tir_io::foliage::export_density_png16(map, &path)?;
+                paths.push(path);
+            }
+            None => match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).context(format!("removing the old {file}")),
+            },
+        }
+    }
+    Ok(paths)
 }
 
 #[cfg(test)]

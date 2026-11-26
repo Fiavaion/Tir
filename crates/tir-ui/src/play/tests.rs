@@ -193,7 +193,7 @@ fn foliage_follows_its_inputs_not_every_edit() {
     wire(&mut app, hills, scatter, 0);
     // The conifers go in slot 3, whose default shape is grass: they must draw as conifers.
     wire(&mut app, layer, scatter, 3);
-    app.core.solo = Some(hills);
+    app.core.solo = Some(scatter);
     let ctx = egui::Context::default();
     settle_foliage(&mut app, &ctx);
     assert_eq!(app.foliage.runs, 1);
@@ -403,7 +403,7 @@ fn a_right_click_on_the_terrain_offers_play_here() {
 }
 
 #[test]
-fn foliage_comes_from_the_scatter_on_the_shown_terrain() {
+fn foliage_comes_from_the_viewed_scatter_or_the_one_walked_in() {
     let Some((_g, mut app)) = app() else {
         return;
     };
@@ -422,12 +422,43 @@ fn foliage_comes_from_the_scatter_on_the_shown_terrain() {
             },
         },
     });
-    // Viewing the terrain the scatter stands on, or the scatter itself: its plants.
-    app.core.solo = Some(hills);
-    assert_eq!(app.foliage_source(), Some(scatter));
+    // Viewing the scatter itself: its plants.
     app.core.solo = Some(scatter);
     assert_eq!(app.foliage_source(), Some(scatter));
-    // Viewing something else: none, unless walking (the project's only scatter).
-    app.core.solo = Some(other);
-    assert_eq!(app.foliage_source(), None);
+    // Viewing the terrain it stands on, or something else: the ground alone.
+    for shown in [hills, other] {
+        app.core.solo = Some(shown);
+        assert_eq!(app.foliage_source(), None);
+    }
+}
+
+#[test]
+fn absolute_mouse_positions_do_not_pin_the_view_to_the_ground() {
+    let Some((_g, mut app, mut h)) = with_terrain() else {
+        return;
+    };
+    app.viewport.play_clicked = true;
+    h.frame(&mut app, vec![]);
+    assert!(app.playing());
+    // A remote-control tool reports where the pointer is (0 to 65535), not how far it moved.
+    for _ in 0..5 {
+        h.frame(
+            &mut app,
+            vec![egui::Event::MouseMoved(egui::vec2(30000.0, 34000.0))],
+        );
+    }
+    let st = app.play.as_ref().unwrap();
+    assert!(st.raw_absolute, "absolute readings noticed");
+    assert!(
+        (st.walker.pitch.to_degrees() + 5.0).abs() < 1.0,
+        "pitch went to {:.1} degrees",
+        st.walker.pitch.to_degrees()
+    );
+    // From then on the pointer is read instead, so even a small raw delta is ignored.
+    let yaw = st.walker.yaw;
+    h.frame(
+        &mut app,
+        vec![egui::Event::MouseMoved(egui::vec2(40.0, 0.0))],
+    );
+    assert_eq!(app.play.as_ref().unwrap().walker.yaw, yaw);
 }

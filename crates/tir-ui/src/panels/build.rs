@@ -52,7 +52,17 @@ pub(crate) fn files_to_write(
     if has_colour {
         files.push(format!("{base}.colour.png  (a colour preview)"));
     }
-    let layers: Vec<String> = match &project.materials {
+    let plants_woods = project.graph.nodes.values().any(|n| {
+        n.type_id == "surface_colour" && tir_cli::foliage::plants_woods(&project.graph, n.id)
+    });
+    if plants_woods {
+        files.push(format!(
+            "{}, {}  (tree maps, where the trees are planted)",
+            tir_cli::foliage::FOREST_CONIFER,
+            tir_cli::foliage::FOREST_BROADLEAF
+        ));
+    }
+    let layers: Vec<String> = match &tir_cli::effective_materials(project) {
         Some(m) => m.layers.iter().map(|l| l.name.clone()).collect(),
         None => tir_core::material::SURFACE_LAYERS
             .iter()

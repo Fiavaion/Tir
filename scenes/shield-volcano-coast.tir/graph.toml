@@ -1,4 +1,4 @@
-next_id = 25
+next_id = 26
 output = 15
 
 [[nodes]]
@@ -351,6 +351,19 @@ pos = [2280.0, 540.0]
 [nodes.params]
 radius = 1200
 
+[[nodes]]
+id = 25
+type = "foliage_scatter"
+pos = [2600.0, 100.0]
+
+[nodes.params]
+spacing_1 = 6.0
+clearance_1 = 3.0
+spacing_2 = 8.0
+clearance_2 = 4.0
+spacing_6 = 5.0
+max_instances = 400000
+
 [[wires]]
 [wires.from]
 node = 1
@@ -574,3 +587,35 @@ pin = 0
 [wires.to]
 node = 15
 pin = 0
+
+[[wires]]
+[wires.from]
+node = 15
+pin = 0
+[wires.to]
+node = 25
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 17
+pin = 1
+[wires.to]
+node = 25
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 17
+pin = 2
+[wires.to]
+node = 25
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 17
+pin = 3
+[wires.to]
+node = 25
+pin = 6

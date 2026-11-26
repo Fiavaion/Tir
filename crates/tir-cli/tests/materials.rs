@@ -301,15 +301,93 @@ fn a_missing_texture_leaves_out_only_that_texture() {
 }
 
 #[test]
-fn a_project_without_a_material_sends_the_surface_layers_as_before() {
+fn a_project_without_a_material_sends_the_three_starter_layers() {
     let tmp = tempfile::tempdir().unwrap();
     let proj = tmp.path().join("plain.tir");
     let mut p = project(&proj);
     p.materials = None;
+    p.save(&proj).unwrap();
+    // `project` saved the starter textures; take them away again.
+    std::fs::remove_dir_all(proj.join("materials")).unwrap();
+    assert!(!proj.join("materials.toml").exists());
+    let rep = build(&p, &tmp.path().join("out"));
+    assert_eq!(rep.layers, vec!["Grass", "Rock", "Snow"]);
+    let side = tir_io::read_sidecar(&rep.sidecar_path).unwrap();
+    let imp: tir_ue::UeImport = serde_json::from_value(side.ue.unwrap()).unwrap();
+    let mat = imp.material.unwrap();
+    assert_eq!(mat.layers.len(), 3);
+    // The starter textures come with the app: they are in the push, none is in the project.
+    for l in &mat.layers {
+        for t in [&l.albedo, &l.normal, &l.roughness] {
+            assert!(tmp.path().join("out").join(t.as_ref().unwrap()).exists());
+        }
+    }
+    assert!(
+        !proj.join("materials").exists(),
+        "nothing written to the project"
+    );
+    assert!(!proj.join("materials.toml").exists());
+}
+
+#[test]
+fn a_broken_materials_file_keeps_the_plain_surface_layers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("broken.tir");
+    project(&proj);
+    std::fs::write(
+        proj.join("materials.toml"),
+        "layer = 7
+",
+    )
+    .unwrap();
+    let p = Project::load(&proj).unwrap();
+    assert!(p.materials.is_none() && p.materials_error.is_some());
     let rep = build(&p, &tmp.path().join("out"));
     assert!(rep.layers.contains(&"Soil".to_string()), "{:?}", rep.layers);
     let side = tir_io::read_sidecar(&rep.sidecar_path).unwrap();
     assert!(side.ue.unwrap().get("material").is_none());
+}
+
+#[test]
+fn height_and_roughness_channel_reach_the_spec_and_the_push_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proj = tmp.path().join("orm.tir");
+    let mut p = project(&proj);
+    std::fs::create_dir_all(proj.join("materials")).unwrap();
+    let height = image::GrayImage::from_fn(4, 4, |x, y| image::Luma([(x * 40 + y * 10) as u8]));
+    height.save(proj.join("materials/rock-height.png")).unwrap();
+    {
+        let m = p.materials.as_mut().unwrap();
+        m.layers[1].height = Some("materials/rock-height.png".into());
+        m.layers[1].roughness_channel = tir_core::RoughnessChannel::G;
+    }
+    p.save(&proj).unwrap();
+    // The fields survive the file.
+    let text = std::fs::read_to_string(proj.join("materials.toml")).unwrap();
+    assert!(text.contains("roughness_channel = \"g\""), "{text}");
+    let p = Project::load(&proj).unwrap();
+    let out = tmp.path().join("out");
+    let rep = build(&p, &out);
+    let side = tir_io::read_sidecar(&rep.sidecar_path).unwrap();
+    let imp: tir_ue::UeImport = serde_json::from_value(side.ue.unwrap()).unwrap();
+    let mat = imp.material.unwrap();
+    let rock = &mat.layers[1];
+    assert_eq!(rock.roughness_channel, tir_core::RoughnessChannel::G);
+    let h = rock.height.as_ref().unwrap();
+    let bytes = std::fs::read(out.join(h)).unwrap();
+    assert_eq!(*h, tir_cli::materials::texture_file_name(&bytes, h));
+    assert!(h.starts_with("tex-") && h.ends_with(".png"));
+    // The other layers send neither field.
+    assert!(mat.layers[0].height.is_none());
+    assert_eq!(
+        mat.layers[0].roughness_channel,
+        tir_core::RoughnessChannel::R
+    );
+    let raw: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&rep.sidecar_path).unwrap()).unwrap();
+    let layers = &raw["ue"]["material"]["layers"];
+    assert!(layers[0].get("height").is_none() && layers[0].get("roughness_channel").is_none());
+    assert_eq!(layers[1]["roughness_channel"], "g");
 }
 
 #[test]

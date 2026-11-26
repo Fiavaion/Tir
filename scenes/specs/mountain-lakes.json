@@ -160,6 +160,17 @@
     "conifer": 0.9,
     "rock_zone": 0.25
    }
+  ],
+  "plants": [
+   "foliage_scatter",
+   {
+    "spacing_1": 6.0,
+    "clearance_1": 3.0,
+    "spacing_2": 8.0,
+    "clearance_2": 4.0,
+    "spacing_6": 5.0,
+    "max_instances": 400000
+   }
   ]
  },
  "wires": [
@@ -282,6 +293,30 @@
    0,
    "lakes",
    0
+  ],
+  [
+   "lakes",
+   0,
+   "plants",
+   0
+  ],
+  [
+   "colour",
+   1,
+   "plants",
+   1
+  ],
+  [
+   "colour",
+   2,
+   "plants",
+   2
+  ],
+  [
+   "colour",
+   3,
+   "plants",
+   6
   ]
  ],
  "promoted": [

@@ -8,7 +8,7 @@ use crate::{Core, Mode};
 use egui::Ui;
 use std::path::PathBuf;
 use tir_core::material::{MAX_LAYERS, SURFACE_LAYERS, plain_name, starter_texture};
-use tir_core::{Blend, LayerMask, MaterialLayer, Materials};
+use tir_core::{Blend, LayerMask, MaterialLayer, Materials, RoughnessChannel};
 
 /// True when two colours differ by more than float noise (the colour button turns a colour
 /// into hue, saturation and value and back, which can move it by a rounding error).
@@ -33,6 +33,8 @@ struct RowCx<'a> {
     /// A drag continues while the pointer stays down after the frame it was pressed.
     dragging: bool,
     layers: usize,
+    /// The layers are Tír's defaults: no `materials.toml` yet, the first edit writes one.
+    defaults: bool,
     swatch: [f32; 3],
     mask_text: String,
     masks: &'a [(String, LayerMask)],
@@ -62,11 +64,20 @@ pub(super) fn panel(
 ) -> PanelOut {
     let mode = core.mode;
     let standard = mode != Mode::Learning;
-    let Some(mut m) = core.project.materials.clone() else {
+    let Some(mut m) = super::editable(core) else {
         st.naming = None;
         empty_state(core, ui);
         return PanelOut::default();
     };
+    let defaults = core.project.materials.is_none();
+    if defaults {
+        ui.label(
+            egui::RichText::new(
+                "These are Tír's default materials: Unreal gets them with every Send. Change anything to make them yours; Tír then keeps them in this project.",
+            )
+            .strong(),
+        );
+    }
     ui.label(
         "Each layer shows where its mask says, sharing the ground where masks overlap; the \
          first layer fills wherever no mask reaches. The preview shows each layer's average \
@@ -115,6 +126,7 @@ pub(super) fn panel(
             advanced: mode.advanced(),
             dragging,
             layers: n,
+            defaults,
             swatch: st.swatch(dir, layer),
             mask_text: mask_label(&core.project.graph, &core.registry, &layer.mask),
             masks: &masks,
@@ -123,7 +135,7 @@ pub(super) fn panel(
         ui.push_id(i, |ui| layer_row(ui, st, layer, i, &cx, &mut e));
     }
     ui.separator();
-    let stop = footer(ui, &mut m, standard, &mut e);
+    let stop = footer(ui, &mut m, standard && !defaults, &mut e);
     if stop {
         st.naming = None;
         core.set_materials(None);
@@ -191,7 +203,10 @@ fn layer_row(
     }
     where_line(ui, l, cx, e);
     for slot in Slot::ALL {
-        slot_line(ui, st, l, i, slot, cx, e);
+        // A height map is for Standard and up (it is always a chosen file, never a starter).
+        if slot != Slot::Height || cx.standard {
+            slot_line(ui, st, l, i, slot, cx, e);
+        }
     }
     if cx.standard {
         look_lines(ui, l, cx, e);
@@ -256,8 +271,12 @@ fn header_line(
         }
         let mut shown = e.show == Some(i);
         if ui
-            .checkbox(&mut shown, "Show on terrain")
+            .add_enabled(
+                !cx.defaults,
+                egui::Checkbox::new(&mut shown, "Show on terrain"),
+            )
             .on_hover_text("Show where this layer is, white for fully this layer")
+            .on_disabled_hover_text("Change something first: the default materials are not shown")
             .changed()
         {
             e.show = shown.then_some(i);
@@ -346,6 +365,52 @@ fn slot_line(
     ui.horizontal(|ui| {
         ui.label(slot.label()).on_hover_text(slot.help());
         ui.label(egui::RichText::new(file_label(slot.of(l))).weak());
+        if slot == Slot::Roughness && cx.standard {
+            let mut orm = l.roughness_channel == RoughnessChannel::G;
+            if ui
+                .checkbox(&mut orm, "ORM map (roughness in green)")
+                .on_hover_text(
+                    "Tick this when the picture packs occlusion, roughness and metal into its red, green and blue: Unreal then reads roughness from the green.",
+                )
+                .changed()
+            {
+                l.roughness_channel = if orm {
+                    RoughnessChannel::G
+                } else {
+                    RoughnessChannel::R
+                };
+                e.edit = Some(false);
+            }
+        }
+        if slot == Slot::Height {
+            if l.height.is_some() && ui.small_button("Clear").clicked() {
+                l.height = None;
+                e.edit = Some(false);
+            }
+        } else {
+            starter_menu(ui, l, i, slot, cx, e);
+        }
+        if cx.standard
+            && ui
+                .add_enabled(st.pick.is_none(), egui::Button::new("Choose file…"))
+                .on_hover_text("Copy a picture into this project's materials folder")
+                .clicked()
+        {
+            e.pick = Some((l.name.clone(), slot));
+        }
+    });
+}
+
+/// The "Starter…" menu of a slot: the free starter sets, or none.
+fn starter_menu(
+    ui: &mut Ui,
+    l: &mut MaterialLayer,
+    i: usize,
+    slot: Slot,
+    cx: &RowCx,
+    e: &mut Edits,
+) {
+    {
         // Learning offers the starter sets for the first three layers only.
         let starter_ok = cx.standard || i < 3;
         ui.add_enabled_ui(starter_ok, |ui| {
@@ -371,15 +436,7 @@ fn slot_line(
             "Learning mode offers the starter textures for the first three layers. Switch to \
              Standard mode (View > Mode) for every layer.",
         );
-        if cx.standard
-            && ui
-                .add_enabled(st.pick.is_none(), egui::Button::new("Choose file…"))
-                .on_hover_text("Copy a picture into this project's materials folder")
-                .clicked()
-        {
-            e.pick = Some((l.name.clone(), slot));
-        }
-    });
+    }
 }
 
 /// Tiling, tint, roughness and blending (Standard and up).
@@ -450,7 +507,7 @@ fn look_lines(ui: &mut Ui, l: &mut MaterialLayer, cx: &RowCx, e: &mut Edits) {
 }
 
 /// Add a layer, reset to the starter material, stop using a material (Standard and up), and
-/// the credit for the starter textures. True when "Stop using a material" was pressed.
+/// the credit for the starter textures. True when "Back to Tír's defaults" was pressed.
 fn footer(ui: &mut Ui, m: &mut Materials, standard: bool, e: &mut Edits) -> bool {
     let mut stop = false;
     if standard {
@@ -473,8 +530,10 @@ fn footer(ui: &mut Ui, m: &mut Materials, standard: bool, e: &mut Edits) -> bool
                 e.edit = Some(false);
             }
             if ui
-                .button("Stop using a material")
-                .on_hover_text("Unreal gets Tír's surface colours instead (undo brings it back)")
+                .button("Back to Tír's defaults")
+                .on_hover_text(
+                    "Delete this project's materials.toml: Unreal gets Tír's default grass, rock and snow again (undo brings it back)",
+                )
                 .clicked()
             {
                 stop = true;

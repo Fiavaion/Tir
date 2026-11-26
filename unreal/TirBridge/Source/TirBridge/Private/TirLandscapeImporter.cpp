@@ -31,6 +31,7 @@
 #include "TirMaterials.h"
 #include "TirSplines.h"
 #include "TirFoliageImporter.h"
+#include "TirSetup.h"
 #include "UObject/Package.h"
 
 namespace TirBridge
@@ -697,7 +698,47 @@ namespace TirBridge
 
 	// ------------------------------------------------------------------------------------------- one push
 
-	/** The push's foliage bundle as PCG point data and graphs (FTirPcgFoliageImporter); its layers go into the ack. */
+	/** The layer names of the sidecar's ue.material spec (plain names only), or none. */
+	static TArray<FString> MaterialLayerNames(const TSharedPtr<FJsonObject>& Ue)
+	{
+		TArray<FString> Names;
+		const TSharedPtr<FJsonObject>* Material = nullptr;
+		const TArray<TSharedPtr<FJsonValue>>* Layers = nullptr;
+		if (Ue.IsValid() && Ue->TryGetObjectField(TEXT("material"), Material) && (*Material)->TryGetArrayField(TEXT("layers"), Layers))
+		{
+			for (const TSharedPtr<FJsonValue>& V : *Layers)
+			{
+				const TSharedPtr<FJsonObject>* L = nullptr;
+				FString Name;
+				if (V.IsValid() && V->TryGetObject(L) && (*L)->TryGetStringField(TEXT("name"), Name) && LayerNameOk(Name))
+				{
+					Names.AddUnique(Name);
+				}
+			}
+		}
+		return Names;
+	}
+
+	/**
+	 * While the project's set-up has no slot set at all (a first push), the folder search fills it with guesses. Guesses
+	 * are not used until they are confirmed, so this push looks the same either way; the window then asks.
+	 */
+	static void GuessIntoEmptySetup(bool bSave, FRunLog& Log)
+	{
+		UTirSetup* Setup = UTirSetup::EnsureProject(bSave, Log);
+		if (Setup && !Setup->HasAnySlotSet())
+		{
+			Log.Add(FString::Printf(TEXT("the set-up %s has no choices yet: searching %s"), UTirSetup::ProjectPath,
+				*FString::Join(Setup->SearchFolders, TEXT(", "))));
+			if (!Setup->SearchFolderGuesses(Log).IsEmpty())
+			{
+				Setup->MarkPackageDirty();
+				SaveTirAsset(Setup, bSave, Log);
+			}
+		}
+	}
+
+	/** The push's foliage bundle as instanced meshes (FTirInstancedFoliageImporter); its layers go into the ack. */
 	static void ImportFoliage(ALandscape* Land, const FImportOptions& O, FImportResult& R, FRunLog& Log)
 	{
 		bool bMissing = false;
@@ -713,13 +754,15 @@ namespace TirBridge
 		Request.BundleFolder = FPaths::GetPath(O.FoliageManifest);
 		Request.Manifest = Manifest;
 		Request.bSaveAssets = O.bSaveAssets;
-		FTirPcgFoliageImporter Importer;
+		FTirInstancedFoliageImporter Importer;
 		const FTirFoliageResult Result = Importer.Import(Request, Log);
 		R.Foliage = Result.Layers;
+		R.FoliageEmpty = Result.EmptyLayers;
+		R.FoliageKinds = Result.Kinds;
 		R.Warnings.Append(Result.Warnings);
 		if (Result.bOk)
 		{
-			R.Message += FString::Printf(TEXT("; %lld foliage instance(s) in %d layer(s) through PCG"), Result.Instances, Result.Layers.Num());
+			R.Message += FString::Printf(TEXT("; %lld foliage instance(s) in %d layer(s)"), Result.Instances, Result.Layers.Num());
 		}
 	}
 
@@ -765,6 +808,8 @@ namespace TirBridge
 		}
 		R.Landscape = Land->GetName();
 		Log.Add(FString::Printf(TEXT("using landscape %s"), *Land->GetName()));
+		R.MaterialLayers = MaterialLayerNames(M.Ue);
+		GuessIntoEmptySetup(O.bSaveAssets, Log);
 		Land->Modify();
 		if (O.bFit)
 		{
