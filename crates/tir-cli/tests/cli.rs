@@ -5,6 +5,12 @@ fn tir() -> Command {
     Command::new(env!("CARGO_BIN_EXE_tir"))
 }
 
+/// `snapshot` and `thumbs` draw on a hardware GPU and refuse a software adapter, as the app
+/// does; their tests skip without one (as on the CI runner), and fail under TIR_REQUIRE_GPU.
+fn no_hardware_gpu() -> bool {
+    tir_hal::test_support::gpu().is_none()
+}
+
 fn sha(p: &Path) -> u64 {
     let b = std::fs::read(p).unwrap();
     tir_core::hash::fnv64(&b)
@@ -222,6 +228,9 @@ fn lesson_check_passes_a_scene_and_is_friendly_on_a_project_without_lessons() {
 
 #[test]
 fn snapshot_draws_the_material_textured_and_deterministically() {
+    if no_hardware_gpu() {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let proj = tmp.path().join("hills.tir");
     let st = tir()
@@ -265,6 +274,9 @@ fn snapshot_draws_the_material_textured_and_deterministically() {
 
 #[test]
 fn thumbs_writes_a_480_by_300_jpeg_named_for_the_picker_and_repeats_byte_for_byte() {
+    if no_hardware_gpu() {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let mut files = Vec::new();
     for run in ["a", "b"] {
@@ -284,6 +296,9 @@ fn thumbs_writes_a_480_by_300_jpeg_named_for_the_picker_and_repeats_byte_for_byt
 
 #[test]
 fn snapshot_draws_without_a_material_it_cannot_preview() {
+    if no_hardware_gpu() {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let proj = tmp.path().join("hills.tir");
     assert!(

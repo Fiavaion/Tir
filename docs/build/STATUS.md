@@ -26,8 +26,9 @@
   - **GitHub `windows.yml` on the branch:**
     - The run on 670cc2c failed two window tests that wait on a cook. The hosted runner has only Microsoft's software adapter, on which the app's frames are too slow; Tír itself needs a hardware GPU.
     - They now skip without a hardware GPU, as the GPU parity tests do.
+    - The run on 75d97aa got further and failed three `tir-cli` tests (`snapshot` and `thumbs`), which draw on a hardware GPU; they now skip the same way, and pass on the RTX 5070 Ti with `TIR_REQUIRE_GPU=1` (`cargo test -p tir-cli --test cli`: 7 passed). Every other suite passed on the runner.
+  - **2-hour Windows memory soak passed** on 75d97aa (RTX 5070 Ti): 120 min, 412 073 frames, 77 471 edits, 116 Scene opens; 0 cook-thread panics; longest wait for a cook 16.7 s. Memory after the warm-up: first-quarter median 2542 MB, last-quarter 2234 MB, peak 2785 MB, growth −308 MB (limit 200 MB); the cook cache held at its 2048 MB cap.
   - **Not done:**
-    - the 2-hour Windows memory soak (running next);
     - a real install and uninstall (the owner's hands-on try);
     - the Mac DMG (on the Mac);
     - sea-Scene thumbnails still show the old sea beyond.

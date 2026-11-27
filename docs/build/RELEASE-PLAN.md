@@ -42,4 +42,7 @@ The Scenes, Recipes, lessons and Unreal scripts are compiled into the binaries (
   - **Fix:** the sea beyond now continues the border's own floor colour and depth and deepens away from the map. Under the map's water only the water below is drawn, and the surface is laid on as the water pass lays the map's.
   - **Test:** GPU test `the_sea_beyond_the_map_meets_the_map_s_sea_without_a_seam`, seen to fail on the old shader.
   - Scene thumbnails of sea Scenes were not remade. They show the old sea beyond, a small difference at their angles.
-- **R4 (27 Nov):** full gate `pwsh scripts/ci.ps1 -RequireGpu | uncommitted on 670cc2c | ci: 1437 passed, 0 failed, 22 ignored`. The verify pass's findings were fixed in one pass (see STATUS.md). GitHub `windows.yml` on the branch failed two cook-waiting window tests on the runner's software adapter; they now skip there. The packaged `tir` was smoke-tested. The 2-hour soak runs after the commit.
+- **R4 (27 Nov):** full gate `pwsh scripts/ci.ps1 -RequireGpu | uncommitted on 670cc2c | ci: 1437 passed, 0 failed, 22 ignored`. The verify pass's findings were fixed in one pass (see STATUS.md). GitHub `windows.yml` on the branch failed two cook-waiting window tests on the runner's software adapter; they now skip there. The packaged `tir` was smoke-tested.
+- **R4, after commit `75d97aa`:**
+  - **2-hour soak passed:** 120 min, 0 cook-thread panics, memory growth −308 MB (limit 200 MB), cook cache at its cap. Details in STATUS.md.
+  - **`windows.yml` failed three `tir-cli` GPU drawing tests** (`snapshot`, `thumbs`) on the software adapter. They now skip there as well, and still pass on the real GPU.
