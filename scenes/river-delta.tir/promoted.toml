@@ -27,7 +27,7 @@ help = "Height of the low bumps on the plain."
 
 [[sliders]]
 node = 5
-param = "width"
+param = "mouth_width"
 label = "Channel width"
 min = 20.0
 max = 200.0

@@ -2,16 +2,16 @@
  "name": "Dolomite Towers",
  "description": "Dolomite-style massifs: sheer pale limestone walls and towers rising from green alpine meadows and scree, flat benches in the cliffs.",
  "extent": 7000,
- "output": "detail",
+ "output": "crags",
  "camera": {
   "pitch": 16,
   "yaw": 35,
   "distance": 0.75
  },
  "sun": {
-  "altitude": 30,
-  "azimuth": 280,
-  "haze": 1.0
+  "altitude": 22,
+  "azimuth": 245,
+  "haze": 0.6
  },
  "nodes": {
   "noise": [
@@ -43,15 +43,18 @@
    {
     "top": 1900,
     "floor": 1100,
-    "cliff": 0.6,
-    "apron": 34
+    "cliff": 0.85,
+    "apron": 34,
+    "lip": 0.15,
+    "toe": 0.3,
+    "max_face": 72
    }
   ],
   "tops": [
    "ridged_noise",
    {
-    "scale": 1200,
-    "height": 350,
+    "scale": 700,
+    "height": 220,
     "octaves": 5,
     "seed": 4
    }
@@ -87,38 +90,76 @@
     "seed": 5
    }
   ],
-  "erosion": [
-   "erosion",
+  "landscape": [
+   "landscape_erosion",
    {
-    "age": 120000,
-    "strength": 0.6,
+    "age": 100000,
+    "strength": 0.5,
     "smoothing": 0.1,
-    "talus": 40,
+    "talus": 50,
+    "detail": 0.5
+   }
+  ],
+  "erosion": [
+   "surface_erosion",
+   {
+    "age": 3000,
+    "strength": 0.3,
+    "spacing": 150,
+    "talus": 36,
     "deposition": 0.4,
-    "detail": 0.8
+    "detail": 0.5,
+    "hard_steepen": 36
    }
   ],
-  "fine": [
-   "fractal_noise",
+  "scree": [
+   "thermal_erode",
    {
-    "height": 7,
-    "octaves": 4,
-    "scale": 160,
-    "seed": 31
-   }
-  ],
-  "detail": [
-   "blend",
-   {
-    "mode": "add"
+    "angle": 34,
+    "age": 800,
+    "rate": 0.5,
+    "hard_steepen": 36,
+    "cliff": 1500
    }
   ],
   "colour": [
    "surface_colour",
    {
+    "midday_sun": "south",
     "biome": "alpine",
-    "snow_line": 2400,
-    "variation": 1.2
+    "snow": true,
+    "snow_line": 2080,
+    "variation": 1.5,
+    "rock": "limestone",
+    "tree_line": 1800,
+    "forest": 1.6
+   }
+  ],
+  "crags": [
+   "crags",
+   {
+    "size": 110.0,
+    "depth": 4,
+    "ledge": 0.0,
+    "blocks": 3,
+    "talus": 60.0,
+    "min_slope": 40.0,
+    "fracture": 30,
+    "joint_spacing": 220,
+    "bed": 60,
+    "face_angle": 50,
+    "max_face": 78
+   }
+  ],
+  "plants": [
+   "foliage_scatter",
+   {
+    "spacing_1": 6.0,
+    "clearance_1": 3.0,
+    "spacing_2": 8.0,
+    "clearance_2": 4.0,
+    "spacing_6": 5.0,
+    "max_instances": 400000
    }
   ]
  },
@@ -174,6 +215,18 @@
   [
    "sum2",
    0,
+   "landscape",
+   0
+  ],
+  [
+   "massif",
+   1,
+   "landscape",
+   2
+  ],
+  [
+   "landscape",
+   0,
    "erosion",
    0
   ],
@@ -182,24 +235,6 @@
    0,
    "erosion",
    1
-  ],
-  [
-   "erosion",
-   0,
-   "detail",
-   0
-  ],
-  [
-   "fine",
-   0,
-   "detail",
-   1
-  ],
-  [
-   "detail",
-   0,
-   "colour",
-   0
   ],
   [
    "erosion",
@@ -212,17 +247,160 @@
    3,
    "colour",
    2
+  ],
+  [
+   "erosion",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "massif",
+   1,
+   "scree",
+   1
+  ],
+  [
+   "crags",
+   0,
+   "colour",
+   0
+  ],
+  [
+   "scree",
+   0,
+   "crags",
+   0
+  ],
+  [
+   "crags",
+   0,
+   "plants",
+   0
+  ],
+  [
+   "colour",
+   1,
+   "plants",
+   1
+  ],
+  [
+   "colour",
+   2,
+   "plants",
+   2
+  ],
+  [
+   "colour",
+   3,
+   "plants",
+   6
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "massif", "param": "top", "label": "Wall top height", "min": 1400, "max": 2800, "unit": "Metres", "help": "Height of the tops of the rock walls."},
-  {"node": "strata", "param": "thickness", "label": "Rock layer thickness", "min": 10, "max": 150, "unit": "Metres", "help": "Thickness of the hard and soft rock layers."},
-  {"node": "massif", "param": "apron", "label": "Scree slope", "min": 25, "max": 45, "unit": "Degrees", "help": "Angle of the scree piles at the foot of the walls."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 1500, "max": 4000, "unit": "Metres", "help": "Snow lies above this height."},
-  {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Dolomite Towers: hard rock walls", "steps": [
-  {"kind": "predict", "prompt": "Strata tells Erosion which rock layers are hard and which are soft. What will happen if you disconnect Strata from Erosion?", "options": ["The towers grow taller", "Snow covers everything", "The ledges and bands fade and the walls wear back evenly"], "answer": 2, "explain": "Hard layers resist and stand out as cliffs; soft layers wear back into ledges. With every layer the same, nothing stands out.", "disconnect": ["strata", 0, "erosion", 1]},
-  {"kind": "modify", "prompt": "Thicker layers give taller, unbroken walls. Set Rock layer thickness to 120 m or more.", "hints": ["Rock layer thickness is the Thickness on the Strata node."], "check": ["strata", "thickness", 120, null], "solution": 120},
-  {"kind": "modify", "prompt": "Big angular blocks pile up steeper than sand. Set the Scree slope to 40° or more.", "hints": ["Scree slope is the Apron on the Plateau node."], "check": ["massif", "apron", 40, null], "solution": 40}]}}
+  {
+   "node": "massif",
+   "param": "top",
+   "label": "Wall top height",
+   "min": 1400,
+   "max": 2800,
+   "unit": "Metres",
+   "help": "Height of the tops of the rock walls."
+  },
+  {
+   "node": "strata",
+   "param": "thickness",
+   "label": "Rock layer thickness",
+   "min": 10,
+   "max": 150,
+   "unit": "Metres",
+   "help": "Thickness of the hard and soft rock layers."
+  },
+  {
+   "node": "massif",
+   "param": "apron",
+   "label": "Scree slope",
+   "min": 25,
+   "max": 45,
+   "unit": "Degrees",
+   "help": "Angle of the scree piles at the foot of the walls."
+  },
+  {
+   "node": "landscape",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 30000,
+   "max": 400000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land between the walls."
+  },
+  {
+   "node": "colour",
+   "param": "snow_line",
+   "label": "Snow line",
+   "min": 1500,
+   "max": 4000,
+   "unit": "Metres",
+   "help": "Snow lies above this height."
+  },
+  {
+   "node": "noise",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Dolomite Towers: hard rock walls",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "Strata tells Erosion which rock layers are hard and which are soft. What will happen if you disconnect Strata from Erosion?",
+    "options": [
+     "The towers grow taller",
+     "Snow covers everything",
+     "The ledges and bands fade and the walls wear back evenly"
+    ],
+    "answer": 2,
+    "explain": "Hard layers resist and stand out as cliffs; soft layers wear back into ledges. With every layer the same, nothing stands out.",
+    "disconnect": [
+     "strata",
+     0,
+     "erosion",
+     1
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Thicker layers give taller, unbroken walls. Set Rock layer thickness to 120 m or more.",
+    "hints": [
+     "Rock layer thickness is the Thickness on the Strata node."
+    ],
+    "check": [
+     "strata",
+     "thickness",
+     120,
+     null
+    ],
+    "solution": 120
+   },
+   {
+    "kind": "modify",
+    "prompt": "Big angular blocks pile up steeper than sand. Set the Scree slope to 40° or more.",
+    "hints": [
+     "Scree slope is the Apron on the Plateau node."
+    ],
+    "check": [
+     "massif",
+     "apron",
+     40,
+     null
+    ],
+    "solution": 40
+   }
+  ]
+ }
+}

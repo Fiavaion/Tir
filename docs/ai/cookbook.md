@@ -4,6 +4,13 @@ What works when building landscapes from Tír's nodes, learned by building the t
 Scenes and eleven Recipes and judging every one in the lit viewport. This file is compiled into
 the assistant's prompt, so keep it dense and factual. Units are metres, degrees and years.
 
+**Compass.** North is the top of the map: the top of the 2D view, the first row of an
+exported heightmap, and Unreal's −Y once imported (east is +x, to the right). In a graph,
+north is −y. Every direction setting is a compass bearing in degrees, clockwise from north:
+0 north, 90 east, 180 south, 270 west (`direction` on dunes and thaw_lakes, `tilt_direction`
+on strata, `bearing` on aspect, `sun_bearing` on hillshade and foliage_layer, `fin_bearing`
+on hoodoos, the view's `sun_bearing`).
+
 ## The shape of every good graph
 
 1. **Base shape, low detail.** One generator (fractal_noise, ridged_noise, cells, mountain,
@@ -29,8 +36,8 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 5. **Colour.** `surface_colour` takes height (in 0), erosion `flow` (out 1 → in 1) and
    `deposit` (out 3 → in 2). Set `sea_level` to the sea node's level so beaches appear and
    height bands are measured from the shore. `snow_line` 9000 means no snow.
-6. **Light and camera.** Save a `[view]` (sun altitude, azimuth, haze, camera) with the
-   project. A low sun (16–24°) across the wind is what makes dunes read; mountains like 24–32°.
+6. **Light and camera.** Save a `[view]` (`sun_altitude`, `sun_bearing`, haze, camera) with
+   the project. A low sun (16–24°) across the wind is what makes dunes read; mountains like 24–32°.
 
 ## Extents and heights that look right
 
@@ -78,13 +85,18 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   (seif ridges along the wind), star (pyramids with arms). Height ≈ wavelength / 8–15. Add a
   second small dunes node (barchan, wavelength 260–420, height 9–18) on top, a sand-sheet
   fractal_noise (40–60 m at 3500–4000 m) and `thermal_erode` angle 33°, age 60, rate 0.5.
-  Star dunes: skip the thermal step or keep age ≤ 10, it flattens the arms.
+  Star dunes: skip the thermal step or keep age ≤ 10, it flattens the arms. `direction` is
+  the compass bearing the wind blows towards: 0 north, 90 east; the slip faces are on that
+  side.
 - **erosion**: `age` 40k (young, soft) – 300k (old, dissected). `strength` 0.3 chalk/soft hills,
   0.5–0.8 mountains, 1.0 badlands. `smoothing` 0.03–0.12 keeps cliffs and ridges sharp,
   0.3–0.6 rounds hills and moors. `talus` 33 sand, 36–42 rock, 50–60 limestone towers.
   `deposition` 0.3 mountains, 0.5 desert plains, 0.8–0.9 deltas and tundra. `detail` 0.6–0.9.
-- **rivers**: `min_area` in km² (0.3 dense streams, 1–3 rivers, 5–12 one trunk). `width` and
-  `depth` grow with catchment. `valley` 0 narrow gorge … 1 flat valley floor (glacial trough,
+- **rivers**: `min_area` in km² (0.3 dense streams, 1–3 rivers, 5–12 one trunk).
+  `start_width` (m, default 2) is a stream's width where it begins and `mouth_width` (m,
+  default 50) the width of the biggest river on the map; rivers widen from one to the other as
+  streams join, and steep reaches are narrower. Never use `width`. `depth` grows with
+  catchment. `valley` 0 narrow gorge … 1 flat valley floor (glacial trough,
   glen). `fill` 0.05 dry wadi, 0.7–0.95 full. Courses follow the real ground downhill.
   `lake_depth` (m): hollows a river passes through fill as lakes up to this depth (default
   30); a deeper hollow keeps a lake that deep on its floor and the river cuts a gorge through
@@ -128,16 +140,25 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
   `stretch` (4: four times longer than wide); warp (in 1) combs the land into streaks along
   it; mountain (in 0) draws out into a ridge along it. "Make the range run along my line":
   path Ridge height + ridged_noise steered by the path's direction, then erosion as usual.
+- **shapes** holds simple shapes (sphere, cone, box, cylinder, wedge, ring) the student places
+  in the 3D view (a plan cannot place them). In 0 the ground they sit on (none: flat at 0 m),
+  out 0 height. Wire it into erosion to wear the shapes into landforms.
 - **thermal_erode**: settles slopes to `angle`; use after dunes and craters, not instead of
   erosion.
 - **surface_colour** biomes: temperate (green, fields), alpine (grey rock, meadows, snow),
   desert (sand, red rock), volcanic (dark rock, green flanks), arctic (pale), barren (grey
   regolith, no life: moon, ash). `variation` 0.3–0.6 for deserts and uniform ground, 1–2 for
   farmland patchwork. Input 4 `sand` paints bare sand wherever a mask is white, in any biome.
-  Masks cannot be blended, but heights can and a height wires into a mask input: for coastal
-  dunes, `blend multiply` a `slope_ramp` (rise 1, rising towards the sea) by the dune height,
-  then `remap` low −1.3 high 1.25 → sand on the seaward crests, marram in the hollows,
-  pasture inland.
+  `midday_sun` is the side of the midday sun: south (the default) shades the north-facing
+  slopes, so snow lies lower and the tree line drops there; north the other way round.
+  Masks cannot be blended, but heights can, and a height becomes a mask through `normalize`
+  out 1 (the height scaled to 0–1 over its own range: lowest black, highest white): for
+  coastal dunes, `blend multiply` a `slope_ramp` (rise 1, rising towards the sea) by the dune
+  height, then `remap` low −1.3 high 1.25, then `normalize` out 1 → sand on the seaward
+  crests, marram in the hollows, pasture inland.
+- **A height into a mask input**: wire it through `normalize` and take its out 1. A plan that
+  wires a height straight into a mask input gets a `normalize` put in between (with a note);
+  a height in metres used directly would be white wherever the land is above 1 m.
 
 ## Pitfalls seen
 
@@ -157,7 +178,7 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 - Everything white on a flat coastal plain = the beach band; keep the plain's relief above
   60 m or the sea a few metres below it.
 - A sea scene with no green: colour bands span the sea floor; set `sea_level` on surface_colour.
-- Dunes that look like plough lines: too high a sun, too little sinuosity; use sun 18–22°.
+- Dunes that look like plough lines: too high a sun, too steady a wind (raise Wind variability); use sun 18–22°.
   Small barchans (260 m) seen across 5 km also read as furrows: shrink the extent or use
   warped ridged_noise for hummocky coastal dunes.
 - A flat featureless basin floor in mountains: `fill_sinks` (max_depth 9000) before erosion on a
@@ -168,7 +189,7 @@ the assistant's prompt, so keep it dense and factual. Units are metres, degrees 
 - A feature that is in the graph but not in the picture (a 100 m gorge under 9 km of view): make
   it at least a fifth of the relief and point the camera along it.
 - Lit from behind the camera's far side (sun opposite the view) mountains go near-black; try
-  three sun azimuths with `tir snapshot --sun-az` before saving the view.
+  three sun bearings with `tir snapshot --sun-bearing` before saving the view.
 - Erosion and snow differ between 505 and 1009 (more snow at 1009 on the massif); check both.
 - Rills on every cliff: erosion too strong with smoothing 0; raise talus or lower strength.
 - Preview is 1024² (set in View); features under 2 cells (12–18 m at 505) vanish in the

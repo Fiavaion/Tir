@@ -1,6 +1,6 @@
 {
  "name": "Alpine Massif",
- "description": "A high alpine massif: sharp ridged peaks to 2600 m, deep river-cut valleys with scree, snow above 2000 m, streams in the valley floors.",
+ "description": "A high alpine massif: sharp ridged peaks to 3000 m, deep river-cut valleys with scree, snow above 2400 m, streams in the valley floors.",
  "extent": 10000,
  "output": "rivers",
  "camera": {
@@ -30,14 +30,14 @@
    "remap",
    {
     "low": 200,
-    "high": 2200,
+    "high": 2800,
     "curve": 1.0
    }
   ],
   "tilt": [
    "dome",
    {
-    "height": 1300,
+    "height": 700,
     "radius": 6500
    }
   ],
@@ -47,48 +47,81 @@
     "mode": "add"
    }
   ],
+  "uplift": [
+   "uplift",
+   {
+    "rate": 1000,
+    "hardness": 0.3
+   }
+  ],
   "erosion": [
-   "erosion",
+   "landscape_erosion",
    {
-    "age": 500000,
-    "strength": 0.85,
-    "smoothing": 0.1,
-    "talus": 40,
-    "deposition": 0.3,
-    "detail": 0.9
+    "age": 1000000,
+    "strength": 1.0,
+    "smoothing": 0.03,
+    "talus": 45,
+    "detail": 0.5,
+    "edge": "fixed"
    }
   ],
-  "fine": [
-   "fractal_noise",
+  "glacier": [
+   "glacial_carve",
    {
-    "height": 8,
-    "octaves": 4,
-    "scale": 200,
-    "seed": 31
+    "width": 1200,
+    "depth": 120,
+    "threshold": 2000,
+    "overdeepening": 0.1
    }
   ],
-  "detail": [
-   "blend",
+  "crests": [
+   "crest_sharpen",
    {
-    "mode": "add"
+    "width": 150,
+    "amount": 1.0
+   }
+  ],
+  "surface": [
+   "thermal_erode",
+   {
+    "angle": 44,
+    "age": 200,
+    "rate": 0.5
    }
   ],
   "rivers": [
    "rivers",
    {
-    "min_area": 3,
-    "width": 30,
-    "depth": 8,
+    "min_area": 1.2,
+    "start_width": 2,
+    "mouth_width": 40,
+    "depth": 5,
     "valley": 0.3,
-    "fill": 0.85
+    "fill": 0.85,
+    "lake_depth": 0
    }
   ],
   "colour": [
    "surface_colour",
    {
+    "midday_sun": "south",
     "biome": "alpine",
-    "snow_line": 2050,
-    "variation": 1.0
+    "snow": true,
+    "snow_line": 2100,
+    "variation": 1.0,
+    "tree_line": 1700,
+    "rock": "granite"
+   }
+  ],
+  "plants": [
+   "foliage_scatter",
+   {
+    "spacing_1": 6.0,
+    "clearance_1": 3.0,
+    "spacing_2": 8.0,
+    "clearance_2": 4.0,
+    "spacing_6": 5.0,
+    "max_instances": 400000
    }
   ]
  },
@@ -118,22 +151,46 @@
    1
   ],
   [
-   "erosion",
+   "base",
    0,
-   "detail",
+   "uplift",
    0
   ],
   [
-   "detail",
+   "base",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "uplift",
+   0,
+   "erosion",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "erosion",
+   2
+  ],
+  [
+   "erosion",
+   0,
+   "glacier",
+   0
+  ],
+  [
+   "crests",
+   0,
+   "surface",
+   0
+  ],
+  [
+   "surface",
    0,
    "rivers",
    0
-  ],
-  [
-   "fine",
-   0,
-   "detail",
-   1
   ],
   [
    "rivers",
@@ -148,31 +205,145 @@
    1
   ],
   [
-   "erosion",
-   3,
+   "surface",
+   1,
    "colour",
    2
   ],
   [
-   "base",
-   0,
    "erosion",
+   2,
+   "colour",
+   3
+  ],
+  [
+   "glacier",
+   0,
+   "crests",
    0
+  ],
+  [
+   "rivers",
+   0,
+   "plants",
+   0
+  ],
+  [
+   "colour",
+   1,
+   "plants",
+   1
+  ],
+  [
+   "colour",
+   2,
+   "plants",
+   2
+  ],
+  [
+   "colour",
+   3,
+   "plants",
+   6
   ]
  ],
  "sun": {
-  "altitude": 30,
-  "azimuth": 330,
-  "haze": 1.1
- }
-,
+  "altitude": 20,
+  "haze": 1.1,
+  "bearing": 70,
+  "visibility": 60000
+ },
  "promoted": [
-  {"node": "remap", "param": "high", "label": "Ridge height", "min": 1200, "max": 3200, "unit": "Metres", "help": "How high the ridges rise above the valley floors."},
-  {"node": "tilt", "param": "height", "label": "Dome height", "min": 300, "max": 1800, "unit": "Metres", "help": "How far the middle of the range is pushed up. A higher dome sends the valleys outwards."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 100000, "max": 1500000, "unit": "Years", "help": "How long rivers and frost have worked on the range."},
-  {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 1200, "max": 4000, "unit": "Metres", "help": "Snow lies above this height."},
-  {"node": "ridges", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Alpine Massif: how a range drains", "steps": [
-  {"kind": "modify", "prompt": "Older ranges have deeper, wider valleys and lower, rounder ridges. Let the rivers work for twice as long: Erosion age 1 000 000 years or more.", "hints": ["Erosion age is the Age on the Erosion node.", "Drag it to 1 000 000."], "check": ["erosion", "age", 1000000, null], "solution": 1000000},
-  {"kind": "modify", "prompt": "In a warmer climate snow lies only on the highest peaks. Raise the Snow line to 2600 m or more.", "hints": ["Snow line is on the Surface Colour node."], "check": ["colour", "snow_line", 2600, null], "solution": 2700},
-  {"kind": "predict", "prompt": "Mountain ranges are usually highest along their core. Here the Dome node lifts the middle by 1300 m. What will happen if you bypass it?", "options": ["The middle sinks and the valleys lose the steady outward fall that drains them", "The peaks become sharper", "The rivers get wider"], "answer": 0, "explain": "Rivers run outwards from the high core of a range. Without that overall fall, water collects in the hollows between the ridges instead of draining away.", "bypass": "tilt"}]}}
+  {
+   "node": "remap",
+   "param": "high",
+   "label": "Ridge height",
+   "min": 1200,
+   "max": 3200,
+   "unit": "Metres",
+   "help": "How high the ridges rise above the valley floors."
+  },
+  {
+   "node": "tilt",
+   "param": "height",
+   "label": "Dome height",
+   "min": 300,
+   "max": 1800,
+   "unit": "Metres",
+   "help": "How far the middle of the range is pushed up. A higher dome sends the valleys outwards."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 100000,
+   "max": 2000000,
+   "unit": "Years",
+   "help": "How long the rivers have cut while the range rose."
+  },
+  {
+   "node": "colour",
+   "param": "snow_line",
+   "label": "Snow line",
+   "min": 1200,
+   "max": 4000,
+   "unit": "Metres",
+   "help": "Snow lies above this height."
+  },
+  {
+   "node": "ridges",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Alpine Massif: how a range drains",
+  "steps": [
+   {
+    "kind": "modify",
+    "prompt": "Ranges that have been rising and wearing down for longer have deeper, longer valleys reaching further into the peaks. Let the rivers work for twice as long: Erosion age 2 000 000 years.",
+    "hints": [
+     "Erosion age is the Duration on the Landscape Erosion node.",
+     "Drag it to 2 000 000."
+    ],
+    "check": [
+     "erosion",
+     "age",
+     2000000,
+     null
+    ],
+    "solution": 2000000
+   },
+   {
+    "kind": "modify",
+    "prompt": "In a warmer climate snow lies only on the highest peaks. Raise the Snow line to 2600 m or more.",
+    "hints": [
+     "Snow line is on the Surface Colour node."
+    ],
+    "check": [
+     "colour",
+     "snow_line",
+     2600,
+     null
+    ],
+    "solution": 2700
+   },
+   {
+    "kind": "predict",
+    "prompt": "Mountain ranges are usually highest along their core. Here the Dome node lifts the middle by 1300 m. What will happen if you bypass it?",
+    "options": [
+     "The middle sinks and the valleys lose the steady outward fall that drains them",
+     "The peaks become sharper",
+     "The rivers get wider"
+    ],
+    "answer": 0,
+    "explain": "Rivers run outwards from the high core of a range. Without that overall fall, water collects in the hollows between the ridges instead of draining away.",
+    "bypass": "tilt"
+   }
+  ]
+ }
+}

@@ -131,33 +131,31 @@ fn after_modify_steps(p: &Project) -> Graph {
     g
 }
 
-/// Mean height and mean roughness (how far each cell stands from its four neighbours' mean)
-/// of `h` where `mask` is above one half.
+/// Mean height and mean steepness (height change per cell, from central differences) of `h`
+/// where `mask` is above one half. Steepness is the ruggedness measure: scree relaxes steep
+/// ground into straight slopes, so a cell's bump against its neighbours' mean says little
+/// about how rugged an eroded range is, while its slopes do.
 fn band_stats(h: &tir_core::Field, mask: &tir_core::Field) -> (f32, f32, usize) {
     let (w, ht) = (h.w as usize, h.h as usize);
-    let (mut sum, mut rough, mut n) = (0.0, 0.0, 0);
+    let (mut sum, mut steep, mut n) = (0.0, 0.0, 0);
     for y in 1..ht - 1 {
         for x in 1..w - 1 {
             if mask.data[y * w + x] <= 0.5 {
                 continue;
             }
-            let c = h.data[y * w + x];
-            let around = (h.data[y * w + x - 1]
-                + h.data[y * w + x + 1]
-                + h.data[(y - 1) * w + x]
-                + h.data[(y + 1) * w + x])
-                / 4.0;
-            sum += c;
-            rough += (c - around).abs();
+            let gx = (h.data[y * w + x + 1] - h.data[y * w + x - 1]) / 2.0;
+            let gy = (h.data[(y + 1) * w + x] - h.data[(y - 1) * w + x]) / 2.0;
+            sum += h.data[y * w + x];
+            steep += (gx * gx + gy * gy).sqrt();
             n += 1;
         }
     }
-    (sum / n as f32, rough / n as f32, n)
+    (sum / n as f32, steep / n as f32, n)
 }
 
 /// What the Draw a Range prediction says Plateau does, checked on the cook: across the band
-/// the land is raised higher and more of it carries the steered peaks, so it is more rugged
-/// than under Ridge, not a flat top.
+/// the land is raised higher and more of it carries the steered peaks, so its slopes are
+/// steeper than under Ridge: more rugged, not a flat top.
 #[test]
 fn the_draw_a_range_prediction_matches_the_cook() {
     let p = Project::load(&dir("draw-a-range.tir")).unwrap();
@@ -178,16 +176,16 @@ fn the_draw_a_range_prediction_matches_the_cook() {
         .unwrap();
     let out = p.graph.output.unwrap().0;
     let mask = cooked(&p, &ridge, 1, 1);
-    let (r_mean, r_rough, n) = band_stats(&cooked(&p, &ridge, out, 0), &mask);
-    let (p_mean, p_rough, _) = band_stats(&cooked(&p, &plateau, out, 0), &mask);
+    let (r_mean, r_steep, n) = band_stats(&cooked(&p, &ridge, out, 0), &mask);
+    let (p_mean, p_steep, _) = band_stats(&cooked(&p, &plateau, out, 0), &mask);
     assert!(n > 500, "the band covers part of the map");
     assert!(
         p_mean > r_mean * 1.1,
         "the band is raised: {p_mean} against {r_mean}"
     );
     assert!(
-        p_rough > r_rough * 1.1,
-        "more rugged: {p_rough} against {r_rough}"
+        p_steep > r_steep * 1.1,
+        "more rugged, steeper: {p_steep} against {r_steep}"
     );
 }
 

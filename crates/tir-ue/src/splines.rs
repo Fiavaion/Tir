@@ -8,7 +8,7 @@
 //!
 //! Frame and units, the contract with `tir_import.py`:
 //! - `pos_m` is metres from the landscape's first vertex, in the landscape's frame. Tír's x and y
-//!   run the same way, but Unreal lays the height image's texel centres from edge to edge (texel
+//!   run the same way as Unreal's X and Y (north, Tír's −y, is Unreal's −Y), but Unreal lays the height image's texel centres from edge to edge (texel
 //!   `i` of `n` at `i / (n - 1)` of the span) where Tír's are pixel centres (`(i + 0.5) / n`), so
 //!   a point is moved by up to half a cell to land where Unreal shows the ground Tír made there
 //!   ([`landscape_m`]; measured in UE 5.8: the median height miss under the points halved).
@@ -250,7 +250,7 @@ mod tests {
             let along = 0.05 * p.dir[0] + 0.02 * p.dir[1];
             assert!((p.dir[2] - along).abs() < 0.01, "{:?}", p.dir);
         }
-        // The first point heads east-north-east, towards the second.
+        // The first point heads east-south-east (+y is south), towards the second.
         assert!(first.dir[0] > 0.8 && first.dir[1] > 0.2, "{:?}", first.dir);
         // The same path gives the same bytes every time.
         assert_eq!(

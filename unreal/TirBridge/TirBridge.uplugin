@@ -1,0 +1,31 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "Tír Bridge",
+	"Description": "Live link from the Tír terrain generator: imports Tír pushes onto a landscape edit layer and answers pulls. Reads the same bridge folder and files as Tír's Python bridge (docs/ue/bridge-protocol.md).",
+	"Category": "Editor",
+	"CreatedBy": "Tír contributors",
+	"CreatedByURL": "",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"EngineVersion": "5.8.0",
+	"CanContainContent": true,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"EnabledByDefault": true,
+	"Modules": [
+		{
+			"Name": "TirBridge",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit",
+			"PlatformAllowList": [ "Win64", "Mac" ]
+		}
+	],
+	"Plugins": [
+		{ "Name": "LandscapePatch", "Enabled": true },
+		{ "Name": "PythonScriptPlugin", "Enabled": true },
+		{ "Name": "EditorScriptingUtilities", "Enabled": true }
+	]
+}

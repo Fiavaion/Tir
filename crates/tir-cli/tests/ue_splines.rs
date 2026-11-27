@@ -366,3 +366,52 @@ fn paths_past_the_control_point_cap_are_left_out_with_a_warning() {
     assert_eq!(warnings.len(), 10 - sent.len());
     assert!(warnings[0].contains("Zig") && warnings[0].contains("control points"));
 }
+
+/// A project saved before a Path setting existed (Direction reach, `falloff_m`) has no such
+/// param saved: the push reads it through the node's schema, as the cook does, so it gets the
+/// default instead of a panic, and the same splines as a project that saved the default.
+#[test]
+fn a_path_saved_before_a_setting_existed_sends_its_default() {
+    let reg = tir_nodes::registry();
+    let h = tir_core::Field::new(16, 16, EXTENT);
+    let (new, path) = graph(true);
+    let mut old = new.clone();
+    let saved = &mut old.nodes.get_mut(&path).unwrap().params;
+    assert!(
+        saved.remove("falloff_m").is_some(),
+        "a real param is left out"
+    );
+    let result = new.output.unwrap();
+    let (want, _) = tir_cli::ue_splines::wired_paths(&new, &reg, result, &h, 505);
+    let (got, warnings) = tir_cli::ue_splines::wired_paths(&old, &reg, result, &h, 505);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(!got.is_empty());
+    assert_eq!(got, want);
+}
+
+/// The Send to Unreal node's settings read through its schema too: an old project's numeric
+/// size is migrated to the nearest landscape size, and missing settings take their defaults.
+#[test]
+fn unreal_settings_of_an_old_project_read_through_the_schema() {
+    let mut g = Graph::new();
+    let send = add(&mut g, "send_to_unreal", &[]);
+    let defaults = g.nodes[&send].params.clone();
+    let params = &mut g.nodes.get_mut(&send).unwrap().params;
+    params.clear();
+    params.insert("resolution".into(), ParamValue::Int(1000));
+    let p = project(g, 1.0);
+    let (layer, res) = tir_cli::unreal_node_settings(&p).unwrap();
+    let want_layer = match &defaults["layer"] {
+        ParamValue::Text(s) if !s.is_empty() => s.clone(),
+        _ => "Tir".to_string(),
+    };
+    assert_eq!(layer, want_layer);
+    assert_eq!(
+        res,
+        tir_nodes::output::landscape_size(Some(&ParamValue::Int(1000)))
+    );
+    assert_eq!(
+        tir_cli::send_foliage(&p),
+        defaults["send_foliage"].as_bool()
+    );
+}

@@ -1,53 +1,95 @@
 {
  "name": "Tundra Lakes",
- "description": "Flat arctic tundra scattered with hundreds of shallow lakes and ponds, low rounded rises between them, no trees, pale ground under a low sun.",
+ "description": "Flat arctic tundra on permafrost, scattered with hundreds of thaw lakes from big oval lakes to small ponds, lined up with the wind, with low steep banks, drained basins and no trees.",
  "extent": 8000,
- "output": "erosion",
+ "output": "streams",
  "camera": {
-  "pitch": 26,
+  "pitch": 20,
   "yaw": 40,
-  "distance": 0.85
+  "distance": 0.5
  },
  "sun": {
-  "altitude": 18,
-  "azimuth": 320,
+  "altitude": 15,
+  "azimuth": 100,
   "haze": 1.0
  },
  "nodes": {
   "noise": [
    "fractal_noise",
    {
-    "scale": 2500,
-    "height": 120,
-    "octaves": 5,
+    "scale": 1800,
+    "height": 1,
+    "octaves": 6,
     "seed": 2
    }
   ],
-  "erosion": [
-   "erosion",
+  "plain": [
+   "remap",
    {
-    "age": 80000,
-    "strength": 0.3,
-    "smoothing": 0.6,
-    "talus": 30,
-    "deposition": 0.8,
-    "detail": 0.5
+    "low": 10,
+    "high": 11,
+    "curve": 1.0
    }
   ],
   "lakes": [
+   "thaw_lakes",
+   {
+    "largest": 2000,
+    "smallest": 45,
+    "cover": 0.6,
+    "depth": 6,
+    "bank": 8,
+    "elongation": 0.5,
+    "direction": 25,
+    "drained": 0.2,
+    "seed": 3,
+    "shelf": 45,
+    "shelf_depth": 1.4,
+    "clustering": 0.75
+   }
+  ],
+  "water": [
    "sea",
    {
-    "level": 55,
-    "shore": 3
+    "level": 9.9,
+    "shore": 0.5,
+    "hollows": true
    }
   ],
   "colour": [
    "surface_colour",
    {
-    "biome": "temperate",
-    "snow_line": 9000,
-    "variation": 0.6,
-    "sea_level": 55
+    "midday_sun": "south",
+    "biome": "tundra",
+    "snow": false,
+    "variation": 0.8,
+    "sea": false,
+    "sea_level": 9.9
+   }
+  ],
+  "tilt": [
+   "slope_ramp",
+   {
+    "rise": 0.8,
+    "angle": 200
+   }
+  ],
+  "plain2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "streams": [
+   "rivers",
+   {
+    "min_area": 0.3,
+    "start_width": 3,
+    "mouth_width": 18,
+    "depth": 1.0,
+    "valley": 0.0,
+    "fill": 0.9,
+    "lake_depth": 0
    }
   ]
  },
@@ -55,40 +97,138 @@
   [
    "noise",
    0,
-   "erosion",
+   "plain",
    0
   ],
   [
-   "erosion",
+   "plain",
+   0,
+   "plain2",
+   0
+  ],
+  [
+   "tilt",
+   0,
+   "plain2",
+   1
+  ],
+  [
+   "plain2",
    0,
    "lakes",
    0
   ],
   [
-   "erosion",
+   "lakes",
+   0,
+   "streams",
+   0
+  ],
+  [
+   "streams",
+   0,
+   "water",
+   0
+  ],
+  [
+   "streams",
+   1,
+   "water",
+   1
+  ],
+  [
+   "streams",
    0,
    "colour",
    0
   ],
   [
-   "erosion",
-   1,
+   "lakes",
+   2,
    "colour",
    1
-  ],
-  [
-   "erosion",
-   3,
-   "colour",
-   2
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "noise", "param": "height", "label": "Relief", "min": 40, "max": 300, "unit": "Metres", "help": "Height from the lowest hollows to the highest knolls."},
-  {"node": "noise", "param": "scale", "label": "Hollow size", "min": 800, "max": 5000, "unit": "Metres", "help": "Width of the hollows and knolls."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 10000, "max": 300000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Tundra Lakes: water with nowhere to go", "steps": [
-  {"kind": "predict", "prompt": "What will happen if the land is flatter (Height 70 on Fractal Noise)?", "options": ["The lakes spread and join into a maze of water", "The lakes dry up", "Nothing changes"], "answer": 0, "explain": "Under the tundra the ground is frozen all year round (permafrost), so water cannot soak away, and the uneven ground left by the ice sheets has few rivers to drain it. The flatter the land, the more of it is lake.", "set": ["noise", "height", 70]},
-  {"kind": "modify", "prompt": "Make the land hillier: Relief 200 m or more. Only the deepest hollows still hold water.", "hints": ["Relief is the Height on the Fractal Noise node."], "check": ["noise", "height", 200, null], "solution": 200}]}}
+  {
+   "node": "lakes",
+   "param": "largest",
+   "label": "Largest lakes",
+   "min": 200,
+   "max": 5000,
+   "unit": "Metres",
+   "help": "Length of the biggest lakes; ponds come in every size below it."
+  },
+  {
+   "node": "lakes",
+   "param": "direction",
+   "label": "Lake direction",
+   "min": 0,
+   "max": 180,
+   "unit": "Degrees",
+   "help": "Compass bearing the lakes' long axes line up with."
+  },
+  {
+   "node": "water",
+   "param": "level",
+   "label": "Water table",
+   "min": 7,
+   "max": 12,
+   "unit": "Metres",
+   "help": "Height the water stands at: higher floods the drained basins and the lowest plain."
+  },
+  {
+   "node": "lakes",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Tundra Lakes: water with nowhere to go",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "What will happen if the water table rises a metre (the Sea node's level to 10 m)?",
+    "options": [
+     "The drained basins flood and the lakes spread over the lowest plain, joining up",
+     "The lakes dry up",
+     "Nothing changes"
+    ],
+    "answer": 0,
+    "explain": "Under the tundra the ground is frozen all year round (permafrost), so water cannot soak away, and the plain is so flat that a metre more water drowns wide stretches of it. Lakes that had drained dry fill again.",
+    "set": [
+     "water",
+     "level",
+     10
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Let the lakes grow for longer: Largest lakes 3000 m or more. Big lakes eat into the plain and swallow the ponds beside them.",
+    "hints": [
+     "Largest lakes is on the Thaw Lakes node."
+    ],
+    "check": [
+     "lakes",
+     "largest",
+     3000,
+     null
+    ],
+    "solution": 3200
+   }
+  ]
+ },
+ "water": {
+  "colour": [
+   0.05,
+   0.09,
+   0.12
+  ],
+  "clarity": 1.2,
+  "surf": 0
+ }
+}

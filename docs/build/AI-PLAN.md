@@ -4,6 +4,47 @@ Status: planned 31 Oct 2026, not started. Builds after the Advanced phases and t
 
 **Owner request (31 Oct):** "feed in sketches and reference images and, using local or cloud AI, let the system build a network and masks to give an output; any other AI features that might help; is this a job for an MCP?"
 
+**Owner request (2 Nov):** "a natural language description with optional reference image input can build a network for us; local (with RAG) and cloud inference should be options for the user." Covered by AI-2 and AI-3, with two additions:
+- **Build from an empty canvas.** A description (plus an optional image) must produce a whole new network, not only edit an open graph. Start from the nearest retrieved Scenes or Recipes, then assemble and validate. Test: a fixed set of briefs → graphs that cook, pass the water check and the lints.
+- **Cloud is a first-class choice, not just a fallback.** The user picks Local (Ollama + local RAG index) or Cloud (Claude) in the Assistant settings. Both use the same retrieval context and the same validation. On Windows the API key needs Credential Manager storage first (WINDOWS.md backlog 5). The cloud-for-student-images choice below still applies.
+
+**Owner answers (2 Nov, [questions/tir-overnight-2026-11-02.json](questions/tir-overnight-2026-11-02.json)):**
+- Providers: Spark (college gateway, default where reachable), Ollama and Claude, chosen in settings, never an automatic fallback.
+- Spark models: assistant/building `agent`, quick answers/tutor `chat`, image judging `chat` (one image per request), RAG `embed` + `rerank`. Each is configurable.
+- **Claude is for testing and benchmarking only.** The goal is local (Spark/Ollama) quality as close to cloud as possible. Add a benchmark harness: a fixed set of briefs (text and image) scored on the same checks (cooks, water check, lints, signature distance to the target), run on Claude as the reference and on local models with RAG and the validation harness, to measure the gap and track it.
+- Small local vision model; fixed sketch colour key with a printable sheet; student images may go to Spark, and to Claude only if a teacher turns it on; photo → graph may add and remove nodes.
+- Overnight 2–3 Nov: the Spark client, connection test and settings, plus AI-2 retrieval on Spark `embed`/`rerank`.
+
+**Spark facts (gateway admin, 2 Nov):**
+
+| Model | Runs | Images | Max answer | Context | Notes |
+|---|---|---|---|---|---|
+| `chat` | Qwen3.6-35B, reasoning off | yes (1.3 s) | 8k | 131k | default |
+| `chat-think` | Qwen3.6-35B, reasoning on | yes (5.7 s) | 8k | 131k | |
+| `agent` | Qwen3.8-27B, reasoning on | yes (25 s) | 8k | 131k | tools |
+| `code` | Qwen3.6-35B, reasoning on | — | 12k | 131k | |
+| `chat-balanced` | Nemotron-3.5-Lightning-30B | no (400) | 8k | 131k | open weights |
+| `code-lightning` | same as chat-balanced | no | 8k incl. reasoning | 131k | give it ≥1–2k tokens or it returns empty |
+| `chat-open` | Olmo-3.1-32B FP8 | no (400) | 4k | 65k | fully open; slow when busy |
+| `image` | FLUX.2-klein-4B | — | — | — | generation; one at a time, queue it |
+| `embed` / `rerank` | Nemotron-3.5-Embed-1B (1024-d) / bge-reranker-v2-m3 | | | | |
+
+- The "tir" key allows all ten models. The key has no limits of its own; servers are shared (chat/think/code 16 at once, balanced+lightning 8 total, chat-open 8, agent 16, image 1). The owner has exclusive use of Spark (2 Nov), so concurrency is a setting (`spark_max_parallel`) bounded by each server's capacity: 16 for chat/think/code/agent, 8 for balanced+lightning combined, 8 for chat-open, and image queued one at a time. Default 8 for benchmarks and development. In a classroom, where many students share the servers, the teacher setting should lower it (2–4 per student). Always retry 429/502/503 with a short wait. Gateway timeouts are 600–900 s.
+- Image input works on `chat` (fast), `chat-think` and `agent`, one image per request. So Spark covers vision; the small Ollama vision model is only for offline use.
+
+**Spark large models (3 Nov, client done, preflight NOT run):** `large-deepseek`, `large-glm`, `large-180b` (context 65,536, answer 12,000) are selectable (`--model large-deepseek`). The client sends `chat_template_kwargs {"enable_thinking": false}` unless `SPARK_REASONING=1` or the `spark_reasoning` setting is on, allows 900 s, at most 2 requests at once, and says "model not loaded on the Spark server" when the gateway lists models but the model answers 500/502/503 or not at all. While a large model is loaded retrieval falls back to word overlap with a note. Preflight on 3 Nov 15:00-15:15: every model, `large-deepseek` included, answered HTTP 500 (vLLM "Connect call failed"), so nothing was loaded and the table below is still to fill in.
+
+Preflight run 3 Nov (evening), `large-deepseek` (DeepSeek-V4-Flash, vLLM), one request each:
+
+| Check on `large-deepseek` | Result |
+|---|---|
+| plain answer | HTTP 200, 4.7 s. With only `enable_thinking: false` the model STILL reasons (`reasoning_content` filled, 400 of 400 tokens spent on it, no answer). Adding `thinking: false` to `chat_template_kwargs` stops it ("Hi there!", 4 tokens). The client now sends both keys. |
+| `response_format` json_object | pass, 4.2 s (`{"ok": true}`) |
+| `response_format` json_schema (guided decoding) | pass, 5.9 s (schema-conforming object) |
+| image input | pass, 9.4 s (described a 1x1 pink PNG correctly). `IMAGE_MODELS` not changed. |
+| recheck 4 Nov, after the reload without speculative decoding | plain 0.6 s; json_object pass 4.2 s; strict json_schema with an enum array and `additionalProperties: false` pass 4.9 s (only enum values, no extra keys). Structured output did not hang, which supports the owner's diagnosis that speculative decoding caused the 3 Nov hang. |
+
+
 ## Decisions (orchestrator, 31 Oct)
 
 1. **Home is `tir-ai`, not MCP.** The app must work offline for students without other AI apps, and the assistant already turns model output into validated, undoable `Action`s. An MCP server (`tir mcp`) comes last, as a thin wrapper over the same edit surface, so Claude Desktop / Claude Code can drive Tír too.
@@ -23,6 +64,7 @@ Status: planned 31 Oct 2026, not started. Builds after the Advanced phases and t
 - Tests: synthetic sketches with known geometry give paths within a tolerance; determinism; nothing leaves the machine.
 
 ### AI-2: retrieval upgrade (the RAG part)
+**Status (2 Nov, overnight):** text retrieval on Spark is built. `retrieve.rs` embeds Scenes and Recipes (the `tir corpus` examples) with `embed` (`query: ` / `passage: ` prefixes), reranks the best 8 with `rerank`, and keeps a hash-keyed index file in `cache/` that refills itself when the library changes (`tir ai-index` does it on demand and drops stale entries). Word overlap stays as the path when no provider is configured or the embedder fails. The fixed eval is `docs/ai/retrieval-eval.json` (32 query → Scene pairs), run live with `tir ai-eval`: hit@3 100% for embed and embed + rerank against 81% for word overlap (hit@1 88% / 91% against 62%). Not done: node help in the index, image embeddings, terrain signatures.
 - Text embeddings (local Ollama embedding model) over Scenes, Recipes, the cookbook, node help and `tir corpus` examples, replacing word overlap in `retrieve.rs`. Kept as a cached index file that is rebuilt when the library changes.
 - Image embeddings of every Scene's thumbnail and heightmap, so a reference photo retrieves similar Scenes directly.
 - Terrain signatures per Scene, all deterministic and cheap: slope histogram, hypsometric curve, drainage density, relief, roughness by scale.

@@ -1,10 +1,10 @@
-format = 1
+format = 2
 name = "Crater Field"
 units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "An airless cratered plain like the Moon: overlapping impact craters of many sizes with raised rims and ejecta, grey dust, no water and no vegetation."
+description = "An airless cratered plain like the Moon: craters of every size from a few tens of metres to kilometres, many small and few big, young ones overprinting old ones softened by billions of years of creeping dust, with no water and no vegetation."
 grade = "scene"
 
 [extent]
@@ -20,5 +20,6 @@ yaw = 25.0
 pitch = 24.0
 distance = 0.85
 sun_altitude = 16.0
-sun_azimuth = 280.0
+sun_bearing = 170.0
 haze = 0.3
+airless = true

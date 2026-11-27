@@ -330,6 +330,7 @@ pub fn export(
         let albedo = tex("colour", &l.albedo);
         let normal = tex("normal", &l.normal);
         let roughness = tex("roughness", &l.roughness);
+        let height = tex("height", &l.height);
         let fallback = match albedo {
             Some(_) => fallback(l, dir),
             None => NO_ALBEDO,
@@ -346,6 +347,8 @@ pub fn export(
             sharpness: l.sharpness,
             fallback: fallback.map(linear_to_srgb),
             triplanar: l.triplanar(),
+            height,
+            roughness_channel: l.roughness_channel,
         });
     }
     Ok((

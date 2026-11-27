@@ -12,4 +12,6 @@ Mac pass scope: Path Wander, the review follow-ups, Windows readiness (home fold
 
 **Why:** the owner's main dev machine is becoming the Windows PC. Mac-only steps (notarisation, Metal/M5 GPU parity) stay on the Mac.
 
+PC layout (arrived 2 Nov 2026): clone at `D:\AIprojects\Tir`. UE 5.8.4 is at `D:\Program Files\Epic Games\UE_5.8`, not the `C:\` default the docs assume (an older UE_5.5 sits on `C:\`). PowerShell 7 is the Store/MSIX build, so call it as `pwsh` or `%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe`, never `C:\Program Files\PowerShell\7`.
+
 **How to apply:** write PC-side notes for a Windows-only environment (PowerShell, `%USERPROFILE%`, UE 5.8 Windows paths), not Mac commands. See [[tir-unreal-bridge]], [[tir-agent-safety]].

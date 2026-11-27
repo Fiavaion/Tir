@@ -2,20 +2,20 @@ title = "Caldera: when a volcano collapses"
 
 [[steps]]
 kind = "modify"
-prompt = "A bigger eruption empties a bigger chamber, so the collapse is wider. Make the Caldera radius 2000 m or more."
+prompt = "A bigger eruption empties a bigger chamber, so the collapse is wider. Make the Caldera radius 3000 m or more."
 hints = [
     "Caldera radius is the Radius on the Crater node.",
 ]
 
 [steps.check]
-node = 2
+node = 7
 param = "radius"
-min = 2000.0
+min = 3000.0
 
 [steps.solution]
-node = 2
+node = 7
 param = "radius"
-value = 2100.0
+value = 3100.0
 
 [[steps]]
 kind = "modify"
@@ -25,12 +25,12 @@ hints = [
 ]
 
 [steps.check]
-node = 4
+node = 8
 param = "height"
 min = 450.0
 
 [steps.solution]
-node = 4
+node = 8
 param = "height"
 value = 480.0
 
@@ -47,6 +47,6 @@ explain = "The Crater node is the collapse. Without it the volcano keeps its pea
 
 [steps.action]
 op = "set_bypass"
-node = 2
+node = 7
 old = false
 new = true

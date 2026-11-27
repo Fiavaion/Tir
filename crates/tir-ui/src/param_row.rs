@@ -1,7 +1,9 @@
 //! The control for one node setting, drawn from its schema: a slider with its value and unit
 //! (click the value to type an exact number such as "1.5 km"; Shift drags finely), an on/off
-//! switch, side-by-side buttons for up to four choices, or a drop-down for more. It knows
-//! nothing about the app, so the node panel's rows and a node on the canvas can both draw it.
+//! switch, side-by-side buttons for up to four choices, a drop-down for more, a text box that
+//! commits on Enter, or a file path with Browse. It knows nothing about the app, so the details
+//! panel's rows and a node on the canvas can both draw it; a Browse click is handed back with
+//! [`browse_requested`] for the caller to open the chooser off the UI thread.
 
 use egui::{Id, Ui, WidgetInfo, WidgetType};
 use tir_core::{ParamKind, ParamSchema, ParamValue, Unit};
@@ -89,70 +91,83 @@ fn control(
     let name = ps.label.as_str();
     match (&ps.kind, v) {
         (ParamKind::Float { min, max, log, .. }, ParamValue::Float(f)) => {
-            let log = *log && *min > 0.0;
+            // The slider spans the useful range; a typed value may go to the hard limits.
+            let (lo, hi) = ps.slider_range().unwrap_or((*min, *max));
+            let log = *log && lo > 0.0;
             let slider_w = (width - VALUE_WIDTH - ui.spacing().item_spacing.x).max(40.0);
             let old = *f;
             ui.spacing_mut().slider_width = slider_w;
             let s = ui.add_enabled(
                 enabled,
-                egui::Slider::new(f, *min..=*max)
+                egui::Slider::new(f, lo..=hi)
                     .show_value(false)
-                    .clamping(egui::SliderClamping::Always)
+                    .clamping(egui::SliderClamping::Edits)
                     .logarithmic(log),
             );
             s.widget_info(|| WidgetInfo::slider(enabled, *f as f64, name));
             let mut changed = s.changed();
-            if let Some(t) = fine_drag(ui, id, &s, to_t(old, *min, *max, log)) {
-                *f = from_t(t, *min, *max, log);
+            if let Some(t) = fine_drag(ui, id, &s, to_t(old, lo, hi, log)) {
+                *f = from_t(t, lo, hi, log);
                 changed = *f != old;
             }
             let span = max - min;
             let speed = if log {
-                (f.abs().max(*min) * 0.01) as f64
+                (f.abs().max(lo) * 0.01) as f64
             } else {
-                (span / 400.0) as f64
+                ((hi - lo) / 400.0) as f64
             };
             let unit = ps.unit;
-            let d = ui.add_enabled(
-                enabled,
-                egui::DragValue::new(f)
-                    .range(*min..=*max)
-                    .speed(speed)
-                    .max_decimals(decimals(span, unit))
-                    .suffix(unit.suffix())
-                    .custom_parser(move |t| parse_with_unit(t, unit))
-                    .update_while_editing(false),
-            );
+            let mut dv = egui::DragValue::new(f)
+                .range(*min..=*max)
+                // A value already outside the range (a narrowed slider) is left until edited.
+                .clamp_existing_to_range(false)
+                .speed(speed)
+                .max_decimals(decimals(span, unit))
+                .custom_parser(typed_value(ui.ctx().clone(), id, unit))
+                .update_while_editing(false);
+            // Long ages are written short with their own unit, so they fit the box; every
+            // other value is the number and its unit. (A suffix adds to the last one given.)
+            dv = match unit {
+                Unit::Years => dv.custom_formatter(|v, _| years_text(v)),
+                _ => dv.suffix(unit.suffix()),
+            };
+            let d = drag_value(ui, enabled, dv);
             d.widget_info(|| value_info(enabled, *f as f64, name));
             changed |= d.changed();
             *f = f.clamp(*min, *max);
             (changed, ended(changed, &[&s, &d]))
         }
         (ParamKind::Int { min, max, .. }, ParamValue::Int(i)) => {
+            let (lo, hi) = ps
+                .slider_range()
+                .map_or((*min, *max), |(a, b)| (a.round() as i32, b.round() as i32));
             let slider_w = (width - VALUE_WIDTH - ui.spacing().item_spacing.x).max(40.0);
             let old = *i;
             ui.spacing_mut().slider_width = slider_w;
             let s = ui.add_enabled(
                 enabled,
-                egui::Slider::new(i, *min..=*max)
+                egui::Slider::new(i, lo..=hi)
                     .show_value(false)
-                    .clamping(egui::SliderClamping::Always),
+                    .clamping(egui::SliderClamping::Edits),
             );
             s.widget_info(|| WidgetInfo::slider(enabled, *i as f64, name));
             let mut changed = s.changed();
-            let span = (*max - *min) as f32;
-            if let Some(t) = fine_drag(ui, id, &s, (old - *min) as f32 / span.max(1.0)) {
-                *i = *min + (t * span).round() as i32;
+            let span = (hi - lo) as f32;
+            if let Some(t) = fine_drag(ui, id, &s, (old - lo) as f32 / span.max(1.0)) {
+                *i = lo + (t * span).round() as i32;
                 changed = *i != old;
             }
             let unit = ps.unit;
-            let d = ui.add_enabled(
+            let d = drag_value(
+                ui,
                 enabled,
                 egui::DragValue::new(i)
                     .range(*min..=*max)
-                    .speed(((*max - *min) as f64 / 400.0).max(0.05))
+                    // A value already outside the range (a narrowed slider) is left until edited.
+                    .clamp_existing_to_range(false)
+                    .speed(((hi - lo) as f64 / 400.0).max(0.05))
                     .suffix(unit.suffix())
-                    .custom_parser(move |t| parse_with_unit(t, unit))
+                    .custom_parser(typed_value(ui.ctx().clone(), id, unit))
                     .update_while_editing(false),
             );
             d.widget_info(|| value_info(enabled, *i as f64, name));
@@ -168,7 +183,7 @@ fn control(
                 .add_enabled(enabled, egui::Button::new("New seed"))
                 .on_hover_text("Another random pattern with the same character");
             if b.clicked() {
-                *i = (*i).wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
+                *i = tir_core::next_seed(*i);
                 changed = true;
             }
             (changed, ended(changed, &[&d]))
@@ -182,29 +197,33 @@ fn control(
             (changed, changed)
         }
         (ParamKind::Text { .. }, ParamValue::Text(t)) => {
-            let file = ps.name == "path";
-            let w = if file { width - 32.0 } else { width };
-            let r = ui.add_enabled(
-                enabled,
-                egui::TextEdit::singleline(t).desired_width(w.max(40.0)),
-            );
-            r.widget_info(|| WidgetInfo::text_edit(enabled, "", t.as_str(), name));
-            let mut changed = r.changed();
-            // Typing is one step, finished when the text box is left.
-            let mut ended = r.lost_focus();
-            if file
-                && crate::panels::small_button(ui, enabled, "…", "Choose a file")
-                    .on_hover_text("Choose a file")
-                    .clicked()
-                && let Some(f) = rfd::FileDialog::new()
-                    .add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff"])
-                    .pick_file()
-            {
-                *t = f.display().to_string();
-                changed = true;
-                ended = true;
+            let changed = text_box(ui, id, enabled, t, name, width);
+            (changed, changed)
+        }
+        (ParamKind::File { extensions, .. }, ParamValue::Text(t)) => {
+            let browse_w = 72.0 + ui.spacing().item_spacing.x;
+            let changed = text_box(ui, id, enabled, t, name, width - browse_w);
+            let what = if extensions.is_empty() {
+                "a file".to_string()
+            } else {
+                let list: Vec<String> = extensions.iter().map(|e| e.to_uppercase()).collect();
+                format!("a {} file", list.join(" or "))
+            };
+            let b = ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new("Browse…").min_size(egui::vec2(72.0, 24.0)),
+                )
+                .on_hover_text(format!(
+                    "Choose {what}; one from outside the project is copied into it"
+                ));
+            b.widget_info(|| {
+                WidgetInfo::labeled(WidgetType::Button, enabled, format!("Browse for {name}"))
+            });
+            if b.clicked() {
+                ui.data_mut(|d| d.insert_temp(id.with("browse"), true));
             }
-            (changed, ended)
+            (changed, changed)
         }
         (ParamKind::Strokes, v @ ParamValue::Strokes(_)) => {
             let empty = v.strokes().is_none_or(|l| l.is_empty());
@@ -220,8 +239,81 @@ fn control(
             let changed = clear(ui, enabled && !empty, "Delete every path", v, ps);
             (changed, changed)
         }
-        _ => (false, false),
+        (ParamKind::Shapes, v @ ParamValue::Shapes(_)) => {
+            let empty = v.shapes().is_none_or(|l| l.is_empty());
+            ui.label(v.describe());
+            // Clearing every shape is one undo step.
+            let changed = clear(ui, enabled && !empty, "Delete every shape", v, ps);
+            (changed, changed)
+        }
+        (ParamKind::Sculpt, v @ ParamValue::Sculpt(_)) => {
+            let empty = v.sculpt().is_none_or(|l| l.is_empty());
+            ui.label(v.describe());
+            // Clearing every sculpt stroke is one undo step.
+            let changed = clear(
+                ui,
+                enabled && !empty,
+                "Take away every sculpt stroke",
+                v,
+                ps,
+            );
+            (changed, changed)
+        }
+        (_, v) => {
+            // A saved value of the wrong kind: say so instead of leaving a blank row.
+            ui.label(egui::RichText::new(format!("Unreadable value: {}", v.describe())).weak())
+                .on_hover_text("This saved value does not fit the setting; reset it to fix it.");
+            (false, false)
+        }
     }
+}
+
+/// The typed value next to a slider, exactly [`VALUE_WIDTH`] wide whatever it says, so the
+/// slider's share of the row (`width - VALUE_WIDTH`) is the whole of what is left and the row
+/// never grows past the width it was given.
+fn drag_value(ui: &mut Ui, enabled: bool, dv: egui::DragValue<'_>) -> egui::Response {
+    let size = egui::vec2(VALUE_WIDTH, ui.spacing().interact_size.y);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    // A child of its own, clipped to the box: a long number is cut, it does not widen the row.
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+    ));
+    child.set_clip_rect(rect.intersect(ui.clip_rect()));
+    child.add_enabled(enabled, dv)
+}
+
+/// Whether the Browse button of the file setting drawn with `id` was clicked. Asking clears it.
+pub(crate) fn browse_requested(ui: &Ui, id: Id) -> bool {
+    ui.data_mut(|d| d.remove_temp::<bool>(id.with("browse")))
+        .unwrap_or(false)
+}
+
+/// A one-line text box that edits a copy while it has focus and commits it on Enter or when it
+/// is left, so a half-typed value is never cooked; Esc puts the old text back. True when `t`
+/// changed.
+fn text_box(ui: &mut Ui, id: Id, enabled: bool, t: &mut String, name: &str, width: f32) -> bool {
+    let key = id.with("draft");
+    let mut draft = ui
+        .data(|d| d.get_temp::<String>(key))
+        .unwrap_or_else(|| t.clone());
+    let r = ui.add_enabled(
+        enabled,
+        egui::TextEdit::singleline(&mut draft)
+            .id(id.with("text"))
+            .desired_width(width.max(40.0)),
+    );
+    r.widget_info(|| WidgetInfo::text_edit(enabled, "", draft.as_str(), name));
+    if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(key, draft));
+        return false;
+    }
+    ui.data_mut(|d| d.remove_temp::<String>(key));
+    let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if r.lost_focus() && !cancelled && draft != *t {
+        *t = draft;
+        return true;
+    }
+    false
 }
 
 /// A slider or typed value's edit is finished when a drag on any of `parts` is let go, or when
@@ -262,6 +354,24 @@ fn decimals(span: f32, unit: Unit) -> usize {
     }
 }
 
+/// A time in years as the value box writes it: "850 yr", "25 kyr", "1.25 Myr". Four figures
+/// are kept, which is what fits the box; [`parse_with_reason`] reads every form back.
+pub(crate) fn years_text(v: f64) -> String {
+    let (x, unit) = match v.abs() {
+        a if a >= 1e6 => (v / 1e6, "Myr"),
+        a if a >= 1e4 => (v / 1e3, "kyr"),
+        _ => (v, "yr"),
+    };
+    let whole_digits = x.abs().max(1.0).log10().floor() as i32 + 1;
+    let decimals = (4 - whole_digits).clamp(0, 3) as usize;
+    let text = format!("{x:.decimals$}");
+    let text = match text.contains('.') {
+        true => text.trim_end_matches('0').trim_end_matches('.'),
+        false => text.as_str(),
+    };
+    format!("{text} {unit}")
+}
+
 /// Where `v` sits along a slider from `min` to `max` (0..1), on a log scale when `log`.
 fn to_t(v: f32, min: f32, max: f32, log: bool) -> f32 {
     if log {
@@ -280,30 +390,121 @@ fn from_t(t: f32, min: f32, max: f32, log: bool) -> f32 {
 }
 
 /// Read a typed value in the setting's unit: "1500", "1500 m", "1.5 km", "35°", "35 deg",
-/// "2000 years", "2 kyr", "50 %", and "50%" for a 0..1 strength (0.5). A comma before one or
-/// two digits is a decimal point ("1,5 km"); otherwise commas separate thousands ("1,500 m").
-/// `None` for anything else, so the value stays as it was.
-pub(crate) fn parse_with_unit(text: &str, unit: Unit) -> Option<f64> {
+/// "2000 years", "2 kyr", "50 %", and "50%" for a 0..1 strength (0.5); rates and times convert
+/// across their own units ("1000 mm/yr" for a setting in m/yr, "36 km/h" for m/s, "2 min" for
+/// seconds). A comma before one or two digits is a decimal point ("1,5 km"); otherwise commas
+/// separate thousands ("1,500 m"). Anything else is refused with the reason in words, and the
+/// value stays as it was.
+pub(crate) fn parse_with_reason(text: &str, unit: Unit) -> Result<f64, String> {
     let t = decimal_comma(&text.trim().to_lowercase().replace('_', ""));
     let split = t
         .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+')))
         .unwrap_or(t.len());
     let (number, rest) = t.split_at(split);
-    let number: f64 = number.trim().parse().ok()?;
-    let factor = match (unit, rest.trim()) {
-        (_, "") => 1.0,
-        (Unit::Metres, "m" | "metre" | "metres" | "meter" | "meters") => 1.0,
-        (Unit::Metres, "km") => 1000.0,
-        (Unit::Degrees, "°" | "deg" | "degree" | "degrees") => 1.0,
-        (Unit::Years, "y" | "yr" | "yrs" | "year" | "years") => 1.0,
-        (Unit::Years, "k" | "kyr" | "ka" | "thousand years") => 1000.0,
-        (Unit::Years, "myr" | "ma" | "million years") => 1e6,
-        (Unit::Percent, "%") => 1.0,
-        (Unit::Ratio, "%") => 0.01,
-        _ => return None,
+    let Ok(number) = number.trim().parse::<f64>() else {
+        return Err(format!("“{}” is not a number.", text.trim()));
+    };
+    let rest = rest.trim();
+    let Some(factor) = unit_factor(unit, rest) else {
+        let name = unit.suffix().trim();
+        return Err(format!(
+            "“{rest}” is not a unit this setting takes. {}",
+            if name.is_empty() {
+                "It is a plain number.".to_string()
+            } else {
+                format!("It is in {name}; you can type {}.", accepted_units(unit))
+            }
+        ));
     };
     let v = number * factor;
-    v.is_finite().then_some(v)
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(format!("“{}” is too large.", text.trim()))
+    }
+}
+
+/// What to multiply a number written with `word` by, to have it in `unit`.
+fn unit_factor(unit: Unit, word: &str) -> Option<f64> {
+    if word.is_empty() {
+        return Some(1.0);
+    }
+    // Rates read "<length>/<time>": spaces around the slash do not matter.
+    let compact: String = word.split_whitespace().collect();
+    let metres = |w: &str| match w {
+        "m" | "metre" | "metres" | "meter" | "meters" => Some(1.0),
+        "km" => Some(1000.0),
+        "cm" => Some(0.01),
+        "mm" => Some(0.001),
+        _ => None,
+    };
+    let seconds = |w: &str| match w {
+        "s" | "sec" | "secs" | "second" | "seconds" => Some(1.0),
+        "ms" => Some(0.001),
+        "min" | "mins" | "minute" | "minutes" => Some(60.0),
+        "h" | "hr" | "hrs" | "hour" | "hours" => Some(3600.0),
+        _ => None,
+    };
+    let years = |w: &str| match w {
+        "y" | "yr" | "yrs" | "year" | "years" | "a" => Some(1.0),
+        _ => None,
+    };
+    let rate = |per: &dyn Fn(&str) -> Option<f64>| {
+        let (len, time) = compact.split_once('/')?;
+        Some(metres(len)? / per(time)?)
+    };
+    match unit {
+        Unit::Metres => metres(word),
+        Unit::Degrees => matches!(word, "°" | "deg" | "degree" | "degrees").then_some(1.0),
+        Unit::Years => match word {
+            "k" | "kyr" | "ka" | "thousand years" => Some(1000.0),
+            "myr" | "ma" | "million years" => Some(1e6),
+            "y" | "yr" | "yrs" | "year" | "years" => Some(1.0),
+            _ => None,
+        },
+        Unit::Percent => (word == "%").then_some(1.0),
+        Unit::Ratio => (word == "%").then_some(0.01),
+        Unit::MetresPerYear => rate(&years),
+        Unit::MillimetresPerYear => rate(&years).map(|m| m * 1000.0),
+        Unit::MetresPerSecond => rate(&seconds),
+        Unit::Seconds => seconds(word),
+        Unit::None | Unit::Count => None,
+    }
+}
+
+/// The units a setting in `unit` takes, for the message that refuses another.
+fn accepted_units(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Metres => "m, km, cm or mm",
+        Unit::Degrees => "° or deg",
+        Unit::Years => "yr, kyr or Myr",
+        Unit::Percent | Unit::Ratio => "%",
+        Unit::MetresPerYear | Unit::MillimetresPerYear => "mm/yr, cm/yr or m/yr",
+        Unit::MetresPerSecond => "m/s, cm/s, mm/s or km/h",
+        Unit::Seconds => "s, ms, min or h",
+        Unit::None | Unit::Count => "",
+    }
+}
+
+/// The parser for a typed value: the number in `unit`, or `None` with the reason kept for
+/// [`refusal`] (and forgotten again by the next value that is accepted).
+fn typed_value(ctx: egui::Context, id: Id, unit: Unit) -> impl Fn(&str) -> Option<f64> {
+    move |text| match parse_with_reason(text, unit) {
+        Ok(v) => {
+            ctx.data_mut(|d| d.remove_temp::<String>(id.with("refused")));
+            Some(v)
+        }
+        Err(why) => {
+            ctx.data_mut(|d| d.insert_temp(id.with("refused"), why));
+            None
+        }
+    }
+}
+
+/// Why the last value typed into the control drawn with `id` was refused, until a value is
+/// accepted.
+pub(crate) fn refusal(ui: &Ui, id: Id) -> Option<String> {
+    ui.data(|d| d.get_temp::<String>(id.with("refused")))
 }
 
 /// `t` with its commas read: a single comma followed by one or two digits, with no dot in the
@@ -418,6 +619,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_ages_are_written_short_and_read_back() {
+        for (v, text) in [
+            (850.0, "850 yr"),
+            (9999.0, "9999 yr"),
+            (25_000.0, "25 kyr"),
+            (25_500.0, "25.5 kyr"),
+            (1_000_000.0, "1 Myr"),
+            (1_250_000.0, "1.25 Myr"),
+            (10_000_000.0, "10 Myr"),
+            (0.0, "0 yr"),
+        ] {
+            assert_eq!(years_text(v), text);
+            assert_eq!(parse_with_unit(text, Unit::Years), Some(v), "{text}");
+        }
+        // Any other age keeps four figures and never grows past the box.
+        for v in [1_234_567.0, 123_456.0, 98_765_432.0, 12_345.0] {
+            let text = years_text(v);
+            assert!(text.len() <= 9, "{text}");
+            let back = parse_with_unit(&text, Unit::Years).unwrap();
+            assert!((back - v).abs() / v < 0.0006, "{text}");
+        }
+    }
+
+    #[test]
     fn typed_values_read_their_units() {
         assert_eq!(parse_with_unit("1500", Unit::Metres), Some(1500.0));
         assert_eq!(parse_with_unit(" 1500 m ", Unit::Metres), Some(1500.0));
@@ -455,6 +680,93 @@ mod tests {
         assert_eq!(parse_with_unit("5 %", Unit::Ratio), Some(0.05));
         // A setting already in percent keeps the number.
         assert_eq!(parse_with_unit("50%", Unit::Percent), Some(50.0));
+    }
+
+    fn parse_with_unit(text: &str, unit: Unit) -> Option<f64> {
+        parse_with_reason(text, unit).ok()
+    }
+
+    fn close(a: Option<f64>, b: f64) -> bool {
+        a.is_some_and(|a| (a - b).abs() <= 1e-9 * b.abs().max(1.0))
+    }
+
+    #[test]
+    fn metres_take_length_units() {
+        assert!(close(parse_with_unit("250 cm", Unit::Metres), 2.5));
+        assert!(close(parse_with_unit("1500 mm", Unit::Metres), 1.5));
+        assert!(close(parse_with_unit("2 km", Unit::Metres), 2000.0));
+    }
+
+    #[test]
+    fn a_rise_rate_takes_length_per_year() {
+        let u = Unit::MetresPerYear;
+        assert!(close(parse_with_unit("2 m/yr", u), 2.0));
+        assert!(close(parse_with_unit("1000 mm/yr", u), 1.0));
+        assert!(close(parse_with_unit("50 cm / year", u), 0.5));
+        assert!(close(parse_with_unit("3 m/y", u), 3.0));
+        assert!(close(parse_with_unit("0.5", u), 0.5));
+    }
+
+    #[test]
+    fn rain_takes_length_per_year() {
+        let u = Unit::MillimetresPerYear;
+        assert!(close(parse_with_unit("1000 mm/yr", u), 1000.0));
+        assert!(close(parse_with_unit("2 m/yr", u), 2000.0));
+        assert!(close(parse_with_unit("30 cm/yr", u), 300.0));
+    }
+
+    #[test]
+    fn a_speed_takes_length_per_time() {
+        let u = Unit::MetresPerSecond;
+        assert!(close(parse_with_unit("3 m/s", u), 3.0));
+        assert!(close(parse_with_unit("36 km/h", u), 10.0));
+        assert!(close(parse_with_unit("50 cm/s", u), 0.5));
+        assert!(close(parse_with_unit("120 m/min", u), 2.0));
+    }
+
+    #[test]
+    fn a_duration_takes_time_units() {
+        let u = Unit::Seconds;
+        assert!(close(parse_with_unit("40 s", u), 40.0));
+        assert!(close(parse_with_unit("40 sec", u), 40.0));
+        assert!(close(parse_with_unit("500 ms", u), 0.5));
+        assert!(close(parse_with_unit("2 min", u), 120.0));
+        assert!(close(parse_with_unit("1.5 h", u), 5400.0));
+    }
+
+    #[test]
+    fn degrees_and_years_keep_their_units() {
+        assert!(close(parse_with_unit("35°", Unit::Degrees), 35.0));
+        assert!(close(parse_with_unit("1.5 kyr", Unit::Years), 1500.0));
+        assert!(close(parse_with_unit("2 Myr", Unit::Years), 2e6));
+    }
+
+    #[test]
+    fn a_unit_of_the_wrong_kind_is_refused_with_a_reason() {
+        for (text, unit) in [
+            ("3 m/s", Unit::MetresPerYear),
+            ("3 km", Unit::MetresPerYear),
+            ("1000 mm/yr", Unit::MetresPerSecond),
+            ("40 m", Unit::Seconds),
+            ("40 s", Unit::Metres),
+            ("2 s", Unit::Degrees),
+            ("35°", Unit::MillimetresPerYear),
+            ("5 yr", Unit::Seconds),
+            ("3 m/s", Unit::Count),
+            ("3 m", Unit::None),
+            ("2 m/foo", Unit::MetresPerYear),
+        ] {
+            assert_eq!(parse_with_unit(text, unit), None, "{text} for {unit:?}");
+            let why = parse_with_reason(text, unit).unwrap_err();
+            assert!(why.contains("is not a unit this setting takes"), "{why}");
+        }
+        let why = parse_with_reason("3 m/s", Unit::MetresPerYear).unwrap_err();
+        assert!(why.contains("It is in m/yr"), "{why}");
+        assert!(
+            parse_with_reason("tall", Unit::Metres)
+                .unwrap_err()
+                .contains("not a number")
+        );
     }
 
     /// One headless frame of `param_control` for `ps` editing `v`, Shift held when `shift`.
@@ -657,5 +969,160 @@ mod tests {
                 >= 2,
             "slider and value: {names:?}"
         );
+    }
+
+    #[test]
+    fn a_typed_value_beyond_the_slider_span_is_kept() {
+        // The slider spans 0..100; 500 was typed (the hard range goes to 1000).
+        let ps = ParamSchema::float("h", "Height", "", Unit::Metres, 0.0, 1000.0, 50.0)
+            .slider(0.0, 100.0);
+        let mut v = ParamValue::Float(500.0);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            let (changed, _, _) = drag_frame(&ctx, &ps, &mut v, vec![], false);
+            assert!(!changed);
+        }
+        assert_eq!(
+            v,
+            ParamValue::Float(500.0),
+            "drawing the slider does not pull it in"
+        );
+    }
+
+    /// A row never uses more than the width it is given, whatever the setting is, so no
+    /// panel needs a sideways scrollbar and none is stretched by its content.
+    #[test]
+    fn a_row_never_uses_more_than_the_width_it_is_given() {
+        use tir_core::Unit;
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let cases: Vec<(ParamKind, ParamValue, Unit)> = vec![
+            (
+                ParamKind::Float {
+                    min: 0.0,
+                    max: 100_000.0,
+                    default: 1500.0,
+                    log: false,
+                },
+                ParamValue::Float(87_654.3),
+                Unit::MetresPerYear,
+            ),
+            (
+                ParamKind::Float {
+                    min: -9_999.0,
+                    max: 9_999.0,
+                    default: 0.0,
+                    log: true,
+                },
+                ParamValue::Float(-1234.5678),
+                Unit::MillimetresPerYear,
+            ),
+            (
+                ParamKind::Float {
+                    min: 0.0,
+                    max: 360.0,
+                    default: 90.0,
+                    log: false,
+                },
+                ParamValue::Float(359.99),
+                Unit::Degrees,
+            ),
+            (
+                ParamKind::Int {
+                    min: -1_000_000,
+                    max: 1_000_000,
+                    default: 0,
+                },
+                ParamValue::Int(-999_999),
+                Unit::None,
+            ),
+            (
+                ParamKind::Seed { default: 1 },
+                ParamValue::Int(2_000_000_000),
+                Unit::None,
+            ),
+            (
+                ParamKind::Bool { default: true },
+                ParamValue::Bool(true),
+                Unit::None,
+            ),
+            (
+                ParamKind::Enum {
+                    options: strs(&["Soft", "Hard", "Both"]),
+                    default: 0,
+                },
+                ParamValue::Enum("Soft".into()),
+                Unit::None,
+            ),
+            (
+                ParamKind::Enum {
+                    options: strs(&[
+                        "One",
+                        "Two",
+                        "Three",
+                        "Four",
+                        "Five",
+                        "A rather long choice",
+                    ]),
+                    default: 5,
+                },
+                ParamValue::Enum("A rather long choice".into()),
+                Unit::None,
+            ),
+            (
+                ParamKind::Text {
+                    default: String::new(),
+                },
+                ParamValue::Text("a long note ".repeat(20)),
+                Unit::None,
+            ),
+            (
+                ParamKind::File {
+                    default: String::new(),
+                    extensions: strs(&["png", "tif"]),
+                },
+                ParamValue::Text("textures/some/long/folder/name/of/a/file.png".into()),
+                Unit::None,
+            ),
+        ];
+        let ctx = egui::Context::default();
+        for (kind, mut v, unit) in cases {
+            let ps = ParamSchema {
+                name: "x".into(),
+                label: "X".into(),
+                help: String::new(),
+                unit,
+                kind,
+                display_only: false,
+                key: false,
+                advanced: false,
+                group: None,
+                slider: None,
+                when: None,
+            };
+            for width in [260.0f32, 300.0, 380.0, 520.0] {
+                let mut used = 0.0;
+                for _ in 0..3 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 600.0),
+                        )),
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        let r = ui.horizontal(|ui| {
+                            param_control(ui, Id::new("row"), &ps, &mut v, true, width);
+                        });
+                        used = r.response.rect.width();
+                    });
+                    out.textures_delta.clear();
+                }
+                assert!(
+                    used <= width + 0.5,
+                    "{:?} at {width}: the row used {used}",
+                    ps.kind
+                );
+            }
+        }
     }
 }

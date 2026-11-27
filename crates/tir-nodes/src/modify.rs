@@ -2,6 +2,7 @@
 
 use crate::shapes::node;
 use crate::util::*;
+use rayon::prelude::*;
 use tir_core::{
     CookCtx, CookError, DataKind, Field, NodeImpl, NodeSchema, ParamSchema, Params, PinSchema,
     Registry, Unit, Value,
@@ -13,6 +14,7 @@ pub fn register(r: &mut Registry) {
     r.register(Clamp);
     r.register(Blur);
     r.register(Sharpen);
+    r.register(CrestSharpen);
     r.register(ErodeByMin);
     r.register(Transform);
     r.register(NormalizeToMetres);
@@ -21,7 +23,7 @@ pub fn register(r: &mut Registry) {
 
 node!(
     Remap,
-    NodeSchema::new("remap", "Remap", "Shape", "Reshapes the height profile: raise the floor, lift the peaks, or bend the curve between them.")
+    NodeSchema::new("remap", "Remap", "Modify", "Reshapes the height profile: raise the floor, lift the peaks, or bend the curve between them.")
         .beginner()
         .synonyms(&["curve", "levels", "gamma", "contrast", "stretch", "adjust"])
         .input(PinSchema::new("height", DataKind::Height))
@@ -49,7 +51,7 @@ node!(
     NodeSchema::new(
         "terrace",
         "Terrace",
-        "Shape",
+        "Modify",
         "Cuts the slopes into flat steps, like rice terraces or layered rock."
     )
     .beginner()
@@ -122,7 +124,7 @@ node!(
     NodeSchema::new(
         "clamp",
         "Clamp",
-        "Shape",
+        "Modify",
         "Cuts off anything below or above two heights, flattening it. Good for sea level."
     )
     .synonyms(&[
@@ -173,7 +175,7 @@ node!(
     NodeSchema::new(
         "blur",
         "Blur",
-        "Shape",
+        "Modify",
         "Softens the terrain, smoothing away small bumps."
     )
     .synonyms(&["smooth", "soften", "gaussian", "round"])
@@ -206,7 +208,7 @@ node!(
     NodeSchema::new(
         "sharpen",
         "Sharpen",
-        "Shape",
+        "Modify",
         "Exaggerates small details by subtracting a blurred copy."
     )
     .synonyms(&["detail", "enhance", "crisp", "unsharp"])
@@ -248,12 +250,239 @@ node!(
     }
 );
 
+/// How far below its own height Crest Sharpen cuts a point near a rounded crest, in metres
+/// (zero or negative), at amount 1. `s` is the slope and `k` the curvature (1/m, positive when
+/// convex) across the crest, `w` the crest width. Near a rounded top the ground lies `x = s / k`
+/// from the crest line. The cut `−m·x·(1 − x/w)²` with `m = k·w/2` meets the crest line with a
+/// slope of `m`, so the top becomes an edge, and fades out with zero slope at `x = w`, so the
+/// flank below has no step. The crest line itself, straight flanks and hollows are left alone:
+/// summits keep their height and nothing rises.
+///
+/// Within `round` metres of the crest line the cut is eased in (by `1 − exp(−(x/round)²)`), so
+/// the edge is as wide as the grid can hold. Cut right up to the line, the crest was a blade
+/// one cell wide, which broke into teeth wherever it ran across the grid.
+fn crest_cut(s: f32, k: f32, w: f32, round: f32) -> f32 {
+    if k <= 0.0 {
+        return 0.0;
+    }
+    let x = s / k;
+    if x >= w {
+        return 0.0;
+    }
+    let u = 1.0 - x / w;
+    let edge = if round > 0.0 {
+        1.0 - (-(x / round).powi(2)).exp()
+    } else {
+        1.0
+    };
+    -0.5 * k * w * x * edge * u * u
+}
+
+/// Crest Sharpen rounds its edges over this many cells either side of the crest line.
+const CREST_ROUND_CELLS: f32 = 2.5;
+
+/// The cuts `raw` (zero or negative; with whether each is a real cut, and how steeply it may
+/// rise above its neighbours, in metres per metre) made into one surface with no step in it.
+/// Every cell takes the lowest of what its neighbours have plus its rise times the distance
+/// (`cell` metres, √2 `cell` on a diagonal), and never more than its own cut if that is real,
+/// or zero if not: so the cut fades out beyond the edge, and no cut stands above deeper cuts
+/// beside it by more than its rise allows. Chamfer sweeps, forward and back, repeated until
+/// nothing changes (two suffice where the rise is the same everywhere): deterministic.
+fn lipschitz_fade(w: u32, h: u32, raw: &[(f32, bool, f32)], cell: f32) -> Vec<f32> {
+    let (w, h) = (w as usize, h as usize);
+    let mut e: Vec<f32> = raw
+        .iter()
+        .map(|&(c, real, _)| if real { c.min(0.0) } else { 0.0 })
+        .collect();
+    let back = [
+        (-1i64, 0i64, 1.0f32),
+        (-1, -1, std::f32::consts::SQRT_2),
+        (0, -1, 1.0),
+        (1, -1, std::f32::consts::SQRT_2),
+    ];
+    // Each round settles every chain of differing rises one turn further; a few always do.
+    for _round in 0..8 {
+        let mut changed = false;
+        for pass in 0..2 {
+            for k in 0..w * h {
+                let i = if pass == 0 { k } else { w * h - 1 - k };
+                let step = raw[i].2 * cell;
+                let (x, y) = ((i % w) as i64, (i / w) as i64);
+                let mut v = e[i];
+                for &(dx, dy, c) in &back {
+                    let (dx, dy) = if pass == 0 { (dx, dy) } else { (-dx, -dy) };
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                        v = v.min(e[ny as usize * w + nx as usize] + c * step);
+                    }
+                }
+                let v = v.min(0.0);
+                if v < e[i] {
+                    e[i] = v;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    e
+}
+
+node!(
+    CrestSharpen,
+    NodeSchema::new(
+        "crest_sharpen",
+        "Crest Sharpen",
+        "Modify",
+        "Turns rounded ridge tops into sharp crests and knife-edge ridges by cutting back their shoulders; summits and valley floors keep their height."
+    )
+    .synonyms(&[
+        "arete",
+        "sharpen ridges",
+        "knife edge",
+        "crest",
+        "ridge line",
+        "horn",
+        "jagged",
+        "peaks"
+    ])
+    .input(PinSchema::new("height", DataKind::Height))
+    .effect_mask()
+    .output(PinSchema::new("height", DataKind::Height))
+    .param(
+        ParamSchema::float(
+            "width",
+            "Crest width",
+            "How wide the rounded ridge tops are that get sharpened. Wider reaches further down the flanks.",
+            Unit::Metres,
+            10.0,
+            2000.0,
+            150.0
+        )
+        .key()
+        .log()
+    )
+    .param(
+        ParamSchema::float(
+            "amount",
+            "Amount",
+            "How sharp the crests become: 1 cuts a rounded top to a straight-sided edge, 2 cuts the shoulders back further (0 leaves the land as it is).",
+            Unit::Ratio,
+            0.0,
+            2.0,
+            1.0
+        )
+        .key()
+    )
+    .reach(2000.0),
+    |ctx, inputs, p| {
+        let src = input_field(inputs, 0, "height")?;
+        let amount = p_f32(p, "amount").clamp(0.0, 2.0);
+        let r = (p_f32(p, "width") * ctx.px_per_metre()).round() as i64;
+        if amount <= 0.0 || r < 1 {
+            return Ok(vec![Value::Height(src.clone())]);
+        }
+        // Slope and curvature from a copy smoothed to a quarter of the width, so the crest's
+        // shape is measured and not the small bumps on it; the cut goes onto the full detail.
+        let width = p_f32(p, "width");
+        let b = gaussian_blur(src, r as f32 / 4.0);
+        let d = ctx.metres_per_px().max(1e-3);
+        let (w, h) = (b.w as i64, b.h as i64);
+        let at = |x: i64, y: i64| b.get(x.clamp(0, w - 1) as u32, y.clamp(0, h - 1) as u32);
+        let grad_x = Field::from_fn(b.w, b.h, b.extent, |x, y| {
+            let (x, y) = (x as i64, y as i64);
+            (at(x + 1, y) - at(x - 1, y)) / (2.0 * d)
+        });
+        let grad_y = Field::from_fn(b.w, b.h, b.extent, |x, y| {
+            let (x, y) = (x as i64, y as i64);
+            (at(x, y + 1) - at(x, y - 1)) / (2.0 * d)
+        });
+        // The cut, whether each cell lies on a rounded top within reach of its crest, and how
+        // steeply its cut may rise above its neighbours' (see below). Where the rounded top
+        // gives way to a straight flank the curvature, and with it the cut, stops within a
+        // cell or two, which left a groove beside every crest. Beyond the deepest part of the
+        // cut it fades out instead, rising at most `FADE` metres per metre.
+        const FADE: f32 = 0.15;
+        let raw: Vec<(f32, bool, f32)> = (0..(b.w * b.h) as usize)
+            .into_par_iter()
+            .map(|i| {
+            let (x, y) = ((i % b.w as usize) as u32, (i / b.w as usize) as u32);
+            // Pixel centres, as `Field::sample` takes them.
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (x, y) = (x as i64, y as i64);
+            let c = at(x, y);
+            let gx = grad_x.get(x as u32, y as u32);
+            let gy = grad_y.get(x as u32, y as u32);
+            let hxx = (at(x + 1, y) - 2.0 * c + at(x - 1, y)) / (d * d);
+            let hyy = (at(x, y + 1) - 2.0 * c + at(x, y - 1)) / (d * d);
+            let hxy = (at(x + 1, y + 1) - at(x + 1, y - 1) - at(x - 1, y + 1)
+                + at(x - 1, y - 1))
+                / (4.0 * d * d);
+            // The most convex principal curvature and the direction across the crest.
+            let (m, r) = (0.5 * (hxx + hyy), (0.25 * (hxx - hyy).powi(2) + hxy * hxy).sqrt());
+            let k1 = m - r;
+            let (ex, ey) = if hxy.abs() > 1e-12 {
+                (hxy, k1 - hxx)
+            } else if hxx <= hyy {
+                (1.0, 0.0)
+            } else {
+                (0.0, 1.0)
+            };
+            let n = (ex * ex + ey * ey).sqrt().max(1e-12);
+            let (ex, ey) = (ex / n, ey / n);
+            let signed = gx * ex + gy * ey;
+            let across = signed.abs();
+            let cut = crest_cut(across, -k1, width, CREST_ROUND_CELLS * d);
+            // How steeply a held cut may rise above its neighbours: as steeply as the edge's
+            // own cut does (`crest_cut` rises at most about 1.45 `m`, where the easing ends),
+            // and no more. A held cell on the crest of a faint spur kept almost no cut beside
+            // neighbours the fade had cut ten metres deeper: a fin one cell wide.
+            let held = (1.5 * amount * 0.5 * -k1 * width).max(FADE);
+            if cut == 0.0 {
+                let crest = k1 < 0.0 && across < 1e-6;
+                return (0.0, crest, if crest { held } else { FADE });
+            }
+            // Only a real crest: where the rounded top this point seems to lie below is, the
+            // slope across it must have died away. A convex bend in a long flank (the land
+            // rises on beyond it) curves like a crest but has none, and cutting it laid steps
+            // along every flank, parallel to the ridges.
+            let x_px = across / -k1 / d;
+            let s = signed.signum();
+            let (cx, cy) = (px + s * ex * x_px, py + s * ey * x_px);
+            let at_crest = (grad_x.sample(cx, cy) * ex + grad_y.sample(cx, cy) * ey).abs();
+            // Next to the crest line both slopes die away, and their ratio flipped from cell
+            // to cell: a cell judged doubtful took the fade and sank among held neighbours, a
+            // dotted line along the crest. So the slope left at the crest is weighed against
+            // the slope one rounding width out, at least: within the rounded edge a cell is
+            // real unless the land clearly rises on past it.
+            let scale = across.max(-k1 * CREST_ROUND_CELLS * d).max(1e-6);
+            let is_real = at_crest / scale <= 0.35;
+            // A doubtful crest is not a real cut: the fade below decides it. A real one takes
+            // the whole cut, never a share of it: a held cell kept half its cut where the doubt
+            // came close, and stood as a line of teeth across a flank cut 25 m deep. It is held
+            // from the crest line out to where the cut is deepest, a third of the width: that
+            // is the edge. Further out it fades like any other cell, because there the
+            // distance to the crest is the least sure, and a cell held at almost no cut stood
+            // as a tooth among neighbours the fade had cut ten metres deeper.
+            let rise = if is_real && x_px * d <= width / 3.0 { held } else { FADE };
+            (amount * cut, is_real, rise)
+        })
+        .collect();
+        ctx.cancel.check()?;
+        let cut = lipschitz_fade(b.w, b.h, &raw, d);
+        let cut = Field::from_data(b.w, b.h, b.extent, cut).expect("same size");
+        Ok(vec![height(zip(src, &cut, |v, c| v + c))])
+    }
+);
+
 node!(
     ErodeByMin,
     NodeSchema::new(
         "erode_min",
         "Erode By Min",
-        "Shape",
+        "Modify",
         "Shrinks peaks by taking the lowest height nearby (or the highest, to widen plateaus)."
     )
     .synonyms(&["morphology", "shrink", "grow", "dilate", "widen"])
@@ -295,7 +524,7 @@ node!(
     NodeSchema::new(
         "transform",
         "Transform",
-        "Shape",
+        "Modify",
         "Moves, rotates and scales the terrain in world space."
     )
     .synonyms(&[
@@ -392,13 +621,24 @@ node!(
     NodeSchema::new(
         "normalize",
         "Normalize To Metres",
-        "Shape",
-        "Stretches the terrain so its lowest point and highest point sit at exact heights."
+        "Modify",
+        "Stretches the terrain so its lowest point and highest point sit at exact heights; its Mask output is the land as a 0–1 mask, lowest black and highest white."
     )
-    .synonyms(&["fit", "range", "height range", "scale height", "stretch"])
+    .synonyms(&[
+        "fit",
+        "range",
+        "height range",
+        "scale height",
+        "stretch",
+        "height to mask",
+        "height as mask"
+    ])
     .input(PinSchema::new("height", DataKind::Height))
     .effect_mask()
     .output(PinSchema::new("height", DataKind::Height))
+    // A height used as a mask: scaled to 0..1 over its own range, as a Height wired into a
+    // Mask input was before project format 2 (see `tir_core::height_mask`).
+    .output(PinSchema::new("mask", DataKind::Mask))
     .param(
         ParamSchema::float(
             "low",
@@ -428,9 +668,10 @@ node!(
         let (lo, hi) = src.min_max();
         let range = (hi - lo).max(1e-6);
         let (nlo, nhi) = (p_f32(p, "low"), p_f32(p, "high"));
-        Ok(vec![height(
-            src.map(|v| nlo + (nhi - nlo) * (v - lo) / range),
-        )])
+        Ok(vec![
+            height(src.map(|v| nlo + (nhi - nlo) * (v - lo) / range)),
+            mask(src.normalised()),
+        ])
     }
 );
 
@@ -439,7 +680,7 @@ node!(
     NodeSchema::new(
         "invert",
         "Invert",
-        "Shape",
+        "Modify",
         "Turns a mask inside out: white becomes black."
     )
     .synonyms(&["not", "flip", "negative", "reverse"])
@@ -537,5 +778,121 @@ mod tests {
         let var =
             |d: &[f32], m: f32| d.iter().map(|v| (v - m).powi(2)).sum::<f32>() / d.len() as f32;
         assert!(var(&f.data, mean2) < var(&src.data, mean) * 0.5);
+    }
+
+    /// A rounded ridge running across the grid at 27° and at 45°: sharpened, its crest is an
+    /// even edge, with no cell standing up as a tooth between its neighbours along the crest.
+    #[test]
+    fn crest_sharpen_leaves_no_teeth_on_a_crest_across_the_grid() {
+        let cancel = CancelToken::new();
+        let n = 129;
+        let e = Extent::square(1290.0); // 10 m cells
+        let ctx = CookCtx {
+            w: n,
+            h: n,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut p = CrestSharpen.schema().default_params();
+        p.insert("width".into(), tir_core::ParamValue::Float(150.0));
+        p.insert("amount".into(), tir_core::ParamValue::Float(1.0));
+        for deg in [27.0f32, 45.0] {
+            // The crest line runs through the centre; `nrm` points across it.
+            let nrm = [-deg.to_radians().sin(), deg.to_radians().cos()];
+            let o = [64.0, 64.0];
+            // A parabolic top 60 m either side of the line over straight 31° flanks.
+            let src = Field::from_fn(n, n, e, |x, y| {
+                let d = ((x as f32 - o[0]) * nrm[0] + (y as f32 - o[1]) * nrm[1]).abs() * 10.0;
+                if d < 60.0 {
+                    300.0 - d * d / 200.0
+                } else {
+                    300.0 - 18.0 - (d - 60.0) * 0.6
+                }
+            });
+            let out = CrestSharpen
+                .cook(&ctx, &[Some(Value::Height(Arc::new(src.clone())))], &p)
+                .unwrap();
+            let sharp = out[0].field().unwrap();
+            // It is sharpened: 30 m off the crest the ground is cut well below the old top.
+            let (sx, sy) = (
+                (o[0] + 3.0 * nrm[0]).round() as u32,
+                (o[1] + 3.0 * nrm[1]).round() as u32,
+            );
+            assert!(
+                sharp.get(sx, sy) < src.get(sx, sy) - 5.0,
+                "{deg}°: shoulder {} vs {}",
+                sharp.get(sx, sy),
+                src.get(sx, sy)
+            );
+            let tooth = crate::relief_metrics::edge_tooth(sharp, o, nrm, 1.0);
+            assert!(tooth < 1.0, "{deg}°: a crest cell stands {tooth} m proud");
+        }
+    }
+
+    /// A ridge whose rounded top is wider than the crest width: the cut dies away down the
+    /// flank without a step. (Cells just inside the width were held at almost no cut beside
+    /// cells the fade had cut ten metres deeper.)
+    #[test]
+    fn crest_sharpen_fades_out_down_a_wide_top_without_a_step() {
+        let cancel = CancelToken::new();
+        let n = 129;
+        let e = Extent::square(1290.0); // 10 m cells
+        let ctx = CookCtx {
+            w: n,
+            h: n,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let mut p = CrestSharpen.schema().default_params();
+        p.insert("width".into(), tir_core::ParamValue::Float(150.0));
+        p.insert("amount".into(), tir_core::ParamValue::Float(1.0));
+        // A parabolic ridge along y, convex all the way down.
+        let src = Field::from_fn(n, n, e, |x, _| {
+            let d = (x as f32 - 64.0) * 10.0;
+            1000.0 - 0.008 * d * d
+        });
+        let out = CrestSharpen
+            .cook(&ctx, &[Some(Value::Height(Arc::new(src.clone())))], &p)
+            .unwrap();
+        let sharp = out[0].field().unwrap();
+        let cut = |x: u32| sharp.get(x, 64) - src.get(x, 64);
+        assert!(
+            cut(64).abs() < 0.1,
+            "the crest keeps its height: {}",
+            cut(64)
+        );
+        assert!(cut(69) < -15.0, "the shoulder is cut: {}", cut(69));
+        // From the deepest part outwards no cell is cut more than 3 m apart from the next.
+        for x in 70..120 {
+            let step = (cut(x + 1) - cut(x)).abs();
+            assert!(step < 3.0, "cut changes {step} m between {x} and {}", x + 1);
+        }
+    }
+
+    /// A line of held cells with almost no cut across a flank cut 12 m deep (the crest of a
+    /// faint spur) is lowered to meet its neighbours, by no more than its rise allows: it no
+    /// longer stands as a fin one cell wide. Cells away from it keep their cut.
+    #[test]
+    fn crest_sharpen_fade_lowers_a_held_line_standing_proud() {
+        let (w, h) = (9u32, 9u32);
+        let mut raw = vec![(-12.0f32, true, 0.15f32); (w * h) as usize];
+        for y in 0..h {
+            raw[(y * w + 4) as usize] = (-0.2, true, 1.0);
+        }
+        let e = lipschitz_fade(w, h, &raw, 5.0);
+        for y in 0..h as usize {
+            let row = &e[y * w as usize..(y + 1) * w as usize];
+            assert!((row[4] - -7.0).abs() < 1e-4, "held line at {}", row[4]);
+            assert_eq!(row[0], -12.0);
+            assert_eq!(row[3], -12.0);
+        }
+        // A held crest among cuts only a little deeper keeps its own cut.
+        let mut raw = vec![(-1.0f32, true, 0.15f32); (w * h) as usize];
+        raw[40] = (0.0, true, 1.0);
+        assert_eq!(lipschitz_fade(w, h, &raw, 5.0)[40], 0.0);
     }
 }

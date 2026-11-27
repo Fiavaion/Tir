@@ -39,7 +39,11 @@ fn working_bytes_per_cell(type_id: &str, gpu: bool) -> u64 {
         // CPU only: some twenty arrays for routing, lakes and carving.
         ("rivers", _) => 95,
         ("flow_wetness", _) => 28,
-        ("thermal_erode", true) => 24,
+        // Over hard rock: eight GPU buffers (heights ×2, hardness, share, give, loose, envelope
+        // ×2); the CPU reference keeps share, give, loose, the next step and the envelope ×2.
+        // Estimated from the buffer count, not measured.
+        ("thermal_erode", true) => 40,
+        ("thermal_erode", false) => 28,
         ("fill_sinks", _) => 12,
         _ => 8,
     }
@@ -187,7 +191,7 @@ pub fn check_fits(
     }
     let mut msg = format!(
         "A {res}² build of this project needs about {} GB of memory, more than this computer can \
-         spare (it has {} GB, and macOS and open apps need about a third of that).",
+         spare (it has {} GB, and the system and open apps need about a third of that).",
         gb(need),
         gb(machine)
     );

@@ -1,9 +1,44 @@
-//! What the viewport's editing tools share (the Paint Mask brush and the Path editor): turning
+//! What the viewport's editing tools share (the Paint Mask brush, the Path, Shapes and Sculpt editors): turning
 //! the pointer into points on the terrain and back, pacing the quick low-resolution cooks
 //! while something is dragged, and the panel they draw their tools in.
 
+use crate::{Core, Mode};
 use egui::{Pos2, Rect};
+use tir_core::NodeId;
 use tir_viewport::{Camera, Surface, glam::Vec3};
+
+/// The one wording of "this needs Advanced mode": `needs_advanced!("change groups")` is
+/// "Switch to Advanced mode (View > Mode) to change groups." (a `&'static str`).
+macro_rules! needs_advanced {
+    ($what:literal) => {
+        concat!("Switch to Advanced mode (View > Mode) to ", $what, ".")
+    };
+}
+pub(crate) use needs_advanced;
+
+/// The viewport tools (brush, Path editor, tool palette, their keys) are Advanced; in the other
+/// modes the nodes can still be added and wired.
+pub(crate) fn tools_allowed(mode: Mode) -> bool {
+    mode.advanced()
+}
+
+/// Why a tool cannot change node `node` right now: it is locked or frozen. The brush and the
+/// Path editor both ask this before a stroke or a drag starts and when they draw their controls.
+pub(crate) fn refusal(core: &Core, node: NodeId) -> Option<&'static str> {
+    if core.project.graph.is_locked(node) {
+        Some(crate::locked_message(core.mode))
+    } else if core
+        .project
+        .graph
+        .nodes
+        .get(&node)
+        .is_some_and(|n| n.frozen)
+    {
+        Some(crate::FROZEN)
+    } else {
+        None
+    }
+}
 
 /// The point on the surface under screen position `pos` in the viewport `rect`, in the
 /// viewport's frame (x, z across the extent from 0; y up).
@@ -223,11 +258,14 @@ pub(crate) fn overlay(
 }
 
 /// A cook result has arrived (revision `rev`, a quick cook when `live`; the app has shown
-/// revision `cooked_rev`): note a quick cook's return to both tools, and say whether to show
-/// it. A quick look is shown only while a stroke is painted or a point dragged.
+/// revision `cooked_rev`): note a quick cook's return to every tool, and say whether to show
+/// it. A quick look is shown only while a stroke is painted or sculpted, a point or a shape
+/// dragged.
 pub(crate) fn take_cook_result(
     paint: &mut crate::paint_ui::PaintState,
     paths: &mut crate::path_ui::PathState,
+    shapes: &mut crate::shapes_ui::ShapeState,
+    sculpt: &mut crate::sculpt_ui::SculptState,
     rev: u64,
     cooked_rev: u64,
     live: bool,
@@ -235,22 +273,28 @@ pub(crate) fn take_cook_result(
     if live {
         paint.live_cook_returned();
         paths.live_cook_returned();
+        shapes.live_cook_returned();
+        sculpt.live_cook_returned();
     }
-    show_cook_result(rev, cooked_rev, live, paint.painting() || paths.dragging())
+    let editing = paint.painting() || paths.dragging() || shapes.dragging() || sculpt.painting();
+    show_cook_result(rev, cooked_rev, live, editing)
 }
 
-/// Stop the tools whose node is no longer the selected one (`brush` and `path` say which are
-/// active). True when a quick cook was sent for what was stopped, so the full cook must
-/// follow.
+/// Stop the tools whose node is no longer the selected one (`brush`, `path`, `shape` and
+/// `sculpt` say which are active). True when a quick cook was sent for what was stopped, so
+/// the full cook must follow.
 pub(crate) fn stop_unselected(
     paint: &mut crate::paint_ui::PaintState,
     paths: &mut crate::path_ui::PathState,
-    brush: bool,
-    path: bool,
+    shapes: &mut crate::shapes_ui::ShapeState,
+    sculpts: &mut crate::sculpt_ui::SculptState,
+    [brush, path, shape, sculpt]: [bool; 4],
 ) -> bool {
     let a = !brush && paint.cancel();
     let b = !path && paths.cancel();
-    a || b
+    let c = !shape && shapes.cancel();
+    let d = !sculpt && sculpts.cancel();
+    a || b || c || d
 }
 
 /// An sRGB colour from 0..1 channels.

@@ -1,5 +1,5 @@
-next_id = 14
-output = 12
+next_id = 16
+output = 14
 
 [[nodes]]
 id = 1
@@ -34,29 +34,32 @@ softness = 80
 [[nodes]]
 id = 4
 type = "plateau"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 top = 1900
 floor = 1100
-cliff = 0.6
+cliff = 0.85
 apron = 34
+lip = 0.15
+toe = 0.3
+max_face = 72
 
 [[nodes]]
 id = 5
 type = "ridged_noise"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
-scale = 1200
-height = 350
+scale = 700
+height = 220
 octaves = 5
 seed = 4
 
 [[nodes]]
 id = 6
 type = "blend"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 mode = "add"
@@ -64,7 +67,7 @@ mode = "add"
 [[nodes]]
 id = 7
 type = "fractal_noise"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 scale = 1500
@@ -75,7 +78,7 @@ seed = 9
 [[nodes]]
 id = 8
 type = "blend"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
 mode = "add"
@@ -83,7 +86,7 @@ mode = "add"
 [[nodes]]
 id = 9
 type = "strata"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 thickness = 60
@@ -94,45 +97,87 @@ seed = 5
 
 [[nodes]]
 id = 10
-type = "erosion"
-pos = [820.0, 100.0]
+type = "landscape_erosion"
+pos = [1000.0, 100.0]
 
 [nodes.params]
-age = 120000
-strength = 0.6
+age = 100000
+strength = 0.5
 smoothing = 0.1
-talus = 40
-deposition = 0.4
-detail = 0.8
+talus = 50
+detail = 0.5
 
 [[nodes]]
 id = 11
-type = "fractal_noise"
-pos = [820.0, 320.0]
+type = "surface_erosion"
+pos = [1000.0, 320.0]
 
 [nodes.params]
-height = 7
-octaves = 4
-scale = 160
-seed = 31
+age = 3000
+strength = 0.3
+spacing = 150
+talus = 36
+deposition = 0.4
+detail = 0.5
+hard_steepen = 36
 
 [[nodes]]
 id = 12
-type = "blend"
-pos = [820.0, 540.0]
+type = "thermal_erode"
+pos = [1000.0, 540.0]
 
 [nodes.params]
-mode = "add"
+angle = 34
+age = 800
+rate = 0.5
+hard_steepen = 36
+cliff = 1500
 
 [[nodes]]
 id = 13
 type = "surface_colour"
-pos = [1080.0, 100.0]
+pos = [1320.0, 100.0]
 
 [nodes.params]
+midday_sun = "south"
 biome = "alpine"
-snow_line = 2400
-variation = 1.2
+snow = true
+snow_line = 2080
+variation = 1.5
+rock = "limestone"
+tree_line = 1800
+forest = 1.6
+
+[[nodes]]
+id = 14
+type = "crags"
+pos = [1320.0, 320.0]
+
+[nodes.params]
+size = 110.0
+depth = 4
+ledge = 0.0
+blocks = 3
+talus = 60.0
+min_slope = 40.0
+fracture = 30
+joint_spacing = 220
+bed = 60
+face_angle = 50
+max_face = 78
+
+[[nodes]]
+id = 15
+type = "foliage_scatter"
+pos = [1320.0, 540.0]
+
+[nodes.params]
+spacing_1 = 6.0
+clearance_1 = 3.0
+spacing_2 = 8.0
+clearance_2 = 4.0
+spacing_6 = 5.0
+max_instances = 400000
 
 [[wires]]
 [wires.from]
@@ -208,19 +253,43 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 9
-pin = 0
+node = 4
+pin = 1
 [wires.to]
 node = 10
-pin = 1
+pin = 2
 
 [[wires]]
 [wires.from]
 node = 10
 pin = 0
 [wires.to]
-node = 12
+node = 11
 pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 11
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 1
+[wires.to]
+node = 13
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 3
+[wires.to]
+node = 13
+pin = 2
 
 [[wires]]
 [wires.from]
@@ -228,28 +297,60 @@ node = 11
 pin = 0
 [wires.to]
 node = 12
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 4
 pin = 1
+[wires.to]
+node = 12
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 14
+pin = 0
+[wires.to]
+node = 13
+pin = 0
 
 [[wires]]
 [wires.from]
 node = 12
 pin = 0
 [wires.to]
-node = 13
+node = 14
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 10
+node = 14
+pin = 0
+[wires.to]
+node = 15
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 13
 pin = 1
 [wires.to]
-node = 13
+node = 15
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 10
-pin = 3
-[wires.to]
 node = 13
 pin = 2
+[wires.to]
+node = 15
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 3
+[wires.to]
+node = 15
+pin = 6

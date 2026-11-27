@@ -2,20 +2,28 @@
 
 Tír makes landscapes. You shape them with sliders or with a graph of nodes. You can then send them into Unreal Engine 5.8.
 
-Everything runs on your Mac. There are no accounts and no internet is needed.
+Everything runs on your computer, a Windows PC or an Apple Silicon Mac. There are no accounts and no internet is needed.
 
 Related guides: [Scene gallery](scenes.md) · [Teacher's guide](teachers-guide.md)
 
 ## 1. Install
 
+**On Windows** (10 or 11, 64-bit, with a graphics card that supports DirectX 12 or Vulkan):
+
+1. Double-click the `Tir-<version>-x64.msi` file you were given. It installs in a few seconds, for your user only, with no administrator rights.
+2. If Windows SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**. Only do this for a file from your teacher or the project's own download page.
+3. Open **Tír** from the Start menu.
+
+No installer allowed? Unzip `Tir-<version>-x64.zip` anywhere and run `tir-app.exe`.
+
+**On a Mac** (Apple Silicon):
+
 1. Open the `Tir-<version>-arm64.dmg` file you were given.
 2. Drag **Tír** onto the **Applications** shortcut in the window.
 3. Open Tír from Applications. The app is signed and notarised, so macOS should open it without a warning.
-4. The first time, macOS asks if Tír may access your **Documents** folder. Click **Allow**.
+4. The first time, macOS asks if Tír may access your **Documents** folder. Click **Allow**. If you click Don't Allow, Tír cannot save your work. See [Troubleshooting](teachers-guide.md#troubleshooting) to fix it.
 
-Tír keeps its files in `Documents/Tir`. If you click Don't Allow, Tír cannot save your work. See [Troubleshooting](teachers-guide.md#troubleshooting) to fix it.
-
-Tír needs an Apple Silicon Mac.
+Tír keeps its files in `Documents/Tir` on both systems.
 
 ## 2. The start picker
 
@@ -76,7 +84,7 @@ A node does one job. You join nodes with wires. Data flows from left to right.
 - **Show me (help)** gives a one-line description of the node. **Remove** deletes it.
 - **Undo** is ⌘Z. Redo is ⇧⌘Z.
 
-**Node flags.** The small square buttons at the left of each node's title bar are its flags. A flag is filled when it is on and outlined when it is off. **View** (👁) shows that node in the viewport for now, the same as clicking its thumbnail. It is not saved. **Bypass** (⏭) switches the node off without deleting it. In Standard and Advanced mode there are two more. **Output** (🏁) marks the node that is the project's final terrain, and only one node has it on. **Freeze** (❄) keeps the node's result as it is now, so changes further up the graph no longer reach it, and its thumbnail shows a snowflake. To change a frozen node's own settings, unfreeze it first: click its ❄ flag (shown on a frozen node in Learning mode too) or right-click the node and choose Unfreeze. After you reopen a project, a frozen node cooks once and then stays as it is. A padlock (🔒) means the node is locked in the Outliner. A node's key settings, its two or three most-used values, sit under its thumbnail and work like the sliders in the right panel. To hide them, turn off **View ▸ Settings on nodes**. You can undo Bypass, Output, Freeze and changes to settings. The right-click menu has Bypass, Set as output and Freeze or Unfreeze in every mode. Clicking the Output flag of the node shown as the result when no output is set saves it as the output.
+**Node flags.** The small square buttons at the left of each node's title bar are its flags. A flag is filled when it is on and outlined when it is off. **View** (👁) shows that node in the viewport for now, the same as clicking its thumbnail. It is not saved. **Bypass** (⏭) switches the node off without deleting it. In Standard and Advanced mode there are two more. **Output** (🏁) marks the node that is the project's final terrain, and only one node has it on. **Freeze** (❄) keeps the node's result as it is now, so changes further up the graph no longer reach it, and its thumbnail shows a snowflake. To change a frozen node's own settings, unfreeze it first: click its ❄ flag (shown on a frozen node in Learning mode too) or right-click the node and choose Unfreeze. The frozen result is saved in the project folder, so the node gives the same result after you reopen the project and in a build from the command line (`tir build`). It is kept at the sizes you last viewed and built it at; a build at any other size cooks the node again and warns that it may not match what you froze. Each frozen node makes the project bigger, by about 64 MB for each of its outputs at 4096 × 4096. When you unfreeze or delete the node, saving removes its stored result. A node frozen in a project saved by an older Tír has no stored result yet: unfreeze it and freeze it again to keep one. A padlock (🔒) means the node is locked in the Outliner. A node's key settings, its two or three most-used values, sit under its thumbnail and work like the sliders in the right panel. To hide them, turn off **View ▸ Settings on nodes**. You can undo Bypass, Output, Freeze and changes to settings. The right-click menu has Bypass, Set as output and Freeze or Unfreeze in every mode. Clicking the Output flag of the node shown as the result when no output is set saves it as the output.
 
 To put a parameter in the Simple view, press the ↑ button next to it.
 
@@ -86,12 +94,13 @@ To list every node on the command line, run `tir nodes`.
 
 The viewport shows your terrain.
 
-- **Move the view:** drag to orbit. Right-drag, middle-drag or shift-drag to pan. Scroll to zoom.
+- **Move the view:** drag to orbit. Right-drag, middle-drag or shift-drag to pan. Scroll to zoom. The Maya and Unreal controls work too: Alt + left / middle / right mouse orbits, pans and zooms.
+- **Move the sun:** hold Alt+L over the 3D view and move the mouse. Left and right turn the sun round, up and down change its height. The bearing and height show on the view. It is the same as the Sun direction and Sun height sliders in the View menu.
 - **3D / 2D:** 3D is the lit landscape. 2D is a top-down map. Hover over the terrain to read its position, height and slope.
 - **Colour, Shade, Slope, Mask:** Colour is the normal look. Shade is a grey light-and-shadow view. Slope colours steep ground. Mask shows a mask in black and white.
 - **Water 0 m:** adds a flat water level at 0 m. Rivers and Sea nodes draw their own water.
 
-The **View** menu has more: sun direction and height, haze, shadows, ambient occlusion, contour lines and height exaggeration. **Preview resolution** sets the quality of the preview (256², 512², 1024² or 2048²). Tír shows a quick 256² version first, then refines it. The status bar says "refining…" while it works.
+The **View** menu has more: sun direction (a compass bearing: 0 is north, the top of the map; 90 east; 180 south) and height, haze, shadows, ambient occlusion, contour lines and height exaggeration. **Preview resolution** sets the quality of the preview (256², 512², 1024² or 2048²). Tír shows a quick 256² version first, then refines it. The status bar says "refining…" while it works.
 
 **Remember light & camera** stores the current sun and camera in the project.
 
@@ -105,17 +114,17 @@ The **View** menu has more: sun direction and height, haze, shadows, ambient occ
 
 Press **Assistant** in the menu bar. Type what you want in plain language, such as "add a sea at 200 m". The assistant shows **Proposed changes**. Nothing changes until you press **Apply**. ⌘Z undoes the changes one by one. **Discard** throws them away.
 
-By default the assistant is **local and offline**. It uses a model on your Mac through the Ollama app:
+In the Assistant panel press **Settings** and choose where the model runs:
 
-1. Install Ollama and pull a model.
-2. In the Assistant panel press **Settings**.
-3. Choose **on this Mac (Ollama)** and pick the model from the list.
+- **on the college server (Spark):** your college's own server. Your teacher sets it up; when it is set up, it is the default. If the server cannot be reached, the assistant says "AI server unavailable".
+- **on this computer (Ollama):** a model on your own computer through the Ollama app. Install Ollama, pull a model, then pick it from the list. Nothing leaves your computer.
+- **in the cloud (Claude API):** see below.
 
-Nothing leaves your computer. The assistant only talks to Ollama on this Mac.
+Tír never switches from one to another by itself.
 
 The assistant can look at a render of its result and correct itself once. Use the **Let the assistant look at the result** switch. This needs a model that can see. If none is installed, the assistant suggests `ollama pull qwen2.5vl:7b` (about 6 GB).
 
-You can choose **in the cloud (Claude API)** instead. This is opt-in. It needs your own API key. Tír sends your request, the node list and the graph to Anthropic. It does not send the terrain. If you turn on looking at the result, it also sends small pictures of the terrain. The key is kept in the macOS Keychain (item "Tir Claude API key"). It is never written to `settings.toml`.
+You can choose **in the cloud (Claude API)** instead. This is opt-in. It needs your own API key. Tír sends your request, the node list and the graph to Anthropic. It does not send the terrain. If you turn on looking at the result, it also sends small pictures of the terrain. The key is kept securely on your computer: in the macOS Keychain (item "Tir Claude API key") on a Mac, and in a file only your Windows account can read on Windows. It is never written to `settings.toml`.
 
 On the command line: `tir ask <project> "<request>" [--apply]`.
 
@@ -131,7 +140,7 @@ Steps:
 
 1. Put the file **inside your project folder** (the `.tir` folder). Tír will not read files outside it.
 2. Add a `dem_in` node and type the file name in its `path`, for example `N10E010.hgt`.
-3. Heights are in metres. Tír fills gaps in the data and puts north at the top.
+3. Heights are in metres. Tír fills gaps in the data and puts north at the top of the map, as an exported heightmap has it and as Unreal places it.
 4. The log line shows the true size of the area. Set the project extent to match, or the land is stretched.
 
 ## 10. Build and export
@@ -152,16 +161,29 @@ tir build <project> --res 1009 --out out
 
 ## 11. Send to Unreal
 
-Tír talks to Unreal Engine 5.8 through files in `Documents/Tir/Bridge`. You do not install a plugin. 1 m in Tír is 1 m in Unreal. The terrain goes onto its own edit layer, so your own sculpting is safe.
+Tír talks to Unreal Engine 5.8 through files in `Documents/Tir/Bridge`. 1 m in Tír is 1 m in Unreal. The terrain goes onto its own edit layer, so your own sculpting is safe.
+
+You can connect in two ways:
+
+- **Python line only.** Nothing to install. You paste one line into Unreal's Python console each session. It sends the terrain, the paint layers and the materials. It does not place trees or rocks.
+- **The TirBridge plugin.** Copy a folder into your project once. Unreal then picks up every push by itself, and you also get a **Tír** tab, trees and rocks from your own assets, and a choice of your own materials. The plugin was built and tested on Windows.
+
+### Install the plugin (once per project)
+
+The Tír download has a folder named `TirBridge`.
+
+1. Close Unreal, or at least the project.
+2. Copy the `TirBridge` folder into your project's `Plugins` folder, so that you have `<YourProject>/Plugins/TirBridge/TirBridge.uplugin`. Make the `Plugins` folder if the project has none.
+3. Open the project. The plugin is on by default. It also turns on the engine plugins it needs (Landscape Patch, Python Editor Script Plugin, Editor Scripting Utilities).
+
+It is made for Unreal 5.8. Teachers: see the [Unreal requirements](teachers-guide.md#unreal-requirements).
 
 ### Set up (once per Unreal session)
 
-1. Open a level in Unreal 5.8 that has a **Landscape**. (Teachers: see the [Unreal requirements](teachers-guide.md#unreal-requirements).)
+1. Open a level in Unreal 5.8 that has a **Landscape**.
 2. In Tír press **Unreal** in the menu bar. The **Send to Unreal** window opens.
-3. Press **Copy** next to the Python line.
-4. In Unreal choose **Window ▸ Output Log**. Switch the box at the bottom from **Cmd** to **Python**, paste the line and press Enter.
-
-The line looks like this:
+3. **With the plugin:** nothing more to do. Unreal checks for new terrain every half second. Open **Window ▸ Tír** in Unreal to see the Tír tab.
+4. **Without the plugin:** press **Copy** next to the Python line. In Unreal choose **Window ▸ Output Log**, switch the box at the bottom from **Cmd** to **Python**, paste the line and press Enter. It looks like this:
 
 ```
 import sys; sys.path.insert(0, r"<bridge folder>"); import tir_bridge; tir_bridge.start()
@@ -172,21 +194,39 @@ Unreal now checks for new terrain every half second.
 ### Push, fit, pull
 
 - **Push:** choose the **Edit layer** name and the **Landscape size**, then press **Send now**. Tír builds the terrain and Unreal imports it. The window shows Unreal's answer within a second or so. Tick **Send after every change** to push each time you stop editing.
-- **Paint layers:** **Send material layers** is on by default. A push sends Grass, Soil, Scree, Rock, Riverbed, Snow and Sand as weightmaps, plus Flow and Deposit when your graph has them. They go onto Tír's edit layer, so nothing of yours is overwritten. If the landscape has no material, Tír assigns a ready-made one (`/Game/Tir/M_TirLayers`). If you keep your own material, Unreal's answer lists the layer names it needs. Use a Landscape Layer Blend with matching names. The names are fixed, so a desert's lowland layer is still called "Grass".
+- **Paint layers:** **Send material layers** is on by default. A push sends Grass, Soil, Scree, Rock, Riverbed, Snow and Sand as weightmaps, plus Flow and Deposit when your graph has them. They go onto Tír's edit layer, so nothing of yours is overwritten. If the landscape has no material, Tír assigns a ready-made one. If you keep your own material, Unreal's answer lists the layer names it needs. Use a Landscape Layer Blend with matching names. The names are fixed, so a desert's lowland layer is still called "Grass".
 - **Saving:** the Tír layer survives saving and reopening the level. Its textures are saved as assets under `/Game/Tir/Patches/<layer>/`.
 - **Fit:** tick **Fit the landscape to the terrain** to move and scale the Landscape actor to match. It also works when the landscape's components do not start at the actor origin. This changes your landscape, so it is off by default. The answer warns you if the landscape is not square or has fewer vertices than the push. If it is off and the landscape cannot hold the heights, the window shows a warning that says what to set.
 - **Pull:** press **Pull landscape from Unreal** to bring the Unreal landscape back. Add an **unreal_landscape_in** node to use it. Sculpt in Unreal, erode in Tír, then push back. A landscape sent at a smaller **Size in Unreal** comes back at real size: Unreal remembers the size Tír sent it at.
 
 Command line: `tir push <project> --res 1009 --fit`, `tir pull`, `tir pull-show`. Add `--no-layers` to `tir build` or `tir push` to send heights only.
 
-If something fails, see [Troubleshooting](teachers-guide.md#troubleshooting).
+### Your own materials, trees and rocks (plugin only)
+
+The first push makes a set-up asset in your project, `/Game/Tir/TirSetup`. It says which of your own assets Tír's layers use.
+
+- **Materials:** slots for **Grass**, **Rock** and **Snow**. Put a material or material instance in a slot, such as a surface from Fab, and the landscape uses its textures for that layer. An empty slot uses Tír's own textures.
+- **Trees and rocks:** slots for the layers a Foliage Scatter node plants (for example Conifers, Broadleaves and Rocks). Each slot holds a list of meshes with weights. A mesh can be a static mesh or an animated (skinned) tree. Unreal places them as instances. A push with no Foliage Scatter node in the graph sends the ground only. Most of the wooded Scenes have one.
+- **Guesses:** each slot can be a guess. A guess is not used until you untick **Guess (untick when right)**. Until then a material layer uses Tír's textures, and a tree or rock layer is left out.
+
+In the **Tír** tab (Window ▸ Tír):
+
+- **Search folders** looks through your project's folders (`/Game/Fab` by default) for grass, rock and snow surfaces and for trees, bushes and rocks, and fills empty slots with guesses. It never changes a slot you confirmed.
+- **Apply to level** builds the material and the trees again from the slots as they are now, without a new push.
+- **Use a separate set-up for this landscape** gives the selected landscape its own copy of the set-up. An empty slot there falls back to the project's.
+- **Check settings** shows whether the project has what animated trees need (Nanite foliage, DirectX 12, Shader Model 6). **Fix** writes the missing ones into the project's `Config/DefaultEngine.ini`. Restart Unreal afterwards.
+- **Rebuild foliage** places the trees and rocks again. **Pull to Tír** sends the landscape's heights back now. **Use Python bridge instead** switches back to the Python line.
+
+After a push, if some layers have no confirmed choice yet, a small window lists them with the guesses filled in. Press **Use these** to confirm, or **Later** to close it. The landscape is built either way.
+
+If something fails, see [Troubleshooting](teachers-guide.md#troubleshooting). The plugin is described in full in [the plugin notes](../ue/plugin.md).
 
 ## 12. Command line cheat-sheet
 
 ```
 tir recipes                      list Recipes
 tir scenes                       list Scenes
-tir new my.tir --recipe sand-sea
+tir new my.tir --recipe archipelago
 tir new my.tir --scene caldera
 tir build my.tir --res 2017 --out out
 tir lesson-check my.tir

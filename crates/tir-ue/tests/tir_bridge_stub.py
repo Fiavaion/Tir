@@ -30,9 +30,10 @@ class Transform:
 class Landscape:
     """A landscape fitted to a 4096 m terrain pushed at 0.25: 1024 m across in Unreal."""
 
-    def __init__(self):
+    def __init__(self, name="Landscape"):
         self.props = {"tags": ["Keep"]}
         self.scale = (101.6, 101.6, 53.7)
+        self.name = name
 
     def get_editor_property(self, k):
         return list(self.props[k])
@@ -41,7 +42,7 @@ class Landscape:
         self.props[k] = [str(x) for x in v]
 
     def get_name(self):
-        return "Landscape"
+        return self.name
 
     def force_layers_full_update(self):
         pass
@@ -100,7 +101,16 @@ LAND = Landscape()
 t.find_landscapes = lambda: [LAND]
 t.get_world = lambda: None
 t.layer_names = lambda land: ["Tir"]
-t.do_import = lambda sidecar, log_path, fit=False: {"ok": True, "message": "imported"}
+IMPORTS = []
+
+
+def fake_import(sidecar, log_path, fit=False, landscape=None):
+    land, warnings = t.select_landscape(landscape)
+    IMPORTS.append(land.get_name())
+    return {"ok": True, "message": "imported", "warnings": warnings, "landscape": land.get_name()}
+
+
+t.do_import = fake_import
 
 checks = {}
 
@@ -110,6 +120,12 @@ def check(name, ok):
 
 
 folder = tempfile.mkdtemp()
+
+
+def write_latest(extra):
+    """A manifest as an older or newer Tir would write it."""
+    with open(os.path.join(folder, "latest.json"), "w") as fh:
+        json.dump(extra, fh)
 
 
 def push(seq, scale):
@@ -225,6 +241,95 @@ check("all-zero export retried", EXPORT["exports"] == b.EXPORT_ATTEMPTS)
 check("all-zero export leaves nothing to decode", not os.path.exists(os.path.join(folder, "pull", "landscape.exr"))
       and not os.path.exists(os.path.join(folder, "pull", "landscape.json")))
 EXPORT.update(mode="terrain")
+
+# 9. Landscape targets: a named landscape is chosen by name (actor name or label), an unknown name is refused with
+# the names that exist, and with several landscapes and no name the first is used with a warning. Pulls follow the
+# landscape the last push went to.
+OTHER = Landscape("Landscape_2")
+OTHER.props["tags"] = []
+t.find_landscapes = lambda: [LAND, OTHER]
+OTHER.get_actor_label = lambda: "Island"
+sub = os.path.join(folder, "push-30")
+os.makedirs(sub, exist_ok=True)
+with open(os.path.join(sub, "terrain.json"), "w") as fh:
+    json.dump({"extent": {"origin_m": [0, 0], "size_m": [4096.0, 4096.0]}, "height_min_m": 100.0,
+               "height_max_m": 1200.0, "ue": {"xy_scale": 406.3, "z_scale": 214.9, "location_z_cm": 65000.0,
+                                            "height_min_m": 100.0, "height_max_m": 1200.0, "raw_zero_m": 650.0,
+                                            "layout": {"vertices": 1009}}}, fh)
+base = {"version": 2, "seq": 30, "sidecar": "push-30/terrain.json", "fit": False}
+write_latest(dict(base))
+ack = b.process_once(folder)
+check("several landscapes, none named: first used with a warning",
+      ack["ok"] and ack["landscape"] == "Landscape" and len(ack["warnings"]) == 1 and "2 landscapes" in ack["warnings"][0])
+write_latest(dict(base, seq=31, landscape="Island"))
+ack = b.process_once(folder)
+check("named by label", ack["ok"] and ack["landscape"] == "Landscape_2" and ack["warnings"] == [])
+check("size tag recorded on the named landscape", any(x.startswith("TirSizeInUnreal=") for x in OTHER.props["tags"]))
+info, side = pull(31)
+check("pull follows the last push's landscape", info["ok"] and side["landscape"] == "Landscape_2")
+write_latest(dict(base, seq=32, landscape="Landscape"))
+ack = b.process_once(folder)
+check("named by actor name", ack["ok"] and ack["landscape"] == "Landscape")
+write_latest(dict(base, seq=33, landscape="Nope"))
+ack = b.process_once(folder)
+check("unknown name refused with the names that exist", not ack["ok"] and "Nope" in ack["message"]
+      and "Landscape_2" in ack["message"])
+t.find_landscapes = lambda: []
+write_latest(dict(base, seq=34))
+check("no landscape is an ack, not an exception", "no Landscape actor" in b.process_once(folder)["message"])
+t.find_landscapes = lambda: [LAND]
+
+# 10. Old manifests (no version, no landscape) still import; a newer protocol is refused in plain words.
+write_latest({"seq": 35, "sidecar": "push-30/terrain.json", "fit": False})
+check("manifest without version reads", b.process_once(folder)["ok"])
+write_latest(dict(base, seq=36, version=99))
+ack = b.process_once(folder)
+check("newer protocol refused", not ack["ok"] and "protocol" in ack["message"])
+IMPORTS_BEFORE = len(IMPORTS)
+check("newer protocol imported nothing", IMPORTS_BEFORE == len(IMPORTS))
+
+# 11. A malformed latest.json gets an ack that says so (once), not silence.
+with open(os.path.join(folder, "latest.json"), "w") as fh:
+    fh.write("{ not json")
+ack = b.process_once(folder)
+check("malformed latest.json acked ok=false", ack is not None and not ack["ok"] and "latest.json" in ack["message"])
+check("and only once", b.process_once(folder) is None)
+write_latest(dict(base, seq=37))
+check("a good manifest after a bad one imports", b.process_once(folder)["ok"])
+
+# 12. A pull asking for an absurd size is clamped; a non-number is refused.
+info = b.export_landscape(folder, {"seq": 40, "res": 10 ** 9})
+check("huge pull clamped", info["ok"] and info["res"] == b.MAX_EXPORT_RES and len(info["warnings"]) == 1)
+info = b.export_landscape(folder, {"seq": 41, "res": -5})
+check("negative pull clamped", info["ok"] and info["res"] == 2)
+info = b.export_landscape(folder, {"seq": 42, "res": "big"})
+check("non-numeric pull refused", not info["ok"] and "res" in info["message"])
+
+# 13. The editor plugin's flag (tir-plugin.json at the bridge root) makes the tick polling stand aside while fresh.
+import time as _time
+layer = os.path.join(folder, "Tir")
+os.makedirs(layer)
+root_flag = os.path.join(folder, b.PLUGIN_FLAG)
+folder_was, folder = folder, layer
+check("no flag: the script polls", not b.plugin_active(folder))
+with open(root_flag, "w") as fh:
+    json.dump({"plugin": "TirBridge", "active": True, "pid": 1, "time": int(_time.time())}, fh)
+check("fresh active flag at the root: the script stands aside", b.plugin_active(folder))
+with open(root_flag, "w") as fh:
+    json.dump({"plugin": "TirBridge", "active": True, "pid": 1, "time": int(_time.time()) - 60}, fh)
+check("stale flag ignored", not b.plugin_active(folder))
+with open(root_flag, "w") as fh:
+    json.dump({"plugin": "TirBridge", "active": False, "pid": 1, "time": int(_time.time())}, fh)
+check("inactive flag (Use Python bridge instead) ignored", not b.plugin_active(folder))
+os.remove(root_flag)
+folder = folder_was
+
+# 14. Tír writes its JSON as UTF-8. A name with letters outside ASCII (the app's own name has one) reads back as
+# written on every machine: on Windows, Python's default is the ANSI code page, which turned "Tír" into "TÃ­r".
+named = os.path.join(folder, "named.json")
+with open(named, "wb") as fh:
+    fh.write('{"name": "Tír – Ærø"}'.encode("utf-8"))
+check("a name outside ASCII is read as written", (b.read_json(named) or {}).get("name") == "Tír – Ærø")
 
 shutil.rmtree(folder)
 print(json.dumps(checks, indent=1))

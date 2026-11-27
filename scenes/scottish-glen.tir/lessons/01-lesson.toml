@@ -2,7 +2,7 @@ title = "Scottish Glen: ice, then rain"
 
 [[steps]]
 kind = "predict"
-prompt = "Glaciers deepened the glens unevenly and scooped basins out of the rock. What will happen if the lochs can be no deeper than 0 m (Lake Depth on Rivers)?"
+prompt = "Glaciers deepened the glens unevenly and scooped basins out of the rock. What will happen if the lochs can be no deeper than 0 m (Lakes up to, under More settings on Rivers)?"
 options = [
     "The lochs disappear and the river cuts down through the rock lips between the basins",
     "The glen fills with ice",
@@ -13,9 +13,9 @@ explain = "Long, narrow lochs fill the basins the ice scooped out: Loch Morar is
 
 [steps.action]
 op = "set_param"
-node = 7
+node = 17
 name = "lake_depth"
-old = 300.0
+old = 80.0
 new = 0.0
 
 [[steps]]

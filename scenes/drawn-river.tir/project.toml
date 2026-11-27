@@ -1,10 +1,10 @@
-format = 1
+format = 2
 name = "Drawn River"
 units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A river drawn as a line down a gently tilted plain: the water is steered along the line wherever it can still run downhill, and winds down it in its own channel."
+description = "A lowland river drawn as a line down a gently tilted plain of fields: the water is steered along the line wherever it can still run downhill, and winds about it in loops across a flat floodplain scarred with old cut-off bends."
 grade = "scene"
 
 [extent]
@@ -17,8 +17,8 @@ landscape_size = 2017
 
 [view]
 yaw = 90.0
-pitch = 30.0
-distance = 0.85
+pitch = 32.0
+distance = 0.32
 sun_altitude = 30.0
-sun_azimuth = 300.0
+sun_bearing = 150.0
 haze = 1.0

@@ -1,10 +1,10 @@
-format = 1
+format = 2
 name = "Appalachian Folds"
 units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "Long parallel forested ridges and valleys, like the folded Appalachians: three even ridges running diagonally across the land, cut by water gaps."
+description = "Long parallel forested ridges and valleys, like the folded Appalachians: folds of different height and width, some dying out along their length, worn into hard-rock ridges and cut by water gaps."
 grade = "scene"
 
 [extent]
@@ -16,9 +16,10 @@ edit_layer = "Tir"
 landscape_size = 2017
 
 [view]
-yaw = 120.0
-pitch = 24.0
-distance = 0.85
-sun_altitude = 30.0
-sun_azimuth = 300.0
+yaw = 210.0
+pitch = 18.0
+distance = 0.6
+sun_altitude = 22.0
+sun_bearing = 180.0
 haze = 1.3
+visibility = 65000.0

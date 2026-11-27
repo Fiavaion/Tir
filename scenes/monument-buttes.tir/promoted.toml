@@ -8,37 +8,37 @@ unit = "None"
 help = "Try another version of this landscape with the same settings."
 
 [[sliders]]
-node = 4
+node = 10
 param = "top"
 label = "Butte height"
-min = 150.0
+min = 200.0
 max = 600.0
 unit = "Metres"
-help = "Height of the butte tops."
+help = "Height of the butte tops above the desert floor."
 
 [[sliders]]
-node = 7
-param = "thickness"
-label = "Rock layer thickness"
-min = 5.0
-max = 80.0
-unit = "Metres"
-help = "Thickness of the hard and soft rock layers."
+node = 10
+param = "max_face"
+label = "Cliff steepness"
+min = 55.0
+max = 78.0
+unit = "Degrees"
+help = "How sheer the caprock cliffs stand."
 
 [[sliders]]
-node = 4
+node = 10
 param = "apron"
-label = "Scree slope"
+label = "Apron slope"
 min = 20.0
 max = 45.0
 unit = "Degrees"
-help = "Angle of the scree slopes below the cliffs."
+help = "Angle of the shale apron below the cliffs."
 
 [[sliders]]
-node = 8
-param = "age"
-label = "Erosion age"
-min = 30000.0
-max = 400000.0
-unit = "Years"
-help = "How long rain and rivers have worked on the land."
+node = 13
+param = "depth"
+label = "Gully depth"
+min = 0.0
+max = 40.0
+unit = "Metres"
+help = "How deep the gullies cut into the cliff faces."

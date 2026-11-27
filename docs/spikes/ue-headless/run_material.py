@@ -46,12 +46,18 @@ try:
     bases = assets(tir_import.MAT_DIR, "M_TirLandscape_")
     tex1 = assets(tir_import.TEX_DIR, "T_tex_")
     out["bases"], out["textures"] = bases, tex1
-    checks["one base material"] = len(bases) == 1
-    # Five files; Rock's colour file is also its roughness, so it is two assets (one per role).
-    checks["six textures imported"] = len(tex1) == 6
+    # The project may already hold a base and textures from an earlier push that carried Tir's starter material.
+    spec1 = tir_import.parse_material(json.load(open(os.path.join(folder, "mat-1", side)))["ue"]["material"],
+                                      os.path.join(folder, "mat-1"))
+    base_name = "M_TirLandscape_" + tir_import.material_sig(spec1)
+    checks["the push's base material"] = base_name in bases
+    # Six files; Rock's colour file is also its roughness, so it is two assets (one per role).
+    want_tex = set(l[r][1] for l in spec1["layers"] for r in tir_import.ROLES if l[r] is not None)
+    out["push1_textures"] = sorted(want_tex)
+    checks["seven textures imported"] = len(want_tex) == 7 and want_tex <= set(tex1) and         sum(1 for line in log1 if "imported texture" in line) == 7
     checks["instance exists"] = eal.does_asset_exist(mi_path)
     mi = eal.load_asset(mi_path)
-    base = eal.load_asset("%s/%s" % (tir_import.MAT_DIR, bases[0])) if bases else None
+    base = eal.load_asset("%s/%s" % (tir_import.MAT_DIR, base_name)) if base_name in bases else None
     checks["instance parent is the base"] = base is not None and mi.get_editor_property("parent") == base
     mat = land.get_editor_property("landscape_material")
     out["landscape_material"] = mat.get_path_name() if mat else None
@@ -60,16 +66,24 @@ try:
     out["scalar_params"] = sorted(str(n) for n in mel.get_scalar_parameter_names(mi))
     out["vector_params"] = sorted(str(n) for n in mel.get_vector_parameter_names(mi))
     checks["texture params"] = out["texture_params"] == sorted(
-        ["Grass Albedo", "Grass Normal", "Grass Roughness Map", "Rock Albedo", "Rock Normal", "Rock Roughness Map"])
+        ["Grass Albedo", "Grass Normal", "Grass Roughness Map", "Rock Albedo", "Rock Normal", "Rock Roughness Map",
+         "Rock Height Map"])
     r_alb = mel.get_material_instance_texture_parameter_value(mi, "Rock Albedo")
     r_rgh = mel.get_material_instance_texture_parameter_value(mi, "Rock Roughness Map")
     checks["one file as colour and roughness: two assets, each set for its role"] = \
         r_alb is not None and r_rgh is not None and r_alb != r_rgh and r_alb.get_editor_property("srgb") and \
         not r_rgh.get_editor_property("srgb")
     checks["scalar params"] = set(["Grass Tiling (m)", "Rock Tiling (m)", "Soil Tiling (m)", "Grass Roughness",
-                                   "Rock Roughness", "Soil Roughness", "Rock Sharpness"]) <= set(out["scalar_params"])
-    checks["vector params"] = set(["Grass Tint", "Rock Tint", "Soil Tint", "Soil Colour",
-                                   tir_import.QUAD_PARAM]) <= set(out["vector_params"])
+                                   "Rock Roughness", "Soil Roughness", "Rock Sharpness", "Rock Height Centre"]) <=         set(out["scalar_params"])
+    checks["vector params"] = set(["Grass Tint", "Rock Tint", "Soil Tint", "Soil Colour", "Grass Roughness Channel",
+                                   "Rock Roughness Channel", tir_import.QUAD_PARAM]) <= set(out["vector_params"])
+    ch = {n: mel.get_material_instance_vector_parameter_value(mi, "%s Roughness Channel" % n) for n in ("Grass", "Rock")}
+    out["roughness_channels"] = {n: [round(c.r, 3), round(c.g, 3)] for n, c in ch.items()}
+    checks["roughness channels (Grass an ORM map)"] = out["roughness_channels"] == {"Grass": [0.0, 1.0], "Rock": [1.0, 0.0]}
+    r_h = mel.get_material_instance_texture_parameter_value(mi, "Rock Height Map")
+    checks["height map is linear"] = r_h is not None and not r_h.get_editor_property("srgb")
+    out["rock_height_centre"] = scalar(mi, "Rock Height Centre")
+    checks["height centre in (0, 1)"] = 0.0 < out["rock_height_centre"] < 1.0
     g_alb = mel.get_material_instance_texture_parameter_value(mi, "Grass Albedo")
     checks["Grass Albedo texture set"] = g_alb is not None and g_alb.get_path_name().startswith(tir_import.TEX_DIR)
     g_nrm = mel.get_material_instance_texture_parameter_value(mi, "Grass Normal")
@@ -120,17 +134,19 @@ try:
     checks["the ack says it switched back"] = any("switched back" in w for w in out["push3_warnings"])
     checks["no weightmap still building"] = not any("still building" in w for a in (ack1, ack2, ack3) if a
                                                    for w in a.get("warnings", []))
-    # The heaviest base Tir can ask for: 8 layers, every one triplanar with colour, normal and roughness
-    # (each 6 + 6 + 3 samples through the shared wrap sampler). It must compile: a material that does not has
-    # no shader, so 0 pixel-shader instructions (num_samplers is not filled in on Metal; it reads 0 for any material).
+    # The heaviest base Tir can ask for: 8 layers, every one triplanar with colour, normal, roughness and height
+    # (each 6 + 6 + 3 samples, and 3 more on a height-blend layer, through the shared wrap sampler). It must
+    # compile: a material that does not has no shader, so 0 pixel-shader instructions (num_samplers is not filled
+    # in on Metal; it reads 0 for any material).
     push_dir = os.path.join(folder, "mat-1")
     gold = json.load(open(os.path.join(push_dir, side)))["ue"]["material"]["layers"]
-    full = [l for l in gold if l.get("albedo") and l.get("normal") and l.get("roughness")][0]
+    # With a height map too (Rock), so the height-blend layers sample it as well.
+    full = [l for l in gold if l.get("albedo") and l.get("normal") and l.get("roughness") and l.get("height")][0]
     raw = {"version": 1, "layers": [dict(full, name="Heavy%d" % i, triplanar=True, blend="height" if i % 2 else
                                          "weight") for i in range(tir_import.MAX_MATERIAL_LAYERS)]}
     heavy = tir_import.parse_material(raw, push_dir)
     htex = {(l["name"], r): tir_import.import_material_texture(l[r][0], l[r][1], r, heavy["normal_convention"])
-            for l in heavy["layers"] for r in ("albedo", "normal", "roughness")}
+            for l in heavy["layers"] for r in tir_import.ROLES if l[r] is not None}
     hpath = "%s/M_TirLandscape_%s" % (tir_import.MAT_DIR, tir_import.material_sig(heavy))
     hbase = tir_import.ensure_base_material(hpath, heavy, htex)
     tir_import.finish_compiling()

@@ -250,6 +250,49 @@ check("old instance adopted with the student's values", copy is not None and
 check("and Tir's last-sent tags", Library.get_metadata_tag(copy, "TirSent.Grass Tiling (m)") == "4.0")
 check("another landscape's old instance is left alone", t.adopt_old_instance(b, "/Game/Tir/Materials/x") is None)
 
+# Graph 4: optional height maps and ORM roughness (spec fields `height` and `roughness_channel`), and the height
+# blend centred on the colour texture's mean.
+import os  # noqa: E402
+
+folder = sys.argv[1]
+for f in ("tex-a.png", "tex-h.png"):
+    open(os.path.join(folder, f), "wb").write(b"x")
+
+
+def mat_layer(**kw):
+    l = {"name": "Rock", "albedo": "tex-a.png", "blend": "height", "fallback": [0.2, 0.2, 0.2]}
+    l.update(kw)
+    return {"version": 1, "layers": [l]}
+
+
+plain = t.parse_material(mat_layer(), folder)["layers"][0]
+check("no height map and roughness channel r by default", plain["height"] is None and plain["roughness_channel"] == "r")
+hm = t.parse_material(mat_layer(height="tex-h.png", roughness="tex-a.png", roughness_channel="g"), folder)["layers"][0]
+check("a height map is a texture role of its own", hm["height"][1] == "T_tex_h_H" and hm["roughness"][1] == "T_tex_a_R")
+check("roughness channel g", hm["roughness_channel"] == "g")
+check("unknown fields are ignored", t.parse_material(mat_layer(future_field=3), folder)["layers"][0]["name"] == "Rock")
+for bad in ({"roughness_channel": "b"}, {"roughness_channel": None}, {"roughness_channel": 1}, {"height": "../x.png"},
+            {"height": "missing.png"}):
+    try:
+        t.parse_material(mat_layer(**bad), folder)
+        check("refuses %r" % bad, False)
+    except ValueError:
+        check("refuses %r" % bad, True)
+sig = t.material_sig
+check("a height map is structure", sig({"layers": [plain]}) != sig({"layers": [dict(plain, height=hm["height"])]}))
+check("the roughness channel is structure", sig({"layers": [plain]}) != sig({"layers": [dict(plain, roughness_channel="g")]}))
+# The plugin's C++ MaterialSig builds this exact text (GraphVersion 4, one list per layer).
+import hashlib  # noqa: E402
+shape = '[4, ["Rock", true, false, false, "height", false, false, "r"]]'
+check("signature text as the plugin writes it", sig({"layers": [plain]}) == hashlib.sha1(shape.encode()).hexdigest()[:10])
+check("a height map is sampled only by a height-blend layer",
+      t.uses(hm, "height") and not t.uses(dict(hm, blend="weight"), "height"))
+# Height centre: the mean colour's linear luminance (fallback is the colour texture's mean in sRGB).
+lin = ((0.2 + 0.055) / 1.055) ** 2.4
+check("height centre is the colour's mean luminance", abs(t.height_centre(plain) - lin) < 1e-9 and 0.0 < lin < 0.1)
+check("height centre 0.5 without a colour texture or with a height map",
+      t.height_centre(dict(plain, albedo=None)) == 0.5 and t.height_centre(hm) == 0.5)
+
 print(json.dumps(checks, indent=1))
 failed = [k for k, v in checks.items() if not v]
 if failed:

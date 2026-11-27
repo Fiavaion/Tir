@@ -2,7 +2,7 @@
 
 use crate::schema::Params;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use thiserror::Error;
 
 /// Stable node identity; never reused within a project.
@@ -104,22 +104,32 @@ impl Group {
     }
 }
 
+/// The messages name nodes and pins by number, as people count them: these reach the status
+/// line, the command line and the assistant's repair loop, where `NodeId(7)` and
+/// `PinRef { node: NodeId(7), pin: 1 }` read as a crash.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum GraphError {
-    #[error("node {0:?} not found")]
+    #[error("node {} not found", .0.0)]
     NoNode(NodeId),
     #[error("wire would create a cycle")]
     Cycle,
-    #[error("input {0:?} already connected")]
+    #[error("input {} of node {} is already connected", .0.pin as u32 + 1, .0.node.0)]
     InputTaken(PinRef),
     #[error("wire not found")]
     NoWire,
-    #[error("group {0:?} not found")]
+    #[error("group {} not found", .0.0)]
     NoGroup(GroupId),
     #[error("{0}")]
     Group(String),
-    #[error("node {0:?} does not end with that stroke")]
+    #[error("node {} does not end with that stroke", .0.0)]
     NoStroke(NodeId),
+    #[error("node {} already exists", .0.0)]
+    NodeExists(NodeId),
+    #[error("node {} has no setting `{}` to reset", .0.0, .1)]
+    NoParam(NodeId, String),
+    /// The edit does not fit the node schemas (see [`crate::validate`]).
+    #[error(transparent)]
+    Invalid(#[from] crate::validate::Invalid),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -173,10 +183,21 @@ impl Graph {
         id
     }
 
-    /// Insert a node that already has an id (used by undo and replay).
+    /// Insert a node that already has an id, replacing any node with that id. Undo, replay and
+    /// loading go through [`Self::try_insert_node`], which refuses a duplicate instead.
     pub fn insert_node(&mut self, node: Node) {
-        self.next_id = self.next_id.max(node.id.0 + 1);
+        self.next_id = self.next_id.max(node.id.0.saturating_add(1));
         self.nodes.insert(node.id, node);
+    }
+
+    /// Insert a node that already has an id (undo, replay, a loaded file); an id already in
+    /// use is refused and the graph is left as it was.
+    pub fn try_insert_node(&mut self, node: Node) -> Result<(), GraphError> {
+        if self.nodes.contains_key(&node.id) {
+            return Err(GraphError::NodeExists(node.id));
+        }
+        self.insert_node(node);
+        Ok(())
     }
 
     /// Remove a node and every wire touching it. Returns the removed node and wires.
@@ -421,8 +442,31 @@ impl Graph {
         self.wires.iter().filter(move |w| w.to.node == node)
     }
 
+    /// The wires out of `node`. Wires sort by where they come from, so this reads only them.
     pub fn outputs_of(&self, node: NodeId) -> impl Iterator<Item = &Wire> {
-        self.wires.iter().filter(move |w| w.from.node == node)
+        let first = Wire {
+            from: PinRef { node, pin: 0 },
+            to: PinRef {
+                node: NodeId(0),
+                pin: 0,
+            },
+        };
+        self.wires
+            .range(first..)
+            .take_while(move |w| w.from.node == node)
+    }
+
+    /// Every node's input wires, each list in pin order: one pass over the wires, for work
+    /// that asks about many nodes (cook order, cache keys) instead of scanning per node.
+    pub fn inputs_by_node(&self) -> HashMap<NodeId, Vec<Wire>> {
+        let mut by: HashMap<NodeId, Vec<Wire>> = HashMap::new();
+        for w in &self.wires {
+            by.entry(w.to.node).or_default().push(*w);
+        }
+        for ins in by.values_mut() {
+            ins.sort_by_key(|w| w.to.pin);
+        }
+        by
     }
 
     /// True if `from` is upstream of (reaches) `to` by following wires downstream.
@@ -444,36 +488,53 @@ impl Graph {
     /// Upstream nodes of `id` (inclusive), in topological (cook) order.
     pub fn ancestors_topo(&self, id: NodeId) -> Vec<NodeId> {
         let mut order = Vec::new();
-        let mut seen = BTreeSet::new();
-        fn visit(g: &Graph, n: NodeId, seen: &mut BTreeSet<NodeId>, order: &mut Vec<NodeId>) {
-            if !seen.insert(n) {
-                return;
-            }
-            let mut ins: Vec<_> = g.inputs_of(n).collect();
-            ins.sort_by_key(|w| w.to.pin);
-            for w in ins {
-                if g.nodes.contains_key(&w.from.node) {
-                    visit(g, w.from.node, seen, order);
-                }
-            }
-            order.push(n);
-        }
-        visit(self, id, &mut seen, &mut order);
+        let ins = self.inputs_by_node();
+        self.post_order([id], &ins, &mut BTreeSet::new(), &mut order);
         order
     }
 
     /// Every node in topological order (stable: ties broken by id).
     pub fn topo_order(&self) -> Vec<NodeId> {
         let mut order = Vec::new();
-        let mut seen = BTreeSet::new();
-        for &id in self.nodes.keys() {
-            for n in self.ancestors_topo(id) {
-                if seen.insert(n) {
-                    order.push(n);
+        let ins = self.inputs_by_node();
+        let roots = self.nodes.keys().copied();
+        self.post_order(roots, &ins, &mut BTreeSet::new(), &mut order);
+        order
+    }
+
+    /// Depth-first post-order from each of `roots` in turn, inputs in pin order, skipping nodes
+    /// in `seen`: each node after everything it reads. Iterative, so a long chain cannot
+    /// overflow the stack, and a wire loop read from a damaged file cannot hang it.
+    pub(crate) fn post_order(
+        &self,
+        roots: impl IntoIterator<Item = NodeId>,
+        ins: &HashMap<NodeId, Vec<Wire>>,
+        seen: &mut BTreeSet<NodeId>,
+        order: &mut Vec<NodeId>,
+    ) {
+        let mut stack: Vec<(NodeId, usize)> = Vec::new();
+        for root in roots {
+            if !seen.insert(root) {
+                continue;
+            }
+            stack.push((root, 0));
+            while let Some((n, next)) = stack.last_mut() {
+                let wires = ins.get(n).map_or(&[][..], Vec::as_slice);
+                match wires.get(*next) {
+                    Some(w) => {
+                        *next += 1;
+                        let up = w.from.node;
+                        if self.nodes.contains_key(&up) && seen.insert(up) {
+                            stack.push((up, 0));
+                        }
+                    }
+                    None => {
+                        order.push(*n);
+                        stack.pop();
+                    }
                 }
             }
         }
-        order
     }
 
     /// Terminal nodes (no outgoing wires), sorted by id.
@@ -495,15 +556,15 @@ impl Graph {
     /// Nodes whose required inputs are all wired, in topological order. Used to pick something
     /// sensible to show while a graph is half-built (Replay, Wire-it-up, a student mid-edit).
     pub fn cookable_in_order(&self, required: impl Fn(&Node, u16) -> bool) -> Vec<NodeId> {
+        let ins = self.inputs_by_node();
         self.topo_order()
             .into_iter()
             .filter(|id| {
                 let Some(n) = self.nodes.get(id) else {
                     return false;
                 };
-                (0..64u16).all(|pin| {
-                    !required(n, pin) || self.input_wire(PinRef { node: *id, pin }).is_some()
-                })
+                let wired = ins.get(id).map_or(&[][..], Vec::as_slice);
+                (0..64u16).all(|pin| !required(n, pin) || wired.iter().any(|w| w.to.pin == pin))
             })
             .collect()
     }
@@ -557,6 +618,77 @@ mod tests {
         assert_eq!(g.ancestors_topo(c), vec![a, b, c]);
         assert!(g.is_chain());
         assert_eq!(g.result_node(), Some(c));
+        // Said as a person counts, with no Rust type names.
+        assert_eq!(
+            GraphError::InputTaken(pin(b, 0)).to_string(),
+            format!("input 1 of node {} is already connected", b.0)
+        );
+        assert_eq!(
+            GraphError::NoNode(NodeId(7)).to_string(),
+            "node 7 not found"
+        );
+        for e in [
+            GraphError::NoGroup(GroupId(3)),
+            GraphError::NoStroke(a),
+            GraphError::NodeExists(a),
+            GraphError::NoParam(a, "height".into()),
+        ] {
+            let said = e.to_string();
+            assert!(!said.contains("Id(") && !said.contains('{'), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_long_chain_orders_without_recursion() {
+        // Far deeper than the old recursive visit could go on a test thread's stack.
+        let mut g = Graph::new();
+        let ids: Vec<NodeId> = (0..200_000)
+            .map(|_| g.add_node("n", Params::new(), [0.0; 2]))
+            .collect();
+        for w in ids.windows(2) {
+            g.wires.insert(Wire {
+                from: pin(w[0], 0),
+                to: pin(w[1], 0),
+            });
+        }
+        assert_eq!(g.ancestors_topo(*ids.last().unwrap()), ids);
+        assert_eq!(g.topo_order(), ids);
+    }
+
+    #[test]
+    fn topo_order_reads_inputs_in_pin_order_and_survives_a_loop() {
+        let mut g = Graph::new();
+        let [a, b, c, d, e] =
+            ["a", "b", "c", "d", "e"].map(|t| g.add_node(t, Params::new(), [0.0; 2]));
+        g.connect(pin(a, 0), pin(c, 1)).unwrap();
+        g.connect(pin(b, 0), pin(c, 0)).unwrap();
+        g.connect(pin(a, 0), pin(d, 0)).unwrap();
+        g.connect(pin(c, 0), pin(d, 1)).unwrap();
+        assert_eq!(g.ancestors_topo(d), vec![a, b, c, d]);
+        assert_eq!(g.ancestors_topo(c), vec![b, a, c]);
+        assert_eq!(g.topo_order(), vec![a, b, c, d, e]);
+        assert_eq!(g.outputs_of(a).count(), 2);
+        assert!(g.outputs_of(e).next().is_none());
+        assert_eq!(
+            g.cookable_in_order(|n, pin| n.type_id == "d" && pin == 2),
+            vec![a, b, c, e]
+        );
+        // A wire loop from a damaged file ends instead of hanging.
+        g.wires.insert(Wire {
+            from: pin(d, 0),
+            to: pin(a, 0),
+        });
+        assert_eq!(g.topo_order().len(), 5);
+    }
+
+    #[test]
+    fn a_node_id_in_use_is_refused() {
+        let mut g = Graph::new();
+        let a = g.add_node("a", Params::new(), [0.0; 2]);
+        let mut twin = g.nodes[&a].clone();
+        twin.type_id = "b".into();
+        assert_eq!(g.try_insert_node(twin), Err(GraphError::NodeExists(a)));
+        assert_eq!(g.nodes[&a].type_id, "a");
     }
 
     #[test]

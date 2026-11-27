@@ -2,13 +2,16 @@
 //! from it whenever the structure (or the group level shown) changes, and edits made on the
 //! canvas are queued as actions. Groups are drawn as frames or collapsed boxes (groups_ui).
 
-use crate::groups_ui::{self, CanvasView, GroupOp, Item, Rep};
+use crate::actions::{self, Clipboard, Command};
+use crate::groups_ui::{self, CanvasView, Item, Rep};
+use crate::menus::{self, CanvasPick};
 use crate::{Core, TirApp};
 use egui::{Color32, Ui};
 use egui_snarl::ui::{PinInfo, SnarlStyle, SnarlViewer, SnarlWidget};
 use egui_snarl::{InPin, InPinId, NodeId as SId, OutPin, OutPinId, Snarl};
 use std::collections::{BTreeSet, HashMap};
-use tir_core::{Action, DataKind, Graph, GroupId, NodeId, PinRef, Value, Wire};
+use std::sync::Arc;
+use tir_core::{Action, DataKind, Graph, GroupId, NodeId, PinRef, Registry, Value, Wire};
 
 pub fn kind_colour(k: DataKind) -> Color32 {
     // Colour-blind-safe (Okabe–Ito): blue, grey, orange, reddish purple.
@@ -117,6 +120,9 @@ pub fn sync_snarl(app: &mut TirApp) {
 pub(crate) fn sync_canvas(core: &mut Core, snarl: &mut Snarl<Item>, cv: &mut CanvasView) {
     if cv.loaded != core.load_count {
         cv.reset(core.load_count);
+        // Another project: bring its graph into view. The canvas keeps its own pan and zoom,
+        // which would otherwise still look where the last project was.
+        cv.enter(core.graph(), None);
     }
     cv.validate(core.graph());
     // A node selected anywhere (the canvas, a panel, a lesson) replaces a selected group.
@@ -216,26 +222,47 @@ pub(crate) fn refusal(from: DataKind, to: DataKind, mask_only: bool) -> &'static
     } else if mask_only {
         "This input takes a Mask only, such as a Path's Mask or a painted mask. A height here would send the river along the highest land."
     } else {
-        "Those pins carry different kinds of data. Only Height ➡ Mask converts automatically."
+        "Those pins carry different kinds of data. Only Height ➡ Mask works, through a Normalize put in between."
     }
 }
 
 /// The step that wires `from` into `to`, replacing the wire already in `to`: one undo step,
 /// checked on a copy of the graph, so a refused wire (one that makes a loop) leaves the old
-/// wire in place.
-pub(crate) fn wire_action(g: &Graph, from: PinRef, to: PinRef) -> Result<Action, String> {
-    let connect = Action::Connect {
-        wire: Wire { from, to },
-    };
-    let action = match g.input_wire(to) {
-        Some(existing) => Action::Group {
+/// wire in place. A Height into a Mask input goes through a new Normalize, in the same step
+/// (`tir_core::height_mask`); the second value is then that note for the status line.
+pub(crate) fn wire_action(
+    g: &Graph,
+    registry: &tir_core::Registry,
+    from: PinRef,
+    to: PinRef,
+) -> Result<(Action, Option<String>), String> {
+    let existing = g.input_wire(to);
+    let mut free = g.clone();
+    if let Some(w) = existing {
+        free.wires.remove(&w);
+    }
+    let (steps, inserted) = tir_core::height_mask::connect_steps(&free, registry, from, to)?;
+    let mut actions: Vec<Action> = existing
+        .map(|wire| Action::Disconnect { wire })
+        .into_iter()
+        .collect();
+    actions.extend(steps);
+    let action = if actions.len() == 1 {
+        actions.remove(0)
+    } else {
+        Action::Group {
             label: "Connect".into(),
-            actions: vec![Action::Disconnect { wire: existing }, connect],
-        },
-        None => connect,
+            actions,
+        }
     };
     action.apply(&mut g.clone()).map_err(|e| e.to_string())?;
-    Ok(action)
+    let note = inserted.then(|| {
+        tir_core::height_mask::inserted_note(
+            &tir_core::height_mask::node_name(g, registry, from.node),
+            &tir_core::height_mask::node_name(g, registry, to.node),
+        )
+    });
+    Ok((action, note))
 }
 
 /// Flag glyphs on a node's header: View, Bypass, Output, Freeze, and the lock badge.
@@ -244,8 +271,9 @@ const BYPASS_GLYPH: &str = "⏭";
 const OUTPUT_GLYPH: &str = "🏁";
 const FREEZE_GLYPH: &str = "❄";
 const LOCK_GLYPH: &str = "🔒";
+const WARN_GLYPH: &str = "⚠";
 /// The Freeze flag's and menu item's tooltip.
-const FREEZE_TIP: &str = "Freeze: keep this node's result as it is now, whatever changes upstream";
+const FREEZE_TIP: &str = "Freeze: keep this node's result as it is now, whatever changes upstream. The result is saved with the project.";
 
 /// Width of the key settings on a node's body.
 const BODY_WIDTH: f32 = 180.0;
@@ -311,11 +339,21 @@ fn badge(ui: &mut Ui, glyph: &str, name: &str, tip: &str) {
 struct Viewer<'a> {
     core: &'a mut Core,
     cv: &'a mut CanvasView,
+    /// What was copied, for the menus' Paste entries.
+    clip: &'a Clipboard,
+    /// The node types, shared with `core` (schemas borrowed from here copy nothing).
+    registry: Arc<Registry>,
     read_only: bool,
     /// Where the canvas is on screen, to frame a group after looking inside it.
     canvas_rect: egui::Rect,
     /// View ▸ Settings on nodes.
     settings_on_nodes: bool,
+    /// Commands chosen on the canvas this frame, run once the canvas is drawn.
+    commands: Vec<Command>,
+    /// The node "Bake to image" was chosen for this frame, started once the canvas is drawn.
+    bake: Option<NodeId>,
+    /// A bake is running, so the menu entry is off.
+    baking: bool,
 }
 
 impl Viewer<'_> {
@@ -323,7 +361,7 @@ impl Viewer<'_> {
         let g = self.core.graph();
         g.nodes
             .get(&id)
-            .and_then(|n| self.core.registry.schema(&n.type_id))
+            .and_then(|n| self.registry.schema(&n.type_id))
     }
 
     /// The real pin behind a canvas input pin (a collapsed box's pins are its members' pins).
@@ -357,32 +395,19 @@ impl Viewer<'_> {
     /// True (and says why in the status bar) when `p` on `item` is a group's Mask pin and
     /// this mode may not change masks: wiring into it or unwiring it are both refused.
     fn mask_pin_locked(&mut self, item: Item, p: PinRef) -> bool {
-        let locked =
-            self.is_group_mask_pin(item, p) && !groups_ui::allowed(self.core.mode, GroupOp::Edit);
+        let locked = self.is_group_mask_pin(item, p) && !self.core.mode.advanced();
         if locked {
             self.core.status = crate::masks_ui::NEEDS_ADVANCED.into();
         }
         locked
     }
 
-    /// The key settings `n` shows on its body (none with View ▸ Settings on nodes off).
-    fn body_settings(&self, n: NodeId) -> Vec<tir_core::ParamSchema> {
-        if !self.settings_on_nodes {
-            return vec![];
-        }
-        self.schema(n)
-            .map(|s| s.key_params().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    /// Show node `id` in the viewport for now, or stop (the View flag; not saved).
-    fn toggle_view(&mut self, id: NodeId) {
-        self.core.solo = if self.core.solo == Some(id) {
-            None
-        } else {
-            Some(id)
-        };
-        self.core.cook_rev += 1;
+    /// Whether `n` shows key settings on its body (none with View ▸ Settings on nodes off).
+    fn has_body_settings(&self, n: NodeId) -> bool {
+        self.settings_on_nodes
+            && self
+                .schema(n)
+                .is_some_and(|s| s.key_params().next().is_some())
     }
 
     /// The flag strip at the start of node `id`'s header. Learning shows View and Bypass, and
@@ -392,11 +417,11 @@ impl Viewer<'_> {
         let Some(n) = g.nodes.get(&id) else {
             return;
         };
-        let (bypass, frozen, old_output) = (n.bypass, n.frozen, g.output);
+        let (bypass, frozen) = (n.bypass, n.frozen);
         let output = g.result_node() == Some(id);
         let view = self.core.solo == Some(id);
         let enabled = !self.read_only;
-        let tip_view = "View: show this node in the viewport for now. Not saved.";
+        let tip_view = "View: show only this node in the viewport for now. Not saved.";
         if flag(
             ui,
             view,
@@ -407,7 +432,7 @@ impl Viewer<'_> {
         )
         .clicked()
         {
-            self.toggle_view(id);
+            self.commands.push(Command::ToggleView(id));
         }
         let tip = "Bypass: pass the input straight through, as if this node were not there";
         if flag(
@@ -420,16 +445,12 @@ impl Viewer<'_> {
         )
         .clicked()
         {
-            self.core.pending.push(Action::SetBypass {
-                node: id,
-                old: bypass,
-                new: !bypass,
-            });
+            self.commands.push(Command::ToggleBypass(id));
         }
-        let learning = self.core.mode == crate::Mode::Learning;
+        let mode = self.core.mode;
         let tip = "Output: the project's result, saved with it and built and exported";
         // Shown on (as the result) with no saved output, a click saves it as the output.
-        if !learning
+        if actions::offers_output(mode)
             && flag(
                 ui,
                 output,
@@ -439,14 +460,10 @@ impl Viewer<'_> {
                 tip,
             )
             .clicked()
-            && old_output != Some(id)
         {
-            self.core.pending.push(Action::SetOutput {
-                old: old_output,
-                new: Some(id),
-            });
+            self.commands.push(Command::SetOutput(id));
         }
-        if learning && !frozen {
+        if !actions::offers_freeze(mode, frozen) {
             return;
         }
         if flag(
@@ -459,33 +476,26 @@ impl Viewer<'_> {
         )
         .clicked()
         {
-            self.core.pending.push(Action::SetFrozen {
-                node: id,
-                old: frozen,
-                new: !frozen,
-            });
+            self.commands.push(Command::ToggleFreeze(id));
         }
     }
 
     /// Node `id`'s key settings under its thumbnail, edited as in the node panel (one undo
     /// step per drag). Locked or frozen nodes show them greyed out.
-    fn key_settings(&mut self, id: NodeId, settings: Vec<tir_core::ParamSchema>, ui: &mut Ui) {
+    fn key_settings(&mut self, id: NodeId, ui: &mut Ui) {
+        let registry = self.registry.clone();
         let g = self.core.graph();
         let Some(node) = g.nodes.get(&id) else {
             return;
         };
+        let Some(schema) = registry.schema(&node.type_id) else {
+            return;
+        };
         let locked = g.is_locked(id);
         let enabled = !self.read_only && !locked && !node.frozen;
-        let values: Vec<tir_core::ParamValue> = settings
-            .iter()
-            .map(|ps| {
-                ps.clamp(
-                    node.params
-                        .get(&ps.name)
-                        .cloned()
-                        .unwrap_or_else(|| ps.default_value()),
-                )
-            })
+        let values: Vec<tir_core::ParamValue> = schema
+            .key_params()
+            .map(|ps| actions::value_of(node, ps))
             .collect();
         let why = if node.frozen {
             Some(crate::FROZEN)
@@ -495,24 +505,31 @@ impl Viewer<'_> {
             None
         };
         ui.spacing_mut().item_spacing.y = 2.0;
-        for (ps, mut v) in settings.into_iter().zip(values) {
+        for (ps, mut v) in schema.key_params().zip(values) {
             let label = ui.label(egui::RichText::new(&ps.label).small());
             label.on_hover_text(why.unwrap_or(&ps.help));
             let control_id = egui::Id::new(("node-setting", id, &ps.name));
             let changed = ui
                 .horizontal(|ui| {
-                    crate::param_row::param_control(
-                        ui, control_id, &ps, &mut v, enabled, BODY_WIDTH,
-                    )
+                    crate::param_row::param_control(ui, control_id, ps, &mut v, enabled, BODY_WIDTH)
                 })
                 .inner;
+            if let Some(why) = crate::param_row::refusal(ui, control_id) {
+                ui.label(egui::RichText::new(why).small().color(crate::theme::NOTICE));
+            }
             if changed && enabled {
-                crate::panels::commit_param(self.core, id, &ps, v);
+                crate::details::commit_param(self.core, id, ps, v);
             }
             // A typed value, a released drag or a click is finished: the next edit is its own
-            // step, as in the node panel.
+            // step, as in the details panel.
             if crate::param_row::edit_ended(ui, control_id) {
                 self.core.project.history.seal();
+            }
+            if crate::param_row::browse_requested(ui, control_id) {
+                self.commands.push(Command::BrowseFile {
+                    node: id,
+                    param: ps.name.clone(),
+                });
             }
         }
     }
@@ -608,10 +625,10 @@ impl Viewer<'_> {
 impl SnarlViewer<Item> for Viewer<'_> {
     fn title(&mut self, item: &Item) -> String {
         match *item {
-            Item::Node(n) => self
-                .schema(n)
-                .map(|s| s.label.clone())
-                .unwrap_or_else(|| "?".into()),
+            Item::Node(n) => match self.core.graph().nodes.get(&n) {
+                Some(node) => actions::node_title(node, self.schema(n)),
+                None => "?".into(),
+            },
             Item::Group(c) | Item::Header(c) => self
                 .core
                 .graph()
@@ -683,6 +700,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
             (hidden, "hidden"),
             (locked, "locked"),
             (frozen, "frozen"),
+            (self.core.node_warnings.contains_key(&id), "has a warning"),
             (output, "the output"),
             (self.core.solo == Some(id), "in the viewport"),
         ];
@@ -694,26 +712,27 @@ impl SnarlViewer<Item> for Viewer<'_> {
             .add(egui::Label::new(egui::RichText::new(text).strong()).sense(egui::Sense::click()));
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
         if r.clicked() {
-            self.core.selected = Some(id);
-            self.cv.selected_group = None;
+            self.commands.push(Command::OpenSettings(id));
         }
         // The title takes clicks, so it opens the node's menu itself.
         if !self.read_only {
             r.context_menu(|ui| self.show_node_menu(node, &[], &[], ui, snarl));
         }
         if locked {
-            badge(
-                ui,
-                LOCK_GLYPH,
-                "Locked",
-                "Locked: its settings, wiring and place cannot be changed (unlock it in the Outliner, Advanced).",
+            let tip = format!(
+                "Locked: its settings, wiring and place cannot be changed. {}",
+                crate::locked_message(self.core.mode)
             );
+            badge(ui, LOCK_GLYPH, "Locked", &tip);
+        }
+        if let Some(w) = self.core.node_warnings.get(&id) {
+            badge(ui, WARN_GLYPH, "Warning", &w.join(" "));
         }
     }
 
     fn has_body(&mut self, item: &Item) -> bool {
         match item {
-            Item::Node(n) => self.core.thumbs.contains_key(n) || !self.body_settings(*n).is_empty(),
+            Item::Node(n) => self.core.thumbs.contains_key(n) || self.has_body_settings(*n),
             Item::Group(_) => true,
             Item::Header(_) => false,
         }
@@ -735,7 +754,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
             }
             Item::Header(_) => return,
         };
-        let settings = self.body_settings(id);
+        let settings = self.has_body_settings(id);
         let frozen = self.core.graph().nodes.get(&id).is_some_and(|n| n.frozen);
         ui.vertical(|ui| {
             if let Some(t) = self.core.thumbs.get(&id) {
@@ -764,11 +783,11 @@ impl SnarlViewer<Item> for Viewer<'_> {
                     "Click: show this node in the viewport (View). Click again to show the output."
                 });
                 if r.clicked() {
-                    self.toggle_view(id);
+                    self.commands.push(Command::ToggleView(id));
                 }
             }
-            if !settings.is_empty() {
-                self.key_settings(id, settings, ui);
+            if settings {
+                self.key_settings(id, ui);
             }
         });
     }
@@ -805,17 +824,14 @@ impl SnarlViewer<Item> for Viewer<'_> {
             self.core.status = refusal(out_kind, in_kind, mask_only).into();
             return;
         }
-        let mask_pin = self.is_group_mask_pin(to_item, to);
         if self.mask_pin_locked(to_item, to) {
             return;
         }
-        match wire_action(self.core.graph(), from, to) {
-            Ok(a) => {
+        match wire_action(self.core.graph(), &self.core.registry, from, to) {
+            Ok((a, note)) => {
                 self.core.pending.push(a);
-                if mask_pin && out_kind == DataKind::Height {
-                    self.core.status =
-                        "A height used as a mask is scaled to 0–1: the highest land is white."
-                            .into();
+                if let Some(note) = note {
+                    self.core.status = note;
                 }
             }
             Err(e) => self.core.status = e,
@@ -872,7 +888,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
             .collect();
         // A group's Mask pin is a wire into its masking node; outside Advanced it stays.
         let g = self.core.graph();
-        let locked = !groups_ui::allowed(self.core.mode, GroupOp::Edit);
+        let locked = !self.core.mode.advanced();
         let mask_pins: BTreeSet<PinRef> = if locked {
             g.groups
                 .keys()
@@ -899,32 +915,16 @@ impl SnarlViewer<Item> for Viewer<'_> {
     }
 
     fn show_graph_menu(&mut self, pos: egui::Pos2, ui: &mut Ui, _snarl: &mut Snarl<Item>) {
-        ui.set_min_width(260.0);
-        ui.label("Add a node");
-        let r = ui.text_edit_singleline(&mut self.core.search);
-        r.request_focus();
-        ui.checkbox(&mut self.core.beginner_palette, "Beginner palette (★)")
-            .on_hover_text("Show only the starred nodes. Off in Standard mode by default.");
-        let hits: Vec<(String, String, String)> = self
-            .core
-            .registry
-            .search(&self.core.search, self.core.beginner_palette)
-            .into_iter()
-            .take(14)
-            .map(|s| (s.type_id.clone(), s.label.clone(), s.help.clone()))
-            .collect();
-        egui::ScrollArea::vertical()
-            .max_height(320.0)
-            .show(ui, |ui| {
-                for (type_id, label, help) in hits {
-                    if ui.button(&label).on_hover_text(help).clicked() {
-                        groups_ui::add_node_in_view(self.core, self.cv.view, &type_id, pos);
-                        self.core.search.clear();
-                        ui.close();
-                    }
-                }
-            });
-        if groups_ui::allowed(self.core.mode, GroupOp::Edit) {
+        let group_tools = self.core.mode.advanced();
+        match menus::canvas_menu(ui, self.core, self.clip, pos, group_tools) {
+            Some(CanvasPick::Add(type_id)) => {
+                groups_ui::add_node_in_view(self.core, self.cv.view, &type_id, pos);
+                self.core.search.clear();
+            }
+            Some(CanvasPick::Command(c)) => self.commands.push(c),
+            None => {}
+        }
+        if group_tools {
             ui.separator();
             groups_ui::insert_menu(self.core, self.cv, pos, ui);
         }
@@ -952,63 +952,27 @@ impl SnarlViewer<Item> for Viewer<'_> {
                 return;
             }
         };
-        let bypass = self.core.graph().nodes.get(&id).is_some_and(|n| n.bypass);
-        if ui
-            .button(if self.core.solo == Some(id) {
-                "Stop solo"
+        if let Some(c) = menus::node_menu(ui, self.core, self.clip, id) {
+            self.commands.push(c);
+        }
+        if crate::bake::offered(self.core, id) {
+            let why = if self.core.replay.is_some() {
+                Some("Exit Replay to change the project".to_string())
+            } else if self.baking {
+                Some("A bake is running".to_string())
             } else {
-                "Solo in viewport"
-            })
-            .clicked()
-        {
-            self.toggle_view(id);
-            ui.close();
-        }
-        if ui
-            .button(if bypass { "Un-bypass" } else { "Bypass" })
-            .clicked()
-        {
-            self.core.pending.push(Action::SetBypass {
-                node: id,
-                old: bypass,
-                new: !bypass,
-            });
-            ui.close();
-        }
-        if groups_ui::allowed(self.core.mode, GroupOp::Edit) {
-            crate::masks_ui::node_menu_item(self.core, id, ui);
-        }
-        if ui.button("Set as output").clicked() {
-            let old = self.core.graph().output;
-            self.core
-                .pending
-                .push(Action::SetOutput { old, new: Some(id) });
-            ui.close();
-        }
-        let frozen = self.core.graph().nodes.get(&id).is_some_and(|n| n.frozen);
-        if ui
-            .button(if frozen { "Unfreeze" } else { "Freeze" })
-            .on_hover_text(FREEZE_TIP)
-            .clicked()
-        {
-            self.core.pending.push(Action::SetFrozen {
-                node: id,
-                old: frozen,
-                new: !frozen,
-            });
-            ui.close();
-        }
-        if ui.button("Show me (help)").clicked() {
-            self.core.selected = Some(id);
-            self.core.status = self
-                .schema(id)
-                .map(|s| format!("{}: {}", s.label, s.help))
-                .unwrap_or_default();
-            ui.close();
-        }
-        if ui.button("Remove").clicked() {
-            self.core.remove_node(id);
-            ui.close();
+                crate::bake::refusal(self.core.graph(), &self.registry, id)
+            };
+            ui.separator();
+            if ui
+                .add_enabled(why.is_none(), egui::Button::new(crate::bake::BAKE))
+                .on_hover_text(crate::bake::HELP)
+                .on_disabled_hover_text(why.unwrap_or_default())
+                .clicked()
+            {
+                self.bake = Some(id);
+                ui.close();
+            }
         }
     }
 
@@ -1055,10 +1019,17 @@ impl SnarlViewer<Item> for Viewer<'_> {
         &mut self,
         node: SId,
         rect: egui::Rect,
-        _ui: &mut Ui,
+        ui: &mut Ui,
         snarl: &mut Snarl<Item>,
     ) {
-        self.cv.rects.insert(snarl[node], rect);
+        let item = snarl[node];
+        self.cv.rects.insert(item, rect);
+        // A click anywhere on a node (not a drag) selects it and shows its settings.
+        if let Item::Node(id) = item
+            && clicked_inside(ui, rect)
+        {
+            self.commands.push(Command::OpenSettings(id));
+        }
     }
 
     fn draw_background(
@@ -1110,6 +1081,7 @@ impl SnarlViewer<Item> for Viewer<'_> {
                 scaling,
             );
         }
+        self.cv.shown_at = Some((self.canvas_rect, to_global.translation, to_global.scaling));
     }
 }
 
@@ -1140,7 +1112,7 @@ pub fn show(app: &mut TirApp, ui: &mut Ui) {
     if app.core.mode == crate::Mode::Learning {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Graph").strong());
-            ui.label("Right-click the canvas to add a node. Drag from a pin to wire. Click a thumbnail to solo it.");
+            ui.label("Right-click the canvas to add a node. Drag from a pin to wire. Click a thumbnail to view it.");
         });
     }
     groups_ui::breadcrumb_bar(app, ui);
@@ -1152,17 +1124,33 @@ pub fn show(app: &mut TirApp, ui: &mut Ui) {
         .map(|(sid, pos, _)| (sid, pos))
         .collect();
     let canvas_rect = ui.available_rect_before_wrap();
+    let registry = app.core.registry.clone();
+    let baking = app.bake.is_some();
     let mut viewer = Viewer {
         core: &mut app.core,
         cv: &mut app.canvas,
+        clip: &app.inspector.clip,
+        registry,
         read_only,
         canvas_rect,
         settings_on_nodes: app.settings_on_nodes,
+        commands: vec![],
+        bake: None,
+        baking,
     };
     SnarlWidget::new()
         .id_salt("tir-canvas")
         .style(SnarlStyle::new())
         .show(&mut app.snarl, &mut viewer, ui);
+    let mut commands = viewer.commands;
+    let bake = viewer.bake;
+    commands.dedup();
+    for c in commands {
+        actions::run(app, c);
+    }
+    if let Some(id) = bake {
+        crate::bake::start(app, id);
+    }
     let selected = SnarlWidget::new()
         .id_salt("tir-canvas")
         .get_selected_nodes(ui);
@@ -1184,6 +1172,31 @@ pub fn show(app: &mut TirApp, ui: &mut Ui) {
         );
     }
     groups_ui::delete_dialog(app, ui.ctx());
+    crate::details::rename_modal(app, ui.ctx());
+}
+
+/// True when a click (not a drag) landed inside `rect`, a node's rectangle in `ui`'s own
+/// (zoomed and panned) coordinates, on the part of the canvas on screen and with nothing
+/// drawn over it there.
+fn clicked_inside(ui: &Ui, rect: egui::Rect) -> bool {
+    let Some(pos) = ui.input(|i| {
+        i.pointer
+            .primary_clicked()
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+    }) else {
+        return false;
+    };
+    let ctx = ui.ctx();
+    // The canvas is a sublayer of its panel's layer: anything in front of it (a menu, a
+    // window) is on a layer of another order.
+    if ctx.layer_id_at(pos).map(|l| l.order) != Some(ui.layer_id().order) {
+        return false;
+    }
+    let local = ctx
+        .layer_transform_to_global(ui.layer_id())
+        .map_or(pos, |t| t.inverse() * pos);
+    ui.clip_rect().contains(local) && rect.contains(local)
 }
 
 /// Move everything inside expanded group `gid` on the canvas by `d` (its title bar was
@@ -1354,7 +1367,7 @@ fn drag_action(
     }
     let mut label = "Move".to_string();
     let mut note = None;
-    if groups_ui::allowed(core.mode, GroupOp::Edit) && !nodes.is_empty() {
+    if core.mode.advanced() && !nodes.is_empty() {
         let mut moved_graph = g.clone();
         for a in &actions {
             let _ = a.apply(&mut moved_graph);
@@ -1666,14 +1679,59 @@ mod tests {
         let (mut core, [a, b, c, d, _], ..) = setup();
         let before = core.project.graph.clone();
         // d → b would close a loop b → c → d → b: refused, and a → b stays.
-        assert!(wire_action(&core.project.graph, pin(d, 0), pin(b, 0)).is_err());
+        let reg = core.registry.clone();
+        assert!(wire_action(&core.project.graph, &reg, pin(d, 0), pin(b, 0)).is_err());
         // a → c replaces b → c in one undo step.
-        let act = wire_action(&core.project.graph, pin(a, 0), pin(c, 0)).unwrap();
+        let (act, note) = wire_action(&core.project.graph, &reg, pin(a, 0), pin(c, 0)).unwrap();
+        assert!(note.is_none());
         core.apply(act);
         let g = &core.project.graph;
         assert_eq!(g.input_wire(pin(c, 0)).map(|w| w.from), Some(pin(a, 0)));
         core.undo();
         assert_eq!(core.project.graph, before);
+    }
+
+    #[test]
+    fn a_height_wired_into_a_mask_input_gets_a_normalize_in_one_step() {
+        let mut core = Core::new(
+            tir_project::Project::new("t"),
+            tir_nodes::shared_registry(),
+            Mode::Standard,
+        );
+        let noise = core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        let plateau = core.add_node("plateau", [400.0, 0.0]).unwrap();
+        let blend = core.add_node("blend", [400.0, 300.0]).unwrap();
+        let before = core.project.graph.clone();
+        let reg = core.registry.clone();
+        let norm = NodeId(core.project.graph.next_id);
+        let (act, note) =
+            wire_action(&core.project.graph, &reg, pin(noise, 0), pin(plateau, 0)).unwrap();
+        assert_eq!(
+            note.as_deref(),
+            Some(
+                "Inserted Normalize between Fractal Noise and Plateau: a height used as a mask is scaled to 0–1, lowest land black and highest white."
+            )
+        );
+        core.apply(act);
+        let g = &core.project.graph;
+        assert_eq!(g.nodes[&norm].type_id, "normalize");
+        assert_eq!(g.nodes[&norm].pos, [200.0, 80.0]);
+        assert_eq!(
+            g.input_wire(pin(norm, 0)).map(|w| w.from),
+            Some(pin(noise, 0))
+        );
+        assert_eq!(
+            g.input_wire(pin(plateau, 0)).map(|w| w.from),
+            Some(pin(norm, tir_core::height_mask::NORMALIZE_MASK_OUT))
+        );
+        core.undo();
+        let mut now = core.project.graph.clone();
+        now.next_id = before.next_id;
+        assert_eq!(now, before, "one undo step takes it all back");
+        // A Height into a Height input is a plain wire; a Mask into a Mask input too.
+        let (act, note) =
+            wire_action(&core.project.graph, &reg, pin(noise, 0), pin(blend, 0)).unwrap();
+        assert!(note.is_none() && matches!(act, Action::Connect { .. }));
     }
 
     #[test]
@@ -1706,8 +1764,13 @@ mod tests {
         cv.cv.enter(core.graph(), Some(banks));
         cv.frame(&mut core, None, false);
         assert!(cv.cv.sids.contains_key(&Item::Node(c)));
-        core.set_param(c, "v", tir_core::ParamValue::Float(3.0));
-        assert!(core.graph().nodes[&c].params.contains_key("v"));
+        // (A note: the test nodes have no schema, so their settings are refused as unknown.)
+        core.apply(tir_core::Action::SetNote {
+            node: c,
+            old: String::new(),
+            new: "edited".into(),
+        });
+        assert_eq!(core.graph().nodes[&c].note, "edited");
         cv.cv.enter(core.graph(), None);
         groups_ui::set_collapsed(&mut core, &cv.cv, banks, true);
         cv.frame(&mut core, None, false);
@@ -1872,7 +1935,7 @@ mod tests {
     fn cooked(app: &mut TirApp, node: NodeId) -> (u64, u64) {
         app.request_cook();
         let t = tir_core::CookTarget::square(32, app.core.project.meta.extent);
-        let key = app.engine.keys(app.core.graph(), node, &t)[&node];
+        let key = app.engine.keys(app.core.graph(), node, &t, None)[&node];
         let (v, _) = app
             .engine
             .cook(
@@ -1912,11 +1975,12 @@ mod tests {
         assert_eq!(m2, m, "the same id in the new project");
         let (new, _) = cooked(&mut app, m2);
         // What a fresh engine makes of the new project.
-        let fresh = tir_core::Engine::new(app.core.registry.clone());
+        let fresh = tir_core::Engine::new(app.core.registry.clone())
+            .with_backend(app.engine.backend.clone());
         fresh.sync_frozen(app.core.graph());
         let t = tir_core::CookTarget::square(32, app.core.project.meta.extent);
         assert_ne!(new, old, "not the last project's Mountain");
-        assert_eq!(new, fresh.keys(app.core.graph(), m2, &t)[&m2]);
+        assert_eq!(new, fresh.keys(app.core.graph(), m2, &t, None)[&m2]);
     }
 
     #[test]
@@ -1980,12 +2044,71 @@ mod tests {
     }
 
     #[test]
+    fn a_frozen_result_is_saved_and_comes_back_when_the_project_reopens() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("frozen.tir");
+        // Small preview and build sizes keep the save's cooks quick.
+        app.preview_res = 64;
+        app.core.project.meta.build_res = 48;
+        let m = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        let t = app.core.add_node("terrace", [400.0, 0.0]).unwrap();
+        app.core.apply(Action::Connect {
+            wire: tir_core::Wire {
+                from: pin(m, 0),
+                to: pin(t, 0),
+            },
+        });
+        set_frozen(&mut app, t, true);
+        let held = cooked(&mut app, t);
+        app.core
+            .set_param(m, "height", tir_core::ParamValue::Float(3000.0));
+        app.start_save(dir.clone(), crate::project_io::Then::Nothing);
+        app.finish_io();
+        let file = dir.join("frozen").join(format!("{}.bin", t.0));
+        assert!(file.is_file());
+        let saved = tir_project::Project::load(&dir).unwrap();
+        let sizes: Vec<u32> = saved.frozen[&t].iter().map(|r| r.target.w).collect();
+        for s in [32, 64, 48] {
+            assert!(sizes.contains(&s), "{sizes:?}");
+        }
+
+        // Reopened, the frozen node gives what it held, not the raised Mountain.
+        let before = app.core.load_count;
+        app.replace_project(crate::project_io::Replace::Path(dir.clone()));
+        app.finish_io();
+        assert_ne!(app.core.load_count, before, "reopened");
+        assert_eq!(cooked(&mut app, t).1, held.1);
+        set_frozen(&mut app, t, false);
+        assert_ne!(
+            cooked(&mut app, t).1,
+            held.1,
+            "unfrozen, it reads the raised Mountain"
+        );
+        app.core.undo();
+        assert_eq!(
+            cooked(&mut app, t).1,
+            held.1,
+            "undo gives the saved result back"
+        );
+
+        // Unfrozen and saved, the file goes.
+        set_frozen(&mut app, t, false);
+        app.save(false);
+        app.finish_io();
+        assert!(!file.exists());
+    }
+
+    #[test]
     fn dragging_a_slider_on_a_node_moves_the_value_not_the_node() {
         let Some((_one, mut app)) = app() else {
             return;
         };
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
+        app.settings_on_nodes = true;
         let id = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
         let height = |app: &TirApp| app.core.graph().nodes[&id].params["height"].as_f32();
         let before = height(&app);
@@ -2060,7 +2183,7 @@ mod tests {
     }
 
     #[test]
-    fn the_node_menu_freezes_and_unfreezes_in_every_mode() {
+    fn the_node_menu_freezes_like_the_flag_in_each_mode() {
         let Some((_one, mut app)) = app() else {
             return;
         };
@@ -2069,24 +2192,130 @@ mod tests {
         let m = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
         let mt = label(&app, "mountain");
         let frozen = |app: &TirApp| app.core.graph().nodes[&m].frozen;
-        for mode in [
-            crate::Mode::Standard,
-            crate::Mode::Advanced,
-            crate::Mode::Learning,
-        ] {
+        for mode in [crate::Mode::Standard, crate::Mode::Advanced] {
             app.core.set_mode(mode);
             for (item, after) in [("Freeze", true), ("Unfreeze", false)] {
-                let seen = canvas(&mut app, &ctx);
-                // The header's title, whose spoken name carries the node's states.
-                let title = seen
-                    .iter()
-                    .find(|s| s.role == "Label" && s.name.starts_with(&format!("{mt},")))
-                    .unwrap();
-                let menu = right_click(&mut app, &ctx, title.rect);
+                let menu = node_menu_of(&mut app, &ctx, &mt);
                 click_with(draw, &mut app, &ctx, find(&menu, item, "Button"));
                 assert_eq!(frozen(&app), after, "{item} in {mode:?}");
             }
         }
+        // Learning offers Freeze only to unfreeze, and no Output, as its flags do.
+        app.core.set_mode(crate::Mode::Learning);
+        let menu = node_menu_of(&mut app, &ctx, &mt);
+        assert!(!has(&menu, "Freeze") && !has(&menu, "Set as output"));
+        set_frozen(&mut app, m, true);
+        let menu = node_menu_of(&mut app, &ctx, &mt);
+        click_with(draw, &mut app, &ctx, find(&menu, "Unfreeze", "Button"));
+        assert!(!frozen(&app));
+    }
+
+    /// Right-click the canvas title of the node called `title`; the menu that opens.
+    fn node_menu_of(app: &mut TirApp, ctx: &egui::Context, title: &str) -> Vec<Seen> {
+        let seen = canvas(app, ctx);
+        let t = seen
+            .iter()
+            .find(|s| {
+                s.role == "Label" && (s.name == title || s.name.starts_with(&format!("{title},")))
+            })
+            .unwrap_or_else(|| panic!("no title {title}"));
+        right_click(app, ctx, t.rect)
+    }
+
+    #[test]
+    fn the_node_menu_duplicates_copies_pastes_resets_and_renames_in_one_step_each() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let a = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        // Close enough to the first that both titles are on the test screen.
+        let b = app.core.add_node("mountain", [220.0, 0.0]).unwrap();
+        app.core.apply(Action::SetNote {
+            node: b,
+            old: String::new(),
+            new: "Second".into(),
+        });
+        let height = |app: &TirApp, n| app.core.graph().nodes[&n].params["height"].as_f32();
+        let start = height(&app, a);
+        app.core
+            .set_param_alone(a, "height", tir_core::ParamValue::Float(4321.0));
+        app.core.project.history.seal();
+        let mt = label(&app, "mountain");
+        // Duplicate.
+        let count = app.core.graph().nodes.len();
+        let menu = node_menu_of(&mut app, &ctx, &mt);
+        click_with(draw, &mut app, &ctx, find(&menu, "Duplicate", "Button"));
+        assert_eq!(app.core.graph().nodes.len(), count + 1);
+        app.core.undo();
+        assert_eq!(app.core.graph().nodes.len(), count);
+        // Copy settings from the first, paste onto the second.
+        let menu = node_menu_of(&mut app, &ctx, &mt);
+        click_with(draw, &mut app, &ctx, find(&menu, "Copy settings", "Button"));
+        let menu = node_menu_of(&mut app, &ctx, "Second");
+        click_with(
+            draw,
+            &mut app,
+            &ctx,
+            find(&menu, "Paste settings", "Button"),
+        );
+        assert_eq!(height(&app, b), 4321.0);
+        app.core.undo();
+        assert_eq!(height(&app, b), start, "Paste settings is one step");
+        // Reset node.
+        let menu = node_menu_of(&mut app, &ctx, &mt);
+        click_with(draw, &mut app, &ctx, find(&menu, "Reset node", "Button"));
+        assert_eq!(height(&app, a), start);
+        app.core.undo();
+        assert_eq!(height(&app, a), 4321.0, "Reset node is one step");
+        // Rename: the box takes the keyboard; Enter gives the name.
+        let menu = node_menu_of(&mut app, &ctx, &mt);
+        click_with(draw, &mut app, &ctx, find(&menu, "Rename…", "Button"));
+        frame_with(draw, &mut app, &ctx, vec![]);
+        type_text(draw, &mut app, &ctx, "North ridge");
+        assert_eq!(app.core.graph().nodes[&a].note, "North ridge");
+        assert!(app.inspector.rename.is_none(), "the box closes");
+        let seen = canvas(&mut app, &ctx);
+        assert!(
+            seen.iter().any(|s| s.name.starts_with("North ridge")),
+            "titled by its name"
+        );
+        app.core.undo();
+        assert_eq!(app.core.graph().nodes[&a].note, "", "Rename is one step");
+    }
+
+    #[test]
+    fn the_empty_canvas_menu_pastes_a_copied_node_and_offers_frame_and_undo() {
+        let Some((_one, mut app)) = app() else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let a = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
+        crate::actions::run(&mut app, crate::actions::Command::CopyNodes(vec![a]));
+        let seen = canvas(&mut app, &ctx);
+        let t = seen
+            .iter()
+            .find(|s| s.role == "Label" && s.name.starts_with("Mountain"))
+            .unwrap();
+        // Well below the node, on the empty canvas.
+        let empty = t.rect.translate(egui::vec2(0.0, 300.0));
+        let menu = right_click(&mut app, &ctx, empty);
+        for item in [
+            "Auto-arrange",
+            "Frame all",
+            "Frame selected",
+            "Undo",
+            "Redo",
+        ] {
+            assert!(has(&menu, item), "{item}");
+        }
+        let count = app.core.graph().nodes.len();
+        click_with(draw, &mut app, &ctx, find(&menu, "Paste node", "Button"));
+        assert_eq!(app.core.graph().nodes.len(), count + 1);
+        app.core.undo();
+        assert_eq!(app.core.graph().nodes.len(), count, "Paste is one step");
     }
 
     #[test]
@@ -2146,6 +2375,7 @@ mod tests {
         };
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
+        app.settings_on_nodes = true;
         let id = app.core.add_node("mountain", [0.0, 0.0]).unwrap();
         let height = |app: &TirApp| app.core.graph().nodes[&id].params["height"].as_f32();
         let before = height(&app);
@@ -2204,9 +2434,16 @@ mod tests {
                 node: c.cv.sids[&Item::Node(a)],
                 output: 0,
             });
+            let clip = Clipboard::default();
+            let registry = core.registry.clone();
             let mut viewer = Viewer {
                 core: &mut core,
                 cv: &mut c.cv,
+                clip: &clip,
+                registry,
+                commands: vec![],
+                bake: None,
+                baking: false,
                 read_only: false,
                 canvas_rect: egui::Rect::NOTHING,
                 settings_on_nodes: true,

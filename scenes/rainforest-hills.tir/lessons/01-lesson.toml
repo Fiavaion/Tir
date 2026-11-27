@@ -4,22 +4,22 @@ title = "Rainforest Hills: heavy rain"
 kind = "modify"
 prompt = "Give the rain longer: Erosion age 450 000 years or more."
 hints = [
-    "Erosion age is the Age on the Erosion node.",
+    "Erosion age is the Duration on the Landscape Erosion node.",
 ]
 
 [steps.check]
-node = 3
+node = 5
 param = "age"
 min = 450000.0
 
 [steps.solution]
-node = 3
+node = 5
 param = "age"
 value = 500000.0
 
 [[steps]]
 kind = "predict"
-prompt = "What will happen if you bypass Erosion?"
+prompt = "What will happen if you bypass Landscape Erosion?"
 options = [
     "The forest turns to desert",
     "The sharp ridges and steep valleys vanish, leaving smooth lumps",
@@ -30,6 +30,6 @@ explain = "Tropical rain falls hard and often. It runs off in many small streams
 
 [steps.action]
 op = "set_bypass"
-node = 3
+node = 5
 old = false
 new = true

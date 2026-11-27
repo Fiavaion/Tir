@@ -1,10 +1,10 @@
-format = 1
+format = 2
 name = "Alpine Massif"
 units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "A high alpine massif: sharp ridged peaks to 2600 m, deep river-cut valleys with scree, snow above 2000 m, streams in the valley floors."
+description = "A high alpine massif: sharp ridged peaks to 3000 m, deep river-cut valleys with scree, snow above 2400 m, streams in the valley floors."
 grade = "scene"
 
 [extent]
@@ -19,6 +19,7 @@ landscape_size = 2017
 yaw = 310.0
 pitch = 26.0
 distance = 0.9
-sun_altitude = 30.0
-sun_azimuth = 330.0
+sun_altitude = 20.0
+sun_bearing = 70.0
 haze = 1.1
+visibility = 60000.0

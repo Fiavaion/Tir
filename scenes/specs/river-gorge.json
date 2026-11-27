@@ -9,9 +9,11 @@
   "distance": 0.7
  },
  "sun": {
-  "altitude": 28,
-  "azimuth": 290,
-  "haze": 1.0
+  "altitude": 20,
+  "haze": 1.0,
+  "bearing": 330,
+  "visibility": 90000,
+  "valley_fog": 30
  },
  "nodes": {
   "noise": [
@@ -19,7 +21,7 @@
    {
     "scale": 2600,
     "height": 320,
-    "octaves": 5,
+    "octaves": 8,
     "seed": 14
    }
   ],
@@ -27,7 +29,7 @@
    "remap",
    {
     "low": 650,
-    "high": 1000,
+    "high": 800,
     "curve": 1.0
    }
   ],
@@ -44,60 +46,350 @@
     "mode": "add"
    }
   ],
-  "axis": [
-   "ridge_line",
+  "course": [
+   "path",
    {
-    "height": 650,
-    "width": 800,
-    "angle": 30,
-    "offset": 0
+    "profile": "Channel",
+    "edge_m": 220,
+    "roughness": 0.6,
+    "roughness_size_m": 600,
+    "wander_m": 0.0,
+    "seed": 3,
+    "paths": [
+     {
+      "name": "River",
+      "points": [
+       [
+        9259.8,
+        7248.0,
+        150,
+        100
+       ],
+       [
+        9038.4,
+        7120.2,
+        150,
+        100
+       ],
+       [
+        8829.3,
+        6971.1,
+        150,
+        100.0
+       ],
+       [
+        8624.8,
+        6814.0,
+        150,
+        100.0
+       ],
+       [
+        8417.9,
+        6661.1,
+        150,
+        100.0
+       ],
+       [
+        8213.7,
+        6503.6,
+        150,
+        100.0
+       ],
+       [
+        8014.4,
+        6337.4,
+        150,
+        100.0
+       ],
+       [
+        7806.4,
+        6186.4,
+        150,
+        100.0
+       ],
+       [
+        7560.9,
+        6100.5,
+        150,
+        100.0
+       ],
+       [
+        7252.7,
+        6123.0,
+        150,
+        100.0
+       ],
+       [
+        6886.2,
+        6246.5,
+        150,
+        100.0
+       ],
+       [
+        6508.8,
+        6389.1,
+        150,
+        100.0
+       ],
+       [
+        6221.7,
+        6374.9,
+        150,
+        100.0
+       ],
+       [
+        6069.5,
+        6127.4,
+        150,
+        100.0
+       ],
+       [
+        6025.4,
+        5692.4,
+        150,
+        100.0
+       ],
+       [
+        6026.0,
+        5180.1,
+        150,
+        100.0
+       ],
+       [
+        5988.8,
+        4733.3,
+        150,
+        100.0
+       ],
+       [
+        5850.8,
+        4461.1,
+        150,
+        100.0
+       ],
+       [
+        5595.9,
+        4391.3,
+        150,
+        100.0
+       ],
+       [
+        5257.5,
+        4466.1,
+        150,
+        100.0
+       ],
+       [
+        4896.0,
+        4581.1,
+        150,
+        100.0
+       ],
+       [
+        4564.7,
+        4643.6,
+        150,
+        100.0
+       ],
+       [
+        4284.9,
+        4616.9,
+        150,
+        100.0
+       ],
+       [
+        4042.3,
+        4525.8,
+        150,
+        100.0
+       ],
+       [
+        3805.9,
+        4424.0,
+        150,
+        100.0
+       ],
+       [
+        3555.3,
+        4346.9,
+        150,
+        100.0
+       ],
+       [
+        3298.9,
+        4279.6,
+        150,
+        100.0
+       ],
+       [
+        3071.2,
+        4162.8,
+        150,
+        100.0
+       ],
+       [
+        2908.9,
+        3932.6,
+        150,
+        100.0
+       ],
+       [
+        2822.8,
+        3570.5,
+        150,
+        100.0
+       ],
+       [
+        2781.6,
+        3130.7,
+        150,
+        100.0
+       ],
+       [
+        2720.0,
+        2726.0,
+        150,
+        100.0
+       ],
+       [
+        2555.8,
+        2499.1,
+        150,
+        100.0
+       ],
+       [
+        2246.2,
+        2524.1,
+        150,
+        100.0
+       ],
+       [
+        1861.4,
+        2679.3,
+        150,
+        100.0
+       ],
+       [
+        1477.1,
+        2833.8,
+        150,
+        100.0
+       ],
+       [
+        1154.3,
+        2881.6,
+        150,
+        100.0
+       ],
+       [
+        912.8,
+        2788.5,
+        150,
+        100.0
+       ],
+       [
+        730.8,
+        2592.6,
+        150,
+        100.0
+       ],
+       [
+        566.8,
+        2365.3,
+        150,
+        100.0
+       ],
+       [
+        387.8,
+        2164.1,
+        150,
+        100.0
+       ],
+       [
+        183.2,
+        2007.3,
+        150,
+        100.0
+       ],
+       [
+        -38.4,
+        1879.8,
+        150,
+        100
+       ],
+       [
+        -259.8,
+        1752.0,
+        150,
+        100
+       ]
+      ]
+     }
+    ]
    }
   ],
   "walls": [
    "remap",
    {
-    "low": 0,
-    "high": 650,
-    "curve": 0.8
+    "low": 480,
+    "high": 0,
+    "curve": 1.0
    }
   ],
-  "meander": [
-   "warp",
+  "fine": [
+   "fractal_noise",
    {
-    "strength": 2200,
-    "scale": 2600,
-    "seed": 3
+    "height": 6,
+    "octaves": 4,
+    "scale": 80,
+    "seed": 31
    }
   ],
-  "top": [
-   "plane",
+  "uplift": [
+   "uplift",
    {
-    "height": 1100
+    "rate": 300,
+    "hardness": 0.6
    }
   ],
-  "fall": [
-   "slope_ramp",
+  "landscape": [
+   "landscape_erosion",
    {
-    "rise": 260,
-    "angle": 30
+    "age": 500000,
+    "strength": 0.5,
+    "smoothing": 0.15,
+    "talus": 45,
+    "detail": 0.8
    }
   ],
-  "datum": [
-   "blend",
+  "strata": [
+   "strata",
    {
-    "mode": "add"
+    "thickness": 40,
+    "variation": 0.5,
+    "contrast": 0.9,
+    "roughness": 0.3,
+    "seed": 9,
+    "pattern": "alternating",
+    "hard_thickness": 16
    }
   ],
-  "cutter": [
+  "erosion": [
+   "surface_erosion",
+   {
+    "age": 20000,
+    "strength": 0.5,
+    "spacing": 80,
+    "talus": 36,
+    "deposition": 0.4,
+    "detail": 0.6,
+    "hard_steepen": 36
+   }
+  ],
+  "plain": [
    "blend",
    {
     "mode": "subtract"
-   }
-  ],
-  "carve": [
-   "blend",
-   {
-    "mode": "min"
    }
   ],
   "drain": [
@@ -106,24 +398,20 @@
     "max_depth": 9000
    }
   ],
-  "erosion": [
-   "erosion",
+  "drain2": [
+   "fill_sinks",
    {
-    "age": 120000,
-    "strength": 0.6,
-    "smoothing": 0.15,
-    "talus": 42,
-    "deposition": 0.4,
-    "detail": 0.8
+    "max_depth": 9000
    }
   ],
-  "fine": [
-   "fractal_noise",
+  "scree": [
+   "thermal_erode",
    {
-    "height": 6,
-    "octaves": 4,
-    "scale": 160,
-    "seed": 31
+    "angle": 35,
+    "age": 600,
+    "rate": 0.5,
+    "hard_steepen": 36,
+    "cliff": 250
    }
   ],
   "detail": [
@@ -135,19 +423,59 @@
   "streams": [
    "rivers",
    {
-    "min_area": 2.5,
-    "width": 70,
-    "depth": 8,
-    "valley": 0.2,
-    "fill": 0.9
+    "min_area": 2.0,
+    "start_width": 3,
+    "mouth_width": 150,
+    "depth": 1.5,
+    "valley": 0,
+    "fill": 0.9,
+    "lake_depth": 0,
+    "guide_width": 400,
+    "guide_strength": 1.0
    }
   ],
   "colour": [
    "surface_colour",
    {
+    "midday_sun": "south",
     "biome": "temperate",
-    "snow_line": 9000,
-    "variation": 1.0
+    "snow": false,
+    "variation": 1.0,
+    "forest": 1.7
+   }
+  ],
+  "crags": [
+   "crags",
+   {
+    "size": 160.0,
+    "depth": 45.0,
+    "ledge": 0.0,
+    "blocks": 10.0,
+    "talus": 0.0,
+    "min_slope": 30.0,
+    "fracture": 25,
+    "joint_spacing": 200,
+    "bed": 60,
+    "face_angle": 50,
+    "max_face": 78
+   }
+  ],
+  "relief": [
+   "fine_relief",
+   {
+    "spacing": 90.0,
+    "depth": 12.0
+   }
+  ],
+  "plants": [
+   "foliage_scatter",
+   {
+    "spacing_1": 6.0,
+    "clearance_1": 3.0,
+    "spacing_2": 8.0,
+    "clearance_2": 4.0,
+    "spacing_6": 5.0,
+    "max_instances": 400000
    }
   ]
  },
@@ -171,57 +499,75 @@
    1
   ],
   [
-   "axis",
+   "course",
    0,
    "walls",
    0
   ],
   [
+   "landscape",
+   0,
+   "plain",
+   0
+  ],
+  [
    "walls",
    0,
-   "meander",
-   0
-  ],
-  [
-   "top",
-   0,
-   "datum",
-   0
-  ],
-  [
-   "fall",
-   0,
-   "datum",
-   1
-  ],
-  [
-   "datum",
-   0,
-   "cutter",
-   0
-  ],
-  [
-   "meander",
-   0,
-   "cutter",
+   "plain",
    1
   ],
   [
    "uplands",
    0,
-   "carve",
+   "drain",
    0
   ],
   [
-   "cutter",
+   "course",
    0,
-   "carve",
+   "uplift",
+   0
+  ],
+  [
+   "drain",
+   0,
+   "landscape",
+   0
+  ],
+  [
+   "uplift",
+   0,
+   "landscape",
    1
   ],
   [
-   "detail",
+   "uplift",
+   1,
+   "landscape",
+   2
+  ],
+  [
+   "drain2",
    0,
-   "streams",
+   "strata",
+   0
+  ],
+  [
+   "drain2",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "strata",
+   0,
+   "erosion",
+   1
+  ],
+  [
+   "crags",
+   0,
+   "detail",
    0
   ],
   [
@@ -229,6 +575,18 @@
    0,
    "detail",
    1
+  ],
+  [
+   "detail",
+   0,
+   "relief",
+   0
+  ],
+  [
+   "relief",
+   0,
+   "streams",
+   0
   ],
   [
    "streams",
@@ -249,31 +607,136 @@
    2
   ],
   [
-   "carve",
-   0,
-   "drain",
-   0
-  ],
-  [
-   "drain",
-   0,
-   "erosion",
-   0
+   "course",
+   1,
+   "streams",
+   1
   ],
   [
    "erosion",
    0,
-   "detail",
+   "scree",
    0
+  ],
+  [
+   "strata",
+   0,
+   "scree",
+   1
+  ],
+  [
+   "plain",
+   0,
+   "drain2",
+   0
+  ],
+  [
+   "scree",
+   0,
+   "crags",
+   0
+  ],
+  [
+   "streams",
+   0,
+   "plants",
+   0
+  ],
+  [
+   "colour",
+   1,
+   "plants",
+   1
+  ],
+  [
+   "colour",
+   2,
+   "plants",
+   2
+  ],
+  [
+   "colour",
+   3,
+   "plants",
+   6
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "walls", "param": "high", "label": "Gorge depth", "min": 400, "max": 900, "unit": "Metres", "help": "How deep the river has cut below the old plain."},
-  {"node": "meander", "param": "strength", "label": "Meander bend", "min": 0, "max": 4000, "unit": "Metres", "help": "How far the river loops from side to side."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "streams", "param": "width", "label": "River width", "min": 20, "max": 150, "unit": "Metres", "help": "Width of the river."},
-  {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "River Gorge: meanders cut into rock", "steps": [
-  {"kind": "predict", "prompt": "What will happen if the river stops looping (Strength 0 on the Warp called meander)?", "options": ["The gorge runs dead straight", "The gorge disappears", "The river dries up"], "answer": 0, "explain": "This river once wound across a flat plain. As the land was slowly lifted, the river cut down and kept its loops, leaving incised meanders like the Goosenecks of the San Juan River in Utah.", "set": ["meander", "strength", 0]},
-  {"kind": "modify", "prompt": "The faster the land rises, the deeper the river cuts. Make the Gorge depth 800 m or more.", "hints": ["Gorge depth is the High on the Remap called walls."], "check": ["walls", "high", 800, null], "solution": 850}]}}
+  {
+   "node": "walls",
+   "param": "low",
+   "label": "Gorge depth",
+   "min": 150,
+   "max": 600,
+   "unit": "Metres",
+   "help": "How deep the river has cut below the old plain."
+  },
+  {
+   "node": "course",
+   "param": "wander_m",
+   "label": "Meander bend",
+   "min": 0,
+   "max": 500,
+   "unit": "Metres",
+   "help": "How far the river strays from its drawn course in extra bends."
+  },
+  {
+   "node": "landscape",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 100000,
+   "max": 1500000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "streams",
+   "param": "mouth_width",
+   "label": "River width",
+   "min": 20,
+   "max": 150,
+   "unit": "Metres",
+   "help": "Width of the river."
+  },
+  {
+   "node": "noise",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "River Gorge: meanders cut into rock",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "What will happen if you bypass Landscape Erosion?",
+    "options": [
+     "The walls turn into smooth ramps with no side valleys",
+     "The gorge fills up with water",
+     "The river runs straight"
+    ],
+    "answer": 0,
+    "explain": "This river once wound across a plain. As the land was slowly lifted, the river cut down and kept its loops, leaving incised meanders like the Goosenecks of the San Juan River in Utah. Landscape Erosion is the rain and the side streams that then carved the spurs and side valleys into the walls.",
+    "bypass": "landscape"
+   },
+   {
+    "kind": "modify",
+    "prompt": "The faster the land rises, the deeper the river cuts. Make the land rise at 600 m or more per million years.",
+    "hints": [
+     "The rise is the Uplift per million years on the Uplift node."
+    ],
+    "check": [
+     "uplift",
+     "rate",
+     600,
+     null
+    ],
+    "solution": 650
+   }
+  ]
+ }
+}

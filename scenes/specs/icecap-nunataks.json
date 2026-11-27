@@ -1,25 +1,26 @@
 {
  "name": "Icecap Nunataks",
- "description": "An ice cap with black rock peaks poking through: smooth snow over everything but the steep summits and ridges.",
- "extent": 8000,
- "output": "detail",
+ "description": "A snowbound range like the Southern Alps of New Zealand: sharp ridges and horn peaks with dark rock buttresses breaking through thick snow, broad snowfields high in the basins feeding crevassed glacier tongues down the valleys, lit by a low evening sun.",
+ "extent": 12000,
+ "output": "ice",
  "camera": {
-  "pitch": 20,
+  "pitch": 22,
   "yaw": 40,
-  "distance": 0.85
+  "distance": 0.55
  },
  "sun": {
-  "altitude": 22,
-  "azimuth": 300,
-  "haze": 0.9
+  "altitude": 11,
+  "azimuth": 260,
+  "haze": 1.8
  },
  "nodes": {
   "ridges": [
    "ridged_noise",
    {
-    "scale": 3000,
+    "scale": 1500,
     "height": 1800,
-    "octaves": 6,
+    "octaves": 8,
+    "roughness": 0.62,
     "seed": 13
    }
   ],
@@ -27,34 +28,80 @@
    "warp",
    {
     "strength": 450,
-    "scale": 2800
+    "scale": 2600
    }
   ],
   "remap": [
    "remap",
    {
-    "low": 400,
-    "high": 1800,
+    "low": 300,
+    "high": 3200,
     "curve": 1.1
    }
   ],
-  "erosion": [
-   "erosion",
+  "dome": [
+   "dome",
    {
-    "age": 100000,
-    "strength": 0.6,
-    "smoothing": 0.2,
-    "talus": 45,
-    "deposition": 0.3,
-    "detail": 0.8
+    "height": 500,
+    "radius": 9000
+   }
+  ],
+  "lift": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "uplift": [
+   "uplift",
+   {
+    "rate": 2000,
+    "hardness": 0.5
+   }
+  ],
+  "erosion": [
+   "landscape_erosion",
+   {
+    "age": 500000,
+    "strength": 1.0,
+    "smoothing": 0.02,
+    "talus": 34,
+    "detail": 0.85
+   }
+  ],
+  "glacier": [
+   "glacial_carve",
+   {
+    "width": 800,
+    "depth": 150,
+    "threshold": 1000,
+    "overdeepening": 0.2,
+    "hanging": true,
+    "seed": 4
+   }
+  ],
+  "bed": [
+   "thermal_erode",
+   {
+    "angle": 33,
+    "age": 800,
+    "rate": 0.5
+   }
+  ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 220,
+    "amount": 0.6
    }
   ],
   "fine": [
-   "fractal_noise",
+   "ridged_noise",
    {
-    "height": 6,
-    "octaves": 4,
-    "scale": 200,
+    "height": 90,
+    "octaves": 5,
+    "scale": 500,
+    "roughness": 0.5,
     "seed": 31
    }
   ],
@@ -64,12 +111,41 @@
     "mode": "add"
    }
   ],
+  "grain": [
+   "fractal_noise",
+   {
+    "height": 14,
+    "octaves": 4,
+    "scale": 70,
+    "seed": 37
+   }
+  ],
+  "texture": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "ice": [
+   "ice_cap",
+   {
+    "edge": 2000,
+    "edge_thickness": 100,
+    "max_thickness": 250,
+    "outlets": 900,
+    "seed": 3
+   }
+  ],
   "colour": [
    "surface_colour",
    {
-    "biome": "alpine",
-    "snow_line": 500,
-    "variation": 0.8
+    "midday_sun": "south",
+    "biome": "arctic",
+    "rock": "basalt",
+    "snow": true,
+    "snow_line": 600,
+    "variation": 1.0,
+    "tree_line": 0
    }
   ]
  },
@@ -89,11 +165,59 @@
   [
    "remap",
    0,
+   "lift",
+   0
+  ],
+  [
+   "dome",
+   0,
+   "lift",
+   1
+  ],
+  [
+   "lift",
+   0,
+   "uplift",
+   0
+  ],
+  [
+   "lift",
+   0,
    "erosion",
    0
   ],
   [
+   "uplift",
+   0,
    "erosion",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "erosion",
+   2
+  ],
+  [
+   "erosion",
+   0,
+   "glacier",
+   0
+  ],
+  [
+   "glacier",
+   0,
+   "bed",
+   0
+  ],
+  [
+   "bed",
+   0,
+   "crests",
+   0
+  ],
+  [
+   "crests",
    0,
    "detail",
    0
@@ -107,6 +231,24 @@
   [
    "detail",
    0,
+   "texture",
+   0
+  ],
+  [
+   "grain",
+   0,
+   "texture",
+   1
+  ],
+  [
+   "texture",
+   0,
+   "ice",
+   0
+  ],
+  [
+   "ice",
+   0,
    "colour",
    0
   ],
@@ -118,18 +260,106 @@
   ],
   [
    "erosion",
-   3,
+   2,
    "colour",
-   2
+   3
+  ],
+  [
+   "ice",
+   2,
+   "colour",
+   6
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "remap", "param": "high", "label": "Peak height", "min": 1000, "max": 2800, "unit": "Metres", "help": "Height of the highest peaks."},
-  {"node": "remap", "param": "low", "label": "Lowest ground", "min": 0, "max": 900, "unit": "Metres", "help": "Height of the lowest ground under the ice."},
-  {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 0, "max": 3000, "unit": "Metres", "help": "Snow and ice cover the ground above this height; only steep rock shows through."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 300000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "ridges", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Icecap Nunataks: peaks above the ice", "steps": [
-  {"kind": "predict", "prompt": "An ice sheet buries this land and only the steepest peaks, called nunataks, show through. What will happen if the climate warms and the snow line rises to 2500 m?", "options": ["The peaks get taller", "Nothing changes", "The ice melts back and the rock and valleys underneath appear"], "answer": 2, "explain": "Nunatak is a Greenlandic word for a peak standing out of the ice. When an ice sheet melts it leaves behind the valleys it carved and the bare rock it scraped.", "set": ["colour", "snow_line", 2500]},
-  {"kind": "modify", "prompt": "Raise the Peak height to 2200 m or more so that more summits stand above the ice.", "hints": ["Peak height is the High on the Remap node."], "check": ["remap", "high", 2200, null], "solution": 2300}]}}
+  {
+   "node": "ridges",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  },
+  {
+   "node": "remap",
+   "param": "high",
+   "label": "Peak height",
+   "min": 1800,
+   "max": 4000,
+   "unit": "Metres",
+   "help": "Height of the highest peaks above the snowfields and glaciers."
+  },
+  {
+   "node": "ice",
+   "param": "edge",
+   "label": "Ice edge height",
+   "min": 0,
+   "max": 3000,
+   "unit": "Metres",
+   "help": "The ice ends where the land drops below this height; raise it and the glaciers melt back up the valleys."
+  },
+  {
+   "node": "ice",
+   "param": "edge_thickness",
+   "label": "Ice thickness",
+   "min": 50,
+   "max": 500,
+   "unit": "Metres",
+   "help": "How thick the ice is a kilometre in from its edge; thicker ice fills the basins and buries more of the ridges."
+  },
+  {
+   "node": "ice",
+   "param": "outlets",
+   "label": "Outlet glaciers",
+   "min": 0,
+   "max": 1500,
+   "unit": "Metres",
+   "help": "How far below the ice edge the glacier tongues reach down the main valleys."
+  },
+  {
+   "node": "colour",
+   "param": "snow_line",
+   "label": "Snow line",
+   "min": 0,
+   "max": 3000,
+   "unit": "Metres",
+   "help": "Snow lies above this height on all but the steepest rock faces."
+  }
+ ],
+ "lesson": {
+  "title": "Icecap Nunataks: peaks above the ice",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "Snowfields high in the basins feed glaciers that flow down the valleys, and only the ridges and peaks, called nunataks, stand out of the ice. What will happen if the climate warms and the ice edge rises to 2800 m?",
+    "options": [
+     "The peaks get taller",
+     "Nothing changes",
+     "The glaciers melt back up the valleys and the rock and troughs underneath appear"
+    ],
+    "answer": 2,
+    "explain": "Nunatak is a Greenlandic word for a peak standing out of the ice. When glaciers melt back they leave behind the U-shaped troughs they carved and the bare rock they scraped, as the glaciers of New Zealand's Southern Alps are doing today.",
+    "set": [
+     "ice",
+     "edge",
+     2800
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Raise the Peak height to 3600 m or more so that the summits tower higher above the snowfields.",
+    "hints": [
+     "Peak height is the High on the Remap node."
+    ],
+    "check": [
+     "remap",
+     "high",
+     3600,
+     null
+    ],
+    "solution": 3700
+   }
+  ]
+ }
+}

@@ -19,7 +19,7 @@ node = 9
 pin = 0
 
 [steps.action.wire.to]
-node = 10
+node = 11
 pin = 1
 
 [[steps]]

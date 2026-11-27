@@ -1,4 +1,4 @@
-next_id = 13
+next_id = 15
 output = 10
 
 [[nodes]]
@@ -32,7 +32,7 @@ mode = "add"
 [[nodes]]
 id = 4
 type = "height_select"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 min = 600
@@ -42,18 +42,18 @@ softness = 30
 [[nodes]]
 id = 5
 type = "plateau"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
 top = 150
-floor = -40
-cliff = 0.9
-apron = 15
+floor = -8
+cliff = 0.88
+apron = 5
 
 [[nodes]]
 id = 6
 type = "fractal_noise"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 height = 140
@@ -64,7 +64,7 @@ seed = 5
 [[nodes]]
 id = 7
 type = "blend"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -72,12 +72,12 @@ mode = "add"
 [[nodes]]
 id = 8
 type = "erosion"
-pos = [560.0, 320.0]
+pos = [680.0, 320.0]
 
 [nodes.params]
-age = 40000
-strength = 0.3
-smoothing = 0.35
+age = 80000
+strength = 0.6
+smoothing = 0.15
 talus = 60
 deposition = 0.4
 detail = 0.6
@@ -85,7 +85,7 @@ detail = 0.6
 [[nodes]]
 id = 9
 type = "fractal_noise"
-pos = [560.0, 540.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 height = 5
@@ -96,7 +96,7 @@ seed = 31
 [[nodes]]
 id = 10
 type = "blend"
-pos = [820.0, 100.0]
+pos = [1000.0, 100.0]
 
 [nodes.params]
 mode = "add"
@@ -104,7 +104,7 @@ mode = "add"
 [[nodes]]
 id = 11
 type = "sea"
-pos = [820.0, 320.0]
+pos = [1000.0, 320.0]
 
 [nodes.params]
 level = 0
@@ -113,13 +113,44 @@ shore = 8
 [[nodes]]
 id = 12
 type = "surface_colour"
-pos = [820.0, 540.0]
+pos = [1000.0, 540.0]
 
 [nodes.params]
+midday_sun = "south"
 biome = "temperate"
-snow_line = 9000
+snow = false
 variation = 1.2
+sea = true
 sea_level = 0
+rock = "chalk"
+beach_width = 150
+forest = 0.4
+
+[[nodes]]
+id = 13
+type = "crags"
+pos = [1320.0, 100.0]
+
+[nodes.params]
+size = 60.0
+depth = 15.0
+ledge = 0.0
+blocks = 4.0
+talus = 6.0
+min_slope = 35.0
+
+[[nodes]]
+id = 14
+type = "foliage_scatter"
+pos = [1320.0, 320.0]
+
+[nodes.params]
+spacing_1 = 6.0
+clearance_1 = 3.0
+spacing_2 = 8.0
+clearance_2 = 4.0
+spacing_6 = 5.0
+max_instances = 400000
 
 [[wires]]
 [wires.from]
@@ -179,7 +210,7 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 8
+node = 13
 pin = 0
 [wires.to]
 node = 10
@@ -232,3 +263,43 @@ pin = 0
 [wires.to]
 node = 7
 pin = 2
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 13
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 14
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 1
+[wires.to]
+node = 14
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 2
+[wires.to]
+node = 14
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 12
+pin = 3
+[wires.to]
+node = 14
+pin = 6

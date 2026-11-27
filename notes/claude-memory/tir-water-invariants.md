@@ -16,3 +16,5 @@ Water in Tír must obey gravity on the ground the viewport draws: never rises do
 
 
 **River Guide (31 Oct 2026):** the Guide input only steers between downhill receivers, never carves (owner decision). The bench guard (`keep_off_benches`) reverts steering above any perched cell, which is all or nothing: the guided river vanishes on plains above about 19%. The lake clamp `.max(hmin - 50.0)` must stay. Gates: tests/river_guide.rs, which must use the LAST non-bypassed Rivers node.
+
+**Straight rivers (4 Nov 2026):** D8 grid bias makes ruled straight courses. Fix it in the routing (a seeded D-infinity draw for receivers, strictly lower neighbours only, as in Erosion, Rivers `wandering_receivers` 82c077a, and Landscape Erosion work in progress) and in erodibility variation. Adding noise to the finished height does not work: rivers stay in the wide upstream swale, and large noise makes lumps and perched water.

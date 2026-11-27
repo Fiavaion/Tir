@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  WiX 5 source for the Tír installer, built by scripts/package-windows.ps1 (wix build tir.wxs files.wxs
+  -d Version=... -d IconPath=...; files.wxs, the StagedFiles group, is generated from the staged files). A per-user install: no admin rights, files under %LOCALAPPDATA%\Programs\Tir, a "Tír" shortcut in
+  the user's Start menu, and the install folder added to the user's PATH so `tir` works in a new terminal.
+  The UpgradeCode never changes: a later version replaces an earlier one, and a rebuilt one (a signed build of the
+  same version) replaces the first instead of installing beside it.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Tír" Manufacturer="Tír contributors" Version="$(Version)" Language="1033" Codepage="1252"
+           UpgradeCode="6EE590DB-54F8-40B8-A848-8F8676F0D32B" Scope="perUser">
+    <SummaryInformation Description="Tír terrain generator $(Version)" Manufacturer="Tír contributors" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Tír is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="TirIcon" SourceFile="$(IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="TirIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/fiavaion/tir" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Tir" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="Tír">
+      <!-- Everything the script staged: the two exes, licences, notices, README and the TirBridge plugin. -->
+      <ComponentGroupRef Id="StagedFiles" />
+
+      <!-- Per-user parts keyed on an HKCU value (the rule for files in the user profile). -->
+      <Component Id="UserParts" Directory="INSTALLFOLDER">
+        <RegistryValue Root="HKCU" Key="Software\Tir" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]"
+                       KeyPath="yes" />
+        <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Tír" Description="Tír terrain generator"
+                  Target="[INSTALLFOLDER]tir-app.exe" WorkingDirectory="INSTALLFOLDER" Icon="TirIcon" />
+        <Environment Id="UserPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="no"
+                     Permanent="no" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <!-- %LOCALAPPDATA%\Programs itself: removed only if it is left empty. -->
+        <RemoveFolder Id="RemoveProgramsDir" Directory="ProgramsDir" On="uninstall" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>

@@ -5,6 +5,12 @@ fn tir() -> Command {
     Command::new(env!("CARGO_BIN_EXE_tir"))
 }
 
+/// `snapshot` and `thumbs` draw on a hardware GPU and refuse a software adapter, as the app
+/// does; their tests skip without one (as on the CI runner), and fail under TIR_REQUIRE_GPU.
+fn no_hardware_gpu() -> bool {
+    tir_hal::test_support::gpu().is_none()
+}
+
 fn sha(p: &Path) -> u64 {
     let b = std::fs::read(p).unwrap();
     tir_core::hash::fnv64(&b)
@@ -118,6 +124,29 @@ fn overrides_change_the_output() {
     let s = tir_io::read_sidecar(&tmp.path().join("o").join("desert-mesas.json")).unwrap();
     // A 1200 m plateau top instead of the Recipe's 420 m.
     assert!(s.height_max_m > 900.0, "{}", s.height_max_m);
+    // A mistyped setting, a missing node and a value of the wrong kind stop the build and say
+    // why; each used to build the unchanged terrain and report success.
+    for (set, said) in [
+        ("4.topp=1200", "has no setting `topp`"),
+        ("999.top=1200", "there is no node 999"),
+        ("4.top=high", "takes a number"),
+    ] {
+        let o = tir()
+            .args([
+                "build",
+                proj.to_str().unwrap(),
+                "--res",
+                "64",
+                "--out",
+                tmp.path().join("bad").to_str().unwrap(),
+                "--set",
+                set,
+            ])
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && err.contains(said), "{set}: {err}");
+    }
 }
 
 /// Every shipped lesson's modify steps still show something after the predict steps before
@@ -199,6 +228,9 @@ fn lesson_check_passes_a_scene_and_is_friendly_on_a_project_without_lessons() {
 
 #[test]
 fn snapshot_draws_the_material_textured_and_deterministically() {
+    if no_hardware_gpu() {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let proj = tmp.path().join("hills.tir");
     let st = tir()
@@ -241,7 +273,32 @@ fn snapshot_draws_the_material_textured_and_deterministically() {
 }
 
 #[test]
+fn thumbs_writes_a_480_by_300_jpeg_named_for_the_picker_and_repeats_byte_for_byte() {
+    if no_hardware_gpu() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut files = Vec::new();
+    for run in ["a", "b"] {
+        let out = tmp.path().join(run);
+        let o = tir()
+            .args(["thumbs", "--out", out.to_str().unwrap(), "rolling-hills"])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        files.push(std::fs::read(out.join("recipe-rolling-hills.jpg")).unwrap());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+    }
+    assert_eq!(files[0], files[1]);
+    let img = image::load_from_memory_with_format(&files[0], image::ImageFormat::Jpeg).unwrap();
+    assert_eq!((img.width(), img.height()), (480, 300));
+}
+
+#[test]
 fn snapshot_draws_without_a_material_it_cannot_preview() {
+    if no_hardware_gpu() {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let proj = tmp.path().join("hills.tir");
     assert!(

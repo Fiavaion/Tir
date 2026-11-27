@@ -1,4 +1,4 @@
-format = 1
+format = 2
 name = "Terraced Hills"
 units = "m"
 preview_res = 1024
@@ -20,5 +20,5 @@ yaw = 40.0
 pitch = 30.0
 distance = 0.8
 sun_altitude = 22.0
-sun_azimuth = 250.0
+sun_bearing = 200.0
 haze = 1.0

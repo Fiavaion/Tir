@@ -1,5 +1,5 @@
-next_id = 7
-output = 5
+next_id = 11
+output = 8
 
 [[nodes]]
 id = 1
@@ -8,7 +8,7 @@ pos = [40.0, 100.0]
 
 [nodes.params]
 scale = 750
-height = 460
+height = 900
 octaves = 4
 seed = 12
 
@@ -23,49 +23,96 @@ scale = 700
 
 [[nodes]]
 id = 3
-type = "erosion"
+type = "remap"
 pos = [40.0, 540.0]
 
 [nodes.params]
-age = 60000
-strength = 0.4
-smoothing = 0.5
-talus = 35
-deposition = 0.5
-detail = 0.6
+low = 0
+high = 1000
+curve = 1.6
+keep_range = true
 
 [[nodes]]
 id = 4
-type = "terrace"
-pos = [300.0, 100.0]
+type = "uplift"
+pos = [360.0, 100.0]
 
 [nodes.params]
-step = 9
-sharpness = 0.6
-min_slope = 6
+rate = 1500
+hardness = 0.5
 
 [[nodes]]
 id = 5
-type = "rivers"
-pos = [300.0, 320.0]
+type = "landscape_erosion"
+pos = [360.0, 320.0]
 
 [nodes.params]
-min_area = 0.4
-width = 10
-depth = 3
-valley = 0.2
-fill = 0.85
-lake_depth = 4.0
+age = 60000
+strength = 0.8
+smoothing = 0.05
+talus = 36
+detail = 0.2
+edge = "outlets"
+cell = 30
 
 [[nodes]]
 id = 6
-type = "surface_colour"
-pos = [300.0, 540.0]
+type = "thermal_erode"
+pos = [360.0, 540.0]
 
 [nodes.params]
+angle = 36
+age = 300
+rate = 0.5
+
+[[nodes]]
+id = 7
+type = "terrace"
+pos = [680.0, 100.0]
+
+[nodes.params]
+step = 9
+sharpness = 0.45
+min_slope = 6
+
+[[nodes]]
+id = 8
+type = "rivers"
+pos = [680.0, 320.0]
+
+[nodes.params]
+min_area = 0.5
+start_width = 4
+mouth_width = 40
+depth = 2
+valley = 0.2
+fill = 0.85
+lake_depth = 4
+
+[[nodes]]
+id = 9
+type = "surface_colour"
+pos = [680.0, 540.0]
+
+[nodes.params]
+midday_sun = "south"
 biome = "temperate"
-snow_line = 9000
+snow = false
+fields = true
 variation = 1.6
+
+[[nodes]]
+id = 10
+type = "foliage_scatter"
+pos = [1000.0, 100.0]
+
+[nodes.params]
+spacing_1 = 6.0
+clearance_1 = 3.0
+spacing_2 = 8.0
+clearance_2 = 4.0
+spacing_6 = 5.0
+max_instances = 400000
 
 [[wires]]
 [wires.from]
@@ -77,6 +124,14 @@ pin = 0
 
 [[wires]]
 [wires.from]
+node = 2
+pin = 0
+[wires.to]
+node = 3
+pin = 0
+
+[[wires]]
+[wires.from]
 node = 3
 pin = 0
 [wires.to]
@@ -86,22 +141,6 @@ pin = 0
 [[wires]]
 [wires.from]
 node = 3
-pin = 1
-[wires.to]
-node = 6
-pin = 1
-
-[[wires]]
-[wires.from]
-node = 3
-pin = 3
-[wires.to]
-node = 6
-pin = 2
-
-[[wires]]
-[wires.from]
-node = 4
 pin = 0
 [wires.to]
 node = 5
@@ -109,7 +148,23 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 3
+node = 4
+pin = 0
+[wires.to]
+node = 5
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 4
+pin = 1
+[wires.to]
+node = 5
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 5
 pin = 0
 [wires.to]
 node = 6
@@ -117,8 +172,80 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 2
+node = 6
 pin = 0
 [wires.to]
-node = 3
+node = 7
 pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 8
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 1
+[wires.to]
+node = 9
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 1
+[wires.to]
+node = 9
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 2
+[wires.to]
+node = 9
+pin = 3
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 10
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 1
+[wires.to]
+node = 10
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 2
+[wires.to]
+node = 10
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 3
+[wires.to]
+node = 10
+pin = 6

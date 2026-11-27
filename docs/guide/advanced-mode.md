@@ -8,7 +8,7 @@ Everything here is measured in the real world: brush sizes and path widths in me
 
 Any Recipe, Scene or project of your own can be the start of something new.
 
-- In the start picker, press **Start from this** under a Recipe or Scene. Tír makes an untitled copy for you, so the original is never changed.
+- In the start picker (File → Browse scenes…), press **Make my copy** on a Recipe or Scene card. Type in the search box or pick a chip to narrow the list. Tír makes an untitled copy for you, so the original is never changed.
 - **File ▸ Save as My Preset…** keeps the project you are working on as a preset of your own, with a picture of it. It appears in the **My Presets** row of the start picker.
 
 ## 2. Groups
@@ -59,6 +59,8 @@ In Advanced mode the right of the viewport has a tool palette. Hover a tool to s
 | Erase | E | Drag to take paint away |
 | Smooth | S | Drag to soften a mask's edges |
 | Path | P | Click the terrain to add points to the selected Path; drag a point to move it |
+| Shapes | H | Shown while a Shapes node is selected: click the terrain to add a shape; drag a shape or its handles to change it |
+| Raise, Lower, Smooth, Flatten, Push | R, L, M, F, U | Shown while a Sculpt node is selected, in place of Paint, Erase, Smooth and Path: drag on the terrain to sculpt it |
 
 - **[ and ]** make the brush smaller and larger. The brush size is saved with the project, so changing it is not an undo step, but the project counts as unsaved until you save it.
 - The keys work when you are not typing in a box. With ⌘ or another key held they do their usual jobs (⌘S still saves).
@@ -99,7 +101,35 @@ A Path has three outputs:
 
 The Guided Range Scene uses all three: two drawn ranges that meet at a pass, with ridged peaks combed along the lines.
 
-## 8. Advanced lessons
+## 8. Shapes
+
+A **Shapes** node holds simple forms you place on the terrain to start from: "a big hill here, a crater there".
+
+- Select a Shapes node and the Shapes editor is on; the tool palette shows **Shapes (H)**. Select (V) puts the editor away so the left button turns the view; Shapes (H) brings it back.
+- The panel at the top left chooses the kind a click adds: **Sphere**, **Cone**, **Box**, **Cylinder**, **Wedge** or **Ring**. Click the terrain to add one there, standing on the ground under the click.
+- Click a shape to select it, and drag it to move it. The selected shape has handles: drag the dot at the end of its length or at its side to make it longer or wider, the knob on the stalk above its centre to raise it (or, below zero, dig it in), and the ring beyond the length to turn it.
+- **Alt + click** a shape, or press **Delete** with a shape selected, to delete it. With no shape selected, Delete deletes the node as usual.
+- Each shape meets the ground in one of four ways, chosen in the panel: **Add** puts its height on top of the ground; **Raise to**, **Lower to** and **Flatten** raise, lower or set the ground to the shape standing on its **Foot level**, which follows the ground when you drag the shape.
+- In the details panel, **Add shape** adds one of the chosen kind at the centre of the map, and the sliders set the selected shape's **East** and **North** position, size, height, turn, edge and more, all in metres and degrees, so you can place and shape it with the keyboard alone.
+
+Each add, move, resize, turn, delete or slider change is one undo step.
+
+## 9. Sculpt
+
+A **Sculpt** node shapes the ground wired into it by hand, with brush strokes: "build this ridge up, dig a hollow here, push that spur over".
+
+- Select a Sculpt node and its brush is on; the tool palette shows its five tools. **Raise (R)** builds the ground up and **Lower (L)** digs it down, by the **Amount** in metres at the brush centre. **Smooth (M)** softens it, **Flatten (F)** levels it to the height where you press, and **Push (U)** carries the ground along as you drag, like liquify. Select (V) or **Esc** puts the brush away; any of the five brings it back.
+- Drag on the terrain to sculpt. Hold **Ctrl** (⌘ on a Mac) to swap Raise and Lower for that stroke, and **Shift** to smooth. A press that does not move is a dab, except for Push, which needs a drag.
+- Set the brush in the panel at the top left: **Size** in metres (**[** and **]** change it too), **Amount** for Raise and Lower or **Strength** for the others, **Softness** and the **Fade** shape. The brush is not part of the project, so changing it is not an undo step.
+- While you drag, the terrain recooks roughly; the full cook follows when you let go. **Esc** during a stroke cancels it.
+
+Each stroke is one undo step. Strokes are kept as lines in metres, like a Paint Mask's, so they stay sharp at any build size. To sculpt over a heavy graph without recooking it all, use **Bake to image** first.
+
+## 10. Bake to image
+
+**Bake to image** (in a node's right-click menu, and a button in its details panel, for any node with a height output) freezes that node's height into a 16-bit picture in the project's `assets` folder, named `baked-<node>-<n>.png`. Tír cooks it at the project's build size in the background; the status line shows it, and **Esc** stops it without writing anything. If you change anything above the node while it bakes, the bake is dropped and the status line asks you to bake again. Then, as one undo step, an **Image In** reading the picture over the whole map (its Black and White heights set to the lowest and highest height baked) and an empty **Sculpt** node take over the node's height wires, and the Sculpt node is selected, ready to paint. The nodes above stay as they were but no longer feed anything, so painting does not recook them. Wires from the node's other outputs, such as Flow, stay where they were. If the node was the output, Sculpt becomes the output. Undo brings the old wiring back; the picture stays in `assets`. A node inside a group cannot be baked: take it out of the group first.
+
+## 11. Advanced lessons
 
 Two lessons practise these tools. They are built into the app: open the picker (**File ▸ Browse scenes…**), scroll to **Advanced lessons** at the end, and follow the lesson in the right panel. The picker lists them in Advanced and Learning mode, not in Standard mode, which shows no lessons. Tír opens a copy in Documents/Tir/Lessons, so your changes never touch the original.
 

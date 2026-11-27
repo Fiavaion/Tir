@@ -5,8 +5,17 @@
  "output": "rivers",
  "camera": {
   "pitch": 28,
-  "yaw": 180,
-  "distance": 0.85
+  "yaw": 168,
+  "distance": 0.78
+ },
+ "water": {
+  "colour": [
+   0.24,
+   0.28,
+   0.24
+  ],
+  "clarity": 1.5,
+  "surf": 0.05
  },
  "nodes": {
   "tilt": [
@@ -45,8 +54,9 @@
   "rivers": [
    "rivers",
    {
-    "min_area": 2.5,
-    "width": 70,
+    "min_area": 1,
+    "start_width": 3,
+    "mouth_width": 150,
     "depth": 5,
     "valley": 0.8,
     "fill": 0.95
@@ -56,16 +66,58 @@
    "sea",
    {
     "level": 3,
-    "shore": 4
+    "shore": 4,
+    "hollows": false
    }
   ],
   "colour": [
    "surface_colour",
    {
-    "biome": "temperate",
-    "snow_line": 9000,
+    "midday_sun": "south",
+    "biome": "wetland",
+    "snow": false,
     "variation": 1.4,
-    "sea_level": 3
+    "sea": true,
+    "sea_level": 1.2,
+    "beach_width": 0,
+    "fields": false
+   }
+  ],
+  "lower": [
+   "plane",
+   {
+    "height": -50
+   }
+  ],
+  "lowered": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "delta": [
+   "delta",
+   {
+    "lobe": 2800,
+    "spacing": 400,
+    "sea_level": 3,
+    "split_angle": 50,
+    "seed": 5,
+    "width": 180,
+    "depth": 5,
+    "top": 2.5,
+    "min_area": 2
+   }
+  ],
+  "plants": [
+   "foliage_scatter",
+   {
+    "spacing_1": 6.0,
+    "clearance_1": 3.0,
+    "spacing_2": 8.0,
+    "clearance_2": 4.0,
+    "spacing_6": 5.0,
+    "max_instances": 400000
    }
   ]
  },
@@ -83,13 +135,19 @@
    1
   ],
   [
-   "sum",
+   "lowered",
    0,
    "erosion",
    0
   ],
   [
    "erosion",
+   0,
+   "delta",
+   0
+  ],
+  [
+   "delta",
    0,
    "rivers",
    0
@@ -123,20 +181,129 @@
    3,
    "colour",
    2
+  ],
+  [
+   "sum",
+   0,
+   "lowered",
+   0
+  ],
+  [
+   "lower",
+   0,
+   "lowered",
+   1
+  ],
+  [
+   "rivers",
+   0,
+   "plants",
+   0
+  ],
+  [
+   "colour",
+   1,
+   "plants",
+   1
+  ],
+  [
+   "colour",
+   2,
+   "plants",
+   2
+  ],
+  [
+   "colour",
+   3,
+   "plants",
+   6
   ]
  ],
  "sun": {
-  "altitude": 35,
-  "azimuth": 300,
+  "altitude": 22,
+  "azimuth": 240,
   "haze": 1.0
- }
-,
+ },
  "promoted": [
-  {"node": "tilt", "param": "rise", "label": "Land slope", "min": 30, "max": 150, "unit": "Metres", "help": "How much the plain rises from the sea to the far edge, 8 km inland."},
-  {"node": "noise", "param": "height", "label": "Bumps", "min": 10, "max": 100, "unit": "Metres", "help": "Height of the low bumps on the plain."},
-  {"node": "rivers", "param": "width", "label": "Channel width", "min": 20, "max": 200, "unit": "Metres", "help": "Width of the river channels."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 10000, "max": 150000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "River Delta: where a river meets the sea", "steps": [
-  {"kind": "predict", "prompt": "A delta is very flat. What will happen if the plain rises only 20 m over 8 km instead of 70 m (Rise on Slope Ramp)?", "options": ["The rivers dry up", "The delta grows into hills", "The sea spreads far inland over the low plain"], "answer": 2, "explain": "A river slows as it reaches the sea and drops its sand and mud, building land only just above sea level. That is why deltas such as the Nile and the Ganges flood so easily when the sea rises.", "set": ["tilt", "rise", 20]},
-  {"kind": "modify", "prompt": "The deposits block the channels, so the river splits into branches that spread across the delta. Make the Channel width 120 m or more.", "hints": ["Channel width is the Width on the Rivers node."], "check": ["rivers", "width", 120, null], "solution": 130}]}}
+  {
+   "node": "tilt",
+   "param": "rise",
+   "label": "Land slope",
+   "min": 30,
+   "max": 150,
+   "unit": "Metres",
+   "help": "How much the plain rises from the sea to the far edge, 8 km inland."
+  },
+  {
+   "node": "noise",
+   "param": "height",
+   "label": "Bumps",
+   "min": 10,
+   "max": 100,
+   "unit": "Metres",
+   "help": "Height of the low bumps on the plain."
+  },
+  {
+   "node": "rivers",
+   "param": "mouth_width",
+   "label": "Channel width",
+   "min": 20,
+   "max": 200,
+   "unit": "Metres",
+   "help": "Width of the river channels."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 10000,
+   "max": 150000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "noise",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "River Delta: where a river meets the sea",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "A delta is very flat. What will happen if the plain rises only 20 m over 8 km instead of 70 m (Rise on Slope Ramp)?",
+    "options": [
+     "The rivers dry up",
+     "The delta grows into hills",
+     "The sea spreads far inland over the low plain"
+    ],
+    "answer": 2,
+    "explain": "A river slows as it reaches the sea and drops its sand and mud, building land only just above sea level. That is why deltas such as the Nile and the Ganges flood so easily when the sea rises.",
+    "set": [
+     "tilt",
+     "rise",
+     20
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "The river drops its mud and sand where it slows at the sea, blocks its own channel and splits into branches, again and again, that fan out across the delta. Make it split more often: set Channel spacing on Delta to 180 m or less.",
+    "hints": [
+     "Channel spacing is on the Delta node: the distance between neighbouring channel mouths."
+    ],
+    "check": [
+     "delta",
+     "spacing",
+     null,
+     180
+    ],
+    "solution": 160
+   }
+  ]
+ }
+}

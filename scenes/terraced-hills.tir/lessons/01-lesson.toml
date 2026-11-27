@@ -2,7 +2,7 @@ title = "Terraced Hills: steps made by people"
 
 [[steps]]
 kind = "predict"
-prompt = "These terraces were made by farmers, cut along the contours so that rice fields hold water and the soil stays put. Each step is 9 m high. What will happen if the hills are made steeper (Height 800 on Fractal Noise)?"
+prompt = "These terraces were made by farmers, cut along the contours so that rice fields hold water and the soil stays put. Each step is 9 m high. What will happen if the hills are made steeper (Height 1400 on Fractal Noise)?"
 options = [
     "The terraces get wider",
     "The terraces disappear",
@@ -15,8 +15,8 @@ explain = "On steep hills farmers build narrow terraces with tall walls; on gent
 op = "set_param"
 node = 1
 name = "height"
-old = 460
-new = 800.0
+old = 900
+new = 1400.0
 
 [[steps]]
 kind = "modify"
@@ -26,11 +26,11 @@ hints = [
 ]
 
 [steps.check]
-node = 4
+node = 7
 param = "step"
 min = 15.0
 
 [steps.solution]
-node = 4
+node = 7
 param = "step"
 value = 15.0

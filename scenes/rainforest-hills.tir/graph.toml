@@ -1,5 +1,5 @@
-next_id = 8
-output = 6
+next_id = 14
+output = 10
 
 [[nodes]]
 id = 1
@@ -7,8 +7,8 @@ type = "fractal_noise"
 pos = [40.0, 100.0]
 
 [nodes.params]
-scale = 1400
-height = 600
+scale = 700
+height = 1000
 octaves = 6
 roughness = 0.55
 seed = 19
@@ -24,58 +24,125 @@ scale = 1000
 
 [[nodes]]
 id = 3
-type = "erosion"
+type = "remap"
 pos = [40.0, 540.0]
 
 [nodes.params]
-age = 250000
-strength = 0.8
-smoothing = 0.25
-talus = 40
-deposition = 0.3
-detail = 0.9
+low = 0
+high = 1000
+curve = 1.15
+keep_range = true
 
 [[nodes]]
 id = 4
-type = "fractal_noise"
-pos = [300.0, 100.0]
+type = "uplift"
+pos = [360.0, 100.0]
 
 [nodes.params]
-height = 5
+rate = 1500
+hardness = 0.5
+
+[[nodes]]
+id = 5
+type = "landscape_erosion"
+pos = [360.0, 320.0]
+
+[nodes.params]
+age = 300000
+strength = 0.8
+smoothing = 0.03
+talus = 40
+detail = 0.5
+edge = "outlets"
+cell = 30
+
+[[nodes]]
+id = 6
+type = "crest_sharpen"
+pos = [360.0, 540.0]
+
+[nodes.params]
+width = 120
+amount = 1.0
+
+[[nodes]]
+id = 7
+type = "thermal_erode"
+pos = [680.0, 100.0]
+
+[nodes.params]
+angle = 45
+age = 150
+rate = 0.5
+
+[[nodes]]
+id = 8
+type = "fractal_noise"
+pos = [680.0, 320.0]
+
+[nodes.params]
+height = 4
 octaves = 4
 scale = 120
 seed = 31
 
 [[nodes]]
-id = 5
+id = 9
 type = "blend"
-pos = [300.0, 320.0]
+pos = [680.0, 540.0]
 
 [nodes.params]
 mode = "add"
 
 [[nodes]]
-id = 6
+id = 10
 type = "rivers"
-pos = [300.0, 540.0]
+pos = [1000.0, 100.0]
 
 [nodes.params]
-min_area = 1.2
-width = 12
-depth = 3
+min_area = 0.48
+start_width = 2
+mouth_width = 30
+depth = 2
 valley = 0.2
 fill = 0.9
-lake_depth = 2.0
+lake_depth = 2
 
 [[nodes]]
-id = 7
+id = 11
 type = "surface_colour"
-pos = [560.0, 100.0]
+pos = [1000.0, 320.0]
 
 [nodes.params]
-biome = "temperate"
-snow_line = 9000
-variation = 0.5
+midday_sun = "south"
+biome = "tropical"
+snow = false
+variation = 1.4
+crown_size = 38
+pattern = 0.8
+conifer = 0.3
+
+[[nodes]]
+id = 12
+type = "fine_relief"
+pos = [1000.0, 540.0]
+
+[nodes.params]
+spacing = 60.0
+depth = 10.0
+
+[[nodes]]
+id = 13
+type = "foliage_scatter"
+pos = [1320.0, 100.0]
+
+[nodes.params]
+spacing_1 = 6.0
+clearance_1 = 3.0
+spacing_2 = 8.0
+clearance_2 = 4.0
+spacing_6 = 5.0
+max_instances = 400000
 
 [[wires]]
 [wires.from]
@@ -98,15 +165,15 @@ pin = 0
 node = 3
 pin = 0
 [wires.to]
-node = 5
+node = 4
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 5
+node = 3
 pin = 0
 [wires.to]
-node = 6
+node = 5
 pin = 0
 
 [[wires]]
@@ -119,6 +186,14 @@ pin = 1
 
 [[wires]]
 [wires.from]
+node = 4
+pin = 1
+[wires.to]
+node = 5
+pin = 2
+
+[[wires]]
+[wires.from]
 node = 6
 pin = 0
 [wires.to]
@@ -127,16 +202,104 @@ pin = 0
 
 [[wires]]
 [wires.from]
-node = 3
-pin = 1
-[wires.to]
 node = 7
+pin = 0
+[wires.to]
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 9
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 3
+node = 12
+pin = 0
+[wires.to]
+node = 10
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 1
+[wires.to]
+node = 11
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 1
+[wires.to]
+node = 11
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 2
+[wires.to]
+node = 11
+pin = 3
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 6
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 12
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 13
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 1
+[wires.to]
+node = 13
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 2
+[wires.to]
+node = 13
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 11
 pin = 3
 [wires.to]
-node = 7
-pin = 2
+node = 13
+pin = 6

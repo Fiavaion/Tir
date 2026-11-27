@@ -17,17 +17,17 @@ unit = "Metres"
 help = "Height of the highest hills."
 
 [[sliders]]
-node = 7
+node = 13
 param = "width"
 label = "Glen floor width"
-min = 40.0
-max = 400.0
+min = 300.0
+max = 1500.0
 unit = "Metres"
-help = "Width of the flat floor of the glen."
+help = "Width of the trough the glacier carved along the glen."
 section = "shape"
 
 [[sliders]]
-node = 7
+node = 17
 param = "lake_depth"
 label = "Loch depth"
 min = 0.0
@@ -36,10 +36,10 @@ unit = "Metres"
 help = "How deep the lochs in the glen floor can be."
 
 [[sliders]]
-node = 4
+node = 11
 param = "age"
 label = "Erosion age"
-min = 150000.0
-max = 500000.0
+min = 300000.0
+max = 2000000.0
 unit = "Years"
-help = "How long rain and rivers have worked on the land."
+help = "How long rain and rivers worked on the hills before the ice came."

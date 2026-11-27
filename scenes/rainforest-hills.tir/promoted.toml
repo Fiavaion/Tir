@@ -17,7 +17,7 @@ unit = "Metres"
 help = "Height from the valley floors to the hilltops."
 
 [[sliders]]
-node = 3
+node = 5
 param = "age"
 label = "Erosion age"
 min = 50000.0
@@ -26,8 +26,8 @@ unit = "Years"
 help = "How long rain and rivers have worked on the land."
 
 [[sliders]]
-node = 6
-param = "width"
+node = 10
+param = "mouth_width"
 label = "River width"
 min = 4.0
 max = 40.0
@@ -35,7 +35,7 @@ unit = "Metres"
 help = "Width of the rivers."
 
 [[sliders]]
-node = 6
+node = 10
 param = "depth"
 label = "River depth"
 min = 1.0

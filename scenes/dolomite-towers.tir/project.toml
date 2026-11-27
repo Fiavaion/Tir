@@ -1,4 +1,4 @@
-format = 1
+format = 2
 name = "Dolomite Towers"
 units = "m"
 preview_res = 1024
@@ -19,6 +19,6 @@ landscape_size = 2017
 yaw = 35.0
 pitch = 16.0
 distance = 0.75
-sun_altitude = 30.0
-sun_azimuth = 280.0
-haze = 1.0
+sun_altitude = 22.0
+sun_bearing = 205.0
+haze = 0.6

@@ -4,7 +4,11 @@
 # 1. Load the PCG sample level (it has a Landscape) and import the latest push twice (the second must reuse
 #    the base material and textures).
 # 2. Checks: heights (line traces vs the pushed 16-bit PNG), paint layers, material instance and parent,
-#    textures imported once, instance parameters, ack. Written to <out>/e2e-check.json.
+#    textures imported once, instance parameters (roughness channel, height centre: the colour texture's mean
+#    luminance), ack. Written to <out>/e2e-check.json.
+#    Through the plugin (TIR_VIA_PLUGIN=1) also its set-up slots: a probe surface material (an engine-texture
+#    material instance under /Game/TirProbeSurface) checked into the Grass and Rock slots of /Game/Tir/TirSetup gives
+#    those layers its textures, kept on a second push; then Grass as a guess and Rock empty give Tir's back.
 # 3. Render: a SceneCapture2D from an overview, a mid view of the gorge wall and a close-up where grass meets
 #    rock, waiting for shaders between captures; then the same views with the flat M_TirLayers material.
 #    PNGs go to <out>/<material>-<view>.png. The editor quits when done.
@@ -17,6 +21,8 @@ os.makedirs(out_dir, exist_ok=True)
 sys.path.insert(0, folder)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tir_bridge
+import plugin_shim  # noqa: E402
+via_plugin = plugin_shim.install(tir_bridge)
 import tir_import
 import layer_check
 
@@ -80,11 +86,119 @@ def trace_z(world, x, y):
     return t[4].z if t and t[0] else None
 
 
+def probe_surface():
+    """MI_ProbeSurface under /Game/TirProbeSurface, standing in for a Fab surface: a parent material with texture
+    parameters "Diffuse" (DefaultDiffuse), "Tex_N" (a normal map whose name says nothing, found by its settings) and
+    "ORM" (a Masks texture, roughness in green); the instance overrides Diffuse with DefaultWhiteGrid. Returns the
+    instance and the textures the plugin should take, by Tir role."""
+    at = unreal.AssetToolsHelpers.get_asset_tools()
+    folder_p = "/Game/TirProbeSurface"
+    tex = {k: eal.load_asset(p) for k, p in (("diffuse", "/Engine/EngineMaterials/DefaultDiffuse"),
+                                              ("grid", "/Engine/EngineMaterials/DefaultWhiteGrid"),
+                                              ("normal", "/Engine/EngineMaterials/DefaultNormal"),
+                                              ("orm", "/Engine/EngineMaterials/DefaultDiffuse_TC_Masks"))}
+    out["probe_surface_textures"] = {k: [t.get_path_name(), str(t.get_editor_property("compression_settings")),
+                                         t.get_editor_property("srgb")] for k, t in tex.items()}
+    mat = at.create_asset("M_ProbeSurface", folder_p, unreal.Material, unreal.MaterialFactoryNew())
+
+    def sampler(t):
+        cs = t.get_editor_property("compression_settings")
+        if cs == unreal.TextureCompressionSettings.TC_NORMALMAP:
+            return unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL
+        if cs == unreal.TextureCompressionSettings.TC_MASKS:
+            return unreal.MaterialSamplerType.SAMPLERTYPE_MASKS
+        return unreal.MaterialSamplerType.SAMPLERTYPE_COLOR if t.get_editor_property("srgb") else \
+            unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR
+
+    for i, (name, t, out_pin, prop) in enumerate((
+            ("Diffuse", tex["diffuse"], "RGB", unreal.MaterialProperty.MP_BASE_COLOR),
+            ("Tex_N", tex["normal"], "RGB", unreal.MaterialProperty.MP_NORMAL),
+            ("ORM", tex["orm"], "G", unreal.MaterialProperty.MP_ROUGHNESS))):
+        e = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSampleParameter2D, -400, i * 250)
+        e.set_editor_property("parameter_name", name)
+        e.set_editor_property("texture", t)
+        e.set_editor_property("sampler_type", sampler(t))
+        mel.connect_material_property(e, out_pin, prop)
+    mel.recompile_material(mat)
+    mi = at.create_asset("MI_ProbeSurface", folder_p, unreal.MaterialInstanceConstant,
+                         unreal.MaterialInstanceConstantFactoryNew())
+    mel.set_material_instance_parent(mi, mat)
+    mel.set_material_instance_texture_parameter_value(mi, "Diffuse", tex["grid"])
+    mel.update_material_instance(mi)
+    eal.save_directory(folder_p + "/", only_if_is_dirty=False, recursive=True)
+    return mi, {"albedo": tex["grid"], "normal": tex["normal"], "roughness": tex["orm"]}
+
+
+def slot_checks(tir_mi):
+    """The plugin's set-up slots (D3, D4): a checked material in a slot gives that layer its textures, referenced as
+    they are, on this push and the next; a guess or an empty slot gives Tir's own textures back."""
+    lib = unreal.TirBridgeLibrary
+    surface, want = probe_surface()
+    setup = lib.get_setup(True)
+    checks["set-up asset /Game/Tir/TirSetup with Grass, Rock and Snow slots"] = setup is not None and \
+        eal.does_asset_exist("/Game/Tir/TirSetup") and \
+        set(["Grass", "Rock", "Snow"]) <= set(str(k) for k in setup.get_editor_property("materials").keys())
+    tir_tex = {(l, r): mel.get_material_instance_texture_parameter_value(tir_mi, tir_import.texture_param_name(l, r))
+               for l in ("Grass", "Rock") for r in ("albedo", "normal", "roughness")}
+    for layer in ("Grass", "Rock"):
+        checks["set the %s slot" % layer] = lib.set_material_slot(layer, surface, False)
+    got, gl = lib.resolve_material_slot(land, "Grass")
+    checks["the Grass slot resolves to the probe surface"] = got == surface and not gl
+
+    def slot_textures():
+        return {(l, r): mel.get_material_instance_texture_parameter_value(tir_mi, tir_import.texture_param_name(l, r))
+                for l in ("Grass", "Rock") for r in ("albedo", "normal", "roughness")}
+
+    def channel(l):
+        c = mel.get_material_instance_vector_parameter_value(tir_mi, "%s Roughness Channel" % l)
+        return [round(c.r, 3), round(c.g, 3)]
+
+    n0 = len(tir_import.LOG)
+    ack3 = tir_bridge.process_once(folder, force=True)
+    log3 = list(tir_import.LOG)[n0:]
+    checks["slot push ok"] = bool(ack3 and ack3.get("ok"))
+    have = slot_textures()
+    out["slot_textures"] = {"%s %s" % k: (v.get_path_name() if v else None) for k, v in have.items()}
+    checks["Grass and Rock take the slot's textures (colour by name, normal by settings, ORM by name)"] = all(
+        have[(l, r)] == want[r] for l in ("Grass", "Rock") for r in ("albedo", "normal", "roughness"))
+    checks["an ORM map's roughness is its green channel"] = channel("Grass") == [0.0, 1.0] and channel("Rock") == [0.0, 1.0]
+    checks["the log says where the textures come from"] = any("Grass takes its textures from" in x for x in log3)
+    checks["the slot's textures are not copied"] = not any("imported texture" in x for x in log3)
+    centre = mel.get_material_instance_scalar_parameter_value(tir_mi, "Rock Height Centre")
+    out["slot_rock_height_centre"] = round(centre, 4)
+    L("Rock Height Centre from the slot's colour texture: %s" % out["slot_rock_height_centre"])
+    checks["Rock Height Centre from the slot's colour texture in (0, 1)"] = 0.0 < centre < 1.0
+    # A second push of the same files: the slot's textures stay; nothing is imported or built.
+    n0 = len(tir_import.LOG)
+    ack4 = tir_bridge.process_once(folder, force=True)
+    log4 = list(tir_import.LOG)[n0:]
+    checks["second slot push ok"] = bool(ack4 and ack4.get("ok"))
+    checks["the slot's textures survive a second push"] = slot_textures() == have
+    checks["the second slot push imports and builds nothing"] = not any(
+        "imported texture" in x or "created base material" in x for x in log4)
+    # A guessed slot is not used, and an empty one falls through: Tir's own textures come back.
+    lib.set_material_slot("Grass", surface, True)
+    lib.set_material_slot("Rock", None, False)
+    ack5 = tir_bridge.process_once(folder, force=True)
+    checks["push with a guessed and an empty slot ok"] = bool(ack5 and ack5.get("ok"))
+    checks["a guessed or empty slot gives Tir's textures back"] = slot_textures() == tir_tex
+    checks["and Tir's roughness channel"] = channel("Grass") == [1.0, 0.0] and channel("Rock") == [1.0, 0.0]
+
+
 latest = json.load(open(os.path.join(folder, "latest.json")))
 sidecar = tir_import.inside(folder, latest["sidecar"])
 push_dir = os.path.dirname(sidecar)
 meta = json.load(open(sidecar))
 spec = meta["ue"]["material"]
+# The height blend is where the white stroke was (a dark texture's height 0 everywhere). When the push has no
+# height-blend layer, Rock (else the second layer) becomes one in this scratch copy of the push, so the height
+# centre is checked and the renders show a height-blended edge.
+if not any(l.get("blend") == "height" for l in spec["layers"]) and len(spec["layers"]) > 1:
+    hl = next((l for l in spec["layers"] if l["name"] == "Rock"), spec["layers"][1])
+    hl["blend"] = "height"
+    with open(sidecar, "w") as fh:
+        json.dump(meta, fh, indent=1)
+    L("made %s a height-blend layer for the height-centre check" % hl["name"])
 land = [l for l in tir_import.find_landscapes() if isinstance(l, unreal.Landscape)][0]
 world = tir_import.get_world()
 # Sizes as Unreal builds them ("Size in Unreal", ue.scale): extent and heights scaled together.
@@ -148,21 +262,37 @@ try:
             tir_import.parse_material(spec, push_dir))
     tex = sorted(p.rsplit("/", 1)[-1].split(".")[0] for p in eal.list_assets(tir_import.TEX_DIR, False, False))
     out["textures"] = tex
-    n_tex = sum(1 for l in spec["layers"] for r in ("albedo", "normal", "roughness") if l.get(r))
+    n_tex = sum(1 for l in spec["layers"] for r in tir_import.ROLES if l.get(r))
     checks["each texture imported once (%d)" % n_tex] = len(tex) == n_tex and \
         sum(1 for line in log1 if "imported texture" in line) == n_tex
+    pspec = tir_import.parse_material(spec, push_dir)
     params = {}
-    for l in spec["layers"]:
+    for l in pspec["layers"]:
         nm = l["name"]
         params["%s Tiling (m)" % nm] = (mel.get_material_instance_scalar_parameter_value(mi, "%s Tiling (m)" % nm),
                                         l["tiling_m"])
         params["%s Roughness" % nm] = (mel.get_material_instance_scalar_parameter_value(mi, "%s Roughness" % nm),
                                        l["roughness_scale"])
-        for role, pn in (("albedo", "Albedo"), ("normal", "Normal"), ("roughness", "Roughness Map")):
-            t = mel.get_material_instance_texture_parameter_value(mi, "%s %s" % (nm, pn))
-            want = "T_%s_%s" % (os.path.splitext(l[role])[0].replace("-", "_"), tir_import.ROLE_SUFFIX[role]) \
-                if l.get(role) else None
-            params["%s %s" % (nm, pn)] = (t.get_name() if t else None, want)
+        for role in tir_import.ROLES:
+            pn = tir_import.texture_param_name(nm, role)
+            t = mel.get_material_instance_texture_parameter_value(mi, pn) if tir_import.uses(l, role) else None
+            params[pn] = (t.get_name() if t else None, l[role][1] if tir_import.uses(l, role) else None)
+        if l["roughness"] is not None:
+            c = mel.get_material_instance_vector_parameter_value(mi, "%s Roughness Channel" % nm)
+            w = tir_import.channel_colour(l["roughness_channel"])
+            params["%s Roughness Channel" % nm] = ([round(c.r, 3), round(c.g, 3)], [w.r, w.g])
+    # Height centre: set by Tir on each height-blend layer to the mean of the texture it blends on. Through the
+    # plugin it is measured from the texture's source image; the Python bridge takes the sidecar's fallback (Tir's
+    # mean of the same file), so the two agree to within the colour model's rounding.
+    centres = {}
+    for l in pspec["layers"]:
+        if l["blend"] == "height":
+            centres[l["name"]] = [round(mel.get_material_instance_scalar_parameter_value(
+                mi, "%s Height Centre" % l["name"]), 4), round(tir_import.height_centre(l), 4)]
+    out["height_centre_have_tir_mean"] = centres
+    L("height centres (instance, Tir's mean): %s" % centres)
+    checks["height centre of every height layer in (0, 1), near Tir's mean"] = bool(centres) and all(
+        0.0 < h < 1.0 and abs(h - m) < 0.05 for h, m in centres.values())
     q = mel.get_material_instance_vector_parameter_value(mi, tir_import.QUAD_PARAM)
     s = land.get_actor_transform().scale3d
     params[tir_import.QUAD_PARAM] = ([round(q.r, 4), round(q.g, 4)], [round(s.x / 100.0, 4), round(s.y / 100.0, 4)])
@@ -185,6 +315,8 @@ try:
     checks["re-push imports no texture and builds no base"] = not any(
         "imported texture" in x or "created base material" in x for x in log2)
     out["repush_warnings"] = ack2.get("warnings", []) if ack2 else []
+    if via_plugin:
+        slot_checks(mi)
 except Exception:
     import traceback
     out["error"] = traceback.format_exc()

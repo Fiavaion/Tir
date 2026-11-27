@@ -4,6 +4,8 @@
 //! as a Layer With Mask, survives a save and load, and CPU and GPU agree within the erosion
 //! parity tolerance.
 
+mod common;
+
 use std::sync::Arc;
 use tir_core::{
     CancelToken, CookCtx, CookError, CookTarget, DataKind, EFFECT_MASK_PIN, Engine, Extent, Field,
@@ -13,9 +15,10 @@ use tir_core::{
 /// The nodes that carry an Effect mask. Rivers and Sea lay water (masking them leaves water
 /// standing at the mask's edge, as masking a group after the water would); Plateau and Invert
 /// have no land coming in; combiners and selectors already take a mask or choose by one.
-const EFFECT_NODES: [&str; 13] = [
+const EFFECT_NODES: [&str; 14] = [
     "blur",
     "clamp",
+    "crest_sharpen",
     "erode_min",
     "erosion",
     "fill_sinks",
@@ -116,8 +119,10 @@ fn the_effect_mask_is_on_the_land_changing_nodes_and_comes_last() {
     );
 }
 
-/// Every shipped Scene and Recipe cooks to the same bytes, under the same cache keys, as
-/// with nodes that have no Effect mask at all.
+/// Every shipped Scene and Recipe that leaves its Effect masks unwired cooks to the same bytes,
+/// under the same cache keys, as with nodes that have no Effect mask at all. A graph that wires
+/// one on purpose (Shield Volcano Coast's summit) cannot be loaded without the pin, so it is
+/// left out here; the wired mask is covered by the blend tests below.
 #[test]
 fn unwired_effect_masks_leave_every_shipped_graph_byte_identical() {
     let with = Engine::new(tir_nodes::shared_registry());
@@ -134,12 +139,19 @@ fn unwired_effect_masks_leave_every_shipped_graph_byte_identical() {
         let p = tir_learn::build_recipe(r.slug, &dir.path().join("p.tir")).unwrap();
         builds.push((format!("recipe:{}", r.slug), p, dir));
     }
-    for (name, p, _dir) in &builds {
+    let reg = tir_nodes::registry();
+    let wires_a_mask = |g: &Graph| {
+        g.wires.iter().any(|w| {
+            reg.schema(&g.nodes[&w.to.node].type_id)
+                .is_some_and(|s| s.effect_mask_pin() == Some(w.to.pin as usize))
+        })
+    };
+    for (name, p, _dir) in builds.iter().filter(|(_, p, _)| !wires_a_mask(&p.graph)) {
         let out = p.graph.result_node().unwrap();
         let t = CookTarget::square(64, p.meta.extent);
         assert_eq!(
-            with.keys(&p.graph, out, &t),
-            without.keys(&p.graph, out, &t),
+            with.keys(&p.graph, out, &t, p.dir.as_deref()),
+            without.keys(&p.graph, out, &t, p.dir.as_deref()),
             "{name}: cache keys"
         );
         let cook = |e: &Engine| {
@@ -176,7 +188,7 @@ fn masked_blur() -> (Graph, NodeId, NodeId, NodeId) {
 #[test]
 fn an_effect_mask_is_the_layer_with_mask_blend() {
     let (g, hills, blur, lwm) = masked_blur();
-    let engine = tir_cli::make_engine(true);
+    let engine = common::engine(true);
     let t = CookTarget::square(96, Extent::square(4000.0));
     let cook = |n| engine.cook(&g, n, &t, &CancelToken::new(), None).unwrap().0;
     let masked = cook(blur);
@@ -218,7 +230,7 @@ fn a_wired_effect_mask_survives_save_and_load() {
         back.graph.input_wire(pin(blur, 1)),
         p.graph.input_wire(pin(blur, 1))
     );
-    let engine = tir_cli::make_engine(true);
+    let engine = common::engine(true);
     let t = CookTarget::square(64, Extent::square(4000.0));
     let cook = |g: &Graph| {
         engine
@@ -233,7 +245,7 @@ fn a_wired_effect_mask_survives_save_and_load() {
 /// parity tolerance. Without a hardware adapter there is nothing to compare.
 #[test]
 fn a_masked_gpu_node_agrees_with_the_cpu() {
-    if tir_hal::GpuBackend::new().is_err() {
+    if !common::has_gpu() {
         eprintln!("no wgpu adapter: skipping the CPU/GPU parity check");
         return;
     }
@@ -251,7 +263,7 @@ fn a_masked_gpu_node_agrees_with_the_cpu() {
     g.connect(pin(slope, 0), pin(erode, em)).unwrap();
     let t = CookTarget::square(129, Extent::square(4000.0));
     let cook = |cpu: bool| {
-        let (v, _) = tir_cli::make_engine(cpu)
+        let (v, _) = common::engine(cpu)
             .cook(&g, erode, &t, &CancelToken::new(), None)
             .unwrap();
         (**v[0].field().unwrap()).clone()
@@ -275,13 +287,13 @@ fn a_masked_gpu_node_agrees_with_the_cpu() {
     assert_eq!(gpu.data, cook(false).data);
 }
 
-/// A node's change masks (deposits, wear, scree, lakes) follow its Effect mask: zero where the
+/// A node's change masks (deposits, wear, sediment, scree, lakes) follow its Effect mask: zero where the
 /// mask is black, and what the node made where it is white. Erosion's flow describes the land
 /// it was given, not the change, so the mask leaves it alone.
 #[test]
 fn change_masks_are_zero_where_the_effect_mask_is_black() {
     let t = CookTarget::square(65, Extent::square(4000.0));
-    let engine = tir_cli::make_engine(true);
+    let engine = common::engine(true);
     // (node, params, outputs that follow the mask, outputs that do not)
     type Case = (
         &'static str,
@@ -290,12 +302,12 @@ fn change_masks_are_zero_where_the_effect_mask_is_black() {
         Vec<usize>,
     );
     let cases: Vec<Case> = vec![
-        ("hydraulic_erode", vec![], vec![1, 2], vec![]),
+        ("hydraulic_erode", vec![], vec![1, 2, 3, 4], vec![]),
         ("erosion", vec![], vec![2, 3], vec![1]),
         (
             "thermal_erode",
             vec![("angle", ParamValue::Float(5.0))],
-            vec![1],
+            vec![1, 2],
             vec![],
         ),
         (

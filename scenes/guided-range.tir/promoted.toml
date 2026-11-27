@@ -26,7 +26,7 @@ unit = "Metres"
 help = "How far beside the drawn lines the peaks still line up with them."
 
 [[sliders]]
-node = 9
+node = 10
 param = "age"
 label = "Erosion age"
 min = 100000.0
@@ -35,7 +35,7 @@ unit = "Years"
 help = "How long rivers and frost have worked on the ranges."
 
 [[sliders]]
-node = 13
+node = 15
 param = "snow_line"
 label = "Snow line"
 min = 1000.0

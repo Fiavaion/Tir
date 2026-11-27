@@ -231,15 +231,17 @@ node!(
     .synonyms(&["facing", "direction", "sunny", "north", "south", "shade"])
     .input(PinSchema::new("height", DataKind::Height))
     .output(PinSchema::new("mask", DataKind::Mask))
+    .migrate(migrate_aspect)
+    .migrate_slider(migrate_aspect_slider)
     .param(
         ParamSchema::float(
-            "direction",
+            ASPECT_BEARING,
             "Direction",
-            "Compass direction the slope should face (0 = east, 90 = north).",
+            "Compass bearing the slope should face, clockwise from north at the top of the map (0 north, 90 east, 180 south, 270 west).",
             Unit::Degrees,
             0.0,
             360.0,
-            90.0
+            180.0
         )
         .key()
     )
@@ -257,7 +259,9 @@ node!(
     ),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
-        let a = p_f32(p, "direction").to_radians();
+        // Worked through the maths angle (from +x towards +y) the node once saved, so projects
+        // cook exactly as before.
+        let a = tir_core::migrate::maths_from_bearing(p_f32(p, ASPECT_BEARING)).to_radians();
         let (dx, dy) = (a.cos(), a.sin());
         let soft = p_f32(p, "softness").to_radians();
         Ok(vec![mask(Field::from_fn(
@@ -280,6 +284,21 @@ node!(
         ))])
     }
 );
+
+/// The way the selected slopes face, a compass bearing. Projects saved before 15 Nov 2026 kept
+/// it under `direction` as a maths angle (0 east, 90 towards +y, which is south).
+const ASPECT_BEARING: &str = "bearing";
+const OLD_ASPECT: &str = "direction";
+
+fn migrate_aspect(old: &Params) -> Params {
+    let mut p = old.clone();
+    tir_core::migrate::move_maths_angle(&mut p, OLD_ASPECT, ASPECT_BEARING);
+    p
+}
+
+fn migrate_aspect_slider(old: &str) -> Option<tir_core::SliderRename> {
+    (old == OLD_ASPECT).then_some(tir_core::migrate::maths_angle_slider(ASPECT_BEARING))
+}
 
 node!(
     FlowWetness,
@@ -333,11 +352,12 @@ node!(
             drainage_seed(p_seed_or(p, "seed", ROUTING_DEFAULT_SEED)),
         );
         let strength = p_f32(p, "strength");
-        let cell_area = ctx.metres_per_px().powi(2);
-        // Log-scaled contributing area normalised against the field's area.
-        let total = (ctx.w * ctx.h) as f32 * cell_area;
+        let cell_area = ctx.cell_m().powi(2);
+        // Log contributing area against a fixed reference (a big river's catchment), not the
+        // map's own area, so a place reads the same on any map or tile.
+        let full = crate::simulate::maps::DRAINAGE_FULL_M2.ln();
         Ok(vec![mask(acc.map(|a| {
-            ((1.0 + a * cell_area).ln() / total.ln() * strength).clamp(0.0, 1.0)
+            ((1.0 + a * cell_area).ln() / full * strength).clamp(0.0, 1.0)
         }))])
     }
 );
@@ -397,6 +417,92 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use tir_core::{CancelToken, Extent};
+
+    /// Aspect on a 16-cell ramp falling towards −y (facing north, the top of the map) at
+    /// `params`.
+    fn aspect_on_north_face(p: &Params) -> Field {
+        let cancel = CancelToken::new();
+        let e = Extent::square(160.0);
+        let ctx = CookCtx {
+            w: 16,
+            h: 16,
+            extent: e,
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        let src = Value::Height(Arc::new(Field::from_fn(16, 16, e, |x, y| {
+            y as f32 * 5.0 + (x as f32 * 0.9).sin()
+        })));
+        let p = Aspect.schema().normalise_params(p);
+        let out = Aspect.cook(&ctx, &[Some(src)], &p).unwrap();
+        (*out[0].field().unwrap().clone()).clone()
+    }
+
+    #[test]
+    fn aspect_bearing_zero_selects_the_slopes_facing_the_top_of_the_map() {
+        let at = |b: f32| {
+            let mut p = Params::new();
+            p.insert(ASPECT_BEARING.into(), tir_core::ParamValue::Float(b));
+            aspect_on_north_face(&p).get(8, 8)
+        };
+        assert!(at(0.0) > 0.9, "north {}", at(0.0));
+        assert!(at(180.0) < 0.1, "south {}", at(180.0));
+    }
+
+    /// An Aspect saved before 15 Nov 2026 (a maths `direction`) selects byte for byte the same
+    /// slopes, converts to a bearing once, and a promoted slider follows.
+    #[test]
+    fn an_aspect_saved_with_a_maths_direction_selects_the_same_and_converts_once() {
+        let schema = Aspect.schema();
+        for a in [
+            None,
+            Some(0.0),
+            Some(90.0),
+            Some(147.5),
+            Some(270.0),
+            Some(359.0),
+        ] {
+            let mut old = Params::new();
+            old.insert("softness".into(), tir_core::ParamValue::Float(40.0));
+            if let Some(a) = a {
+                old.insert(OLD_ASPECT.into(), tir_core::ParamValue::Float(a));
+            }
+            let once = schema.migrate_params(&old);
+            assert_eq!(schema.migrate_params(&once), once);
+            assert!(!once.contains_key(OLD_ASPECT));
+            let got = aspect_on_north_face(&old);
+            // The old formula: facing (cos a, sin a) of the saved maths angle.
+            let e = Extent::square(160.0);
+            let src = Field::from_fn(16, 16, e, |x, y| y as f32 * 5.0 + (x as f32 * 0.9).sin());
+            let r = a.unwrap_or(90.0).to_radians();
+            let (dx, dy) = (r.cos(), r.sin());
+            let soft = 40f32.to_radians();
+            let want = Field::from_fn(16, 16, e, |x, y| {
+                let (xi, yi) = (x as i64, y as i64);
+                let gx = src.get_clamped(xi + 1, yi) - src.get_clamped(xi - 1, yi);
+                let gy = src.get_clamped(xi, yi + 1) - src.get_clamped(xi, yi - 1);
+                let len = (gx * gx + gy * gy).sqrt();
+                if len < 1e-6 {
+                    return 0.5;
+                }
+                let cos = (-gx * dx - gy * dy) / len;
+                1.0 - smoothstep(soft * 0.5, soft, cos.clamp(-1.0, 1.0).acos())
+            });
+            assert!(
+                got.data
+                    .iter()
+                    .zip(&want.data)
+                    .all(|(x, y)| x.to_bits() == y.to_bits()),
+                "{a:?}"
+            );
+        }
+        let r = schema.migrate_slider_for(OLD_ASPECT).unwrap();
+        assert_eq!(
+            (r.param, r.range(0.0, 360.0)),
+            (ASPECT_BEARING, (0.0, 360.0))
+        );
+    }
 
     #[test]
     fn slope_select_flags_a_45_degree_plane() {

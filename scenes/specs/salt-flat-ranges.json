@@ -4,31 +4,31 @@
  "extent": 12000,
  "output": "pan",
  "camera": {
-  "pitch": 18,
-  "yaw": 90,
-  "distance": 0.8
+  "pitch": 22,
+  "yaw": 65,
+  "distance": 0.62
  },
  "sun": {
-  "altitude": 30,
-  "azimuth": 300,
+  "altitude": 18,
+  "azimuth": 120,
   "haze": 0.8
  },
  "nodes": {
   "r1": [
    "ridge_line",
    {
-    "height": 1400,
-    "width": 3000,
-    "angle": 95,
-    "offset": -36
+    "height": 1700,
+    "width": 2000,
+    "angle": 98,
+    "offset": -34
    }
   ],
   "r2": [
    "ridge_line",
    {
-    "height": 1200,
-    "width": 2800,
-    "angle": 85,
+    "height": 700,
+    "width": 3600,
+    "angle": 80,
     "offset": 36
    }
   ],
@@ -42,7 +42,7 @@
    "ridged_noise",
    {
     "scale": 2500,
-    "height": 500,
+    "height": 800,
     "octaves": 6,
     "seed": 14
    }
@@ -54,6 +54,19 @@
     "amount": 0.8
    }
   ],
+  "ranges": [
+   "normalize",
+   {
+    "low": 0,
+    "high": 1
+   }
+  ],
+  "rugged": [
+   "layer_with_mask",
+   {
+    "strength": 1.0
+   }
+  ],
   "warp": [
    "warp",
    {
@@ -61,28 +74,82 @@
     "scale": 3000
    }
   ],
-  "pan": [
-   "clamp",
+  "uplift": [
+   "uplift",
    {
-    "min": 275,
-    "max": 9000
+    "rate": 1500,
+    "hardness": 0.6
    }
   ],
   "erosion": [
-   "erosion",
+   "landscape_erosion",
    {
-    "age": 150000,
-    "strength": 0.7,
-    "smoothing": 0.1,
-    "talus": 38,
-    "deposition": 0.7,
-    "detail": 0.8
+    "age": 200000,
+    "strength": 1.0,
+    "smoothing": 0.01,
+    "talus": 42,
+    "detail": 0.5,
+    "edge": "fixed",
+    "cell": 25
+   }
+  ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 200,
+    "amount": 1.0
+   }
+  ],
+  "gullies": [
+   "surface_erosion",
+   {
+    "age": 60000,
+    "strength": 0.9,
+    "spacing": 35,
+    "talus": 44,
+    "deposition": 0.2,
+    "detail": 0.5
+   }
+  ],
+  "floor": [
+   "clamp",
+   {
+    "min": 505,
+    "max": 9000
+   }
+  ],
+  "fans": [
+   "alluvial_fans",
+   {
+    "height": 160,
+    "slope": 4.5,
+    "channel": 0.9,
+    "concavity": 0.5
+   }
+  ],
+  "wash": [
+   "surface_erosion",
+   {
+    "age": 4000,
+    "strength": 0.6,
+    "spacing": 30,
+    "talus": 44,
+    "deposition": 0.2,
+    "detail": 0.4
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 38,
+    "age": 200,
+    "rate": 0.5
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 6,
+    "height": 4,
     "octaves": 4,
     "scale": 200,
     "seed": 31
@@ -94,20 +161,39 @@
     "mode": "add"
    }
   ],
+  "pan": [
+   "clamp",
+   {
+    "min": 505,
+    "max": 9000
+   }
+  ],
   "salt": [
    "sea",
    {
-    "level": 275,
+    "level": 505,
     "shore": 2
    }
   ],
   "colour": [
    "surface_colour",
    {
-    "biome": "desert",
-    "snow_line": 9000,
+    "midday_sun": "south",
+    "biome": "barren",
+    "snow": false,
     "variation": 0.8,
-    "sea_level": 274
+    "sea": true,
+    "sea_level": 504,
+    "pan_cover": "salt",
+    "rock": "varnished"
+   }
+  ],
+  "saltPan": [
+   "height_select",
+   {
+    "min": -1000,
+    "max": 512,
+    "softness": 3
    }
   ]
  },
@@ -137,9 +223,9 @@
    1
   ],
   [
-   "sum2",
-   0,
    "warp",
+   0,
+   "uplift",
    0
   ],
   [
@@ -149,13 +235,19 @@
    0
   ],
   [
-   "detail",
+   "uplift",
    0,
-   "pan",
-   0
+   "erosion",
+   1
   ],
   [
+   "uplift",
+   1,
    "erosion",
+   2
+  ],
+  [
+   "scree",
    0,
    "detail",
    0
@@ -165,6 +257,12 @@
    0,
    "detail",
    1
+  ],
+  [
+   "detail",
+   0,
+   "pan",
+   0
   ],
   [
    "pan",
@@ -179,25 +277,193 @@
    0
   ],
   [
+   "pan",
+   0,
+   "saltPan",
+   0
+  ],
+  [
+   "saltPan",
+   0,
+   "colour",
+   5
+  ],
+  [
    "erosion",
+   0,
+   "crests",
+   0
+  ],
+  [
+   "crests",
+   0,
+   "gullies",
+   0
+  ],
+  [
+   "gullies",
+   1,
+   "fans",
+   1
+  ],
+  [
+   "gullies",
    1,
    "colour",
    1
   ],
   [
-   "erosion",
-   3,
+   "fans",
+   1,
    "colour",
    2
+  ],
+  [
+   "gullies",
+   2,
+   "colour",
+   3
+  ],
+  [
+   "gullies",
+   0,
+   "floor",
+   0
+  ],
+  [
+   "floor",
+   0,
+   "fans",
+   0
+  ],
+  [
+   "fans",
+   0,
+   "wash",
+   0
+  ],
+  [
+   "wash",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "sum",
+   0,
+   "ranges",
+   0
+  ],
+  [
+   "sum",
+   0,
+   "rugged",
+   0
+  ],
+  [
+   "sum2",
+   0,
+   "rugged",
+   1
+  ],
+  [
+   "ranges",
+   1,
+   "rugged",
+   2
+  ],
+  [
+   "rugged",
+   0,
+   "warp",
+   0
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "r1", "param": "height", "label": "First range height", "min": 400, "max": 2500, "unit": "Metres", "help": "Height of the first mountain range."},
-  {"node": "r2", "param": "height", "label": "Second range height", "min": 400, "max": 2500, "unit": "Metres", "help": "Height of the second mountain range."},
-  {"node": "noise", "param": "height", "label": "Ruggedness", "min": 100, "max": 900, "unit": "Metres", "help": "Height of the rough peaks along the ranges."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Salt Flat and Ranges: a basin with no way out", "steps": [
-  {"kind": "predict", "prompt": "Water runs into this basin from the ranges but has no outlet. What will happen if you bypass the Clamp that levels the basin floor?", "options": ["The ranges get taller", "The basin drains away", "The uneven basin floor lies below the salt level and floods as a shallow lake"], "answer": 2, "explain": "In a dry basin with no outlet, water evaporates and leaves its salt behind. Each flood spreads a thin layer of mud and salt over the lowest ground, filling it up into a dead-flat floor. The Clamp stands in for that filling.", "bypass": "pan"},
-  {"kind": "modify", "prompt": "Streams from the ranges drop their gravel where they reach the basin, building fans. Give them longer: Erosion age 300 000 years or more.", "hints": ["Erosion age is the Age on the Erosion node."], "check": ["erosion", "age", 300000, null], "solution": 300000}]}}
+  {
+   "node": "r1",
+   "param": "height",
+   "label": "First range height",
+   "min": 400,
+   "max": 2500,
+   "unit": "Metres",
+   "help": "Height of the first mountain range."
+  },
+  {
+   "node": "r2",
+   "param": "height",
+   "label": "Second range height",
+   "min": 400,
+   "max": 2500,
+   "unit": "Metres",
+   "help": "Height of the second mountain range."
+  },
+  {
+   "node": "noise",
+   "param": "height",
+   "label": "Ruggedness",
+   "min": 100,
+   "max": 900,
+   "unit": "Metres",
+   "help": "Height of the rough peaks along the ranges."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 50000,
+   "max": 400000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "fans",
+   "param": "height",
+   "label": "Fan height",
+   "min": 50,
+   "max": 800,
+   "unit": "Metres",
+   "help": "How far up the mountain fronts the gravel fans reach from the basin floor."
+  },
+  {
+   "node": "noise",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Salt Flat and Ranges: a basin with no way out",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "Water runs into this basin from the ranges but has no outlet. What will happen if you bypass the Clamp that levels the basin floor?",
+    "options": [
+     "The ranges get taller",
+     "The basin drains away",
+     "The uneven basin floor lies below the salt level and floods as a shallow lake"
+    ],
+    "answer": 2,
+    "explain": "In a dry basin with no outlet, water evaporates and leaves its salt behind. Each flood spreads a thin layer of mud and salt over the lowest ground, filling it up into a dead-flat floor. The Clamp stands in for that filling.",
+    "bypass": "pan"
+   },
+   {
+    "kind": "modify",
+    "prompt": "Streams from the ranges drop their gravel where they reach the basin, building fans. Give them longer: Erosion age 300 000 years or more.",
+    "hints": [
+     "Erosion age is the Duration on the Landscape Erosion node."
+    ],
+    "check": [
+     "erosion",
+     "age",
+     300000,
+     null
+    ],
+    "solution": 300000
+   }
+  ]
+ }
+}

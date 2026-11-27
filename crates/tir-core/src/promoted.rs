@@ -44,7 +44,8 @@ impl Section {
             return Section::Pattern;
         }
         match type_id {
-            "erosion" | "thermal_erode" | "hydraulic_erode" => Section::Erosion,
+            "erosion" | "thermal_erode" | "hydraulic_erode" | "landscape_erosion"
+            | "surface_erosion" => Section::Erosion,
             "rivers" | "sea" | "fill_sinks" | "flow_wetness" => Section::Water,
             "surface_colour" | "splat_mixer" | "gradient_map" | "hillshade" => Section::Surface,
             _ => Section::Shape,
@@ -94,7 +95,13 @@ mod tests {
     fn sections_derive_from_the_node_type() {
         assert_eq!(Section::derive("fractal_noise", true), Section::Pattern);
         assert_eq!(Section::derive("erosion", true), Section::Pattern);
-        for t in ["erosion", "thermal_erode", "hydraulic_erode"] {
+        for t in [
+            "erosion",
+            "thermal_erode",
+            "hydraulic_erode",
+            "landscape_erosion",
+            "surface_erosion",
+        ] {
             assert_eq!(Section::derive(t, false), Section::Erosion, "{t}");
         }
         for t in ["rivers", "sea", "fill_sinks", "flow_wetness"] {

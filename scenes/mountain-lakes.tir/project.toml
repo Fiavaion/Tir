@@ -1,4 +1,4 @@
-format = 1
+format = 2
 name = "Mountain Lakes"
 units = "m"
 preview_res = 1024
@@ -16,9 +16,12 @@ edit_layer = "Tir"
 landscape_size = 2017
 
 [view]
-yaw = 50.0
-pitch = 20.0
-distance = 0.85
-sun_altitude = 28.0
-sun_azimuth = 290.0
+yaw = 295.0
+pitch = 14.0
+distance = 0.75
+sun_altitude = 32.0
+sun_bearing = 130.0
 haze = 1.2
+water_colour = [0.04, 0.17, 0.22]
+water_clarity = 8.0
+surf = 0.0

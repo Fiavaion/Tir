@@ -1,24 +1,24 @@
 {
  "name": "Meteor Crater",
- "description": "A single fresh impact crater in a flat desert: a deep bowl with a raised, broken rim and a skirt of ejecta, gullies down the inner walls.",
- "extent": 5000,
+ "description": "A single fresh impact crater in a flat desert: a raised rim of upturned beds with a rock band and ledges under it, gullied scree down to a flat, pale floor, and a hummocky, boulder-strewn ejecta skirt on a plain worn into shallow gullies.",
+ "extent": 6000,
  "output": "detail",
  "camera": {
-  "pitch": 26,
-  "yaw": 30,
-  "distance": 0.8
+  "pitch": 45,
+  "yaw": 265,
+  "distance": 0.4
  },
  "sun": {
-  "altitude": 24,
-  "azimuth": 290,
-  "haze": 0.6
+  "altitude": 22,
+  "azimuth": 110,
+  "haze": 0.5
  },
  "nodes": {
   "plain": [
    "fractal_noise",
    {
     "scale": 1800,
-    "height": 30,
+    "height": 60,
     "octaves": 4,
     "seed": 2
    }
@@ -26,31 +26,26 @@
   "crater": [
    "crater",
    {
-    "depth": 220,
-    "rim": 60,
-    "radius": 700
+    "depth": 240,
+    "rim": 70,
+    "radius": 700,
+    "variation": 0.25,
+    "complexity": 0,
+    "wall": 60,
+    "talus": 34,
+    "ejecta": 30,
+    "squareness": 0.5,
+    "joint_angle": 20,
+    "flank": 320,
+    "ledges": 25,
+    "gullies": 22,
+    "blocks": 22
    }
   ],
   "sum": [
    "blend",
    {
     "mode": "add"
-   }
-  ],
-  "ejecta": [
-   "ridged_noise",
-   {
-    "scale": 500,
-    "height": 40,
-    "octaves": 4,
-    "seed": 9
-   }
-  ],
-  "sum2": [
-   "blend",
-   {
-    "mode": "add",
-    "amount": 0.6
    }
   ],
   "warp": [
@@ -62,20 +57,30 @@
    }
   ],
   "erosion": [
-   "erosion",
+   "landscape_erosion",
    {
-    "age": 20000,
-    "strength": 0.6,
-    "smoothing": 0.05,
+    "age": 200000,
+    "strength": 1.0,
+    "smoothing": 0.2,
     "talus": 36,
-    "deposition": 0.4,
-    "detail": 0.7
+    "detail": 0.3,
+    "edge": "lowered"
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 38,
+    "age": 150,
+    "rate": 0.5,
+    "hard_steepen": 45,
+    "cliff": 200
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 4,
+    "height": 0.8,
     "octaves": 4,
     "scale": 100,
     "seed": 31
@@ -90,15 +95,51 @@
   "colour": [
    "surface_colour",
    {
+    "midday_sun": "south",
     "biome": "desert",
-    "snow_line": 9000,
-    "variation": 0.7
+    "snow": false,
+    "variation": 1.2,
+    "pan_cover": "clay",
+    "rock": "varnished"
+   }
+  ],
+  "relief": [
+   "fine_relief",
+   {
+    "spacing": 50.0,
+    "depth": 1.5,
+    "roughness": 1.5,
+    "rubble_size": 3.0
+   }
+  ],
+  "beds": [
+   "strata",
+   {
+    "thickness": 22,
+    "variation": 0.8,
+    "contrast": 1.0,
+    "roughness": 0.1,
+    "seed": 6,
+    "pattern": "alternating",
+    "hard_thickness": 8
    }
   ]
  },
  "wires": [
   [
    "plain",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "erosion",
+   0
+  ],
+  [
+   "erosion",
    0,
    "sum",
    0
@@ -112,29 +153,17 @@
   [
    "sum",
    0,
-   "sum2",
+   "scree",
    0
   ],
   [
-   "ejecta",
+   "scree",
    0,
-   "sum2",
-   1
-  ],
-  [
-   "sum2",
-   0,
-   "warp",
+   "relief",
    0
   ],
   [
-   "warp",
-   0,
-   "erosion",
-   0
-  ],
-  [
-   "erosion",
+   "relief",
    0,
    "detail",
    0
@@ -158,20 +187,139 @@
    1
   ],
   [
-   "erosion",
-   3,
+   "scree",
+   1,
    "colour",
    2
+  ],
+  [
+   "crater",
+   1,
+   "scree",
+   1
+  ],
+  [
+   "crater",
+   3,
+   "beds",
+   0
+  ],
+  [
+   "beds",
+   1,
+   "colour",
+   7
+  ],
+  [
+   "crater",
+   4,
+   "colour",
+   5
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "crater", "param": "radius", "label": "Crater radius", "min": 300, "max": 1500, "unit": "Metres", "help": "Size of the crater, from its centre to the rim."},
-  {"node": "crater", "param": "depth", "label": "Crater depth", "min": 50, "max": 500, "unit": "Metres", "help": "Depth of the bowl."},
-  {"node": "crater", "param": "rim", "label": "Rim height", "min": 0, "max": 150, "unit": "Metres", "help": "How high the rim stands above the plain."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 0, "max": 200000, "unit": "Years", "help": "How long rain has worn the crater since the impact."},
-  {"node": "ejecta", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Meteor Crater: an impact in the desert", "steps": [
-  {"kind": "predict", "prompt": "What will happen if you bypass the Ridged Noise around the crater?", "options": ["The crater fills in", "The rough blanket of rock thrown out around the crater disappears", "The rim gets higher"], "answer": 1, "explain": "An impact blasts rock out of the bowl and drops it as a hummocky blanket around the crater. The rim itself is bedrock bent up and folded back by the blast.", "bypass": "ejecta"},
-  {"kind": "modify", "prompt": "Barringer Crater in Arizona is about 1.2 km across. Make this crater the same width: Crater radius 600 m or less.", "hints": ["Crater radius is the Radius on the Crater node."], "check": ["crater", "radius", null, 600], "solution": 600},
-  {"kind": "modify", "prompt": "Barringer Crater is about 170 m deep. Set the Crater depth to about 170 m (160–180 m).", "hints": ["Crater depth is the Depth on the Crater node."], "check": ["crater", "depth", 160, 180], "solution": 170}]}}
+  {
+   "node": "crater",
+   "param": "radius",
+   "label": "Crater radius",
+   "min": 300,
+   "max": 1500,
+   "unit": "Metres",
+   "help": "Size of the crater, from its centre to the rim."
+  },
+  {
+   "node": "crater",
+   "param": "depth",
+   "label": "Crater depth",
+   "min": 50,
+   "max": 500,
+   "unit": "Metres",
+   "help": "Depth of the bowl."
+  },
+  {
+   "node": "crater",
+   "param": "rim",
+   "label": "Rim height",
+   "min": 0,
+   "max": 150,
+   "unit": "Metres",
+   "help": "How high the rim stands above the plain."
+  },
+  {
+   "node": "crater",
+   "param": "wall",
+   "label": "Rim cliff",
+   "min": 0,
+   "max": 120,
+   "unit": "Metres",
+   "help": "Height of the sheer rock band under the rim."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 0,
+   "max": 200000,
+   "unit": "Years",
+   "help": "How long rain wore the desert plain before the impact."
+  },
+  {
+   "node": "plain",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Meteor Crater: an impact in the desert",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "What will happen if the impact throws out no rock (Ejecta blanket 0 on the Crater, under More settings)?",
+    "options": [
+     "The crater fills in",
+     "The hummocky blanket of rock around the crater disappears",
+     "The rim gets higher"
+    ],
+    "answer": 1,
+    "explain": "An impact blasts rock out of the bowl and drops it as a hummocky blanket around the crater. The rim itself is bedrock bent up and folded back by the blast.",
+    "set": [
+     "crater",
+     "ejecta",
+     0
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Barringer Crater in Arizona is about 1.2 km across. Make this crater the same width: Crater radius 600 m or less.",
+    "hints": [
+     "Crater radius is the Radius on the Crater node."
+    ],
+    "check": [
+     "crater",
+     "radius",
+     null,
+     600
+    ],
+    "solution": 600
+   },
+   {
+    "kind": "modify",
+    "prompt": "Barringer Crater is about 170 m deep. Set the Crater depth to about 170 m (160–180 m).",
+    "hints": [
+     "Crater depth is the Depth on the Crater node."
+    ],
+    "check": [
+     "crater",
+     "depth",
+     160,
+     180
+    ],
+    "solution": 170
+   }
+  ]
+ }
+}

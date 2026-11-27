@@ -12,3 +12,6 @@ path = "src/main.rs"
 [dependencies]
 tir-ui.workspace = true
 anyhow.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1.34", default-features = false }

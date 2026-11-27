@@ -41,7 +41,7 @@ label = "Erosion age"
 min = 30000.0
 max = 400000.0
 unit = "Years"
-help = "How long rain and rivers have worked on the land."
+help = "How long rain and rivers have worked on the land between the walls."
 
 [[sliders]]
 node = 13

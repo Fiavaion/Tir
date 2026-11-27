@@ -1,7 +1,9 @@
 // Receiver over the routing surface: the neighbour drawn from the steepest D-infinity facet
 // (diagonal with probability tan α, scattered by world cell + seed), else steepest descent
 // among the neighbours that come before the cell on the last refreshed surface (`key`), and
-// the initial state of the drainage-area pointer jumping. Mirrors fluvial::receivers_ordered
+// the initial state of the drainage-area pointer jumping: each channel cell starts with the
+// hillslope water it gathers (fluvial::hillslope_water, positive on channel cells), in
+// fixed-point cells. Mirrors fluvial::receivers_ordered and fluvial::steepest_facet
 // (same facet and neighbour order, ties and draw).
 @group(0) @binding(1) var<storage, read> hgt: array<f32>;
 @group(0) @binding(2) var<storage, read> lake: array<f32>;
@@ -14,35 +16,29 @@
 @group(0) @binding(9) var<storage, read_write> len: array<u32>;
 @group(0) @binding(10) var<storage, read_write> counter: array<u32>;
 @group(0) @binding(11) var<storage, read> key: array<f32>;
+@group(0) @binding(12) var<storage, read> water: array<f32>;
 
-const NBX = array<i32, 8>(1, -1, 0, 0, 1, -1, 1, -1);
-const NBY = array<i32, 8>(0, 0, 1, -1, 1, 1, -1, -1);
 
-// fluvial::FACETS: (cardinal, diagonal) pairs as indices into NBX/NBY.
+// fluvial::FACETS: (cardinal, diagonal) pairs as indices into D8_DX/D8_DY.
 const FC = array<i32, 8>(0, 0, 1, 1, 2, 2, 3, 3);
 const FD = array<i32, 8>(4, 6, 5, 7, 4, 5, 6, 7);
 
 // Index of neighbour k of (x, y), or -1 off the map.
 fn nb_at(x: u32, y: u32, k: i32) -> i32 {
-    let nx = i32(x) + NBX[k];
-    let ny = i32(y) + NBY[k];
+    let nx = i32(x) + D8_DX[k];
+    let ny = i32(y) + D8_DY[k];
     if (nx < 0 || ny < 0 || nx >= i32(p.w) || ny >= i32(p.h)) { return -1; }
     return ny * i32(p.w) + nx;
 }
 
-@compute @workgroup_size(16, 16, 1)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x >= p.w || id.y >= p.h) { return; }
-    let i = id.y * p.w + id.x;
-    let hc = hgt[i] + lake[i];
-    let kc = key[i];
-    // The steepest facet by squared drop per cell, and the neighbour drawn from it.
-    let u = hash2(i32(id.x) + p.ox, i32(id.y) + p.oy, p.seed);
+// The neighbour drawn from the steepest D-infinity facet around (x, y) of height `hc` (index
+// into D8_DX/D8_DY), or -1 where no facet falls. Mirrors fluvial::steepest_facet.
+fn steepest_facet(x: u32, y: u32, hc: f32, u: f32) -> i32 {
     var drawn = -1;
     var best_s2 = 0.0;
     for (var f = 0; f < 8; f++) {
-        let j1 = nb_at(id.x, id.y, FC[f]);
-        let j2 = nb_at(id.x, id.y, FD[f]);
+        let j1 = nb_at(x, y, FC[f]);
+        let j2 = nb_at(x, y, FD[f]);
         if (j1 < 0 || j2 < 0) { continue; }
         let h1 = hgt[j1] + lake[j1];
         let h2 = hgt[j2] + lake[j2];
@@ -62,6 +58,18 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         if (s2 > best_s2) { best_s2 = s2; drawn = pick; }
     }
+    return drawn;
+}
+
+@compute @workgroup_size(16, 16, 1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= p.w || id.y >= p.h) { return; }
+    let i = id.y * p.w + id.x;
+    let hc = hgt[i] + lake[i];
+    let kc = key[i];
+    // The steepest facet by squared drop per cell, and the neighbour drawn from it.
+    let u = hash2(i32(id.x) + p.ox, i32(id.y) + p.oy, p.seed);
+    let drawn = steepest_facet(id.x, id.y, hc, u);
     var best = i;
     var best_d = p.mpp;
     if (drawn >= 0) {
@@ -86,7 +94,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     rcv[i] = best;
     dist[i] = best_d;
-    cnt[i] = 1u;
+    cnt[i] = u32(round(max(water[i], 0.0) / p.cell_area * fl_scale()));
     d0[i] = 0u;
     d1[i] = 0u;
     up[i] = best;

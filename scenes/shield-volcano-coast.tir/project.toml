@@ -1,4 +1,4 @@
-format = 1
+format = 2
 name = "Shield Volcano Coast"
 units = "m"
 preview_res = 1024
@@ -17,8 +17,12 @@ landscape_size = 2017
 
 [view]
 yaw = 120.0
-pitch = 20.0
-distance = 0.85
-sun_altitude = 32.0
-sun_azimuth = 300.0
+pitch = 15.0
+distance = 0.68
+sun_altitude = 20.0
+sun_bearing = 270.0
 haze = 1.0
+visibility = 60000.0
+water_colour = [0.03, 0.18, 0.36]
+water_clarity = 18.0
+surf = 0.9

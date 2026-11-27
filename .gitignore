@@ -20,3 +20,12 @@ $RECYCLE.BIN/
 
 # Claude Code agent worktrees
 /.claude/worktrees/
+
+# Local secrets (Spark gateway key etc.); see .env.example
+.env
+
+# Unreal plugin build output
+/unreal/*/Binaries/
+/unreal/*/Intermediate/
+# Throwaway output kept between sessions (renders for review, logs)
+/.scratch/

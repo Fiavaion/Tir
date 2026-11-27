@@ -1,9 +1,14 @@
 //! GPU dispatch for the ★ nodes. Every function returns `None` when no GPU backend is attached
-//! or the dispatch fails, so callers fall back to the CPU reference.
+//! or the dispatch fails, so callers fall back to the CPU reference. The simulation runs
+//! (thermal, hydraulic) return `Err(CookError::Cancelled)` when the cook is cancelled, so a
+//! cancel never falls back to a CPU run.
 
 use crate::simulate::fluvial::{FluvialParams, FluvialResult, Scatter};
-use crate::simulate::hydraulic::{PipeParams, SLIP_EVERY, SLIP_RATE, SLIP_TALUS};
-use tir_core::{CookCtx, Field};
+use crate::simulate::hydraulic::{
+    DRY_DEPTH_M, G, MAX_CONCENTRATION, MIN_TILT, PIPE_DEPTH_M, PipeParams, PipeRun, SLIP_EVERY,
+    SLIP_RATE, SLIP_TAN, V_MAX_M_S,
+};
+use tir_core::{CookCtx, CookError, Field};
 use tir_hal::{ParamBytes::F, ParamBytes::U, Session, pack_params};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +122,9 @@ fn max_buffer_bytes(gpu: &tir_hal::GpuBackend) -> u64 {
     l.max_storage_buffer_binding_size.min(l.max_buffer_size)
 }
 
+/// Thermal Erode without hard rock; the CPU reference is `steps` of
+/// `simulate::thermal::thermal_step_with` (each cell at its `repose` drop when given, which
+/// needs `hardness`).
 pub fn thermal(
     ctx: &CookCtx,
     src: &Field,
@@ -124,29 +132,33 @@ pub fn thermal(
     rate: f32,
     steps: u32,
     hardness: Option<&Field>,
-) -> Option<Field> {
-    let gpu = tir_hal::gpu(ctx)?;
-    if (src.data.len() as u64) * 4 > max_buffer_bytes(gpu) {
-        return None; // too large for one storage buffer: use the CPU reference
+    repose: Option<&[f32]>,
+) -> Result<Option<Field>, CookError> {
+    let Some(gpu) = tir_hal::gpu(ctx) else {
+        return Ok(None);
+    };
+    let repose = repose.filter(|_| hardness.is_some());
+    // The hardness buffer holds the repose drops after the hardness.
+    let per_cell = if repose.is_some() { 8 } else { 4 };
+    if (src.data.len() as u64) * per_cell > max_buffer_bytes(gpu) {
+        return Ok(None); // too large for one storage buffer: use the CPU reference
     }
     let mut s = Session::new(gpu);
     let mut a = s.buffer(&src.data);
     let mut b = s.zeros(src.data.len());
-    let hard = s.buffer(hardness.map(|h| h.data.as_slice()).unwrap_or(&[]));
+    let hard = s.buffer(&rock_buffer(hardness, repose));
     let params = pack_params(&[
         U(ctx.w),
         U(ctx.h),
         F(talus),
         F(rate),
         U(hardness.is_some() as u32),
-        U(0),
+        U(repose.is_some() as u32),
         U(0),
         U(0),
     ]);
     for _ in 0..steps {
-        if ctx.cancel.is_cancelled() {
-            return None;
-        }
+        ctx.cancel.check()?;
         s.dispatch(
             "thermal",
             tir_kernels::THERMAL,
@@ -157,27 +169,131 @@ pub fn thermal(
         );
         std::mem::swap(&mut a, &mut b);
     }
-    let data = s.read(&a).ok()?;
-    Some(Field {
+    let Ok(data) = s.read(&a) else {
+        return Ok(None);
+    };
+    Ok(Some(Field {
         w: src.w,
         h: src.h,
         extent: src.extent,
         data,
-    })
+    }))
 }
 
-/// Returns (terrain, deposit_acc, flow_acc) in cell units.
+/// The hardness, then (with `repose`) each cell's repose drop: the thermal kernels' rock buffer.
+fn rock_buffer(hardness: Option<&Field>, repose: Option<&[f32]>) -> Vec<f32> {
+    let mut v = hardness.map(|h| h.data.clone()).unwrap_or_default();
+    v.extend_from_slice(repose.unwrap_or(&[]));
+    v
+}
+
+/// Thermal Erode over hard rock with loose debris and cliff collapse every `collapse_every`
+/// steps; the CPU reference is `simulate::thermal::thermal_run`. Binds at most 5 storage
+/// buffers per kernel.
+#[allow(clippy::too_many_arguments)]
+pub fn thermal_loose(
+    ctx: &CookCtx,
+    src: &Field,
+    talus: f32,
+    repose: Option<&[f32]>,
+    rate: f32,
+    steps: u32,
+    hardness: &Field,
+    cliff: f32,
+    collapse_every: u32,
+) -> Result<Option<Field>, CookError> {
+    use crate::simulate::thermal::envelope_sweeps;
+    let Some(gpu) = tir_hal::gpu(ctx) else {
+        return Ok(None);
+    };
+    // With a bedrock repose the share buffer holds three values per cell.
+    let per_cell = if repose.is_some() { 12 } else { 4 };
+    if (src.data.len() as u64) * per_cell > max_buffer_bytes(gpu) {
+        return Ok(None); // too large for one storage buffer: use the CPU reference
+    }
+    let n = src.data.len();
+    let mut s = Session::new(gpu);
+    let mut a = s.buffer(&src.data);
+    let mut b = s.zeros(n);
+    let hard = s.buffer(&rock_buffer(Some(hardness), repose));
+    let k = if repose.is_some() { 1 } else { 0 };
+    let share = s.zeros((1 + 2 * k) * n);
+    let give = s.zeros((1 + k) * n);
+    let loose = s.zeros(n);
+    let env = [s.zeros(n), s.zeros(n)];
+    let params = pack_params(&[
+        U(ctx.w),
+        U(ctx.h),
+        F(talus),
+        F(rate),
+        F(cliff),
+        U(repose.is_some() as u32),
+        U(0),
+        U(0),
+    ]);
+    let sweeps = envelope_sweeps(talus, cliff);
+    let (w, h) = (ctx.w, ctx.h);
+    for step in 0..steps {
+        ctx.cancel.check()?;
+        if step % collapse_every.max(1) == 0 {
+            let k = tir_kernels::THERMAL_ENVELOPE;
+            s.dispatch("thermal_envelope", k, w, h, &params, &[&a, &env[0]]);
+            for i in 1..sweeps as usize {
+                let (from, to) = (&env[(i - 1) % 2], &env[i % 2]);
+                s.dispatch("thermal_envelope", k, w, h, &params, &[from, to]);
+            }
+            let last = &env[(sweeps as usize - 1) % 2];
+            let k = tir_kernels::THERMAL_COLLAPSE;
+            s.dispatch("thermal_collapse", k, w, h, &params, &[&a, last, &loose]);
+        }
+        let k = tir_kernels::THERMAL_SHARE;
+        s.dispatch("thermal_share", k, w, h, &params, &[&a, &hard, &share]);
+        let k = tir_kernels::THERMAL_GIVE;
+        s.dispatch(
+            "thermal_give",
+            k,
+            w,
+            h,
+            &params,
+            &[&a, &share, &hard, &loose, &give],
+        );
+        let k = tir_kernels::THERMAL_MOVE;
+        s.dispatch(
+            "thermal_move",
+            k,
+            w,
+            h,
+            &params,
+            &[&a, &share, &give, &loose, &b],
+        );
+        std::mem::swap(&mut a, &mut b);
+    }
+    let Ok(data) = s.read(&a) else {
+        return Ok(None);
+    };
+    Ok(Some(Field {
+        w: src.w,
+        h: src.h,
+        extent: src.extent,
+        data,
+    }))
+}
+
+/// Hydraulic Erode's run on the GPU; the CPU reference is `PipeState::run` (the same passes,
+/// in metres and seconds).
 pub fn hydraulic(
     ctx: &CookCtx,
     terrain: &[f32],
     p: &PipeParams,
     steps: u32,
     hardness: Option<&[f32]>,
-) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
-    let gpu = tir_hal::gpu(ctx)?;
+) -> Result<Option<PipeRun>, CookError> {
+    let Some(gpu) = tir_hal::gpu(ctx) else {
+        return Ok(None);
+    };
     let n = terrain.len();
     if (n as u64) * 16 > max_buffer_bytes(gpu) {
-        return None; // the flux buffer would exceed the device limit: CPU reference
+        return Ok(None); // the flux buffer would exceed the device limit: CPU reference
     }
     let mut s = Session::new(gpu);
     let mut terrain_a = s.buffer(terrain);
@@ -190,8 +306,7 @@ pub fn hydraulic(
     let mut flux_a = s.zeros(n * 4);
     let mut flux_b = s.zeros(n * 4);
     let vel = s.zeros(n * 2);
-    let flow_acc = s.zeros(n);
-    let deposit_acc = s.zeros(n);
+    let acc = s.zeros(n * 2);
     let hard = s.buffer(hardness.unwrap_or(&[]));
     let params = pack_params(&[
         U(ctx.w),
@@ -202,16 +317,20 @@ pub fn hydraulic(
         F(p.erosion),
         F(p.deposition),
         F(p.evaporation),
-        F(p.min_tilt),
+        F(MIN_TILT),
         U(hardness.is_some() as u32),
-        U(0),
+        F(p.cell),
+        F(p.dt * G * PIPE_DEPTH_M),
+        F(V_MAX_M_S),
+        F(DRY_DEPTH_M),
+        F(MAX_CONCENTRATION),
         U(0),
     ]);
     let k = &tir_kernels::HYDRAULIC;
     let slip_params = pack_params(&[
         U(ctx.w),
         U(ctx.h),
-        F(SLIP_TALUS),
+        F(SLIP_TAN * p.cell),
         F(SLIP_RATE),
         U(0),
         U(0),
@@ -219,9 +338,7 @@ pub fn hydraulic(
         U(0),
     ]);
     for step in 0..steps {
-        if ctx.cancel.is_cancelled() {
-            return None;
-        }
+        ctx.cancel.check()?;
         // 1. flux: terrain_a, water_a, flux_a → flux_b
         s.dispatch(
             "hydraulic_0",
@@ -240,7 +357,7 @@ pub fn hydraulic(
             &params,
             &[&water_a, &flux_b, &water_b, &vel],
         );
-        // 3. erosion: terrain_a, sed_a, vel, hardness → terrain_b, sed_b, deposit_acc
+        // 3. erosion: terrain_a, sed_a, vel, hardness, water_b → terrain_b, sed_b
         s.dispatch(
             "hydraulic_2",
             k[2],
@@ -248,23 +365,17 @@ pub fn hydraulic(
             ctx.h,
             &params,
             &[
-                &terrain_a,
-                &sed_a,
-                &vel,
-                &hard,
-                &terrain_b,
-                &sed_b,
-                &deposit_acc,
+                &terrain_a, &sed_a, &vel, &hard, &terrain_b, &sed_b, &water_b,
             ],
         );
-        // 4. transport: sed_b, vel, water_b (in place) → sed_c, flow_acc
+        // 4. transport: sed_b, flux_b, water_a, vel, water_b (in place) → sed_c, acc
         s.dispatch(
             "hydraulic_3",
             k[3],
             ctx.w,
             ctx.h,
             &params,
-            &[&sed_b, &vel, &water_b, &sed_c, &flow_acc],
+            &[&sed_b, &flux_b, &water_a, &vel, &water_b, &sed_c, &acc],
         );
         std::mem::swap(&mut terrain_a, &mut terrain_b);
         std::mem::swap(&mut water_a, &mut water_b);
@@ -282,14 +393,15 @@ pub fn hydraulic(
             std::mem::swap(&mut terrain_a, &mut terrain_b);
         }
     }
-    let mut t = s.read(&terrain_a).ok()?;
-    let sed = s.read(&sed_a).ok()?;
-    for (b, sv) in t.iter_mut().zip(&sed) {
-        *b += *sv;
-    }
-    let d = s.read(&deposit_acc).ok()?;
-    let f = s.read(&flow_acc).ok()?;
-    Some((t, d, f))
+    let (Ok(t), Ok(sed), Ok(acc)) = (s.read(&terrain_a), s.read(&sed_a), s.read(&acc)) else {
+        return Ok(None);
+    };
+    // The same finish as the CPU reference: suspended sediment settles, sums become means.
+    let mut st = crate::simulate::hydraulic::PipeState::new(ctx.w, ctx.h, t);
+    st.sediment = sed;
+    st.flow_acc = acc.iter().step_by(2).copied().collect();
+    st.sediment_acc = acc.iter().skip(1).step_by(2).copied().collect();
+    Ok(Some(st.finish(steps)))
 }
 
 /// Most storage buffers one fluvial kernel binds (fluvial_coef).
@@ -311,7 +423,7 @@ fn route_surface(
         extent,
         data: ground,
     };
-    let route = crate::simulate::flow::breached_surface_with(&f, noise);
+    let route = crate::simulate::flow::breached_surface_with(&f, noise, None);
     let lake = route
         .data
         .iter()
@@ -325,14 +437,18 @@ fn route_surface(
 ///
 /// Per step: receivers over the breached surface (D-infinity facets with a seeded draw),
 /// ordered by the last refresh of it (see `fluvial::receivers_ordered`); drainage area by
-/// pointer doubling (integer atomics, so the sum is order-independent); the implicit n = 1 update
+/// pointer doubling (fixed-point integer atomics, so the sum is order-independent) of the
+/// channel cells' hillslope water, plus each hillslope cell's own area
+/// (`fluvial::area_from_water`; the hillslope water itself is spread on the CPU with the
+/// breached surface, `fluvial::hillslope_water`); the implicit n = 1 update
 /// h_i = (h0_i + F_i·min(h_rcv, h0_i)) / (1 + F_i) written as h_i = a_i + min(c_i·h_rcv, g_i),
 /// a form that survives composition, so it is solved by pointer jumping in log2(longest flow
 /// path) gather passes (after Jain et al., FastFlow, 2024); the change spread over each
 /// cell's footprint (`fluvial::spread`), diffusion and talus as stencils.
 /// The breached surface is built on the CPU every `ROUTE_EVERY` steps (Priority-Flood is
 /// inherently serial; it is a small share of the time). The one difference from the reference: a donor sees its receiver's solved
-/// height before the receiver's own deposit is added.
+/// height before the receiver's own deposit is added. With `repose` (and `hardness`) every
+/// cell's talus rests at its own drop, as `FluvialExtra::repose` in the reference.
 pub fn erosion(
     ctx: &CookCtx,
     src: &Field,
@@ -340,10 +456,14 @@ pub fn erosion(
     years: f32,
     steps: u32,
     hardness: Option<&Field>,
+    repose: Option<&[f32]>,
 ) -> Option<FluvialResult> {
     let gpu = tir_hal::gpu(ctx)?;
     let n = src.data.len();
-    if steps == 0 || (n as u64) * 4 > max_buffer_bytes(gpu) {
+    let repose = repose.filter(|_| hardness.is_some());
+    // The rock buffer holds the repose drops after the hardness.
+    let per_cell = if repose.is_some() { 8 } else { 4 };
+    if steps == 0 || (n as u64) * per_cell > max_buffer_bytes(gpu) {
         return None;
     }
     // A device made with wgpu's default limits (8 storage buffers per stage) cannot build the
@@ -353,7 +473,7 @@ pub fn erosion(
         return None;
     }
     let (w, hh) = (src.w, src.h);
-    let mpp = src.extent.metres_per_px(src.w).max(1e-6);
+    let mpp = src.cell_m();
     let cell_area = mpp * mpp;
     let dt = years / steps as f32;
     let talus_rad = if p.talus_deg > 0.0 {
@@ -389,7 +509,7 @@ pub fn erosion(
         F(p.talus_deg.to_radians().tan() * mpp),
         F(0.5),
         U(hardness.is_some() as u32),
-        U(0),
+        U(repose.is_some() as u32),
         U(0),
         U(0),
     ]);
@@ -404,6 +524,7 @@ pub fn erosion(
     let mut h_c = s.zeros(n);
     let lake = s.zeros(n);
     let key = s.zeros(n);
+    let water = s.zeros(n);
     let rcv = s.zeros(n);
     let dist = s.zeros(n);
     let cnt = s.zeros(n);
@@ -413,7 +534,7 @@ pub fn erosion(
     let len = [s.zeros(n), s.zeros(n)];
     let a = [s.zeros(n), s.zeros(n)];
     let counter = s.zeros(64);
-    let hard = s.buffer(hardness.map(|f| f.data.as_slice()).unwrap_or(&[]));
+    let hard = s.buffer(&rock_buffer(hardness, repose));
     let area = s.zeros(n);
     let wear = s.zeros(n);
     let deposit = s.zeros(n);
@@ -434,8 +555,11 @@ pub fn erosion(
         if step % crate::simulate::fluvial::ROUTE_EVERY == 0 {
             let cur = s.read(&h_a).ok()?;
             let (route, offset) = route_surface(w, hh, src.extent, cur, &noise);
+            let spread =
+                crate::simulate::fluvial::hillslope_water(&route, w as usize, hh as usize, mpp);
             s.write(&key, &route);
             s.write(&lake, &offset);
+            s.write(&water, &spread);
         }
         s.dispatch(
             "fluvial_rcv",
@@ -445,6 +569,7 @@ pub fn erosion(
             &params_at(0, 0.0, Scatter::new(src.extent, mpp, step, p.seed)),
             &[
                 &h_a, &lake, &rcv, &dist, &cnt, &d[0], &d[1], &up[0], &len[0], &counter, &key,
+                &water,
             ],
         );
         // Drainage area: double until no flow path is longer than 2^levels. Extra levels are
@@ -480,6 +605,14 @@ pub fn erosion(
         // two `d` buffers hold the clamp term g (the last one is read by the coef pass).
         let last = ((level - 1) % 2) as usize;
         let g = [&d[1 - last], &d[last]];
+        s.dispatch(
+            "fluvial_hill",
+            tir_kernels::FLUVIAL_HILL,
+            w,
+            hh,
+            &params(0, 0.0),
+            &[&water, g[1]],
+        );
         s.dispatch(
             "fluvial_coef",
             tir_kernels::FLUVIAL_COEF,
@@ -533,23 +666,25 @@ pub fn erosion(
             }
         }
         if p.talus_deg > 0.0 {
-            s.dispatch(
-                "thermal",
-                tir_kernels::THERMAL,
-                w,
-                hh,
-                &thermal_params,
-                &[&h_a, &hard, &h_b],
-            );
-            s.dispatch(
-                "fluvial_account",
-                tir_kernels::FLUVIAL_ACCOUNT,
-                w,
-                hh,
-                &params(0, 0.0),
-                &[&h_a, &h_b, &wear, &deposit],
-            );
-            std::mem::swap(&mut h_a, &mut h_b);
+            for _ in 0..crate::simulate::fluvial::TALUS_SUBSTEPS {
+                s.dispatch(
+                    "thermal",
+                    tir_kernels::THERMAL,
+                    w,
+                    hh,
+                    &thermal_params,
+                    &[&h_a, &hard, &h_b],
+                );
+                s.dispatch(
+                    "fluvial_account",
+                    tir_kernels::FLUVIAL_ACCOUNT,
+                    w,
+                    hh,
+                    &params(0, 0.0),
+                    &[&h_a, &h_b, &wear, &deposit],
+                );
+                std::mem::swap(&mut h_a, &mut h_b);
+            }
         }
     }
     Some(FluvialResult {
@@ -569,9 +704,7 @@ mod tests {
     use tir_core::{CancelToken, Extent};
 
     fn backend() -> Option<Arc<dyn tir_core::node::Backend>> {
-        tir_hal::GpuBackend::new()
-            .ok()
-            .map(|g| Arc::new(g) as Arc<dyn tir_core::node::Backend>)
+        tir_hal::test_support::gpu().map(|g| g as Arc<dyn tir_core::node::Backend>)
     }
 
     fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
@@ -746,6 +879,15 @@ mod tests {
         }
     }
 
+    /// Bounds on the GPU's departure from the CPU reference. The kernels run the same passes
+    /// in the same order; f32 rounding (fused multiply-adds, sqrt) differs by an ulp or so per
+    /// pass and is carried along by the following steps, so the bounds are a few hundred ulps of
+    /// the relief, not exact.
+    const THERMAL_PARITY_M: f32 = 1e-3;
+    const HYDRAULIC_PARITY_M: f32 = 5e-4;
+    /// Bound on the GPU's departure from the CPU in a 0..1 data map.
+    const MAP_PARITY: f32 = 2e-4;
+
     #[test]
     fn thermal_matches_cpu() {
         let Some(be) = backend() else { return };
@@ -767,16 +909,99 @@ mod tests {
         for _ in 0..20 {
             cpu = thermal_step(&cpu, 0.7, 0.5, None);
         }
-        let gpu = thermal(&ctx, &src, 0.7, 0.5, 20, None).unwrap();
+        let gpu = thermal(&ctx, &src, 0.7, 0.5, 20, None, None)
+            .unwrap()
+            .unwrap();
         let d = max_abs_diff(&cpu.data, &gpu.data);
-        assert!(d < 1e-2, "thermal diff {d}");
+        eprintln!("thermal parity {d:e} m");
+        assert!(d < THERMAL_PARITY_M, "thermal diff {d}");
+    }
+
+    #[test]
+    fn thermal_over_hard_rock_matches_cpu() {
+        let Some(be) = backend() else { return };
+        let cancel = CancelToken::new();
+        let extent = Extent::square(64.0);
+        let ctx = CookCtx {
+            w: 64,
+            h: 64,
+            extent,
+            cancel: &cancel,
+            backend: Some(&be),
+            project_dir: None,
+        };
+        // A hard mesa with a soft notch, over rolling soft ground: debris, slides and collapse.
+        let src = crate::util::from_world(&ctx, |x, y| {
+            ((x * 0.3).sin() + (y * 0.2).cos()) * 5.0
+                + if (20.0..44.0).contains(&x) && (16.0..48.0).contains(&y) {
+                    50.0
+                } else {
+                    0.0
+                }
+        });
+        let hard = crate::util::from_world(&ctx, |x, y| {
+            if (20.0..44.0).contains(&x) && (16.0..48.0).contains(&y) && !(30.0..34.0).contains(&y)
+            {
+                1.0
+            } else {
+                0.2
+            }
+        });
+        let (talus, cliff) = (0.7, 12.0);
+        // Hard rock steeper than the debris (35° on 1 m cells, hard rock up to 50° more).
+        let repose = crate::simulate::thermal::repose_per_cell(35.0, 50.0, 1.0, Some(&hard));
+        for rock in [None, repose.as_deref()] {
+            let cpu = crate::simulate::thermal::thermal_run(
+                &src, talus, rock, 0.5, 40, &hard, cliff, 8, &cancel,
+            )
+            .unwrap();
+            let gpu = thermal_loose(&ctx, &src, talus, rock, 0.5, 40, &hard, cliff, 8)
+                .unwrap()
+                .unwrap();
+            let d = max_abs_diff(&cpu.data, &gpu.data);
+            eprintln!("thermal over hard rock parity {d:e} m");
+            assert!(d < THERMAL_PARITY_M, "thermal over hard rock diff {d}");
+            assert!(max_abs_diff(&cpu.data, &src.data) > 1.0, "nothing moved");
+        }
+    }
+
+    #[test]
+    fn thermal_with_repose_by_hardness_matches_cpu() {
+        let Some(be) = backend() else { return };
+        let cancel = CancelToken::new();
+        let extent = Extent::square(64.0);
+        let ctx = CookCtx {
+            w: 64,
+            h: 64,
+            extent,
+            cancel: &cancel,
+            backend: Some(&be),
+            project_dir: None,
+        };
+        let src = crate::util::from_world(&ctx, |x, y| {
+            ((x * 0.3).sin() + (y * 0.2).cos()) * 20.0
+                + if x > 30.0 && x < 34.0 { 60.0 } else { 0.0 }
+        });
+        let hard = crate::util::from_world(&ctx, |_, y| (y / 64.0).clamp(0.0, 1.0));
+        let repose = crate::simulate::thermal::repose_per_cell(30.0, 50.0, 1.0, Some(&hard));
+        let rock = crate::simulate::thermal::Talus::PerCell(repose.as_deref().unwrap());
+        let mut cpu = src.clone();
+        for _ in 0..20 {
+            cpu = crate::simulate::thermal::thermal_step_with(&cpu, rock, 0.5, Some(&hard));
+        }
+        let gpu = thermal(&ctx, &src, 0.7, 0.5, 20, Some(&hard), repose.as_deref())
+            .unwrap()
+            .unwrap();
+        let d = max_abs_diff(&cpu.data, &gpu.data);
+        eprintln!("thermal by hardness parity {d:e} m");
+        assert!(d < THERMAL_PARITY_M, "thermal by hardness diff {d}");
     }
 
     #[test]
     fn hydraulic_matches_cpu() {
         let Some(be) = backend() else { return };
         let cancel = CancelToken::new();
-        let extent = Extent::square(48.0);
+        let extent = Extent::square(48.0 * 8.0);
         let ctx = CookCtx {
             w: 48,
             h: 40,
@@ -786,33 +1011,143 @@ mod tests {
             project_dir: None,
         };
         let src = crate::util::from_world(&ctx, |x, y| {
-            (x * 0.25).sin() * 6.0 + (y * 0.2).cos() * 4.0 + (48.0 - x) * 0.4
+            (x * 0.03).sin() * 40.0 + (y * 0.025).cos() * 30.0 + (384.0 - x) * 0.4
         });
-        let p = PipeParams {
-            rain: 0.05,
-            ..Default::default()
-        };
-        let mut st = PipeState::new(48, 40, src.data.clone());
-        for i in 0..30 {
-            st.step(&p, None);
-            if i % SLIP_EVERY == SLIP_EVERY - 1 {
-                st.slip();
-            }
-        }
-        st.settle();
-        let (t, d, f) = hydraulic(&ctx, &src.data, &p, 30, None).unwrap();
-        let dt = max_abs_diff(&st.terrain, &t);
-        assert!(dt < 2e-2, "terrain diff {dt}");
-        assert!(max_abs_diff(&st.deposit_acc, &d) < 2e-2);
-        assert!(
-            max_abs_diff(&st.flow_acc, &f) < 5e-2,
-            "flow diff {}",
-            max_abs_diff(&st.flow_acc, &f)
+        let p = PipeParams::new(ctx.cell_m(), 3000.0, 0.5, 0.5, 0.5, 0.1);
+        let cpu = PipeState::new(48, 40, src.data.clone())
+            .run(&p, 30, None, &cancel)
+            .unwrap();
+        let gpu = hydraulic(&ctx, &src.data, &p, 30, None).unwrap().unwrap();
+        let dt = max_abs_diff(&cpu.terrain, &gpu.terrain);
+        let df = max_abs_diff(&cpu.flow, &gpu.flow);
+        let ds = max_abs_diff(&cpu.sediment, &gpu.sediment);
+        let fmax = cpu.flow.iter().cloned().fold(0.0, f32::max);
+        let smax = cpu.sediment.iter().cloned().fold(0.0, f32::max);
+        eprintln!(
+            "hydraulic parity: terrain {dt:e} m, flow {df:e} of {fmax}, sediment {ds:e} of {smax}"
         );
+        assert!(dt < HYDRAULIC_PARITY_M, "terrain diff {dt}");
+        assert!(df < 1e-3 * fmax.max(1e-3), "flow diff {df} of {fmax}");
+        assert!(ds < 1e-3 * smax.max(1e-4), "sediment diff {ds} of {smax}");
         assert!(
-            t.iter().zip(&src.data).any(|(a, b)| (a - b).abs() > 1e-3),
+            gpu.terrain
+                .iter()
+                .zip(&src.data)
+                .any(|(a, b)| (a - b).abs() > 1e-2),
             "nothing eroded"
         );
+    }
+
+    /// Every output of a node cooked on the GPU and on the CPU: heights within `height_m`,
+    /// data maps within [`MAP_PARITY`].
+    fn node_outputs_match(
+        node: &dyn tir_core::NodeImpl,
+        inputs: impl Fn(&CookCtx) -> Vec<Option<tir_core::Value>>,
+        height_m: f32,
+    ) {
+        let Some(be) = backend() else { return };
+        let cancel = CancelToken::new();
+        let ctx = |backend| CookCtx {
+            w: 96,
+            h: 96,
+            extent: Extent::square(768.0),
+            cancel: &cancel,
+            backend,
+            project_dir: None,
+        };
+        let (g, c) = (ctx(Some(&be)), ctx(None));
+        let p = node.schema().default_params();
+        let gpu = node.cook(&g, &inputs(&g), &p).unwrap();
+        let cpu = node.cook(&c, &inputs(&c), &p).unwrap();
+        for (k, (a, b)) in gpu.iter().zip(&cpu).enumerate() {
+            let pin = &node.schema().outputs[k];
+            let (a, b) = (a.field().unwrap(), b.field().unwrap());
+            let d = max_abs_diff(&a.data, &b.data);
+            let bound = match pin.kind {
+                tir_core::DataKind::Height => height_m,
+                _ => MAP_PARITY,
+            };
+            eprintln!("{} {}: {d:e}", node.schema().type_id, pin.name);
+            assert!(
+                d < bound,
+                "{}.{}: GPU and CPU differ by {d}",
+                node.schema().type_id,
+                pin.name
+            );
+            if k > 0 {
+                assert!(a.data.iter().any(|&v| v > 0.0), "{}: empty map", pin.name);
+            }
+        }
+    }
+
+    fn rough_hills(ctx: &CookCtx) -> Field {
+        crate::util::from_world(ctx, |x, y| {
+            (x * 0.02).sin() * 60.0
+                + (y * 0.017).cos() * 45.0
+                + (768.0 - x) * 0.3
+                + if (300.0..420.0).contains(&x) {
+                    80.0
+                } else {
+                    0.0
+                }
+        })
+    }
+
+    #[test]
+    fn hydraulic_node_maps_match_between_cpu_and_gpu() {
+        node_outputs_match(
+            &crate::simulate::hydraulic::HydraulicErode,
+            |c| vec![Some(crate::util::height(rough_hills(c))), None],
+            HYDRAULIC_PARITY_M,
+        );
+    }
+
+    #[test]
+    fn thermal_node_maps_match_between_cpu_and_gpu() {
+        node_outputs_match(
+            &crate::simulate::thermal::ThermalErode,
+            |c| vec![Some(crate::util::height(rough_hills(c))), None],
+            THERMAL_PARITY_M,
+        );
+        node_outputs_match(
+            &crate::simulate::thermal::ThermalErode,
+            |c| {
+                let hard = crate::util::from_world(c, |x, _| if x < 384.0 { 0.9 } else { 0.1 });
+                vec![
+                    Some(crate::util::height(rough_hills(c))),
+                    Some(crate::util::mask(hard)),
+                ]
+            },
+            THERMAL_PARITY_M,
+        );
+    }
+
+    #[test]
+    fn a_cancelled_gpu_run_reports_cancelled_instead_of_falling_back() {
+        let Some(be) = backend() else { return };
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let ctx = CookCtx {
+            w: 16,
+            h: 16,
+            extent: Extent::square(128.0),
+            cancel: &cancel,
+            backend: Some(&be),
+            project_dir: None,
+        };
+        let src = crate::util::from_world(&ctx, |x, _| x);
+        let hard = Field::new(16, 16, ctx.extent);
+        let p = PipeParams::new(8.0, 1000.0, 0.5, 0.5, 0.5, 0.1);
+        let cancelled = |r: Result<bool, CookError>| r == Err(CookError::Cancelled);
+        assert!(cancelled(
+            thermal(&ctx, &src, 1.0, 0.5, 4, None, None).map(|r| r.is_some())
+        ));
+        assert!(cancelled(
+            thermal_loose(&ctx, &src, 1.0, None, 0.5, 4, &hard, 10.0, 8).map(|r| r.is_some())
+        ));
+        assert!(cancelled(
+            hydraulic(&ctx, &src.data, &p, 4, None).map(|r| r.is_some())
+        ));
     }
 
     /// A 256² ridged massif on a tilted plain, the shape of the alpine Scene, and that
@@ -873,7 +1208,7 @@ mod tests {
             let p = FluvialParams { seed, ..p };
             let cpu =
                 crate::simulate::fluvial::fluvial(&src, &p, age, steps, None, || Ok(())).unwrap();
-            let gpu = erosion(&ctx, &src, &p, age, steps, None).unwrap();
+            let gpu = erosion(&ctx, &src, &p, age, steps, None, None).unwrap();
             assert!(gpu.height.iter().all(|v| v.is_finite()));
             let (lo, hi) = src.min_max();
             let relief = hi - lo;
@@ -918,17 +1253,22 @@ mod tests {
     fn erosion_declines_a_device_with_default_limits() {
         // The app once made its device with wgpu's default limits; erosion must hand back None
         // (CPU fallback) rather than buffers no kernel wrote.
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let Ok(adapter) =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-        else {
+        // A device of its own, with other limits, made while no other test makes one.
+        let made = tir_hal::test_support::with_device_lock(|| {
+            let instance = wgpu::Instance::new(tir_hal::instance_descriptor());
+            let adapter = pollster::block_on(
+                instance.request_adapter(&wgpu::RequestAdapterOptions::default()),
+            )
+            .ok()?;
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_limits: wgpu::Limits::default(),
+                ..Default::default()
+            }))
+            .ok()
+        });
+        let Some((device, queue)) = made else {
             return;
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_limits: wgpu::Limits::default(),
-            ..Default::default()
-        }))
-        .unwrap();
         assert!(device.limits().max_storage_buffers_per_shader_stage < FLUVIAL_STORAGE_BUFFERS);
         let be: Arc<dyn tir_core::node::Backend> = Arc::new(tir_hal::GpuBackend::from_device(
             device,
@@ -945,7 +1285,7 @@ mod tests {
             project_dir: None,
         };
         let (src, p) = erosion_case(&ctx);
-        assert!(erosion(&ctx, &src, &p, 10_000.0, 4, None).is_none());
+        assert!(erosion(&ctx, &src, &p, 10_000.0, 4, None, None).is_none());
     }
 
     #[test]
@@ -961,8 +1301,8 @@ mod tests {
             project_dir: None,
         };
         let (src, p) = erosion_case(&ctx);
-        let a = erosion(&ctx, &src, &p, 150_000.0, 40, None).unwrap();
-        let b = erosion(&ctx, &src, &p, 150_000.0, 40, None).unwrap();
+        let a = erosion(&ctx, &src, &p, 150_000.0, 40, None, None).unwrap();
+        let b = erosion(&ctx, &src, &p, 150_000.0, 40, None, None).unwrap();
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&a.height), bits(&b.height));
         assert_eq!(bits(&a.area), bits(&b.area));
@@ -999,7 +1339,7 @@ mod tests {
         };
         let cpu =
             crate::simulate::fluvial::fluvial(&src, &p, 100_000.0, 60, None, || Ok(())).unwrap();
-        let gpu = erosion(&ctx, &src, &p, 100_000.0, 60, None).unwrap();
+        let gpu = erosion(&ctx, &src, &p, 100_000.0, 60, None, None).unwrap();
         let sill = 48;
         let (c, g) = (cpu.height[sill], gpu.height[sill]);
         assert!(
@@ -1038,7 +1378,7 @@ mod tests {
             &hgt, &key, w as usize, h as usize, mpp, scatter,
         );
         let mut s = Session::new(gpu);
-        let (hb, lake, kb) = (s.buffer(&hgt), s.zeros(n), s.buffer(&key));
+        let (hb, lake, kb, water) = (s.buffer(&hgt), s.zeros(n), s.buffer(&key), s.zeros(n));
         let rcv = s.zeros(n);
         let bufs = [
             s.zeros(n),
@@ -1075,7 +1415,7 @@ mod tests {
             &params,
             &[
                 &hb, &lake, &rcv, &bufs[0], &bufs[1], &bufs[2], &bufs[3], &bufs[4], &bufs[5],
-                &counter, &kb,
+                &counter, &kb, &water,
             ],
         );
         let rcv_gpu: Vec<u32> = s.read(&rcv).unwrap().iter().map(|v| v.to_bits()).collect();

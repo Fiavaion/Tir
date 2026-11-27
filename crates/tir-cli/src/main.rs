@@ -61,6 +61,28 @@ enum Cmd {
         #[arg(long)]
         scale: Option<String>,
     },
+    /// Write the foliage bundle: a density map per layer, the placed instances and
+    /// foliage.json (see docs/foliage/format.md), from the project's Foliage Scatter node.
+    Foliage {
+        project: PathBuf,
+        #[arg(long, default_value_t = 1009)]
+        res: u32,
+        /// Density map size (cells per side); default the same as --res. Up to twice --res
+        /// gives Unreal finer maps to re-scatter from.
+        #[arg(long)]
+        density_res: Option<u32>,
+        #[arg(long, default_value = "out/foliage")]
+        out: PathBuf,
+        /// The Foliage Scatter node's id, when the project has more than one.
+        #[arg(long)]
+        node: Option<u64>,
+        /// Override a parameter: `node.param=value` (repeatable).
+        #[arg(long = "set")]
+        set: Vec<String>,
+        /// Force the CPU reference kernels.
+        #[arg(long)]
+        cpu: bool,
+    },
     /// Build and hand the terrain to a running Unreal editor through the file bridge
     /// (~/Documents/Tir/Bridge/<layer>; run tir_bridge.py in Unreal to receive it).
     Push {
@@ -89,6 +111,14 @@ enum Cmd {
         /// meshes setting, for this push).
         #[arg(long)]
         road_meshes: bool,
+        /// Send the ground only, without the Foliage Scatter's trees, plants and rocks (the
+        /// Send to Unreal node's Send foliage, for this push).
+        #[arg(long)]
+        no_foliage: bool,
+        /// Name of the Landscape actor to write to (default: the level's only landscape; with
+        /// several, the editor uses the first and warns).
+        #[arg(long)]
+        landscape: Option<String>,
     },
     /// Ask the running Unreal editor for its landscape heights (answered through the bridge;
     /// read with an Unreal Landscape In node or `tir pull-show`).
@@ -132,6 +162,16 @@ enum Cmd {
         columns: u32,
         images: Vec<PathBuf>,
     },
+    /// Render the start-up picker thumbnails (480x300 JPEG per Scene, Recipe and Advanced
+    /// lesson, from each project's saved view) into a folder, named as the picker expects.
+    Thumbs {
+        #[arg(long, default_value = "scenes/thumbs")]
+        out: PathBuf,
+        #[arg(long, default_value_t = tir_cli::thumbs::DEFAULT_QUALITY)]
+        quality: u8,
+        /// Only these slugs (Scene, Recipe or lesson); default every one.
+        slugs: Vec<String>,
+    },
     /// Print a project's graph in the assistant's compact form.
     Graph { project: PathBuf },
     /// Write every Scene and Recipe as brief → graph → edit-list examples (JSON lines) for
@@ -153,7 +193,7 @@ enum Cmd {
         /// Apply the plan to the project and save it (otherwise just print it).
         #[arg(long)]
         apply: bool,
-        /// Provider: local | claude. Defaults to the saved assistant settings.
+        /// Provider: local | claude | spark. Defaults to the saved assistant settings.
         #[arg(long)]
         provider: Option<String>,
         /// Model name (an Ollama tag or a Claude model id).
@@ -165,6 +205,53 @@ enum Cmd {
         /// Save the picture the vision model judged to this PNG.
         #[arg(long)]
         look_out: Option<PathBuf>,
+        /// Reply format the model is taught: edits | graph | auto (default: the saved setting;
+        /// auto is the whole graph for an empty project on Spark or Ollama, else edits).
+        #[arg(long)]
+        plan_format: Option<String>,
+    },
+    /// Say hello to the Spark server (model `chat`) and print whether it answered.
+    AiTest,
+    /// Probe the Spark models: latency, a fixed brief through the assistant, picture input.
+    /// Writes target/spark-probe.json and .md.
+    AiProbe {
+        #[arg(long, default_value = "target")]
+        out: PathBuf,
+    },
+    /// Bring the Spark retrieval index (embeddings of Scenes and Recipes) up to date.
+    AiIndex,
+    /// hit@3 of word overlap, embeddings and embeddings + rerank on the fixed eval set.
+    AiEval {
+        #[arg(long, default_value = "target")]
+        out: PathBuf,
+    },
+    /// Run the fixed layout/material briefs through the assistant from an empty project and
+    /// check the cooked results. Writes ai-bench-<provider>-<model>.json/.md.
+    AiBench {
+        /// local | claude | spark. Defaults to the saved assistant settings.
+        #[arg(long)]
+        provider: Option<String>,
+        /// Model name (an Ollama tag, a Claude model id, or a Spark model).
+        #[arg(long)]
+        model: Option<String>,
+        /// Claude effort: low (default) | medium | high.
+        #[arg(long)]
+        effort: Option<String>,
+        /// Only briefs whose id contains one of these comma-separated words.
+        #[arg(long)]
+        briefs: Option<String>,
+        /// Folder for the result files and the result projects.
+        #[arg(long, default_value = "target/bench")]
+        out: PathBuf,
+        /// Score the saved results again with the current checks and repairs (no model calls).
+        #[arg(long)]
+        rescore: bool,
+        /// Runs per brief; the report gives k/N per brief and the mean ± spread.
+        #[arg(long, default_value_t = 1)]
+        repeats: usize,
+        /// Reply format: edits | graph | auto (default: the saved setting).
+        #[arg(long)]
+        plan_format: Option<String>,
     },
     /// Render a project with the viewport renderer to a PNG (headless screenshot).
     Snapshot {
@@ -192,9 +279,10 @@ enum Cmd {
         /// Sun height above the horizon in degrees (default: the project's view, else 30).
         #[arg(long)]
         sun_alt: Option<f32>,
-        /// Compass direction the sun shines from (default: the project's view, else 300).
+        /// Compass bearing the sun shines from, degrees clockwise from north at the top of the
+        /// map (default: the project's view, else 150).
         #[arg(long)]
-        sun_az: Option<f32>,
+        sun_bearing: Option<f32>,
         /// Haze: 0 clear, 1 default, 2 thick (default: the project's view, else 1).
         #[arg(long)]
         haze: Option<f32>,
@@ -210,10 +298,31 @@ enum Cmd {
         mask: Option<u64>,
         #[arg(long = "set")]
         set: Vec<String>,
+        /// Orbit this point instead of the centre: "x,y" in metres east and south of the
+        /// map's north-west corner. With a short --distance, a close look at one place.
+        #[arg(long, value_parser = parse_xy)]
+        at: Option<[f32; 2]>,
+        /// Draw as Play mode does at ground level (fine detail, sharper shadows near the eye).
+        #[arg(long)]
+        ground: bool,
     },
 }
 
+fn parse_xy(s: &str) -> Result<[f32; 2], String> {
+    let (x, y) = s.split_once(',').ok_or("expected x,y in metres")?;
+    let num = |v: &str| v.trim().parse::<f32>().map_err(|e| e.to_string());
+    Ok([num(x)?, num(y)?])
+}
+
 /// `--scale` overrides the project's "Size in Unreal" for this run (the project is not saved).
+/// Tír's folder (where `settings.toml` lives). Unknown is an error: an empty path would read
+/// and rewrite settings in the current directory.
+fn tir_folder() -> Result<PathBuf> {
+    tir_core::folders::tir_dir().ok_or_else(|| {
+        anyhow::anyhow!("Tír's folder is unknown on this computer; set TIR_HOME to it")
+    })
+}
+
 fn set_scale(p: &mut Project, scale: Option<&str>) -> Result<()> {
     if let Some(s) = scale {
         p.meta.ue.scale = tir_cli::ue_scale::parse(s, p.meta.extent.size_m[0])?;
@@ -234,25 +343,25 @@ fn main() -> Result<()> {
             pitch,
             distance,
             sun_alt,
-            sun_az,
+            sun_bearing,
             haze,
             water,
             no_colour,
             no_textures,
             mask,
             set,
+            at,
+            ground,
         } => {
             let p = Project::load(&project)?;
             let engine = make_engine(false);
+            warn_all(tir_cli::hold_frozen(&p, &engine));
             let mut graph = p.graph.clone();
-            for s in &set {
-                let (id, name, v) = parse_override(s)?;
-                graph
-                    .node_mut(id)
-                    .context("override node")?
-                    .params
-                    .insert(name, v);
-            }
+            let sets = set
+                .iter()
+                .map(|s| parse_override(s))
+                .collect::<Result<Vec<_>>>()?;
+            tir_cli::apply_overrides(&mut graph, &tir_nodes::shared_registry(), &sets)?;
             let opts = tir_cli::snapshot::SnapshotOptions {
                 res,
                 width,
@@ -262,13 +371,15 @@ fn main() -> Result<()> {
                 pitch,
                 distance,
                 sun_alt,
-                sun_az,
+                sun_bearing,
                 haze,
                 water,
                 no_colour,
                 materials: p.materials.clone(),
                 no_textures,
                 mask: mask.map(tir_core::NodeId),
+                at,
+                ground_level: ground,
             };
             let bytes =
                 tir_cli::snapshot::render_png(&engine, &graph, &p.meta, p.dir.as_deref(), &opts)?;
@@ -328,6 +439,7 @@ fn main() -> Result<()> {
             // One build per process: the build keeps what it needs, a cache would only hold
             // full-size copies of fields nobody reads again.
             engine.budget_bytes = 0;
+            warn_all(tir_cli::hold_frozen(&p, &engine));
             let overrides = set
                 .iter()
                 .map(|s| parse_override(s))
@@ -358,6 +470,9 @@ fn main() -> Result<()> {
             if let Some(c) = rep.colour_path {
                 println!("colour  {}", c.display());
             }
+            for f in &rep.forest_maps {
+                println!("forest  {}", f.display());
+            }
             if !rep.layers.is_empty() {
                 println!("layers  {}", rep.layers.join(", "));
             }
@@ -373,6 +488,53 @@ fn main() -> Result<()> {
             }
             println!("python  {}", rep.python_path.display());
         }
+        Cmd::Foliage {
+            project,
+            res,
+            density_res,
+            out,
+            node,
+            set,
+            cpu,
+        } => {
+            let p = Project::load(&project)?;
+            let mut graph = p.graph.clone();
+            let sets = set
+                .iter()
+                .map(|s| parse_override(s))
+                .collect::<Result<Vec<_>>>()?;
+            tir_cli::apply_overrides(&mut graph, &tir_nodes::shared_registry(), &sets)?;
+            let mut engine = make_engine(cpu);
+            engine.budget_bytes = 0; // one build per process, as in `build`
+            warn_all(tir_cli::hold_frozen(&p, &engine));
+            let rep = tir_cli::foliage::export_foliage(
+                &graph,
+                &engine,
+                p.meta.extent,
+                p.dir.as_deref(),
+                &tir_cli::foliage::FoliageOptions {
+                    res,
+                    density_res,
+                    out,
+                    scatter: node.map(tir_core::NodeId),
+                    ue_scale: p.meta.ue.scale,
+                    edit_layer: p.meta.ue.edit_layer.clone(),
+                },
+                &CancelToken::new(),
+            )?;
+            println!(
+                "foliage {} instances in {} layers ({}), {:.2} s",
+                rep.instance_count,
+                rep.layers.len(),
+                rep.layers.join(", "),
+                rep.seconds
+            );
+            println!("manifest  {}", rep.manifest_path.display());
+            println!("instances {}", rep.instances_path.display());
+            for m in &rep.maps {
+                println!("density   {}", m.display());
+            }
+        }
         Cmd::Push {
             project,
             res,
@@ -382,6 +544,8 @@ fn main() -> Result<()> {
             starter_material,
             scale,
             road_meshes,
+            no_foliage,
+            landscape,
         } => {
             let mut p = Project::load(&project)?;
             set_scale(&mut p, scale.as_deref())?;
@@ -396,6 +560,7 @@ fn main() -> Result<()> {
             }
             let mut engine = make_engine(false);
             engine.budget_bytes = 0; // one build per process, as in `build`
+            warn_all(tir_cli::hold_frozen(&p, &engine));
             let (node_layer, node_res) =
                 unreal_node_settings(&p).unwrap_or_else(|| ("Tir".into(), 1009));
             let layer = layer.unwrap_or(node_layer);
@@ -407,6 +572,8 @@ fn main() -> Result<()> {
                 &layer,
                 fit,
                 !no_layers,
+                landscape.as_deref(),
+                !no_foliage && tir_cli::send_foliage(&p),
                 &CancelToken::new(),
             )?;
             println!(
@@ -424,6 +591,13 @@ fn main() -> Result<()> {
             }
             if !rep.layers.is_empty() {
                 println!("material layers: {}", rep.layers.join(", "));
+            }
+            if !rep.foliage_layers.is_empty() {
+                println!(
+                    "foliage: {} instances in {}",
+                    rep.foliage_instances,
+                    rep.foliage_layers.join(", ")
+                );
             }
             if !rep.splines.is_empty() {
                 println!(
@@ -525,15 +699,22 @@ fn main() -> Result<()> {
             model,
             no_look,
             look_out,
+            plan_format,
         } => {
             let mut p = Project::load(&project)?;
             let reg = tir_nodes::shared_registry();
-            let tir = tir_core::folders::tir_dir().unwrap_or_default();
+            let tir = tir_folder()?;
             let mut settings = tir_ai::AiSettings::load(&tir.join("settings.toml"));
             if let Some(pr) = provider {
+                // A mistyped name is an error: it used to mean the local provider, so a run
+                // meant for one server quietly went to another.
                 settings.provider = match pr.as_str() {
                     "claude" => tir_ai::ProviderKind::Claude,
-                    _ => tir_ai::ProviderKind::Local,
+                    "spark" => tir_ai::ProviderKind::Spark,
+                    "local" => tir_ai::ProviderKind::Local,
+                    other => {
+                        anyhow::bail!("--provider must be local, spark or claude, not {other}")
+                    }
                 };
             }
             if settings.provider == tir_ai::ProviderKind::Claude
@@ -546,6 +727,7 @@ fn main() -> Result<()> {
                 match settings.provider {
                     tir_ai::ProviderKind::Local => settings.ollama_model = m,
                     tir_ai::ProviderKind::Claude => settings.claude_model = m,
+                    tir_ai::ProviderKind::Spark => settings.spark_plan_model = m,
                 }
             }
             if settings.provider == tir_ai::ProviderKind::Local && settings.ollama_model.is_empty()
@@ -575,6 +757,9 @@ fn main() -> Result<()> {
             });
             if no_look {
                 settings.look = false;
+            }
+            if let Some(f) = plan_format {
+                settings.plan_format = tir_ai::PlanFormat::parse(&f)?;
             }
             let job = tir_ai::Job {
                 registry: &reg,
@@ -625,6 +810,47 @@ fn main() -> Result<()> {
                 println!("applied and saved {}", dir.display());
             }
         }
+        Cmd::AiTest => {
+            let tir = tir_folder()?;
+            tir_cli::ai::test(&tir_ai::AiSettings::load(&tir.join("settings.toml")))?;
+        }
+        Cmd::AiProbe { out } => {
+            let tir = tir_folder()?;
+            tir_cli::ai::probe(&tir_ai::AiSettings::load(&tir.join("settings.toml")), &out)?;
+        }
+        Cmd::AiBench {
+            provider,
+            model,
+            effort,
+            briefs,
+            out,
+            rescore,
+            repeats,
+            plan_format,
+        } => {
+            let tir = tir_folder()?;
+            tir_cli::ai_bench::run(
+                &tir_ai::AiSettings::load(&tir.join("settings.toml")),
+                &tir_cli::ai_bench::Options {
+                    provider,
+                    model,
+                    effort,
+                    filter: briefs,
+                    out,
+                    rescore,
+                    repeats,
+                    plan_format,
+                },
+            )?;
+        }
+        Cmd::AiIndex => {
+            let tir = tir_folder()?;
+            tir_cli::ai::index(&tir_ai::AiSettings::load(&tir.join("settings.toml")))?;
+        }
+        Cmd::AiEval { out } => {
+            let tir = tir_folder()?;
+            tir_cli::ai::eval(&tir_ai::AiSettings::load(&tir.join("settings.toml")), &out)?;
+        }
         Cmd::Corpus { out } => {
             let mut lines = Vec::new();
             for e in tir_ai::examples() {
@@ -655,6 +881,16 @@ fn main() -> Result<()> {
             columns,
             images,
         } => contact_sheet(&out, tile, columns, &images)?,
+        Cmd::Thumbs {
+            out,
+            quality,
+            slugs,
+        } => {
+            let engine = make_engine(false);
+            for (stem, bytes) in tir_cli::thumbs::write_all(&engine, &out, &slugs, quality)? {
+                println!("{stem}: {bytes} bytes");
+            }
+        }
         Cmd::Nodes { full } => {
             let reg = tir_nodes::registry();
             if full {
@@ -675,6 +911,13 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// Print each of `warnings` to stderr.
+fn warn_all(warnings: &[String]) {
+    for w in warnings {
+        eprintln!("warning: {w}");
+    }
+}
+
 /// Tile PNG files into a grid, each scaled to `tile` pixels wide (nearest neighbour).
 fn contact_sheet(out: &Path, tile: u32, columns: u32, images: &[PathBuf]) -> Result<()> {
     let mut tiles: Vec<(u32, u32, Vec<u8>)> = Vec::new();
@@ -684,6 +927,12 @@ fn contact_sheet(out: &Path, tile: u32, columns: u32, images: &[PathBuf]) -> Res
         let mut buf = vec![0; reader.output_buffer_size().unwrap_or(0)];
         let info = reader.next_frame(&mut buf)?;
         let bpp = info.color_type.samples();
+        // Grey and 16-bit files have other pixel sizes: the copy below would read past the end.
+        anyhow::ensure!(
+            bpp >= 3 && info.bit_depth == png::BitDepth::Eight,
+            "{}: only 8-bit colour PNG files can be tiled",
+            path.display()
+        );
         let (w, h) = (info.width, info.height);
         let th = (tile as u64 * h as u64 / w as u64) as u32;
         let mut px = vec![0u8; (tile * th * 3) as usize];

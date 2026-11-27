@@ -1,4 +1,4 @@
-next_id = 8
+next_id = 12
 output = 5
 
 [[nodes]]
@@ -32,7 +32,7 @@ mode = "add"
 [[nodes]]
 id = 4
 type = "erosion"
-pos = [300.0, 100.0]
+pos = [360.0, 100.0]
 
 [nodes.params]
 age = 40000
@@ -45,11 +45,12 @@ detail = 0.6
 [[nodes]]
 id = 5
 type = "rivers"
-pos = [300.0, 320.0]
+pos = [360.0, 320.0]
 
 [nodes.params]
-min_area = 2.5
-width = 70
+min_area = 1
+start_width = 3
+mouth_width = 150
 depth = 5
 valley = 0.8
 fill = 0.95
@@ -57,22 +58,72 @@ fill = 0.95
 [[nodes]]
 id = 6
 type = "sea"
-pos = [300.0, 540.0]
+pos = [360.0, 540.0]
 
 [nodes.params]
 level = 3
 shore = 4
+hollows = false
 
 [[nodes]]
 id = 7
 type = "surface_colour"
-pos = [560.0, 100.0]
+pos = [680.0, 100.0]
 
 [nodes.params]
-biome = "temperate"
-snow_line = 9000
+midday_sun = "south"
+biome = "wetland"
+snow = false
 variation = 1.4
+sea = true
+sea_level = 1.2
+beach_width = 0
+fields = false
+
+[[nodes]]
+id = 8
+type = "plane"
+pos = [680.0, 320.0]
+
+[nodes.params]
+height = -50
+
+[[nodes]]
+id = 9
+type = "blend"
+pos = [680.0, 540.0]
+
+[nodes.params]
+mode = "add"
+
+[[nodes]]
+id = 10
+type = "delta"
+pos = [1000.0, 100.0]
+
+[nodes.params]
+lobe = 2800
+spacing = 400
 sea_level = 3
+split_angle = 50
+seed = 5
+width = 180
+depth = 5
+top = 2.5
+min_area = 2
+
+[[nodes]]
+id = 11
+type = "foliage_scatter"
+pos = [1000.0, 320.0]
+
+[nodes.params]
+spacing_1 = 6.0
+clearance_1 = 3.0
+spacing_2 = 8.0
+clearance_2 = 4.0
+spacing_6 = 5.0
+max_instances = 400000
 
 [[wires]]
 [wires.from]
@@ -92,7 +143,7 @@ pin = 1
 
 [[wires]]
 [wires.from]
-node = 3
+node = 9
 pin = 0
 [wires.to]
 node = 4
@@ -101,6 +152,14 @@ pin = 0
 [[wires]]
 [wires.from]
 node = 4
+pin = 0
+[wires.to]
+node = 10
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
 pin = 0
 [wires.to]
 node = 5
@@ -145,3 +204,51 @@ pin = 3
 [wires.to]
 node = 7
 pin = 2
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 9
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
+node = 11
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 1
+[wires.to]
+node = 11
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 2
+[wires.to]
+node = 11
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 7
+pin = 3
+[wires.to]
+node = 11
+pin = 6

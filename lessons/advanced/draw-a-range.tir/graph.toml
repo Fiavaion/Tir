@@ -89,7 +89,7 @@ type = "erosion"
 pos = [560.0, 540.0]
 
 [nodes.params]
-age = 400000
+age = 200000
 strength = 0.85
 smoothing = 0.1
 talus = 40
@@ -102,7 +102,9 @@ type = "surface_colour"
 pos = [820.0, 100.0]
 
 [nodes.params]
+midday_sun = "south"
 biome = "alpine"
+snow = true
 snow_line = 1500
 variation = 1.0
 

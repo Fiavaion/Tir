@@ -2,16 +2,25 @@
  "name": "Mountain Lakes",
  "description": "A lake district: steep wooded mountains with snow on the highest tops, long lakes filling the valleys between them.",
  "extent": 8000,
- "output": "detail",
+ "output": "lakes",
  "camera": {
-  "pitch": 20,
-  "yaw": 50,
-  "distance": 0.85
+  "pitch": 14,
+  "yaw": 295,
+  "distance": 0.75
  },
  "sun": {
-  "altitude": 28,
-  "azimuth": 290,
+  "altitude": 32.0,
+  "azimuth": 320.0,
   "haze": 1.2
+ },
+ "water": {
+  "colour": [
+   0.04,
+   0.17,
+   0.22
+  ],
+  "clarity": 8,
+  "surf": 0
  },
  "nodes": {
   "ridges": [
@@ -35,26 +44,71 @@
    {
     "low": 200,
     "high": 1600,
-    "curve": 1.0
+    "curve": 1.5
    }
   ],
-  "erosion": [
-   "erosion",
+  "uplift": [
+   "uplift",
    {
-    "age": 150000,
-    "strength": 0.8,
-    "smoothing": 0.2,
-    "talus": 40,
-    "deposition": 0.3,
-    "detail": 0.8
+    "rate": 800,
+    "hardness": 0.5
+   }
+  ],
+  "drain": [
+   "fill_sinks",
+   {
+    "max_depth": 9000
+   }
+  ],
+  "landscape": [
+   "landscape_erosion",
+   {
+    "age": 1000000,
+    "strength": 1.0,
+    "smoothing": 0.04,
+    "talus": 38,
+    "detail": 0.5,
+    "edge": "fixed"
+   }
+  ],
+  "settle": [
+   "fill_sinks",
+   {
+    "max_depth": 20
+   }
+  ],
+  "ice": [
+   "glacial_carve",
+   {
+    "width": 1000,
+    "depth": 250,
+    "threshold": 350,
+    "overdeepening": 0.8,
+    "hanging": true,
+    "seed": 4
+   }
+  ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 150,
+    "amount": 1.0
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 42,
+    "age": 200,
+    "rate": 0.5
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 6,
+    "height": 4,
     "octaves": 4,
-    "scale": 180,
+    "scale": 120,
     "seed": 31
    }
   ],
@@ -64,20 +118,58 @@
     "mode": "add"
    }
   ],
+  "tall": [
+   "remap",
+   {
+    "low": -200,
+    "high": 1350,
+    "curve": 1.0
+   }
+  ],
   "lakes": [
+   "rivers",
+   {
+    "min_area": 0.4,
+    "start_width": 2,
+    "mouth_width": 75,
+    "depth": 2,
+    "valley": 0.3,
+    "fill": 0.85,
+    "lake_depth": 80.0
+   }
+  ],
+  "water": [
    "sea",
    {
-    "level": 420,
-    "shore": 6
+    "level": 400,
+    "shore": 4,
+    "hollows": true
    }
   ],
   "colour": [
    "surface_colour",
    {
+    "midday_sun": "south",
     "biome": "alpine",
-    "snow_line": 1300,
-    "variation": 1.2,
-    "sea_level": 420
+    "snow": true,
+    "snow_line": 1080,
+    "variation": 1.0,
+    "tree_line": 700,
+    "forest": 2.0,
+    "plant_slope": 54,
+    "conifer": 0.9,
+    "rock_zone": 0.25
+   }
+  ],
+  "plants": [
+   "foliage_scatter",
+   {
+    "spacing_1": 6.0,
+    "clearance_1": 3.0,
+    "spacing_2": 8.0,
+    "clearance_2": 4.0,
+    "spacing_6": 5.0,
+    "max_instances": 400000
    }
   ]
  },
@@ -97,11 +189,41 @@
   [
    "remap",
    0,
-   "erosion",
+   "uplift",
    0
   ],
   [
-   "erosion",
+   "uplift",
+   0,
+   "landscape",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "landscape",
+   2
+  ],
+  [
+   "landscape",
+   0,
+   "settle",
+   0
+  ],
+  [
+   "settle",
+   0,
+   "ice",
+   0
+  ],
+  [
+   "crests",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "scree",
    0,
    "detail",
    0
@@ -113,37 +235,166 @@
    1
   ],
   [
-   "detail",
-   0,
    "lakes",
-   0
-  ],
-  [
-   "detail",
    0,
    "colour",
    0
   ],
   [
-   "erosion",
+   "landscape",
    1,
    "colour",
    1
   ],
   [
-   "erosion",
-   3,
+   "scree",
+   1,
    "colour",
    2
+  ],
+  [
+   "ice",
+   0,
+   "crests",
+   0
+  ],
+  [
+   "remap",
+   0,
+   "drain",
+   0
+  ],
+  [
+   "drain",
+   0,
+   "landscape",
+   0
+  ],
+  [
+   "lakes",
+   0,
+   "water",
+   0
+  ],
+  [
+   "lakes",
+   1,
+   "water",
+   1
+  ],
+  [
+   "detail",
+   0,
+   "tall",
+   0
+  ],
+  [
+   "tall",
+   0,
+   "lakes",
+   0
+  ],
+  [
+   "lakes",
+   0,
+   "plants",
+   0
+  ],
+  [
+   "colour",
+   1,
+   "plants",
+   1
+  ],
+  [
+   "colour",
+   2,
+   "plants",
+   2
+  ],
+  [
+   "colour",
+   3,
+   "plants",
+   6
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "remap", "param": "high", "label": "Peak height", "min": 900, "max": 2600, "unit": "Metres", "help": "Height of the highest peaks."},
-  {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 700, "max": 2500, "unit": "Metres", "help": "Snow lies above this height."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 400000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "warp", "param": "strength", "label": "Ridge bending", "min": 0, "max": 1200, "unit": "Metres", "help": "How far the ridges are bent and twisted."},
-  {"node": "ridges", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Mountain Lakes: hollows left by ice", "steps": [
-  {"kind": "predict", "prompt": "What will happen if you bypass the Sea node that holds the lakes?", "options": ["The lakes vanish and leave dry hollows in the valley floors", "The mountains sink", "The snow melts"], "answer": 0, "explain": "Glaciers scoop rock basins out of valley floors and leave ridges of debris, called moraines, that dam the valleys. When the ice melts, water fills the hollows. Lakes do not last: streams slowly fill them with sediment.", "bypass": "lakes"},
-  {"kind": "modify", "prompt": "Raise the Peak height to 2200 m or more and look at how the snow spreads down the ridges.", "hints": ["Peak height is the High on the Remap node."], "check": ["remap", "high", 2200, null], "solution": 2300}]}}
+  {
+   "node": "remap",
+   "param": "high",
+   "label": "Peak height",
+   "min": 900,
+   "max": 2600,
+   "unit": "Metres",
+   "help": "Height of the highest peaks."
+  },
+  {
+   "node": "colour",
+   "param": "snow_line",
+   "label": "Snow line",
+   "min": 700,
+   "max": 2500,
+   "unit": "Metres",
+   "help": "Snow lies above this height."
+  },
+  {
+   "node": "landscape",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 300000,
+   "max": 2000000,
+   "unit": "Years",
+   "help": "How long rivers cut the valleys before the ice came."
+  },
+  {
+   "node": "warp",
+   "param": "strength",
+   "label": "Ridge bending",
+   "min": 0,
+   "max": 1200,
+   "unit": "Metres",
+   "help": "How far the ridges are bent and twisted."
+  },
+  {
+   "node": "ridges",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Mountain Lakes: hollows left by ice",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "What will happen if you bypass Glacial Carve, the ice that once filled these valleys?",
+    "options": [
+     "The lakes vanish and the valleys narrow into V-shaped river valleys",
+     "The mountains sink",
+     "The snow melts"
+    ],
+    "answer": 0,
+    "explain": "Glaciers scoop rock basins out of valley floors and leave ridges of debris, called moraines, that dam the valleys. When the ice melts, water fills the hollows. Lakes do not last: streams slowly fill them with sediment.",
+    "bypass": "ice"
+   },
+   {
+    "kind": "modify",
+    "prompt": "Raise the Peak height to 2200 m or more and look at how the snow spreads down the ridges.",
+    "hints": [
+     "Peak height is the High on the Remap node."
+    ],
+    "check": [
+     "remap",
+     "high",
+     2200,
+     null
+    ],
+    "solution": 2300
+   }
+  ]
+ }
+}

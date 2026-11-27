@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tír Audit Decisions</title>
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--ink:#1d1f1c;--muted:#5d625a;--line:#dcd9d0;--accent:#2f6b4f;--accent-ink:#fff;--rec:#b3261e;--chip:#e8efe9}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151714;--card:#1f221e;--ink:#e9ebe6;--muted:#9da396;--line:#353a33;--accent:#6fbf93;--accent-ink:#0f1a13;--rec:#ff6b5e;--chip:#26332b}}
+:root[data-theme="dark"]{--bg:#151714;--card:#1f221e;--ink:#e9ebe6;--muted:#9da396;--line:#353a33;--accent:#6fbf93;--accent-ink:#0f1a13;--rec:#ff6b5e;--chip:#26332b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 16px 120px}
+h1{font-size:1.6rem;margin:0 0 4px}
+.lede{color:var(--muted);margin:0 0 24px}
+h2{font-size:.85rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:32px 0 10px}
+fieldset{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:16px;margin:0 0 14px}
+legend{font-weight:600;padding:0 4px}
+.ctx{color:var(--muted);font-size:.92rem;margin:2px 0 10px}
+label.opt{display:flex;gap:10px;align-items:flex-start;padding:6px 4px;border-radius:6px;cursor:pointer}
+label.opt:hover{background:var(--chip)}
+label.opt input{margin-top:4px}
+.rec{font-size:.75rem;background:var(--chip);color:var(--accent);border-radius:4px;padding:1px 6px;margin-left:6px;font-weight:600}
+.notes{display:flex;gap:8px;margin-top:10px;align-items:flex-start}
+textarea,input[type=text]{flex:1;width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:42px}
+textarea{min-height:64px;resize:vertical}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 12px}
+button.mic{flex:none;width:44px;height:44px;padding:0;font-size:1.1rem}
+button.mic.on{background:var(--rec);border-color:var(--rec);color:#fff}
+button.mic:disabled{opacity:.4;cursor:not-allowed}
+.bar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:12px 16px}
+.bar div{max-width:760px;margin:0 auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+#status{color:var(--muted);font-size:.9rem;margin-left:auto}
+.mock{font:13px/1.35 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);border:1px dashed var(--line);border-radius:8px;padding:10px 12px;margin:6px 0 10px;white-space:pre;overflow-x:auto;color:var(--ink)}
+</style>
+</head>
+<body>
+<main>
+<h1>Tír: decisions from the audit</h1>
+<p class="lede">Eight things the audit found that change how Scenes look or what a project file holds, so they are yours to decide. Recommended answers are marked. <b>If you skip a question, nothing changes for it.</b> The 🎤 buttons type what you say. When you are done, press <b>Export</b> and tell me in the chat.</p>
+<h2>Changes you would see in Scenes</h2>
+<fieldset data-q="north"><legend>1. Which way is north?</legend>
+<p class="ctx">Dunes, Strata, Thaw Lakes and Surface Colour treat north as the top of the map counted one way (−y); DEM, Aspect, Hillshade, Foliage Layer, Hoodoos and Image In count it the other way (+y). So "wind from the north" in Dunes and "north-facing" in Aspect point in opposite directions today.</p>
+<label class="opt"><input type="radio" name="north" value="plus_y_keep_look"> <span>North is +y everywhere (what imported height data and Aspect already use). Existing Scenes and projects are converted when opened so they look the same as now<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="north" value="plus_y_plain"> <span>North is +y everywhere, with no conversion: the four nodes flip in existing Scenes and I re-tune the Scenes that use them</span></label>
+<label class="opt"><input type="radio" name="north" value="minus_y"> <span>North is −y everywhere: the six nodes on the other side change instead</span></label>
+<label class="opt"><input type="radio" name="north" value="leave"> <span>Leave both and say so in each node's help</span></label>
+<div class="notes"><textarea name="north_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+<fieldset data-q="channel_seeds"><legend>2. Delta, Braided River, Meanders and Tidal Creeks look different in the preview and in the full build</legend>
+<p class="ctx">These four draw their random numbers by grid position, so the same graph gives different channels at 1024 and at 4096. The project rule is that random numbers follow the place on the map. Fixing it changes how those four nodes look, so River Delta, Estuary Marsh and Scottish Glen (the Scenes that use them) would be re-tuned and re-rendered.</p>
+<label class="opt"><input type="radio" name="channel_seeds" value="fix"> <span>Fix them to follow the map, re-tune the Scenes that use them and show you before and after<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="channel_seeds" value="leave"> <span>Leave them and note it in each node's help</span></label>
+<div class="notes"><textarea name="channel_seeds_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+<fieldset data-q="blend"><legend>3. Blend: Multiply and Screen stretch the second input</legend>
+<p class="ctx">Multiply and Screen first stretch input B so its lowest value is 0 and its highest is 1. A constant B therefore gives A × 0, and the result shifts when the map size or the visible area changes. Appalachian Folds and Guided Range rely on the stretch today.</p>
+<label class="opt"><input type="radio" name="blend" value="as_is_switch"> <span>Use B as it comes, and add a "Stretch B to 0–1" switch that is on in the two Scenes that need it, so they look the same<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="blend" value="as_is"> <span>Use B as it comes with no switch; I re-tune the two Scenes</span></label>
+<label class="opt"><input type="radio" name="blend" value="leave"> <span>Leave it</span></label>
+<div class="notes"><textarea name="blend_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+<fieldset data-q="gamma"><legend>4. 8-bit colour export uses gamma 2.2, not the sRGB curve</legend>
+<p class="ctx">The difference is small and mostly in the darkest tones. Unreal and image editors expect the sRGB curve. Changing it changes every exported colour map slightly.</p>
+<label class="opt"><input type="radio" name="gamma" value="srgb"> <span>Switch to the sRGB curve<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="gamma" value="leave"> <span>Leave it at gamma 2.2</span></label>
+<div class="notes"><textarea name="gamma_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+<h2>How the app behaves</h2>
+<fieldset data-q="frozen"><legend>5. Frozen nodes are not saved</legend>
+<p class="ctx">A frozen node keeps its result only while the app is open. Reopen the project, or build from the command line, and the node cooks afresh, so the result can differ from what you froze.</p>
+<label class="opt"><input type="radio" name="frozen" value="save"> <span>Save the frozen result inside the project, so it is the same after reopening and in a command-line build. Projects with frozen nodes get bigger (a 4096 map is about 64 MB per frozen node)<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="frozen" value="warn"> <span>Do not save it; warn on reopen, on Build and on Send to Unreal that frozen nodes have been cooked afresh</span></label>
+<label class="opt"><input type="radio" name="frozen" value="both"> <span>Save it at preview size only, and warn when a full-size build cooks it afresh</span></label>
+<label class="opt"><input type="radio" name="frozen" value="leave"> <span>Leave it</span></label>
+<div class="notes"><textarea name="frozen_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+<fieldset data-q="legibility"><legend>6. Node titles cannot be read when a Scene opens</legend>
+<p class="ctx">A Scene opens zoomed out to about half size so the whole graph fits, and the titles are too small to read.</p>
+<label class="opt"><input type="radio" name="legibility" value="titles"> <span>Keep the fit, and draw the titles larger when zoomed out so they stay readable<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="legibility" value="min_zoom"> <span>Never open smaller than a readable zoom; scroll or pan to see the rest</span></label>
+<label class="opt"><input type="radio" name="legibility" value="flow"> <span>Lay Scenes out left to right in flow order (the larger Scenes become up to 17 columns wide)</span></label>
+<label class="opt"><input type="radio" name="legibility" value="leave"> <span>Leave it</span></label>
+<div class="notes"><textarea name="legibility_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+<fieldset data-q="recipes"><legend>7. Recipe graphs still have touching nodes</legend>
+<p class="ctx">The 32 Scenes now have room for wires between columns. Recipes are laid out in code, not by the Scene generator, so they still touch.</p>
+<label class="opt"><input type="radio" name="recipes" value="same"> <span>Give Recipes the same spacing as Scenes<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="recipes" value="leave"> <span>Leave them</span></label>
+<div class="notes"><textarea name="recipes_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+<h2>Housekeeping</h2>
+<fieldset data-q="worktrees"><legend>8. 89 old agent worktrees are on disk</legend>
+<p class="ctx">87 are under <code>.claude/worktrees/</code> and two sit beside the project (<code>D:\AIprojects\Tir-before-wt</code> and <code>D:\AIprojects\Tir-rg</code>). They are copies of the code that agents worked in. Before removing anything I would list each one with whether its branch is merged.</p>
+<label class="opt"><input type="radio" name="worktrees" value="merged"> <span>Remove the ones whose work is already merged into mvp/night-1; list the rest for you<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="worktrees" value="all"> <span>Remove all of them</span></label>
+<label class="opt"><input type="radio" name="worktrees" value="leave"> <span>Leave them</span></label>
+<div class="notes"><textarea name="worktrees_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+<fieldset data-q="scratch"><legend>9. About 9.6 GB of working files from earlier rounds</legend>
+<p class="ctx">This session's scratch folder holds old renders, logs and test builds, and also the reference photos and the review page's working files, which the next look round needs.</p>
+<label class="opt"><input type="radio" name="scratch" value="keep_refs"> <span>Delete everything except the reference photos and the review page files<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="scratch" value="leave"> <span>Leave it all until the look rounds are finished</span></label>
+<div class="notes"><textarea name="scratch_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+<fieldset data-q="anything_else"><legend>10. Anything else?</legend><div class="notes"><textarea name="anything_else_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+</main>
+<div class="bar"><div>
+<button type="button" class="primary" id="export">Export</button>
+<button type="button" id="copy">Copy as text</button>
+<span id="status"></span>
+</div></div>
+<script>
+const KEY = 'tir-audit-decisions-2026-11-12';
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const status = document.getElementById('status');
+let active = null;
+
+document.querySelectorAll('button.mic').forEach(btn => {
+  const field = btn.previousElementSibling;
+  if (!SR) { btn.disabled = true; btn.title = 'Dictation is not available in this browser. Try Edge or Chrome.'; return; }
+  btn.addEventListener('click', () => {
+    if (active && active.btn === btn) { active.rec.stop(); return; }
+    if (active) active.rec.stop();
+    const rec = new SR();
+    rec.lang = 'en-GB'; rec.continuous = true; rec.interimResults = true;
+    const base = field.value ? field.value.replace(/\s*$/, ' ') : '';
+    let finalText = '';
+    rec.onresult = e => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) finalText += t; else interim += t;
+      }
+      field.value = base + finalText + interim;
+    };
+    rec.onerror = e => { status.textContent = 'Dictation: ' + e.error; };
+    rec.onend = () => { btn.classList.remove('on'); btn.setAttribute('aria-pressed','false'); field.value = base + finalText; if (active && active.rec === rec) active = null; save(); };
+    rec.start();
+    active = { rec, btn };
+    btn.classList.add('on'); btn.setAttribute('aria-pressed','true');
+    status.textContent = 'Listening… press the mic again to stop';
+  });
+});
+
+function collect() {
+  const out = { exported: new Date().toISOString(), answers: {} };
+  document.querySelectorAll('fieldset[data-q]').forEach(fs => {
+    const q = fs.dataset.q;
+    const picked = fs.querySelector('input[type=radio]:checked');
+    const notes = fs.querySelector('textarea, input[type=text]');
+    out.answers[q] = {
+      question: fs.querySelector('legend').textContent.trim(),
+      choice: picked ? picked.value : null,
+      choice_text: picked ? picked.nextElementSibling.textContent.replace('Recommended','').trim() : null,
+      notes: notes && notes.value.trim() ? notes.value.trim() : null
+    };
+  });
+  return out;
+}
+function asText(d) {
+  return Object.values(d.answers).filter(a => a.choice || a.notes)
+    .map(a => `${a.question}\n  → ${a.choice_text || '(no choice)'}${a.notes ? '\n  Notes: ' + a.notes : ''}`).join('\n\n');
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(collect())); } catch (e) {} }
+function restore() {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY) || 'null'); if (!d) return;
+    for (const [q, a] of Object.entries(d.answers)) {
+      if (a.choice) { const r = document.querySelector(`input[name="${q}"][value="${a.choice}"]`); if (r) r.checked = true; }
+      const n = document.querySelector(`[name="${q}_notes"]`); if (n && a.notes) n.value = a.notes;
+    }
+  } catch (e) {}
+}
+document.addEventListener('input', save); document.addEventListener('change', save);
+restore();
+
+document.getElementById('export').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(collect(), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = KEY + '.json'; a.click();
+  URL.revokeObjectURL(a.href);
+  status.textContent = 'Saved ' + KEY + '.json to Downloads';
+});
+document.getElementById('copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(asText(collect())); status.textContent = 'Copied. Paste it into the chat.'; }
+  catch (e) { status.textContent = 'Copy failed. Use Export instead.'; }
+});
+</script>
+</body>
+</html>

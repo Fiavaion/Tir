@@ -14,6 +14,9 @@ SCENE="${1:-$ROOT/scenes/river-gorge.tir}"
 SPIKE="$ROOT/docs/spikes/ue-headless"
 VIEW="${TIR_VIEWER:-$HOME/Documents/Tir/Unreal/TirViewer}"
 export TIR_SAVE_MAP="${TIR_VIEWER_MAP:-/Game/Tir/RiverGorge_Materials}"
+# This script rebuilds Content/ and Push/ in $VIEW: only a folder named TirViewer may be emptied.
+case "$VIEW" in *..*) echo "refusing TIR_VIEWER=$VIEW (contains ..)"; exit 1;; esac
+case "$VIEW" in */TirViewer|*/TirViewer/) ;; *) echo "refusing TIR_VIEWER=$VIEW (the folder must be named TirViewer)"; exit 1;; esac
 mkdir -p "$VIEW/Config"
 rm -rf "$VIEW/Content" "$VIEW/Push"
 sed 's/"Tir headless import test"/"Tir viewer: a Scene imported with its landscape material"/' \

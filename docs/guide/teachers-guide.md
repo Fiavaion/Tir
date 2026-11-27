@@ -26,10 +26,12 @@ All parameters are in world units: metres, degrees and years. A student sets ero
 | Closed basins and lakes: water fills a hollow, then spills over the lowest point | `fill_sinks`, `rivers` lake depth, `sea` | Mountain Lakes, Scottish Glen, Tundra Lakes |
 | Deposition: rivers drop sediment where they slow down | `erosion` deposition | River Delta, Estuary Marsh |
 | Sea level and shorelines | `sea`, `surface_colour` sea level | Archipelago, Atoll Lagoon, Chalk Sea Cliffs, Fjord Coast |
-| Glacial shapes: wide flat floors and steep walls | `rivers` with a wide valley floor | Glacial Trough, Scottish Glen, Fjord Coast, Icecap Nunataks |
-| Dunes and wind | `dunes` (transverse, barchan, linear, star) | Sand Sea, Erg Sand Sea, Seif Corridors, Star Dune Field |
-| Volcanoes and impacts | `mountain`, `dome`, `crater` | Volcanic Island, Caldera, Shield Volcano Coast, Crater Field, Meteor Crater |
+| Glacial shapes: wide flat floors and steep walls | `rivers` with a wide valley floor | Glacial Trough, Scottish Glen, Fjord Coast |
+| Ice caps: a smooth ice dome, nunataks and outlet glaciers | `ice_cap` | Icecap Nunataks |
+| Dunes and wind | `dunes` (transverse, barchan, linear, star) | No Scene; add a Dunes node to a new project |
+| Volcanoes and impacts | `mountain`, `dome`, `crater`, `crater_field` | Volcanic Island, Caldera, Shield Volcano Coast, Crater Field, Meteor Crater |
 | Folding and tilt | `ridge_line`, `slope_ramp` | Appalachian Folds, Salt Flat and Ranges |
+| Erosion turns any shape into a landform | `shapes` (sphere, cone, box, cylinder, wedge, ring) into `erosion` | Start from Shapes |
 | Limestone and karst | `cells`, `plateau` with a steep apron | Karst Towers |
 | Human landscapes | `terrace`, `surface_colour` variation | Terraced Hills, Rolling Farmland |
 | Real places | `dem_in` | See [DEM import](getting-started.md#9-use-a-real-place-dem-import) |
@@ -71,14 +73,13 @@ About 60 to 90 minutes each. Cut it to four by merging sessions 2 and 3, and 5 a
 
 **Goal:** link rock type and time to landform.
 
-### Session 4: Water, coast and wind
+### Session 4: Water and coast
 
-- Open **Archipelago**, **Fjord Coast**, then **Sand Sea**.
+- Open **Archipelago**, then **Fjord Coast**.
 - Move the sea level. Watch islands appear and vanish.
-- Change dune `form` through all four types.
-- Move the sun low (View ▸ Sun height). Dunes need a low sun to read well.
+- Move the sun low (View ▸ Sun height). Low light shows the shape of the coast.
 
-**Goal:** explain how sea level and wind change a landscape.
+**Goal:** explain how sea level changes a landscape.
 
 ### Session 5: Take a Scene apart
 
@@ -140,16 +141,14 @@ Each Scene's lesson, and the sliders it opens with in the Simple view.
 | Atoll Lagoon | A volcano that sank | Atoll size, Reef height, Sea floor, Reef wiggle |
 | Caldera | When a volcano collapses | Volcano height, Caldera depth, Caldera radius, Resurgent dome, Erosion age |
 | Chalk Sea Cliffs | The sea cuts back the land | Cliff height, Platform slope, Downland roll, Erosion age |
-| Coastal Dunes | Wind, sand and grass | Dune height, Dune spacing, Dune belt, Sand slope |
-| Crater Field | A surface with no weather | Big crater radius, Big crater depth, Small pit depth, Settling age |
+| Crater Field | A surface with no weather | Crater spacing, Largest crater, Surface age, Big crater radius, Big crater depth |
 | Dolomite Towers | Hard rock walls | Wall top height, Rock layer thickness, Scree slope, Erosion age, Snow line |
 | Drawn River | Water still runs downhill | Hill height, River wander, Guide width, Plain tilt |
-| Erg Sand Sea | Reading the wind | Dune height, Wind direction, Dune spacing, Small dune height |
 | Estuary Marsh | A drowned valley | Hill height, Land slope, Erosion age, River width |
 | Glacial Trough | U-shaped valleys | Peak height, Trough width, Snow line, Erosion age |
 | Guided Range | Telling the land which way to run | Peak height, Direction reach, Erosion age, Snow line |
 | Hoodoo Badlands | Soft rock and storms | Relief, Layer thickness, Erosion age, Steepest slope |
-| Icecap Nunataks | Peaks above the ice | Peak height, Lowest ground, Snow line, Erosion age |
+| Icecap Nunataks | Peaks above the ice | Peak height, Ice edge height, Ice thickness, Outlet glaciers |
 | Karst Towers | Rock that dissolves | Tower height, Tower spacing, Foot slope, Erosion age |
 | Meteor Crater | An impact in the desert | Crater radius, Crater depth, Rim height, Erosion age |
 | Monument Buttes | Mesa, butte, spire | Butte height, Rock layer thickness, Scree slope, Erosion age |
@@ -160,9 +159,7 @@ Each Scene's lesson, and the sliders it opens with in the Simple view.
 | Rolling Farmland | Soft, rounded hills | Hill height, Hill size, Curviness, Erosion age |
 | Salt Flat and Ranges | A basin with no way out | First range height, Second range height, Ruggedness, Erosion age |
 | Scottish Glen | Ice, then rain | Hill height, Glen floor width, Loch depth, Erosion age |
-| Seif Corridors | Dunes along the wind | Dune height, Wind direction, Corridor spacing, Small dune height |
 | Shield Volcano Coast | Runny lava, heavy rain | Volcano height, Volcano radius, Island base, Erosion age |
-| Star Dune Field | Winds from every side | Dune height, Dune spacing, Wind direction, Small dune height |
 | Table Mountain | A hard, flat cap | Plateau height, Scree slope, Rock layer thickness, Erosion age |
 | Terraced Hills | Steps made by people | Step height, Hill height, Flattest terraced slope, Erosion age |
 | Tundra Lakes | Water with nowhere to go | Relief, Hollow size, Erosion age |
@@ -174,7 +171,7 @@ Advanced mode is for students who can already read a graph (after Session 5). It
 
 ### What to teach, in order
 
-1. **Presets.** "Start from this" copies a Recipe or Scene, so students can experiment without fear. **Save as My Preset** lets a student keep a good start and reuse it, or add it to another project as a group (right-click the canvas, **Scenes…**).
+1. **Presets.** "Make my copy" copies a Recipe or Scene, so students can experiment without fear. **Save as My Preset** lets a student keep a good start and reuse it, or add it to another project as a group (right-click the canvas, **Scenes…**).
 2. **Groups.** A group names a job ("the erosion"). Ask students to group a Scene's graph into three or four jobs and name them; the terrain does not change, which is a good check that grouping is only organising.
 3. **Masks.** "Where does this happen?" is the question a mask answers. Start with Height Select (snow, a tree line, a shoreline), then Slope Select (cliffs), then a painted mask. Point out that a mask is a real Layer With Mask node they can open and read.
 4. **The Outliner.** Show is "what does the land look like without this group?"; Solo is "what does this group make on its own?"; Lock protects a finished part. Students who compare Show on and off can explain what each group contributes.
@@ -206,22 +203,27 @@ Check them after any change with `tir lesson-check lessons/advanced/mask-a-group
 ## Classroom setup
 
 - **Offline.** Tír needs no internet, no account and sends no usage data. It works in a locked-down lab.
-- **Hardware.** Apple Silicon Macs only. Teach on the machines students will use. A 1024² preview is smooth on a modern MacBook Pro. If a Mac is slow, set **View ▸ Preview resolution** to 512².
-- **Install.** Put the DMG on a shared drive or USB stick. Each student copies Tír to Applications. On first launch each user clicks **Allow** for Documents access.
-- **Files.** Everything lives in `~/Documents/Tir`: `Recipes`, `Scenes`, `Bridge` and `settings.toml`. If your lab wipes or redirects home folders, tell students to save projects somewhere they keep.
-- **Settings.** `~/Documents/Tir/settings.toml` is a plain text file. It holds the mode (`mode = "learning"` or `"standard"`), the preview size (`preview_res`), whether the picker shows at start (`show_scene_picker`), recent projects and the assistant (`[assistant]`). To give a class the same start, copy a prepared `settings.toml` into each account before first launch.
-- **Assistant.** Off by default until a student opens it. It works only if the Ollama app and a model are installed. The Claude option needs the student's own key, which is kept in the macOS Keychain and not in `settings.toml`. The local option only talks to Ollama on this Mac. For a shared lab, leave it on the local model and do not enter keys.
+- **Hardware.** Windows 10 or 11 PCs (64-bit, a DirectX 12 or Vulkan graphics card) or Apple Silicon Macs. Teach on the machines students will use. A 1024² preview is smooth on a recent gaming PC or MacBook Pro. If a machine is slow, set **View ▸ Preview resolution** to 512².
+- **Install on Windows.** Put `Tir-<version>-x64.msi` on a shared drive or USB stick. Each student double-clicks it: it installs for that user only (in `%LOCALAPPDATA%\Programs\Tir`), needs no administrator rights and adds a Start-menu shortcut. Where installers are blocked, use the portable `Tir-<version>-x64.zip` instead. Unless your college signs the installer, SmartScreen asks once (**More info ▸ Run anyway**); signing it with the college's certificate removes that step (see `docs/build/WINDOWS.md`).
+- **Install on a Mac.** Put the DMG on a shared drive or USB stick. Each student copies Tír to Applications. On first launch each user clicks **Allow** for Documents access.
+- **Files.** Everything lives in `Documents/Tir` (on Windows, the Documents folder OneDrive may redirect): `Recipes`, `Scenes`, `Bridge` and `settings.toml`. If your lab wipes or redirects home folders, tell students to save projects somewhere they keep.
+- **Settings.** `Documents/Tir/settings.toml` is a plain text file. It holds the mode (`mode = "learning"` or `"standard"`), the preview size (`preview_res`), whether the picker shows at start (`show_scene_picker`), recent projects and the assistant (`[assistant]`). To give a class the same start, copy a prepared `settings.toml` into each account before first launch.
+- **Assistant.** Off by default until a student opens it. It runs on the college's Spark server when that is set up (`SPARK_BASE_URL` and `SPARK_API_KEY` in the environment or a `.env` file next to the app or in the Tír folder; see the README), or on a local Ollama model. The Claude option needs the student's own key, which is kept in the macOS Keychain or a Windows-protected file, never in `settings.toml`. For a shared lab, use Spark or the local model and do not enter keys.
 - **Handing out and collecting work.** A project is a folder ending in `.tir` with text files in it. Zip it, share it by a learning platform, or keep it in Git. The file `history.jsonl` in the folder records how the student built the graph.
 
 ### Unreal requirements
 
-- **Unreal Engine 5.8** on the same Mac. Tír was tested with 5.8.4 from the Epic launcher.
+- **Unreal Engine 5.8** on the same computer. Tír was tested with 5.8.4 from the Epic launcher.
 - A level with a **Landscape** in it.
-- The Python and landscape plugins on. The test project had **Python Editor Script Plugin**, **Editor Scripting Utilities** and **Landscape Patch** enabled. If the Python line fails in Unreal, check these in Edit ▸ Plugins and restart the editor.
-- Students choose Window ▸ Output Log, switch the box at the bottom from Cmd to Python, and run one line, once per Unreal session. The **Send to Unreal** window shows it with a Copy button.
+- The engine plugins **Python Editor Script Plugin**, **Editor Scripting Utilities** and **Landscape Patch** on. The test project had them enabled. If something fails in Unreal, check these in Edit ▸ Plugins and restart the editor.
+- **Two ways to connect.** Choose one for the class.
+  - *The TirBridge plugin (recommended on Windows).* Copy the `TirBridge` folder from the Tír download into each student project's `Plugins` folder, once per project. Unreal then picks up every push with no console line, and adds a **Tír** tab (Window ▸ Tír). The plugin was built and tested on Windows only. It switches on the engine plugins above itself.
+  - *The Python line only.* Students choose Window ▸ Output Log, switch the box at the bottom from Cmd to Python, and run one line, once per Unreal session. The **Send to Unreal** window shows it with a Copy button. This sends the terrain, paint layers and materials, but no trees or rocks, and has no Tír tab.
+- **Trees, rocks and the students' own materials (plugin only).** The first push makes `/Game/Tir/TirSetup` in the project. It holds slots for the Grass, Rock and Snow materials and weighted mesh lists for the tree and rock layers. **Search folders** fills empty slots with guesses from `/Game/Fab`, and a guess is not used until the student unticks **Guess**. After a push, a small window lists layers that still need a choice. Students with no assets of their own can press **Use these** and Tír's own textures are used. Animated (skinned) trees need Nanite foliage, DirectX 12 and Shader Model 6; **Check settings** in the Tír tab shows them and **Fix** writes them into the project's `DefaultEngine.ini` (restart Unreal after). See [the plugin notes](../ue/plugin.md).
+- A push with no Foliage Scatter node sends the ground only. Most wooded Scenes have one; the desert, crater, ice and tundra Scenes and most Recipes (all but Start from Shapes) do not, so they send no trees or rocks.
 - Terrain is imported at "1 m = 1 m". A student's landscape needs a Z range that fits the terrain, or Unreal clips it. Tick **Fit the landscape to the terrain** on the first push to fix scale and position. It changes the landscape, so tell students first.
 - Tír writes to its own edit layer (called `Tir` unless changed). A student's sculpting on other layers stays.
-- Paint layers are sent as weightmaps (Grass, Soil, Scree, Rock, Riverbed, Snow, Sand, plus Flow and Deposit when the graph has them). They land on Tír's edit layer, so nothing is overwritten. With no landscape material, Tír assigns a ready-made one (`/Game/Tir/M_TirLayers`). The **Send material layers** box is on by default; `--no-layers` turns it off on the command line. Layer names are fixed, so a desert's lowland layer is still called "Grass".
+- Paint layers are sent as weightmaps (Grass, Soil, Scree, Rock, Riverbed, Snow, Sand, plus Flow and Deposit when the graph has them). They land on Tír's edit layer, so nothing is overwritten. With no landscape material, Tír assigns a ready-made one. The **Send material layers** box is on by default; `--no-layers` turns it off on the command line. Layer names are fixed, so a desert's lowland layer is still called "Grass".
 - The Tír layer survives saving and reopening the level. Its textures are saved under `/Game/Tir/Patches/<layer>/`.
 
 ## Assessment ideas
@@ -255,7 +257,7 @@ The preview and the build are different resolutions. Fine features can disappear
 
 ### "No answer from Unreal yet"
 
-The Python line has not run in Unreal. Start the watcher (see [Send to Unreal](getting-started.md#11-send-to-unreal)), then press **Send now** again. Check that the folder in the line is the **Bridge folder** shown in the window. If a student changes the Edit layer name, copy the line again.
+Unreal is not watching yet. If the project has the TirBridge plugin, check that it is on (Edit ▸ Plugins), that **Window ▸ Tír** does not say the Python bridge is handling pushes, and that its **Bridge folder** matches the one in Tír's window. Without the plugin, the Python line has not run: start the watcher (see [Send to Unreal](getting-started.md#11-send-to-unreal)), then press **Send now** again, and check that the folder in the line is the **Bridge folder** shown in the window. If a student changes the Edit layer name, copy the line again.
 
 ### Unreal says the push FAILED
 
@@ -265,6 +267,7 @@ Read the message in the Send to Unreal window. Common causes:
 - **The landscape's Z range is too small.** The warning says what to set, or tick **Fit the landscape to the terrain**.
 - **The landscape is not square, or has fewer vertices than the push.** Choose a smaller **Landscape size** or make a matching landscape.
 - **Python plugins off.** Enable them and restart Unreal.
+- **Trees or rocks missing.** In the plugin's Tír tab, check that the slots hold meshes and that **Guess** is unticked, then press **Apply to level**. A guess is not used.
 - **Paint layers do not show.** Check that the landscape material has a Landscape Layer Blend with the layer names Unreal's answer lists.
 
 ### A dialog about edit layers

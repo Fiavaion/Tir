@@ -5,52 +5,19 @@
 # tir-ui compiles these files in (crates/tir-ui/src/picker.rs), so rebuild the app afterwards.
 #
 # Regenerate after any change that alters how a scene looks (nodes, kernels, colour, viewport):
-#   scripts/scene-thumbs.sh              every Scene and Recipe
-#   scripts/scene-thumbs.sh caldera      just the named slugs (Scene or Recipe)
+#   scripts/scene-thumbs.sh              every Scene, Recipe and Advanced lesson
+#   scripts/scene-thumbs.sh caldera      just the named slugs (Scene, Recipe or lesson)
 #
-# Each project is rendered from its own saved view ([view] in project.toml, which mkscene.py
-# fills from the scene spec's camera). Needs macOS (sips does the JPEG encode).
+# `tir thumbs` renders each project from its own saved view ([view] in project.toml, which
+# mkscene.py fills from the scene spec's camera) and encodes the JPEG itself (quality 72,
+# TIR_THUMB_QUALITY to change), so macOS and Windows write the same bytes for the same build.
+# Windows twin: scripts/scene-thumbs.ps1.
 set -euo pipefail
-export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
+if [ -d "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin" ]; then
+  export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
+fi
 cd "$(dirname "$0")/.."
 
-QUALITY="${TIR_THUMB_QUALITY:-72}"
-OUT="scenes/thumbs"
-TIR="target/release/tir"
 cargo build --release -p tir-cli
-mkdir -p "$OUT"
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
-
-WANTED=" $* "
-
-render() { # kind slug outfile
-  local kind="$1" slug="$2" out="$3"
-  if [ "$WANTED" != "  " ] && [[ "$WANTED" != *" $slug "* ]]; then return 0; fi
-  if [ "$kind" = lesson ]; then
-    # Advanced lessons are plain folders: render a copy so the shipped one is never written.
-    cp -R "lessons/advanced/$slug.tir" "$WORK/$slug.tir"
-  else
-    "$TIR" new "$WORK/$slug.tir" "--$kind" "$slug" >/dev/null
-  fi
-  if ! "$TIR" snapshot "$WORK/$slug.tir" --res 505 --width 480 --height 300 \
-      --out "$WORK/$slug.png" >/dev/null 2>"$WORK/err"; then
-    echo "$slug: FAILED"
-    cat "$WORK/err"
-    return 0
-  fi
-  sips -s format jpeg -s formatOptions "$QUALITY" "$WORK/$slug.png" --out "$out" >/dev/null
-  echo "$slug: $(wc -c <"$out" | tr -d ' ') bytes"
-}
-
-for s in $("$TIR" scenes | awk '{print $1}'); do
-  render scene "$s" "$OUT/$s.jpg"
-done
-for r in $("$TIR" recipes | awk '{print $1}'); do
-  render recipe "$r" "$OUT/recipe-$r.jpg"
-done
-for d in lessons/advanced/*.tir; do
-  l="$(basename "$d" .tir)"
-  render lesson "$l" "$OUT/lesson-$l.jpg"
-done
-du -sh "$OUT"
+target/release/tir thumbs --out scenes/thumbs --quality "${TIR_THUMB_QUALITY:-72}" "$@"
+du -sh scenes/thumbs

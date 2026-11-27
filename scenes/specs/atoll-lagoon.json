@@ -2,16 +2,25 @@
  "name": "Atoll Lagoon",
  "description": "A coral atoll: a thin ring of low sandy land around a shallow turquoise lagoon, open ocean outside.",
  "extent": 7000,
- "output": "sum2",
+ "output": "motu",
  "camera": {
   "pitch": 30,
   "yaw": 30,
   "distance": 0.9
  },
  "sun": {
-  "altitude": 45,
-  "azimuth": 300,
+  "altitude": 25,
+  "azimuth": 90,
   "haze": 0.9
+ },
+ "water": {
+  "colour": [
+   0.02,
+   0.27,
+   0.45
+  ],
+  "clarity": 16,
+  "surf": 0.45
  },
  "nodes": {
   "base": [
@@ -24,7 +33,7 @@
    "crater",
    {
     "depth": 8,
-    "rim": 50,
+    "rim": 44,
     "radius": 2200
    }
   ],
@@ -32,14 +41,6 @@
    "blend",
    {
     "mode": "add"
-   }
-  ],
-  "warp": [
-   "warp",
-   {
-    "strength": 300,
-    "scale": 2000,
-    "octaves": 2
    }
   ],
   "wobble": [
@@ -51,10 +52,197 @@
     "seed": 6
    }
   ],
-  "sum2": [
+  "ringw": [
    "blend",
    {
     "mode": "add"
+   }
+  ],
+  "sink": [
+   "plane",
+   {
+    "height": -2
+   }
+  ],
+  "ringw2": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "edge_noise": [
+   "fractal_noise",
+   {
+    "scale": 400,
+    "height": 7,
+    "octaves": 3,
+    "seed": 19
+   }
+  ],
+  "edge": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "flat_zone": [
+   "height_select",
+   {
+    "min": -1.5,
+    "max": 9000,
+    "softness": 1.5
+   }
+  ],
+  "flat_base": [
+   "plane",
+   {
+    "height": -5.5
+   }
+  ],
+  "flat_noise": [
+   "fractal_noise",
+   {
+    "scale": 220,
+    "height": 3,
+    "octaves": 4,
+    "seed": 27
+   }
+  ],
+  "flat_top": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "reef_flat": [
+   "blend",
+   {
+    "mode": "max"
+   }
+  ],
+  "open_sea": [
+   "invert",
+   {}
+  ],
+  "deep": [
+   "plane",
+   {
+    "height": -40
+   }
+  ],
+  "front": [
+   "blend",
+   {
+    "mode": "min"
+   }
+  ],
+  "lift": [
+   "plane",
+   {
+    "height": -14
+   }
+  ],
+  "bed": [
+   "fractal_noise",
+   {
+    "scale": 1100,
+    "height": 11,
+    "octaves": 3,
+    "seed": 9
+   }
+  ],
+  "lagoon_bed": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "knoll_base": [
+   "plane",
+   {
+    "height": -58
+   }
+  ],
+  "knoll_noise": [
+   "fractal_noise",
+   {
+    "scale": 260,
+    "height": 80,
+    "octaves": 4,
+    "seed": 12
+   }
+  ],
+  "knolls": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "knoll_tops": [
+   "clamp",
+   {
+    "min": -5000,
+    "max": -5.5
+   }
+  ],
+  "floor": [
+   "blend",
+   {
+    "mode": "max"
+   }
+  ],
+  "lagoon": [
+   "island_falloff",
+   {
+    "radius": 2000,
+    "falloff": 350
+   }
+  ],
+  "shallows": [
+   "blend",
+   {
+    "mode": "max"
+   }
+  ],
+  "warp": [
+   "warp",
+   {
+    "strength": 300,
+    "scale": 2000,
+    "octaves": 2
+   }
+  ],
+  "lobes": [
+   "warp",
+   {
+    "strength": 230,
+    "scale": 650,
+    "octaves": 3,
+    "seed": 5
+   }
+  ],
+  "hoa_noise": [
+   "fractal_noise",
+   {
+    "scale": 420,
+    "height": 1,
+    "octaves": 4,
+    "seed": 23
+   }
+  ],
+  "hoa": [
+   "height_select",
+   {
+    "min": 0.58,
+    "max": 9000,
+    "softness": 0.06
+   }
+  ],
+  "motu": [
+   "clamp",
+   {
+    "min": -5000,
+    "max": -2.2
    }
   ],
   "sea": [
@@ -67,10 +255,23 @@
   "colour": [
    "surface_colour",
    {
-    "biome": "temperate",
-    "snow_line": 9000,
+    "midday_sun": "south",
+    "biome": "tropical",
+    "snow": false,
     "variation": 1.0,
+    "sea": true,
     "sea_level": 0
+   }
+  ],
+  "plants": [
+   "foliage_scatter",
+   {
+    "spacing_1": 6.0,
+    "clearance_1": 3.0,
+    "spacing_2": 8.0,
+    "clearance_2": 4.0,
+    "spacing_6": 5.0,
+    "max_instances": 400000
    }
   ]
  },
@@ -90,41 +291,306 @@
   [
    "sum",
    0,
-   "warp",
-   0
-  ],
-  [
-   "warp",
-   0,
-   "sum2",
+   "ringw",
    0
   ],
   [
    "wobble",
    0,
-   "sum2",
+   "ringw",
    1
   ],
   [
-   "sum2",
+   "ringw",
+   0,
+   "ringw2",
+   0
+  ],
+  [
+   "sink",
+   0,
+   "ringw2",
+   1
+  ],
+  [
+   "ringw2",
+   0,
+   "edge",
+   0
+  ],
+  [
+   "edge_noise",
+   0,
+   "edge",
+   1
+  ],
+  [
+   "edge",
+   0,
+   "flat_zone",
+   0
+  ],
+  [
+   "flat_base",
+   0,
+   "flat_top",
+   0
+  ],
+  [
+   "flat_noise",
+   0,
+   "flat_top",
+   1
+  ],
+  [
+   "ringw2",
+   0,
+   "reef_flat",
+   0
+  ],
+  [
+   "flat_top",
+   0,
+   "reef_flat",
+   1
+  ],
+  [
+   "flat_zone",
+   0,
+   "reef_flat",
+   2
+  ],
+  [
+   "lift",
+   0,
+   "lagoon_bed",
+   0
+  ],
+  [
+   "bed",
+   0,
+   "lagoon_bed",
+   1
+  ],
+  [
+   "knoll_base",
+   0,
+   "knolls",
+   0
+  ],
+  [
+   "knoll_noise",
+   0,
+   "knolls",
+   1
+  ],
+  [
+   "knolls",
+   0,
+   "knoll_tops",
+   0
+  ],
+  [
+   "lagoon_bed",
+   0,
+   "floor",
+   0
+  ],
+  [
+   "knoll_tops",
+   0,
+   "floor",
+   1
+  ],
+  [
+   "flat_zone",
+   0,
+   "open_sea",
+   0
+  ],
+  [
+   "reef_flat",
+   0,
+   "front",
+   0
+  ],
+  [
+   "deep",
+   0,
+   "front",
+   1
+  ],
+  [
+   "open_sea",
+   0,
+   "front",
+   2
+  ],
+  [
+   "front",
+   0,
+   "shallows",
+   0
+  ],
+  [
+   "floor",
+   0,
+   "shallows",
+   1
+  ],
+  [
+   "lagoon",
+   0,
+   "shallows",
+   2
+  ],
+  [
+   "shallows",
+   0,
+   "warp",
+   0
+  ],
+  [
+   "hoa_noise",
+   0,
+   "hoa",
+   0
+  ],
+  [
+   "warp",
+   0,
+   "lobes",
+   0
+  ],
+  [
+   "lobes",
+   0,
+   "motu",
+   0
+  ],
+  [
+   "hoa",
+   0,
+   "motu",
+   1
+  ],
+  [
+   "motu",
    0,
    "sea",
    0
   ],
   [
-   "sum2",
+   "motu",
    0,
    "colour",
    0
+  ],
+  [
+   "motu",
+   0,
+   "plants",
+   0
+  ],
+  [
+   "colour",
+   1,
+   "plants",
+   1
+  ],
+  [
+   "colour",
+   2,
+   "plants",
+   2
+  ],
+  [
+   "colour",
+   3,
+   "plants",
+   6
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "ring", "param": "radius", "label": "Atoll size", "min": 1200, "max": 3000, "unit": "Metres", "help": "Radius of the ring of reef around the lagoon."},
-  {"node": "ring", "param": "rim", "label": "Reef height", "min": 30, "max": 100, "unit": "Metres", "help": "How high the reef stands above the sea floor around it."},
-  {"node": "base", "param": "height", "label": "Sea floor", "min": -150, "max": -10, "unit": "Metres", "help": "Depth of the sea floor. Lower means the old volcano has sunk further."},
-  {"node": "warp", "param": "strength", "label": "Reef wiggle", "min": 0, "max": 800, "unit": "Metres", "help": "How far the reef is bent out of a perfect circle."},
-  {"node": "warp", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Atoll Lagoon: a volcano that sank", "steps": [
-  {"kind": "predict", "prompt": "An atoll starts as a coral reef round a volcanic island. The island slowly sinks while the coral grows up. What will happen if the sea floor sinks 38 m more and the coral does not keep up?", "options": ["The reef islands go under and only a ring of shallows is left", "The lagoon dries out", "The atoll gets wider"], "answer": 0, "explain": "Reef coral only grows in sunlit water near the surface. If the island sinks faster than the reef grows, the atoll drowns. Charles Darwin worked out this story in 1842.", "set": ["base", "height", -80]},
-  {"kind": "modify", "prompt": "Living coral builds the reef upwards as the island sinks. Make the reef taller: Reef height 70 m or more.", "hints": ["Reef height is the Rim on the Crater node."], "check": ["ring", "rim", 70, null], "solution": 75}]}}
+  {
+   "node": "ring",
+   "param": "radius",
+   "label": "Atoll size",
+   "min": 1200,
+   "max": 3000,
+   "unit": "Metres",
+   "help": "Radius of the ring of reef around the lagoon."
+  },
+  {
+   "node": "ring",
+   "param": "rim",
+   "label": "Reef height",
+   "min": 30,
+   "max": 100,
+   "unit": "Metres",
+   "help": "How high the reef stands above the sea floor around it."
+  },
+  {
+   "node": "base",
+   "param": "height",
+   "label": "Sea floor",
+   "min": -150,
+   "max": -10,
+   "unit": "Metres",
+   "help": "Depth of the sea floor. Lower means the old volcano has sunk further."
+  },
+  {
+   "node": "warp",
+   "param": "strength",
+   "label": "Reef wiggle",
+   "min": 0,
+   "max": 800,
+   "unit": "Metres",
+   "help": "How far the reef is bent out of a perfect circle."
+  },
+  {
+   "node": "warp",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Atoll Lagoon: a volcano that sank",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "An atoll starts as a coral reef round a volcanic island. The island slowly sinks while the coral grows up. What will happen if the sea floor sinks 38 m more and the coral does not keep up?",
+    "options": [
+     "The reef islands go under and only a ring of shallows is left",
+     "The lagoon dries out",
+     "The atoll gets wider"
+    ],
+    "answer": 0,
+    "explain": "Reef coral only grows in sunlit water near the surface. If the island sinks faster than the reef grows, the atoll drowns. Charles Darwin worked out this story in 1842.",
+    "set": [
+     "base",
+     "height",
+     -80
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Living coral builds the reef upwards as the island sinks. Make the reef taller: Reef height 70 m or more.",
+    "hints": [
+     "Reef height is the Rim on the Crater node."
+    ],
+    "check": [
+     "ring",
+     "rim",
+     70,
+     null
+    ],
+    "solution": 75
+   }
+  ]
+ }
+}

@@ -22,7 +22,12 @@ except ImportError:  # syntax checks outside the editor
 
 import tir_import
 
-STATE = {"dir": HERE, "seq": None, "handle": None, "last_poll": 0.0, "busy": False}
+# The manifest/ack format version this script reads (tir_ue::PROTOCOL_VERSION; docs/ue/bridge-protocol.md).
+PROTOCOL_VERSION = 2
+# Largest vertices-per-side a pull may ask for: the biggest valid landscape size.
+MAX_EXPORT_RES = 8161
+
+STATE = {"dir": HERE, "seq": None, "handle": None, "last_poll": 0.0, "busy": False, "bad_json": {}}
 
 
 def log(msg):
@@ -30,10 +35,23 @@ def log(msg):
 
 
 def read_json(path):
+    """The JSON object in `path`, or None when the file is missing. A file that is there but unreadable or not an
+    object is logged (once per distinct error) and recorded in STATE["bad_json"] so the caller can say so in an ack."""
     try:
-        with open(path) as fh:
-            return json.load(fh)
-    except Exception:
+        with open(path, encoding="utf-8") as fh:
+            value = json.load(fh)
+        if not isinstance(value, dict):
+            raise ValueError("expected a JSON object, got %s" % type(value).__name__)
+        STATE["bad_json"].pop(path, None)
+        return value
+    except FileNotFoundError:
+        STATE["bad_json"].pop(path, None)
+        return None
+    except Exception as exc:
+        msg = "%s: %s" % (os.path.basename(path), exc)
+        if STATE["bad_json"].get(path) != msg:
+            STATE["bad_json"][path] = msg
+            log("unreadable: " + msg)
         return None
 
 
@@ -49,7 +67,7 @@ SCALE_TAG = "TirScaleAtPush="
 
 def push_size_in_unreal(sidecar):
     """The push's "Size in Unreal" factor, checked as the import checks it (1 when the sidecar has none)."""
-    with open(sidecar) as fh:
+    with open(sidecar, encoding="utf-8") as fh:
         meta = json.load(fh)
     return float(tir_import.world_meta(meta)["ue"].get("size_in_unreal", 1.0))
 
@@ -102,7 +120,7 @@ def size_in_unreal_now(land):
 def write_ack(folder, ack):
     ack["time"] = int(time.time())
     tmp = os.path.join(folder, "ack.json.tmp")
-    with open(tmp, "w") as fh:
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(ack, fh, indent=1)
     os.replace(tmp, os.path.join(folder, "ack.json"))
 
@@ -110,9 +128,19 @@ def write_ack(folder, ack):
 def process_once(folder=None, force=False):
     """Import the latest push if it is new. Returns the ack dict, or None when nothing changed."""
     folder = folder or STATE["dir"]
-    latest = read_json(os.path.join(folder, "latest.json"))
+    latest_path = os.path.join(folder, "latest.json")
+    latest = read_json(latest_path)
     if not latest:
+        bad = STATE["bad_json"].get(latest_path)
+        if bad and STATE.get("acked_bad") != bad:
+            # Nothing to act on, but say why: Tir would otherwise wait for an ack that never comes.
+            STATE["acked_bad"] = bad
+            ack = {"seq": 0, "ok": False, "message": "latest.json could not be read (%s)" % bad,
+                   "warnings": [], "layers": [], "paint_layers": []}
+            write_ack(folder, ack)
+            return ack
         return None
+    STATE["acked_bad"] = None
     seq = latest.get("seq")
     if STATE["seq"] is None:
         done = read_json(os.path.join(folder, "ack.json"))
@@ -123,22 +151,34 @@ def process_once(folder=None, force=False):
     ack = {"seq": seq, "ok": False, "message": "", "warnings": [], "layers": [], "paint_layers": []}
     try:
         del tir_import.LOG[:]
+        version = latest.get("version", 0)
+        if not isinstance(version, int) or isinstance(version, bool) or version > PROTOCOL_VERSION:
+            raise ValueError("this push uses bridge protocol %r; this tir_bridge.py reads up to %d. "
+                             "Update tir_bridge.py from Tir's Bridge folder." % (version, PROTOCOL_VERSION))
+        landscape = latest.get("landscape")
+        if landscape is not None and not isinstance(landscape, str):
+            raise ValueError("latest.json: landscape must be text, got %r" % (landscape,))
         # latest.json is untrusted input: its sidecar must be a file inside the bridge folder.
         sidecar = tir_import.inside(folder, str(latest.get("sidecar", "")))
-        log("push %s: %s (fit=%s)" % (seq, sidecar, latest.get("fit")))
-        info = tir_import.do_import(sidecar, os.path.join(folder, "tir_import.log"), fit=bool(latest.get("fit")))
+        log("push %s: %s (fit=%s, landscape=%s)" % (seq, sidecar, latest.get("fit"), landscape or "default"))
+        info = tir_import.do_import(sidecar, os.path.join(folder, "tir_import.log"), fit=bool(latest.get("fit")),
+                                    landscape=landscape or None)
         ack["ok"] = bool(info.get("ok"))
         ack["message"] = info.get("message", "")
         ack["warnings"] = info.get("warnings", [])
         ack["layers"] = info.get("layers", [])
         ack["paint_layers"] = info.get("paint_layers", [])
         ack["splines"] = info.get("splines", [])
+        if info.get("landscape"):
+            ack["landscape"] = info["landscape"]
+        if latest.get("foliage"):
+            ack["warnings"].append("this push carries foliage, which only the Tir Bridge editor plugin places "
+                                   "(docs/ue/plugin.md); the height and paint layers were imported")
         if ack["ok"]:
-            # The same landscape do_import used (the first in the level).
-            lands = [l for l in tir_import.find_landscapes() if isinstance(l, unreal.Landscape)]
+            # The same landscape do_import used.
             s = push_size_in_unreal(sidecar)
             try:
-                record_size_in_unreal(lands[0], s)
+                record_size_in_unreal(tir_import.select_landscape(info.get("landscape"))[0], s)
             except Exception as exc:
                 ack["warnings"].append("the size in Unreal (%g) was not recorded on the landscape, so a pull "
                                        "will come back at this size: %s" % (s, exc))
@@ -183,13 +223,29 @@ def export_landscape(folder, req):
     get real size back."""
     out = os.path.join(folder, "pull")
     os.makedirs(out, exist_ok=True)
-    res = int(req.get("res", 1009))
-    lands = [l for l in tir_import.find_landscapes() if isinstance(l, unreal.Landscape)]
-    info = {"seq": req.get("seq"), "ok": False, "message": "", "res": res, "warnings": []}
-    if not lands:
-        info["message"] = "no Landscape actor in the level"
+    info = {"seq": req.get("seq"), "ok": False, "message": "", "res": None, "warnings": []}
+    try:
+        res = int(req.get("res", 1009))
+    except (TypeError, ValueError):
+        info["message"] = "pull.json: res must be a whole number, got %r" % (req.get("res"),)
         return info
-    land = lands[0]
+    # res sizes an RGBA16F render target: keep it to the biggest landscape there is.
+    clamped = max(2, min(res, MAX_EXPORT_RES))
+    if clamped != res:
+        info["warnings"].append("pull size %d is outside 2 to %d; used %d" % (res, MAX_EXPORT_RES, clamped))
+    res = clamped
+    info["res"] = res
+    # The landscape the last push went to (its ack records the name); a pull may also name one itself.
+    name = req.get("landscape")
+    if name is None:
+        last = read_json(os.path.join(folder, "ack.json")) or {}
+        name = last.get("landscape")
+    try:
+        land, pick_warnings = tir_import.select_landscape(name if isinstance(name, str) else None)
+    except ValueError as exc:
+        info["message"] = str(exc)
+        return info
+    info["warnings"] += pick_warnings
     world = tir_import.get_world()
     try:
         land.force_layers_full_update()
@@ -243,7 +299,7 @@ def export_landscape(folder, req):
     side["pushed_size_in_unreal"] = pushed
     if any(abs(a - pushed) > 1e-6 * pushed for a in axes):
         info["warnings"].append(RESCALED_WARNING)
-    with open(os.path.join(out, "landscape.json"), "w") as fh:
+    with open(os.path.join(out, "landscape.json"), "w", encoding="utf-8") as fh:
         json.dump(side, fh, indent=1)
     info["ok"] = bool(ok) and os.path.exists(os.path.join(out, "landscape.exr"))
     info["message"] = ("exported %s at %d x %d" % (land.get_name(), w, h)) if info["ok"] else "export failed"
@@ -266,7 +322,7 @@ def process_pull(folder=None, force=False):
         log(traceback.format_exc())
     ack["time"] = int(time.time())
     tmp = os.path.join(folder, "pull-ack.json.tmp")
-    with open(tmp, "w") as fh:
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(ack, fh, indent=1)
     os.replace(tmp, os.path.join(folder, "pull-ack.json"))
     tir_import.flush(os.path.join(folder, "tir_import.log"))
@@ -274,11 +330,39 @@ def process_pull(folder=None, force=False):
     return ack
 
 
+# The Tir Bridge editor plugin (unreal/TirBridge) keeps this file at the bridge root while it watches the folder,
+# rewriting its time every few seconds; the polling below stands aside while it is fresh, so a push is never imported
+# twice. A stale file (the editor that wrote it is gone) is ignored. --once runs (tests) always act.
+PLUGIN_FLAG = "tir-plugin.json"
+PLUGIN_FLAG_FRESH_S = 15
+
+
+def plugin_active(folder=None):
+    """True when the plugin says it is watching `folder` (the flag sits in it or its parent, the bridge root)."""
+    folder = folder or STATE["dir"]
+    for d in (folder, os.path.dirname(os.path.abspath(folder))):
+        flag = read_json(os.path.join(d, PLUGIN_FLAG))
+        if flag and flag.get("active") is True:
+            try:
+                if abs(time.time() - float(flag.get("time", 0))) <= PLUGIN_FLAG_FRESH_S:
+                    return True
+            except (TypeError, ValueError):
+                pass
+    return False
+
+
 def _tick(delta_seconds):
     now = time.time()
     if STATE["busy"] or now - STATE["last_poll"] < 0.5:
         return
     STATE["last_poll"] = now
+    if plugin_active():
+        if not STATE.get("plugin_noted"):
+            STATE["plugin_noted"] = True
+            log("the Tir Bridge plugin is watching %s; this script stands aside (tick 'Use Python bridge "
+                "instead' in the plugin's Tir tab to hand the folder to this script)" % STATE["dir"])
+        return
+    STATE["plugin_noted"] = False
     STATE["busy"] = True
     try:
         process_once()

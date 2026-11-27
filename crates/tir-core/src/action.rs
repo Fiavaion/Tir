@@ -29,17 +29,36 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         groups: Vec<Group>,
     },
+    /// Put back a node that was removed, with its wires, its place as the output and the
+    /// groups that held it (undoing `RemoveNode`, which carries the same fields).
+    RestoreNode {
+        node: Node,
+        wires: Vec<Wire>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        was_output: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<Group>,
+    },
     Connect {
         wire: Wire,
     },
     Disconnect {
         wire: Wire,
     },
+    /// Set a parameter. `old` is `None` when the node had no value saved for it (it was at its
+    /// default); undoing that removes the value again (`UnsetParam`).
     SetParam {
         node: NodeId,
         name: String,
         old: Option<ParamValue>,
         new: ParamValue,
+    },
+    /// Remove a parameter's saved value, so the node uses its default (undoing a `SetParam`
+    /// whose `old` was `None`). `old` is the value removed.
+    UnsetParam {
+        node: NodeId,
+        name: String,
+        old: ParamValue,
     },
     MoveNode {
         node: NodeId,
@@ -144,9 +163,28 @@ impl Action {
                 was_output: false,
                 groups: vec![],
             },
-            // Its inverse is itself: `apply_action` restores a RemoveNode whose node is absent,
-            // wires and groups included, so the removal stays one undo step.
-            a @ Action::RemoveNode { .. } => a,
+            Action::RemoveNode {
+                node,
+                wires,
+                was_output,
+                groups,
+            } => Action::RestoreNode {
+                node,
+                wires,
+                was_output,
+                groups,
+            },
+            Action::RestoreNode {
+                node,
+                wires,
+                was_output,
+                groups,
+            } => Action::RemoveNode {
+                node,
+                wires,
+                was_output,
+                groups,
+            },
             Action::CreateGroup { group } => Action::DeleteGroup { group },
             Action::DeleteGroup { group } => Action::CreateGroup { group },
             Action::SetGroup { old, new } => Action::SetGroup { old: new, new: old },
@@ -155,13 +193,29 @@ impl Action {
             Action::SetParam {
                 node,
                 name,
-                old,
+                old: Some(old),
                 new,
             } => Action::SetParam {
                 node,
                 name,
                 old: Some(new),
-                new: old.unwrap_or(ParamValue::Float(0.0)),
+                new: old,
+            },
+            Action::SetParam {
+                node,
+                name,
+                old: None,
+                new,
+            } => Action::UnsetParam {
+                node,
+                name,
+                old: new,
+            },
+            Action::UnsetParam { node, name, old } => Action::SetParam {
+                node,
+                name,
+                old: None,
+                new: old,
             },
             Action::MoveNode { node, old, new } => Action::MoveNode {
                 node,
@@ -205,12 +259,29 @@ impl Action {
         match self {
             Action::AddNode { node } => format!("Add {}", node.type_id),
             Action::RemoveNode { node, .. } => format!("Remove {}", node.type_id),
+            Action::RestoreNode { node, .. } => format!("Restore {}", node.type_id),
             Action::Connect { .. } => "Connect".into(),
             Action::Disconnect { .. } => "Disconnect".into(),
-            Action::SetParam { name, .. } if name == crate::paths::PATHS_PARAM => {
+            Action::SetParam { name, .. } | Action::UnsetParam { name, .. }
+                if name == crate::paths::PATHS_PARAM =>
+            {
                 "Edit path".into()
             }
+            Action::SetParam { name, .. } | Action::UnsetParam { name, .. }
+                if name == crate::shapes::SHAPES_PARAM =>
+            {
+                "Edit shapes".into()
+            }
+            Action::SetParam {
+                new: ParamValue::Sculpt(_),
+                ..
+            }
+            | Action::UnsetParam {
+                old: ParamValue::Sculpt(_),
+                ..
+            } => "Sculpt".into(),
             Action::SetParam { name, .. } => format!("Set {name}"),
+            Action::UnsetParam { name, .. } => format!("Reset {name}"),
             Action::MoveNode { .. } => "Move".into(),
             Action::SetBypass { new, .. } => {
                 if *new {
@@ -357,11 +428,13 @@ impl Action {
             | Action::SetMaterials { .. } => false,
             // Removing a node also cuts its wires, so it is refused when one feeds a locked
             // node, as unwiring that node would be.
-            Action::RemoveNode { node: n, wires, .. } => {
+            Action::RemoveNode { node: n, wires, .. }
+            | Action::RestoreNode { node: n, wires, .. } => {
                 node(&n.id) || wires.iter().any(|w| node(&w.to.node))
             }
             Action::Connect { wire } | Action::Disconnect { wire } => node(&wire.to.node),
             Action::SetParam { node: n, .. }
+            | Action::UnsetParam { node: n, .. }
             | Action::MoveNode { node: n, .. }
             | Action::SetNote { node: n, .. }
             | Action::AddStroke { node: n, .. }
@@ -392,6 +465,7 @@ impl Action {
         let frozen = |n: &NodeId| g.nodes.get(n).is_some_and(|n| n.frozen).then_some(*n);
         match self {
             Action::SetParam { node: n, .. }
+            | Action::UnsetParam { node: n, .. }
             | Action::SetBypass { node: n, .. }
             | Action::AddStroke { node: n, .. }
             | Action::RemoveStroke { node: n, .. } => frozen(n),
@@ -413,11 +487,29 @@ impl Action {
         materials: &mut Option<Materials>,
     ) -> Result<(), GraphError> {
         match self {
-            Action::AddNode { node } => {
-                g.insert_node(node.clone());
+            Action::AddNode { node } => g.try_insert_node(node.clone()),
+            Action::RemoveNode { node, .. } => g.remove_node(node.id).map(|_| ()),
+            // All or nothing, on a copy: a wire that no longer fits leaves the graph as it was.
+            Action::RestoreNode {
+                node,
+                wires,
+                was_output,
+                groups,
+            } => {
+                let mut s = g.clone();
+                s.try_insert_node(node.clone())?;
+                for w in wires {
+                    s.connect(w.from, w.to)?;
+                }
+                if *was_output {
+                    s.output = Some(node.id);
+                }
+                for group in groups {
+                    s.groups.insert(group.id, group.clone());
+                }
+                *g = s;
                 Ok(())
             }
-            Action::RemoveNode { node, .. } => g.remove_node(node.id).map(|_| ()),
             Action::Connect { wire } => g.connect(wire.from, wire.to).map(|_| ()),
             Action::Disconnect { wire } => g.disconnect(wire.to).map(|_| ()),
             Action::SetParam {
@@ -426,6 +518,12 @@ impl Action {
                 g.node_mut(*node)?.params.insert(name.clone(), new.clone());
                 Ok(())
             }
+            Action::UnsetParam { node, name, .. } => g
+                .node_mut(*node)?
+                .params
+                .remove(name)
+                .map(|_| ())
+                .ok_or_else(|| GraphError::NoParam(*node, name.clone())),
             Action::MoveNode { node, new, .. } => {
                 g.node_mut(*node)?.pos = *new;
                 Ok(())
@@ -450,16 +548,14 @@ impl Action {
                 g.node_mut(*node)?.frozen = *new;
                 Ok(())
             }
-            // All or nothing: a failure part-way undoes what was applied.
+            // All or nothing: applied to copies, which replace the originals only when every
+            // part applied, so a failure part-way leaves everything exactly as it was.
             Action::Group { actions, .. } => {
-                for (i, a) in actions.iter().enumerate() {
-                    if let Err(e) = apply_action(g, promoted, materials, a) {
-                        for done in actions[..i].iter().rev() {
-                            let _ = apply_action(g, promoted, materials, &done.invert());
-                        }
-                        return Err(e);
-                    }
+                let (mut g2, mut p2, mut m2) = (g.clone(), promoted.clone(), materials.clone());
+                for a in actions {
+                    a.apply_in(&mut g2, &mut p2, &mut m2)?;
                 }
+                (*g, *promoted, *materials) = (g2, p2, m2);
                 Ok(())
             }
             Action::SetPromoted { new, .. } => {
@@ -513,9 +609,20 @@ pub struct LogEntry {
     /// True when this entry undid the previous one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undo: bool,
+    /// The node and setting a step setting it and what its change fills in was made for (see
+    /// [`FollowUpOf`]); absent from every other entry, so older logs read as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up_of: Option<FollowUpOf>,
 }
 
-/// Undo stack plus append-only construction log.
+/// How many steps undo keeps; older ones are let go (the construction log keeps them all).
+pub const MAX_UNDO_STEPS: usize = 500;
+
+/// Undo stack plus construction log.
+///
+/// The log only grows at its end (an edit may merge into the last entry, as a drag does). A
+/// project's save writes the whole log to `history.jsonl` atomically, and opening it again
+/// goes through [`Self::resume`].
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct History {
     undo: Vec<Action>,
@@ -523,12 +630,56 @@ pub struct History {
     pub log: Vec<LogEntry>,
     #[serde(skip)]
     started: Option<std::time::Instant>,
+    /// Seconds added to the clock: the last time in a log this history carries on from.
+    #[serde(skip)]
+    t_offset: f64,
     /// The next action starts its own undo step even if it could merge (see [`Self::seal`]).
     #[serde(skip)]
     sealed: bool,
     /// The last `apply` cancelled out the step it merged into.
     #[serde(skip)]
     cancelled: bool,
+    /// Undo steps ever started; never goes back (see [`Self::steps_started`]).
+    #[serde(skip)]
+    steps_started: u64,
+}
+
+/// The node and setting a step was made for when it sets that setting together with the
+/// settings its change fills in (see `NodeSchema::params_after_change`). Consecutive steps for
+/// the same one (the frames of one drag) merge until the history is sealed; steps without it
+/// never merge as a whole.
+pub type FollowUpOf = (NodeId, String);
+
+/// Merge `next` into `last`, both groups of `SetParam`s (the frames of one drag of a setting
+/// with follow-ups): each setting keeps its first `old` and takes `next`'s `new`. False,
+/// changing nothing, for anything else.
+fn merge_follow_up(last: &mut Action, next: &Action) -> bool {
+    let (Action::Group { actions, .. }, Action::Group { actions: more, .. }) = (last, next) else {
+        return false;
+    };
+    let only_params = |list: &[Action]| list.iter().all(|a| matches!(a, Action::SetParam { .. }));
+    if !only_params(actions) || !only_params(more) {
+        return false;
+    }
+    for m in more {
+        let Action::SetParam {
+            node: n2,
+            name: m2,
+            new: v2,
+            ..
+        } = m
+        else {
+            continue;
+        };
+        match actions
+            .iter_mut()
+            .find(|x| matches!(x, Action::SetParam { node, name, .. } if node == n2 && name == m2))
+        {
+            Some(Action::SetParam { new, .. }) => *new = v2.clone(),
+            _ => actions.push(m.clone()),
+        }
+    }
+    true
 }
 
 impl History {
@@ -544,9 +695,35 @@ impl History {
         }
     }
 
+    /// Carry on from a saved construction log (a project opened again): nothing to undo, the
+    /// next edit its own entry, and times going on from its last entry so they never run back.
+    pub fn resume(log: Vec<LogEntry>) -> Self {
+        let t_offset = log
+            .iter()
+            .map(|e| e.t)
+            .filter(|t| t.is_finite())
+            .fold(0.0, f64::max);
+        History {
+            log,
+            t_offset,
+            sealed: true,
+            ..History::new()
+        }
+    }
+
     fn now(&mut self) -> f64 {
         let s = *self.started.get_or_insert_with(std::time::Instant::now);
-        s.elapsed().as_secs_f64()
+        self.t_offset + s.elapsed().as_secs_f64()
+    }
+
+    /// Push a step on the undo stack, letting the oldest go past [`MAX_UNDO_STEPS`].
+    fn push_undo(&mut self, a: Action) {
+        self.steps_started += 1;
+        self.undo.push(a);
+        if self.undo.len() > MAX_UNDO_STEPS {
+            let over = self.undo.len() - MAX_UNDO_STEPS;
+            self.undo.drain(..over);
+        }
     }
 
     /// Apply an action, push it on the undo stack and the log, and clear redo.
@@ -572,11 +749,47 @@ impl History {
         action: Action,
         caption: &str,
     ) -> Result<(), GraphError> {
-        apply_action(g, promoted, materials, &action)?;
+        self.apply_step(g, promoted, materials, action, caption, None)
+    }
+
+    /// [`Self::apply_in`] of a step setting a setting and what its change fills in, made for
+    /// `follow_up_of`: it merges into the step before when that was made for the same one and
+    /// nothing sealed the history since (one drag is one undo step).
+    pub fn apply_follow_up(
+        &mut self,
+        g: &mut Graph,
+        promoted: &mut Vec<Promoted>,
+        materials: &mut Option<Materials>,
+        action: Action,
+        follow_up_of: FollowUpOf,
+    ) -> Result<(), GraphError> {
+        self.apply_step(g, promoted, materials, action, "", Some(follow_up_of))
+    }
+
+    fn apply_step(
+        &mut self,
+        g: &mut Graph,
+        promoted: &mut Vec<Promoted>,
+        materials: &mut Option<Materials>,
+        action: Action,
+        caption: &str,
+        follow_up_of: Option<FollowUpOf>,
+    ) -> Result<(), GraphError> {
+        action.apply_in(g, promoted, materials)?;
         let sealed = std::mem::take(&mut self.sealed);
+        // The next frame of a drag of a setting with follow-ups: the last entry was made for
+        // the same setting (an undo or a redo is an entry without the marker).
+        let follows = !sealed
+            && follow_up_of.is_some()
+            && self.redo.is_empty()
+            && self
+                .log
+                .last()
+                .is_some_and(|e| !e.undo && e.follow_up_of == follow_up_of);
         // Coalesce consecutive edits of the same parameter (slider drags) into one undo step.
         let coalesced = !sealed
             && match (self.undo.last_mut(), &action) {
+                (Some(last), next) if follows => merge_follow_up(last, next),
                 (
                     Some(Action::SetParam {
                         node, name, new, ..
@@ -655,6 +868,9 @@ impl History {
                     *new = m2.clone();
                     true
                 }
+                (last @ Action::Group { .. }, next @ Action::Group { .. }) if follows => {
+                    merge_follow_up(last, next)
+                }
                 _ => false,
             };
             if merged {
@@ -665,7 +881,7 @@ impl History {
             }
         }
         if !coalesced {
-            self.undo.push(action.clone());
+            self.push_undo(action.clone());
         }
         self.redo.clear();
         let t = self.now();
@@ -674,6 +890,7 @@ impl History {
             action,
             caption: caption.into(),
             undo: false,
+            follow_up_of,
         });
         Ok(())
     }
@@ -682,6 +899,12 @@ impl History {
     /// that step is gone.
     pub fn last_cancelled(&self) -> bool {
         self.cancelled
+    }
+
+    /// How many undo steps have ever been started. It only grows (unlike [`Self::undo_depth`],
+    /// which stops at [`MAX_UNDO_STEPS`]), so a caller can tell a new step from a merge.
+    pub fn steps_started(&self) -> u64 {
+        self.steps_started
     }
 
     /// How many steps undo can take.
@@ -699,6 +922,12 @@ impl History {
         self.undo.last().map(Action::describe)
     }
 
+    /// How many undos take back the newest step that `is` picks out (1: it is the newest), if
+    /// one is still within undo's reach.
+    pub fn undos_back_to(&self, is: impl Fn(&Action) -> bool) -> Option<usize> {
+        self.undo.iter().rev().position(is).map(|i| i + 1)
+    }
+
     pub fn undo(&mut self, g: &mut Graph) -> Result<bool, GraphError> {
         self.undo_in(g, &mut Vec::new(), &mut None)
     }
@@ -709,18 +938,19 @@ impl History {
         promoted: &mut Vec<Promoted>,
         materials: &mut Option<Materials>,
     ) -> Result<bool, GraphError> {
-        let Some(a) = self.undo.pop() else {
+        // Applied before it leaves the stack: a step that fails to undo stays undoable.
+        let Some(inv) = self.undo.last().map(Action::invert) else {
             return Ok(false);
         };
-        let inv = a.invert();
-        apply_action(g, promoted, materials, &inv)?;
-        self.redo.push(a);
+        inv.apply_in(g, promoted, materials)?;
+        self.redo.extend(self.undo.pop());
         let t = self.now();
         self.log.push(LogEntry {
             t,
             action: inv,
             caption: String::new(),
             undo: true,
+            follow_up_of: None,
         });
         Ok(true)
     }
@@ -735,17 +965,20 @@ impl History {
         promoted: &mut Vec<Promoted>,
         materials: &mut Option<Materials>,
     ) -> Result<bool, GraphError> {
-        let Some(a) = self.redo.pop() else {
+        // Applied before it leaves the stack: a step that fails to redo stays redoable.
+        let Some(a) = self.redo.last().cloned() else {
             return Ok(false);
         };
-        apply_action(g, promoted, materials, &a)?;
-        self.undo.push(a.clone());
+        a.apply_in(g, promoted, materials)?;
+        self.redo.pop();
+        self.push_undo(a.clone());
         let t = self.now();
         self.log.push(LogEntry {
             t,
             action: a,
             caption: String::new(),
             undo: false,
+            follow_up_of: None,
         });
         Ok(true)
     }
@@ -754,7 +987,7 @@ impl History {
     pub fn replay(log: &[LogEntry], upto: Option<usize>) -> Result<Graph, GraphError> {
         let mut g = Graph::new();
         for e in log.iter().take(upto.unwrap_or(log.len())) {
-            apply_action(&mut g, &mut Vec::new(), &mut None, &e.action)?;
+            replay_entry(&mut g, &mut Vec::new(), &mut None, e)?;
         }
         Ok(g)
     }
@@ -813,35 +1046,44 @@ fn group_fields(a: &Group, b: &Group) -> [bool; 10] {
     ]
 }
 
-/// `RemoveNode` carries wires so that it can be inverted; applying its inverse restores both.
-fn apply_action(
+/// Apply one log entry. Logs written before `RestoreNode` existed undid a removal with a
+/// `RemoveNode` of a node no longer there, which meant "put it back"; such an undo entry is read
+/// that way, and nothing else is.
+pub fn replay_entry(
     g: &mut Graph,
     promoted: &mut Vec<Promoted>,
     materials: &mut Option<Materials>,
-    a: &Action,
+    e: &LogEntry,
 ) -> Result<(), GraphError> {
+    if e.undo {
+        legacy_undo(&e.action, g).apply_in(g, promoted, materials)
+    } else {
+        e.action.apply_in(g, promoted, materials)
+    }
+}
+
+/// `a` with each legacy restore (a `RemoveNode` of a node absent at that point) made a
+/// `RestoreNode`, working through a group's parts in order on a copy of `g`.
+fn legacy_undo(a: &Action, g: &Graph) -> Action {
     match a {
-        // A RemoveNode produced by `invert()` of a RemoveNode is a restore request only when the
-        // node is absent; a genuine remove targets a present node.
-        Action::RemoveNode {
-            node,
-            wires,
-            was_output,
-            groups,
-        } if !g.nodes.contains_key(&node.id) => {
-            g.insert_node(node.clone());
-            for w in wires {
-                g.connect(w.from, w.to)?;
+        Action::RemoveNode { node, .. } if !g.nodes.contains_key(&node.id) => a.invert(),
+        Action::Group { label, actions } => {
+            let mut scratch = g.clone();
+            let actions = actions
+                .iter()
+                .map(|part| {
+                    let part = legacy_undo(part, &scratch);
+                    // A part that fails makes the whole entry fail when it is applied for real.
+                    let _ = part.apply(&mut scratch);
+                    part
+                })
+                .collect();
+            Action::Group {
+                label: label.clone(),
+                actions,
             }
-            if *was_output {
-                g.output = Some(node.id);
-            }
-            for group in groups {
-                g.groups.insert(group.id, group.clone());
-            }
-            Ok(())
         }
-        other => other.apply_in(g, promoted, materials),
+        other => other.clone(),
     }
 }
 
@@ -1110,9 +1352,215 @@ mod tests {
         }
         assert_eq!(h.undo.len(), 2);
         assert_eq!(h.log.len(), 2, "coalesced drags are one log entry");
+        assert_eq!(h.undo_label().as_deref(), Some("Set x"));
         h.undo(&mut g).unwrap();
-        // The coalesced step's `old` was None, so undo writes the fallback value.
-        assert_eq!(g.node(ai).unwrap().params["x"], ParamValue::Float(0.0));
+        // The coalesced step's `old` was None: undo removes the value, so the default is back.
+        assert!(!g.node(ai).unwrap().params.contains_key("x"));
+        h.redo(&mut g).unwrap();
+        assert_eq!(g.node(ai).unwrap().params["x"], ParamValue::Float(5.0));
+        assert_eq!(History::replay(&h.log, None).unwrap(), g);
+    }
+
+    #[test]
+    fn a_failed_undo_or_redo_keeps_its_step() {
+        let mut g = Graph::new();
+        let mut h = History::new();
+        let a = node(&mut g, "a");
+        let ai = a.id;
+        h.apply(&mut g, Action::AddNode { node: a }).unwrap();
+        h.apply(
+            &mut g,
+            Action::SetBypass {
+                node: ai,
+                old: false,
+                new: true,
+            },
+        )
+        .unwrap();
+        // The node goes behind the history's back: undoing its bypass cannot apply.
+        let full = g.clone();
+        g.remove_node(ai).unwrap();
+        assert!(h.undo(&mut g).is_err());
+        assert_eq!(
+            (h.undo_depth(), h.can_redo()),
+            (2, false),
+            "the step is kept"
+        );
+        g = full;
+        assert!(h.undo(&mut g).unwrap());
+        assert!(h.can_redo());
+        g.remove_node(ai).unwrap();
+        assert!(h.redo(&mut g).is_err());
+        assert!(h.can_redo(), "still there to redo");
+    }
+
+    #[test]
+    fn removing_an_absent_node_or_adding_over_one_is_refused() {
+        let mut g = Graph::new();
+        let a = node(&mut g, "a");
+        let ai = a.id;
+        let add = Action::AddNode { node: a.clone() };
+        add.apply(&mut g).unwrap();
+        let before = g.clone();
+        let mut twin = a.clone();
+        twin.type_id = "other".into();
+        assert_eq!(
+            Action::AddNode { node: twin }.apply(&mut g),
+            Err(GraphError::NodeExists(ai))
+        );
+        assert_eq!(g, before);
+        let remove = Action::remove_node(&g, ai).unwrap();
+        remove.apply(&mut g).unwrap();
+        // A plan or replayed log removing it again is an error, not a restore.
+        assert_eq!(remove.apply(&mut g), Err(GraphError::NoNode(ai)));
+        assert!(g.nodes.is_empty());
+        // Its inverse is a restore, which is refused over a node that is there.
+        assert_eq!(remove.invert().describe(), "Restore a");
+        remove.invert().apply(&mut g).unwrap();
+        assert_eq!(g, before);
+        assert_eq!(
+            remove.invert().apply(&mut g),
+            Err(GraphError::NodeExists(ai))
+        );
+    }
+
+    #[test]
+    fn a_restore_whose_wire_no_longer_fits_changes_nothing() {
+        let mut g = Graph::new();
+        let a = g.add_node("a", Params::new(), [0.0; 2]);
+        let b = g.add_node("b", Params::new(), [0.0; 2]);
+        let c = g.add_node("c", Params::new(), [0.0; 2]);
+        g.connect(pin(a, 0), pin(b, 0)).unwrap();
+        let remove = Action::remove_node(&g, a).unwrap();
+        remove.apply(&mut g).unwrap();
+        // b's input is taken by another node meanwhile.
+        g.connect(pin(c, 0), pin(b, 0)).unwrap();
+        let before = g.clone();
+        assert!(remove.invert().apply(&mut g).is_err());
+        assert_eq!(g, before);
+    }
+
+    #[test]
+    fn a_legacy_log_undoing_a_removal_still_replays() {
+        let mut g = Graph::new();
+        let a = node(&mut g, "a");
+        let ai = a.id;
+        let entry = |action: Action, undo: bool| LogEntry {
+            t: 0.0,
+            action,
+            caption: String::new(),
+            undo,
+            follow_up_of: None,
+        };
+        let add = Action::AddNode { node: a };
+        add.apply(&mut g).unwrap();
+        let removed = Action::remove_node(&g, ai).unwrap();
+        // Before RestoreNode, the undo of a removal was logged as the removal itself, alone or
+        // inside a group step.
+        let log = vec![
+            entry(add, false),
+            entry(removed.clone(), false),
+            entry(removed.clone(), true),
+            entry(removed.clone(), false),
+            entry(
+                Action::Group {
+                    label: "x".into(),
+                    actions: vec![removed.clone()],
+                },
+                true,
+            ),
+        ];
+        assert_eq!(History::replay(&log, None).unwrap(), g);
+        // A forward entry removing an absent node is an error, never a restore.
+        let bad = vec![entry(removed, false)];
+        assert!(History::replay(&bad, None).is_err());
+    }
+
+    #[test]
+    fn a_failing_group_part_leaves_graph_sliders_and_material_alone() {
+        let mut g = Graph::new();
+        let a = g.add_node("a", Params::new(), [0.0; 2]);
+        let (mut promoted, mut materials) = (vec![], None);
+        let before = (g.clone(), promoted.clone(), materials.clone());
+        let bad = Action::Group {
+            label: "x".into(),
+            actions: vec![
+                Action::SetMaterials {
+                    old: None,
+                    new: Some(Materials::starter()),
+                },
+                Action::remove_node(&g, a).unwrap(),
+                // Fails: the node is gone by now.
+                Action::SetBypass {
+                    node: a,
+                    old: false,
+                    new: true,
+                },
+            ],
+        };
+        assert!(bad.apply_in(&mut g, &mut promoted, &mut materials).is_err());
+        assert_eq!((g, promoted, materials), before);
+    }
+
+    #[test]
+    fn undo_keeps_the_most_recent_steps_and_the_log_keeps_all() {
+        let mut g = Graph::new();
+        let n = g.add_node("t", Params::new(), [0.0; 2]);
+        let mut h = History::new();
+        for i in 0..MAX_UNDO_STEPS + 20 {
+            h.apply(
+                &mut g,
+                Action::SetNote {
+                    node: n,
+                    old: String::new(),
+                    new: i.to_string(),
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(h.undo_depth(), MAX_UNDO_STEPS);
+        assert_eq!(h.log.len(), MAX_UNDO_STEPS + 20);
+        // Past the cap the depth stands still, but every new step is still counted.
+        assert_eq!(h.steps_started(), (MAX_UNDO_STEPS + 20) as u64);
+        let move_to = |x: f32| Action::MoveNode {
+            node: n,
+            old: [0.0; 2],
+            new: [x, 0.0],
+        };
+        h.apply(&mut g, move_to(1.0)).unwrap();
+        h.apply(&mut g, move_to(2.0)).unwrap();
+        assert_eq!(
+            h.steps_started(),
+            (MAX_UNDO_STEPS + 21) as u64,
+            "a merge is not a new step"
+        );
+    }
+
+    #[test]
+    fn a_resumed_log_carries_on_from_its_end() {
+        let mut g = Graph::new();
+        let n = g.add_node("t", Params::new(), [0.0; 2]);
+        let mut h = History::new();
+        let set = |old: f32, new: f32| Action::SetParam {
+            node: n,
+            name: "v".into(),
+            old: Some(ParamValue::Float(old)),
+            new: ParamValue::Float(new),
+        };
+        h.apply(&mut g, set(0.0, 1.0)).unwrap();
+        // Opened again: nothing to undo, the next edit is its own entry, and time carries on.
+        let mut log = h.log.clone();
+        log.last_mut().unwrap().t = 1000.0;
+        let mut r = History::resume(log.clone());
+        assert!(!r.can_undo());
+        r.apply(&mut g, set(1.0, 2.0)).unwrap();
+        assert_eq!(&r.log[..log.len()], &log[..]);
+        assert_eq!(
+            r.log.len(),
+            log.len() + 1,
+            "never merged into a loaded entry"
+        );
+        assert!(r.log.last().unwrap().t >= 1000.0);
     }
 
     #[test]
@@ -1151,6 +1599,7 @@ mod tests {
             action: group,
             caption: String::new(),
             undo: false,
+            follow_up_of: None,
         };
         let back: LogEntry = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
         assert_eq!(back, e);
@@ -1242,7 +1691,7 @@ mod tests {
         let mut replayed = vec![];
         let mut rg = Graph::new();
         for e in &h.log {
-            apply_action(&mut rg, &mut replayed, &mut None, &e.action).unwrap();
+            replay_entry(&mut rg, &mut replayed, &mut None, e).unwrap();
         }
         assert_eq!(&replayed, states.last().unwrap());
     }
@@ -1310,7 +1759,7 @@ mod tests {
         let mut replayed = None;
         let mut rg = Graph::new();
         for e in &h.log {
-            apply_action(&mut rg, &mut vec![], &mut replayed, &e.action).unwrap();
+            replay_entry(&mut rg, &mut vec![], &mut replayed, e).unwrap();
         }
         assert_eq!(replayed, Some(added));
         assert_eq!(rg, graph);
@@ -1382,6 +1831,7 @@ mod tests {
             },
             caption: "Try it".into(),
             undo: false,
+            follow_up_of: None,
         };
         let s = serde_json::to_string(&e).unwrap();
         assert_eq!(
@@ -1936,5 +2386,70 @@ mod tests {
         g.node_mut(b).unwrap().locked = false;
         g.node_mut(a).unwrap().locked = true;
         assert!(!Action::remove_node(&g, b).unwrap().edits_locked(&g));
+    }
+
+    /// One frame of a drag of `kind` that also sets `rule`, as a step of `SetParam`s.
+    fn frame_step(g: &Graph, n: NodeId, kind: f32, rule: f32) -> Action {
+        let set = |name: &str, new: f32| Action::SetParam {
+            node: n,
+            name: name.into(),
+            old: g.nodes[&n].params.get(name).cloned(),
+            new: ParamValue::Float(new),
+        };
+        Action::Group {
+            label: "Set Kind".into(),
+            actions: vec![set("kind", kind), set("rule", rule)],
+        }
+    }
+
+    #[test]
+    fn follow_up_steps_for_one_setting_merge_until_sealed_and_plain_groups_never() {
+        let mut g = Graph::new();
+        let n = g.add_node("t", Params::new(), [0.0, 0.0]);
+        let mut h = History::new();
+        let key = (n, "kind".to_string());
+        for v in [1.0, 2.0, 3.0] {
+            let a = frame_step(&g, n, v, v * 10.0);
+            h.apply_follow_up(&mut g, &mut vec![], &mut None, a, key.clone())
+                .unwrap();
+        }
+        assert_eq!(h.undo_depth(), 1, "one drag, one step");
+        assert_eq!(h.log.len(), 1, "and one log entry");
+        assert_eq!(h.undo_label().as_deref(), Some("Set Kind"));
+        assert_eq!(h.log[0].follow_up_of, Some(key.clone()));
+        h.seal();
+        let a = frame_step(&g, n, 4.0, 40.0);
+        h.apply_follow_up(&mut g, &mut vec![], &mut None, a, key.clone())
+            .unwrap();
+        assert_eq!(h.undo_depth(), 2, "after a seal, a new step");
+        h.undo(&mut g).unwrap();
+        assert_eq!(g.nodes[&n].params["kind"], ParamValue::Float(3.0));
+        h.undo(&mut g).unwrap();
+        assert!(
+            !g.nodes[&n].params.contains_key("kind"),
+            "the first old value kept"
+        );
+        // The same groups applied as plain steps (a Path editor's edits) stay apart.
+        let mut h = History::new();
+        for v in [1.0, 2.0] {
+            let a = frame_step(&g, n, v, v);
+            h.apply(&mut g, a).unwrap();
+        }
+        assert_eq!(h.undo_depth(), 2);
+    }
+
+    #[test]
+    fn the_follow_up_marker_is_written_only_when_used_and_old_logs_still_read() {
+        let old = r#"{"t":1.0,"op":"set_bypass","node":3,"old":false,"new":true}"#;
+        let e: LogEntry = serde_json::from_str(old).unwrap();
+        assert_eq!(e.follow_up_of, None);
+        assert!(!serde_json::to_string(&e).unwrap().contains("follow_up_of"));
+        let marked = LogEntry {
+            follow_up_of: Some((NodeId(3), "kind".into())),
+            ..e
+        };
+        let text = serde_json::to_string(&marked).unwrap();
+        let back: LogEntry = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.follow_up_of, marked.follow_up_of);
     }
 }

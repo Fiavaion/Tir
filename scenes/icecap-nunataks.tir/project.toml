@@ -1,15 +1,15 @@
-format = 1
+format = 2
 name = "Icecap Nunataks"
 units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "An ice cap with black rock peaks poking through: smooth snow over everything but the steep summits and ridges."
+description = "A snowbound range like the Southern Alps of New Zealand: sharp ridges and horn peaks with dark rock buttresses breaking through thick snow, broad snowfields high in the basins feeding crevassed glacier tongues down the valleys, lit by a low evening sun."
 grade = "scene"
 
 [extent]
 origin_m = [0.0, 0.0]
-size_m = [8000.0, 8000.0]
+size_m = [12000.0, 12000.0]
 
 [ue]
 edit_layer = "Tir"
@@ -17,8 +17,8 @@ landscape_size = 2017
 
 [view]
 yaw = 40.0
-pitch = 20.0
-distance = 0.85
-sun_altitude = 22.0
-sun_azimuth = 300.0
-haze = 0.9
+pitch = 22.0
+distance = 0.55
+sun_altitude = 11.0
+sun_bearing = 190.0
+haze = 1.8

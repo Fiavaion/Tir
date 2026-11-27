@@ -2,11 +2,20 @@
  "name": "Glacial Trough",
  "description": "A U-shaped glacial valley: a wide flat valley floor with a braided river, steep rock walls, hanging side valleys and snowy peaks above.",
  "extent": 9000,
- "output": "trough",
+ "output": "river",
  "camera": {
-  "pitch": 22,
-  "yaw": 55,
-  "distance": 0.85
+  "pitch": 16,
+  "yaw": 332,
+  "distance": 0.7
+ },
+ "water": {
+  "colour": [
+   0.36,
+   0.58,
+   0.6
+  ],
+  "clarity": 1.5,
+  "surf": 0
  },
  "nodes": {
   "ridges": [
@@ -29,28 +38,550 @@
   "remap": [
    "remap",
    {
-    "low": 200,
-    "high": 1900,
+    "low": 900,
+    "high": 2300,
+    "curve": 1.5
+   }
+  ],
+  "tilt": [
+   "slope_ramp",
+   {
+    "rise": 600,
+    "angle": 153
+   }
+  ],
+  "uplands": [
+   "blend",
+   {
+    "mode": "add"
+   }
+  ],
+  "course": [
+   "path",
+   {
+    "profile": "Valley",
+    "edge_m": 450,
+    "roughness": 0.4,
+    "roughness_size_m": 800,
+    "wander_m": 0.0,
+    "seed": 3,
+    "paths": [
+     {
+      "name": "Glacier",
+      "points": [
+       [
+        -267.1,
+        7036.5,
+        100,
+        100
+       ],
+       [
+        5.5,
+        6897.8,
+        100,
+        100
+       ],
+       [
+        291.8,
+        6785.7,
+        100,
+        100
+       ],
+       [
+        578.0,
+        6673.4,
+        100,
+        100
+       ],
+       [
+        862.3,
+        6557.5,
+        100,
+        100
+       ],
+       [
+        1144.4,
+        6437.2,
+        100,
+        100
+       ],
+       [
+        1424.8,
+        6313.6,
+        100,
+        100
+       ],
+       [
+        1704.8,
+        6189.3,
+        100,
+        100
+       ],
+       [
+        1985.5,
+        6066.2,
+        100,
+        100
+       ],
+       [
+        2266.9,
+        5944.7,
+        100,
+        100
+       ],
+       [
+        2540.3,
+        5807.3,
+        100,
+        100
+       ],
+       [
+        2808.8,
+        5660.4,
+        100,
+        100
+       ],
+       [
+        3072.5,
+        5504.1,
+        100,
+        100
+       ],
+       [
+        3329.2,
+        5334.2,
+        100,
+        100
+       ],
+       [
+        3577.7,
+        5148.2,
+        100,
+        100
+       ],
+       [
+        3818.0,
+        4946.1,
+        100,
+        100
+       ],
+       [
+        4051.4,
+        4730.6,
+        100,
+        100
+       ],
+       [
+        4280.7,
+        4507.1,
+        100,
+        100
+       ],
+       [
+        4509.8,
+        4283.2,
+        100,
+        100
+       ],
+       [
+        4743.3,
+        4067.7,
+        100,
+        100
+       ],
+       [
+        4985.8,
+        3870.0,
+        100,
+        100
+       ],
+       [
+        5241.5,
+        3698.0,
+        100,
+        100
+       ],
+       [
+        5513.3,
+        3557.6,
+        100,
+        100
+       ],
+       [
+        5802.7,
+        3451.6,
+        100,
+        100
+       ],
+       [
+        6109.1,
+        3379.0,
+        100,
+        100
+       ],
+       [
+        6430.3,
+        3335.1,
+        100,
+        100
+       ],
+       [
+        6763.5,
+        3314.9,
+        100,
+        100
+       ],
+       [
+        7097.2,
+        3295.6,
+        100,
+        100
+       ],
+       [
+        7414.7,
+        3244.6,
+        100,
+        100
+       ],
+       [
+        7712.8,
+        3155.5,
+        100,
+        100
+       ],
+       [
+        7991.2,
+        3028.1,
+        100,
+        100
+       ],
+       [
+        8253.0,
+        2868.2,
+        100,
+        100
+       ],
+       [
+        8503.3,
+        2685.7,
+        100,
+        100
+       ],
+       [
+        8748.6,
+        2493.3,
+        100,
+        100
+       ],
+       [
+        8995.2,
+        2303.6,
+        100,
+        100
+       ],
+       [
+        9267.1,
+        2163.5,
+        100,
+        100
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "floor": [
+   "remap",
+   {
+    "low": 500,
+    "high": 1100,
     "curve": 1.0
    }
   ],
-  "erosion": [
-   "erosion",
+  "cut": [
+   "blend",
    {
-    "age": 150000,
-    "strength": 0.8,
-    "smoothing": 0.12,
-    "talus": 42,
-    "deposition": 0.3,
-    "detail": 0.9
+    "mode": "min"
+   }
+  ],
+  "drain": [
+   "fill_sinks",
+   {
+    "max_depth": 9000
+   }
+  ],
+  "uplift": [
+   "uplift",
+   {
+    "rate": 800,
+    "hardness": 0.5
+   }
+  ],
+  "landscape": [
+   "landscape_erosion",
+   {
+    "age": 1000000,
+    "strength": 1.0,
+    "smoothing": 0.04,
+    "talus": 38,
+    "detail": 0.5,
+    "edge": "outlets"
+   }
+  ],
+  "trough": [
+   "glacial_carve",
+   {
+    "width": 1400,
+    "depth": 400,
+    "overdeepening": 0.15,
+    "hanging": true,
+    "seed": 4,
+    "paths": [
+     {
+      "name": "Glacier",
+      "points": [
+       [
+        -267.1,
+        7036.5,
+        100,
+        100
+       ],
+       [
+        5.5,
+        6897.8,
+        100,
+        100
+       ],
+       [
+        291.8,
+        6785.7,
+        100,
+        100
+       ],
+       [
+        578.0,
+        6673.4,
+        100,
+        100
+       ],
+       [
+        862.3,
+        6557.5,
+        100,
+        100
+       ],
+       [
+        1144.4,
+        6437.2,
+        100,
+        100
+       ],
+       [
+        1424.8,
+        6313.6,
+        100,
+        100
+       ],
+       [
+        1704.8,
+        6189.3,
+        100,
+        100
+       ],
+       [
+        1985.5,
+        6066.2,
+        100,
+        100
+       ],
+       [
+        2266.9,
+        5944.7,
+        100,
+        100
+       ],
+       [
+        2540.3,
+        5807.3,
+        100,
+        100
+       ],
+       [
+        2808.8,
+        5660.4,
+        100,
+        100
+       ],
+       [
+        3072.5,
+        5504.1,
+        100,
+        100
+       ],
+       [
+        3329.2,
+        5334.2,
+        100,
+        100
+       ],
+       [
+        3577.7,
+        5148.2,
+        100,
+        100
+       ],
+       [
+        3818.0,
+        4946.1,
+        100,
+        100
+       ],
+       [
+        4051.4,
+        4730.6,
+        100,
+        100
+       ],
+       [
+        4280.7,
+        4507.1,
+        100,
+        100
+       ],
+       [
+        4509.8,
+        4283.2,
+        100,
+        100
+       ],
+       [
+        4743.3,
+        4067.7,
+        100,
+        100
+       ],
+       [
+        4985.8,
+        3870.0,
+        100,
+        100
+       ],
+       [
+        5241.5,
+        3698.0,
+        100,
+        100
+       ],
+       [
+        5513.3,
+        3557.6,
+        100,
+        100
+       ],
+       [
+        5802.7,
+        3451.6,
+        100,
+        100
+       ],
+       [
+        6109.1,
+        3379.0,
+        100,
+        100
+       ],
+       [
+        6430.3,
+        3335.1,
+        100,
+        100
+       ],
+       [
+        6763.5,
+        3314.9,
+        100,
+        100
+       ],
+       [
+        7097.2,
+        3295.6,
+        100,
+        100
+       ],
+       [
+        7414.7,
+        3244.6,
+        100,
+        100
+       ],
+       [
+        7712.8,
+        3155.5,
+        100,
+        100
+       ],
+       [
+        7991.2,
+        3028.1,
+        100,
+        100
+       ],
+       [
+        8253.0,
+        2868.2,
+        100,
+        100
+       ],
+       [
+        8503.3,
+        2685.7,
+        100,
+        100
+       ],
+       [
+        8748.6,
+        2493.3,
+        100,
+        100
+       ],
+       [
+        8995.2,
+        2303.6,
+        100,
+        100
+       ],
+       [
+        9267.1,
+        2163.5,
+        100,
+        100
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "crests": [
+   "crest_sharpen",
+   {
+    "width": 180,
+    "amount": 1.0
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 42,
+    "age": 200,
+    "rate": 0.5
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 8,
+    "height": 5,
     "octaves": 4,
-    "scale": 200,
+    "scale": 120,
     "seed": 31
    }
   ],
@@ -60,22 +591,41 @@
     "mode": "add"
    }
   ],
-  "trough": [
+  "river": [
    "rivers",
    {
-    "min_area": 12,
-    "width": 500,
-    "depth": 100,
-    "valley": 1.0,
-    "fill": 0.1
+    "min_area": 4,
+    "start_width": 3,
+    "mouth_width": 90,
+    "depth": 2,
+    "valley": 0.3,
+    "fill": 0.8,
+    "lake_depth": 40,
+    "guide_width": 600,
+    "guide_strength": 1.0
    }
   ],
   "colour": [
    "surface_colour",
    {
+    "midday_sun": "south",
     "biome": "alpine",
-    "snow_line": 1500,
-    "variation": 1.0
+    "snow": true,
+    "snow_line": 1800,
+    "variation": 1.0,
+    "tree_line": 1200,
+    "rock": "granite"
+   }
+  ],
+  "plants": [
+   "foliage_scatter",
+   {
+    "spacing_1": 6.0,
+    "clearance_1": 3.0,
+    "spacing_2": 8.0,
+    "clearance_2": 4.0,
+    "spacing_6": 5.0,
+    "max_instances": 400000
    }
   ]
  },
@@ -95,19 +645,85 @@
   [
    "remap",
    0,
-   "erosion",
+   "uplands",
    0
   ],
   [
-   "erosion",
+   "tilt",
    0,
-   "detail",
+   "uplands",
+   1
+  ],
+  [
+   "tilt",
+   0,
+   "floor",
    0
   ],
   [
-   "detail",
+   "uplands",
+   0,
+   "cut",
+   0
+  ],
+  [
+   "floor",
+   0,
+   "cut",
+   1
+  ],
+  [
+   "course",
+   1,
+   "cut",
+   2
+  ],
+  [
+   "cut",
+   0,
+   "uplift",
+   0
+  ],
+  [
+   "cut",
+   0,
+   "drain",
+   0
+  ],
+  [
+   "drain",
+   0,
+   "landscape",
+   0
+  ],
+  [
+   "uplift",
+   0,
+   "landscape",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "landscape",
+   2
+  ],
+  [
+   "landscape",
    0,
    "trough",
+   0
+  ],
+  [
+   "crests",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "scree",
+   0,
+   "detail",
    0
   ],
   [
@@ -117,31 +733,149 @@
    1
   ],
   [
-   "trough",
+   "detail",
+   0,
+   "river",
+   0
+  ],
+  [
+   "course",
+   1,
+   "river",
+   1
+  ],
+  [
+   "river",
    0,
    "colour",
    0
   ],
   [
-   "erosion",
+   "landscape",
    1,
    "colour",
    1
   ],
   [
-   "erosion",
-   3,
+   "scree",
+   1,
    "colour",
    2
+  ],
+  [
+   "trough",
+   0,
+   "crests",
+   0
+  ],
+  [
+   "river",
+   0,
+   "plants",
+   0
+  ],
+  [
+   "colour",
+   1,
+   "plants",
+   1
+  ],
+  [
+   "colour",
+   2,
+   "plants",
+   2
+  ],
+  [
+   "colour",
+   3,
+   "plants",
+   6
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "remap", "param": "high", "label": "Peak height", "min": 1000, "max": 2800, "unit": "Metres", "help": "Height of the highest peaks."},
-  {"node": "trough", "param": "width", "label": "Trough width", "min": 150, "max": 500, "unit": "Metres", "help": "Width of the flat valley floor the glacier left.", "section": "Shape"},
-  {"node": "colour", "param": "snow_line", "label": "Snow line", "min": 600, "max": 3000, "unit": "Metres", "help": "Snow lies above this height."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 50000, "max": 500000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "ridges", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Glacial Trough: U-shaped valleys", "steps": [
-  {"kind": "predict", "prompt": "A glacier fills its whole valley and grinds the floor and sides together; a river only cuts at the bottom. What will happen if the valley loses its flat floor (Valley 0 on Rivers)?", "options": ["The U-shaped trough narrows into a V-shaped river cut", "The valley fills with ice", "The peaks get taller"], "answer": 0, "explain": "Ice carves a U shape with steep sides and a broad flat floor; rivers carve a V. A U-shaped valley shows that ice once filled it.", "set": ["trough", "valley", 0.0]},
-  {"kind": "modify", "prompt": "In the last ice age the snow line was far lower and glaciers filled these valleys. Lower the Snow line to 900 m or less.", "hints": ["Snow line is on the Surface Colour node."], "check": ["colour", "snow_line", null, 900], "solution": 800}]}}
+  {
+   "node": "remap",
+   "param": "high",
+   "label": "Peak height",
+   "min": 1000,
+   "max": 2800,
+   "unit": "Metres",
+   "help": "Height of the highest peaks."
+  },
+  {
+   "node": "trough",
+   "param": "width",
+   "label": "Trough width",
+   "min": 400,
+   "max": 2000,
+   "unit": "Metres",
+   "help": "Width of the trough the glacier carved, from wall to wall.",
+   "section": "Shape"
+  },
+  {
+   "node": "colour",
+   "param": "snow_line",
+   "label": "Snow line",
+   "min": 600,
+   "max": 3000,
+   "unit": "Metres",
+   "help": "Snow lies above this height."
+  },
+  {
+   "node": "landscape",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 100000,
+   "max": 1500000,
+   "unit": "Years",
+   "help": "How long rivers cut the valleys before the ice came."
+  },
+  {
+   "node": "ridges",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Glacial Trough: U-shaped valleys",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "A glacier fills its whole valley and grinds the floor and sides together; a river only cuts at the bottom. What will happen if you bypass Glacial Carve, the ice?",
+    "options": [
+     "The U-shaped trough narrows into the V-shaped river valley it started as",
+     "The valley fills with ice",
+     "The peaks get taller"
+    ],
+    "answer": 0,
+    "explain": "Ice carves a U shape with steep sides and a broad flat floor; rivers carve a V. A U-shaped valley shows that ice once filled it. Lauterbrunnen in Switzerland is a famous one.",
+    "bypass": "trough"
+   },
+   {
+    "kind": "modify",
+    "prompt": "In the last ice age the snow line was far lower and glaciers filled these valleys. Lower the Snow line to 900 m or less.",
+    "hints": [
+     "Snow line is on the last node, the one that paints rock, grass and snow."
+    ],
+    "check": [
+     "colour",
+     "snow_line",
+     null,
+     900
+    ],
+    "solution": 800
+   }
+  ]
+ },
+ "sun": {
+  "altitude": 40,
+  "haze": 1.0,
+  "bearing": 298,
+  "visibility": 90000
+ }
+}

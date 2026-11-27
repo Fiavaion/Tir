@@ -12,6 +12,14 @@ The tips use node and parameter names as they appear in the graph. Select a node
 
 Recipes come with lessons. The level (starter, explorer or builder) is a guide to how many ideas are in the graph.
 
+### Start from Shapes (`start-shapes`, starter)
+
+![Start from Shapes](../../scenes/thumbs/recipe-start-shapes.jpg)
+
+A flat plain with one sphere on it, already eroded, with rivers and colour. Move it, resize it or add more shapes and watch the erosion work on them.
+
+**Try this:** Switch to Advanced, select `shapes` and click the plain to drop a cone or a ring beside the sphere. Bypass `erosion` and the hill is a smooth dome again.
+
 ### Rolling Hills (`rolling-hills`, starter)
 
 ![Rolling Hills](../../scenes/thumbs/recipe-rolling-hills.jpg)
@@ -59,14 +67,6 @@ A tilted plain carved by long rain, with a river and lakes in the valley floor.
 A scatter of green islands with beaches in a shallow sea.
 
 **Try this:** Bypass `remap` to see how it lifts the peaks and sinks the lowlands. Then move the `sea` level.
-
-### Sand Sea (`sand-sea`, starter)
-
-![Sand Sea](../../scenes/thumbs/recipe-sand-sea.jpg)
-
-Big dunes with smaller dunes riding on them, all lined up with the wind.
-
-**Try this:** Make the big dunes 200 m tall. Then bypass the small `dunes` node to see what the little ones add.
 
 ### Highland Moor (`highland-moor`, starter)
 
@@ -132,9 +132,9 @@ Dolomite-style massifs: sheer pale limestone walls and towers rising from green 
 
 ![Icecap Nunataks](../../scenes/thumbs/icecap-nunataks.jpg)
 
-An ice cap with black rock peaks poking through: smooth snow over everything but the steep summits and ridges.
+A snowbound range like the Southern Alps of New Zealand: sharp ridges and horn peaks with dark rock buttresses breaking through thick snow, broad snowfields high in the basins feeding crevassed glacier tongues down the valleys, lit by a low evening sun.
 
-**Notice / try this:** Move the `surface_colour` snow line from 500 m to 1400 m and watch the dark peaks appear through the ice.
+**Notice / try this:** Raise the `ice_cap` Ice edge height from 2000 m to 2800 m and watch the glaciers melt back up the valleys to uncover the troughs under them.
 
 #### Mountain Lakes (`mountain-lakes`)
 
@@ -190,9 +190,9 @@ A broad, gently sloping shield volcano meeting the sea, its flanks scored by dee
 
 ![Crater Field](../../scenes/thumbs/crater-field.jpg)
 
-An airless cratered plain like the Moon: overlapping impact craters of many sizes with raised rims and ejecta, grey dust, no water and no vegetation.
+An airless cratered plain like the Moon: craters of every size from a few tens of metres to kilometres, many small and few big, young ones overprinting old ones softened by billions of years of creeping dust, with no water and no vegetation.
 
-**Notice / try this:** Count the `crater` nodes. Each has its own size, depth and place. Add another and wire it into the chain of `blend` nodes.
+**Notice / try this:** On the `crater_field` node, raise Size falloff from 2 to 3: the big craters thin out and the small ones take over. Then lower Surface age to 100 million years and every crater turns crisp.
 
 #### Meteor Crater (`meteor-crater`)
 
@@ -203,30 +203,6 @@ A single fresh impact crater in a flat desert: a deep bowl with a raised, broken
 **Notice / try this:** Look at the erosion `age`: only 20 000 years, so the rim is still sharp. Raise it and watch the rim soften.
 
 ### Desert
-
-#### Erg Sand Sea (`erg-sand-sea`)
-
-![Erg Sand Sea](../../scenes/thumbs/erg-sand-sea.jpg)
-
-A vast sand sea: big transverse dunes over a kilometre apart with small crescent dunes climbing their backs, on a gently undulating sand sheet. No rock, no water.
-
-**Notice / try this:** Switch the big `dunes` form from transverse to linear, then back. The wind stays the same, but the shape of the dunes changes.
-
-#### Seif Corridors (`seif-corridors`)
-
-![Seif Corridors](../../scenes/thumbs/seif-corridors.jpg)
-
-Long linear seif dunes running with the wind, kilometres long with sharp crests, separated by flat gravel corridors; small barchans drift along the corridors.
-
-**Notice / try this:** Turn the sun low (View ▸ Sun height, 16 to 24 degrees) and across the wind. The long ridges stand out.
-
-#### Star Dune Field (`star-dune-field`)
-
-![Star Dune Field](../../scenes/thumbs/star-dune-field.jpg)
-
-A field of huge star dunes: pyramid-shaped sand mountains with three or more sharp arms, where the wind comes from several directions; small dunes in between.
-
-**Notice / try this:** Change the `thermal_erode` age from 8 to 60. The sharp arms slump. Star dunes need little settling.
 
 #### Monument Buttes (`monument-buttes`)
 
@@ -293,14 +269,6 @@ A wide tidal estuary: a broad river widening into the sea between flat salt mars
 A coral atoll: a thin ring of low sandy land around a shallow turquoise lagoon, open ocean outside.
 
 **Notice / try this:** Change the `crater` radius. The ring of land is a crater rim standing just above the sea.
-
-#### Coastal Dunes (`coastal-dunes`)
-
-![Coastal Dunes](../../scenes/thumbs/coastal-dunes.jpg)
-
-A sandy coast: a wide beach, a belt of grassy foredunes and taller blown dunes behind it, flat marshy pasture inland, the sea along one side.
-
-**Notice / try this:** Solo the `remap` node. It is the mask that decides where sand sits and where grass grows.
 
 #### River Gorge (`river-gorge`)
 

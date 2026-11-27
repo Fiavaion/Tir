@@ -1,4 +1,4 @@
-format = 1
+format = 2
 name = "River Gorge"
 units = "m"
 preview_res = 1024
@@ -19,6 +19,8 @@ landscape_size = 2017
 yaw = 60.0
 pitch = 24.0
 distance = 0.7
-sun_altitude = 28.0
-sun_azimuth = 290.0
+sun_altitude = 20.0
+sun_bearing = 330.0
 haze = 1.0
+valley_fog = 30.0
+visibility = 90000.0

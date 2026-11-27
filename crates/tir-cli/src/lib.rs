@@ -7,10 +7,14 @@ use std::time::Instant;
 use tir_core::{CancelToken, CookTarget, Engine, NodeId, ParamValue, Value};
 use tir_project::Project;
 
+pub mod ai;
+pub mod ai_bench;
+pub mod foliage;
 pub mod layers;
 pub mod materials;
 pub mod memory;
 pub mod snapshot;
+pub mod thumbs;
 pub mod ue_scale;
 pub mod ue_splines;
 pub mod water;
@@ -32,6 +36,10 @@ pub struct BuildReport {
     pub height_path: PathBuf,
     pub sidecar_path: PathBuf,
     pub colour_path: Option<PathBuf>,
+    /// The forest maps written beside the heightmap (`forest-conifer.png`,
+    /// `forest-broadleaf.png`) when the graph plants Surface Colour's woods, each only where
+    /// that kind of tree grows somewhere.
+    pub forest_maps: Vec<PathBuf>,
     pub cheat_sheet_path: PathBuf,
     pub python_path: PathBuf,
     /// Paint layers written as `<name>.layer-<layer>.png` (empty when not asked for).
@@ -51,12 +59,27 @@ pub const PLAN_LOCKED: &str = "The plan changes something locked, so nothing was
 
 /// Apply an assistant plan to `p`, each action its own undo step, after the same lock check
 /// the app's Assistant panel makes: a plan that changes anything locked is applied not at all.
+/// Every action is first checked against the node schemas in turn
+/// ([`tir_core::Action::validated`], numbers brought into range) on a copy of the graph, so a
+/// plan with a setting a node lacks, a value of the wrong kind or a wire to a pin that is not
+/// there is likewise applied not at all.
 pub fn apply_assistant_plan(p: &mut Project, actions: Vec<tir_core::Action>) -> Result<()> {
     if tir_core::plan_edits_locked(&p.graph, &actions) {
         bail!(PLAN_LOCKED);
     }
-    for a in actions {
-        p.history.apply(&mut p.graph, a)?;
+    let reg = tir_nodes::registry();
+    let mut scratch = p.graph.clone();
+    let mut checked = Vec::with_capacity(actions.len());
+    for a in &actions {
+        let a = a
+            .validated(&scratch, &reg)
+            .map_err(|e| anyhow::anyhow!("the plan does not fit the node library: {e}"))?;
+        a.apply(&mut scratch)?;
+        checked.push(a);
+    }
+    for a in checked {
+        p.history
+            .apply_in(&mut p.graph, &mut p.promoted, &mut p.materials, a, "")?;
     }
     Ok(())
 }
@@ -71,6 +94,14 @@ pub fn make_engine(cpu: bool) -> Engine {
             .map(|g| Arc::new(g) as Arc<dyn tir_core::node::Backend>)
     };
     Engine::new(reg).with_backend(backend)
+}
+
+/// Give `engine` the frozen nodes' results `project` saved, so they come out as they were
+/// frozen (see [`Engine::restore_frozen`]). Call it once, before the first cook. Returns why
+/// any saved result could not be used (those nodes cook again).
+pub fn hold_frozen<'a>(project: &'a Project, engine: &Engine) -> &'a [String] {
+    engine.restore_frozen(&project.graph, &project.frozen);
+    &project.frozen_warnings
 }
 
 /// Parse `node.param=value`, e.g. `3.height=1200` or `3.mode=max`.
@@ -90,6 +121,57 @@ pub fn parse_override(s: &str) -> Result<(NodeId, String, ParamValue)> {
         ParamValue::Enum(rhs.trim().to_string())
     };
     Ok((NodeId(id), param.trim().to_string(), v))
+}
+
+/// Put `--set` values into `graph`. A node that is not there, a setting the node does not have
+/// and a value of the wrong kind are errors: a mistyped name used to be stored and ignored, so
+/// the build ran and wrote the unchanged terrain.
+pub fn apply_overrides(
+    graph: &mut tir_core::Graph,
+    registry: &tir_core::Registry,
+    sets: &[(NodeId, String, ParamValue)],
+) -> Result<()> {
+    use tir_core::ParamKind as K;
+    for (id, param, v) in sets {
+        let node = graph
+            .node_mut(*id)
+            .with_context(|| format!("--set: there is no node {}", id.0))?;
+        let schema = registry
+            .schema(&node.type_id)
+            .with_context(|| format!("--set: node {} is of an unknown kind", id.0))?;
+        let what = format!("node {} ({})", id.0, schema.label);
+        let Some(ps) = schema.param_schema(param) else {
+            let names: Vec<&str> = schema.params.iter().map(|p| p.name.as_str()).collect();
+            bail!(
+                "--set: {what} has no setting `{param}`. It has: {}",
+                names.join(", ")
+            );
+        };
+        let v = match (&ps.kind, v) {
+            (K::Float { .. } | K::Int { .. } | K::Seed { .. }, ParamValue::Float(_)) => v.clone(),
+            (K::Bool { .. }, ParamValue::Bool(_)) => v.clone(),
+            (K::Enum { options, .. }, ParamValue::Enum(s)) if options.contains(s) => v.clone(),
+            (K::Enum { options, .. }, _) => bail!(
+                "--set: `{param}` of {what} takes one of: {}",
+                options.join(", ")
+            ),
+            // Text and file names: whatever was typed, as text.
+            (K::Text { .. } | K::File { .. }, ParamValue::Enum(s)) => ParamValue::Text(s.clone()),
+            (K::Text { .. } | K::File { .. }, ParamValue::Float(f)) => {
+                ParamValue::Text(f.to_string())
+            }
+            (K::Text { .. } | K::File { .. }, ParamValue::Bool(b)) => {
+                ParamValue::Text(b.to_string())
+            }
+            (K::Float { .. } | K::Int { .. } | K::Seed { .. }, _) => {
+                bail!("--set: `{param}` of {what} takes a number")
+            }
+            (K::Bool { .. }, _) => bail!("--set: `{param}` of {what} takes true or false"),
+            _ => bail!("--set: `{param}` of {what} cannot be set from the command line"),
+        };
+        node.params.insert(param.clone(), v);
+    }
+    Ok(())
 }
 
 /// The node whose first output is the colour preview: the last one in the graph.
@@ -168,6 +250,18 @@ pub fn check_build_memory(
     })
 }
 
+/// The material a build sends: the project's own, else Tír's starter Grass, Rock and Snow
+/// (their textures are built into the app, so nothing is written into the project). A project
+/// whose `materials.toml` could not be read keeps no material: the error is shown, and the
+/// surface colours paint plain layers, as before.
+pub fn effective_materials(project: &Project) -> Option<tir_core::Materials> {
+    match (&project.materials, &project.materials_error) {
+        (Some(m), _) => Some(m.clone()),
+        (None, None) => Some(tir_core::Materials::starter()),
+        (None, Some(_)) => None,
+    }
+}
+
 pub fn build(
     project: &Project,
     engine: &Engine,
@@ -176,13 +270,7 @@ pub fn build(
 ) -> Result<BuildReport> {
     let t0 = Instant::now();
     let mut graph = project.graph.clone();
-    for (id, param, v) in &opts.overrides {
-        graph
-            .node_mut(*id)
-            .with_context(|| format!("override: node {} not found", id.0))?
-            .params
-            .insert(param.clone(), v.clone());
-    }
+    apply_overrides(&mut graph, &engine.registry, &opts.overrides)?;
     anyhow::ensure!(
         (16..=16384).contains(&opts.res),
         "--res must be between 16 and 16384"
@@ -199,8 +287,9 @@ pub fn build(
     let target = CookTarget::square(opts.res, project.meta.extent);
     // One cook for the height, the paint-layer sources and the colour preview: at full size
     // the cache holds only a few fields, and separate cooks would run the erosion again.
+    let material = effective_materials(project);
     let (out_node, colour_node, nodes) =
-        build_request(&graph, engine, opts.layers, project.materials.as_ref())?;
+        build_request(&graph, engine, opts.layers, material.as_ref())?;
     let dir = project.dir.as_deref();
     let (mut cooked, stats) = match colour_node {
         Some(cn) => {
@@ -217,10 +306,11 @@ pub fn build(
         }
         None => engine.cook_nodes(&graph, &nodes, &target, cancel, dir)?,
     };
-    let colour = colour_node.and_then(|cn| match cooked.remove(&cn)?.first() {
+    let colour_out = colour_node.and_then(|cn| cooked.remove(&cn));
+    let colour = match colour_out.as_deref().and_then(|v| v.first()) {
         Some(Value::Colour(c)) => Some(c.clone()),
         _ => None,
-    });
+    };
     let height = cooked
         .get(&out_node)
         .and_then(|v| v.first())
@@ -229,6 +319,15 @@ pub fn build(
         .clone();
     let height = &*height;
     std::fs::create_dir_all(&opts.out)?;
+    // Forest maps beside the heightmap when the graph plants the colour's woods: its Conifers
+    // and Broadleaves outputs, cooked at the height's size with it (a kind that grows nowhere
+    // gets no map).
+    let planted = colour_node.is_some_and(|cn| foliage::plants_woods(&graph, cn));
+    let woods_map = |pin: usize| {
+        let f = colour_out.as_ref()?.get(pin)?.field()?;
+        (planted && f.data.iter().any(|v| *v > 0.0)).then_some(&**f)
+    };
+    let forest_maps = foliage::write_forest_maps(woods_map(1), woods_map(2), &opts.out)?;
     let base = opts
         .name
         .clone()
@@ -261,7 +360,7 @@ pub fn build(
     imp.paths = paths;
     if opts.layers {
         // A material's layers replace the surface model's; its extra masks still go.
-        let images = match &project.materials {
+        let images = match &material {
             Some(m) => {
                 let surface = layers::surface_layers(&graph, engine, &cooked, colour_node, height)?;
                 let w = materials::weights(m, &surface, &cooked, height.data.len());
@@ -300,10 +399,13 @@ pub fn build(
         tir_io::export_colour_png8(&c, &p)?;
         colour_path = Some(p);
     }
+    // Compromises nodes made while cooking (a simulation that hit its step cap).
+    warnings.extend(cancel.warnings());
     Ok(BuildReport {
         height_path,
         sidecar_path,
         colour_path,
+        forest_maps,
         cheat_sheet_path,
         python_path,
         layers: imp.layers.iter().map(|l| l.name.clone()).collect(),
@@ -331,6 +433,26 @@ pub struct PushReport {
     pub splines: Vec<String>,
     /// What was left out of the push (see [`BuildReport::warnings`]).
     pub warnings: Vec<String>,
+    /// Foliage layers sent with the push (the graph's Foliage Scatter), and their instance count.
+    pub foliage_layers: Vec<String>,
+    pub foliage_instances: usize,
+}
+
+/// A node's params as its cook reads them: migrated from an older version, missing ones filled
+/// with their defaults, each clamped. Saved params are only what was there when the project was
+/// saved, so reading them raw misses every setting added since (a path's `falloff_m`, say) and
+/// every migration. A node type the library does not know keeps its saved params.
+pub fn node_params(reg: &tir_core::Registry, n: &tir_core::Node) -> tir_core::Params {
+    match reg.schema(&n.type_id) {
+        Some(s) => s.normalise_params(&n.params),
+        None => n.params.clone(),
+    }
+}
+
+/// The node library, made once, for [`node_params`] where no registry is at hand.
+pub fn library() -> &'static tir_core::Registry {
+    static REG: std::sync::OnceLock<tir_core::Registry> = std::sync::OnceLock::new();
+    REG.get_or_init(tir_nodes::registry)
 }
 
 /// The `send_to_unreal` node's settings, if the graph has one: (layer, resolution).
@@ -339,22 +461,40 @@ pub fn unreal_node_settings(project: &Project) -> Option<(String, u32)> {
         if n.type_id != "send_to_unreal" {
             return None;
         }
-        let layer = match n.params.get("layer") {
+        let p = node_params(library(), n);
+        let layer = match p.get("layer") {
             Some(ParamValue::Text(s)) if !s.is_empty() => s.clone(),
             _ => "Tir".to_string(),
         };
-        let res = match n.params.get("resolution") {
-            Some(ParamValue::Int(r)) => *r as u32,
-            Some(ParamValue::Float(r)) => *r as u32,
-            _ => 1009,
-        };
+        let res = tir_nodes::output::landscape_size(p.get("resolution"));
         Some((layer, res))
     })
 }
 
+/// Whether a push sends the graph's foliage: the Send to Unreal node's "Send foliage" (on by default,
+/// and on when the graph has no such node).
+pub fn send_foliage(project: &Project) -> bool {
+    project
+        .graph
+        .nodes
+        .values()
+        .find(|n| n.type_id == "send_to_unreal")
+        .and_then(|n| match node_params(library(), n).get("send_foliage") {
+            Some(ParamValue::Bool(b)) => Some(*b),
+            _ => None,
+        })
+        .unwrap_or(true)
+}
+
+/// Above this many foliage instances a push warns: Unreal's editor slows down well before PCG's limits.
+pub const FOLIAGE_WARN_INSTANCES: usize = 5_000_000;
+
 /// Build the terrain at `res` and hand it to a running Unreal editor through the file bridge
 /// (`tir_ue::bridge`). The UE side picks it up within a second when `tir_bridge.py` is
-/// running there. With `paint_layers`, the material layers (weightmaps) go too.
+/// running there. With `paint_layers`, the material layers (weightmaps) go too. `landscape`
+/// names the Landscape actor to write to; `None` leaves the choice to the editor (one landscape:
+/// that one; several: the first, with a warning).
+#[allow(clippy::too_many_arguments)]
 pub fn push(
     project: &Project,
     engine: &Engine,
@@ -362,6 +502,8 @@ pub fn push(
     layer: &str,
     fit: bool,
     paint_layers: bool,
+    landscape: Option<&str>,
+    foliage: bool,
     cancel: &CancelToken,
 ) -> Result<PushReport> {
     let t0 = Instant::now();
@@ -385,16 +527,49 @@ pub fn push(
         },
         cancel,
     )?;
-    tir_ue::write_bridge_scripts(&dir)?;
-    let rel = |p: &Path| {
-        p.strip_prefix(&dir)
-            .unwrap_or(p)
-            .to_string_lossy()
-            .into_owned()
+    let mut warnings = rep.warnings;
+    // Foliage goes too when the graph has a Foliage Scatter: the bundle of `tir foliage`,
+    // cooked at the push's size so its instances sit on the pushed height field.
+    let foliage = match foliage::find_scatter(&project.graph, None) {
+        _ if !foliage => None,
+        Err(_) if !has_scatter(project) => None,
+        Err(e) => {
+            warnings.push(format!("foliage left out: {e}"));
+            None
+        }
+        Ok(id) => match foliage::export_foliage(
+            &project.graph,
+            engine,
+            project.meta.extent,
+            project.dir.as_deref(),
+            &foliage::FoliageOptions {
+                res,
+                density_res: None,
+                out: out.join("foliage"),
+                scatter: Some(id),
+                ue_scale: project.meta.ue.scale,
+                edit_layer: project.meta.ue.edit_layer.clone(),
+            },
+            cancel,
+        ) {
+            Ok(f) => {
+                if f.instance_count > FOLIAGE_WARN_INSTANCES {
+                    warnings.push(foliage_count_warning(f.instance_count));
+                }
+                Some(f)
+            }
+            Err(e) => {
+                warnings.push(format!("foliage left out: {e:#}"));
+                None
+            }
+        },
     };
+    tir_ue::write_bridge_scripts(&dir)?;
+    let rel = |p: &Path| tir_ue::manifest_path(&dir, p);
     tir_ue::write_latest(
         &dir,
         &tir_ue::PushManifest {
+            version: tir_ue::PROTOCOL_VERSION,
             seq,
             dir: sub,
             png: rel(&rep.height_path),
@@ -407,6 +582,11 @@ pub fn push(
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
             paint_layers: rep.layers.clone(),
+            landscape: landscape
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(String::from),
+            foliage: foliage.as_ref().map(|f| rel(&f.manifest_path)),
         },
     )?;
     tir_ue::prune_pushes(&dir, 3);
@@ -418,8 +598,31 @@ pub fn push(
         res,
         layers: rep.layers,
         splines: rep.splines,
-        warnings: rep.warnings,
+        warnings,
+        foliage_layers: foliage
+            .as_ref()
+            .map(|f| f.layers.clone())
+            .unwrap_or_default(),
+        foliage_instances: foliage.as_ref().map_or(0, |f| f.instance_count),
     })
+}
+
+/// The warning for a push with more than [`FOLIAGE_WARN_INSTANCES`] foliage instances.
+pub fn foliage_count_warning(count: usize) -> String {
+    format!(
+        "{count} foliage instances were sent; above {FOLIAGE_WARN_INSTANCES} Unreal's editor gets slow. \
+         Raise the Foliage Scatter's spacing, lower its Most instances, or untick Send foliage \
+         (tir push --no-foliage) to send the ground only"
+    )
+}
+
+/// True when the graph has any Foliage Scatter node.
+fn has_scatter(project: &Project) -> bool {
+    project
+        .graph
+        .nodes
+        .values()
+        .any(|n| n.type_id == tir_nodes::foliage::FOLIAGE_SCATTER)
 }
 
 /// A file-name stem from a project name: lower-case letters, digits and `-`, never a Windows
@@ -493,8 +696,14 @@ pub fn lesson_steps_show(
             .insert(sol.param.clone(), sol.value.clone());
         Ok(bits(g, sol.node)? != bits(&after, sol.node)?)
     };
+    // A lesson's own changes pass the same checks as any edit, so a step that names a setting
+    // or pin the node does not have is a lesson error here, not a silent no-op.
+    let reg = tir_nodes::registry();
     for (i, s) in lesson.steps.iter().enumerate() {
         if let Some(a) = &s.action {
+            let a = a
+                .validated(&g, &reg)
+                .map_err(|e| anyhow::anyhow!("step {}: {e}", i + 1))?;
             a.apply(&mut g)?;
             done = Some(i + 1);
         }

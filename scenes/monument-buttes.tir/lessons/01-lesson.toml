@@ -2,35 +2,35 @@ title = "Monument Buttes: mesa, butte, spire"
 
 [[steps]]
 kind = "predict"
-prompt = "Each butte is what is left of an old plateau, kept flat by a hard caprock while its cliffs retreat. What will happen if the cliffs retreat further (Min 520 m on Height Select)?"
+prompt = "Each butte is what is left of an old plateau, kept flat by a hard caprock while its cliffs retreat. What will happen if the cliffs retreat further (From 760 on Height Select)?"
 options = [
     "The buttes get taller",
     "The plain rises",
     "The buttes shrink to narrow towers and some disappear",
 ]
 answer = 2
-explain = "As its cliffs retreat, a wide mesa narrows to a butte, then a spire, then nothing. Monument Valley shows every stage."
+explain = "As its cliffs retreat, a wide mesa narrows to a butte, then a spire, then nothing. Real desert valleys show every stage side by side."
 
 [steps.action]
 op = "set_param"
-node = 3
+node = 9
 name = "min"
-old = 430
-new = 520.0
+old = 700
+new = 760.0
 
 [[steps]]
 kind = "modify"
-prompt = "Thicker rock layers give fewer, taller cliff bands. Set Rock layer thickness to 40 m or more."
+prompt = "Hard sandstone stands in sheer walls; softer rock slumps back. Make the cliffs gentler: set the Steepest face on the Plateau node to 65° or less."
 hints = [
-    "Rock layer thickness is the Thickness on the Strata node.",
+    "Steepest face is on the Plateau node named butte.",
 ]
 
 [steps.check]
-node = 7
-param = "thickness"
-min = 40.0
+node = 10
+param = "max_face"
+max = 65.0
 
 [steps.solution]
-node = 7
-param = "thickness"
-value = 45.0
+node = 10
+param = "max_face"
+value = 62.0

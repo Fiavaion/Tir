@@ -3,6 +3,8 @@
 //! another group). Each cooks, does what it says, and CPU and GPU agree within the erosion
 //! parity tolerance (mean height difference under 1% of the relief), never bytes.
 
+mod common;
+
 use tir_core::groups;
 use tir_core::{
     CancelToken, CookTarget, Engine, Extent, Field, Graph, GroupId, NodeId, ParamValue, PinRef,
@@ -31,12 +33,12 @@ fn cook(engine: &Engine, g: &Graph, n: NodeId, t: &CookTarget) -> Field {
 /// CPU and GPU results agree within the erosion parity tolerance. Without a GPU there is
 /// nothing to compare (the GPU engine would fall back to the CPU), so that part is skipped.
 fn backends_agree(g: &Graph, out: NodeId, t: &CookTarget) {
-    if tir_hal::GpuBackend::new().is_err() {
+    if !common::has_gpu() {
         eprintln!("no wgpu adapter: skipping the CPU/GPU parity check");
         return;
     }
-    let cpu = cook(&tir_cli::make_engine(true), g, out, t);
-    let gpu = cook(&tir_cli::make_engine(false), g, out, t);
+    let cpu = cook(&common::engine(true), g, out, t);
+    let gpu = cook(&common::engine(false), g, out, t);
     let (lo, hi) = cpu.min_max();
     let mean = cpu
         .data
@@ -62,7 +64,7 @@ fn mountains_only_above_the_lake() {
     g.connect(pin(mountain, 0), pin(erosion, 0)).unwrap();
     g.output = Some(erosion);
     let t = CookTarget::square(129, Extent::square(8000.0));
-    let cpu = tir_cli::make_engine(true);
+    let cpu = common::engine(true);
     let land = cook(&cpu, &g, mountain, &t);
     // The lake fills the plain and the foot of the mountain.
     let (lo, hi) = land.min_max();
@@ -132,8 +134,12 @@ fn dunes_cut_out_of_mesas() {
     );
     let dunes = add(&mut g, "dunes", &[], x(4));
     let dunes_on_land = add(&mut g, "blend", &[], x(5));
+    // The noise is a height in metres: Normalize's Mask output scales it to 0..1 for the
+    // plateau's mask.
+    let rock_mask = add(&mut g, "normalize", &[], x(1));
+    g.connect(pin(rock, 0), pin(rock_mask, 0)).unwrap();
+    g.connect(pin(rock_mask, 1), pin(plateau, 0)).unwrap();
     for (from, to) in [
-        (rock, pin(plateau, 0)),
         (plain, pin(mesas_on_land, 0)),
         (plateau, pin(mesas_on_land, 1)),
         (mesas_on_land, pin(dunes_on_land, 0)),
@@ -146,7 +152,7 @@ fn dunes_cut_out_of_mesas() {
         &g,
         &tir_nodes::registry(),
         "Mesas",
-        &[rock, plateau, mesas_on_land],
+        &[rock, rock_mask, plateau, mesas_on_land],
     )
     .unwrap()
     .apply(&mut g)
@@ -160,7 +166,7 @@ fn dunes_cut_out_of_mesas() {
     assert_eq!(g.groups[&dunes_group].entry, Some(pin(dunes_on_land, 0)));
 
     let t = CookTarget::square(129, Extent::square(6000.0));
-    let cpu = tir_cli::make_engine(true);
+    let cpu = common::engine(true);
     let mesa_land = cook(&cpu, &g, mesas_on_land, &t);
     let with_dunes = cook(&cpu, &g, dunes_on_land, &t);
 
@@ -246,7 +252,7 @@ fn a_direction_input_is_never_where_the_land_enters_a_group() {
         .unwrap();
     let out = g.result_node().unwrap();
     assert_eq!(g.nodes[&out].type_id, "layer_with_mask");
-    cook(&tir_cli::make_engine(true), &g, out, &t);
+    cook(&common::engine(true), &g, out, &t);
 
     // An entry set to a Direction input is refused, plainly, by both menu commands.
     let mut bad = g.groups[&grp.id].clone();

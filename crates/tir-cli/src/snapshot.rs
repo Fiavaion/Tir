@@ -17,7 +17,7 @@ pub struct SnapshotOptions {
     pub pitch: Option<f32>,
     pub distance: Option<f32>,
     pub sun_alt: Option<f32>,
-    pub sun_az: Option<f32>,
+    pub sun_bearing: Option<f32>,
     pub haze: Option<f32>,
     pub water: Option<f32>,
     pub no_colour: bool,
@@ -28,6 +28,11 @@ pub struct SnapshotOptions {
     /// Show this node's first output as a mask on the terrain, in grey (the viewport's Mask
     /// view, as when the node is selected).
     pub mask: Option<tir_core::NodeId>,
+    /// Orbit this point (metres east and south of the map's north-west corner, on the ground)
+    /// instead of the map's centre: with a short distance, a close look at one place.
+    pub at: Option<[f32; 2]>,
+    /// Draw as Play mode does at ground level: fine detail and sharper shadows near the eye.
+    pub ground_level: bool,
 }
 
 impl SnapshotOptions {
@@ -40,6 +45,23 @@ impl SnapshotOptions {
             ..Default::default()
         }
     }
+}
+
+/// Apply a project's air and water (`[view]`) to the viewer's settings: haze, valley fog,
+/// an airless sky, and the water's colour, clarity and surf. What the project leaves out
+/// takes the viewer's default, so one project's water never carries over to the next.
+pub fn apply_air_and_water(view: &tir_project::ViewMeta, s: &mut tir_viewport::ViewSettings) {
+    let d = tir_viewport::ViewSettings::default();
+    s.set_haze(view.haze.unwrap_or(1.0));
+    s.valley_fog_m = view.valley_fog.unwrap_or(d.valley_fog_m).max(0.0);
+    s.visibility_m = view.visibility.filter(|v| *v > 0.0).or(d.visibility_m);
+    s.airless = view.airless.unwrap_or(d.airless);
+    s.dry = view.dry.unwrap_or(d.dry);
+    s.water = tir_viewport::WaterLook {
+        colour: view.water_colour.unwrap_or(d.water.colour),
+        clarity_m: view.water_clarity.unwrap_or(d.water.clarity_m),
+        surf: view.surf.unwrap_or(d.water.surf),
+    };
 }
 
 /// Render `graph` to RGBA8 (`width × height`). Needs an engine with a GPU backend.
@@ -55,8 +77,8 @@ pub fn render_rgba(
     let pitch = o.pitch.or(view.pitch).unwrap_or(30.0);
     let distance = o.distance.or(view.distance).unwrap_or(1.1);
     let sun_alt = o.sun_alt.or(view.sun_altitude).unwrap_or(30.0);
-    let sun_az = o.sun_az.or(view.sun_azimuth).unwrap_or(300.0);
-    let haze = o.haze.or(view.haze).unwrap_or(1.0);
+    let sun_bearing = o.sun_bearing.or(view.sun_bearing).unwrap_or(150.0);
+    let haze = o.haze.or(view.haze);
     let node = graph.result_node().context("no nodes")?;
     let target = CookTarget::square(o.res, meta.extent);
     let cancel = CancelToken::new();
@@ -162,13 +184,28 @@ pub fn render_rgba(
     cam.yaw = yaw.to_radians();
     cam.pitch = pitch.to_radians();
     cam.distance = size * distance;
+    if let Some([x, z]) = o.at {
+        let px = |v: f32, side: f32, n: u32| {
+            ((v / side * n as f32) as i64).clamp(0, n as i64 - 1) as u32
+        };
+        let [sx, sz] = meta.extent.size_m;
+        let ground = field.get(px(x, sx, field.w), px(z, sz, field.h));
+        cam.target = tir_viewport::glam::Vec3::new(x, ground, z);
+    }
     let mut settings = tir_viewport::ViewSettings {
         sun_altitude_deg: sun_alt,
-        sun_azimuth_deg: sun_az,
+        sun_bearing_deg: sun_bearing,
         textured: !o.no_textures,
+        ground_level: o.ground_level,
         ..Default::default()
     };
-    settings.fog *= haze;
+    apply_air_and_water(
+        &tir_project::ViewMeta {
+            haze,
+            ..view.clone()
+        },
+        &mut settings,
+    );
     if mask.is_some() {
         settings.overlay = tir_viewport::Overlay::Mask;
     }
@@ -180,6 +217,10 @@ pub fn render_rgba(
     }
     if let Some(w) = o.water {
         settings.water_level_m = w;
+    }
+    // What the cooks said (a frozen node cooked again at a size it was not saved at, say).
+    for w in cancel.warnings() {
+        eprintln!("warning: {w}");
     }
     r.render_to_image(device, queue, o.width, o.height, &cam, &settings)
 }

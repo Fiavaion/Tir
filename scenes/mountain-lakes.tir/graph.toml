@@ -1,5 +1,5 @@
-next_id = 9
-output = 6
+next_id = 18
+output = 14
 
 [[nodes]]
 id = 1
@@ -29,59 +29,160 @@ pos = [40.0, 540.0]
 [nodes.params]
 low = 200
 high = 1600
-curve = 1.0
+curve = 1.5
 
 [[nodes]]
 id = 4
-type = "erosion"
-pos = [300.0, 100.0]
+type = "uplift"
+pos = [360.0, 100.0]
 
 [nodes.params]
-age = 150000
-strength = 0.8
-smoothing = 0.2
-talus = 40
-deposition = 0.3
-detail = 0.8
+rate = 800
+hardness = 0.5
 
 [[nodes]]
 id = 5
-type = "fractal_noise"
-pos = [300.0, 320.0]
+type = "fill_sinks"
+pos = [360.0, 320.0]
 
 [nodes.params]
-height = 6
-octaves = 4
-scale = 180
-seed = 31
+max_depth = 9000
 
 [[nodes]]
 id = 6
+type = "landscape_erosion"
+pos = [360.0, 540.0]
+
+[nodes.params]
+age = 1000000
+strength = 1.0
+smoothing = 0.04
+talus = 38
+detail = 0.5
+edge = "fixed"
+
+[[nodes]]
+id = 7
+type = "fill_sinks"
+pos = [680.0, 100.0]
+
+[nodes.params]
+max_depth = 20
+
+[[nodes]]
+id = 8
+type = "glacial_carve"
+pos = [680.0, 320.0]
+
+[nodes.params]
+width = 1000
+depth = 250
+threshold = 350
+overdeepening = 0.8
+hanging = true
+seed = 4
+
+[[nodes]]
+id = 9
+type = "crest_sharpen"
+pos = [680.0, 540.0]
+
+[nodes.params]
+width = 150
+amount = 1.0
+
+[[nodes]]
+id = 10
+type = "thermal_erode"
+pos = [1000.0, 100.0]
+
+[nodes.params]
+angle = 42
+age = 200
+rate = 0.5
+
+[[nodes]]
+id = 11
+type = "fractal_noise"
+pos = [1000.0, 320.0]
+
+[nodes.params]
+height = 4
+octaves = 4
+scale = 120
+seed = 31
+
+[[nodes]]
+id = 12
 type = "blend"
-pos = [300.0, 540.0]
+pos = [1000.0, 540.0]
 
 [nodes.params]
 mode = "add"
 
 [[nodes]]
-id = 7
-type = "sea"
-pos = [560.0, 100.0]
+id = 13
+type = "remap"
+pos = [1320.0, 100.0]
 
 [nodes.params]
-level = 420
-shore = 6
+low = -200
+high = 1350
+curve = 1.0
 
 [[nodes]]
-id = 8
-type = "surface_colour"
-pos = [560.0, 320.0]
+id = 14
+type = "rivers"
+pos = [1320.0, 320.0]
 
 [nodes.params]
+min_area = 0.4
+start_width = 2
+mouth_width = 75
+depth = 2
+valley = 0.3
+fill = 0.85
+lake_depth = 80.0
+
+[[nodes]]
+id = 15
+type = "sea"
+pos = [1320.0, 540.0]
+
+[nodes.params]
+level = 400
+shore = 4
+hollows = true
+
+[[nodes]]
+id = 16
+type = "surface_colour"
+pos = [1640.0, 100.0]
+
+[nodes.params]
+midday_sun = "south"
 biome = "alpine"
-snow_line = 1300
-variation = 1.2
-sea_level = 420
+snow = true
+snow_line = 1080
+variation = 1.0
+tree_line = 700
+forest = 2.0
+plant_slope = 54
+conifer = 0.9
+rock_zone = 0.25
+
+[[nodes]]
+id = 17
+type = "foliage_scatter"
+pos = [1640.0, 320.0]
+
+[nodes.params]
+spacing_1 = 6.0
+clearance_1 = 3.0
+spacing_2 = 8.0
+clearance_2 = 4.0
+spacing_6 = 5.0
+max_instances = 400000
 
 [[wires]]
 [wires.from]
@@ -113,15 +214,15 @@ node = 4
 pin = 0
 [wires.to]
 node = 6
-pin = 0
+pin = 1
 
 [[wires]]
 [wires.from]
-node = 5
-pin = 0
+node = 4
+pin = 1
 [wires.to]
 node = 6
-pin = 1
+pin = 2
 
 [[wires]]
 [wires.from]
@@ -133,24 +234,144 @@ pin = 0
 
 [[wires]]
 [wires.from]
+node = 7
+pin = 0
+[wires.to]
+node = 8
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 9
+pin = 0
+[wires.to]
+node = 10
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 0
+[wires.to]
+node = 12
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 11
+pin = 0
+[wires.to]
+node = 12
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 14
+pin = 0
+[wires.to]
+node = 16
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 6
+pin = 1
+[wires.to]
+node = 16
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 10
+pin = 1
+[wires.to]
+node = 16
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 8
+pin = 0
+[wires.to]
+node = 9
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 3
+pin = 0
+[wires.to]
+node = 5
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 5
+pin = 0
+[wires.to]
 node = 6
 pin = 0
+
+[[wires]]
+[wires.from]
+node = 14
+pin = 0
 [wires.to]
-node = 8
+node = 15
 pin = 0
 
 [[wires]]
 [wires.from]
-node = 4
+node = 14
 pin = 1
 [wires.to]
-node = 8
+node = 15
 pin = 1
 
 [[wires]]
 [wires.from]
-node = 4
+node = 12
+pin = 0
+[wires.to]
+node = 13
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 13
+pin = 0
+[wires.to]
+node = 14
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 14
+pin = 0
+[wires.to]
+node = 17
+pin = 0
+
+[[wires]]
+[wires.from]
+node = 16
+pin = 1
+[wires.to]
+node = 17
+pin = 1
+
+[[wires]]
+[wires.from]
+node = 16
+pin = 2
+[wires.to]
+node = 17
+pin = 2
+
+[[wires]]
+[wires.from]
+node = 16
 pin = 3
 [wires.to]
-node = 8
-pin = 2
+node = 17
+pin = 6

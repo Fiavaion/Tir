@@ -7,12 +7,25 @@ description = "Compute hardware abstraction for Tír: wgpu backend now, Metal 4 
 
 [dependencies]
 tir-core.workspace = true
-wgpu.workspace = true
+# `std` makes wgpu's error scopes per thread, as `GpuBackend::scoped` needs: without it they
+# are one stack per device, and two threads using one device pop each other's scopes (wgpu
+# panics, the process aborts). The app got `std` through egui-wgpu; tests of this crate and
+# tir-nodes alone did not, and only ever worked because each test had a device of its own.
+wgpu = { workspace = true, features = ["std"] }
 pollster.workspace = true
 bytemuck.workspace = true
 anyhow.workspace = true
 tir-kernels.workspace = true
 
+# wgpu's object counters, for a test that counts the command encoders it keeps.
+[dev-dependencies]
+wgpu = { workspace = true, features = ["counters"] }
+
 # Windows: Direct3D 12 first, Vulkan as a fallback (the workspace default only names Metal).
 [target.'cfg(windows)'.dependencies]
 wgpu = { workspace = true, features = ["dx12", "vulkan"] }
+
+[features]
+# One GPU device per test binary and the test watchdog (`tir_hal::test_support`), for other
+# crates' tests: name it in their [dev-dependencies] only.
+test-support = []

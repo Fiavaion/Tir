@@ -1,4 +1,4 @@
-format = 1
+format = 2
 name = "Atoll Lagoon"
 units = "m"
 preview_res = 1024
@@ -19,6 +19,9 @@ landscape_size = 2017
 yaw = 30.0
 pitch = 30.0
 distance = 0.9
-sun_altitude = 45.0
-sun_azimuth = 300.0
+sun_altitude = 25.0
+sun_bearing = 0.0
 haze = 0.9
+water_colour = [0.02, 0.27, 0.45]
+water_clarity = 16.0
+surf = 0.45

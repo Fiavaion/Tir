@@ -11,7 +11,13 @@ spec = {
                                      #   "points": [[x, y, width, height], ...]}, ...] (metres)
   "wires": [["from", out_pin, "to", in_pin], ...],
   "camera": {"pitch": 24, "yaw": 40, "distance": 0.9},     # optional: saved as [view] (the app and snapshots use it)
-  "sun": {"altitude": 30, "azimuth": 300, "haze": 1.0},      # optional: likewise
+  "sun": {"altitude": 30, "bearing": 150, "haze": 1.0},      # optional: likewise (bearing clockwise from north,
+                                     #   the top of the map; older specs give "azimuth", 90 - bearing); also
+                                     #   "valley_fog": metres of low mist, "visibility": metres you can see through
+                                     #   the haze (land that far off fades into the sky; overrides haze's density),
+                                     #   "airless": true (a moon), "dry": true (a sand sea: no rills)
+  "water": {"colour": [0.1, 0.24, 0.27], "clarity": 4, "surf": 0.3},  # optional: deep water's
+                                     #   sRGB colour, metres the bottom stays visible, surf 0..1
   "promoted": [                                              # Simple-view sliders -> promoted.toml
     {"node": "cone", "param": "height", "label": "Volcano height", "min": 800, "max": 3000,
      "unit": "Metres", "help": "..."}, ...],                 # unit: Metres, Degrees or Years
@@ -30,8 +36,17 @@ Node names in promoted and lesson are the spec's names; they become node ids her
 With no output path the folder is scenes/<spec file stem>.tir next to the specs folder."""
 import json, os, sys
 
+
+def write(path, text, mode="w"):
+    """UTF-8 with LF line ends on every machine: Python's defaults on Windows are the ANSI
+    code page and CRLF, which Tír reads as broken text and git as a changed file."""
+    with open(path, mode, encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
 spec_path = sys.argv[1]
-spec = json.load(open(spec_path))
+with open(spec_path, encoding="utf-8") as f:
+    spec = json.load(f)
 slug = os.path.splitext(os.path.basename(spec_path))[0]
 out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(spec_path))), f"{slug}.tir")
@@ -43,8 +58,10 @@ ids, g = {}, []
 col = {}
 for i, (name, (ty, params)) in enumerate(spec["nodes"].items(), 1):
     ids[name] = i
-    # Lay nodes out in columns by creation order, three to a column.
-    x, y = 40 + 260 * ((i - 1) // 3), 100 + 220 * ((i - 1) % 3)
+    # Lay nodes out in columns by creation order, three to a column. A node is up to about 260
+    # wide: the 320 between columns (the app's Auto-arrange uses the same) leaves the wires
+    # visible; at 260 the nodes touched.
+    x, y = 40 + 320 * ((i - 1) // 3), 100 + 220 * ((i - 1) % 3)
     g.append(f'[[nodes]]\nid = {i}\ntype = "{ty}"\npos = [{x}.0, {y}.0]\n')
     if params:
         g.append("[nodes.params]")
@@ -64,11 +81,11 @@ for i, (name, (ty, params)) in enumerate(spec["nodes"].items(), 1):
 for a, ap, b, bp in spec["wires"]:
     g.append(f'[[wires]]\n[wires.from]\nnode = {ids[a]}\npin = {ap}\n[wires.to]\nnode = {ids[b]}\npin = {bp}\n')
 head = f'next_id = {len(ids) + 1}\noutput = {ids[spec["output"]]}\n\n'
-open(os.path.join(out, "graph.toml"), "w").write(head + "\n".join(g))
+write(os.path.join(out, "graph.toml"), head + "\n".join(g))
 ext = spec.get("extent", 6000)
 desc = json.dumps(spec.get("description", ""))
 name = json.dumps(spec.get("name", slug))
-open(os.path.join(out, "project.toml"), "w").write(f'''format = 1
+write(os.path.join(out, "project.toml"), f'''format = 2
 name = {name}
 units = "m"
 preview_res = 1024
@@ -85,13 +102,26 @@ size_m = [{ext}.0, {ext}.0]
 edit_layer = "Tir"
 landscape_size = 2017
 ''')
-cam, sun = spec.get("camera", {}), spec.get("sun", {})
+cam, sun, water = spec.get("camera", {}), spec.get("sun", {}), spec.get("water", {})
+# The sun's compass bearing (clockwise from north, the top of the map). Specs written before
+# 15 Nov 2026 give `azimuth` instead, an angle from east turning towards north: 90 - azimuth.
+bearing = sun.get("bearing")
+if bearing is None and sun.get("azimuth") is not None:
+    bearing = (90.0 - float(sun["azimuth"])) % 360.0
 view = {"yaw": cam.get("yaw"), "pitch": cam.get("pitch"), "distance": cam.get("distance"),
-        "sun_altitude": sun.get("altitude"), "sun_azimuth": sun.get("azimuth"), "haze": sun.get("haze")}
+        "sun_altitude": sun.get("altitude"), "sun_bearing": bearing, "haze": sun.get("haze"),
+        "valley_fog": sun.get("valley_fog"), "visibility": sun.get("visibility"),
+        "airless": sun.get("airless"), "dry": sun.get("dry"),
+        "water_colour": water.get("colour"), "water_clarity": water.get("clarity"),
+        "surf": water.get("surf")}
 view = {k: v for k, v in view.items() if v is not None}
+def view_value(v):
+    if isinstance(v, bool): return str(v).lower()
+    if isinstance(v, list): return "[" + ", ".join(repr(float(x)) for x in v) + "]"
+    return repr(float(v))
 if view:
-    with open(os.path.join(out, "project.toml"), "a") as f:
-        f.write("\n[view]\n" + "".join(f"{k} = {float(v)!r}\n" for k, v in view.items()))
+    write(os.path.join(out, "project.toml"),
+          "\n[view]\n" + "".join(f"{k} = {view_value(v)}\n" for k, v in view.items()), "a")
 
 
 def toml_value(v):
@@ -137,7 +167,7 @@ for p in sorted(spec.get("promoted", []), key=lambda p: p["label"] != "Pattern")
                    f"max = {toml_float(p['max'])}\nunit = {toml_value(p['unit'])}\n"
                    f"help = {toml_value(p['help'])}\n"
                    + section_line(p))
-open(os.path.join(out, "promoted.toml"), "w").write("\n".join(sliders) if sliders else "sliders = []\n")
+write(os.path.join(out, "promoted.toml"), "\n".join(sliders) if sliders else "sliders = []\n")
 
 lesson_path = os.path.join(out, "lessons", "01-lesson.toml")
 lesson = spec.get("lesson")
@@ -169,7 +199,7 @@ if lesson:
             if hi is not None: t.append(f"max = {toml_float(hi)}")
             t.append(f"\n[steps.solution]\nnode = {ids[node]}\nparam = {toml_value(param)}\n"
                      f"value = {toml_float(st['solution'])}\n")
-    open(lesson_path, "w").write("\n".join(t))
+    write(lesson_path, "\n".join(t))
 elif os.path.exists(lesson_path):
     os.remove(lesson_path)
 print(out)

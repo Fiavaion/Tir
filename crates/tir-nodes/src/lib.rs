@@ -4,10 +4,19 @@
 
 pub mod colour;
 pub mod combine;
+pub mod crags;
+pub mod craters;
 pub mod dem;
 pub mod direction;
+pub mod fans;
+pub mod fine_relief;
+pub mod foliage;
 pub mod geology;
+pub mod glacial;
 pub mod gpu;
+pub mod icecap;
+pub mod image_in;
+pub mod landforms;
 pub mod masks;
 pub mod modify;
 pub mod noise;
@@ -15,8 +24,14 @@ pub mod noise_nodes;
 pub mod output;
 pub mod paint;
 pub mod path;
+#[cfg(test)]
+mod relief_metrics;
+pub mod sculpt;
 pub mod shapes;
+pub mod shapes_node;
 pub mod simulate;
+pub mod solid;
+pub mod thaw_lakes;
 pub mod unreal;
 pub mod util;
 
@@ -27,6 +42,8 @@ use tir_core::Registry;
 pub fn registry() -> Registry {
     let mut r = Registry::new();
     shapes::register(&mut r);
+    shapes_node::register(&mut r);
+    craters::register(&mut r);
     noise_nodes::register(&mut r);
     combine::register(&mut r);
     modify::register(&mut r);
@@ -35,10 +52,28 @@ pub fn registry() -> Registry {
     dem::register(&mut r);
     masks::register(&mut r);
     paint::register(&mut r);
+    sculpt::register(&mut r);
     path::register(&mut r);
     colour::register(&mut r);
     simulate::register(&mut r);
     output::register(&mut r);
+    // Phase 1c-B structural nodes.
+    glacial::register(&mut r);
+    icecap::register(&mut r);
+    // Layered erosion (Phase 1c): Uplift, Landscape Erosion, Surface Erosion.
+    simulate::landscape::register(&mut r);
+    // Phase 5 foliage: Foliage Layer, Foliage Mix, Foliage Scatter.
+    foliage::register(&mut r);
+    // Landforms erosion does not make on its own: Tower Karst, Hoodoos.
+    landforms::register(&mut r);
+    // Rock detail on steep ground: gullies, ledges, crags and talus.
+    crags::register(&mut r);
+    // Lakes of a frozen plain: thermokarst basins, many ponds and few big lakes.
+    thaw_lakes::register(&mut r);
+    // Gravel fans at the foot of mountain fronts in dry basins.
+    fans::register(&mut r);
+    // Detail below the erosion solve's scale: hillside gullies and rubble.
+    fine_relief::register(&mut r);
     r
 }
 
@@ -50,6 +85,9 @@ pub fn shared_registry() -> Arc<Registry> {
 mod tests {
     use super::*;
     use tir_core::{CancelToken, CookCtx, DataKind, Extent, Field, Value};
+
+    /// Nodes that cook only from a file or an Unreal pull.
+    const FILE_NODES: [&str; 3] = ["image_in", "dem_in", "unreal_landscape_in"];
 
     fn gradient_input(kind: DataKind, w: u32, h: u32, extent: Extent) -> Value {
         let f = Arc::new(Field::from_fn(w, h, extent, |x, y| {
@@ -95,6 +133,11 @@ mod tests {
         let extent = Extent::square(2000.0);
         let cancel = CancelToken::new();
         for schema in reg.schemas() {
+            // These read a file or an Unreal pull and ask for one when none is chosen; each
+            // has its own test with a file.
+            if FILE_NODES.contains(&schema.type_id.as_str()) {
+                continue;
+            }
             let imp = reg.get(&schema.type_id).unwrap();
             let inputs: Vec<Option<Value>> = schema
                 .inputs
@@ -192,6 +235,37 @@ mod tests {
         }
     }
 
+    /// The file nodes skipped by the cook test above still have help, synonyms and labelled
+    /// settings, and cook with a clear message (not a silent flat field) when nothing is chosen.
+    #[test]
+    fn file_nodes_are_documented_and_ask_for_their_file() {
+        let reg = registry();
+        let cancel = CancelToken::new();
+        let ctx = CookCtx {
+            w: 8,
+            h: 8,
+            extent: Extent::square(800.0),
+            cancel: &cancel,
+            backend: None,
+            project_dir: None,
+        };
+        for ty in ["image_in", "dem_in"] {
+            let s = reg.schema(ty).unwrap();
+            assert!(!s.help.is_empty() && !s.synonyms.is_empty(), "{ty}");
+            assert!(
+                s.params
+                    .iter()
+                    .all(|p| !p.label.is_empty() && !p.help.is_empty())
+            );
+            let err = reg
+                .get(ty)
+                .unwrap()
+                .cook(&ctx, &[], &s.default_params())
+                .unwrap_err();
+            assert!(err.to_string().contains("choose"), "{ty}: {err}");
+        }
+    }
+
     /// Every node with settings marks one to three of them as key (the ones a student changes
     /// first, shown above "More settings"); a node with no settings has none to mark.
     #[test]
@@ -267,6 +341,17 @@ mod tests {
                         ],
                     }])),
                 );
+            }
+            // Crags carve only steep ground; the test slope is gentle, so let them carve it.
+            if schema.type_id == "crags" {
+                params.insert("min_slope".into(), ParamValue::Float(5.0));
+                params.insert("rock_slope".into(), ParamValue::Float(5.0));
+            }
+            // Fine Relief's gullies are finer than the test grid's 40 m cells, so give it
+            // rubble on that grid.
+            if schema.type_id == "fine_relief" {
+                params.insert("roughness".into(), ParamValue::Float(2.0));
+                params.insert("rubble_size".into(), ParamValue::Float(100.0));
             }
             let base = bits(&imp.cook(&ctx, &inputs, &params).unwrap());
             params.insert(name, ParamValue::Int(default as i32 + 1));
@@ -353,7 +438,7 @@ mod tests {
                     .map(|o| o.kind == DataKind::Height)
                     .unwrap_or(false)
         }) {
-            if schema.type_id == "image_in" {
+            if FILE_NODES.contains(&schema.type_id.as_str()) {
                 continue;
             }
             let imp = reg.get(&schema.type_id).unwrap();

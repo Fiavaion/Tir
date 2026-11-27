@@ -1,55 +1,151 @@
 {
  "name": "Hoodoo Badlands",
- "description": "Soft striped badlands eroded into dense knife-edge gullies and rows of hoodoo spires, bare pink and grey rock, no vegetation.",
- "extent": 4000,
+ "description": "A stepped desert escarpment cut into bays and headlands: hard beds of uneven thickness stand as cracked, blocky cliff bands over soft slopes, fins and spires stand along the cliff edges where cracks have opened into slots, talus aprons scored by rills spread below, and a dry wash winds across the floor. No vegetation.",
+ "extent": 2000,
  "output": "detail",
  "camera": {
-  "pitch": 20,
-  "yaw": 40,
-  "distance": 0.8
+  "pitch": 24,
+  "yaw": 35,
+  "distance": 0.4
  },
  "sun": {
-  "altitude": 28,
-  "azimuth": 290,
-  "haze": 0.8
+  "altitude": 20,
+  "azimuth": 250,
+  "haze": 0.5
  },
  "nodes": {
-  "noise": [
+  "shape": [
    "fractal_noise",
    {
-    "scale": 1200,
-    "height": 350,
-    "octaves": 6,
+    "scale": 1400,
+    "height": 400,
+    "octaves": 4,
     "seed": 3
+   }
+  ],
+  "bend": [
+   "warp",
+   {
+    "strength": 250,
+    "scale": 900
+   }
+  ],
+  "rim": [
+   "height_select",
+   {
+    "min": 225,
+    "max": 9000,
+    "softness": 40
+   }
+  ],
+  "block": [
+   "plateau",
+   {
+    "top": 330,
+    "floor": 60,
+    "cliff": 0.2,
+    "apron": 42,
+    "cliff_width": 30,
+    "max_face": 75,
+    "lip": 0.3,
+    "toe": 0.5
+   }
+  ],
+  "floor": [
+   "fractal_noise",
+   {
+    "scale": 600,
+    "height": 25,
+    "octaves": 5,
+    "seed": 9
+   }
+  ],
+  "sum": [
+   "blend",
+   {
+    "mode": "add"
    }
   ],
   "strata": [
    "strata",
    {
-    "thickness": 9,
-    "variation": 0.4,
-    "contrast": 0.9,
-    "roughness": 0.3,
-    "seed": 4
+    "thickness": 55,
+    "variation": 1.0,
+    "contrast": 1.0,
+    "roughness": 0.15,
+    "seed": 4,
+    "pattern": "alternating",
+    "hard_thickness": 18
    }
   ],
   "erosion": [
    "erosion",
    {
-    "age": 150000,
+    "age": 40000,
     "strength": 1.0,
-    "smoothing": 0.0,
-    "talus": 50,
-    "deposition": 0.1,
-    "detail": 1.0
+    "smoothing": 0.02,
+    "talus": 45,
+    "deposition": 0.15,
+    "detail": 0.5,
+    "hard_steepen": 34
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 36,
+    "age": 30,
+    "rate": 0.5,
+    "hard_steepen": 36,
+    "cliff": 40
+   }
+  ],
+  "crags": [
+   "crags",
+   {
+    "size": 24.0,
+    "depth": 4,
+    "ledge": 0.0,
+    "blocks": 2.0,
+    "min_slope": 38.0,
+    "talus": 18.0,
+    "talus_angle": 34.0,
+    "seed": 2,
+    "fracture": 12.0,
+    "joint_spacing": 50.0,
+    "bed": 18.0,
+    "face_angle": 50,
+    "max_face": 78
+   }
+  ],
+  "spurs": [
+   "curvature",
+   {
+    "mode": "ridges",
+    "radius": 30,
+    "strength": 3
+   }
+  ],
+  "hoodoos": [
+   "hoodoos",
+   {
+    "spacing": 30,
+    "height": 38,
+    "caprock": 4,
+    "taper": 0.35,
+    "fins": 0.3,
+    "fin_bearing": 180,
+    "min_slope": 24,
+    "seed": 7,
+    "layout": "cracks"
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 3,
+    "height": 0.5,
     "octaves": 4,
-    "scale": 80,
+    "scale": 20,
     "seed": 31
    }
   ],
@@ -59,24 +155,62 @@
     "mode": "add"
    }
   ],
+  "beds": [
+   "strata",
+   {
+    "thickness": 55,
+    "variation": 1.0,
+    "contrast": 1.0,
+    "roughness": 0.15,
+    "seed": 4,
+    "pattern": "alternating",
+    "hard_thickness": 18
+   }
+  ],
   "colour": [
    "surface_colour",
    {
+    "midday_sun": "south",
     "biome": "desert",
-    "snow_line": 9000,
-    "variation": 1.0
+    "snow": false,
+    "variation": 0.5,
+    "rock": "biome"
    }
   ]
  },
  "wires": [
   [
-   "noise",
+   "shape",
+   0,
+   "bend",
+   0
+  ],
+  [
+   "bend",
+   0,
+   "rim",
+   0
+  ],
+  [
+   "rim",
+   0,
+   "block",
+   0
+  ],
+  [
+   "floor",
+   0,
+   "sum",
+   1
+  ],
+  [
+   "sum",
    0,
    "strata",
    0
   ],
   [
-   "noise",
+   "sum",
    0,
    "erosion",
    0
@@ -89,6 +223,42 @@
   ],
   [
    "erosion",
+   0,
+   "scree",
+   0
+  ],
+  [
+   "strata",
+   0,
+   "scree",
+   1
+  ],
+  [
+   "scree",
+   0,
+   "crags",
+   0
+  ],
+  [
+   "crags",
+   0,
+   "spurs",
+   0
+  ],
+  [
+   "crags",
+   0,
+   "hoodoos",
+   0
+  ],
+  [
+   "spurs",
+   0,
+   "hoodoos",
+   1
+  ],
+  [
+   "hoodoos",
    0,
    "detail",
    0
@@ -112,19 +282,110 @@
    1
   ],
   [
-   "erosion",
-   3,
+   "scree",
+   1,
    "colour",
    2
+  ],
+  [
+   "detail",
+   0,
+   "beds",
+   0
+  ],
+  [
+   "beds",
+   1,
+   "colour",
+   7
+  ],
+  [
+   "block",
+   0,
+   "sum",
+   0
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "noise", "param": "height", "label": "Relief", "min": 100, "max": 700, "unit": "Metres", "help": "Height from the lowest gully floor to the highest ridge."},
-  {"node": "strata", "param": "thickness", "label": "Layer thickness", "min": 3, "max": 40, "unit": "Metres", "help": "Thickness of the soft and hard bands."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 30000, "max": 400000, "unit": "Years", "help": "How long storms have cut the gullies."},
-  {"node": "erosion", "param": "talus", "label": "Steepest slope", "min": 30, "max": 70, "unit": "Degrees", "help": "The steepest the gullied rock can stand."},
-  {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Hoodoo Badlands: soft rock and storms", "steps": [
-  {"kind": "predict", "prompt": "Strata tells Erosion which bands are hard and which are soft. What will happen if you disconnect Strata from Erosion?", "options": ["The land becomes flat", "The hard caps and ledges vanish and the slopes wear evenly", "Rivers fill the gullies"], "answer": 1, "explain": "Hoodoos stand where a hard cap shelters the soft rock beneath from the rain. With every band equally soft, no caps are left.", "disconnect": ["strata", 0, "erosion", 1]},
-  {"kind": "modify", "prompt": "Badlands form in soft clay and mudstone with few plants to hold it, and every storm cuts the gullies deeper. Give the storms longer: Erosion age 300 000 years or more.", "hints": ["Erosion age is the Age on the Erosion node."], "check": ["erosion", "age", 300000, null], "solution": 300000}]}}
+  {
+   "node": "hoodoos",
+   "param": "height",
+   "label": "Hoodoo height",
+   "min": 8,
+   "max": 60,
+   "unit": "Metres",
+   "help": "How tall the hoodoos on the spurs stand above the gullies between them."
+  },
+  {
+   "node": "hoodoos",
+   "param": "spacing",
+   "label": "Hoodoo spacing",
+   "min": 10,
+   "max": 40,
+   "unit": "Metres",
+   "help": "Distance between neighbouring hoodoos along a fin."
+  },
+  {
+   "node": "strata",
+   "param": "thickness",
+   "label": "Soft layer thickness",
+   "min": 10,
+   "max": 60,
+   "unit": "Metres",
+   "help": "Thickness of the soft slope-forming rock between two hard cliff beds."
+  },
+  {
+   "node": "erosion",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 20000,
+   "max": 200000,
+   "unit": "Years",
+   "help": "How long storms have cut the gullies."
+  },
+  {
+   "node": "shape",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Hoodoo Badlands: soft rock and frost",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "What will happen if Fin joining on Hoodoos (under More settings) goes up to 1?",
+    "options": [
+     "The pillars join up into long unbroken walls of rock running down the slope",
+     "The hoodoos get taller",
+     "The amphitheatre fills with sand"
+    ],
+    "answer": 0,
+    "explain": "Rain runs down the escarpment in parallel gullies and leaves thin walls of rock, called fins, between them. Frost wedging in the cracks across a fin then breaks it into a row of separate pillars. Each pillar lasts while its hard cap shelters the soft rock below from the rain.",
+    "set": [
+     "hoodoos",
+     "fins",
+     1
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Where the soft rock is thick and the cap holds, hoodoos can stand as tall as a ten-storey building. Make them 40 m tall or more.",
+    "hints": [
+     "Pillar height is on the Hoodoos node."
+    ],
+    "check": [
+     "hoodoos",
+     "height",
+     40,
+     null
+    ],
+    "solution": 40
+   }
+  ]
+ }
+}

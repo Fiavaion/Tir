@@ -4,6 +4,8 @@
 #   pwsh scripts/ci.ps1                 everything, as ci.sh does
 #   pwsh scripts/ci.ps1 -SkipSlow       leave out tir-cli's river_guide tests (~18 min in debug)
 #   pwsh scripts/ci.ps1 -TestsOnly      tests only (the Windows workflow runs fmt/clippy itself)
+#   pwsh scripts/ci.ps1 -RequireGpu     a GPU test that finds no graphics card fails instead of
+#                                       skipping (sets TIR_REQUIRE_GPU); for a developer machine
 #
 # Any other arguments go to cargo test, as with ci.sh. PowerShell swallows a bare `--`, so quote
 # it to reach the test binaries: pwsh scripts/ci.ps1 water '--' --nocapture
@@ -12,7 +14,8 @@
 # that separates cargo's options from clippy's and rustfmt's.
 param(
     [switch]$SkipSlow,
-    [switch]$TestsOnly
+    [switch]$TestsOnly,
+    [switch]$RequireGpu
 )
 $ErrorActionPreference = 'Stop'
 $rest = $args
@@ -22,16 +25,24 @@ function Assert-Ok([string]$step) {
     if ($LASTEXITCODE -ne 0) { throw "$step failed (exit $LASTEXITCODE)" }
 }
 
+if ($RequireGpu) { $env:TIR_REQUIRE_GPU = '1' }
+# What was left out goes on the last line with the totals, where a gate record is read from.
+$notes = @()
+if ($SkipSlow) { $notes += 'river_guide left out' }
+if ($TestsOnly) { $notes += 'fmt, clippy and cargo-deny left out' }
+if (-not $env:TIR_REQUIRE_GPU) { $notes += 'GPU tests skip without a graphics card' }
+
 if (-not $TestsOnly) {
     cargo fmt --all '--' --check
     Assert-Ok 'cargo fmt'
     cargo clippy --workspace --all-targets '--' -D warnings
     Assert-Ok 'cargo clippy'
     if (Get-Command cargo-deny -ErrorAction SilentlyContinue) {
-        cargo deny check licenses
+        cargo deny check advisories licenses bans sources
         Assert-Ok 'cargo deny'
     } else {
         Write-Host 'cargo-deny not installed; skipping'
+        $notes += 'cargo-deny NOT RUN (not installed)'
     }
 }
 
@@ -61,4 +72,5 @@ foreach ($m in Select-String -Path $results -Pattern '^test result: \w+\. (\d+) 
     $p += [int]$g[1].Value; $f += [int]$g[2].Value; $i += [int]$g[3].Value; $n++
 }
 Remove-Item $results
-Write-Host "ci: $p passed, $f failed, $i ignored ($n test runs)"
+$left = if ($notes) { '; ' + ($notes -join '; ') } else { '' }
+Write-Host "ci: $p passed, $f failed, $i ignored ($n test runs)$left"

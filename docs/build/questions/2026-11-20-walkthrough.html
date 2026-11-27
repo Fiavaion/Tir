@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tír Walkthrough Questions</title>
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--ink:#1d1f1c;--muted:#5d625a;--line:#dcd9d0;--accent:#2f6b4f;--accent-ink:#fff;--rec:#b3261e;--chip:#e8efe9}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151714;--card:#1f221e;--ink:#e9ebe6;--muted:#9da396;--line:#353a33;--accent:#6fbf93;--accent-ink:#0f1a13;--rec:#ff6b5e;--chip:#26332b}}
+:root[data-theme="dark"]{--bg:#151714;--card:#1f221e;--ink:#e9ebe6;--muted:#9da396;--line:#353a33;--accent:#6fbf93;--accent-ink:#0f1a13;--rec:#ff6b5e;--chip:#26332b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 16px 120px}
+h1{font-size:1.6rem;margin:0 0 4px}
+.lede{color:var(--muted);margin:0 0 24px}
+h2{font-size:.85rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:32px 0 10px}
+fieldset{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:16px;margin:0 0 14px}
+legend{font-weight:600;padding:0 4px}
+.ctx{color:var(--muted);font-size:.92rem;margin:2px 0 10px}
+label.opt{display:flex;gap:10px;align-items:flex-start;padding:6px 4px;border-radius:6px;cursor:pointer}
+label.opt:hover{background:var(--chip)}
+label.opt input{margin-top:4px}
+.rec{font-size:.75rem;background:var(--chip);color:var(--accent);border-radius:4px;padding:1px 6px;margin-left:6px;font-weight:600}
+.notes{display:flex;gap:8px;margin-top:10px;align-items:flex-start}
+textarea{flex:1;width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:64px;resize:vertical}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 12px}
+button.mic{flex:none;width:44px;height:44px;padding:0;font-size:1.1rem}
+button.mic.on{background:var(--rec);border-color:var(--rec);color:#fff}
+button.mic:disabled{opacity:.4;cursor:not-allowed}
+.bar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:12px 16px}
+.bar div{max-width:760px;margin:0 auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+#status{color:var(--muted);font-size:.9rem;margin-left:auto}
+</style>
+</head>
+<body>
+<main>
+<h1>Tír: questions from your walkthrough</h1>
+<p class="lede">I read all 28 Scenes' notes and the 33 grabs. Recommended answers are marked. <b>If you skip a question, I go with the recommended answer.</b> The 🎤 buttons type what you say. When you are done, press <b>Export</b> (or <b>Copy as text</b>) and tell me in the chat.</p>
+
+<h2>The straight lines</h2>
+<fieldset data-q="crags"><legend>1. The Crags node cuts the crack network into the height data</legend>
+<p class="ctx">I built Alpine Massif with each node switched off in turn. The thin straight cracks are in the exported height data, so Unreal gets them too, and they come from Crags: it cuts its joints one cell wide along fixed directions. With Crags off, about four-fifths of them go. Twelve Scenes use Crags, including five where cliffs are not the point (Alpine Massif, Caldera, Rainforest Hills, Guided Range, Glacial Trough).</p>
+<label class="opt"><input type="radio" name="crags" value="rework_and_trim"> <span>Rework Crags: cracks that bend and vary in direction, wider than one cell, only on steep rock. Also take it out of the five Scenes where cliffs are not the point<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="crags" value="rework"> <span>Rework Crags and keep it in all twelve Scenes</span></label>
+<label class="opt"><input type="radio" name="crags" value="remove"> <span>Take Crags out of all the Scenes for now; rework the node later</span></label>
+<div class="notes"><textarea name="crags_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<fieldset data-q="view_detail"><legend>2. The 3D view also paints its own lines on steep ground</legend>
+<p class="ctx">The 3D view draws rock detail on any slope over about 40°: bed lines across the face, joints down it, and sharp creases. This is why Appalachian Folds and Crater Field show lines with no Crags in them. None of it is in the export, so Unreal never shows it, and the 3D view looks different from what you get.</p>
+<label class="opt"><input type="radio" name="view_detail" value="grain_only"> <span>Remove the drawn lines (bed lines, joints, creases); keep only a soft grain, so the view shows what the export holds<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="view_detail" value="none"> <span>Remove all the painted detail: the view shows the height data and colour only</span></label>
+<label class="opt"><input type="radio" name="view_detail" value="toggle"> <span>Keep it, but add a View menu switch to turn it off</span></label>
+<div class="notes"><textarea name="view_detail_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<h2>Rivers</h2>
+<fieldset data-q="width"><legend>3. River width should grow downstream</legend>
+<p class="ctx">Every river and creek is one width from source to mouth. The width slider sets that one width today. Real channels widen with the water they carry (roughly with the square root of the flow), so a creek starts as a thread.</p>
+<label class="opt"><input type="radio" name="width" value="mouth"> <span>The slider becomes the width where the river is biggest; upstream it narrows with the flow, down to a few metres at the source<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="width" value="two"> <span>Two sliders: width at the source and width at the mouth</span></label>
+<div class="notes"><textarea name="width_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<fieldset data-q="bends"><legend>4. Why a river bends</legend>
+<p class="ctx">Rivers are traced from cell to cell, so they run in straight pieces at 45° and 90° (Drawn River, Scottish Glen). The fix smooths the line into curves. You asked for a reason in the land for each bend. On a valley floor, real bends shape the land themselves: a low gravel bank on the inside of each bend and a steeper cut bank on the outside. Higher up, spurs of harder rock push the river from side to side.</p>
+<label class="opt"><input type="radio" name="bends" value="both"> <span>Both: on flat floors, an inside bank and a cut bank at every bend; in valleys, the river winds round spurs of the land<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="bends" value="land_only"> <span>Only bends with a rise or a spur in the land beside them</span></label>
+<label class="opt"><input type="radio" name="bends" value="smooth_only"> <span>Only smooth the curves for now</span></label>
+<div class="notes"><textarea name="bends_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<h2>Forests for Unreal</h2>
+<fieldset data-q="forest"><legend>5. A forest map for the Unreal foliage tools</legend>
+<p class="ctx">Tír can already write density maps for Unreal, but only from a Foliage Scatter node, which most Scenes don't have. The woods you see are painted by Surface Colour.</p>
+<label class="opt"><input type="radio" name="forest" value="per_kind_auto"> <span>Every build and Send to Unreal writes one greyscale map per kind of tree the Scene paints (for example broadleaf, conifer, scrub), taken from where the woods are drawn. No extra node needed<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="forest" value="one_auto"> <span>The same, but one map for all woods</span></label>
+<label class="opt"><input type="radio" name="forest" value="node"> <span>Add a Foliage Scatter node to each wooded Scene instead</span></label>
+<div class="notes"><textarea name="forest_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<h2>Controls</h2>
+<fieldset data-q="nav"><legend>6. Maya navigation (Alt + left / middle / right mouse)</legend>
+<p class="ctx">Unreal's viewport also takes Alt + left to orbit, Alt + middle to pan and Alt + right to dolly, so this fits the "work like Unreal" rule. Alt+L will move the sun the way Ctrl+L does in Unreal: hold it and move the mouse.</p>
+<label class="opt"><input type="radio" name="nav" value="add"> <span>Add the Alt controls alongside the current mouse controls, as Unreal does<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="nav" value="replace"> <span>Alt controls only; drop the current ones</span></label>
+<div class="notes"><textarea name="nav_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<h2>Order of work</h2>
+<fieldset data-q="order"><legend>7. Which order?</legend>
+<p class="ctx">Each phase is about one session. I stop after each one so you can check it before the next starts.<br>
+<b>A.</b> The straight lines, the jagged rims and edges, Maya navigation and Alt+L.<br>
+<b>B.</b> Rivers: curves, width that grows downstream, banks, water climbing the banks, tributaries running on into the river's surface.<br>
+<b>C.</b> Forest maps for Unreal.<br>
+<b>D.</b> Shapes to start from (a sphere on a plane, and so on) that erosion then works on.<br>
+<b>E.</b> Bake nodes to an image, then paint grey values, push and pull (like Photoshop's Liquify) and draw strokes on it as a starting shape, for example an X-shaped range.</p>
+<label class="opt"><input type="radio" name="order" value="ABCDE"> <span>A, B, C, then D and E<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="order" value="ABEDC"> <span>A, B, then E (painting), D, C</span></label>
+<label class="opt"><input type="radio" name="order" value="BACDE"> <span>Rivers first: B, A, C, D, E</span></label>
+<div class="notes"><textarea name="order_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<fieldset data-q="anything_else"><legend>8. Anything else?</legend><div class="notes"><textarea name="anything_else_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+</main>
+<div class="bar"><div>
+<button type="button" class="primary" id="export">Export</button>
+<button type="button" id="copy">Copy as text</button>
+<span id="status"></span>
+</div></div>
+<script>
+const KEY = 'tir-walkthrough-questions-2026-11-20';
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const status = document.getElementById('status');
+let active = null;
+
+document.querySelectorAll('button.mic').forEach(btn => {
+  const field = btn.previousElementSibling;
+  if (!SR) { btn.disabled = true; btn.title = 'Dictation is not available in this browser. Try Edge or Chrome, or press Win+H.'; return; }
+  btn.addEventListener('click', () => {
+    if (active && active.btn === btn) { active.rec.stop(); return; }
+    if (active) active.rec.stop();
+    const rec = new SR();
+    rec.lang = 'en-GB'; rec.continuous = true; rec.interimResults = true;
+    const base = field.value ? field.value.replace(/\s*$/, ' ') : '';
+    let finalText = '';
+    rec.onresult = e => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) finalText += t; else interim += t;
+      }
+      field.value = base + finalText + interim;
+    };
+    rec.onerror = e => { status.textContent = 'Dictation: ' + e.error; };
+    rec.onend = () => { btn.classList.remove('on'); btn.setAttribute('aria-pressed','false'); field.value = base + finalText; if (active && active.rec === rec) active = null; save(); };
+    rec.start();
+    active = { rec, btn };
+    btn.classList.add('on'); btn.setAttribute('aria-pressed','true');
+    status.textContent = 'Listening… press the mic again to stop';
+  });
+});
+
+function collect() {
+  const out = { exported: new Date().toISOString(), answers: {} };
+  document.querySelectorAll('fieldset[data-q]').forEach(fs => {
+    const q = fs.dataset.q;
+    const picked = fs.querySelector('input[type=radio]:checked');
+    const notes = fs.querySelector('textarea');
+    out.answers[q] = {
+      question: fs.querySelector('legend').textContent.trim(),
+      choice: picked ? picked.value : null,
+      choice_text: picked ? picked.nextElementSibling.textContent.replace('Recommended','').trim() : null,
+      notes: notes && notes.value.trim() ? notes.value.trim() : null
+    };
+  });
+  return out;
+}
+function asText(d) {
+  return Object.values(d.answers).filter(a => a.choice || a.notes)
+    .map(a => `${a.question}\n  → ${a.choice_text || '(no choice)'}${a.notes ? '\n  Notes: ' + a.notes : ''}`).join('\n\n');
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(collect())); } catch (e) {} }
+function restore() {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY) || 'null'); if (!d) return;
+    for (const [q, a] of Object.entries(d.answers)) {
+      if (a.choice) { const r = document.querySelector(`input[name="${q}"][value="${a.choice}"]`); if (r) r.checked = true; }
+      const n = document.querySelector(`[name="${q}_notes"]`); if (n && a.notes) n.value = a.notes;
+    }
+  } catch (e) {}
+}
+document.addEventListener('input', save); document.addEventListener('change', save);
+restore();
+
+document.getElementById('export').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(collect(), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = KEY + '.json'; a.click();
+  URL.revokeObjectURL(a.href);
+  status.textContent = 'Saved ' + KEY + '.json to Downloads';
+});
+document.getElementById('copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(asText(collect())); status.textContent = 'Copied. Paste it into the chat.'; }
+  catch (e) { status.textContent = 'Copy failed. Use Export instead.'; }
+});
+</script>
+</body>
+</html>

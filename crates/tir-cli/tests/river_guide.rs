@@ -43,7 +43,7 @@ fn cook(engine: &Engine, g: &Graph, n: NodeId, res: u32, e: Extent, out: usize) 
     v[out].field().unwrap().clone()
 }
 
-/// River channel cells (the Rivers `rivers` mask at full strength) as world positions.
+/// River channel cells (a 1/0 mask from [`channel_mask`]) as world positions.
 fn channel(chan: &Field) -> Vec<[f32; 2]> {
     let w = chan.w as usize;
     (0..chan.data.len())
@@ -87,8 +87,14 @@ fn line_to_river(chan: &Field, curve: &[CurveSample], start_m: f32) -> (Vec<f32>
     (all[first..=last].to_vec(), covered)
 }
 
-/// The river courses of `rivers` (one cell wide, each cell draining to the next) as a mask.
-fn courses(engine: &Engine, g: &Graph, rivers: NodeId, res: u32, e: Extent) -> Field {
+/// The Rivers node's result at `res`, with its input height.
+fn river_result(
+    engine: &Engine,
+    g: &Graph,
+    rivers: NodeId,
+    res: u32,
+    e: Extent,
+) -> (tir_nodes::simulate::rivers::RiverResult, Arc<Field>) {
     let input = |p: u16| {
         g.input_wire(pin(rivers, p))
             .map(|w| cook(engine, g, w.from.node, res, e, w.from.pin as usize))
@@ -101,14 +107,27 @@ fn courses(engine: &Engine, g: &Graph, rivers: NodeId, res: u32, e: Extent) -> F
         .unwrap()
         .normalise_params(&g.nodes[&rivers].params);
     let r = tir_nodes::simulate::rivers::rivers_with(&src, guide.as_deref(), &params);
+    (r, src)
+}
+
+fn flags_as_mask(flags: &[bool], src: &Field) -> Field {
     Field {
-        data: r
-            .course
-            .iter()
-            .map(|&c| if c { 1.0 } else { 0.0 })
-            .collect(),
-        ..(*src).clone()
+        data: flags.iter().map(|&c| if c { 1.0 } else { 0.0 }).collect(),
+        ..src.clone()
     }
+}
+
+/// The river courses of `rivers` (one cell wide, each cell draining to the next) as a mask.
+fn courses(engine: &Engine, g: &Graph, rivers: NodeId, res: u32, e: Extent) -> Field {
+    let (r, src) = river_result(engine, g, rivers, res, e);
+    flags_as_mask(&r.course, &src)
+}
+
+/// The cells inside the carved channel as a 1/0 mask: the `rivers` mask output is fractional
+/// where a channel is narrower than a pixel, and reaches out onto the banks.
+fn channel_mask(engine: &Engine, g: &Graph, rivers: NodeId, res: u32, e: Extent) -> Field {
+    let (r, src) = river_result(engine, g, rivers, res, e);
+    flags_as_mask(&r.channel, &src)
 }
 
 fn mean_worst(v: &[f32]) -> (f32, f32) {
@@ -148,9 +167,24 @@ fn longest_grid_run(chan: &Field, curve: &[CurveSample], near: f32) -> usize {
     best
 }
 
+/// The Drawn River Scene with its Meanders node taken out, so Rivers is led by the drawn line
+/// alone. In the Scene itself Meanders loops the river a few hundred metres either side of
+/// the line; what these tests measure is how closely the Guide holds Rivers to the line.
 fn drawn_river() -> (tir_project::Project, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let p = tir_learn::build_scene("drawn-river", &dir.path().join("d.tir")).unwrap();
+    let mut p = tir_learn::build_scene("drawn-river", &dir.path().join("d.tir")).unwrap();
+    let g = &mut p.graph;
+    let meanders = g
+        .nodes
+        .iter()
+        .find(|(_, n)| n.type_id == "meanders")
+        .map(|(id, _)| *id);
+    if let Some(m) = meanders {
+        let land = g.wires.iter().find(|w| w.to == pin(m, 0)).unwrap().from;
+        let rivers = node_of(g, "rivers");
+        g.remove_node(m).unwrap();
+        g.connect(land, pin(rivers, 0)).unwrap();
+    }
     (p, dir)
 }
 
@@ -159,7 +193,9 @@ fn drawn_river() -> (tir_project::Project, tempfile::TempDir) {
 fn river_line(g: &Graph) -> Vec<CurveSample> {
     let line = &g.nodes[&node_of(g, "path")];
     let path = &line.params[PATHS_PARAM].paths().unwrap().0[0];
-    tir_nodes::path::Style::from_params(&line.params).curve(path)
+    // Through the schema, as the cook reads it: a scene saved before a Path setting existed
+    // (its `falloff_m`) gets that setting's default, not a missing value.
+    tir_nodes::path::Style::from_params(&tir_cli::node_params(tir_cli::library(), line)).curve(path)
 }
 
 /// How well a guided river keeps to the Path's line, at `res`: (share of the line with a river
@@ -168,7 +204,7 @@ fn river_line(g: &Graph) -> Vec<CurveSample> {
 fn guided_stats(g: &Graph, rivers: NodeId, res: u32, e: Extent) -> [f32; 4] {
     let engine = tir_cli::make_engine(true);
     let line = river_line(g);
-    let chan = cook(&engine, g, rivers, res, e, 2);
+    let chan = channel_mask(&engine, g, rivers, res, e);
     let (along, covered) = line_to_river(&chan, &line, 100.0);
     let (mean, worst) = mean_worst(&along);
     let run = longest_grid_run(&courses(&engine, g, rivers, res, e), &line, RUN_NEAR_M);
@@ -437,7 +473,7 @@ fn the_drawn_river_follows_its_line() {
 
     let mut g = p.graph.clone();
     g.disconnect(pin(rivers, 1)).unwrap();
-    let free = cook(&engine, &g, rivers, 505, e, 2);
+    let free = channel_mask(&engine, &g, rivers, 505, e);
     let (along, _) = line_to_river(&free, &river_line(&p.graph), f32::INFINITY);
     let (fmean, fworst) = mean_worst(&along);
     eprintln!("unguided: line to river mean {fmean:.0} m, worst {fworst:.0} m");
@@ -550,7 +586,7 @@ fn a_guide_drawn_up_a_slope_gives_no_uphill_water() {
         assert_eq!(r.climbs, 0, "{name}: {r}");
         assert!(r.sheet as f32 <= 0.005 * r.wet as f32, "{name}: {r}");
         if name == "Up the slope" {
-            let chan = cook(&engine, &g, rivers, 505, Extent::square(SIZE), 2);
+            let chan = channel_mask(&engine, &g, rivers, 505, Extent::square(SIZE));
             let (along, covered) = line_to_river(&chan, &river_line(&g), 100.0);
             let (mean, worst) = mean_worst(&along);
             eprintln!(
@@ -614,8 +650,8 @@ fn a_guided_river_is_deterministic_and_matches_between_preview_and_build() {
     diffs.sort_by(f32::total_cmp);
     let mean = diffs.iter().sum::<f32>() / diffs.len() as f32;
     let p99 = diffs[diffs.len() * 99 / 100];
-    let chan_a = cook(&engine, &g, rivers, 505, e, 2);
-    let chan_b = cook(&engine, &g, rivers, 2017, e, 2);
+    let chan_a = channel_mask(&engine, &g, rivers, 505, e);
+    let chan_b = channel_mask(&engine, &g, rivers, 2017, e);
     let (la, _) = line_to_river(&chan_a, &river_line(&g), 100.0);
     let (lb, _) = line_to_river(&chan_b, &river_line(&g), 100.0);
     let ((ma, wa), (mb, wb)) = (mean_worst(&la), mean_worst(&lb));
@@ -1146,10 +1182,23 @@ const GUIDE_SHAPES: [(&str, &[[f32; 2]]); 5] = [
 ];
 
 /// The project `p` with a guide of `shape` (fractions of its extent), `width` wide, wired into
-/// the Rivers whose water is drawn.
+/// the Rivers whose water is drawn in place of any guide it had.
+///
+/// A Meanders node in the landscape keeps its loops but leaves no cut-off bends: each is a
+/// closed hollow beside the river Meanders found, and a river a new guide steers through one
+/// ponds there, as an oxbow lake does (2 to 4 cells of sheet water on the Drawn River at
+/// Oxbows 1.2, none at 0). That is the hollow's doing, not the guide's.
 fn guided_copy(p: &tir_project::Project, shape: &[[f32; 2]], width: f32) -> tir_project::Project {
     let mut p = p.clone();
     let rivers = drawn_rivers(&p.graph).unwrap();
+    if p.graph.input_wire(pin(rivers, 1)).is_some() {
+        p.graph.disconnect(pin(rivers, 1)).unwrap();
+    }
+    for n in p.graph.nodes.values_mut() {
+        if n.type_id == "meanders" {
+            n.params.insert("oxbows".into(), ParamValue::Float(0.0));
+        }
+    }
     let (s, o) = (p.meta.extent.size_m[0], p.meta.extent.origin_m);
     let pts: Vec<[f32; 2]> = shape
         .iter()
@@ -1173,7 +1222,7 @@ fn guided_copy(p: &tir_project::Project, shape: &[[f32; 2]], width: f32) -> tir_
     p
 }
 
-/// Every shipped Scene and Recipe with a Rivers node (the Drawn River is guided already): a
+/// Every shipped Scene and Recipe with a Rivers node, its own guide (if any) taken out: a
 /// wavering guide 400 m and 1200 m wide, and straight east–west, north–south and diagonal
 /// guides and a ring 1200 m wide, into the Rivers whose water is drawn. The water passes
 /// [`gate`] at 505 and 1009.
@@ -1193,10 +1242,7 @@ fn guides_on_every_shipped_landscape_keep_the_water_on_the_ground() {
     }
     let mut checked = 0;
     for (name, p, _dir) in &projects {
-        let Some(rivers) = drawn_rivers(&p.graph) else {
-            continue;
-        };
-        if p.graph.input_wire(pin(rivers, 1)).is_some() {
+        if drawn_rivers(&p.graph).is_none() {
             continue;
         }
         checked += 1;

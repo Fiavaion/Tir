@@ -1,24 +1,24 @@
-format = 1
+format = 2
 name = "Hoodoo Badlands"
 units = "m"
 preview_res = 1024
 build_res = 2017
 attribution = []
-description = "Soft striped badlands eroded into dense knife-edge gullies and rows of hoodoo spires, bare pink and grey rock, no vegetation."
+description = "A stepped desert escarpment cut into bays and headlands: hard beds of uneven thickness stand as cracked, blocky cliff bands over soft slopes, fins and spires stand along the cliff edges where cracks have opened into slots, talus aprons scored by rills spread below, and a dry wash winds across the floor. No vegetation."
 grade = "scene"
 
 [extent]
 origin_m = [0.0, 0.0]
-size_m = [4000.0, 4000.0]
+size_m = [2000.0, 2000.0]
 
 [ue]
 edit_layer = "Tir"
 landscape_size = 2017
 
 [view]
-yaw = 40.0
-pitch = 20.0
-distance = 0.8
-sun_altitude = 28.0
-sun_azimuth = 290.0
-haze = 0.8
+yaw = 35.0
+pitch = 24.0
+distance = 0.4
+sun_altitude = 20.0
+sun_bearing = 200.0
+haze = 0.5

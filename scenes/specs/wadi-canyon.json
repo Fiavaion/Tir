@@ -2,15 +2,15 @@
  "name": "Wadi Canyon",
  "description": "A dry desert canyon: a deep winding gorge with a flat sandy dry riverbed, layered rock walls and a gravel plateau above.",
  "extent": 7000,
- "output": "bed",
+ "output": "detail",
  "camera": {
   "pitch": 22,
   "yaw": 35,
   "distance": 0.8
  },
  "sun": {
-  "altitude": 40,
-  "azimuth": 300,
+  "altitude": 22,
+  "azimuth": 95,
   "haze": 0.7
  },
  "nodes": {
@@ -19,7 +19,7 @@
    {
     "scale": 2600,
     "height": 260,
-    "octaves": 5,
+    "octaves": 8,
     "seed": 6
    }
   ],
@@ -27,7 +27,7 @@
    "remap",
    {
     "low": 520,
-    "high": 680,
+    "high": 640,
     "curve": 1.0
    }
   ],
@@ -44,43 +44,364 @@
     "mode": "add"
    }
   ],
-  "wadi": [
-   "rivers",
+  "course": [
+   "path",
    {
-    "min_area": 1,
-    "width": 120,
-    "depth": 120,
-    "valley": 0.5,
-    "fill": 0.05
+    "profile": "Channel",
+    "edge_m": 140,
+    "roughness": 0.6,
+    "roughness_size_m": 500,
+    "seed": 7,
+    "paths": [
+     {
+      "name": "Wadi",
+      "points": [
+       [
+        7259.8,
+        5670.7,
+        100,
+        100
+       ],
+       [
+        7084.9,
+        5569.8,
+        100,
+        100
+       ],
+       [
+        6917.3,
+        5456.2,
+        100,
+        100.0
+       ],
+       [
+        6747.6,
+        5346.3,
+        100,
+        100.0
+       ],
+       [
+        6571.4,
+        5247.6,
+        100,
+        100.0
+       ],
+       [
+        6391.1,
+        5156.1,
+        100,
+        100.0
+       ],
+       [
+        6195.1,
+        5091.6,
+        100,
+        100.0
+       ],
+       [
+        5970.5,
+        5077.0,
+        100,
+        100.0
+       ],
+       [
+        5729.0,
+        5091.2,
+        100,
+        100.0
+       ],
+       [
+        5517.6,
+        5053.7,
+        100,
+        100.0
+       ],
+       [
+        5390.1,
+        4870.6,
+        100,
+        100.0
+       ],
+       [
+        5359.1,
+        4520.5,
+        100,
+        100.0
+       ],
+       [
+        5357.0,
+        4120.2,
+        100,
+        100.0
+       ],
+       [
+        5268.7,
+        3869.2,
+        100,
+        100.0
+       ],
+       [
+        5052.2,
+        3840.5,
+        100,
+        100.0
+       ],
+       [
+        4738.6,
+        3979.8,
+        100,
+        100.0
+       ],
+       [
+        4408.9,
+        4147.0,
+        100,
+        100.0
+       ],
+       [
+        4137.6,
+        4212.9,
+        100,
+        100.0
+       ],
+       [
+        3947.3,
+        4138.7,
+        100,
+        100.0
+       ],
+       [
+        3806.7,
+        3978.4,
+        100,
+        100.0
+       ],
+       [
+        3668.8,
+        3813.3,
+        100,
+        100.0
+       ],
+       [
+        3515.0,
+        3676.0,
+        100,
+        100.0
+       ],
+       [
+        3366.2,
+        3529.7,
+        100,
+        100.0
+       ],
+       [
+        3255.5,
+        3317.7,
+        100,
+        100.0
+       ],
+       [
+        3184.6,
+        3036.7,
+        100,
+        100.0
+       ],
+       [
+        3107.1,
+        2767.0,
+        100,
+        100.0
+       ],
+       [
+        2954.9,
+        2626.8,
+        100,
+        100.0
+       ],
+       [
+        2690.1,
+        2681.7,
+        100,
+        100.0
+       ],
+       [
+        2341.4,
+        2881.6,
+        100,
+        100.0
+       ],
+       [
+        1994.2,
+        3079.1,
+        100,
+        100.0
+       ],
+       [
+        1737.3,
+        3120.3,
+        100,
+        100.0
+       ],
+       [
+        1606.1,
+        2943.7,
+        100,
+        100.0
+       ],
+       [
+        1568.0,
+        2605.8,
+        100,
+        100.0
+       ],
+       [
+        1522.7,
+        2280.4,
+        100,
+        100.0
+       ],
+       [
+        1407.1,
+        2076.9,
+        100,
+        100.0
+       ],
+       [
+        1229.9,
+        1979.8,
+        100,
+        100.0
+       ],
+       [
+        1030.7,
+        1921.1,
+        100,
+        100.0
+       ],
+       [
+        837.2,
+        1852.4,
+        100,
+        100.0
+       ],
+       [
+        650.0,
+        1772.7,
+        100,
+        100.0
+       ],
+       [
+        458.6,
+        1700.5,
+        100,
+        100.0
+       ],
+       [
+        264.3,
+        1633.0,
+        100,
+        100.0
+       ],
+       [
+        83.5,
+        1542.4,
+        100,
+        100.0
+       ],
+       [
+        -84.9,
+        1430.2,
+        100,
+        100
+       ],
+       [
+        -259.8,
+        1329.3,
+        100,
+        100
+       ]
+      ]
+     }
+    ]
+   }
+  ],
+  "walls": [
+   "remap",
+   {
+    "low": 420,
+    "high": 0,
+    "curve": 1.0
+   }
+  ],
+  "plain": [
+   "blend",
+   {
+    "mode": "subtract"
+   }
+  ],
+  "drain": [
+   "fill_sinks",
+   {
+    "max_depth": 9000
+   }
+  ],
+  "uplift": [
+   "uplift",
+   {
+    "rate": 400,
+    "hardness": 0.65
+   }
+  ],
+  "landscape": [
+   "landscape_erosion",
+   {
+    "age": 500000,
+    "strength": 0.5,
+    "smoothing": 0.1,
+    "talus": 60,
+    "detail": 0.8
    }
   ],
   "strata": [
    "strata",
    {
-    "thickness": 35,
-    "variation": 0.5,
-    "contrast": 0.8,
-    "roughness": 0.25,
-    "seed": 9
+    "thickness": 30,
+    "variation": 0.4,
+    "contrast": 0.9,
+    "roughness": 0.2,
+    "seed": 9,
+    "pattern": "alternating",
+    "hard_thickness": 14
    }
   ],
   "erosion": [
-   "erosion",
+   "surface_erosion",
    {
-    "age": 60000,
+    "age": 20000,
     "strength": 0.5,
-    "smoothing": 0.03,
-    "talus": 42,
+    "spacing": 80,
+    "talus": 34,
     "deposition": 0.4,
-    "detail": 0.8
+    "detail": 0.6,
+    "hard_steepen": 38
+   }
+  ],
+  "scree": [
+   "thermal_erode",
+   {
+    "angle": 33,
+    "age": 600,
+    "rate": 0.5,
+    "hard_steepen": 38,
+    "cliff": 250
    }
   ],
   "fine": [
    "fractal_noise",
    {
-    "height": 7,
+    "height": 5,
     "octaves": 4,
-    "scale": 160,
+    "scale": 80,
     "seed": 31
    }
   ],
@@ -90,22 +411,40 @@
     "mode": "add"
    }
   ],
-  "bed": [
-   "rivers",
-   {
-    "min_area": 1,
-    "width": 60,
-    "depth": 4,
-    "valley": 0.6,
-    "fill": 0.15
-   }
-  ],
   "colour": [
    "surface_colour",
    {
+    "midday_sun": "south",
     "biome": "desert",
-    "snow_line": 9000,
-    "variation": 0.9
+    "snow": false,
+    "variation": 0.9,
+    "rock": "varnished"
+   }
+  ],
+  "crags": [
+   "crags",
+   {
+    "size": 120.0,
+    "depth": 5.0,
+    "ledge": 0.0,
+    "blocks": 0.0,
+    "talus": 15.0,
+    "min_slope": 40.0,
+    "face_angle": 50,
+    "fracture": 8,
+    "joint_spacing": 400,
+    "bed": 44,
+    "max_face": 78
+   }
+  ],
+  "relief": [
+   "fine_relief",
+   {
+    "spacing": 60.0,
+    "depth": 0.0,
+    "roughness": 1.0,
+    "rubble_size": 10.0,
+    "face_angle": 50
    }
   ]
  },
@@ -129,19 +468,61 @@
    1
   ],
   [
-   "base",
+   "course",
    0,
-   "wadi",
+   "walls",
    0
   ],
   [
-   "wadi",
+   "base",
+   0,
+   "plain",
+   0
+  ],
+  [
+   "walls",
+   0,
+   "plain",
+   1
+  ],
+  [
+   "plain",
+   0,
+   "drain",
+   0
+  ],
+  [
+   "course",
+   0,
+   "uplift",
+   0
+  ],
+  [
+   "drain",
+   0,
+   "landscape",
+   0
+  ],
+  [
+   "uplift",
+   0,
+   "landscape",
+   1
+  ],
+  [
+   "uplift",
+   1,
+   "landscape",
+   2
+  ],
+  [
+   "landscape",
    0,
    "strata",
    0
   ],
   [
-   "wadi",
+   "landscape",
    0,
    "erosion",
    0
@@ -153,7 +534,13 @@
    1
   ],
   [
-   "erosion",
+   "crags",
+   0,
+   "relief",
+   0
+  ],
+  [
+   "relief",
    0,
    "detail",
    0
@@ -177,25 +564,110 @@
    2
   ],
   [
-   "detail",
+   "erosion",
    0,
-   "bed",
+   "scree",
    0
   ],
   [
-   "bed",
+   "strata",
+   0,
+   "scree",
+   1
+  ],
+  [
+   "detail",
    0,
    "colour",
    0
+  ],
+  [
+   "scree",
+   0,
+   "crags",
+   0
   ]
- ]
-,
+ ],
  "promoted": [
-  {"node": "wadi", "param": "width", "label": "Wadi width", "min": 30, "max": 400, "unit": "Metres", "help": "Width of the canyon floor.", "section": "Shape"},
-  {"node": "strata", "param": "thickness", "label": "Rock layer thickness", "min": 10, "max": 100, "unit": "Metres", "help": "Thickness of the hard and soft rock layers in the walls."},
-  {"node": "erosion", "param": "age", "label": "Erosion age", "min": 20000, "max": 300000, "unit": "Years", "help": "How long rain and rivers have worked on the land."},
-  {"node": "tilt", "param": "rise", "label": "Plateau tilt", "min": 50, "max": 500, "unit": "Metres", "help": "How much the plateau rises across the map."},
-  {"node": "noise", "param": "seed", "label": "Pattern", "min": 1, "max": 9999, "unit": "None", "help": "Try another version of this landscape with the same settings."}],
- "lesson": {"title": "Wadi Canyon: flash floods in the desert", "steps": [
-  {"kind": "predict", "prompt": "This wadi is dry nearly all year. What will happen when a storm sends a flash flood down it (Fill 0.9 on the last Rivers)?", "options": ["The canyon gets deeper", "Water fills the canyon floor", "The rock layers vanish"], "answer": 1, "explain": "A rare storm can send a flood down a wadi that rises metres in minutes. These floods cut the steep walls and spread the flat gravel floors.", "set": ["bed", "fill", 0.9]},
-  {"kind": "modify", "prompt": "Thicker rock layers make taller steps in the canyon walls. Set Rock layer thickness to 60 m or more.", "hints": ["Rock layer thickness is the Thickness on the Strata node."], "check": ["strata", "thickness", 60, null], "solution": 65}]}}
+  {
+   "node": "strata",
+   "param": "hard_thickness",
+   "label": "Cliff band thickness",
+   "min": 4,
+   "max": 40,
+   "unit": "Metres",
+   "help": "Thickness of the hard rock beds that stand as cliffs."
+  },
+  {
+   "node": "strata",
+   "param": "thickness",
+   "label": "Rock layer thickness",
+   "min": 10,
+   "max": 100,
+   "unit": "Metres",
+   "help": "Thickness of the hard and soft rock layers in the walls."
+  },
+  {
+   "node": "landscape",
+   "param": "age",
+   "label": "Erosion age",
+   "min": 100000,
+   "max": 1500000,
+   "unit": "Years",
+   "help": "How long rain and rivers have worked on the land."
+  },
+  {
+   "node": "tilt",
+   "param": "rise",
+   "label": "Plateau tilt",
+   "min": 50,
+   "max": 500,
+   "unit": "Metres",
+   "help": "How much the plateau rises across the map."
+  },
+  {
+   "node": "noise",
+   "param": "seed",
+   "label": "Pattern",
+   "min": 1,
+   "max": 9999,
+   "unit": "None",
+   "help": "Try another version of this landscape with the same settings."
+  }
+ ],
+ "lesson": {
+  "title": "Wadi Canyon: flash floods in the desert",
+  "steps": [
+   {
+    "kind": "predict",
+    "prompt": "The canyon walls are hard sandstone beds between soft shale. What will happen if the hard beds stand no steeper than the shale (Hard rock steepening 0 on Thermal Erode, under More settings)?",
+    "options": [
+     "The canyon gets deeper",
+     "The cliffs slump into smooth scree slopes",
+     "The rock layers vanish"
+    ],
+    "answer": 1,
+    "explain": "Hard beds stand as cliffs because they resist weathering; the soft shale between them crumbles back to scree. Take that strength away and the wall becomes one even slope.",
+    "set": [
+     "scree",
+     "hard_steepen",
+     0
+    ]
+   },
+   {
+    "kind": "modify",
+    "prompt": "Thicker hard beds make taller cliffs in the canyon walls. Set Cliff band thickness to 25 m or more.",
+    "hints": [
+     "Cliff band thickness is the Hard bed thickness on the Strata node."
+    ],
+    "check": [
+     "strata",
+     "hard_thickness",
+     25,
+     null
+    ],
+    "solution": 30
+   }
+  ]
+ }
+}
