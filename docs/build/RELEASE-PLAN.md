@@ -46,3 +46,4 @@ The Scenes, Recipes, lessons and Unreal scripts are compiled into the binaries (
 - **R4, after commit `75d97aa`:**
   - **2-hour soak passed:** 120 min, 0 cook-thread panics, memory growth −308 MB (limit 200 MB), cook cache at its cap. Details in STATUS.md.
   - **`windows.yml` failed three `tir-cli` GPU drawing tests** (`snapshot`, `thumbs`) on the software adapter. They now skip there as well, and still pass on the real GPU.
+  - **The next run lost its runner** in tir-cli's whole-Scene suites, which are too heavy for a hosted machine. The workflow now leaves them to the developer-PC gate (`ci.ps1 -HostedRunner`).
