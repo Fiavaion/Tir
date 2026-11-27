@@ -726,7 +726,13 @@ fn the_app_shows_quick_cooks_while_a_shape_is_dragged_and_stops_it_when_unselect
     let mut paint = crate::paint_ui::PaintState::default();
     let mut paths = crate::path_ui::PathState::default();
     assert!(!take_cook_result(
-        &mut paint, &mut paths, &mut st, 5, 5, true
+        &mut paint,
+        &mut paths,
+        &mut st,
+        &mut crate::sculpt_ui::SculptState::default(),
+        5,
+        5,
+        true
     ));
     let current = shapes_of(&core.project.graph, node);
     st.drag = Some(Drag {
@@ -742,7 +748,13 @@ fn the_app_shows_quick_cooks_while_a_shape_is_dragged_and_stops_it_when_unselect
     });
     st.live.sent(0.0);
     assert!(take_cook_result(
-        &mut paint, &mut paths, &mut st, 5, 5, true
+        &mut paint,
+        &mut paths,
+        &mut st,
+        &mut crate::sculpt_ui::SculptState::default(),
+        5,
+        5,
+        true
     ));
     assert!(!st.live.in_flight(), "the quick cook came back");
     st.live.sent(1.0);
@@ -750,14 +762,16 @@ fn the_app_shows_quick_cooks_while_a_shape_is_dragged_and_stops_it_when_unselect
         &mut paint,
         &mut paths,
         &mut st,
-        [false, false, true]
+        &mut crate::sculpt_ui::SculptState::default(),
+        [false, false, true, false]
     ));
     assert!(st.dragging(), "still selected");
     assert!(stop_unselected(
         &mut paint,
         &mut paths,
         &mut st,
-        [false, false, false]
+        &mut crate::sculpt_ui::SculptState::default(),
+        [false, false, false, false]
     ));
     assert!(!st.dragging());
 }

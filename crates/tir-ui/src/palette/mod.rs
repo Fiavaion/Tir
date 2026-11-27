@@ -1,16 +1,18 @@
 //! The viewport's tool palette and its keys (ADVANCED-PLAN phase 6): Select, Paint, Erase,
-//! Smooth and Path, and Shapes while a Shapes node is selected, in Advanced mode outside
-//! Replay, the same gating as the tools themselves.
+//! Smooth and Path, Shapes while a Shapes node is selected, and in place of the Paint Mask's
+//! and Path's tools the five sculpt tools (Raise, Lower, Smooth, Flatten, Push) while a Sculpt
+//! node is selected, in Advanced mode outside Replay, the same gating as the tools themselves.
 //!
 //! The tools still belong to the selected node: Paint, Erase and Smooth are the brush of the
 //! selected Paint Mask, Path is the editor of the selected Path, Shapes the editor of the
-//! selected Shapes node. Choosing Paint, Erase, Smooth or Path with no such node selected
+//! selected Shapes node, the sculpt tools the brush of the selected Sculpt node. Choosing Paint, Erase, Smooth or Path with no such node selected
 //! selects the one used last (else the first in the graph), or offers to add one.
 //! Select puts the selected node's tool away, so the left button turns the view again, until
 //! another tool is chosen or another node is selected.
 //!
-//! `[` and `]` make the brush smaller and larger. The brush is kept with the project's view
-//! settings, so that is no undo step, but it is unsaved until the project is saved.
+//! `[` and `]` make the brush smaller and larger. The Paint Mask brush is kept with the
+//! project's view settings, so that is no undo step, but it is unsaved until the project is
+//! saved; the Sculpt brush is the editor's own.
 
 mod actions;
 mod input;
@@ -20,12 +22,14 @@ mod view;
 
 use crate::paint_ui::{self, PaintState};
 use crate::path_ui;
+use crate::sculpt_ui::{self, SculptState};
 use crate::tool_ui::{Panel, overlay};
 use crate::{Core, locked_message};
 use egui::{Key, Modifiers, Rect};
-use tir_core::{NodeId, ParamValue, StrokeMode};
+use tir_core::{NodeId, ParamValue, SculptTool, StrokeMode};
 use tir_nodes::paint::PAINT_MASK;
 use tir_nodes::path::PATH;
+use tir_nodes::sculpt::SCULPT;
 use tir_nodes::shapes_node::SHAPES;
 
 /// A tool in the palette.
@@ -37,16 +41,23 @@ pub(crate) enum Tool {
     Smooth,
     Path,
     Shapes,
+    /// A tool of the selected Sculpt node's brush.
+    Sculpt(SculptTool),
 }
 
 impl Tool {
-    pub const ALL: [Tool; 6] = [
+    pub const ALL: [Tool; 11] = [
         Tool::Select,
         Tool::Paint,
         Tool::Erase,
         Tool::Smooth,
         Tool::Path,
         Tool::Shapes,
+        Tool::Sculpt(SculptTool::Raise),
+        Tool::Sculpt(SculptTool::Lower),
+        Tool::Sculpt(SculptTool::Smooth),
+        Tool::Sculpt(SculptTool::Flatten),
+        Tool::Sculpt(SculptTool::Push),
     ];
 
     pub fn label(self) -> &'static str {
@@ -57,6 +68,7 @@ impl Tool {
             Tool::Smooth => "Smooth",
             Tool::Path => "Path",
             Tool::Shapes => "Shapes",
+            Tool::Sculpt(t) => t.label(),
         }
     }
 
@@ -70,6 +82,11 @@ impl Tool {
             Tool::Smooth => Key::S,
             Tool::Path => Key::P,
             Tool::Shapes => Key::H,
+            Tool::Sculpt(SculptTool::Raise) => Key::R,
+            Tool::Sculpt(SculptTool::Lower) => Key::L,
+            Tool::Sculpt(SculptTool::Smooth) => Key::M,
+            Tool::Sculpt(SculptTool::Flatten) => Key::F,
+            Tool::Sculpt(SculptTool::Push) => Key::U,
         }
     }
 
@@ -92,14 +109,31 @@ impl Tool {
             Tool::Shapes => {
                 "Shapes: click the terrain to add a shape to the selected Shapes node; drag a shape or its handles to change it."
             }
+            Tool::Sculpt(SculptTool::Raise) => {
+                "Raise: drag on the terrain to build the ground up (hold Ctrl to lower)."
+            }
+            Tool::Sculpt(SculptTool::Lower) => {
+                "Lower: drag on the terrain to dig the ground down (hold Ctrl to raise)."
+            }
+            Tool::Sculpt(SculptTool::Smooth) => {
+                "Smooth: drag on the terrain to soften the ground (or hold Shift with any sculpt tool)."
+            }
+            Tool::Sculpt(SculptTool::Flatten) => {
+                "Flatten: drag on the terrain to level it to the height where you press."
+            }
+            Tool::Sculpt(SculptTool::Push) => {
+                "Push: drag on the terrain to carry the ground along, like liquify."
+            }
         }
     }
 
     /// Its tooltip, with its key.
     pub fn tooltip(self) -> String {
-        let size = match self.stroke_mode() {
-            Some(_) => " [ and ] make the brush smaller and larger.",
-            None => "",
+        let brush = self.stroke_mode().is_some() || matches!(self, Tool::Sculpt(_));
+        let size = if brush {
+            " [ and ] make the brush smaller and larger."
+        } else {
+            ""
         };
         format!("{}{size} Key: {}", self.help(), self.key_name())
     }
@@ -114,13 +148,21 @@ impl Tool {
             Tool::Paint => Some(StrokeMode::Paint),
             Tool::Erase => Some(StrokeMode::Erase),
             Tool::Smooth => Some(StrokeMode::Smooth),
-            Tool::Select | Tool::Path | Tool::Shapes => None,
+            Tool::Select | Tool::Path | Tool::Shapes | Tool::Sculpt(_) => None,
         }
     }
 
-    /// It is in the palette now: Shapes only while a Shapes node is selected, the others always.
+    /// It is in the palette now: Shapes only while a Shapes node is selected, the sculpt tools
+    /// only while a Sculpt node is selected, in place of Paint, Erase, Smooth and Path (two
+    /// Smooths side by side would be one too many); Select always.
     pub fn offered(self, core: &Core) -> bool {
-        self != Tool::Shapes || is_type(core, core.selected, SHAPES)
+        let sculpt = is_type(core, core.selected, SCULPT);
+        match self {
+            Tool::Select => true,
+            Tool::Shapes => is_type(core, core.selected, SHAPES),
+            Tool::Sculpt(_) => sculpt,
+            Tool::Paint | Tool::Erase | Tool::Smooth | Tool::Path => !sculpt,
+        }
     }
 }
 
@@ -158,8 +200,10 @@ pub(crate) fn shown(core: &Core) -> bool {
 }
 
 /// The tool in use now.
-pub(crate) fn active_tool(core: &Core, paint: &PaintState) -> Tool {
-    if paint_ui::brush_node(core).is_some() {
+pub(crate) fn active_tool(core: &Core, paint: &PaintState, sculpt: &SculptState) -> Tool {
+    if sculpt_ui::sculpt_node(core).is_some() {
+        Tool::Sculpt(sculpt.brush.tool)
+    } else if paint_ui::brush_node(core).is_some() {
         match paint.tool {
             StrokeMode::Paint => Tool::Paint,
             StrokeMode::Erase => Tool::Erase,

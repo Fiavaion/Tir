@@ -145,7 +145,7 @@ pub struct Stroke {
     pub breaks: Vec<u32>,
 }
 
-mod points_text {
+pub(crate) mod points_text {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 
     pub fn serialize<S: Serializer>(pts: &[[f32; 2]], s: S) -> Result<S::Ok, S::Error> {

@@ -231,6 +231,7 @@ fn fits(kind: &ParamKind, v: &ParamValue) -> bool {
         ParamKind::Strokes => matches!(v, V::Strokes(_)),
         ParamKind::Paths => matches!(v, V::Paths(_)),
         ParamKind::Shapes => matches!(v, V::Shapes(_)),
+        ParamKind::Sculpt => matches!(v, V::Sculpt(_)),
     }
 }
 

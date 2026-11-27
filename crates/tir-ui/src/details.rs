@@ -406,6 +406,7 @@ fn header(app: &mut TirApp, ui: &mut Ui, s: &Shown, schema: &NodeSchema) {
     {
         actions::run(app, cmd);
     }
+    crate::bake::details_button(app, ui, s.id);
     // Outside Advanced the viewport itself says where the path tools are.
     if app.core.mode.advanced() {
         let what = match schema.type_id.as_str() {
@@ -415,6 +416,7 @@ fn header(app: &mut TirApp, ui: &mut Ui, s: &Shown, schema: &NodeSchema) {
             tir_nodes::shapes_node::SHAPES => {
                 Some("Click the terrain in the viewport to add shapes.")
             }
+            tir_nodes::sculpt::SCULPT => Some("Paint on the terrain in the viewport to sculpt."),
             _ => None,
         };
         if let Some(w) = what {
@@ -922,17 +924,14 @@ fn promote_from_menu(app: &mut TirApp, ui: &Ui, id: NodeId, schema: &NodeSchema,
 }
 
 /// A value the details panel changed becomes an undo step. Clearing painted strokes, drawn
-/// paths or shapes is its own step, never merged into a toolbar edit before it; every other
-/// change merges with the drag it is part of.
+/// paths, shapes or sculpt strokes is its own step, never merged into a toolbar edit before
+/// it; every other change merges with the drag it is part of.
 pub(crate) fn commit_param(core: &mut crate::Core, id: NodeId, ps: &ParamSchema, v: ParamValue) {
     // A setting that refills others (a Foliage Layer's Kind) changes them all in one step; a
     // drag of one merges its frames into that step until the edit is sealed, as any drag does.
     if let Some(step) = change_with_follow_ups(core, id, ps, &v) {
         core.apply_follow_up(step, (id, ps.name.clone()));
-    } else if matches!(
-        ps.kind,
-        ParamKind::Strokes | ParamKind::Paths | ParamKind::Shapes
-    ) {
+    } else if actions::is_drawn(ps) {
         core.set_param_alone(id, &ps.name, v);
     } else {
         core.set_param(id, &ps.name, v);
@@ -1253,6 +1252,6 @@ pub(crate) fn rename_modal(app: &mut TirApp, ctx: &egui::Context) {
     }
 }
 
-mod files;
+pub(crate) mod files;
 #[cfg(test)]
 mod tests;

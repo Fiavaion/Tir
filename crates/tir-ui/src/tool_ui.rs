@@ -1,4 +1,4 @@
-//! What the viewport's editing tools share (the Paint Mask brush, the Path and Shapes editors): turning
+//! What the viewport's editing tools share (the Paint Mask brush, the Path, Shapes and Sculpt editors): turning
 //! the pointer into points on the terrain and back, pacing the quick low-resolution cooks
 //! while something is dragged, and the panel they draw their tools in.
 
@@ -259,11 +259,13 @@ pub(crate) fn overlay(
 
 /// A cook result has arrived (revision `rev`, a quick cook when `live`; the app has shown
 /// revision `cooked_rev`): note a quick cook's return to every tool, and say whether to show
-/// it. A quick look is shown only while a stroke is painted, a point or a shape dragged.
+/// it. A quick look is shown only while a stroke is painted or sculpted, a point or a shape
+/// dragged.
 pub(crate) fn take_cook_result(
     paint: &mut crate::paint_ui::PaintState,
     paths: &mut crate::path_ui::PathState,
     shapes: &mut crate::shapes_ui::ShapeState,
+    sculpt: &mut crate::sculpt_ui::SculptState,
     rev: u64,
     cooked_rev: u64,
     live: bool,
@@ -272,24 +274,27 @@ pub(crate) fn take_cook_result(
         paint.live_cook_returned();
         paths.live_cook_returned();
         shapes.live_cook_returned();
+        sculpt.live_cook_returned();
     }
-    let editing = paint.painting() || paths.dragging() || shapes.dragging();
+    let editing = paint.painting() || paths.dragging() || shapes.dragging() || sculpt.painting();
     show_cook_result(rev, cooked_rev, live, editing)
 }
 
-/// Stop the tools whose node is no longer the selected one (`brush`, `path` and `shape` say
-/// which are active). True when a quick cook was sent for what was stopped, so the full cook
-/// must follow.
+/// Stop the tools whose node is no longer the selected one (`brush`, `path`, `shape` and
+/// `sculpt` say which are active). True when a quick cook was sent for what was stopped, so
+/// the full cook must follow.
 pub(crate) fn stop_unselected(
     paint: &mut crate::paint_ui::PaintState,
     paths: &mut crate::path_ui::PathState,
     shapes: &mut crate::shapes_ui::ShapeState,
-    [brush, path, shape]: [bool; 3],
+    sculpts: &mut crate::sculpt_ui::SculptState,
+    [brush, path, shape, sculpt]: [bool; 4],
 ) -> bool {
     let a = !brush && paint.cancel();
     let b = !path && paths.cancel();
     let c = !shape && shapes.cancel();
-    a || b || c
+    let d = !sculpt && sculpts.cancel();
+    a || b || c || d
 }
 
 /// An sRGB colour from 0..1 channels.

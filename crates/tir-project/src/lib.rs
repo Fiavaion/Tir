@@ -306,7 +306,8 @@ pub fn graph_from_toml_with_warnings(text: &str) -> Result<(Graph, Vec<String>)>
     Ok((g, warnings))
 }
 
-/// Painted strokes, drawn paths and shapes that cannot be read are left out by their lists' own
+/// Painted strokes, drawn paths, shapes and sculpt strokes that cannot be read are left out by
+/// their lists' own
 /// readers in tir-core, which have no way to tell the project. Counting each list's entries in
 /// the file's text against what was read turns every such loss into a warning. `nodes` are
 /// the nodes as read from `text`, in file order.
@@ -345,6 +346,14 @@ fn unreadable_list_entries(text: &str, nodes: &[Node]) -> Vec<String> {
                         .map_or(0, Vec::len),
                     l.len(),
                     "shape(s)",
+                ),
+                ParamValue::Sculpt(l) => (
+                    saved
+                        .and_then(|t| t.get("sculpt"))
+                        .and_then(toml::Value::as_array)
+                        .map_or(0, Vec::len),
+                    l.len(),
+                    "sculpt stroke(s)",
                 ),
                 _ => continue,
             };
@@ -1212,6 +1221,121 @@ mod tests {
         let list = r.graph.nodes[&id].params[SHAPES_PARAM].shapes().unwrap();
         assert_eq!(list.len(), 1, "the readable shape is kept");
         assert_eq!(list.0[0].kind, ShapeKind::Ring);
+    }
+
+    #[test]
+    fn sculpt_strokes_round_trip_through_graph_toml_beside_every_other_list() {
+        use tir_core::{
+            Falloff, PATHS_PARAM, Path, PathList, PathPoint, SCULPT_PARAM, SHAPES_PARAM,
+            SculptList, SculptStroke, SculptTool, Shape, ShapeKind, ShapeList, Stroke, StrokeList,
+        };
+        let mut p = sample();
+        let mut flat = SculptStroke {
+            points: vec![[100.5, 200.25], [300.0, 400.0]],
+            ..SculptStroke::new(SculptTool::Flatten)
+        };
+        flat.level_m = 42.5;
+        flat.falloff = Falloff::Linear;
+        let sculpt = SculptList::new(vec![
+            flat,
+            SculptStroke {
+                points: vec![[1.0, 2.0]],
+                ..SculptStroke::new(SculptTool::Push)
+            },
+        ]);
+        let stroke: Stroke = serde_json::from_str(r#"{"points":"1,2 3,4"}"#).unwrap();
+        // One node of each list kind, each full and empty: none may read back as another.
+        let lists = [
+            ("sculpt", SCULPT_PARAM, ParamValue::Sculpt(sculpt.clone())),
+            (
+                "sculpt",
+                SCULPT_PARAM,
+                ParamValue::Sculpt(SculptList::default()),
+            ),
+            (
+                "paint_mask",
+                "strokes",
+                ParamValue::Strokes(StrokeList::new(vec![stroke])),
+            ),
+            (
+                "paint_mask",
+                "strokes",
+                ParamValue::Strokes(StrokeList::default()),
+            ),
+            (
+                "shapes",
+                SHAPES_PARAM,
+                ParamValue::Shapes(ShapeList::new(vec![Shape::default_at(
+                    ShapeKind::Box,
+                    [5.0, 6.0],
+                    0.0,
+                    1,
+                )])),
+            ),
+            (
+                "shapes",
+                SHAPES_PARAM,
+                ParamValue::Shapes(ShapeList::default()),
+            ),
+            (
+                "path",
+                PATHS_PARAM,
+                ParamValue::Paths(PathList::new(vec![Path {
+                    name: "Ridge".into(),
+                    points: vec![PathPoint::new([1.0, 2.0], 300.0, 400.0)],
+                }])),
+            ),
+            ("path", PATHS_PARAM, ParamValue::Paths(PathList::default())),
+        ];
+        let ids: Vec<_> = lists
+            .iter()
+            .map(|(ty, name, v)| {
+                p.graph
+                    .add_node(ty, Params::from([((*name).into(), v.clone())]), [0.0; 2])
+            })
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        p.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        assert!(text.contains("[[nodes.params.strokes.sculpt]]"), "{text}");
+        assert!(text.contains(r#"tool = "flatten""#), "{text}");
+        assert!(text.contains("level_m = 42.5"), "{text}");
+        assert!(
+            text.contains(r#"points = "100.5,200.25 300,400""#),
+            "{text}"
+        );
+        let q = Project::load(dir.path()).unwrap();
+        assert!(q.load_warnings.is_empty(), "{:?}", q.load_warnings);
+        assert_eq!(q.graph, p.graph);
+        for (id, (ty, name, v)) in ids.iter().zip(&lists) {
+            assert_eq!(&q.graph.nodes[id].params[*name], v, "{ty}");
+        }
+        let mut q = q;
+        q.save(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("graph.toml")).unwrap(),
+            text,
+            "saving again is byte-identical"
+        );
+        // A stroke with a tool this Tír does not know is left out and counted.
+        let mut raw: toml::Table = text.parse().unwrap();
+        for n in raw["nodes"].as_array_mut().unwrap() {
+            if n["id"].as_integer().unwrap() as u64 == ids[0].0 {
+                let list = n["params"]["strokes"]["sculpt"].as_array_mut().unwrap();
+                list[0]["tool"] = "twist".into();
+            }
+        }
+        let text = toml::to_string(&raw).unwrap();
+        std::fs::write(dir.path().join("graph.toml"), &text).unwrap();
+        let r = Project::load(dir.path()).unwrap();
+        let w = &r.load_warnings;
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("1 sculpt stroke(s)"), "{w:?}");
+        let list = r.graph.nodes[&ids[0]].params[SCULPT_PARAM]
+            .sculpt()
+            .unwrap();
+        assert_eq!(list.len(), 1, "the readable stroke is kept");
+        assert_eq!(list.0[0].tool, SculptTool::Push);
     }
 
     #[test]

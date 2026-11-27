@@ -24,7 +24,7 @@ pub struct SculptStroke {
     pub radius_m: f32,    // 5 ..= 20 000, default 200
     pub amount_m: f32,    // Raise/Lower: metres added or taken at the brush centre, 0 ..= 2000, default 20
     pub strength: f32,    // 0..1, default 0.5: Smooth, Flatten and Push blend; Raise/Lower ignore it
-    pub hardness: f32,    // 0..1, as Paint Mask's
+    pub hardness: f32,    // 0..0.99, default 0 (a 0.3 default raised flat-topped ramparts with a crease at each shoulder; 0 gives a rounded ridge)
     pub falloff: Falloff, // as Paint Mask's
     pub level_m: f32,     // Flatten: the level, the ground under the stroke's first point; others ignore it
     pub points: Vec<[f32; 2]>, // world metres, saved as one line "x,y x,y ..." like Stroke
@@ -71,9 +71,9 @@ For each stroke in order, on the result so far:
 
 | Slice | What | Files | Who |
 |---|---|---|---|
-| E1 | Data model, the `Sculpt` param plumbing, the Sculpt node with tests, docs | tir-core (sculpt.rs, schema, validate, lib, action), tir-project, tir-ai, tir-ui (param_row, details, actions: only what the variant needs), tir-nodes (new sculpt node file, register) | implement, opus |
-| E2 | The 3D-view sculpt editor | tir-ui (new sculpt_ui/, palette, viewport hook-up) | implement, opus |
-| E3 | Bake to image | tir-ui (new bake.rs, node menu, details button), tir-io (16-bit writer if needed) | implement |
-| E4 | Quality pass: each tool on a real Scene, close looks for one-cell faults; guide section; STATUS | snapshots, docs | main session |
+| E1 | Data model, the `Sculpt` param plumbing, the Sculpt node with tests, docs | tir-core (sculpt.rs, schema, validate, lib, action), tir-project, tir-ai, tir-ui (param_row, details, actions: only what the variant needs), tir-nodes (new sculpt node file, register) | implement, opus. **Done 27 Nov.** `reach_m` is a constant, because the engine never reads it; the exact halo for a tile is `tir_nodes::sculpt::halo_m`. Smooth is three integer box blurs; Push keeps its moves in world-anchored buckets. A 2048² cook with 50 strokes takes 92 ms |
+| E2 | The 3D-view sculpt editor | tir-ui (new sculpt_ui/, palette, viewport hook-up) | implement, opus. **Done 27 Nov.** With a Sculpt node selected, the strip is Select plus the five tools (keys R, L, M, F, U); `[`/`]` size the brush; the brush lives in the editor, not the project |
+| E3 | Bake to image | tir-ui (new bake.rs, node menu, details button), tir-io (16-bit writer if needed) | implement, opus. **Done 27 Nov.** Refuses a node in a group, a field outside Image In's −5000..9000 m, and a step that would touch a locked node. Not offered in Learning mode |
+| E4 | Quality pass: each tool on a real Scene, close looks for one-cell faults; guide section; STATUS | snapshots, docs | main session. **Done 27 Nov:** each tool measured on Rolling Hills (Raise and Lower exact at the centre, Flatten exact at its level, Push carries a hilltop about one radius), close looks clean; the brush's default hardness changed from 0.3 to 0 |
 
 Gate: `pwsh scripts/ci.ps1 -RequireGpu` once at the end; one verify pass on the phase diff, its findings fixed in one pass; then commit and push (owner's answer, 26 Nov).

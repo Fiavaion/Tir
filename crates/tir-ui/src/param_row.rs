@@ -246,6 +246,19 @@ fn control(
             let changed = clear(ui, enabled && !empty, "Delete every shape", v, ps);
             (changed, changed)
         }
+        (ParamKind::Sculpt, v @ ParamValue::Sculpt(_)) => {
+            let empty = v.sculpt().is_none_or(|l| l.is_empty());
+            ui.label(v.describe());
+            // Clearing every sculpt stroke is one undo step.
+            let changed = clear(
+                ui,
+                enabled && !empty,
+                "Take away every sculpt stroke",
+                v,
+                ps,
+            );
+            (changed, changed)
+        }
         (_, v) => {
             // A saved value of the wrong kind: say so instead of leaving a blank row.
             ui.label(egui::RichText::new(format!("Unreadable value: {}", v.describe())).weak())

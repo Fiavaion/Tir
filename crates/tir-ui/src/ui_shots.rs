@@ -464,3 +464,91 @@ fn shapes_editor() {
     }
     s.shot("shapes-editor");
 }
+
+/// A picture of the Sculpt editor: a Sculpt node over a plane with a raised ridge and a dug
+/// hollow, its toolbar, the five tools in the palette, and the brush ring under the pointer.
+/// `TIR_UI_SHOTS=<folder> cargo test -p tir-ui ui_shots::sculpt_editor -- --ignored`.
+#[test]
+#[ignore = "writes a picture of the Sculpt editor; needs TIR_UI_SHOTS=<folder>"]
+fn sculpt_editor() {
+    use tir_core::{Action, ParamValue, SCULPT_PARAM, SculptList, SculptStroke, SculptTool};
+    let Some(dir) = std::env::var_os("TIR_UI_SHOTS").map(PathBuf::from) else {
+        eprintln!("TIR_UI_SHOTS is not set: no picture taken");
+        return;
+    };
+    let _one = crate::test_support::one_app_at_a_time();
+    let Some(mut s) = Shots::new(egui::vec2(1440.0, 900.0), Some(dir)) else {
+        eprintln!("no wgpu adapter: no picture taken");
+        return;
+    };
+    s.app.core.set_mode(Mode::Advanced);
+    s.app.replace_project(Replace::Empty);
+    s.settle(60);
+    let core = &mut s.app.core;
+    let e = core.project.meta.extent;
+    let at = |u: f32, v: f32| {
+        [
+            e.origin_m[0] + e.size_m[0] * u,
+            e.origin_m[1] + e.size_m[1] * v,
+        ]
+    };
+    let plane = core.add_node("plane", [0.0, 0.0]).unwrap();
+    let node = core
+        .add_node(tir_nodes::sculpt::SCULPT, [250.0, 0.0])
+        .unwrap();
+    core.apply(Action::Connect {
+        wire: tir_core::Wire {
+            from: tir_core::PinRef {
+                node: plane,
+                pin: 0,
+            },
+            to: tir_core::PinRef { node, pin: 0 },
+        },
+    });
+    let radius = e.size_m[0] * 0.06;
+    let ridge = SculptStroke {
+        radius_m: radius,
+        amount_m: e.size_m[0] * 0.03,
+        points: (0..=8)
+            .map(|i| at(0.25 + 0.05 * i as f32, 0.4 + 0.04 * (i as f32 * 0.8).sin()))
+            .collect(),
+        ..SculptStroke::new(SculptTool::Raise)
+    };
+    let hollow = SculptStroke {
+        radius_m: radius * 1.4,
+        amount_m: e.size_m[0] * 0.015,
+        points: vec![at(0.62, 0.62)],
+        ..SculptStroke::new(SculptTool::Lower)
+    };
+    core.apply(Action::SetParam {
+        node,
+        name: SCULPT_PARAM.into(),
+        old: core
+            .project
+            .graph
+            .nodes
+            .get(&node)
+            .and_then(|n| n.params.get(SCULPT_PARAM))
+            .cloned(),
+        new: ParamValue::Sculpt(SculptList::new(vec![ridge, hollow])),
+    });
+    core.selected = Some(node);
+    s.app.sculpt.brush.radius_m = radius * 2.5;
+    s.app.picker.open = false;
+    s.settle(120);
+    for _ in 0..120 {
+        s.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    // The brush ring under the pointer, on the ground between the ridge and the hollow.
+    let view = s
+        .ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::new(crate::viewport_panel::VIEWPORT_RECT)))
+        .expect("the viewport was drawn");
+    let ground = tir_viewport::glam::Vec3::new(e.size_m[0] * 0.45, 0.0, e.size_m[1] * 0.55);
+    let p = crate::tool_ui::screen_point(&s.app.viewport.camera, view, ground)
+        .expect("the map is in view");
+    s.frame(vec![egui::Event::PointerMoved(p)]);
+    s.frames(3);
+    s.shot("sculpt-editor");
+}

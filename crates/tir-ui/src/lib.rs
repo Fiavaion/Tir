@@ -8,6 +8,7 @@
 mod actions;
 mod app;
 mod assistant;
+mod bake;
 mod canvas;
 mod cook;
 mod cook_sync;
@@ -38,6 +39,7 @@ mod presets;
 mod project_io;
 mod recent;
 mod recovery;
+mod sculpt_ui;
 mod settings;
 mod shapes_ui;
 mod shortcuts;

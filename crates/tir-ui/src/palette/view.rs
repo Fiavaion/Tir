@@ -17,6 +17,7 @@ pub(crate) fn show(
     rect: Rect,
     core: &mut Core,
     paint: &mut PaintState,
+    sculpt: &mut SculptState,
     state: &mut PaletteState,
 ) -> Drawn {
     let mut drawn = Drawn::default();
@@ -24,7 +25,7 @@ pub(crate) fn show(
         return drawn;
     }
     overlay(ui, rect, Panel::Palette, |ui| {
-        let active = active_tool(core, paint);
+        let active = active_tool(core, paint, sculpt);
         let mut chosen = None;
         for t in Tool::ALL.into_iter().filter(|t| t.offered(core)) {
             let on = active == t;
@@ -40,7 +41,7 @@ pub(crate) fn show(
             }
         }
         if let Some(t) = chosen {
-            choose(core, paint, state, t);
+            choose(core, paint, sculpt, state, t);
         }
         let Some(offer) = state.offer else {
             return;

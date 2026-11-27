@@ -149,15 +149,16 @@ impl TirApp {
         self.send_cook(self.core.graph().clone(), false);
     }
 
-    /// Cook the terrain at low resolution with the brush stroke painted so far, or the path
-    /// point where it is dragged to: the view keeps up while the edit is made, and the full
+    /// Cook the terrain at low resolution with the brush stroke painted or sculpted so far, or
+    /// the path point or shape where it is dragged to: the view keeps up while the edit is made, and the full
     /// cook follows when it is added.
     pub(crate) fn request_live_cook(&mut self) {
         let live = self
             .paint
             .live_graph(&self.core)
             .or_else(|| self.paths.live_graph(&self.core))
-            .or_else(|| self.shapes.live_graph(&self.core));
+            .or_else(|| self.shapes.live_graph(&self.core))
+            .or_else(|| self.sculpt.live_graph(&self.core));
         if let Some(g) = live {
             self.big_preview = None;
             self.send_cook(g, true);
@@ -277,6 +278,7 @@ impl TirApp {
             &mut self.paint,
             &mut self.paths,
             &mut self.shapes,
+            &mut self.sculpt,
             resp.rev,
             self.cooked_rev,
             resp.live,

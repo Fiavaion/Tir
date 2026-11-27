@@ -217,7 +217,7 @@ pub fn profile(t: f32, hardness: f32, falloff: Falloff) -> f32 {
 }
 
 /// World bounds of one segment drawn with radius `r`.
-fn segment_bounds(a: [f32; 2], b: [f32; 2], r: f32) -> [f32; 4] {
+pub(crate) fn segment_bounds(a: [f32; 2], b: [f32; 2], r: f32) -> [f32; 4] {
     [
         a[0].min(b[0]) - r,
         a[1].min(b[1]) - r,
@@ -226,9 +226,30 @@ fn segment_bounds(a: [f32; 2], b: [f32; 2], r: f32) -> [f32; 4] {
     ]
 }
 
+/// The brush a coverage is worked out with: a Paint Mask stroke's, or a Sculpt stroke's with
+/// strength 1 (a sculpt tool applies its own strength or amount to the coverage).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Brush {
+    pub radius_m: f32,
+    pub strength: f32,
+    pub hardness: f32,
+    pub falloff: Falloff,
+}
+
+impl From<&Stroke> for Brush {
+    fn from(s: &Stroke) -> Self {
+        Brush {
+            radius_m: s.radius_m,
+            strength: s.strength,
+            hardness: s.hardness,
+            falloff: s.falloff,
+        }
+    }
+}
+
 /// Coverage of segment `a`–`b` at the pixel centre `p`: the brush profile at its distance.
 #[inline]
-fn segment_coverage(p: [f32; 2], a: [f32; 2], b: [f32; 2], s: &Stroke) -> f32 {
+fn segment_coverage(p: [f32; 2], a: [f32; 2], b: [f32; 2], s: &Brush) -> f32 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let len2 = dx * dx + dy * dy;
     let t = if len2 > 0.0 {
@@ -250,7 +271,7 @@ fn cover_segment(
     r: PxRect,
     a: [f32; 2],
     b: [f32; 2],
-    s: &Stroke,
+    s: &Brush,
 ) {
     use rayon::prelude::*;
     let x0 = r.x0.max(area.x0);
@@ -281,9 +302,9 @@ fn cover_segment(
 /// whatever order they are added in, so a blurred pixel is the same number whichever region
 /// was blurred to get it, and the sliding windows cost the same at any blur width.
 const QUANT: u32 = 1 << 16;
-/// Keeps a row's window sum inside a `u32` (`QUANT` × (2 × 30 000 + 1) < 2³²). Wider than any
-/// field the app makes, so in practice there is no cap.
-const MAX_HALF_PX: u32 = 30_000;
+/// The widest box blur, in pixels each side: wider than any field the app makes, so in
+/// practice there is no cap.
+pub(crate) const MAX_HALF_PX: u32 = 30_000;
 
 /// Half the width, in pixels, of each of the Smooth brush's two box blurs on field `f`: the
 /// two together spread over `SMOOTH_SHARE` of the radius, in metres, at any resolution.
@@ -295,19 +316,21 @@ fn blur_half_px(f: &Field, s: &Stroke) -> u32 {
 /// One box blur of half-width `h` over `out`, from `src` laid over `src_rect` (which must hold
 /// `out` grown by `h`, clipped to the `fw` × `fh` field). At the edges it averages only the
 /// pixels inside the field. Whole numbers in, rounded whole numbers out.
-fn box_pass(src: &[u32], src_rect: PxRect, out: PxRect, h: u32, fw: u32, fh: u32) -> Vec<u32> {
+/// Sums are `i64`, so any value a quantised mask or height holds fits; the average is rounded
+/// half up.
+fn box_pass(src: &[i64], src_rect: PxRect, out: PxRect, h: u32, fw: u32, fh: u32) -> Vec<i64> {
     use rayon::prelude::*;
     let rows = out.grown(h, fw, fh);
     let (sw, ow) = (src_rect.width() as usize, out.width() as usize);
     let span = |c: u32, n: u32| (c.saturating_sub(h), (c + h).min(n - 1));
     // Horizontal sums over a sliding window, row by row.
-    let mut hsum = vec![0u32; ow * rows.height() as usize];
+    let mut hsum = vec![0i64; ow * rows.height() as usize];
     hsum.par_chunks_mut(ow).enumerate().for_each(|(i, line)| {
         let y = rows.y0 + i as u32;
         let row = &src[(y - src_rect.y0) as usize * sw..][..sw];
         let at = |x: u32| row[(x - src_rect.x0) as usize];
         let (lo, hi) = span(out.x0, fw);
-        let mut sum: u32 = (lo..=hi).map(at).sum();
+        let mut sum: i64 = (lo..=hi).map(at).sum();
         for (j, v) in line.iter_mut().enumerate() {
             let x = out.x0 + j as u32;
             *v = sum;
@@ -325,41 +348,68 @@ fn box_pass(src: &[u32], src_rect: PxRect, out: PxRect, h: u32, fw: u32, fh: u32
     // Vertical sums over a sliding window, then the average over the pixels counted.
     let hrow = |y: u32| &hsum[(y - rows.y0) as usize * ow..][..ow];
     let (lo, hi) = span(out.y0, fh);
-    let mut acc = vec![0u64; ow];
+    let mut acc = vec![0i64; ow];
     for y in lo..=hi {
         for (a, v) in acc.iter_mut().zip(hrow(y)) {
-            *a += u64::from(*v);
+            *a += *v;
         }
     }
-    let cols: Vec<u64> = (out.x0..out.x1)
+    let cols: Vec<i64> = (out.x0..out.x1)
         .map(|x| {
             let (l, r) = span(x, fw);
-            u64::from(r - l + 1)
+            i64::from(r - l + 1)
         })
         .collect();
     let mut res = Vec::with_capacity(out.area());
     for y in out.y0..out.y1 {
         let (l, r) = span(y, fh);
-        let cy = u64::from(r - l + 1);
+        let cy = i64::from(r - l + 1);
         for (a, cx) in acc.iter().zip(&cols) {
             let n = cx * cy;
-            res.push(((a + n / 2) / n) as u32);
+            res.push((a + n / 2).div_euclid(n));
         }
         if y + 1 == out.y1 {
             break;
         }
         if y >= h {
             for (a, v) in acc.iter_mut().zip(hrow(y - h)) {
-                *a -= u64::from(*v);
+                *a -= *v;
             }
         }
         if y + h + 1 < fh {
             for (a, v) in acc.iter_mut().zip(hrow(y + h + 1)) {
-                *a += u64::from(*v);
+                *a += *v;
             }
         }
     }
     res
+}
+
+/// `passes` box blurs of half-width `h` over `r` of a `fw` × `fh` field whose whole-number
+/// values `value(x, y)` gives, at a cost per pixel that does not grow with `h`. Every result
+/// is exact integer arithmetic on its own neighbourhood, so it is the same whichever
+/// rectangle asked for it (and whichever tile of a larger map, away from the tile's edge).
+pub(crate) fn box_blur(
+    fw: u32,
+    fh: u32,
+    r: PxRect,
+    h: u32,
+    passes: u32,
+    value: impl Fn(u32, u32) -> i64,
+) -> Vec<i64> {
+    let mut rect = r.grown(passes * h, fw, fh);
+    let mut q = Vec::with_capacity(rect.area());
+    for y in rect.y0..rect.y1 {
+        for x in rect.x0..rect.x1 {
+            q.push(value(x, y));
+        }
+    }
+    for k in (0..passes).rev() {
+        let out = r.grown(k * h, fw, fh);
+        q = box_pass(&q, rect, out, h, fw, fh);
+        rect = out;
+    }
+    q
 }
 
 /// The Smooth brush's blur of `f` over `r`: two box blurs of half-width `h` (a tent of
@@ -367,20 +417,12 @@ fn box_pass(src: &[u32], src_rect: PxRect, out: PxRect, h: u32, fw: u32, fh: u32
 /// integer arithmetic on its own neighbourhood, so it is the same whichever rectangle asked
 /// for it: the brush's patches and the node agree to the bit.
 pub fn blur_rect(f: &Field, r: PxRect, h: u32) -> Vec<f32> {
-    let (fw, fh) = (f.w, f.h);
-    let outer = r.grown(2 * h, fw, fh);
-    let inner = r.grown(h, fw, fh);
-    let mut q = Vec::with_capacity(outer.area());
-    for y in outer.y0..outer.y1 {
-        for x in outer.x0..outer.x1 {
-            q.push((f.get(x, y).clamp(0.0, 1.0) * QUANT as f32).round() as u32);
-        }
-    }
-    let once = box_pass(&q, outer, inner, h, fw, fh);
-    box_pass(&once, inner, r, h, fw, fh)
-        .into_iter()
-        .map(|v| v as f32 / QUANT as f32)
-        .collect()
+    box_blur(f.w, f.h, r, h, 2, |x, y| {
+        (f.get(x, y).clamp(0.0, 1.0) * QUANT as f32).round() as i64
+    })
+    .into_iter()
+    .map(|v| v as f32 / QUANT as f32)
+    .collect()
 }
 
 /// One pixel of a stroke: the mask before it (`base`), its coverage and, for Smooth, the
@@ -395,17 +437,30 @@ fn compose(mode: StrokeMode, base: f32, cov: f32, blur: f32) -> f32 {
     .clamp(0.0, 1.0)
 }
 
+/// The coverage over `area` of field `f` of a polyline drawn as `segments` with `brush`: at
+/// each pixel, the largest any segment gives, so it does not depend on how densely the points
+/// were recorded.
+pub(crate) fn coverage(
+    f: &Field,
+    area: PxRect,
+    segments: impl Iterator<Item = ([f32; 2], [f32; 2])>,
+    brush: &Brush,
+) -> Vec<f32> {
+    let mut cov = vec![0.0f32; area.area()];
+    for (a, b) in segments {
+        if let Some(r) = rect_for(f, segment_bounds(a, b, brush.radius_m)) {
+            cover_segment(f, &mut cov, area, r, a, b, brush);
+        }
+    }
+    cov
+}
+
 /// Apply one stroke to `f` (the mask the strokes before it made).
 pub fn apply_stroke(f: &mut Field, s: &Stroke) {
     let Some(area) = s.bounds().and_then(|b| rect_for(f, b)) else {
         return;
     };
-    let mut cov = vec![0.0f32; area.area()];
-    for (a, b) in s.segments() {
-        if let Some(r) = rect_for(f, segment_bounds(a, b, s.radius_m)) {
-            cover_segment(f, &mut cov, area, r, a, b, s);
-        }
-    }
+    let cov = coverage(f, area, s.segments(), &Brush::from(s));
     let blur = (s.mode == StrokeMode::Smooth).then(|| blur_rect(f, area, blur_half_px(f, s)));
     let aw = area.width() as usize;
     for y in area.y0..area.y1 {
@@ -479,6 +534,7 @@ impl StrokeSession {
         }
         s.points.push(p);
         let s = &self.stroke;
+        let brush = Brush::from(s);
         let base = &*self.base;
         let r = rect_for(base, segment_bounds(a, p, s.radius_m))?;
         let w = base.w as usize;
@@ -499,7 +555,8 @@ impl StrokeSession {
                     if cov[xi] >= s.strength {
                         continue;
                     }
-                    let c = segment_coverage(base.extent.world_at(x, y, base.w, base.h), a, p, s);
+                    let c =
+                        segment_coverage(base.extent.world_at(x, y, base.w, base.h), a, p, &brush);
                     if c <= cov[xi] {
                         continue;
                     }

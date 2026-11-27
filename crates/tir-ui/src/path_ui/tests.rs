@@ -890,6 +890,7 @@ fn the_app_shows_a_quick_cook_only_while_a_tool_edits_and_stops_unselected_tools
         &mut paint,
         &mut st,
         &mut shapes,
+        &mut crate::sculpt_ui::SculptState::default(),
         5,
         5,
         true
@@ -898,6 +899,7 @@ fn the_app_shows_a_quick_cook_only_while_a_tool_edits_and_stops_unselected_tools
         &mut paint,
         &mut st,
         &mut shapes,
+        &mut crate::sculpt_ui::SculptState::default(),
         5,
         5,
         false
@@ -906,6 +908,7 @@ fn the_app_shows_a_quick_cook_only_while_a_tool_edits_and_stops_unselected_tools
         &mut paint,
         &mut st,
         &mut shapes,
+        &mut crate::sculpt_ui::SculptState::default(),
         4,
         5,
         false
@@ -924,6 +927,7 @@ fn the_app_shows_a_quick_cook_only_while_a_tool_edits_and_stops_unselected_tools
         &mut paint,
         &mut st,
         &mut shapes,
+        &mut crate::sculpt_ui::SculptState::default(),
         5,
         5,
         true
@@ -935,26 +939,30 @@ fn the_app_shows_a_quick_cook_only_while_a_tool_edits_and_stops_unselected_tools
         &mut paint,
         &mut st,
         &mut shapes,
-        [false, true, false]
+        &mut crate::sculpt_ui::SculptState::default(),
+        [false, true, false, false]
     ));
     assert!(st.dragging(), "the Path is still selected");
     assert!(stop_unselected(
         &mut paint,
         &mut st,
         &mut shapes,
-        [false, false, false]
+        &mut crate::sculpt_ui::SculptState::default(),
+        [false, false, false, false]
     ));
     assert!(!st.dragging());
     assert!(!stop_unselected(
         &mut paint,
         &mut st,
         &mut shapes,
-        [false, false, false]
+        &mut crate::sculpt_ui::SculptState::default(),
+        [false, false, false, false]
     ));
     assert!(!take_cook_result(
         &mut paint,
         &mut st,
         &mut shapes,
+        &mut crate::sculpt_ui::SculptState::default(),
         6,
         5,
         true

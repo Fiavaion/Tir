@@ -272,6 +272,14 @@ impl Action {
             {
                 "Edit shapes".into()
             }
+            Action::SetParam {
+                new: ParamValue::Sculpt(_),
+                ..
+            }
+            | Action::UnsetParam {
+                old: ParamValue::Sculpt(_),
+                ..
+            } => "Sculpt".into(),
             Action::SetParam { name, .. } => format!("Set {name}"),
             Action::UnsetParam { name, .. } => format!("Reset {name}"),
             Action::MoveNode { .. } => "Move".into(),

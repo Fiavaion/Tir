@@ -50,7 +50,7 @@ fn press(
     };
     let mut left = vec![];
     let mut out = ctx.run_ui(input, |ui| {
-        begin_frame(ui.ctx(), core, paint, state);
+        begin_frame(ui.ctx(), core, paint, &mut SculptState::default(), state);
         left = ui.input(|i| {
             i.events
                 .iter()
@@ -77,40 +77,61 @@ fn the_keys_choose_tools_on_the_paint_mask_and_the_path() {
     let (mut paint, mut state) = (PaintState::default(), PaletteState::default());
     let ctx = egui::Context::default();
     let depth = core.project.history.undo_depth();
-    assert_eq!(active_tool(&core, &paint), Tool::Select);
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Select
+    );
     // E with nothing selected picks the only Paint Mask and its eraser.
     let left = press(&ctx, &mut core, &mut paint, &mut state, &one(Key::E));
     assert!(left.is_empty(), "the key was taken");
     assert_eq!(core.selected, Some(mask));
-    assert_eq!(active_tool(&core, &paint), Tool::Erase);
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Erase
+    );
     assert_eq!(core.status, "Selected Painted area.", "by its layer name");
     for (k, t) in [(Key::S, Tool::Smooth), (Key::B, Tool::Paint)] {
         press(&ctx, &mut core, &mut paint, &mut state, &one(k));
-        assert_eq!(active_tool(&core, &paint), t);
+        assert_eq!(active_tool(&core, &paint, &SculptState::default()), t);
     }
     // P goes to the Path; B comes back to the Paint Mask it was on.
     press(&ctx, &mut core, &mut paint, &mut state, &one(Key::P));
     assert_eq!(
-        (core.selected, active_tool(&core, &paint)),
+        (
+            core.selected,
+            active_tool(&core, &paint, &SculptState::default())
+        ),
         (Some(path), Tool::Path)
     );
     press(&ctx, &mut core, &mut paint, &mut state, &one(Key::B));
     assert_eq!(
-        (core.selected, active_tool(&core, &paint)),
+        (
+            core.selected,
+            active_tool(&core, &paint, &SculptState::default())
+        ),
         (Some(mask), Tool::Paint)
     );
     // V puts the brush away with the node still selected; the left button turns the view.
     press(&ctx, &mut core, &mut paint, &mut state, &one(Key::V));
     assert_eq!(core.selected, Some(mask));
     assert_eq!(paint_ui::brush_node(&core), None);
-    assert_eq!(active_tool(&core, &paint), Tool::Select);
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Select
+    );
     // Selecting another node and coming back brings the brush back.
     core.selected = Some(path);
     follow(&mut core, &mut state);
-    assert_eq!(active_tool(&core, &paint), Tool::Path);
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Path
+    );
     core.selected = Some(mask);
     follow(&mut core, &mut state);
-    assert_eq!(active_tool(&core, &paint), Tool::Paint);
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Paint
+    );
     // None of it is an edit.
     assert_eq!(core.project.history.undo_depth(), depth);
     assert!(!core.is_dirty());
@@ -167,7 +188,13 @@ fn the_keys_are_advanced_only_and_leave_modified_keys_and_typing_alone() {
             |ui| {
                 ui.add(egui::TextEdit::singleline(&mut text).id(te));
                 ui.memory_mut(|m| m.request_focus(te));
-                shortcuts(ui.ctx(), core, &mut paint, &mut state);
+                shortcuts(
+                    ui.ctx(),
+                    core,
+                    &mut paint,
+                    &mut SculptState::default(),
+                    &mut state,
+                );
             },
         );
         out.textures_delta.clear();
@@ -287,14 +314,26 @@ fn a_tool_with_nothing_to_work_on_offers_to_add_it_and_uses_the_last_one() {
     let plane = core.add_node("plane", [100.0, 50.0]).unwrap();
     core.mark_saved();
     let (mut paint, mut state) = (PaintState::default(), PaletteState::default());
-    choose(&mut core, &mut paint, &mut state, Tool::Smooth);
+    choose(
+        &mut core,
+        &mut paint,
+        &mut SculptState::default(),
+        &mut state,
+        Tool::Smooth,
+    );
     assert_eq!(state.offer, Some(Offer::PaintMask(StrokeMode::Smooth)));
     assert_eq!(core.status, NO_PAINT_MASK);
     assert_eq!(core.selected, Some(plane), "nothing chosen for it");
     assert!(!core.is_dirty(), "an offer is no change");
     // Not now forgets it; choosing again offers again; adding is one undo step.
     state.offer = None;
-    choose(&mut core, &mut paint, &mut state, Tool::Smooth);
+    choose(
+        &mut core,
+        &mut paint,
+        &mut SculptState::default(),
+        &mut state,
+        Tool::Smooth,
+    );
     let depth = core.project.history.undo_depth();
     add_offered(&mut core, &mut paint, &mut state);
     assert_eq!(core.project.history.undo_depth(), depth + 1);
@@ -305,7 +344,10 @@ fn a_tool_with_nothing_to_work_on_offers_to_add_it_and_uses_the_last_one() {
         [360.0, 50.0],
         "beside the graph"
     );
-    assert_eq!(active_tool(&core, &paint), Tool::Smooth);
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Smooth
+    );
     assert_eq!(state.offer, None);
     // Undo takes it away again.
     core.undo();
@@ -317,7 +359,13 @@ fn a_tool_with_nothing_to_work_on_offers_to_add_it_and_uses_the_last_one() {
     follow(&mut core, &mut state);
     core.selected = Some(plane);
     follow(&mut core, &mut state);
-    choose(&mut core, &mut paint, &mut state, Tool::Paint);
+    choose(
+        &mut core,
+        &mut paint,
+        &mut SculptState::default(),
+        &mut state,
+        Tool::Paint,
+    );
     assert_eq!(core.selected, Some(b));
     assert!(
         core.status.contains("click it in the Outliner"),
@@ -327,21 +375,42 @@ fn a_tool_with_nothing_to_work_on_offers_to_add_it_and_uses_the_last_one() {
     core.selected = Some(a);
     follow(&mut core, &mut state);
     core.selected = Some(plane);
-    choose(&mut core, &mut paint, &mut state, Tool::Erase);
+    choose(
+        &mut core,
+        &mut paint,
+        &mut SculptState::default(),
+        &mut state,
+        Tool::Erase,
+    );
     assert_eq!(core.selected, Some(a));
     // Removed since: the first Paint Mask left is chosen instead.
     core.remove_node(a);
     core.selected = Some(plane);
     follow(&mut core, &mut state);
-    choose(&mut core, &mut paint, &mut state, Tool::Paint);
+    choose(
+        &mut core,
+        &mut paint,
+        &mut SculptState::default(),
+        &mut state,
+        Tool::Paint,
+    );
     assert_eq!(core.selected, Some(b));
     // The same for Path.
     core.selected = Some(plane);
-    choose(&mut core, &mut paint, &mut state, Tool::Path);
+    choose(
+        &mut core,
+        &mut paint,
+        &mut SculptState::default(),
+        &mut state,
+        Tool::Path,
+    );
     assert_eq!(state.offer, Some(Offer::Path));
     assert_eq!(core.status, NO_PATH);
     add_offered(&mut core, &mut paint, &mut state);
-    assert_eq!(active_tool(&core, &paint), Tool::Path);
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Path
+    );
     // An offer goes once its kind is there (added from the node palette, say), and when the
     // mode changes.
     core.selected = Some(plane);
@@ -380,6 +449,7 @@ fn button(p: Pos2, down: bool) -> Event {
 struct Screen {
     ctx: egui::Context,
     paint: PaintState,
+    sculpt: SculptState,
     state: PaletteState,
     drawn: Drawn,
 }
@@ -389,6 +459,7 @@ impl Screen {
         Screen {
             ctx: egui::Context::default(),
             paint: PaintState::default(),
+            sculpt: SculptState::default(),
             state: PaletteState::default(),
             drawn: Drawn::default(),
         }
@@ -436,7 +507,7 @@ fn run(s: &mut Screen, core: &mut Core, height: &Field, cam: &Camera, frames: Ve
                 s.paint.input(core, node, &resp, &view);
                 paint_ui::toolbar_overlay(ui, &mut s.paint, core, node, r);
             }
-            s.drawn = show(ui, r, core, &mut s.paint, &mut s.state);
+            s.drawn = show(ui, r, core, &mut s.paint, &mut s.sculpt, &mut s.state);
         });
         o.textures_delta.clear();
     }
@@ -471,10 +542,10 @@ fn clicking_the_palette_chooses_tools_and_its_presses_never_paint() {
     let p = s.at(Tool::Erase).center();
     run(&mut s, &mut core, &height, &cam, tap(p));
     assert_eq!(core.selected, Some(mask));
-    assert_eq!(active_tool(&core, &s.paint), Tool::Erase);
+    assert_eq!(active_tool(&core, &s.paint, &s.sculpt), Tool::Erase);
     let p = s.at(Tool::Paint).center();
     run(&mut s, &mut core, &height, &cam, tap(p));
-    assert_eq!(active_tool(&core, &s.paint), Tool::Paint);
+    assert_eq!(active_tool(&core, &s.paint, &s.sculpt), Tool::Paint);
     // Presses on the palette's edges, the gap between two buttons and a button, dragged
     // over the terrain beside it, paint nothing.
     let panel = crate::tool_ui::drawn_rect(&s.ctx, Panel::Palette).expect("drawn");
@@ -512,7 +583,7 @@ fn clicking_the_palette_chooses_tools_and_its_presses_never_paint() {
     // Select puts the brush away: a drag on the terrain turns the view instead.
     let p = s.at(Tool::Select).center();
     run(&mut s, &mut core, &height, &cam, tap(p));
-    assert_eq!(active_tool(&core, &s.paint), Tool::Select);
+    assert_eq!(active_tool(&core, &s.paint, &s.sculpt), Tool::Select);
     run(
         &mut s,
         &mut core,
@@ -540,7 +611,7 @@ fn the_palette_offers_to_add_a_path_and_its_buttons_are_named() {
     let now = s.ctx.cumulative_pass_nr() as f64 * 0.05;
     let mut out = s.ctx.run_ui(screen_input(vec![], now), |ui| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(VIEW, VIEW), egui::Sense::hover());
-        s.drawn = show(ui, r, &mut core, &mut s.paint, &mut s.state);
+        s.drawn = show(ui, r, &mut core, &mut s.paint, &mut s.sculpt, &mut s.state);
     });
     out.textures_delta.clear();
     let update = out
@@ -572,7 +643,7 @@ fn the_palette_offers_to_add_a_path_and_its_buttons_are_named() {
     let add = s.drawn.add.expect("the offer's Add button").center();
     run(&mut s, &mut core, &height, &cam, tap(add));
     assert_eq!(core.project.history.undo_depth(), depth + 1);
-    assert_eq!(active_tool(&core, &s.paint), Tool::Path);
+    assert_eq!(active_tool(&core, &s.paint, &s.sculpt), Tool::Path);
     assert_eq!(s.state.offer, None);
     assert!(s.drawn.add.is_none());
     // Undo takes the Path away; choosing Path offers again, and Not now closes the offer
@@ -606,7 +677,7 @@ fn focused_frame(
             ..Default::default()
         },
         |ui| {
-            begin_frame(ui.ctx(), core, paint, state);
+            begin_frame(ui.ctx(), core, paint, &mut SculptState::default(), state);
             let r = if text_box {
                 ui.add(egui::TextEdit::singleline(&mut text))
             } else {
@@ -630,7 +701,7 @@ fn frame(
             events,
             ..Default::default()
         },
-        |ui| begin_frame(ui.ctx(), core, paint, state),
+        |ui| begin_frame(ui.ctx(), core, paint, &mut SculptState::default(), state),
     );
     out.textures_delta.clear();
 }
@@ -728,13 +799,16 @@ fn the_frame_call_remembers_the_layer_in_use_and_ends_select() {
     press(&ctx, &mut core, &mut paint, &mut state, &one(Key::B));
     assert_eq!(core.selected, Some(second), "not the first, {first:?}");
     press(&ctx, &mut core, &mut paint, &mut state, &one(Key::V));
-    assert_eq!(active_tool(&core, &paint), Tool::Select);
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Select
+    );
     core.selected = Some(first);
     press(&ctx, &mut core, &mut paint, &mut state, &[]);
     core.selected = Some(second);
     press(&ctx, &mut core, &mut paint, &mut state, &[]);
     assert_eq!(
-        active_tool(&core, &paint),
+        active_tool(&core, &paint, &SculptState::default()),
         Tool::Paint,
         "Select ended with the selection"
     );
@@ -795,9 +869,9 @@ fn the_app_calls_the_palette_and_the_lessons_gate_each_frame() {
             .find(s)
             .unwrap_or_else(|| panic!("the frame calls {s}"))
     };
-    assert!(at("self.handle_shortcuts(&ctx);") < at("palette::begin_frame(&ctx"));
-    assert!(at("palette::begin_frame(&ctx") < at("paint_ui::brush_node(&self.core)"));
-    assert!(at("palette::begin_frame(&ctx") < at("palette::show("));
+    assert!(at("self.handle_shortcuts(&ctx);") < at("palette::begin_frame("));
+    assert!(at("palette::begin_frame(") < at("paint_ui::brush_node(&self.core)"));
+    assert!(at("palette::begin_frame(") < at("palette::show("));
     assert_eq!(
         lib.matches("palette::shortcuts(").count() + lib.matches("palette::follow(").count(),
         0,
@@ -858,15 +932,25 @@ fn the_shapes_tool_is_offered_for_a_shapes_node_and_select_puts_its_editor_away(
     core.selected = Some(shapes);
     press(&ctx, &mut core, &mut paint, &mut state, &[]);
     assert!(Tool::Shapes.offered(&core));
-    assert_eq!(active_tool(&core, &paint), Tool::Shapes, "on by default");
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Shapes,
+        "on by default"
+    );
     assert_eq!(shapes_node(&core), Some(shapes));
     press(&ctx, &mut core, &mut paint, &mut state, &one(Key::V));
     assert_eq!(core.selected, Some(shapes));
     assert_eq!(shapes_node(&core), None, "Select put the editor away");
-    assert_eq!(active_tool(&core, &paint), Tool::Select);
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Select
+    );
     let left = press(&ctx, &mut core, &mut paint, &mut state, &one(Key::H));
     assert!(left.is_empty());
-    assert_eq!(active_tool(&core, &paint), Tool::Shapes);
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Shapes
+    );
     // Put away, then another node and back: the editor is on again.
     press(&ctx, &mut core, &mut paint, &mut state, &one(Key::V));
     core.selected = Some(path);
@@ -874,7 +958,10 @@ fn the_shapes_tool_is_offered_for_a_shapes_node_and_select_puts_its_editor_away(
     assert!(!Tool::Shapes.offered(&core));
     core.selected = Some(shapes);
     press(&ctx, &mut core, &mut paint, &mut state, &[]);
-    assert_eq!(active_tool(&core, &paint), Tool::Shapes);
+    assert_eq!(
+        active_tool(&core, &paint, &SculptState::default()),
+        Tool::Shapes
+    );
     // The strip: six buttons, Shapes lit; Select's button puts it away, Shapes' brings it back.
     let (height, cam) = terrain(&core);
     let mut s = Screen::new();
@@ -886,7 +973,7 @@ fn the_shapes_tool_is_offered_for_a_shapes_node_and_select_puts_its_editor_away(
     let p = s.at(Tool::Shapes).center();
     run(&mut s, &mut core, &height, &cam, tap(p));
     assert_eq!(shapes_node(&core), Some(shapes));
-    assert_eq!(active_tool(&core, &s.paint), Tool::Shapes);
+    assert_eq!(active_tool(&core, &s.paint, &s.sculpt), Tool::Shapes);
     assert_eq!(
         core.project.history.undo_depth(),
         depth,

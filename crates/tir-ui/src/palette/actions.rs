@@ -36,6 +36,7 @@ pub(crate) fn node_name(core: &Core, id: NodeId) -> String {
 pub(crate) fn choose(
     core: &mut Core,
     paint: &mut PaintState,
+    sculpt: &mut SculptState,
     state: &mut PaletteState,
     tool: Tool,
 ) {
@@ -47,7 +48,7 @@ pub(crate) fn choose(
     state.offer = None;
     let (type_id, last) = match tool {
         Tool::Select => {
-            if [PAINT_MASK, PATH, SHAPES]
+            if [PAINT_MASK, PATH, SHAPES, SCULPT]
                 .into_iter()
                 .any(|t| is_type(core, core.selected, t))
             {
@@ -58,6 +59,15 @@ pub(crate) fn choose(
         // Offered only while a Shapes node is selected: it brings that node's editor back.
         Tool::Shapes => {
             if is_type(core, core.selected, SHAPES) {
+                core.tool_put_away = None;
+            }
+            return;
+        }
+        // Offered only while a Sculpt node is selected: it sets that node's brush and brings
+        // its editor back.
+        Tool::Sculpt(t) => {
+            if is_type(core, core.selected, SCULPT) {
+                sculpt.brush.tool = t;
                 core.tool_put_away = None;
             }
             return;
@@ -132,9 +142,13 @@ pub(crate) fn add_offered(core: &mut Core, paint: &mut PaintState, state: &mut P
 }
 
 /// Make the active brush larger or smaller by one step. The brush is not in the graph, so this
-/// is no undo step; a real change is unsaved until the project is saved, and a step past the
-/// end changes nothing.
-pub(crate) fn step_radius(core: &mut Core, bigger: bool) {
+/// is no undo step; a real change to the Paint Mask brush is unsaved until the project is
+/// saved, and a step past the end changes nothing.
+pub(crate) fn step_radius(core: &mut Core, sculpt: &mut SculptState, bigger: bool) {
+    if let Some(n) = sculpt_ui::sculpt_node(core) {
+        step_sculpt_radius(core, sculpt, n, bigger);
+        return;
+    }
     let Some(n) = paint_ui::brush_node(core) else {
         core.status = SIZE_NEEDS_BRUSH.into();
         return;
@@ -168,5 +182,28 @@ pub(crate) fn step_radius(core: &mut Core, bigger: bool) {
     }
     b.radius_m = r;
     paint_ui::set_brush_settings(core, n, b);
+    core.status = format!("Brush radius {r:.0} m.");
+}
+
+/// `[` or `]` on the Sculpt brush: one step, in whole metres, within its limits.
+fn step_sculpt_radius(core: &mut Core, sculpt: &mut SculptState, n: NodeId, bigger: bool) {
+    use tir_core::sculpt::{MAX_RADIUS_M, MIN_RADIUS_M};
+    if let Some(why) = crate::tool_ui::refusal(core, n) {
+        core.status = why.into();
+        return;
+    }
+    let old = sculpt.brush.radius_m;
+    let r = if bigger {
+        (old * RADIUS_STEP).ceil()
+    } else {
+        (old / RADIUS_STEP).floor()
+    }
+    .clamp(MIN_RADIUS_M, MAX_RADIUS_M);
+    if r == old {
+        let end = if bigger { "largest" } else { "smallest" };
+        core.status = format!("The brush is at its {end}, {r:.0} m.");
+        return;
+    }
+    sculpt.brush.radius_m = r;
     core.status = format!("Brush radius {r:.0} m.");
 }

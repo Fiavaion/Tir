@@ -76,12 +76,12 @@ impl Clipboard {
     }
 }
 
-/// Settings painted, drawn or placed in the viewport: content, not settings, so Reset node,
-/// the changed count and Copy settings leave them alone.
+/// Settings painted, drawn, placed or sculpted in the viewport: content, not settings, so
+/// Reset node, the changed count and Copy settings leave them alone.
 pub(crate) fn is_drawn(ps: &ParamSchema) -> bool {
     matches!(
         ps.kind,
-        ParamKind::Strokes | ParamKind::Paths | ParamKind::Shapes
+        ParamKind::Strokes | ParamKind::Paths | ParamKind::Shapes | ParamKind::Sculpt
     )
 }
 

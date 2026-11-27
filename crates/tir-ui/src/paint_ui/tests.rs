@@ -636,10 +636,22 @@ fn choosing_another_node_mid_stroke_stops_the_brush() {
     run_screen(&ctx, &mut core, &mut state, node, &height, &cam, press);
     assert!(state.painting());
     // The Paint Mask is still selected: the stroke carries on.
-    stop_unselected(&mut state, &mut paths, &mut shapes, [true, false, false]);
+    stop_unselected(
+        &mut state,
+        &mut paths,
+        &mut shapes,
+        &mut crate::sculpt_ui::SculptState::default(),
+        [true, false, false, false],
+    );
     assert!(state.painting());
     // Another node is chosen: the stroke stops without being added.
-    stop_unselected(&mut state, &mut paths, &mut shapes, [false, false, false]);
+    stop_unselected(
+        &mut state,
+        &mut paths,
+        &mut shapes,
+        &mut crate::sculpt_ui::SculptState::default(),
+        [false, false, false, false],
+    );
     assert!(!state.painting());
     run_screen(
         &ctx,

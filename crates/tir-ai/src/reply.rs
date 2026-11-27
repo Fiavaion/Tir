@@ -331,7 +331,10 @@ pub fn graph_reply_for(graph: &Graph, registry: &Registry, keep_ids: bool) -> se
                     ParamValue::Int(x) => serde_json::json!(x),
                     ParamValue::Bool(x) => serde_json::json!(x),
                     ParamValue::Enum(s) | ParamValue::Text(s) => serde_json::json!(s),
-                    ParamValue::Strokes(_) | ParamValue::Paths(_) | ParamValue::Shapes(_) => {
+                    ParamValue::Strokes(_)
+                    | ParamValue::Paths(_)
+                    | ParamValue::Shapes(_)
+                    | ParamValue::Sculpt(_) => {
                         return None;
                     }
                 };

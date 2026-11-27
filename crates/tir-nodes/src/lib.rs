@@ -26,6 +26,7 @@ pub mod paint;
 pub mod path;
 #[cfg(test)]
 mod relief_metrics;
+pub mod sculpt;
 pub mod shapes;
 pub mod shapes_node;
 pub mod simulate;
@@ -51,6 +52,7 @@ pub fn registry() -> Registry {
     dem::register(&mut r);
     masks::register(&mut r);
     paint::register(&mut r);
+    sculpt::register(&mut r);
     path::register(&mut r);
     colour::register(&mut r);
     simulate::register(&mut r);

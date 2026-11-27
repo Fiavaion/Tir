@@ -2,6 +2,7 @@
 
 use crate::field::DataKind;
 use crate::paths::PathList;
+use crate::sculpt::SculptList;
 use crate::shapes::ShapeList;
 use crate::strokes::StrokeList;
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,8 @@ pub enum ParamKind {
     /// Shapes laid on the ground in world metres (Shapes); edited in the viewport, not by a
     /// widget.
     Shapes,
+    /// Sculpt strokes in world metres (Sculpt); edited in the viewport, not by a widget.
+    Sculpt,
 }
 
 /// How far into the details panel a setting sits. Learning shows the key settings; every mode
@@ -242,6 +245,9 @@ impl ParamSchema {
     pub fn shapes(name: &str, label: &str, help: &str) -> Self {
         Self::base(name, label, help, Unit::None, ParamKind::Shapes)
     }
+    pub fn sculpt(name: &str, label: &str, help: &str) -> Self {
+        Self::base(name, label, help, Unit::None, ParamKind::Sculpt)
+    }
     /// Mark as one of the node's key settings (see `key`).
     pub fn key(mut self) -> Self {
         self.key = true;
@@ -366,6 +372,7 @@ impl ParamSchema {
             ParamKind::Strokes => ParamValue::Strokes(StrokeList::default()),
             ParamKind::Paths => ParamValue::Paths(PathList::default()),
             ParamKind::Shapes => ParamValue::Shapes(ShapeList::default()),
+            ParamKind::Sculpt => ParamValue::Sculpt(SculptList::default()),
         }
     }
 
@@ -406,6 +413,7 @@ impl ParamSchema {
             (ParamKind::Strokes, ParamValue::Strokes(l)) => ParamValue::Strokes(l.sanitised()),
             (ParamKind::Paths, ParamValue::Paths(l)) => ParamValue::Paths(l.sanitised()),
             (ParamKind::Shapes, ParamValue::Shapes(l)) => ParamValue::Shapes(l.sanitised()),
+            (ParamKind::Sculpt, ParamValue::Sculpt(l)) => ParamValue::Sculpt(l.sanitised()),
             _ => self.default_value(),
         }
     }
@@ -424,6 +432,10 @@ pub enum ParamValue {
     /// Shapes (a table holding a list of tables under `shape` in graph.toml). Before Paths:
     /// a path list reads any table, but a shape list only one with its `shape` key.
     Shapes(ShapeList),
+    /// Sculpt strokes (a table holding a list of tables under `sculpt` in graph.toml). Before
+    /// Paths, for the same reason as Shapes; its key differs from theirs, so neither reads as
+    /// the other.
+    Sculpt(SculptList),
     /// Drawn paths (a table holding a list of tables in graph.toml, so it never reads as
     /// strokes or any other kind).
     Paths(PathList),
@@ -475,8 +487,15 @@ impl ParamValue {
             _ => None,
         }
     }
-    /// The value in plain words for the assistant and the plan list; strokes, paths and
-    /// shapes are counted, never listed point by point.
+    /// The sculpt strokes, or none for any other kind of value.
+    pub fn sculpt(&self) -> Option<&SculptList> {
+        match self {
+            ParamValue::Sculpt(l) => Some(l),
+            _ => None,
+        }
+    }
+    /// The value in plain words for the assistant and the plan list; strokes, paths, shapes
+    /// and sculpt strokes are counted, never listed point by point.
     pub fn describe(&self) -> String {
         match self {
             ParamValue::Float(x) => format!("{x}"),
@@ -486,6 +505,7 @@ impl ParamValue {
             ParamValue::Strokes(l) => l.summary(),
             ParamValue::Paths(l) => l.summary(),
             ParamValue::Shapes(l) => l.summary(),
+            ParamValue::Sculpt(l) => l.summary(),
         }
     }
     pub fn as_str(&self) -> &str {
@@ -540,6 +560,10 @@ impl ParamValue {
             }
             ParamValue::Shapes(l) => {
                 out.push(7);
+                l.hash_bytes(out)
+            }
+            ParamValue::Sculpt(l) => {
+                out.push(8);
                 l.hash_bytes(out)
             }
         }
@@ -1287,6 +1311,66 @@ mod tests {
         ParamValue::Paths(PathList::default()).cook_bytes(&mut b);
         assert_ne!(a, b);
         assert_eq!(shapes.describe(), "1 shape (1 wedge)");
+    }
+
+    #[test]
+    fn every_list_kind_reads_back_as_itself_empty_or_not() {
+        use crate::paths::{Path, PathPoint};
+        use crate::sculpt::{SculptStroke, SculptTool};
+        use crate::shapes::{Shape, ShapeKind};
+        use crate::strokes::Stroke;
+        let sculpt = ParamValue::Sculpt(SculptList::new(vec![SculptStroke {
+            points: vec![[1.0, 2.0], [3.0, 4.0]],
+            ..SculptStroke::new(SculptTool::Push)
+        }]));
+        let values = [
+            ParamValue::Strokes(StrokeList::new(vec![
+                serde_json::from_str::<Stroke>(r#"{"points":"1,2"}"#).unwrap(),
+            ])),
+            ParamValue::Strokes(StrokeList::default()),
+            ParamValue::Paths(PathList::new(vec![Path {
+                name: "Ridge".into(),
+                points: vec![PathPoint::new([1.0, 2.0], 300.0, 400.0)],
+            }])),
+            ParamValue::Paths(PathList::default()),
+            ParamValue::Shapes(ShapeList::new(vec![Shape::default_at(
+                ShapeKind::Cone,
+                [1.0, 2.0],
+                0.0,
+                1,
+            )])),
+            ParamValue::Shapes(ShapeList::default()),
+            sculpt.clone(),
+            ParamValue::Sculpt(SculptList::default()),
+        ];
+        for v in &values {
+            let json = serde_json::to_string(v).unwrap();
+            assert_eq!(
+                &serde_json::from_str::<ParamValue>(&json).unwrap(),
+                v,
+                "{json}"
+            );
+        }
+        // A wrong kind for a sculpt parameter reads as no strokes; every empty list has its
+        // own cook key.
+        let s = ParamSchema::sculpt("strokes", "Strokes", "");
+        for other in &values[..6] {
+            assert_eq!(
+                s.clamp(other.clone()),
+                ParamValue::Sculpt(SculptList::default())
+            );
+        }
+        assert_eq!(s.clamp(sculpt.clone()), sculpt);
+        let key = |v: &ParamValue| {
+            let mut b = vec![];
+            v.cook_bytes(&mut b);
+            b
+        };
+        let empty = key(&ParamValue::Sculpt(SculptList::default()));
+        for other in [&values[1], &values[3], &values[5]] {
+            assert_ne!(key(other), empty);
+        }
+        assert_eq!(sculpt.describe(), "1 stroke (1 push)");
     }
 
     #[test]

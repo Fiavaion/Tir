@@ -350,6 +350,10 @@ struct Viewer<'a> {
     settings_on_nodes: bool,
     /// Commands chosen on the canvas this frame, run once the canvas is drawn.
     commands: Vec<Command>,
+    /// The node "Bake to image" was chosen for this frame, started once the canvas is drawn.
+    bake: Option<NodeId>,
+    /// A bake is running, so the menu entry is off.
+    baking: bool,
 }
 
 impl Viewer<'_> {
@@ -951,6 +955,25 @@ impl SnarlViewer<Item> for Viewer<'_> {
         if let Some(c) = menus::node_menu(ui, self.core, self.clip, id) {
             self.commands.push(c);
         }
+        if crate::bake::offered(self.core, id) {
+            let why = if self.core.replay.is_some() {
+                Some("Exit Replay to change the project".to_string())
+            } else if self.baking {
+                Some("A bake is running".to_string())
+            } else {
+                crate::bake::refusal(self.core.graph(), &self.registry, id)
+            };
+            ui.separator();
+            if ui
+                .add_enabled(why.is_none(), egui::Button::new(crate::bake::BAKE))
+                .on_hover_text(crate::bake::HELP)
+                .on_disabled_hover_text(why.unwrap_or_default())
+                .clicked()
+            {
+                self.bake = Some(id);
+                ui.close();
+            }
+        }
     }
 
     fn node_frame(
@@ -1102,6 +1125,7 @@ pub fn show(app: &mut TirApp, ui: &mut Ui) {
         .collect();
     let canvas_rect = ui.available_rect_before_wrap();
     let registry = app.core.registry.clone();
+    let baking = app.bake.is_some();
     let mut viewer = Viewer {
         core: &mut app.core,
         cv: &mut app.canvas,
@@ -1111,15 +1135,21 @@ pub fn show(app: &mut TirApp, ui: &mut Ui) {
         canvas_rect,
         settings_on_nodes: app.settings_on_nodes,
         commands: vec![],
+        bake: None,
+        baking,
     };
     SnarlWidget::new()
         .id_salt("tir-canvas")
         .style(SnarlStyle::new())
         .show(&mut app.snarl, &mut viewer, ui);
     let mut commands = viewer.commands;
+    let bake = viewer.bake;
     commands.dedup();
     for c in commands {
         actions::run(app, c);
+    }
+    if let Some(id) = bake {
+        crate::bake::start(app, id);
     }
     let selected = SnarlWidget::new()
         .id_salt("tir-canvas")
@@ -2412,6 +2442,8 @@ mod tests {
                 clip: &clip,
                 registry,
                 commands: vec![],
+                bake: None,
+                baking: false,
                 read_only: false,
                 canvas_rect: egui::Rect::NOTHING,
                 settings_on_nodes: true,

@@ -121,6 +121,8 @@ pub struct TirApp {
     pub(crate) paths: path_ui::PathState,
     /// The Shapes editor.
     pub(crate) shapes: shapes_ui::ShapeState,
+    /// The Sculpt editor.
+    pub(crate) sculpt: crate::sculpt_ui::SculptState,
     /// The viewport's tool palette.
     pub(crate) palette: palette::PaletteState,
     /// Cook again at full size although nothing changed: a stroke's or a dragged point's quick
@@ -131,6 +133,8 @@ pub struct TirApp {
     pub(crate) play_request: Option<crate::play::PlayRequest>,
     /// Foliage Scatter's plants for the viewport, scattered off the UI thread.
     pub(crate) foliage: crate::play::FoliageFeed,
+    /// Bake to image in progress.
+    pub(crate) bake: Option<crate::bake::BakeJob>,
 }
 
 /// What a run of the app offers at launch: the unsaved work from elsewhere of the project it
@@ -285,11 +289,13 @@ impl TirApp {
             paint: paint_ui::PaintState::default(),
             paths: path_ui::PathState::default(),
             shapes: shapes_ui::ShapeState::default(),
+            sculpt: crate::sculpt_ui::SculptState::default(),
             palette: palette::PaletteState::default(),
             force_cook: false,
             play: None,
             play_request: None,
             foliage: Default::default(),
+            bake: None,
         };
         app.learn.reload(&app.core.project);
         app.note_open();
@@ -534,7 +540,13 @@ impl eframe::App for TirApp {
         if !self.playing() {
             self.handle_shortcuts(&ctx);
         }
-        palette::begin_frame(&ctx, &mut self.core, &mut self.paint, &mut self.palette);
+        palette::begin_frame(
+            &ctx,
+            &mut self.core,
+            &mut self.paint,
+            &mut self.sculpt,
+            &mut self.palette,
+        );
         self.step_replay(&ctx);
         self.poll_cook(&ctx);
         self.poll_io();
@@ -544,6 +556,7 @@ impl eframe::App for TirApp {
         let due = self.tick_autosave();
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(Self::idle_wake(due)));
         unreal::tick(self, &ctx);
+        crate::bake::tick(self, &ctx);
         assistant::poll(self, &ctx);
         self.show_settings_errors();
         self.sync_snarl();

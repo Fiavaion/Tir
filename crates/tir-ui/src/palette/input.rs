@@ -7,21 +7,25 @@ pub(crate) fn begin_frame(
     ctx: &egui::Context,
     core: &mut Core,
     paint: &mut PaintState,
+    sculpt: &mut SculptState,
     state: &mut PaletteState,
 ) {
-    shortcuts(ctx, core, paint, state);
+    shortcuts(ctx, core, paint, sculpt, state);
     follow(core, state);
 }
 
 /// The palette's keys: a tool's letter with no modifier held, or `[` and `]` with ⌥ or Shift
 /// allowed (some keyboards need one to type a bracket), never with ⌘ or Ctrl. Not while a text
 /// box has the keyboard (a focused button or slider leaves the keys working). The tool keys are
-/// Advanced mode only, outside Replay, and H (Shapes) only while a Shapes node is selected. While a Paint Mask's brush is in use (any mode), B, E, S,
-/// `[` and `]` still work; every other key is left for others.
+/// Advanced mode only, outside Replay, and only those of tools in the strip ([`Tool::offered`]:
+/// H for Shapes and R, L, M, F, U for the sculpt tools only with their node selected). While a
+/// Paint Mask's brush is in use (any mode), B, E, S, `[` and `]` still work; every other key
+/// is left for others.
 pub(crate) fn shortcuts(
     ctx: &egui::Context,
     core: &mut Core,
     paint: &mut PaintState,
+    sculpt: &mut SculptState,
     state: &mut PaletteState,
 ) {
     let all = shown(core);
@@ -69,9 +73,9 @@ pub(crate) fn shortcuts(
         (tool, steps)
     });
     if let Some(t) = tool {
-        choose(core, paint, state, t);
+        choose(core, paint, sculpt, state, t);
     }
     for _ in 0..steps.unsigned_abs() {
-        step_radius(core, steps > 0);
+        step_radius(core, sculpt, steps > 0);
     }
 }
