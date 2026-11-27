@@ -7,7 +7,7 @@ use crate::project_io::{Io, OPEN_NOTICE, Pending, opens_on_graph};
 use crate::{
     Core, Mode, ReplayState, assistant, canvas, dev, groups_ui, learn, load_mode, load_preview_res,
     load_settings_on_nodes, masks_ui, materials_ui, paint_ui, palette, panels, path_ui, picker,
-    presets, recent, recovery, replay_step, settings, unreal, viewport,
+    presets, recent, recovery, replay_step, settings, shapes_ui, unreal, viewport,
 };
 use egui_snarl::Snarl;
 use std::path::{Path, PathBuf};
@@ -119,6 +119,8 @@ pub struct TirApp {
     pub(crate) paint: paint_ui::PaintState,
     /// The Path editor.
     pub(crate) paths: path_ui::PathState,
+    /// The Shapes editor.
+    pub(crate) shapes: shapes_ui::ShapeState,
     /// The viewport's tool palette.
     pub(crate) palette: palette::PaletteState,
     /// Cook again at full size although nothing changed: a stroke's or a dragged point's quick
@@ -282,6 +284,7 @@ impl TirApp {
             replay_shown: None,
             paint: paint_ui::PaintState::default(),
             paths: path_ui::PathState::default(),
+            shapes: shapes_ui::ShapeState::default(),
             palette: palette::PaletteState::default(),
             force_cook: false,
             play: None,

@@ -12,6 +12,14 @@ The tips use node and parameter names as they appear in the graph. Select a node
 
 Recipes come with lessons. The level (starter, explorer or builder) is a guide to how many ideas are in the graph.
 
+### Start from Shapes (`start-shapes`, starter)
+
+![Start from Shapes](../../scenes/thumbs/recipe-start-shapes.jpg)
+
+A flat plain with one sphere on it, already eroded, with rivers and colour. Move it, resize it or add more shapes and watch the erosion work on them.
+
+**Try this:** Switch to Advanced, select `shapes` and click the plain to drop a cone or a ring beside the sphere. Bypass `erosion` and the hill is a smooth dome again.
+
 ### Rolling Hills (`rolling-hills`, starter)
 
 ![Rolling Hills](../../scenes/thumbs/recipe-rolling-hills.jpg)

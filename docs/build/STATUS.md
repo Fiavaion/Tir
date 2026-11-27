@@ -1,10 +1,18 @@
 # Tír status
 
-**Last updated:** 26 Nov 2026 (work desktop). **Unreal kit phase (with Phase C forest maps) is built and gated, not committed.** It waits for the owner's hands-on try in TirViewer and the word to commit.
+**Last updated:** 27 Nov 2026 (work desktop, overnight). **Phase D (start from shapes) is done and committed.** Phase E (bake, then sculpt) is being built overnight on the owner's word; plan [PHASEE-PLAN.md](PHASEE-PLAN.md). The Unreal kit was committed in `1e3c1b1` and still waits for the owner's hands-on try in TirViewer.
 
 ## Where things stand
 
-- **Unreal kit: materials and foliage from the user's own assets, with Phase C (24 Nov, built, uncommitted).**
+- **Walkthrough fixes, Phase D: start from shapes (26–27 Nov, done).** Plan: [PHASED-PLAN.md](PHASED-PLAN.md). Owner answers: [form](questions/2026-11-26-start-shapes.html), all recommended.
+  - **Shapes node** (`shapes`, Generate): sphere, cone (optional crater), box, cylinder, wedge and ring, laid in order on the ground wired into it (flat 0 m when nothing is wired). Each shape has its own size, height (negative digs), turn, soft edge, form, irregularity and seed, and a mode for meeting the ground: Add, Raise to, Lower to or Flatten.
+  - **3D-view editor** (Advanced mode, the Shapes tool in the tool strip): a toolbar picks the kind; click the terrain to add one; drag to move; handles change the size, height and turn; Alt+click or Delete removes it. Each change is one undo step, with low-resolution live cooks while dragging. The details panel has the selected shape's fields, East/North position and an Add shape button, so everything works without a pointer.
+  - **Recipe "Start from Shapes"** (`start-shapes`, starter, first in the picker): a flat plain with one sphere, eroded, with rivers, colour and the woods planted. It uses the Erosion node: Landscape Erosion wore the sphere down to a small cone inside a ring.
+  - **Look pass:** all six kinds raw and eroded, the four modes on noise ground, and close looks. Two faults fixed, each with a test. A cone's or wedge's foot had a band 1.7 times as steep as its flank (Add now uses `min(profile, edge ramp)`). A box's corners were cut off by a round bound.
+  - **Gate:** `pwsh scripts/ci.ps1 -RequireGpu | uncommitted on 1e3c1b1 | ci: 1392 passed, 0 failed, 20 ignored` (real GPU, river_guide included). One verify pass; its findings were fixed in one pass (box corners, position fields and Add shape for keyboard users, the height handle over the sky, the guide section). Targeted tests passed after the fixes.
+  - **Not done:** footprint outlines leave out the irregularity bend (at most about 30 m at the defaults), and the turn ring is a little skewed on tall shapes in 3D. Moving a Raise, Lower or Flatten shape with the East/North sliders does not make its foot follow the ground, as a drag does (set Foot level by hand). The height knob can sit under the toolbar overlay on a small map.
+
+- **Unreal kit: materials and foliage from the user's own assets, with Phase C (24 Nov, committed `1e3c1b1`).**
   - **Plan:** [UEKIT-PLAN.md](UEKIT-PLAN.md). Owner answers: [form](questions/2026-11-24-landscape-material.html).
   - **Tír:**
     - Trees and rocks are optional and come from a node (amended 26 Nov). Surface Colour has Conifers, Broadleaves and Scree outputs; wired into a Foliage Scatter they become the layers Conifers, Broadleaves and Rocks. The 20 wooded starter Scenes ship with that scatter. A push without a Foliage Scatter sends the ground only.

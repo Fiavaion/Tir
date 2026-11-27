@@ -26,7 +26,7 @@ pub(crate) fn show(
     overlay(ui, rect, Panel::Palette, |ui| {
         let active = active_tool(core, paint);
         let mut chosen = None;
-        for t in Tool::ALL {
+        for t in Tool::ALL.into_iter().filter(|t| t.offered(core)) {
             let on = active == t;
             let r = ui.add(egui::Button::selectable(on, t.label()).min_size(egui::vec2(64.0, 0.0)));
             let name = t.access_name();

@@ -267,6 +267,11 @@ impl Action {
             {
                 "Edit path".into()
             }
+            Action::SetParam { name, .. } | Action::UnsetParam { name, .. }
+                if name == crate::shapes::SHAPES_PARAM =>
+            {
+                "Edit shapes".into()
+            }
             Action::SetParam { name, .. } => format!("Set {name}"),
             Action::UnsetParam { name, .. } => format!("Reset {name}"),
             Action::MoveNode { .. } => "Move".into(),

@@ -1,8 +1,8 @@
 //! The viewport in the middle of the window: the terrain, the Paint Mask brush and the Path
-//! editor on it, the tool palette, and which mask the Mask view shows.
+//! and Shapes editors on it, the tool palette, and which mask the Mask view shows.
 
 use crate::viewport::ShownMask;
-use crate::{TirApp, masks_ui, paint_ui, palette, path_ui, tool_ui};
+use crate::{TirApp, masks_ui, paint_ui, palette, path_ui, shapes_ui, tool_ui};
 use std::sync::Arc;
 use tir_core::{NodeId, Value};
 
@@ -25,20 +25,24 @@ impl TirApp {
             .and_then(|v| v.first())
             .and_then(|v| v.field().cloned());
         // The selected Paint Mask's brush: its ring is drawn in the layer colour. The selected
-        // Path's editor: its paths are drawn in the path colour.
+        // Path's editor: its paths are drawn in the path colour. The selected Shapes node's
+        // editor: its footprints are drawn on the terrain.
         let brush = paint_ui::brush_node(&self.core);
         let path = path_ui::path_node(&self.core);
+        let shape = shapes_ui::shapes_node(&self.core);
         if tool_ui::stop_unselected(
             &mut self.paint,
             &mut self.paths,
-            brush.is_some(),
-            path.is_some(),
+            &mut self.shapes,
+            [brush.is_some(), path.is_some(), shape.is_some()],
         ) {
             self.force_cook = true;
         }
-        let painting = brush.is_some() || path.is_some();
-        if self.viewport.painting != painting {
+        let tool_mask = brush.is_some() || path.is_some();
+        let painting = tool_mask || shape.is_some();
+        if self.viewport.painting != painting || self.viewport.tool_mask != tool_mask {
             self.viewport.painting = painting;
+            self.viewport.tool_mask = tool_mask;
             self.viewport.dirty = true;
         }
         let extent = self.core.project.meta.extent;
@@ -87,12 +91,14 @@ impl TirApp {
         // A picture dropped anywhere on the window becomes an Image In node.
         self.take_dropped_pictures(ui.ctx());
         self.drop_hint(ui, resp.rect);
-        match (brush, path) {
-            (Some(n), _) => self.brush_frame(ui, n, &resp, cooked),
-            (None, Some(n)) => self.path_frame(ui, n, &resp),
-            (None, None) => {
+        match (brush, path, shape) {
+            (Some(n), _, _) => self.brush_frame(ui, n, &resp, cooked),
+            (None, Some(n), _) => self.path_frame(ui, n, &resp),
+            (None, None, Some(n)) => self.shapes_frame(ui, n, &resp),
+            (None, None, None) => {
                 paint_ui::standard_hint(ui, &self.core, resp.rect);
                 path_ui::standard_hint(ui, &self.core, resp.rect);
+                shapes_ui::standard_hint(ui, &self.core, resp.rect);
             }
         }
         palette::show(
@@ -177,6 +183,34 @@ impl TirApp {
             ui.ctx().request_repaint();
         }
         path_ui::toolbar_overlay(ui, &mut self.paths, &mut self.core, node, resp.rect);
+    }
+
+    /// One frame of the Shapes editor on the viewport's response: edit, draw the footprints
+    /// and the editor's toolbar, and ask for the quick cook while a shape is dragged.
+    pub(crate) fn shapes_frame(&mut self, ui: &mut egui::Ui, node: NodeId, resp: &egui::Response) {
+        let out = {
+            let view = path_ui::PathView {
+                surface: self.viewport.surface(),
+                camera: &self.viewport.camera,
+                rect: resp.rect,
+                extent: self.core.project.meta.extent,
+                now: ui.input(|i| i.time),
+            };
+            let out = self.shapes.input(&mut self.core, node, resp, &view);
+            let shown = self.shapes.shown(&self.core, node);
+            shapes_ui::draw(&ui.painter_at(resp.rect), &view, &shown, &self.shapes);
+            out
+        };
+        if out.full_cook {
+            self.force_cook = true;
+        }
+        if out.live_cook {
+            self.request_live_cook();
+        }
+        if self.shapes.dragging() || out.ended {
+            ui.ctx().request_repaint();
+        }
+        shapes_ui::toolbar_overlay(ui, &mut self.shapes, &mut self.core, node, resp.rect);
     }
 
     /// Show the selected mask node's mask, whatever overlay is chosen, or in the Mask view the

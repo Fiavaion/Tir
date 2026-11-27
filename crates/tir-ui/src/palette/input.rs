@@ -16,7 +16,7 @@ pub(crate) fn begin_frame(
 /// The palette's keys: a tool's letter with no modifier held, or `[` and `]` with ⌥ or Shift
 /// allowed (some keyboards need one to type a bracket), never with ⌘ or Ctrl. Not while a text
 /// box has the keyboard (a focused button or slider leaves the keys working). The tool keys are
-/// Advanced mode only, outside Replay. While a Paint Mask's brush is in use (any mode), B, E, S,
+/// Advanced mode only, outside Replay, and H (Shapes) only while a Shapes node is selected. While a Paint Mask's brush is in use (any mode), B, E, S,
 /// `[` and `]` still work; every other key is left for others.
 pub(crate) fn shortcuts(
     ctx: &egui::Context,
@@ -28,6 +28,10 @@ pub(crate) fn shortcuts(
     if !(all || paint_ui::brush_node(core).is_some()) || ctx.text_edit_focused() {
         return;
     }
+    let offered: Vec<Tool> = Tool::ALL
+        .into_iter()
+        .filter(|t| t.offered(core) && (all || t.stroke_mode().is_some()))
+        .collect();
     let (tool, steps) = ctx.input_mut(|i| {
         let m = i.modifiers;
         if m.command || m.ctrl || m.mac_cmd {
@@ -36,9 +40,8 @@ pub(crate) fn shortcuts(
         let tool = if m.alt || m.shift {
             None
         } else {
-            Tool::ALL
+            offered
                 .into_iter()
-                .filter(|t| all || t.stroke_mode().is_some())
                 .find(|t| i.consume_key(Modifiers::NONE, t.key()))
         };
         // A bracket arrives as its key, or on some keyboards only as the text it types.

@@ -193,9 +193,11 @@ pub struct ViewportWidget {
     pub probe: Option<(f32, f32, f32, f32)>,
     /// After a reset, aim the camera at the terrain's mid height on the next upload.
     recentre: bool,
-    /// A brush is active: the left button paints instead of orbiting (Alt + drag orbits), and
-    /// the Mask view shows whatever overlay is chosen.
+    /// A tool is active: the left button paints or edits instead of orbiting (Alt + drag
+    /// orbits).
     pub painting: bool,
+    /// The active tool shows its node's mask: the Mask view shows whatever overlay is chosen.
+    pub tool_mask: bool,
     /// A mask node is selected: the Mask view shows its mask whatever overlay is chosen.
     pub show_mask: bool,
     /// The mask last given to the renderer.
@@ -245,6 +247,7 @@ impl ViewportWidget {
             probe: None,
             recentre: true,
             painting: false,
+            tool_mask: false,
             show_mask: false,
             uploaded_mask: MaskKey::None,
             mask_patch: None,
@@ -481,7 +484,7 @@ impl ViewportWidget {
             let view = tex.create_view(&Default::default());
             let mut enc = self.device.create_command_encoder(&Default::default());
             let mut settings = self.settings.clone();
-            if self.painting || self.show_mask {
+            if self.tool_mask || self.show_mask {
                 settings.overlay = Overlay::Mask;
             }
             let camera: &dyn ViewCamera = match &self.walk {

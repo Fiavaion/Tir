@@ -884,10 +884,32 @@ fn the_app_shows_a_quick_cook_only_while_a_tool_edits_and_stops_unselected_tools
     use crate::tool_ui::{stop_unselected, take_cook_result};
     let (core, node, _, _, mut st) = two_points();
     let mut paint = crate::paint_ui::PaintState::default();
+    let mut shapes = crate::shapes_ui::ShapeState::default();
     // Nothing under way: a quick result is dropped, a full one shown, an older one dropped.
-    assert!(!take_cook_result(&mut paint, &mut st, 5, 5, true));
-    assert!(take_cook_result(&mut paint, &mut st, 5, 5, false));
-    assert!(!take_cook_result(&mut paint, &mut st, 4, 5, false));
+    assert!(!take_cook_result(
+        &mut paint,
+        &mut st,
+        &mut shapes,
+        5,
+        5,
+        true
+    ));
+    assert!(take_cook_result(
+        &mut paint,
+        &mut st,
+        &mut shapes,
+        5,
+        5,
+        false
+    ));
+    assert!(!take_cook_result(
+        &mut paint,
+        &mut st,
+        &mut shapes,
+        4,
+        5,
+        false
+    ));
     // While a point is dragged, its quick result is shown and frees the next one.
     let current = paths_of(&core.project.graph, node);
     st.drag = Some(Drag {
@@ -898,16 +920,45 @@ fn the_app_shows_a_quick_cook_only_while_a_tool_edits_and_stops_unselected_tools
     });
     st.live.sent(0.0);
     assert!(st.live.in_flight());
-    assert!(take_cook_result(&mut paint, &mut st, 5, 5, true));
+    assert!(take_cook_result(
+        &mut paint,
+        &mut st,
+        &mut shapes,
+        5,
+        5,
+        true
+    ));
     assert!(!st.live.in_flight(), "the quick cook came back");
     // Deselecting the Path stops the drag; a quick cook was sent, so a full one is owed.
     st.live.sent(1.0);
-    assert!(!stop_unselected(&mut paint, &mut st, false, true));
+    assert!(!stop_unselected(
+        &mut paint,
+        &mut st,
+        &mut shapes,
+        [false, true, false]
+    ));
     assert!(st.dragging(), "the Path is still selected");
-    assert!(stop_unselected(&mut paint, &mut st, false, false));
+    assert!(stop_unselected(
+        &mut paint,
+        &mut st,
+        &mut shapes,
+        [false, false, false]
+    ));
     assert!(!st.dragging());
-    assert!(!stop_unselected(&mut paint, &mut st, false, false));
-    assert!(!take_cook_result(&mut paint, &mut st, 6, 5, true));
+    assert!(!stop_unselected(
+        &mut paint,
+        &mut st,
+        &mut shapes,
+        [false, false, false]
+    ));
+    assert!(!take_cook_result(
+        &mut paint,
+        &mut st,
+        &mut shapes,
+        6,
+        5,
+        true
+    ));
     assert!(!core.is_dirty());
 }
 

@@ -29,7 +29,7 @@ thumbs! {
     "wadi-canyon", "hoodoo-badlands", "salt-flat-ranges", "chalk-sea-cliffs", "river-delta",
     "estuary-marsh", "atoll-lagoon", "river-gorge", "drawn-river", "rolling-farmland",
     "karst-towers", "table-mountain", "terraced-hills", "rainforest-hills", "tundra-lakes",
-    "recipe-rolling-hills", "recipe-desert-mesas", "recipe-volcanic-island",
+    "recipe-start-shapes", "recipe-rolling-hills", "recipe-desert-mesas", "recipe-volcanic-island",
     "recipe-alpine-range", "recipe-river-valley", "recipe-archipelago",
     "recipe-highland-moor", "recipe-canyonlands", "recipe-badlands", "recipe-fjord-coast",
     "lesson-mask-a-group", "lesson-draw-a-range",

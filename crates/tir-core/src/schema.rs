@@ -2,6 +2,7 @@
 
 use crate::field::DataKind;
 use crate::paths::PathList;
+use crate::shapes::ShapeList;
 use crate::strokes::StrokeList;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -82,6 +83,9 @@ pub enum ParamKind {
     Strokes,
     /// Drawn paths in world metres (Path); edited in the viewport, not by a widget.
     Paths,
+    /// Shapes laid on the ground in world metres (Shapes); edited in the viewport, not by a
+    /// widget.
+    Shapes,
 }
 
 /// How far into the details panel a setting sits. Learning shows the key settings; every mode
@@ -235,6 +239,9 @@ impl ParamSchema {
     pub fn paths(name: &str, label: &str, help: &str) -> Self {
         Self::base(name, label, help, Unit::None, ParamKind::Paths)
     }
+    pub fn shapes(name: &str, label: &str, help: &str) -> Self {
+        Self::base(name, label, help, Unit::None, ParamKind::Shapes)
+    }
     /// Mark as one of the node's key settings (see `key`).
     pub fn key(mut self) -> Self {
         self.key = true;
@@ -358,6 +365,7 @@ impl ParamSchema {
             }
             ParamKind::Strokes => ParamValue::Strokes(StrokeList::default()),
             ParamKind::Paths => ParamValue::Paths(PathList::default()),
+            ParamKind::Shapes => ParamValue::Shapes(ShapeList::default()),
         }
     }
 
@@ -397,6 +405,7 @@ impl ParamSchema {
             }
             (ParamKind::Strokes, ParamValue::Strokes(l)) => ParamValue::Strokes(l.sanitised()),
             (ParamKind::Paths, ParamValue::Paths(l)) => ParamValue::Paths(l.sanitised()),
+            (ParamKind::Shapes, ParamValue::Shapes(l)) => ParamValue::Shapes(l.sanitised()),
             _ => self.default_value(),
         }
     }
@@ -412,6 +421,9 @@ pub enum ParamValue {
     Text(String),
     /// Painted strokes (a list of tables in graph.toml, so it never reads as another kind).
     Strokes(StrokeList),
+    /// Shapes (a table holding a list of tables under `shape` in graph.toml). Before Paths:
+    /// a path list reads any table, but a shape list only one with its `shape` key.
+    Shapes(ShapeList),
     /// Drawn paths (a table holding a list of tables in graph.toml, so it never reads as
     /// strokes or any other kind).
     Paths(PathList),
@@ -456,8 +468,15 @@ impl ParamValue {
             _ => None,
         }
     }
-    /// The value in plain words for the assistant and the plan list; strokes and paths are
-    /// counted, never listed point by point.
+    /// The shapes, or none for any other kind of value.
+    pub fn shapes(&self) -> Option<&ShapeList> {
+        match self {
+            ParamValue::Shapes(l) => Some(l),
+            _ => None,
+        }
+    }
+    /// The value in plain words for the assistant and the plan list; strokes, paths and
+    /// shapes are counted, never listed point by point.
     pub fn describe(&self) -> String {
         match self {
             ParamValue::Float(x) => format!("{x}"),
@@ -466,6 +485,7 @@ impl ParamValue {
             ParamValue::Enum(s) | ParamValue::Text(s) => s.clone(),
             ParamValue::Strokes(l) => l.summary(),
             ParamValue::Paths(l) => l.summary(),
+            ParamValue::Shapes(l) => l.summary(),
         }
     }
     pub fn as_str(&self) -> &str {
@@ -516,6 +536,10 @@ impl ParamValue {
             }
             ParamValue::Paths(l) => {
                 out.push(6);
+                l.hash_bytes(out)
+            }
+            ParamValue::Shapes(l) => {
+                out.push(7);
                 l.hash_bytes(out)
             }
         }
@@ -1227,6 +1251,42 @@ mod tests {
             ParamValue::Paths(PathList::default())
         );
         assert_eq!(s.clamp(ParamValue::Float(1.0)), s.default_value());
+    }
+
+    #[test]
+    fn shapes_read_back_as_their_own_kind_and_never_as_paths() {
+        use crate::shapes::{Shape, ShapeKind};
+        let shapes = ParamValue::Shapes(ShapeList::new(vec![Shape::default_at(
+            ShapeKind::Wedge,
+            [1.0, 2.0],
+            3.0,
+            4,
+        )]));
+        for v in [
+            shapes.clone(),
+            ParamValue::Shapes(ShapeList::default()),
+            ParamValue::Paths(PathList::default()),
+        ] {
+            let json = serde_json::to_string(&v).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ParamValue>(&json).unwrap(),
+                v,
+                "{json}"
+            );
+        }
+        // A wrong kind for a shapes parameter reads as no shapes, and the cook key differs
+        // from an empty path list's.
+        let s = ParamSchema::shapes("shapes", "Shapes", "");
+        assert_eq!(
+            s.clamp(ParamValue::Paths(PathList::default())),
+            ParamValue::Shapes(ShapeList::default())
+        );
+        assert_eq!(s.clamp(shapes.clone()), shapes);
+        let (mut a, mut b) = (vec![], vec![]);
+        ParamValue::Shapes(ShapeList::default()).cook_bytes(&mut a);
+        ParamValue::Paths(PathList::default()).cook_bytes(&mut b);
+        assert_ne!(a, b);
+        assert_eq!(shapes.describe(), "1 shape (1 wedge)");
     }
 
     #[test]

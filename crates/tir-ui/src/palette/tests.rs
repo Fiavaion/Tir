@@ -552,7 +552,7 @@ fn the_palette_offers_to_add_a_path_and_its_buttons_are_named() {
         .iter()
         .filter_map(|(_, n)| Some((n.label()?.to_string(), n.toggled())))
         .collect();
-    for t in Tool::ALL {
+    for t in Tool::ALL.into_iter().filter(|t| t.offered(&core)) {
         let on = names
             .iter()
             .find(|(n, _)| *n == t.access_name())
@@ -833,4 +833,64 @@ fn every_tooltip_names_its_key_and_no_key_is_taken_twice() {
     ] {
         assert!(!keys.contains(&taken), "{taken:?}");
     }
+}
+
+/// The Shapes tool is in the strip (and H chooses it) only while a Shapes node is selected.
+/// Its editor is on when the node is selected, Select puts it away with the node still
+/// selected, and Shapes, by key or by button, brings it back.
+#[test]
+fn the_shapes_tool_is_offered_for_a_shapes_node_and_select_puts_its_editor_away() {
+    use crate::shapes_ui::shapes_node;
+    let (mut core, _, path) = setup(Mode::Advanced);
+    let shapes = core.add_node(SHAPES, [0.0, 600.0]).unwrap();
+    core.selected = None;
+    core.mark_saved();
+    let depth = core.project.history.undo_depth();
+    let (mut paint, mut state) = (PaintState::default(), PaletteState::default());
+    let ctx = egui::Context::default();
+    assert!(!Tool::Shapes.offered(&core));
+    let left = press(&ctx, &mut core, &mut paint, &mut state, &one(Key::H));
+    assert_eq!(
+        left,
+        vec![Key::H],
+        "not ours without a Shapes node selected"
+    );
+    core.selected = Some(shapes);
+    press(&ctx, &mut core, &mut paint, &mut state, &[]);
+    assert!(Tool::Shapes.offered(&core));
+    assert_eq!(active_tool(&core, &paint), Tool::Shapes, "on by default");
+    assert_eq!(shapes_node(&core), Some(shapes));
+    press(&ctx, &mut core, &mut paint, &mut state, &one(Key::V));
+    assert_eq!(core.selected, Some(shapes));
+    assert_eq!(shapes_node(&core), None, "Select put the editor away");
+    assert_eq!(active_tool(&core, &paint), Tool::Select);
+    let left = press(&ctx, &mut core, &mut paint, &mut state, &one(Key::H));
+    assert!(left.is_empty());
+    assert_eq!(active_tool(&core, &paint), Tool::Shapes);
+    // Put away, then another node and back: the editor is on again.
+    press(&ctx, &mut core, &mut paint, &mut state, &one(Key::V));
+    core.selected = Some(path);
+    press(&ctx, &mut core, &mut paint, &mut state, &[]);
+    assert!(!Tool::Shapes.offered(&core));
+    core.selected = Some(shapes);
+    press(&ctx, &mut core, &mut paint, &mut state, &[]);
+    assert_eq!(active_tool(&core, &paint), Tool::Shapes);
+    // The strip: six buttons, Shapes lit; Select's button puts it away, Shapes' brings it back.
+    let (height, cam) = terrain(&core);
+    let mut s = Screen::new();
+    run(&mut s, &mut core, &height, &cam, vec![vec![]]);
+    assert_eq!(s.drawn.tools.len(), 6);
+    let p = s.at(Tool::Select).center();
+    run(&mut s, &mut core, &height, &cam, tap(p));
+    assert_eq!(shapes_node(&core), None);
+    let p = s.at(Tool::Shapes).center();
+    run(&mut s, &mut core, &height, &cam, tap(p));
+    assert_eq!(shapes_node(&core), Some(shapes));
+    assert_eq!(active_tool(&core, &s.paint), Tool::Shapes);
+    assert_eq!(
+        core.project.history.undo_depth(),
+        depth,
+        "none of it is an edit"
+    );
+    assert!(!core.is_dirty());
 }

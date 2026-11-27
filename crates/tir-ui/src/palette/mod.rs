@@ -1,9 +1,11 @@
 //! The viewport's tool palette and its keys (ADVANCED-PLAN phase 6): Select, Paint, Erase,
-//! Smooth and Path, in Advanced mode outside Replay, the same gating as the tools themselves.
+//! Smooth and Path, and Shapes while a Shapes node is selected, in Advanced mode outside
+//! Replay, the same gating as the tools themselves.
 //!
 //! The tools still belong to the selected node: Paint, Erase and Smooth are the brush of the
-//! selected Paint Mask, Path is the editor of the selected Path. Choosing one with no such node
-//! selected selects the one used last (else the first in the graph), or offers to add one.
+//! selected Paint Mask, Path is the editor of the selected Path, Shapes the editor of the
+//! selected Shapes node. Choosing Paint, Erase, Smooth or Path with no such node selected
+//! selects the one used last (else the first in the graph), or offers to add one.
 //! Select puts the selected node's tool away, so the left button turns the view again, until
 //! another tool is chosen or another node is selected.
 //!
@@ -24,6 +26,7 @@ use egui::{Key, Modifiers, Rect};
 use tir_core::{NodeId, ParamValue, StrokeMode};
 use tir_nodes::paint::PAINT_MASK;
 use tir_nodes::path::PATH;
+use tir_nodes::shapes_node::SHAPES;
 
 /// A tool in the palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,15 +36,17 @@ pub(crate) enum Tool {
     Erase,
     Smooth,
     Path,
+    Shapes,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 5] = [
+    pub const ALL: [Tool; 6] = [
         Tool::Select,
         Tool::Paint,
         Tool::Erase,
         Tool::Smooth,
         Tool::Path,
+        Tool::Shapes,
     ];
 
     pub fn label(self) -> &'static str {
@@ -51,6 +56,7 @@ impl Tool {
             Tool::Erase => "Erase",
             Tool::Smooth => "Smooth",
             Tool::Path => "Path",
+            Tool::Shapes => "Shapes",
         }
     }
 
@@ -63,6 +69,7 @@ impl Tool {
             Tool::Erase => Key::E,
             Tool::Smooth => Key::S,
             Tool::Path => Key::P,
+            Tool::Shapes => Key::H,
         }
     }
 
@@ -81,6 +88,9 @@ impl Tool {
             Tool::Smooth => "Smooth: drag on the terrain to soften the mask's edges.",
             Tool::Path => {
                 "Path: click the terrain to add points to the selected Path; drag a point to move it."
+            }
+            Tool::Shapes => {
+                "Shapes: click the terrain to add a shape to the selected Shapes node; drag a shape or its handles to change it."
             }
         }
     }
@@ -104,8 +114,13 @@ impl Tool {
             Tool::Paint => Some(StrokeMode::Paint),
             Tool::Erase => Some(StrokeMode::Erase),
             Tool::Smooth => Some(StrokeMode::Smooth),
-            Tool::Select | Tool::Path => None,
+            Tool::Select | Tool::Path | Tool::Shapes => None,
         }
+    }
+
+    /// It is in the palette now: Shapes only while a Shapes node is selected, the others always.
+    pub fn offered(self, core: &Core) -> bool {
+        self != Tool::Shapes || is_type(core, core.selected, SHAPES)
     }
 }
 
@@ -152,6 +167,8 @@ pub(crate) fn active_tool(core: &Core, paint: &PaintState) -> Tool {
         }
     } else if path_ui::path_node(core).is_some() {
         Tool::Path
+    } else if crate::shapes_ui::shapes_node(core).is_some() {
+        Tool::Shapes
     } else {
         Tool::Select
     }

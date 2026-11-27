@@ -306,7 +306,7 @@ pub fn graph_from_toml_with_warnings(text: &str) -> Result<(Graph, Vec<String>)>
     Ok((g, warnings))
 }
 
-/// Painted strokes and drawn paths that cannot be read are left out by their lists' own
+/// Painted strokes, drawn paths and shapes that cannot be read are left out by their lists' own
 /// readers in tir-core, which have no way to tell the project. Counting each list's entries in
 /// the file's text against what was read turns every such loss into a warning. `nodes` are
 /// the nodes as read from `text`, in file order.
@@ -337,6 +337,14 @@ fn unreadable_list_entries(text: &str, nodes: &[Node]) -> Vec<String> {
                         .map_or(0, Vec::len),
                     l.len(),
                     "drawn path(s)",
+                ),
+                ParamValue::Shapes(l) => (
+                    saved
+                        .and_then(|t| t.get("shape"))
+                        .and_then(toml::Value::as_array)
+                        .map_or(0, Vec::len),
+                    l.len(),
+                    "shape(s)",
                 ),
                 _ => continue,
             };
@@ -1135,6 +1143,75 @@ mod tests {
         let old = sample().graph_toml().unwrap();
         assert!(!old.contains("paths"));
         assert_eq!(graph_from_toml(&old).unwrap(), sample().graph);
+    }
+
+    #[test]
+    fn shapes_round_trip_through_graph_toml_and_unreadable_ones_are_counted() {
+        use tir_core::{SHAPES_PARAM, Shape, ShapeKind, ShapeList, ShapeMode};
+        let mut p = sample();
+        let mut ring = Shape::default_at(ShapeKind::Ring, [1200.25, 800.5], 35.5, 2);
+        ring.mode = ShapeMode::Raise;
+        ring.turn_deg = 45.0;
+        let shapes = ShapeList::new(vec![
+            Shape::default_at(ShapeKind::Sphere, [4000.0, 4000.0], 0.0, 1),
+            ring,
+        ]);
+        let id = p.graph.add_node(
+            "shapes",
+            Params::from([(SHAPES_PARAM.into(), ParamValue::Shapes(shapes.clone()))]),
+            [0.0; 2],
+        );
+        let empty = p.graph.add_node(
+            "shapes",
+            Params::from([(
+                SHAPES_PARAM.into(),
+                ParamValue::Shapes(ShapeList::default()),
+            )]),
+            [0.0; 2],
+        );
+        let dir = tempfile::tempdir().unwrap();
+        p.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("graph.toml")).unwrap();
+        assert!(text.contains("[[nodes.params.shapes.shape]]"), "{text}");
+        assert!(text.contains(r#"kind = "ring""#), "{text}");
+        assert!(text.contains(r#"mode = "raise""#), "{text}");
+        assert!(text.contains("width_m = 2000.0"), "{text}");
+        let q = Project::load(dir.path()).unwrap();
+        assert!(q.load_warnings.is_empty(), "{:?}", q.load_warnings);
+        assert_eq!(q.graph, p.graph);
+        assert_eq!(
+            q.graph.nodes[&id].params[SHAPES_PARAM],
+            ParamValue::Shapes(shapes)
+        );
+        assert_eq!(
+            q.graph.nodes[&empty].params[SHAPES_PARAM],
+            ParamValue::Shapes(ShapeList::default()),
+            "an empty list reads back as shapes, not paths"
+        );
+        let mut q = q;
+        q.save(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("graph.toml")).unwrap(),
+            text,
+            "saving again is byte-identical"
+        );
+        // A shape of an unknown kind is left out and counted in the warnings.
+        let mut raw: toml::Table = text.parse().unwrap();
+        for n in raw["nodes"].as_array_mut().unwrap() {
+            if n["id"].as_integer().unwrap() as u64 == id.0 {
+                let list = n["params"]["shapes"]["shape"].as_array_mut().unwrap();
+                list[0]["kind"] = "pyramid".into();
+            }
+        }
+        let text = toml::to_string(&raw).unwrap();
+        std::fs::write(dir.path().join("graph.toml"), &text).unwrap();
+        let r = Project::load(dir.path()).unwrap();
+        let w = &r.load_warnings;
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("1 shape(s)"), "{w:?}");
+        let list = r.graph.nodes[&id].params[SHAPES_PARAM].shapes().unwrap();
+        assert_eq!(list.len(), 1, "the readable shape is kept");
+        assert_eq!(list.0[0].kind, ShapeKind::Ring);
     }
 
     #[test]

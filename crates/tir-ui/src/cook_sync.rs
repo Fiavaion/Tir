@@ -156,7 +156,8 @@ impl TirApp {
         let live = self
             .paint
             .live_graph(&self.core)
-            .or_else(|| self.paths.live_graph(&self.core));
+            .or_else(|| self.paths.live_graph(&self.core))
+            .or_else(|| self.shapes.live_graph(&self.core));
         if let Some(g) = live {
             self.big_preview = None;
             self.send_cook(g, true);
@@ -275,6 +276,7 @@ impl TirApp {
         if !tool_ui::take_cook_result(
             &mut self.paint,
             &mut self.paths,
+            &mut self.shapes,
             resp.rev,
             self.cooked_rev,
             resp.live,

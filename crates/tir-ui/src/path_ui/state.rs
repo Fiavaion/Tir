@@ -14,7 +14,7 @@ pub(crate) struct PathView<'a> {
 
 impl PathView<'_> {
     /// Where world point `w` is on the screen, if the surface is there to place it on.
-    pub(super) fn screen(&self, w: [f32; 2]) -> Option<Pos2> {
+    pub(crate) fn screen(&self, w: [f32; 2]) -> Option<Pos2> {
         let s = self.surface.as_ref()?;
         screen_of_world(s, self.camera, self.rect, self.extent.origin_m, w)
     }

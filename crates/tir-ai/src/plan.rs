@@ -58,8 +58,8 @@ pub(crate) fn json_to_param(kind: &ParamKind, v: &serde_json::Value) -> Option<P
                 .map(|o| ParamValue::Enum(o.clone()))
         }),
         ParamKind::Text { .. } => v.as_str().map(|s| ParamValue::Text(s.to_string())),
-        // Painting, drawing paths and picking files are done by hand.
-        ParamKind::Strokes | ParamKind::Paths | ParamKind::File { .. } => None,
+        // Painting, drawing paths, placing shapes and picking files are done by hand.
+        ParamKind::Strokes | ParamKind::Paths | ParamKind::Shapes | ParamKind::File { .. } => None,
     }
 }
 

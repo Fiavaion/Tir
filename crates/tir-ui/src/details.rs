@@ -412,6 +412,9 @@ fn header(app: &mut TirApp, ui: &mut Ui, s: &Shown, schema: &NodeSchema) {
             tir_nodes::path::PATH => {
                 Some("Click points on the terrain in the viewport to draw its paths.")
             }
+            tir_nodes::shapes_node::SHAPES => {
+                Some("Click the terrain in the viewport to add shapes.")
+            }
             _ => None,
         };
         if let Some(w) = what {
@@ -747,6 +750,10 @@ fn row(
     if ended {
         app.core.project.history.seal();
     }
+    // Under the Shapes list: the selected shape's own settings.
+    if matches!(ps.kind, ParamKind::Shapes) {
+        crate::shapes_ui::details_rows(app, ui, id, !editable);
+    }
     if crate::param_row::browse_requested(ui, control_id) {
         actions::run(
             app,
@@ -914,15 +921,18 @@ fn promote_from_menu(app: &mut TirApp, ui: &Ui, id: NodeId, schema: &NodeSchema,
     }
 }
 
-/// A value the details panel changed becomes an undo step. Clearing painted strokes or drawn
-/// paths is its own step, never merged into a toolbar edit before it; every other change
-/// merges with the drag it is part of.
+/// A value the details panel changed becomes an undo step. Clearing painted strokes, drawn
+/// paths or shapes is its own step, never merged into a toolbar edit before it; every other
+/// change merges with the drag it is part of.
 pub(crate) fn commit_param(core: &mut crate::Core, id: NodeId, ps: &ParamSchema, v: ParamValue) {
     // A setting that refills others (a Foliage Layer's Kind) changes them all in one step; a
     // drag of one merges its frames into that step until the edit is sealed, as any drag does.
     if let Some(step) = change_with_follow_ups(core, id, ps, &v) {
         core.apply_follow_up(step, (id, ps.name.clone()));
-    } else if matches!(ps.kind, ParamKind::Strokes | ParamKind::Paths) {
+    } else if matches!(
+        ps.kind,
+        ParamKind::Strokes | ParamKind::Paths | ParamKind::Shapes
+    ) {
         core.set_param_alone(id, &ps.name, v);
     } else {
         core.set_param(id, &ps.name, v);

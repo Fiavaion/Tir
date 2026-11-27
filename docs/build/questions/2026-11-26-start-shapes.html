@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tír Phase D: Start Shapes Questions</title>
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--ink:#1d1f1c;--muted:#5d625a;--line:#dcd9d0;--accent:#2f6b4f;--accent-ink:#fff;--rec:#b3261e;--chip:#e8efe9}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151714;--card:#1f221e;--ink:#e9ebe6;--muted:#9da396;--line:#353a33;--accent:#6fbf93;--accent-ink:#0f1a13;--rec:#ff6b5e;--chip:#26332b}}
+:root[data-theme="dark"]{--bg:#151714;--card:#1f221e;--ink:#e9ebe6;--muted:#9da396;--line:#353a33;--accent:#6fbf93;--accent-ink:#0f1a13;--rec:#ff6b5e;--chip:#26332b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 16px 120px}
+h1{font-size:1.6rem;margin:0 0 4px}
+.lede{color:var(--muted);margin:0 0 24px}
+h2{font-size:.85rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:32px 0 10px}
+fieldset{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:16px;margin:0 0 14px}
+legend{font-weight:600;padding:0 4px}
+.ctx{color:var(--muted);font-size:.92rem;margin:2px 0 10px}
+label.opt{display:flex;gap:10px;align-items:flex-start;padding:6px 4px;border-radius:6px;cursor:pointer}
+label.opt:hover{background:var(--chip)}
+label.opt input{margin-top:4px}
+.rec{font-size:.75rem;background:var(--chip);color:var(--accent);border-radius:4px;padding:1px 6px;margin-left:6px;font-weight:600}
+.notes{display:flex;gap:8px;margin-top:10px;align-items:flex-start}
+textarea{flex:1;width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:64px;resize:vertical}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 12px}
+button.mic{flex:none;width:44px;height:44px;padding:0;font-size:1.1rem}
+button.mic.on{background:var(--rec);border-color:var(--rec);color:#fff}
+button.mic:disabled{opacity:.4;cursor:not-allowed}
+.bar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:12px 16px}
+.bar div{max-width:760px;margin:0 auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+#status{color:var(--muted);font-size:.9rem;margin-left:auto}
+</style>
+</head>
+<body>
+<main>
+<h1>Phase D: start from shapes</h1>
+<p class="lede">Your walkthrough note: <i>"add 3D primitives into any scene… put a sphere onto a plane and then that is used as starting point for adding erosion"</i>, for a better creative flow. Recommended answers are marked. <b>If you skip a question, I go with the recommended answer.</b> The 🎤 buttons type what you say. When you are done, press <b>Export</b> (or <b>Copy as text</b>) and tell me in the chat.</p>
+
+<h2>What Tír has today</h2>
+<p class="ctx">A few single-shape nodes: <b>Dome</b>, <b>Mountain</b>, <b>Crater</b>, <b>Ridge Line</b> and <b>Slope Ramp</b>, each placed by typing its centre in metres and joined to the ground with a <b>Blend</b> node. The <b>Path</b> node already lets you draw ridges and valleys by clicking in the 3D view. Erosion works on a primitive as it is: a smooth dome on a plane, eroded for a million years, comes out with branching valleys and rivers round its foot.</p>
+<p class="ctx">Tír's terrain is a height map, so a sphere becomes its top half (a dome): there are no overhangs or caves. Phase E (baking to an image, painting, liquify-style push and pull) is separate and comes after this.</p>
+
+<h2>The shapes</h2>
+<fieldset data-q="holder"><legend>1. How shapes go into a Scene</legend>
+<label class="opt"><input type="radio" name="holder" value="one_node"> <span>One <b>Shapes</b> node that holds any number of shapes, each placed in the 3D view and laid over the ground wired into it (a plane, or any terrain). The single-shape nodes stay as they are<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="holder" value="per_node"> <span>One node per shape (a Sphere node, a Cone node and so on), each joined with its own Blend</span></label>
+<label class="opt"><input type="radio" name="holder" value="both"> <span>Both: the Shapes node, and a single-shape node for each kind as well</span></label>
+<div class="notes"><textarea name="holder_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<fieldset data-q="kinds"><legend>2. Which shapes</legend>
+<p class="ctx">Tick all you want. Every shape has a centre, width, length, height, turn and a soft edge in metres, and a negative height digs it in.</p>
+<label class="opt"><input type="checkbox" name="kinds" value="sphere"> <span>Sphere (a round hill: its top half)<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="checkbox" name="kinds" value="cone"> <span>Cone (a peak; with a crater on top as an option, for a volcano)<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="checkbox" name="kinds" value="box"> <span>Box (flat top, steep sides: a mesa or plateau)<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="checkbox" name="kinds" value="cylinder"> <span>Cylinder (a round butte or table)<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="checkbox" name="kinds" value="pyramid"> <span>Pyramid (four faces meeting at a point)</span></label>
+<label class="opt"><input type="checkbox" name="kinds" value="wedge"> <span>Wedge (a long ridge with a sharp or rounded crest)<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="checkbox" name="kinds" value="ring"> <span>Ring (a circular rim: crater wall, atoll, caldera)<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="checkbox" name="kinds" value="ramp"> <span>Ramp (a tilted plane rising one way)</span></label>
+<div class="notes"><textarea name="kinds_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<fieldset data-q="edit"><legend>3. Placing and sizing in the 3D view</legend>
+<label class="opt"><input type="radio" name="edit" value="handles"> <span>With the Shapes node selected: pick a shape in a small toolbar, click the terrain to drop it, drag it to move it, and drag its handles for size, height and turn. Every change is one undo step, and the terrain recooks quickly while you drag, as it does in the Path editor. The same values are sliders in the details panel<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="edit" value="move_only"> <span>Click to drop and drag to move in the 3D view; size, height and turn by sliders only</span></label>
+<label class="opt"><input type="radio" name="edit" value="sliders"> <span>Sliders only, no editing in the 3D view</span></label>
+<div class="notes"><textarea name="edit_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<fieldset data-q="meet"><legend>4. How a shape meets what is under it</legend>
+<p class="ctx">Where two shapes overlap, or a shape sits on hills.</p>
+<label class="opt"><input type="radio" name="meet" value="per_shape"> <span>A choice per shape: <b>Add</b> (sits on top: a hill on a hill gets higher), <b>Raise to</b> (the higher of the two), <b>Lower to</b> (cuts down to it) or <b>Flatten</b> (replaces the ground). Add is the default<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="meet" value="add_only"> <span>Add only</span></label>
+<div class="notes"><textarea name="meet_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<fieldset data-q="natural"><legend>5. A perfect shape, or a little irregular</legend>
+<p class="ctx">Erosion on a perfectly round sphere gives valleys spaced evenly round it like spokes. A little irregularity in the outline and surface gives it a natural start.</p>
+<label class="opt"><input type="radio" name="natural" value="irregular"> <span>An <b>Irregularity</b> slider per shape (0 is perfect), with a Seed, set a little above 0 by default<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="natural" value="perfect"> <span>Perfect shapes; irregularity comes from adding noise in the graph</span></label>
+<div class="notes"><textarea name="natural_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<h2>Starting out</h2>
+<fieldset data-q="start"><legend>6. A starting point for students</legend>
+<label class="opt"><input type="radio" name="start" value="new_from_shapes"> <span>The Scene picker gets <b>Start from shapes</b>: a flat plane with one sphere, erosion, rivers and colour already wired, so moving or resizing the sphere shows the erosion working on it straight away<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="start" value="node_only"> <span>Just the node; students build the chain themselves</span></label>
+<div class="notes"><textarea name="start_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<fieldset data-q="anything_else"><legend>7. Anything else?</legend><div class="notes"><textarea name="anything_else_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+</main>
+<div class="bar"><div>
+<button type="button" class="primary" id="export">Export</button>
+<button type="button" id="copy">Copy as text</button>
+<span id="status"></span>
+</div></div>
+<script>
+const KEY = 'tir-start-shapes-2026-11-26';
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const status = document.getElementById('status');
+let active = null;
+
+document.querySelectorAll('button.mic').forEach(btn => {
+  const field = btn.previousElementSibling;
+  if (!SR) { btn.disabled = true; btn.title = 'Dictation is not available in this browser. Try Edge or Chrome, or press Win+H.'; return; }
+  btn.addEventListener('click', () => {
+    if (active && active.btn === btn) { active.rec.stop(); return; }
+    if (active) active.rec.stop();
+    const rec = new SR();
+    rec.lang = 'en-GB'; rec.continuous = true; rec.interimResults = true;
+    const base = field.value ? field.value.replace(/\s*$/, ' ') : '';
+    let finalText = '';
+    rec.onresult = e => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) finalText += t; else interim += t;
+      }
+      field.value = base + finalText + interim;
+    };
+    rec.onerror = e => { status.textContent = 'Dictation: ' + e.error; };
+    rec.onend = () => { btn.classList.remove('on'); btn.setAttribute('aria-pressed','false'); field.value = base + finalText; if (active && active.rec === rec) active = null; save(); };
+    rec.start();
+    active = { rec, btn };
+    btn.classList.add('on'); btn.setAttribute('aria-pressed','true');
+    status.textContent = 'Listening… press the mic again to stop';
+  });
+});
+
+function collect() {
+  const out = { exported: new Date().toISOString(), answers: {} };
+  document.querySelectorAll('fieldset[data-q]').forEach(fs => {
+    const q = fs.dataset.q;
+    const picked = [...fs.querySelectorAll('input:checked')];
+    const notes = fs.querySelector('textarea');
+    const text = i => i.nextElementSibling.textContent.replace('Recommended','').trim();
+    const many = fs.querySelector('input[type=checkbox]') !== null;
+    out.answers[q] = {
+      question: fs.querySelector('legend').textContent.trim(),
+      choice: picked.length ? (many ? picked.map(i => i.value) : picked[0].value) : null,
+      choice_text: picked.length ? picked.map(text).join('; ') : null,
+      notes: notes && notes.value.trim() ? notes.value.trim() : null
+    };
+  });
+  return out;
+}
+function asText(d) {
+  return Object.values(d.answers).filter(a => a.choice || a.notes)
+    .map(a => `${a.question}\n  → ${a.choice_text || '(no choice)'}${a.notes ? '\n  Notes: ' + a.notes : ''}`).join('\n\n');
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(collect())); } catch (e) {} }
+function restore() {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY) || 'null'); if (!d) return;
+    for (const [q, a] of Object.entries(d.answers)) {
+      for (const c of [].concat(a.choice || [])) { const r = document.querySelector(`input[name="${q}"][value="${c}"]`); if (r) r.checked = true; }
+      const n = document.querySelector(`[name="${q}_notes"]`); if (n && a.notes) n.value = a.notes;
+    }
+  } catch (e) {}
+}
+document.addEventListener('input', save); document.addEventListener('change', save);
+restore();
+
+document.getElementById('export').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(collect(), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = KEY + '.json'; a.click();
+  URL.revokeObjectURL(a.href);
+  status.textContent = 'Saved ' + KEY + '.json to Downloads';
+});
+document.getElementById('copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(asText(collect())); status.textContent = 'Copied. Paste it into the chat.'; }
+  catch (e) { status.textContent = 'Copy failed. Use Export instead.'; }
+});
+</script>
+</body>
+</html>

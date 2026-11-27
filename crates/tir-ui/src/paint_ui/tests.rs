@@ -616,6 +616,7 @@ fn choosing_another_node_mid_stroke_stops_the_brush() {
     let (mut core, node, height, cam) = setup(Mode::Advanced);
     let mut state = PaintState::default();
     let mut paths = crate::path_ui::PathState::default();
+    let mut shapes = crate::shapes_ui::ShapeState::default();
     let ctx = egui::Context::default();
     run_screen(
         &ctx,
@@ -635,10 +636,10 @@ fn choosing_another_node_mid_stroke_stops_the_brush() {
     run_screen(&ctx, &mut core, &mut state, node, &height, &cam, press);
     assert!(state.painting());
     // The Paint Mask is still selected: the stroke carries on.
-    stop_unselected(&mut state, &mut paths, true, false);
+    stop_unselected(&mut state, &mut paths, &mut shapes, [true, false, false]);
     assert!(state.painting());
     // Another node is chosen: the stroke stops without being added.
-    stop_unselected(&mut state, &mut paths, false, false);
+    stop_unselected(&mut state, &mut paths, &mut shapes, [false, false, false]);
     assert!(!state.painting());
     run_screen(
         &ctx,

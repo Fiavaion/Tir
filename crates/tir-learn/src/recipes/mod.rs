@@ -11,6 +11,7 @@ use builder::Builder;
 mod desert;
 mod hills;
 mod mountain;
+mod start;
 mod water;
 
 #[derive(Clone, Debug)]
@@ -23,6 +24,12 @@ pub struct Recipe {
 
 pub fn all_recipes() -> Vec<Recipe> {
     vec![
+        Recipe {
+            slug: "start-shapes",
+            name: "Start from Shapes",
+            grade: "starter",
+            description: "A flat plain with one sphere on it, already eroded, with rivers and colour. Move it, resize it or add more shapes and watch the erosion work on them.",
+        },
         Recipe {
             slug: "rolling-hills",
             name: "Rolling Hills",
@@ -116,6 +123,7 @@ fn recipe_in_memory(slug: &str) -> Result<(Project, Vec<(String, Lesson)>)> {
         .ok_or_else(|| anyhow::anyhow!("no recipe `{slug}`"))?;
     let mut b = Builder::new(&recipe);
     let lessons = match slug {
+        "start-shapes" => start::start_shapes(&mut b),
         "rolling-hills" => hills::rolling_hills(&mut b),
         "desert-mesas" => desert::desert_mesas(&mut b),
         "volcanic-island" => mountain::volcanic_island(&mut b),

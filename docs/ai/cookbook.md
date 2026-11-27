@@ -140,6 +140,9 @@ on hoodoos, the view's `sun_bearing`).
   `stretch` (4: four times longer than wide); warp (in 1) combs the land into streaks along
   it; mountain (in 0) draws out into a ridge along it. "Make the range run along my line":
   path Ridge height + ridged_noise steered by the path's direction, then erosion as usual.
+- **shapes** holds simple shapes (sphere, cone, box, cylinder, wedge, ring) the student places
+  in the 3D view (a plan cannot place them). In 0 the ground they sit on (none: flat at 0 m),
+  out 0 height. Wire it into erosion to wear the shapes into landforms.
 - **thermal_erode**: settles slopes to `angle`; use after dunes and craters, not instead of
   erosion.
 - **surface_colour** biomes: temperate (green, fields), alpine (grey rock, meadows, snow),

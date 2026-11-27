@@ -31,6 +31,7 @@ All parameters are in world units: metres, degrees and years. A student sets ero
 | Dunes and wind | `dunes` (transverse, barchan, linear, star) | No Scene; add a Dunes node to a new project |
 | Volcanoes and impacts | `mountain`, `dome`, `crater`, `crater_field` | Volcanic Island, Caldera, Shield Volcano Coast, Crater Field, Meteor Crater |
 | Folding and tilt | `ridge_line`, `slope_ramp` | Appalachian Folds, Salt Flat and Ranges |
+| Erosion turns any shape into a landform | `shapes` (sphere, cone, box, cylinder, wedge, ring) into `erosion` | Start from Shapes |
 | Limestone and karst | `cells`, `plateau` with a steep apron | Karst Towers |
 | Human landscapes | `terrace`, `surface_colour` variation | Terraced Hills, Rolling Farmland |
 | Real places | `dem_in` | See [DEM import](getting-started.md#9-use-a-real-place-dem-import) |

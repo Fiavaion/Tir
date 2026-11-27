@@ -230,6 +230,7 @@ fn fits(kind: &ParamKind, v: &ParamValue) -> bool {
         ParamKind::Text { .. } | ParamKind::File { .. } => matches!(v, V::Text(_) | V::Enum(_)),
         ParamKind::Strokes => matches!(v, V::Strokes(_)),
         ParamKind::Paths => matches!(v, V::Paths(_)),
+        ParamKind::Shapes => matches!(v, V::Shapes(_)),
     }
 }
 

@@ -395,3 +395,72 @@ fn ui_shots() {
     s.frames(40);
     s.shot("32-light-picker");
 }
+
+/// A picture of the editor on a Scene-sized map: a selected sphere with its handles and a box
+/// beside it. `TIR_UI_SHOTS=<folder> cargo test -p tir-ui ui_shots::shapes_editor -- --ignored`.
+#[test]
+#[ignore = "writes a picture of the Shapes editor; needs TIR_UI_SHOTS=<folder>"]
+fn shapes_editor() {
+    use crate::shapes_ui::*;
+    use tir_core::{Action, Shape, ShapeKind, ShapeList};
+    let Some(dir) = std::env::var_os("TIR_UI_SHOTS").map(PathBuf::from) else {
+        eprintln!("TIR_UI_SHOTS is not set: no picture taken");
+        return;
+    };
+    let _one = crate::test_support::one_app_at_a_time();
+    let Some(mut s) = Shots::new(egui::vec2(1440.0, 900.0), Some(dir)) else {
+        eprintln!("no wgpu adapter: no picture taken");
+        return;
+    };
+    s.app.core.set_mode(Mode::Advanced);
+    s.app.replace_project(Replace::Empty);
+    s.settle(60);
+    let core = &mut s.app.core;
+    let e = core.project.meta.extent;
+    let c = [
+        e.origin_m[0] + e.size_m[0] * 0.5,
+        e.origin_m[1] + e.size_m[1] * 0.5,
+    ];
+    let plane = core.add_node("plane", [0.0, 0.0]).unwrap();
+    let node = core
+        .add_node(tir_nodes::shapes_node::SHAPES, [250.0, 0.0])
+        .unwrap();
+    core.apply(Action::Connect {
+        wire: tir_core::Wire {
+            from: tir_core::PinRef {
+                node: plane,
+                pin: 0,
+            },
+            to: tir_core::PinRef { node, pin: 0 },
+        },
+    });
+    let size = new_shape_size(e);
+    let (l, _) = with_shape_added(&ShapeList::default(), ShapeKind::Sphere, c, 0.0, size);
+    let (mut l, _) = with_shape_added(
+        &l,
+        ShapeKind::Box,
+        [c[0] + size * 1.2, c[1] - size * 0.4],
+        0.0,
+        size * 0.7,
+    );
+    l = with_shape_set(
+        &l,
+        1,
+        Shape {
+            turn_deg: 30.0,
+            height_m: 300.0,
+            ..l.0[1]
+        },
+    );
+    commit(core, node, "Add shape", l);
+    core.selected = Some(node);
+    s.app.shapes.select(&s.app.core, node, 0);
+    s.app.picker.open = false;
+    s.settle(120);
+    // The view is drawn a few frames after the cook lands.
+    for _ in 0..120 {
+        s.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    s.shot("shapes-editor");
+}

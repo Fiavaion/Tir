@@ -19,6 +19,7 @@ pub mod node;
 pub mod paths;
 pub mod promoted;
 pub mod schema;
+pub mod shapes;
 pub mod strokes;
 pub mod validate;
 
@@ -34,5 +35,6 @@ pub use schema::{
     EFFECT_MASK_HELP, EFFECT_MASK_PIN, NodeSchema, OnChange, ParamKind, ParamSchema, ParamValue,
     Params, PinSchema, SliderRename, Unit, next_seed,
 };
+pub use shapes::{SHAPES_PARAM, Shape, ShapeKind, ShapeList, ShapeMode};
 pub use strokes::{BrushSettings, Falloff, Stroke, StrokeList, StrokeMode};
 pub use validate::{Invalid, wire_problem};

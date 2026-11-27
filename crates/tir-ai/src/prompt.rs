@@ -64,6 +64,7 @@ pub fn library_prompt(registry: &Registry) -> String {
                 }
                 ParamKind::Strokes => format!("{}=[painted by the student; cannot be set]", p.name),
                 ParamKind::Paths => format!("{}=[drawn by the student; cannot be set]", p.name),
+                ParamKind::Shapes => format!("{}=[placed by the student; cannot be set]", p.name),
             })
             .collect();
         out.push_str(&format!(
@@ -97,6 +98,8 @@ pub fn graph_prompt(graph: &Graph) -> String {
                     ParamValue::Strokes(l) => format!("<{}>", l.summary()),
                     // Paths by name and point count, never coordinates.
                     ParamValue::Paths(l) => format!("<{}>", l.summary()),
+                    // Shapes by count and kind, never coordinates.
+                    ParamValue::Shapes(l) => format!("<{}>", l.summary()),
                 };
                 format!("{k}={v}")
             })
@@ -180,9 +183,9 @@ pub fn edits_for_graph(graph: &Graph) -> Vec<serde_json::Value> {
                     ParamValue::Bool(x) => serde_json::json!(x),
                     ParamValue::Enum(s) | ParamValue::Text(s) => serde_json::json!(s),
                     ParamValue::Strokes(l) => serde_json::to_value(l).unwrap_or_default(),
-                    // Paths are drawn by the student; a plan cannot set them, so an example
-                    // never shows their coordinates.
-                    ParamValue::Paths(_) => return None,
+                    // Paths and shapes are placed by the student; a plan cannot set them, so
+                    // an example never shows their coordinates.
+                    ParamValue::Paths(_) | ParamValue::Shapes(_) => return None,
                 };
                 Some((k.clone(), v))
             })

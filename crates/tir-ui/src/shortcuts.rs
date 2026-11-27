@@ -108,12 +108,17 @@ impl TirApp {
         } else if open {
             self.replace_project(Replace::Browse);
         }
-        if del && !groups_ui::ask_delete_group(self) {
+        // With the Shapes editor's shape selected, the key deletes that shape, not the node.
+        if del
+            && !crate::shapes_ui::delete_selected_shape(&mut self.core, &mut self.shapes)
+            && !groups_ui::ask_delete_group(self)
+        {
             self.delete_selection();
         }
     }
 
-    /// Delete or Backspace: remove every selected node (the canvas selection and the selected
+    /// Delete or Backspace (when no shape of the Shapes editor is selected): remove every
+    /// selected node (the canvas selection and the selected
     /// node) as one undo step.
     pub(crate) fn delete_selection(&mut self) {
         let mut ids: Vec<NodeId> = self.canvas.selection.clone();

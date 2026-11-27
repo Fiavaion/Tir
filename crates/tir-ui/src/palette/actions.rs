@@ -47,8 +47,18 @@ pub(crate) fn choose(
     state.offer = None;
     let (type_id, last) = match tool {
         Tool::Select => {
-            if is_type(core, core.selected, PAINT_MASK) || is_type(core, core.selected, PATH) {
+            if [PAINT_MASK, PATH, SHAPES]
+                .into_iter()
+                .any(|t| is_type(core, core.selected, t))
+            {
                 core.tool_put_away = core.selected;
+            }
+            return;
+        }
+        // Offered only while a Shapes node is selected: it brings that node's editor back.
+        Tool::Shapes => {
+            if is_type(core, core.selected, SHAPES) {
+                core.tool_put_away = None;
             }
             return;
         }

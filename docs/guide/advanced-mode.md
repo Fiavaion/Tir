@@ -59,6 +59,7 @@ In Advanced mode the right of the viewport has a tool palette. Hover a tool to s
 | Erase | E | Drag to take paint away |
 | Smooth | S | Drag to soften a mask's edges |
 | Path | P | Click the terrain to add points to the selected Path; drag a point to move it |
+| Shapes | H | Shown while a Shapes node is selected: click the terrain to add a shape; drag a shape or its handles to change it |
 
 - **[ and ]** make the brush smaller and larger. The brush size is saved with the project, so changing it is not an undo step, but the project counts as unsaved until you save it.
 - The keys work when you are not typing in a box. With ⌘ or another key held they do their usual jobs (⌘S still saves).
@@ -99,7 +100,20 @@ A Path has three outputs:
 
 The Guided Range Scene uses all three: two drawn ranges that meet at a pass, with ridged peaks combed along the lines.
 
-## 8. Advanced lessons
+## 8. Shapes
+
+A **Shapes** node holds simple forms you place on the terrain to start from: "a big hill here, a crater there".
+
+- Select a Shapes node and the Shapes editor is on; the tool palette shows **Shapes (H)**. Select (V) puts the editor away so the left button turns the view; Shapes (H) brings it back.
+- The panel at the top left chooses the kind a click adds: **Sphere**, **Cone**, **Box**, **Cylinder**, **Wedge** or **Ring**. Click the terrain to add one there, standing on the ground under the click.
+- Click a shape to select it, and drag it to move it. The selected shape has handles: drag the dot at the end of its length or at its side to make it longer or wider, the knob on the stalk above its centre to raise it (or, below zero, dig it in), and the ring beyond the length to turn it.
+- **Alt + click** a shape, or press **Delete** with a shape selected, to delete it. With no shape selected, Delete deletes the node as usual.
+- Each shape meets the ground in one of four ways, chosen in the panel: **Add** puts its height on top of the ground; **Raise to**, **Lower to** and **Flatten** raise, lower or set the ground to the shape standing on its **Foot level**, which follows the ground when you drag the shape.
+- In the details panel, **Add shape** adds one of the chosen kind at the centre of the map, and the sliders set the selected shape's **East** and **North** position, size, height, turn, edge and more, all in metres and degrees, so you can place and shape it with the keyboard alone.
+
+Each add, move, resize, turn, delete or slider change is one undo step.
+
+## 9. Advanced lessons
 
 Two lessons practise these tools. They are built into the app: open the picker (**File ▸ Browse scenes…**), scroll to **Advanced lessons** at the end, and follow the lesson in the right panel. The picker lists them in Advanced and Learning mode, not in Standard mode, which shows no lessons. Tír opens a copy in Documents/Tir/Lessons, so your changes never touch the original.
 

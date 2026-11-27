@@ -27,6 +27,7 @@ pub mod path;
 #[cfg(test)]
 mod relief_metrics;
 pub mod shapes;
+pub mod shapes_node;
 pub mod simulate;
 pub mod solid;
 pub mod thaw_lakes;
@@ -40,6 +41,7 @@ use tir_core::Registry;
 pub fn registry() -> Registry {
     let mut r = Registry::new();
     shapes::register(&mut r);
+    shapes_node::register(&mut r);
     craters::register(&mut r);
     noise_nodes::register(&mut r);
     combine::register(&mut r);

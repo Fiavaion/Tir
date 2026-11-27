@@ -39,6 +39,7 @@ mod project_io;
 mod recent;
 mod recovery;
 mod settings;
+mod shapes_ui;
 mod shortcuts;
 mod sliders;
 #[cfg(test)]
