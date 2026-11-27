@@ -17,6 +17,7 @@ use tir_project::Project;
 
 /// The notice key for a setting that could not be saved.
 const SETTINGS_NOTICE: &str = "settings";
+const LESSONS_NOTICE: &str = "lessons";
 /// The notice key for a recovery copy that could not be written.
 const AUTOSAVE_NOTICE: &str = "autosave";
 /// The notice key for a lost graphics device.
@@ -415,7 +416,15 @@ impl TirApp {
         }
         if self.replay_shown != Some(r.pos) {
             self.replay_shown = Some(r.pos);
-            let g = tir_core::History::replay(log, Some(r.pos)).unwrap_or_default();
+            let g = match tir_core::History::replay(log, Some(r.pos)) {
+                Ok(g) => g,
+                // The graph on show stays; an empty one would look like lost work.
+                Err(e) => {
+                    r.playing = false;
+                    core.status = format!("Replay cannot show step {}: {e}", r.pos);
+                    r.graph.clone()
+                }
+            };
             if g != r.graph {
                 r.graph = g;
                 core.structure_rev += 1;
@@ -462,6 +471,19 @@ impl TirApp {
         autosave_due.map_or(recovery::BEAT_SECONDS as f64, |d| {
             d.min(recovery::BEAT_SECONDS as f64)
         })
+    }
+
+    /// Why the project's lessons could not be read (or that they now could).
+    fn show_lesson_errors(&mut self) {
+        match self.learn.load_news.take() {
+            Some(Some(e)) => self.core.notices.set(
+                LESSONS_NOTICE,
+                Level::Warning,
+                format!("This project's lessons could not be read: {e}"),
+            ),
+            Some(None) => self.core.notices.clear(LESSONS_NOTICE),
+            None => {}
+        }
     }
 
     /// A setting that could not be written, once.
@@ -559,6 +581,7 @@ impl eframe::App for TirApp {
         crate::bake::tick(self, &ctx);
         assistant::poll(self, &ctx);
         self.show_settings_errors();
+        self.show_lesson_errors();
         self.sync_snarl();
 
         panels::menu_bar(self, ui);

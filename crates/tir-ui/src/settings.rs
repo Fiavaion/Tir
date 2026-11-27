@@ -202,13 +202,7 @@ fn write_value(p: &Path, key: &str, value: toml::Value) -> Result<(), String> {
     let mut table = store.table.clone();
     table.insert(key.to_string(), value);
     let text = toml::to_string(&table).map_err(|e| what(&e))?;
-    let tmp = p.with_extension("toml.tmp");
-    std::fs::write(&tmp, text)
-        .and_then(|()| std::fs::rename(&tmp, p))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            what(&e)
-        })?;
+    tir_io::write_atomic(p, text.as_bytes()).map_err(|e| what(&format!("{e:#}")))?;
     store.table = table;
     store.malformed = false;
     store.stamp = stamp(p);

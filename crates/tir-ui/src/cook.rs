@@ -271,6 +271,8 @@ fn cook_request(
         if token.is_cancelled() {
             break;
         }
+        // Best effort: a node whose thumbnail cannot be cooked shows none; its error is the
+        // main cook's to report.
         if let Ok((v, _)) = engine.cook(&req.graph, *id, &tt, token, req.project_dir.as_deref())
             && let Some(first) = v.into_iter().next()
         {

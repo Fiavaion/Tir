@@ -451,10 +451,6 @@ impl Core {
         cosmetic(a, &self.project.graph, &self.registry)
     }
 
-    pub fn undo_last_is_disconnect(&self) -> bool {
-        self.project.history.undo_label().as_deref() == Some("Disconnect")
-    }
-
     pub fn redo(&mut self) {
         if let Some(why) = self.history_refusal() {
             self.status = why.into();

@@ -15,7 +15,6 @@
 
     <Icon Id="TirIcon" SourceFile="$(IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="TirIcon" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/fiavaion/tir" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">

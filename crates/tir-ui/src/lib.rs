@@ -13,6 +13,7 @@ mod canvas;
 mod cook;
 mod cook_sync;
 mod core_state;
+mod crash;
 mod details;
 mod dev;
 mod drop_image;
@@ -59,6 +60,7 @@ pub use app::TirApp;
 pub(crate) use core_state::cosmetic;
 pub(crate) use core_state::replay_step;
 pub use core_state::{Core, NEW_SEEDS, ReplayState, new_seeds_action};
+pub use crash::launch;
 pub use mode::{FROZEN, LOCKED, LOCKED_ELSEWHERE, Mode, UNFREEZE_HOW, locked_message};
 pub(crate) use project_io::Replace;
 #[cfg(test)]

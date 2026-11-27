@@ -276,16 +276,20 @@ fn replay_bar(app: &mut TirApp, ui: &mut Ui) {
         r.playing = false;
     }
     ui.horizontal(|ui| {
-        if ui.button(if r.playing { "⏸" } else { "▶" }).clicked() {
+        if ui
+            .button(if r.playing { "⏸" } else { "▶" })
+            .on_hover_text(if r.playing { "Pause" } else { "Play" })
+            .clicked()
+        {
             r.playing = !r.playing;
         }
-        if ui.button("⏮").clicked() {
+        if ui.button("⏮").on_hover_text("Back to the start").clicked() {
             r.pos = 0;
         }
-        if ui.button("◀").clicked() {
+        if ui.button("◀").on_hover_text("Step back").clicked() {
             r.pos = crate::replay_step(log, graph, registry, r.pos, false);
         }
-        if ui.button("▶|").clicked() {
+        if ui.button("▶|").on_hover_text("Step forward").clicked() {
             r.pos = crate::replay_step(log, graph, registry, r.pos, true);
         }
         ui.add(egui::Slider::new(&mut r.speed, 0.5..=2.0).text("speed"));

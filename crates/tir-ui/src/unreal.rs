@@ -495,9 +495,7 @@ fn pull_row(app: &mut TirApp, ui: &mut egui::Ui) {
             .clicked()
         {
             let dir = bridge_dir(&app.unreal.layer);
-            app.unreal.pull_seq = tir_ue::read_pull_request(&dir)
-                .map(|r| r.seq + 1)
-                .unwrap_or(1);
+            app.unreal.pull_seq = tir_ue::next_pull_seq(&dir);
             match tir_ue::write_pull_request(&dir, app.unreal.pull_seq, app.unreal.res) {
                 Ok(()) => app.unreal.last = format!("Pull {} requested", app.unreal.pull_seq),
                 Err(e) => app.unreal.last = format!("Pull failed: {e}"),

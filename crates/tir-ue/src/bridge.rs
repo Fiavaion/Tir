@@ -198,6 +198,14 @@ pub fn read_pull_ack(dir: &Path) -> Option<PullAck> {
     serde_json::from_str(&std::fs::read_to_string(dir.join("pull-ack.json")).ok()?).ok()
 }
 
+/// The sequence number for the next pull request: past both the last request and the editor's
+/// last answer, so a damaged `pull.json` cannot start again at 1 and have the answer ignored.
+pub fn next_pull_seq(dir: &Path) -> u64 {
+    let asked = read_pull_request(dir).map_or(0, |r| r.seq);
+    let answered = read_pull_ack(dir).map_or(0, |a| a.seq);
+    asked.max(answered) + 1
+}
+
 pub fn read_landscape_sidecar(dir: &Path) -> Result<LandscapeSidecar> {
     let p = dir.join("pull").join("landscape.json");
     let s = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
@@ -393,6 +401,21 @@ mod tests {
         // A missing target is not written.
         let json = serde_json::to_string(&m).unwrap();
         assert!(!json.contains("landscape"), "{json}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An unreadable `pull.json` must not reset the pull sequence to 1.
+    #[test]
+    fn next_pull_seq_survives_a_damaged_request() {
+        let d = std::env::temp_dir().join(format!("tir-bridge-pull-seq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(next_pull_seq(&d), 1);
+        write_pull_request(&d, 4, 1009).unwrap();
+        assert_eq!(next_pull_seq(&d), 5);
+        std::fs::write(d.join("pull-ack.json"), r#"{"seq": 4, "ok": true}"#).unwrap();
+        std::fs::write(d.join("pull.json"), "{ not json").unwrap();
+        assert_eq!(next_pull_seq(&d), 5);
         let _ = std::fs::remove_dir_all(&d);
     }
 

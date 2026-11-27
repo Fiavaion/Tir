@@ -322,11 +322,6 @@ pub fn read_geotiff(bytes: &[u8]) -> anyhow::Result<Dem> {
     })
 }
 
-/// Read a DEM file, choosing the reader from the extension.
-pub fn read_dem(path: &Path) -> anyhow::Result<Dem> {
-    read_dem_sized(path, std::fs::metadata(path)?.len())
-}
-
 /// The last DEM decoded, so a cook after a slider change does not parse the file again.
 static DEM_CACHE: FileCache<Dem> = FileCache::new();
 

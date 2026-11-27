@@ -279,6 +279,8 @@ impl Provider for Claude {
             .header("anthropic-version", "2026-10-21")
             .config()
             .timeout_global(Some(std::time::Duration::from_secs(300)))
+            // The key rides in a header: never send it on to wherever a redirect points.
+            .max_redirects(0)
             // ureq is built with native-tls only; without this an https call panics.
             // Its default roots are the bundled WebPKI set, which is not compiled in,
             // so trust the operating system's certificate store instead.

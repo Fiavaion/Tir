@@ -588,7 +588,7 @@ fn modified(p: &Path) -> Option<SystemTime> {
 }
 
 /// `t` as a UTC time a folder can be named by, sorting as it should: 2026-11-05T09-30-00.123Z.
-fn stamp(t: SystemTime) -> String {
+pub(crate) fn stamp(t: SystemTime) -> String {
     let ms = t
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())

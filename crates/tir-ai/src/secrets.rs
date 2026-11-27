@@ -30,6 +30,25 @@ fn check_key_shape(secret: &str) -> Result<()> {
     }
 }
 
+/// How long the key store's helper (`security`, PowerShell) may take.
+const STORE_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The helper's output, waited for at most [`STORE_LIMIT`]: the caller may be the UI thread,
+/// and a helper that never answers (blocked by policy or antivirus) must not freeze the app.
+fn wait_limited(child: std::process::Child) -> Result<std::process::Output> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(STORE_LIMIT) {
+        Ok(out) => Ok(out?),
+        Err(_) => bail!(
+            "the key store did not answer within {} s",
+            STORE_LIMIT.as_secs()
+        ),
+    }
+}
+
 fn security(args: &[&str], stdin: Option<&str>) -> Result<std::process::Output> {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -47,7 +66,7 @@ fn security(args: &[&str], stdin: Option<&str>) -> Result<std::process::Output> 
     {
         s.write_all(input.as_bytes())?;
     }
-    Ok(child.wait_with_output()?)
+    wait_limited(child)
 }
 
 /// Where the Windows key file lives: `TIR_HOME` (when set, for sandboxes), else
@@ -97,7 +116,7 @@ fn powershell(
     {
         s.write_all(input.as_bytes())?;
     }
-    Ok(child.wait_with_output()?)
+    wait_limited(child)
 }
 
 impl SecretStore for Keychain {

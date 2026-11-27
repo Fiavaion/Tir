@@ -331,7 +331,7 @@ fn header(app: &mut TirApp, ui: &mut Ui) {
             app.assistant.save_settings();
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("×").clicked() {
+            if ui.small_button("×").on_hover_text("Close").clicked() {
                 app.assistant.open = false;
             }
             if ui.small_button("Clear").clicked() {

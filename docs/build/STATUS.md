@@ -25,6 +25,13 @@
     - After the fixes: viewport 71+7 passed, window tests 9 passed, clippy clean, the package rebuilt and validated.
   - **GitHub testing cancelled (owner, 27 Nov: out of scope; never run it without the owner's permission).** Its three runs failed only because GitHub's machine has no graphics card and too little capacity for the whole-Scene suites. The workflow is removed and disabled on GitHub. Five tests that draw (two window, three `tir-cli`) now skip without a hardware GPU and still fail under `-RequireGpu`.
   - **2-hour Windows memory soak passed** on 75d97aa (RTX 5070 Ti): 120 min, 412 073 frames, 77 471 edits, 116 Scene opens; 0 cook-thread panics; longest wait for a cook 16.7 s. Memory after the warm-up: first-quarter median 2542 MB, last-quarter 2234 MB, peak 2785 MB, growth −308 MB (limit 200 MB); the cook cache held at its 2048 MB cap.
+  - **Merged to `main`** on the owner's word as `a1a86c5` (pushed). Tag `v0.1.0` is on the gate-fix commit that follows it (pushed).
+  - **Pre-release gate (`/release`), 27 Nov: PASS.** Security, behavioural-slop and production-readiness scans, a stylistic pass (nothing to change), one fresh-context review (its four findings fixed in one pass), then the full gate:
+    - `pwsh scripts/ci.ps1 -RequireGpu | uncommitted on a1a86c5 (the gate's fixes) | ci: 1439 passed, 0 failed, 22 ignored (50 test runs)` (real GPU, river_guide included).
+    - Security: no critical or high findings; no secret ever committed.
+    - Fixed: a crash or start-up failure now writes `crash.log` in the Tír folder and shows a message box (the window used to vanish); no usable graphics card gives the driver advice; Export Height's File name and Format did nothing and are removed (Build / Export chooses both); the viewport says when a view could not be prepared; an unreadable lesson file is a warning; a Replay step that fails keeps the graph; the Unreal pull number cannot restart at 1; the key store's helper is waited for at most 20 s; the Claude client follows no redirects; hover text on the Replay and assistant icon buttons; the installer's About link (private repo) removed; dead code and unused dependencies removed; the owner's email out of a morning note.
+    - Left as they are: Spark limits (the owner's 2 Nov decision); Escape on Build / Export and Send to Unreal (Escape belongs to Paint, Path and Play); a software-only graphics adapter runs slowly rather than refusing. On the Mac a panic while drawing (live resize) still ends in the system's crash report, after `crash.log` is written.
+    - Before the repo goes public: `repository` in Cargo.toml points at the private repo; `/Users/mark` paths in `docs/spikes/ue-splines/evidence/log-lines.txt`; the email is still in older commits.
   - **Not done:**
     - a real install and uninstall (the owner's hands-on try);
     - the Mac DMG (on the Mac);
@@ -307,7 +314,7 @@ All of the audit's decisions below are in the form linked above, with a recommen
 1. **The owner zooms into the ten cliff Scenes at 4K** on the review page and says whether the walls hold up, and decides on the three stop-rule Scenes.
 2. **Round 9** from that review, only when the owner asks.
 3. Before any merge to `main`: one full gate and one river_guide run on the final commit, and the owner's approval.
-4. **Release 0.1.0, the owner's end:** install the MSI and open Tír once; try Sculpt and Bake and the Unreal kit; build the Mac DMG on the Mac; approve the merge to `main` and the tag. Signing is optional (see RELEASE-PLAN.md).
+4. **Release 0.1.0, the owner's end:** install the MSI and open Tír once; try Sculpt and Bake and the Unreal kit; build the Mac DMG on the Mac. The merge and the `v0.1.0` tag are pushed; the MSI and zip in `target\package\` are rebuilt from the tagged commit. Signing is optional (see RELEASE-PLAN.md).
 
 Carried over, not started: re-baseline the AI benchmark; DX12 or Vulkan for cooking on Windows; the .NET Framework 4.8 SDK.
 

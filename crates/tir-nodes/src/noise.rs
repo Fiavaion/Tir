@@ -162,29 +162,6 @@ pub fn cell_point(x: f32, y: f32, seed: u32, jitter: f32) -> (f32, [f32; 2]) {
     (id, at)
 }
 
-/// The three Worley cells nearest (x, y), nearest first: each one's random value in [0, 1) (as
-/// `cell_point` gives it) and its feature point.
-pub fn three_cells(x: f32, y: f32, seed: u32, jitter: f32) -> [(f32, [f32; 2]); 3] {
-    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-    let mut best = [(f32::INFINITY, 0.0, [x, y]); 3];
-    for oy in -1..=1 {
-        for ox in -1..=1 {
-            let (cx, cy) = (ix + ox, iy + oy);
-            let jx = hash2(cx, cy, seed);
-            let jy = hash2(cx, cy, seed ^ 0x5bd1e995);
-            let px = cx as f32 + 0.5 + (jx - 0.5) * jitter;
-            let py = cy as f32 + 0.5 + (jy - 0.5) * jitter;
-            let d = (px - x) * (px - x) + (py - y) * (py - y);
-            let c = (d, hash2(cx, cy, seed ^ 0x2545), [px, py]);
-            if let Some(k) = best.iter().position(|b| d < b.0) {
-                best.copy_within(k..2, k + 1);
-                best[k] = c;
-            }
-        }
-    }
-    best.map(|(_, id, p)| (id, p))
-}
-
 /// Cellular (Worley) noise: returns (F1, F2) distances in cell units.
 pub fn cells(x: f32, y: f32, seed: u32, jitter: f32) -> (f32, f32) {
     let (ix, iy) = (x.floor() as i32, y.floor() as i32);

@@ -18,23 +18,6 @@ use std::time::{Duration, Instant};
 
 /// Models that take a picture in the chat (OpenAI content parts, one image per request).
 pub const IMAGE_MODELS: &[&str] = &["chat", "chat-think", "agent"];
-/// Every model name the key allows.
-pub const MODELS: &[&str] = &[
-    "chat",
-    "chat-think",
-    "agent",
-    "code",
-    "embed",
-    "rerank",
-    "chat-balanced",
-    "chat-open",
-    "code-lightning",
-    "image",
-    "large-deepseek",
-    "large-glm",
-    "large-180b",
-];
-
 /// The "large" models (65,536 context, 12,000 answer). One of them is loaded at a time, by
 /// the server's owner; while it is, the everyday models above are down.
 pub fn is_large(model: &str) -> bool {

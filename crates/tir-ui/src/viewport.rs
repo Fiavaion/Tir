@@ -212,6 +212,8 @@ pub struct ViewportWidget {
     patched_while_preparing: bool,
     /// The graphics device was lost: nothing more is drawn with it.
     pub(crate) device_lost: bool,
+    /// Why the newest view could not be prepared; the last one stays on show.
+    prepare_failure: Option<String>,
     /// Play here is on: look through this camera, take no orbit input.
     pub(crate) walk: Option<WalkView>,
     /// Where the right-click menu was opened (screen point) and what it asked for.
@@ -255,6 +257,7 @@ impl ViewportWidget {
             requested_mask: MaskKey::None,
             patched_while_preparing: false,
             device_lost: false,
+            prepare_failure: None,
             walk: None,
             menu_at: None,
             menu_pick: None,
@@ -402,8 +405,11 @@ impl ViewportWidget {
                 self.dirty = true;
             }
         }
+        let view = loader.poll();
+        // After the poll, so the frame that brings a failure says so instead of "Preparing".
         let preparing = loader.pending();
-        if let Some(view) = loader.poll() {
+        self.prepare_failure = loader.failure().map(str::to_string);
+        if let Some(view) = view {
             self.terrain.apply(&self.device, &self.queue, view);
             // Strokes painted while it was prepared are in the live mask only: send it again.
             let requested = std::mem::take(&mut self.requested_mask);
@@ -523,6 +529,15 @@ impl ViewportWidget {
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
+            if let Some(why) = self.prepare_failure.as_ref().filter(|_| !preparing) {
+                ui.painter().text(
+                    rect.right_top() + egui::vec2(-12.0, 12.0),
+                    egui::Align2::RIGHT_TOP,
+                    format!("The view could not be updated ({why}); the last one is shown."),
+                    egui::FontId::proportional(12.0),
+                    crate::theme::WARNING,
+                );
+            }
             if preparing {
                 ui.painter().text(
                     rect.right_top() + egui::vec2(-12.0, 12.0),
@@ -540,6 +555,8 @@ impl ViewportWidget {
                 egui::Align2::CENTER_CENTER,
                 if self.device_lost {
                     "The graphics device stopped. Save your work and restart Tír to see the terrain."
+                } else if self.prepare_failure.is_some() && !preparing {
+                    "This terrain could not be shown. Try another node or a smaller size."
                 } else if height.is_some() {
                     "Preparing view…"
                 } else {

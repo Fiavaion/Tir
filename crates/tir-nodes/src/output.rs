@@ -57,30 +57,11 @@ node!(
         "export_height",
         "Export Height",
         "Output",
-        "Saves the height as an image file with a sidecar that records its size in metres."
+        "Passes the height on unchanged; Build / Export saves the graph's output, in the format chosen there."
     )
     .synonyms(&["save", "write", "png", "exr", "r16", "file", "output"])
     .input(PinSchema::new("height", DataKind::Height))
-    .output(PinSchema::new("height", DataKind::Height))
-    .param(
-        ParamSchema::text(
-            "name",
-            "File name",
-            "Name of the exported file, without extension.",
-            "terrain"
-        )
-        .key()
-    )
-    .param(
-        ParamSchema::enumeration(
-            "format",
-            "Format",
-            "PNG16 and R16 are what game engines import; EXR keeps exact metres.",
-            &["png16", "r16", "exr"],
-            0
-        )
-        .key()
-    ),
+    .output(PinSchema::new("height", DataKind::Height)),
     |ctx, inputs, p| {
         let src = input_field(inputs, 0, "height")?;
         Ok(vec![Value::Height(src.clone())])

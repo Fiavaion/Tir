@@ -629,9 +629,11 @@ fn ao_hollow(f: &Field) -> Vec<u8> {
 /// replace each other; only the newest is prepared and handed back.
 pub struct ViewLoader {
     jobs: Option<mpsc::Sender<(u64, ViewInputs, ViewBudget)>>,
-    done: mpsc::Receiver<(u64, Option<PreparedView>)>,
+    done: mpsc::Receiver<(u64, Result<PreparedView, String>)>,
     requested: u64,
     received: u64,
+    /// Why the newest view could not be prepared (it panicked), until a later one succeeds.
+    failure: Option<String>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -651,10 +653,16 @@ impl ViewLoader {
                     let view = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         prepare(inputs, budget)
                     }));
-                    if view.is_err() {
-                        eprintln!("viewport: preparing the view failed");
-                    }
-                    if tx.send((generation, view.ok())).is_err() {
+                    let view = view.map_err(|p| {
+                        p.downcast_ref::<&str>()
+                            .map(|s| s.to_string())
+                            .or_else(|| p.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "an internal error".into())
+                            .chars()
+                            .take(160)
+                            .collect()
+                    });
+                    if tx.send((generation, view)).is_err() {
                         break;
                     }
                     on_ready();
@@ -666,6 +674,7 @@ impl ViewLoader {
             done,
             requested: 0,
             received: 0,
+            failure: None,
             thread: Some(thread),
         }
     }
@@ -690,10 +699,20 @@ impl ViewLoader {
         while let Ok((generation, view)) = self.done.try_recv() {
             self.received = self.received.max(generation);
             if generation == self.requested {
-                newest = view;
+                newest = self.settle(view);
             }
         }
         newest
+    }
+
+    /// Why the newest view could not be prepared, if it could not: the last one shown stays.
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
+    fn settle(&mut self, view: Result<PreparedView, String>) -> Option<PreparedView> {
+        self.failure = view.as_ref().err().cloned();
+        view.ok()
     }
 
     /// Block until the newest request is finished and return it (tests and tools).
@@ -702,7 +721,7 @@ impl ViewLoader {
             let (generation, view) = self.done.recv().ok()?;
             self.received = self.received.max(generation);
             if generation == self.requested {
-                return view;
+                return self.settle(view);
             }
         }
         None

@@ -613,9 +613,7 @@ fn main() -> Result<()> {
         }
         Cmd::Pull { layer, res } => {
             let dir = tir_ue::bridge_dir(&layer);
-            let seq = tir_ue::read_pull_request(&dir)
-                .map(|r| r.seq + 1)
-                .unwrap_or(1);
+            let seq = tir_ue::next_pull_seq(&dir);
             tir_ue::write_pull_request(&dir, seq, res)?;
             println!("pull request {seq} ({res}²) written to {}", dir.display());
         }

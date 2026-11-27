@@ -689,8 +689,9 @@ FTirFoliageResult FTirInstancedFoliageImporter::Import(const FTirFoliageRequest&
 	}
 	for (const FString& Path : OldPoints)
 	{
-		UEditorAssetLibrary::DeleteAsset(Path);
-		Log.Add(FString::Printf(TEXT("removed %s (points of an older push, before the landscape key)"), *Path));
+		Log.Add(UEditorAssetLibrary::DeleteAsset(Path)
+			? FString::Printf(TEXT("removed %s (points of an older push, before the landscape key)"), *Path)
+			: FString::Printf(TEXT("could not remove %s (points of an older push); delete it by hand"), *Path));
 	}
 	Result.bOk = true;
 	return Result;

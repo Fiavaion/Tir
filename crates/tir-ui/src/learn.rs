@@ -242,6 +242,9 @@ pub struct LearnState {
     pub wire_reference: Option<std::sync::Arc<tir_core::Field>>,
     pub wire_started: bool,
     pub dismissed: bool,
+    /// What the last [`Self::reload`] found, for the app to show once: why the project's
+    /// lessons could not be read, or `Some(None)` when they could.
+    pub(crate) load_news: Option<Option<String>>,
     /// The step's own change (Predict's action, Wire's Start), one undo step tagged
     /// [`LESSON_STEP`], and where it stands.
     pub change: Option<Change>,
@@ -252,7 +255,12 @@ pub struct LearnState {
 
 impl LearnState {
     pub fn reload(&mut self, project: &Project) {
-        self.lessons = tir_learn::load_lessons(project).unwrap_or_default();
+        let (lessons, problem) = match tir_learn::load_lessons(project) {
+            Ok(l) => (l, None),
+            Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+        };
+        self.lessons = lessons;
+        self.load_news = Some(problem);
         self.lesson = 0;
         self.step = 0;
         self.reset_step();
