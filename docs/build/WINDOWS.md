@@ -14,7 +14,7 @@ Written 1 Nov 2026, at the end of the final Mac pass. From here, day-to-day deve
   - Reserved file names (CON, NUL, COM1 …) are made safe.
   - Wording: Ctrl in place of ⌘, Recycle Bin, File Explorer (`crates/tir-ui/src/platform.rs`).
   - Line endings pinned (`.gitattributes`).
-  - A GitHub Actions job (`.github/workflows/windows.yml`) and `scripts/ci.ps1`.
+  - `scripts/ci.ps1`. (A GitHub Actions job was removed on 27 Nov: the owner ruled GitHub testing out of scope.)
 
 ## Setting up a fresh PC
 
@@ -81,8 +81,7 @@ Pull before working on either machine and push when done; `main` is the shared b
 ## Windows backlog, most important first
 
 1. **First real run.**
-   - Run `pwsh scripts/ci.ps1` and trigger one GitHub Actions run of `windows.yml` (Actions tab → windows → Run workflow).
-   - Neither has ever been run; fix what they show.
+   - Run `pwsh scripts/ci.ps1` and fix what it shows. Done: the gate passes on the RTX 5070 Ti PC (27 Nov).
 2. **GPU parity on DX12/Vulkan and NVIDIA.**
    - Files: `crates/tir-hal/src/lib.rs`, `crates/tir-nodes/src/gpu.rs` and the WGSL kernels in `crates/tir-kernels`.
    - Tolerances and byte-identical results were only ever proven on Metal; fused multiply-add can differ.

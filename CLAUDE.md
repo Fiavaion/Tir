@@ -19,7 +19,7 @@ Development is on both macOS (Apple Silicon) and Windows (x86_64, NVIDIA). `main
 - PowerShell 7: `pwsh scripts/ci.ps1` (`-SkipSlow` leaves out river_guide). Needs Visual Studio Build Tools (MSVC). Quote `'--'` when passing arguments through PowerShell.
 - Tír's folder is `Documents\Tir` (OneDrive-aware); `HOME` is ignored on Windows.
 - Unreal 5.8 at `C:\Program Files\Epic Games\UE_5.8`; the headless editor is `Engine\Binaries\Win64\UnrealEditor-Cmd.exe`. The Unreal test scripts still need PowerShell twins (WINDOWS.md backlog).
-- GitHub Actions `windows.yml` runs fmt, clippy, build and tests (without tir-cli's whole-Scene suites, which are too heavy for a hosted runner: `ci.ps1 -HostedRunner`) on every push to main.
+- No GitHub testing: the Actions workflow was removed and disabled on 27 Nov (owner: out of scope). Never run or re-add GitHub CI without the owner's permission. The gate is `ci.ps1` on the developer PC.
 
 ## Rules
 - Licence MIT OR Apache-2.0. No GPL code (Hesiod is reference only), no Gaea2Unreal code. Algorithms from papers; MIT references (Lague erosion, psrdnoise) may be adapted with attribution in the file header.

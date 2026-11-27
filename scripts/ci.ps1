@@ -4,9 +4,6 @@
 #   pwsh scripts/ci.ps1                 everything, as ci.sh does
 #   pwsh scripts/ci.ps1 -SkipSlow       leave out tir-cli's river_guide tests (~18 min in debug)
 #   pwsh scripts/ci.ps1 -TestsOnly      tests only (the Windows workflow runs fmt/clippy itself)
-#   pwsh scripts/ci.ps1 -HostedRunner   as -SkipSlow, and of tir-cli's integration tests only cli.rs:
-#                                       its whole-Scene suites take a GitHub runner past an hour and
-#                                       its memory (27 Nov); they run in the gate on a developer PC
 #   pwsh scripts/ci.ps1 -RequireGpu     a GPU test that finds no graphics card fails instead of
 #                                       skipping (sets TIR_REQUIRE_GPU); for a developer machine
 #
@@ -18,8 +15,7 @@
 param(
     [switch]$SkipSlow,
     [switch]$TestsOnly,
-    [switch]$RequireGpu,
-    [switch]$HostedRunner
+    [switch]$RequireGpu
 )
 $ErrorActionPreference = 'Stop'
 $rest = $args
@@ -30,11 +26,9 @@ function Assert-Ok([string]$step) {
 }
 
 if ($RequireGpu) { $env:TIR_REQUIRE_GPU = '1' }
-if ($HostedRunner) { $SkipSlow = $true }
 # What was left out goes on the last line with the totals, where a gate record is read from.
 $notes = @()
-if ($HostedRunner) { $notes += "tir-cli's whole-Scene suites left out" }
-elseif ($SkipSlow) { $notes += 'river_guide left out' }
+if ($SkipSlow) { $notes += 'river_guide left out' }
 if ($TestsOnly) { $notes += 'fmt, clippy and cargo-deny left out' }
 if (-not $env:TIR_REQUIRE_GPU) { $notes += 'GPU tests skip without a graphics card' }
 
@@ -61,7 +55,7 @@ if ($SkipSlow) {
     cargo test --workspace --exclude tir-cli @rest | Tee-Object -FilePath $results -Append
     Assert-Ok 'cargo test (workspace without tir-cli)'
     $tests = Get-ChildItem crates/tir-cli/tests -Filter *.rs |
-        Where-Object { $_.BaseName -ne 'river_guide' -and (-not $HostedRunner -or $_.BaseName -eq 'cli') } |
+        Where-Object { $_.BaseName -ne 'river_guide' } |
         ForEach-Object { '--test'; $_.BaseName }
     cargo test -p tir-cli --lib --bins --examples @tests @rest | Tee-Object -FilePath $results -Append
     Assert-Ok 'cargo test (tir-cli)'
