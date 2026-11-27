@@ -129,8 +129,13 @@ pub struct EdgeLook {
     /// The water's level where a quarter or more of the border is under water (its median
     /// there), else −∞.
     pub sea_m: f32,
+    /// How deep the water stands over the border's wet cells (their median, metres; 0 when
+    /// there is no sea), so the sea beyond the map starts as deep as the map's own edge.
+    pub sea_depth_m: f32,
     /// Mean colour (linear) of the border, when the view has a colour field.
     pub colour: Option<[f32; 3]>,
+    /// Mean colour (linear) of the border's wet cells: the sea floor the sea beyond continues.
+    pub sea_colour: Option<[f32; 3]>,
 }
 
 /// Indices (x, y) of the cells along the border of a `w` × `h` grid.
@@ -147,33 +152,41 @@ pub fn edge_look(height: &Field, colour: Option<&ColourField>, water: Option<&Fi
         .collect();
     hs.sort_by(f32::total_cmp);
     let ground_m = hs.get(hs.len() / 10).copied().unwrap_or(0.0);
-    let sea_m = water
+    // The border's wet cells, as (level, depth, colour cell): a level standing above the
+    // ground there (some fields hold the ground's own level, or 0, where dry).
+    let wet: Vec<(f32, f32, (u32, u32))> = water
         .map(|wf| {
-            let all = border(wf.w, wf.h).count();
-            // Wet: a level standing above the ground there (some fields hold the ground's
-            // own level, or 0, where dry).
-            let ground = |x: u32, y: u32| {
-                let gx = (u64::from(x) * u64::from(height.w) / u64::from(wf.w.max(1))) as u32;
-                let gy = (u64::from(y) * u64::from(height.h) / u64::from(wf.h.max(1))) as u32;
-                height.get(gx.min(height.w - 1), gy.min(height.h - 1))
+            let scale = |v: u32, from: u32, to: u32| {
+                ((u64::from(v) * u64::from(to) / u64::from(from.max(1))) as u32).min(to - 1)
             };
-            let mut wet: Vec<f32> = border(wf.w, wf.h)
+            border(wf.w, wf.h)
                 .filter_map(|(x, y)| {
                     let v = wf.get(x, y);
-                    (v > DRY && v > ground(x, y) + 0.05).then_some(v)
+                    let g = height.get(scale(x, wf.w, height.w), scale(y, wf.h, height.h));
+                    let at = colour.map_or((0, 0), |c| (scale(x, wf.w, c.w), scale(y, wf.h, c.h)));
+                    (v > DRY && v > g + 0.05).then_some((v, v - g, at))
                 })
-                .collect();
-            if wet.is_empty() || wet.len() * 4 < all {
-                return f32::NEG_INFINITY;
-            }
-            wet.sort_by(f32::total_cmp);
-            wet[wet.len() / 2]
+                .collect()
         })
-        .unwrap_or(f32::NEG_INFINITY);
-    let colour = colour.map(|c| {
+        .unwrap_or_default();
+    let all = water.map_or(0, |wf| border(wf.w, wf.h).count());
+    let sea = !wet.is_empty() && wet.len() * 4 >= all;
+    let median = |mut v: Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    };
+    let (sea_m, sea_depth_m) = if sea {
+        (
+            median(wet.iter().map(|w| w.0).collect()),
+            median(wet.iter().map(|w| w.1).collect()),
+        )
+    } else {
+        (f32::NEG_INFINITY, 0.0)
+    };
+    let mean = |cells: &mut dyn Iterator<Item = (u32, u32)>, c: &ColourField| {
         let mut sum = [0.0f64; 3];
         let mut n = 0.0f64;
-        for (x, y) in border(c.w, c.h) {
+        for (x, y) in cells {
             let p = c.data[(y * c.w + x) as usize];
             for ch in 0..3 {
                 sum[ch] += f64::from(p[ch]);
@@ -181,11 +194,17 @@ pub fn edge_look(height: &Field, colour: Option<&ColourField>, water: Option<&Fi
             n += 1.0;
         }
         sum.map(|s| (s / n.max(1.0)) as f32)
-    });
+    };
+    let sea_colour = colour
+        .filter(|_| sea)
+        .map(|c| mean(&mut wet.iter().map(|w| w.2), c));
+    let colour = colour.map(|c| mean(&mut border(c.w, c.h), c));
     EdgeLook {
         ground_m,
         sea_m,
+        sea_depth_m,
         colour,
+        sea_colour,
     }
 }
 
@@ -797,9 +816,12 @@ mod tests {
         // A sea at 25 m covers the left third of the border and more: sea beyond.
         let sea = Field::from_fn(10, 10, ext, |x, _| if x < 3 { 25.0 } else { -1.0e9 });
         assert_eq!(look(&sea).sea_m, 25.0);
+        // Most of the wet border is the left column, on 0 m ground: 25 m deep at the median.
+        assert_eq!(look(&sea).sea_depth_m, 25.0);
         // A field holding the ground's own height where dry is not a sea.
         let held = Field::from_fn(10, 10, ext, |x, _| x as f32 * 10.0);
         assert_eq!(look(&held).sea_m, f32::NEG_INFINITY);
+        assert_eq!(look(&held).sea_depth_m, 0.0);
         // One river mouth is not a sea either.
         let river = Field::from_fn(
             10,

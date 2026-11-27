@@ -97,12 +97,16 @@ struct TerrainU {
     holes: [[f32; 4]; MAX_RINGS],
     /// Deep water's colour (linear), the depth its bottom fades out at (m).
     water: [f32; 4],
-    /// Surf (0..1), the height of the ground beyond the map (m), that ground is sea (0/1).
+    /// Surf (0..1), the height of the ground beyond the map (m), that ground is sea (0/1),
+    /// that sea's depth where it meets the map (m).
     shore: [f32; 4],
     /// Mean colour of the map's border (linear), present (0/1).
     edge_colour: [f32; 4],
     /// Tree crown width (m) and whether the colour's alpha is the share under crowns (0/1).
     cover: [f32; 4],
+    /// Mean colour of the border's wet cells (linear), present (0/1): the floor of the sea
+    /// beyond the map.
+    sea_floor: [f32; 4],
 }
 
 /// Most near-eye rings at ground level.
@@ -1058,7 +1062,9 @@ impl TerrainRenderer {
             edge: EdgeLook {
                 ground_m: 0.0,
                 sea_m: f32::NEG_INFINITY,
+                sea_depth_m: 0.0,
                 colour: None,
+                sea_colour: None,
             },
             format,
             field: None,
@@ -1533,19 +1539,21 @@ impl TerrainRenderer {
         Some((h, (dx * dx + dy * dy).sqrt().atan().to_degrees()))
     }
 
-    /// The ground beyond the map: its height (metres) and whether it is sea. The sea where the
-    /// border is mostly under water or a sea level is set above the border's low ground;
-    /// otherwise flat ground at the border's low height, so the map's cut sides show.
-    fn beyond(&self, settings: &ViewSettings) -> (f32, bool) {
-        let mut sea = self.edge.sea_m;
+    /// The ground beyond the map: its height (metres), whether it is sea, and how deep that
+    /// sea is where it meets the map (metres). The sea where the border is mostly under water
+    /// or a sea level is set above the border's low ground; otherwise flat ground at the
+    /// border's low height, so the map's cut sides show.
+    fn beyond(&self, settings: &ViewSettings) -> (f32, bool, f32) {
+        let (mut sea, mut depth) = (self.edge.sea_m, self.edge.sea_depth_m);
         let level = settings.water_level_m;
-        if level.is_finite() && level > self.edge.ground_m {
-            sea = sea.max(level);
+        if level.is_finite() && level > self.edge.ground_m && level > sea {
+            sea = level;
+            depth = level - self.edge.ground_m;
         }
         if sea.is_finite() {
-            (sea, true)
+            (sea, true, depth.max(0.0))
         } else {
-            (self.edge.ground_m, false)
+            (self.edge.ground_m, false, 0.0)
         }
     }
 
@@ -1734,7 +1742,7 @@ impl TerrainRenderer {
                 settings.water.surf.clamp(0.0, 1.0),
                 beyond.0,
                 beyond.1 as u32 as f32,
-                0.0,
+                beyond.2,
             ],
             edge_colour: match self.edge.colour {
                 Some(c) => [c[0], c[1], c[2], 1.0],
@@ -1745,6 +1753,10 @@ impl TerrainRenderer {
                     [m.max(1.0), 1.0, self.has_lifted as u32 as f32, 0.0]
                 }
                 _ => [0.0; 4],
+            },
+            sea_floor: match self.edge.sea_colour {
+                Some(c) => [c[0], c[1], c[2], 1.0],
+                None => [0.0; 4],
             },
         };
         queue.write_buffer(&self.terrain_buf, 0, bytemuck::bytes_of(&terrain));
@@ -3313,6 +3325,57 @@ mod tests {
                 "pixel {x}: {:?} is the sky's {sky:?}",
                 &img[i..i + 3]
             );
+        }
+    }
+
+    /// A map that is all sea runs on into the sea beyond without a seam: no pale band along
+    /// its far edge (the sea beyond was drawn with its own reflection under the map's water)
+    /// and no step in colour where the two meet.
+    #[test]
+    fn the_sea_beyond_the_map_meets_the_map_s_sea_without_a_seam() {
+        let Some(gpu) = gpu() else { return };
+        let ext = Extent::square(1000.0);
+        let floor = Field::from_fn(32, 32, ext, |_, _| -40.0);
+        let sea = Field::from_fn(32, 32, ext, |_, _| 0.0);
+        let mut r = TerrainRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8Unorm);
+        r.upload(&gpu.device, &gpu.queue, &floor, None, None, Some(&sea));
+        let (w, h) = (160u32, 100u32);
+        // Low over the near edge, looking along the map, so its far edge is one screen row.
+        let cam = CameraFrame::look(
+            Vec3::new(500.0, 60.0, -300.0),
+            Vec3::new(0.0, -0.06, 1.0).normalize(),
+            Vec3::Y,
+            Projection::Perspective {
+                fov_y: FOV_Y_DEG.to_radians(),
+                aspect: w as f32 / h as f32,
+                near: NEAR_M,
+            },
+        );
+        let s = ViewSettings::default();
+        let img = r
+            .render_to_image(&gpu.device, &gpu.queue, w, h, &cam, &s)
+            .unwrap();
+        // Each row's mean over the middle columns (over the map, ripples averaged out).
+        let row = |y: u32| -> f32 {
+            let xs = w / 3..2 * w / 3;
+            let n = xs.len() as f32;
+            xs.map(|x| {
+                let i = ((y * w + x) * 4) as usize;
+                (0..3).map(|c| f32::from(img[i + c])).sum::<f32>()
+            })
+            .sum::<f32>()
+                / n
+        };
+        // Row by row from just below the horizon to the bottom of the picture: the sea beyond
+        // the far edge, the map's sea, then the sea beyond the near edge (the eye is outside
+        // the map). It darkens steadily towards the eye. A seam shows as a row brighter than
+        // the one above it (the old sea beyond the near edge, +84) or a sudden drop (the old
+        // pale band beyond the far edge, -111).
+        let m: Vec<f32> = (h / 2..h).map(row).collect();
+        for (k, p) in m.windows(2).enumerate() {
+            let y = h / 2 + k as u32;
+            assert!(p[1] - p[0] < 5.0, "row {y} to {}: brighter, {m:?}", y + 1);
+            assert!(p[0] - p[1] < 40.0, "row {y} to {}: a step, {m:?}", y + 1);
         }
     }
 

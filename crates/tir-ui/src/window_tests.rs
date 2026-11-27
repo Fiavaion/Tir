@@ -93,6 +93,17 @@ fn delete_removes_the_selected_node_when_no_text_box_is_in_use() {
     assert!(!s.app.core.project.graph.nodes.contains_key(&n));
 }
 
+/// A window for a test that waits on cooks: those need a real GPU. Microsoft's software
+/// adapter (WARP, all a hosted CI runner has) draws each frame so slowly that a first cook is
+/// not seen within two minutes, as the GPU parity tests skip there.
+fn window_with_gpu() -> Option<Shots> {
+    if tir_hal::test_support::gpu().is_none() {
+        eprintln!("no hardware GPU: skipping the window test that waits on cooks");
+        return None;
+    }
+    window()
+}
+
 /// Frames until the cook has caught up with the project, or `secs` have gone.
 fn cooked(s: &mut Shots, secs: u64) -> bool {
     let t0 = std::time::Instant::now();
@@ -111,7 +122,9 @@ fn cooked(s: &mut Shots, secs: u64) -> bool {
 #[test]
 fn an_emptied_graph_shows_no_terrain_and_is_not_cooking() {
     let _one = crate::test_support::one_app_at_a_time();
-    let Some(mut s) = window() else { return };
+    let Some(mut s) = window_with_gpu() else {
+        return;
+    };
     s.app.picker.open = false;
     s.app
         .core
@@ -133,7 +146,9 @@ fn an_emptied_graph_shows_no_terrain_and_is_not_cooking() {
 #[test]
 fn a_graph_with_nothing_wired_enough_to_cook_is_not_cooking() {
     let _one = crate::test_support::one_app_at_a_time();
-    let Some(mut s) = window() else { return };
+    let Some(mut s) = window_with_gpu() else {
+        return;
+    };
     s.app.picker.open = false;
     s.app
         .core

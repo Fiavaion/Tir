@@ -1,8 +1,36 @@
 # Tír status
 
-**Last updated:** 27 Nov 2026 (work desktop, overnight). **Phases D (start from shapes) and E (bake, then sculpt) are done and committed: the owner's 20 Nov walkthrough list (A–E) is finished.** Phase E's design choices are open to the owner's review: plan [PHASEE-PLAN.md](PHASEE-PLAN.md). The Unreal kit was committed in `1e3c1b1` and still waits for the owner's hands-on try in TirViewer.
+**Last updated:** 27 Nov 2026 (work desktop). **Release 0.1.0 is being made ready** on the owner's word ("move on … I want this to be release ready ASAP"): plan [RELEASE-PLAN.md](RELEASE-PLAN.md). Phases D and E are done and committed (the 20 Nov walkthrough list is finished); E's design choices are open to the owner's review. The Unreal kit was committed in `1e3c1b1` and still waits for the owner's hands-on try in TirViewer.
 
 ## Where things stand
+
+- **Release 0.1.0 readiness (27 Nov).** Plan and progress: [RELEASE-PLAN.md](RELEASE-PLAN.md).
+  - **Windows package:** `pwsh scripts/package-windows.ps1` makes `target\package\Tir-0.1.0-x64.msi` (26 MB) and `.zip` (31 MB):
+    - the exes carry an icon and a version resource;
+    - THIRD-PARTY-NOTICES credits 242 crates, and the build fails on an unaccepted licence;
+    - TirBridge is prebuilt for Win64 and UE 5.8, with its source alongside;
+    - the installer is per-user with no UI, puts `tir` on the user's PATH, and passes ICE validation (checked by the script);
+    - a rebuild of the same version replaces the first install;
+    - it is unsigned. Signing is optional; the script signs when `TIR_SIGN_CERT`/`TIR_SIGN_PASSWORD` are set.
+  - **Docs:** README and getting-started install for Windows; the Unreal section rewritten for the plugin; the assistant's three providers; the teachers' guide's Windows classroom setup; [RELEASE-NOTES-0.1.0.md](../RELEASE-NOTES-0.1.0.md).
+  - **The pale sea at the map's edge is fixed.**
+    - The sea beyond the map drew its own reflection under the map's water; it now continues the border's sea floor and depth, blended as the map's water is.
+    - GPU test `the_sea_beyond_the_map_meets_the_map_s_sea_without_a_seam`, seen to fail before the fix.
+  - **Gate:** `pwsh scripts/ci.ps1 -RequireGpu | uncommitted on 670cc2c | ci: 1437 passed, 0 failed, 22 ignored` (real GPU, river_guide included).
+  - **Verify pass, fixed in one pass:**
+    - MSI components keyed on HKCU, a RemoveFolder for every folder, and `wix msi validate` in the script;
+    - same-version upgrades;
+    - the sea floor's own colour slot;
+    - doc corrections.
+    - After the fixes: viewport 71+7 passed, window tests 9 passed, clippy clean, the package rebuilt and validated.
+  - **GitHub `windows.yml` on the branch:**
+    - The run on 670cc2c failed two window tests that wait on a cook. The hosted runner has only Microsoft's software adapter, on which the app's frames are too slow; Tír itself needs a hardware GPU.
+    - They now skip without a hardware GPU, as the GPU parity tests do.
+  - **Not done:**
+    - the 2-hour Windows memory soak (running next);
+    - a real install and uninstall (the owner's hands-on try);
+    - the Mac DMG (on the Mac);
+    - sea-Scene thumbnails still show the old sea beyond.
 
 - **Walkthrough fixes, Phase E: bake, then sculpt (27 Nov, done).** Plan, with the design choices for the owner's review: [PHASEE-PLAN.md](PHASEE-PLAN.md). Owner answers (26 Nov, all recommended): build it overnight; height edits are strokes in world metres kept by a node; Bake freezes the graph above to a 16-bit image.
   - **Sculpt node** (`sculpt`, Modify): a list of brush strokes in world metres applied in order to the height wired in. Five tools: Raise, Lower (by an amount in metres at the centre), Smooth (towards three exact integer box blurs, sigma a quarter of the radius), Flatten (towards the height under the press) and Push (liquify: the ground under the brush is carried along the drag, at most a radius). Saved in `graph.toml` as `[[nodes.params.strokes.sculpt]]`. Tiles match the whole map exactly with the halo `tir_nodes::sculpt::halo_m`; the same bytes at any thread count. A 2048² cook with 50 strokes takes 92 ms.
@@ -265,7 +293,7 @@ All of the audit's decisions below are in the form linked above, with a recommen
 ## Gaps
 
 **Real defects, found by the audit and not fixed:**
-- **The frame and sea beyond the map show pale under water** in the 3D view.
+- **The frame and sea beyond the map showed pale under water** in the 3D view: fixed 27 Nov (release slice R3, [RELEASE-PLAN.md](RELEASE-PLAN.md)).
 - **A white stroke where grass meets rock in Unreal** (found 24 Nov): fixed in the Unreal kit phase (GraphVersion 4 height centre; uncommitted). The workaround of setting Snow to LB Weight Blend is no longer needed after the new plugin and a push.
 
 **Checked and left alone:**
@@ -281,6 +309,7 @@ All of the audit's decisions below are in the form linked above, with a recommen
 1. **The owner zooms into the ten cliff Scenes at 4K** on the review page and says whether the walls hold up, and decides on the three stop-rule Scenes.
 2. **Round 9** from that review, only when the owner asks.
 3. Before any merge to `main`: one full gate and one river_guide run on the final commit, and the owner's approval.
+4. **Release 0.1.0, the owner's end:** install the MSI and open Tír once; try Sculpt and Bake and the Unreal kit; build the Mac DMG on the Mac; approve the merge to `main` and the tag. Signing is optional (see RELEASE-PLAN.md).
 
 Carried over, not started: re-baseline the AI benchmark; DX12 or Vulkan for cooking on Windows; the .NET Framework 4.8 SDK.
 
