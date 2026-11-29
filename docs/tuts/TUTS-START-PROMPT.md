@@ -14,9 +14,9 @@ Before any shot lists:
 2. Confirm the name's pronunciation with me before adding any pronounce entry. Tír is said "Teer". Don't touch voice.json.
 3. Audit the interface at the capture size. If you need pictures of Tír's screens, ask the Tír session for them in a fix request. Don't run anything inside the Tír repo.
 
-Fix loop with Tír. When filming or the survey finds a Tír bug, or something Tír lacks for capture, don't work around it and don't write me a paste-in prompt. Send it to the Tír session as D:\MarkTO\AIprojects\Tir\docs\tuts\FIX-REQUESTS.md describes:
-- Find the session with ListAgents: the one whose name starts with "tir-". Send with SendMessage. Load both with ToolSearch if they are deferred.
-- One request per message. Number them T-001, T-002 and so on. Use the format in that file, including its "Procedure:" line, and keep your own record in projects\tir\fix-requests.md.
+Fix loop with Tír. When filming or the survey finds a Tír bug, or something Tír lacks for capture, don't work around it and don't write me a paste-in prompt. Send it to the Tír session with the fix-loop skill. Tír's own limits are in D:\MarkTO\AIprojects\Tir\docs\tuts\FIX-REQUESTS.md:
+- Find the session with ListAgents: the one whose name starts with "tir-". Send with SendMessage.
+- One request per message. Number them T-001, T-002 and so on. Use the skill's request format, and keep your own record in projects\tir\fix-requests.md.
 - If there is no tir- session, or more than one, tell me instead of guessing.
 - While a request is open, carry on with the videos it doesn't touch. Don't poll or chase.
 - When "Tír fix T-… done at <hash>" comes back, record it, update the commit pin, and redo only the screens the reply says changed.
