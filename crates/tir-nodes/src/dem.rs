@@ -363,7 +363,7 @@ node!(
         "dem_in",
         "DEM In",
         "Input",
-        "Loads a real place from an elevation file (.hgt, GeoTIFF or .asc) in metres, stretched over this project's extent. The log line shows the file's true size so you can set the extent to match."
+        "Loads a real place from an elevation file (.hgt, GeoTIFF or .asc) in metres, stretched over the whole map. The log line shows the file's true size."
     )
     .synonyms(&["dem", "srtm", "hgt", "geotiff", "tif", "real world", "elevation", "import", "terrain data", "asc"])
     .output(PinSchema::new("height", DataKind::Height))

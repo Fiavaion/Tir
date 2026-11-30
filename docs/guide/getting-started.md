@@ -141,7 +141,7 @@ Steps:
 1. Put the file **inside your project folder** (the `.tir` folder). Tír will not read files outside it.
 2. Add a `dem_in` node and type the file name in its `path`, for example `N10E010.hgt`.
 3. Heights are in metres. Tír fills gaps in the data and puts north at the top of the map, as an exported heightmap has it and as Unreal places it.
-4. The log line shows the true size of the area. Set the project extent to match, or the land is stretched.
+4. Tír stretches the file over the whole map. The log line shows the true size of the area, so you can tell when the land is wider or narrower than the real place.
 
 ## 10. Build and export
 
