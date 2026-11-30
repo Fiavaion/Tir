@@ -20,7 +20,7 @@ All parameters are in world units: metres, degrees and years. A student sets ero
 | Noise gives a shape, erosion makes it real | `fractal_noise`, `ridged_noise`, `erosion` | Rolling Hills, Alpine Range, Highland Moor |
 | Rivers obey gravity: they follow the ground downhill and grow as more land drains into them | `erosion`, `rivers` | River Valley, Alpine Massif, Rolling Farmland |
 | A river where you draw it, and only where water can run | `path` mask into the `rivers` Guide | Drawn River |
-| Time matters: young land is rough, old land is worn down | `erosion` age | Meteor Crater (20 000 years) against Appalachian Folds (300 000 years) |
+| Time matters: young land is rough, old land is worn down | `erosion` age | Meteor Crater (200 000 years) against Appalachian Folds (1 200 000 years) |
 | Hard and soft rock erode differently | `strata`, `plateau` | Desert Mesas, Monument Buttes, Table Mountain, Dolomite Towers |
 | Canyons: a river cutting down through layered rock | `rivers`, `strata` | Canyonlands, Wadi Canyon, River Gorge |
 | Closed basins and lakes: water fills a hollow, then spills over the lowest point | `fill_sinks`, `rivers` lake depth, `sea` | Mountain Lakes, Scottish Glen, Tundra Lakes |

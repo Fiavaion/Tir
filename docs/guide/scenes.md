@@ -200,7 +200,7 @@ An airless cratered plain like the Moon: craters of every size from a few tens o
 
 A single fresh impact crater in a flat desert: a deep bowl with a raised, broken rim and a skirt of ejecta, gullies down the inner walls.
 
-**Notice / try this:** Look at the erosion `age`: only 20 000 years, so the rim is still sharp. Raise it and watch the rim soften.
+**Notice / try this:** Look at the erosion `age`: 200 000 years, young for a whole landscape, so the rim is still sharp. Raise it and watch the rim soften.
 
 ### Desert
 
