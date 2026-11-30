@@ -112,6 +112,12 @@ pub(crate) fn group_header(
         return;
     };
     let mode = core.mode;
+    #[cfg(feature = "film")]
+    let item = if boxed {
+        Item::Group(id)
+    } else {
+        Item::Header(id)
+    };
     if !read_only {
         let (sym, name) = if boxed {
             (EXPAND, "Expand group")
@@ -119,6 +125,8 @@ pub(crate) fn group_header(
             (COLLAPSE, "Collapse group")
         };
         let r = named(ui.small_button(sym), name).on_hover_text(name);
+        #[cfg(feature = "film")]
+        crate::film::mark_part(ui, item, crate::film::Part::Collapse, r.rect);
         if r.clicked() {
             set_collapsed(core, cv, id, !boxed);
         }
@@ -181,6 +189,8 @@ pub(crate) fn group_header(
     if r.clicked() {
         cv.enter(core.graph(), Some(id));
     }
+    #[cfg(feature = "film")]
+    crate::film::mark_part(ui, item, crate::film::Part::Title, ui.min_rect());
 }
 
 /// The body of a collapsed box: its result's thumbnail, size, and the promoted sliders whose

@@ -27,6 +27,11 @@ pub(crate) const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
 
 /// Show `dir` in the system's file manager. Returns once it is started; it does not wait.
 pub(crate) fn open_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    // Under the film hook the folder is only reported, in the frame's `opened`.
+    #[cfg(feature = "film")]
+    if crate::film::opened(dir.display().to_string()) {
+        return Ok(());
+    }
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {

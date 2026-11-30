@@ -474,6 +474,9 @@ impl Core {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0);
+        // Under the film hook the salt is the film clock's, so two takes get the same seeds.
+        #[cfg(feature = "film")]
+        let salt = crate::film::stamp().unwrap_or(salt);
         let (action, locked, frozen) = new_seeds_action(&self.project.graph, &self.registry, salt);
         let nodes =
             |n: usize, what: &str| format!("{n} {what} node{}", if n == 1 { "" } else { "s" });

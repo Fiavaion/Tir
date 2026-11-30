@@ -24,7 +24,9 @@ fn cook_progress(app: &mut TirApp, ui: &mut Ui) {
         return;
     }
     let big = app.big_preview.is_some();
-    let secs = app.cook_started.map(|t| t.elapsed().as_secs_f32());
+    let secs = app
+        .cook_started
+        .map(|t| crate::clock::since(t).as_secs_f32());
     if let Some(secs) = secs.filter(|s| big || *s > 0.4) {
         let what = if big {
             format!("Cooking {}K preview", crate::BIG_PREVIEW_RES / 1024)

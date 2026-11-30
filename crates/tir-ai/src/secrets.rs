@@ -52,6 +52,10 @@ fn wait_limited(child: std::process::Child) -> Result<std::process::Output> {
 fn security(args: &[&str], stdin: Option<&str>) -> Result<std::process::Output> {
     use std::io::Write;
     use std::process::{Command, Stdio};
+    #[cfg(feature = "film")]
+    if crate::offline::on() {
+        bail!("no Keychain on this system; set ANTHROPIC_API_KEY instead");
+    }
     if !cfg!(target_os = "macos") {
         bail!("no Keychain on this system; set ANTHROPIC_API_KEY instead");
     }
@@ -101,6 +105,10 @@ fn powershell(
 ) -> Result<std::process::Output> {
     use std::io::Write;
     use std::process::{Command, Stdio};
+    #[cfg(feature = "film")]
+    if crate::offline::on() {
+        bail!("no protected key store on this system; set ANTHROPIC_API_KEY instead");
+    }
     if !cfg!(windows) {
         bail!("no protected key store on this system; set ANTHROPIC_API_KEY instead");
     }

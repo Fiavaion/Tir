@@ -29,6 +29,11 @@ rfd = "0.17"
 trash = "5"
 pollster.workspace = true
 
+[features]
+# The film hook (`tir-app --film`) for the how-to videos: off by default and in no release,
+# installer or CI profile. See docs/build/ADR-film-hook.md.
+film = ["tir-ai/film"]
+
 [dev-dependencies]
 tempfile.workspace = true
 tir-hal = { workspace = true, features = ["test-support"] }

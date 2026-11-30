@@ -123,6 +123,8 @@ impl Provider for Ollama {
             "options": {"temperature": 0.2, "num_ctx": 16384}
         });
         let url = format!("{}/api/chat", self.url.trim_end_matches('/'));
+        #[cfg(feature = "film")]
+        crate::offline::refuse().with_context(|| format!("talking to Ollama at {url}"))?;
         let resp: serde_json::Value = ureq::post(&url)
             .config()
             .timeout_global(Some(std::time::Duration::from_secs(600)))
@@ -189,6 +191,8 @@ impl OllamaModel {
 pub fn ollama_model_list(url: &str) -> Result<Vec<OllamaModel>> {
     check_local_url(url)?;
     let u = format!("{}/api/tags", url.trim_end_matches('/'));
+    #[cfg(feature = "film")]
+    crate::offline::refuse().with_context(|| format!("no Ollama at {u}"))?;
     let v: serde_json::Value = ureq::get(&u)
         .config()
         .timeout_global(Some(std::time::Duration::from_secs(5)))
@@ -274,6 +278,8 @@ impl Provider for Claude {
             "messages": messages,
             "output_config": {"effort": self.effort}
         });
+        #[cfg(feature = "film")]
+        crate::offline::refuse().context("talking to the Claude API")?;
         let mut resp = ureq::post("https://api.anthropic.com/v1/messages")
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", "2026-10-21")

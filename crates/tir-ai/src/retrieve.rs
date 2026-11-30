@@ -66,6 +66,8 @@ impl Embedder for OllamaEmbedder {
         // Briefs are short; a small context keeps the model small next to the planner.
         let body =
             serde_json::json!({"model": self.model, "input": texts, "options": {"num_ctx": 2048}});
+        #[cfg(feature = "film")]
+        crate::offline::refuse().with_context(|| format!("no embeddings from Ollama at {url}"))?;
         let v: serde_json::Value = ureq::post(&url)
             .config()
             .timeout_global(Some(std::time::Duration::from_secs(120)))

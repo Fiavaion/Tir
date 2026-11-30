@@ -371,7 +371,7 @@ pub(crate) fn start(app: &mut TirApp, id: NodeId) {
         load: app.core.load_count,
         dir: dir.clone(),
         upstream,
-        started: std::time::Instant::now(),
+        started: crate::clock::now(),
         job: Job::spawn("tir-bake", move |cancel| {
             cook_and_write(&project, &engine, id, res, &dir, cancel)
         }),
@@ -423,7 +423,7 @@ fn poll(app: &mut TirApp, ctx: &egui::Context) {
                     "Baking {} at {}²… {:.0} s. Esc stops it.",
                     b.label,
                     b.res,
-                    b.started.elapsed().as_secs_f32()
+                    crate::clock::since(b.started).as_secs_f32()
                 );
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(250));

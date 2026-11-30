@@ -54,6 +54,73 @@ pub(crate) fn overrides() -> &'static Overrides {
     O.get_or_init(|| Overrides::from(|k| std::env::var(k).ok()))
 }
 
+/// The film hook's start-up values (`tir-app --film`, feature `film`).
+#[cfg(feature = "film")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Film {
+    /// `TIR_HOME`, which the hook requires.
+    pub home: std::path::PathBuf,
+    /// `TIR_FILM_SIZE=2560x1440`: the frame in physical pixels, both even.
+    pub size: [u32; 2],
+    /// `TIR_FILM_SCALE=1.5`: pixels per point.
+    pub scale: f32,
+    /// `TIR_FILM_FPS=30`: the film clock's rate.
+    pub fps: u32,
+    /// `TIR_FILM_THEME=dark|light`.
+    pub light: bool,
+}
+
+#[cfg(feature = "film")]
+impl Film {
+    /// The values from `var` (the process environment in the app); what is wrong, in words.
+    pub(crate) fn from(var: impl Fn(&str) -> Option<String>) -> Result<Film, String> {
+        let var = |k: &str| var(k).filter(|v| !v.trim().is_empty());
+        let home = var("TIR_HOME").ok_or("TIR_HOME must be set: the take's own folder")?;
+        let size = match var("TIR_FILM_SIZE") {
+            None => [2560, 1440],
+            Some(s) => s
+                .split_once('x')
+                .and_then(|(w, h)| Some([w.trim().parse().ok()?, h.trim().parse().ok()?]))
+                .filter(|[w, h]: &[u32; 2]| *w > 0 && *h > 0 && w % 2 == 0 && h % 2 == 0)
+                .ok_or(format!(
+                    "TIR_FILM_SIZE={s}: want WxH, both even, as 2560x1440"
+                ))?,
+        };
+        let scale = match var("TIR_FILM_SCALE") {
+            None => 1.5,
+            Some(s) => s
+                .trim()
+                .parse()
+                .ok()
+                .filter(|v: &f32| v.is_finite() && *v > 0.0)
+                .ok_or(format!("TIR_FILM_SCALE={s}: want pixels per point, as 1.5"))?,
+        };
+        let fps = match var("TIR_FILM_FPS") {
+            None => 30,
+            Some(s) => s.trim().parse().ok().filter(|v| *v > 0).ok_or(format!(
+                "TIR_FILM_FPS={s}: want whole frames per second, as 30"
+            ))?,
+        };
+        let light = match var("TIR_FILM_THEME").as_deref().map(str::trim) {
+            None | Some("dark") => false,
+            Some("light") => true,
+            Some(t) => return Err(format!("TIR_FILM_THEME={t}: want dark or light")),
+        };
+        Ok(Film {
+            home: home.into(),
+            size,
+            scale,
+            fps,
+            light,
+        })
+    }
+
+    /// The process's values, read once.
+    pub(crate) fn read() -> Result<Film, String> {
+        Self::from(|k| std::env::var(k).ok())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,8 +169,53 @@ mod tests {
             "TIR_ASSISTANT",
             "TIR_HOME",
             "TIR_UI_SHOTS",
+            "TIR_FILM_SIZE",
+            "TIR_FILM_SCALE",
+            "TIR_FILM_FPS",
+            "TIR_FILM_THEME",
         ] {
             assert!(doc.contains(v), "{v} is not in docs/build/ENV.md");
+        }
+    }
+
+    #[cfg(feature = "film")]
+    #[test]
+    fn the_film_values_are_read_and_checked() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert!(Film::from(env(&[])).unwrap_err().contains("TIR_HOME"));
+        let f = Film::from(env(&[("TIR_HOME", "/take")])).unwrap();
+        assert_eq!(
+            (f.size, f.scale, f.fps, f.light),
+            ([2560, 1440], 1.5, 30, false)
+        );
+        let f = Film::from(env(&[
+            ("TIR_HOME", "/take"),
+            ("TIR_FILM_SIZE", "1920x1080"),
+            ("TIR_FILM_SCALE", "1.25"),
+            ("TIR_FILM_FPS", "60"),
+            ("TIR_FILM_THEME", "light"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            (f.size, f.scale, f.fps, f.light),
+            ([1920, 1080], 1.25, 60, true)
+        );
+        for bad in [
+            ("TIR_FILM_SIZE", "1921x1080"),
+            ("TIR_FILM_SIZE", "big"),
+            ("TIR_FILM_SCALE", "0"),
+            ("TIR_FILM_FPS", "29.97"),
+            ("TIR_FILM_THEME", "blue"),
+        ] {
+            let pairs: &'static [(&str, &str)] = Box::leak(Box::new([("TIR_HOME", "/take"), bad]));
+            assert!(Film::from(env(pairs)).is_err(), "{bad:?}");
         }
     }
 

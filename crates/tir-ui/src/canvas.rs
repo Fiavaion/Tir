@@ -330,10 +330,10 @@ fn flag(
 }
 
 /// A badge on a node's header that shows a state it cannot change from there.
-fn badge(ui: &mut Ui, glyph: &str, name: &str, tip: &str) {
+fn badge(ui: &mut Ui, glyph: &str, name: &str, tip: &str) -> egui::Response {
     let r = ui.add(egui::Label::new(glyph).sense(egui::Sense::hover()));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
-    r.on_hover_text(tip);
+    r.on_hover_text(tip)
 }
 
 struct Viewer<'a> {
@@ -424,60 +424,65 @@ impl Viewer<'_> {
         let view = self.core.solo == Some(id);
         let enabled = !self.read_only;
         let tip_view = "View: show only this node in the viewport for now. Not saved.";
-        if flag(
+        let r = flag(
             ui,
             view,
             enabled,
             VIEW_GLYPH,
             &format!("View {title}"),
             tip_view,
-        )
-        .clicked()
-        {
+        );
+        #[cfg(feature = "film")]
+        crate::film::mark_part(ui, Item::Node(id), crate::film::Part::View, r.rect);
+        if r.clicked() {
             self.commands.push(Command::ToggleView(id));
         }
         let tip = "Bypass: pass the input straight through, as if this node were not there";
-        if flag(
+        let r = flag(
             ui,
             bypass,
             enabled,
             BYPASS_GLYPH,
             &format!("Bypass {title}"),
             tip,
-        )
-        .clicked()
-        {
+        );
+        #[cfg(feature = "film")]
+        crate::film::mark_part(ui, Item::Node(id), crate::film::Part::Bypass, r.rect);
+        if r.clicked() {
             self.commands.push(Command::ToggleBypass(id));
         }
         let mode = self.core.mode;
         let tip = "Output: the project's result, saved with it and built and exported";
         // Shown on (as the result) with no saved output, a click saves it as the output.
-        if actions::offers_output(mode)
-            && flag(
+        if actions::offers_output(mode) {
+            let r = flag(
                 ui,
                 output,
                 enabled,
                 OUTPUT_GLYPH,
                 &format!("Output {title}"),
                 tip,
-            )
-            .clicked()
-        {
-            self.commands.push(Command::SetOutput(id));
+            );
+            #[cfg(feature = "film")]
+            crate::film::mark_part(ui, Item::Node(id), crate::film::Part::Output, r.rect);
+            if r.clicked() {
+                self.commands.push(Command::SetOutput(id));
+            }
         }
         if !actions::offers_freeze(mode, frozen) {
             return;
         }
-        if flag(
+        let r = flag(
             ui,
             frozen,
             enabled,
             FREEZE_GLYPH,
             &format!("Freeze {title}"),
             FREEZE_TIP,
-        )
-        .clicked()
-        {
+        );
+        #[cfg(feature = "film")]
+        crate::film::mark_part(ui, Item::Node(id), crate::film::Part::Freeze, r.rect);
+        if r.clicked() {
             self.commands.push(Command::ToggleFreeze(id));
         }
     }
@@ -595,7 +600,9 @@ impl Viewer<'_> {
             ui.label("?");
             return PinInfo::circle();
         };
-        let (_, kind) = groups_ui::pin_info(self.core, p, input);
+        let (_name, kind) = groups_ui::pin_info(self.core, p, input);
+        #[cfg(feature = "film")]
+        crate::film::mark_pin(ui, item, input, i, &_name, kind);
         // A group's Mask pin sits apart from its other inputs.
         let mask_pin = input && self.is_group_mask_pin(item, p);
         if mask_pin {
@@ -729,8 +736,12 @@ impl SnarlViewer<Item> for Viewer<'_> {
             .chain(states.iter().filter(|s| s.0).map(|s| s.1.to_string()))
             .collect::<Vec<_>>()
             .join(", ");
+        #[cfg(feature = "film")]
+        let drawn = text.clone();
         let r = ui
             .add(egui::Label::new(egui::RichText::new(text).strong()).sense(egui::Sense::click()));
+        #[cfg(feature = "film")]
+        crate::film::mark_title(ui, Item::Node(id), r.rect, drawn);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
         if r.clicked() {
             self.commands.push(Command::OpenSettings(id));
@@ -744,7 +755,9 @@ impl SnarlViewer<Item> for Viewer<'_> {
                 "Locked: its settings, wiring and place cannot be changed. {}",
                 crate::locked_message(self.core.mode)
             );
-            badge(ui, LOCK_GLYPH, "Locked", &tip);
+            let _r = badge(ui, LOCK_GLYPH, "Locked", &tip);
+            #[cfg(feature = "film")]
+            crate::film::mark_part(ui, Item::Node(id), crate::film::Part::Lock, _r.rect);
         }
         if let Some(w) = self.core.node_warnings.get(&id) {
             badge(ui, WARN_GLYPH, "Warning", &w.join(" "));
@@ -784,6 +797,8 @@ impl SnarlViewer<Item> for Viewer<'_> {
                         .fit_to_exact_size(egui::vec2(96.0, 96.0))
                         .sense(egui::Sense::click()),
                 );
+                #[cfg(feature = "film")]
+                crate::film::mark_part(ui, Item::Node(id), crate::film::Part::Thumbnail, r.rect);
                 if frozen {
                     // A frost veil and a snowflake in the corner: this picture is held.
                     let p = ui.painter();

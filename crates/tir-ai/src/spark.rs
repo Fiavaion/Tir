@@ -183,6 +183,11 @@ impl SparkConfig {
         files: &[PathBuf],
         env: impl Fn(&str) -> Option<String>,
     ) -> Option<SparkConfig> {
+        // Under the film hook no key is read: Spark is not set up.
+        #[cfg(feature = "film")]
+        if crate::offline::on() {
+            return None;
+        }
         let parsed: Vec<BTreeMap<String, String>> = files
             .iter()
             .filter_map(|p| std::fs::read_to_string(p).ok())
@@ -512,6 +517,10 @@ impl SparkClient {
         let permit = LIMITER.acquire(group, cap.min(self.cfg.max_parallel.max(1)));
         let url = self.url(path);
         let mut attempt = 0u32;
+        #[cfg(feature = "film")]
+        if let Err(e) = crate::offline::refuse() {
+            return Err(SparkError::Unavailable(e.to_string()));
+        }
         loop {
             let sent = ureq::post(&url)
                 .header("Authorization", &format!("Bearer {}", self.cfg.api_key))
@@ -563,6 +572,8 @@ impl SparkClient {
 
     /// Names the gateway lists. Loaded or not: use [`SparkClient::test_connection`] for that.
     pub fn list_models(&self) -> Result<Vec<String>, SparkError> {
+        #[cfg(feature = "film")]
+        crate::offline::refuse().map_err(|e| SparkError::Unavailable(e.to_string()))?;
         let mut resp = ureq::get(&self.url("models"))
             .header("Authorization", &format!("Bearer {}", self.cfg.api_key))
             .config()

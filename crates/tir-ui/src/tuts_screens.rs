@@ -10,7 +10,6 @@ use crate::groups_ui::Item;
 use crate::project_io::Replace;
 use crate::ui_shots::Shots;
 use crate::{Mode, ReplayState};
-use egui::accesskit;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
@@ -231,17 +230,13 @@ fn rect_px(r: Rect, ppp: f32) -> Json {
 /// Every text drawn: `{text, rect, clip, cut, visible}` in pixels. `cut`: the text reaches
 /// past the rect it is clipped to; `visible`: some of it is inside that rect.
 fn texts_json(s: &Shots) -> (Json, usize) {
-    const EPS: f32 = 0.5;
     let mut cut_count = 0;
     let items: Vec<Json> = s
         .texts()
         .into_iter()
         .filter(|(t, ..)| !t.trim().is_empty())
         .map(|(t, r, c)| {
-            let cut = r.min.x < c.min.x - EPS
-                || r.min.y < c.min.y - EPS
-                || r.max.x > c.max.x + EPS
-                || r.max.y > c.max.y + EPS;
+            let cut = crate::ui_shots::cut(r, c);
             let visible = c.intersects(r);
             if cut && visible {
                 cut_count += 1;
@@ -264,60 +259,24 @@ fn a11y_json(s: &Shots) -> Json {
     let Some(u) = &s.a11y else {
         return json!({ "nodes": [] });
     };
-    let by_id: std::collections::HashMap<accesskit::NodeId, &accesskit::Node> =
-        u.nodes.iter().map(|(id, n)| (*id, n)).collect();
-    let root = u.tree.as_ref().map(|t| t.root);
-    let mut out = vec![];
-    let mut seen = std::collections::HashSet::new();
-    let mut stack: Vec<(
-        accesskit::NodeId,
-        Option<accesskit::NodeId>,
-        accesskit::Affine,
-    )> = root
+    let out: Vec<Json> = s
+        .a11y_nodes()
         .into_iter()
-        .map(|r| (r, None, accesskit::Affine::IDENTITY))
-        .collect();
-    let node_json = |id: accesskit::NodeId,
-                     parent: Option<accesskit::NodeId>,
-                     n: &accesskit::Node,
-                     t: accesskit::Affine| {
-        let bounds = n.bounds().map(|b| {
-            let b = t.transform_rect_bbox(b);
-            json!([b.x0, b.y0, b.x1, b.y1])
-        });
-        json!({
-            "id": id.0,
-            "parent": parent.map(|p| p.0),
-            "role": format!("{:?}", n.role()),
-            "label": n.label(),
-            "value": n.value(),
-            "toggled": n.toggled().map(|t| format!("{t:?}").to_lowercase()),
-            "selected": n.is_selected(),
-            "disabled": n.is_disabled(),
-            "bounds": bounds,
+        .map(|a| {
+            let n = a.node;
+            json!({
+                "id": a.id.0,
+                "parent": a.parent.map(|p| p.0),
+                "role": format!("{:?}", n.role()),
+                "label": n.label(),
+                "value": n.value(),
+                "toggled": n.toggled().map(|t| format!("{t:?}").to_lowercase()),
+                "selected": n.is_selected(),
+                "disabled": n.is_disabled(),
+                "bounds": a.rect.map(|b| json!([b.x0, b.y0, b.x1, b.y1])),
+            })
         })
-    };
-    while let Some((id, parent, above)) = stack.pop() {
-        let Some(n) = by_id.get(&id) else { continue };
-        if !seen.insert(id) {
-            continue;
-        }
-        let t = match n.transform() {
-            Some(own) => above * *own,
-            None => above,
-        };
-        out.push(node_json(id, parent, n, t));
-        for c in n.children().iter().rev() {
-            stack.push((*c, Some(id), t));
-        }
-    }
-    // Anything not under the root (there should be nothing), with the root's scale.
-    let scale = accesskit::Affine::scale(f64::from(s.ppp));
-    for (id, n) in &u.nodes {
-        if !seen.contains(id) {
-            out.push(node_json(*id, None, n, scale));
-        }
-    }
+        .collect();
     json!({
         "pixels_per_point": s.ppp,
         "size_px": [s.size.x * s.ppp, s.size.y * s.ppp],

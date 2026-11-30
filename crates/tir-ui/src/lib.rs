@@ -10,6 +10,7 @@ mod app;
 mod assistant;
 mod bake;
 mod canvas;
+mod clock;
 mod cook;
 mod cook_sync;
 mod core_state;
@@ -17,6 +18,8 @@ mod crash;
 mod details;
 mod dev;
 mod drop_image;
+#[cfg(feature = "film")]
+mod film;
 #[cfg(test)]
 pub(crate) mod glyph_tests;
 mod groups_ui;
@@ -148,7 +151,7 @@ mod layout_tests;
 mod refresh_tests;
 #[cfg(test)]
 mod tuts_screens;
-#[cfg(test)]
+#[cfg(any(test, feature = "film"))]
 mod ui_shots;
 #[cfg(test)]
 mod window_tests;

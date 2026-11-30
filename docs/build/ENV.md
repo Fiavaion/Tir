@@ -16,4 +16,10 @@ The app reads its own set once, at start-up, in `crates/tir-ui/src/dev.rs`.
 | `TIR_SOAK_MINUTES` | `tir-ui` soak test | Length of the full soak run (default 120); see `SOAK.md`. |
 | `TIR_REQUIRE_GPU` | GPU tests (`tir_hal::test_support`) | Set to anything but 0: a GPU test that finds no hardware graphics adapter fails instead of skipping. Unset, such a test returns early and counts as passed, which is right on a machine with no graphics card and hides a driver fault on one that has it. `pwsh scripts/ci.ps1 -RequireGpu` sets it; with `ci.sh`, set it in the environment. |
 | `TIR_TEST_WATCHDOG_SECS` | GPU and app tests (`tir_hal::test_support`) | How long one GPU or app test may stay at one step before the test watchdog prints every running test with its step and aborts the run (default 1200). |
+| `--film` (argument) | `tir-app` built with `--features film` only | Runs the film hook for the how-to videos: no window, one frame per JSON request on stdin, replies on stdout (`docs/tuts/FILM-PROTOCOL.md`, `docs/build/ADR-film-hook.md`). Needs `TIR_HOME` (exit 2 without it). A build without the feature has no such flag. |
+| `TIR_FILM_SIZE` | film hook | The frame in physical pixels, `WxH`, both even (default `2560x1440`). |
+| `TIR_FILM_SCALE` | film hook | Pixels per point (default `1.5`). |
+| `TIR_FILM_FPS` | film hook | The film clock's rate in whole frames per second (default `30`): frame n is at n / fps seconds. |
+| `TIR_FILM_THEME` | film hook | `dark` (default) or `light`, whatever the system's theme is. |
+| `TIR_FILM_COMMIT` | build of `tir-ui` with `film` | Read at build time, not at run time: the short commit hash the hook's hello names when the build is not from `git archive` (an archive fills in `crates/tir-ui/src/film/commit.txt` itself and that wins; `unknown` when neither is there). Set it when building from a checkout, e.g. `TIR_FILM_COMMIT=$(git rev-parse --short HEAD)`. |
 | `ANTHROPIC_API_KEY` | `tir-ai` | The Claude API key where no Keychain can hold it (Windows). |

@@ -39,3 +39,7 @@ Cargo.lock  text eol=lf
 *.uexp      binary
 *.zst       binary
 docs/spikes/ue-headless/DerivedDataCache/** binary
+
+# The film hook's commit: `git archive` fills in the short hash, so a build from an archive
+# (no repository) can name its commit in the hello.
+crates/tir-ui/src/film/commit.txt export-subst

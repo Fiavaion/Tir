@@ -35,22 +35,9 @@ pub(crate) fn gpu_engine() -> tir_core::Engine {
 pub(crate) fn test_render_state() -> Option<egui_wgpu::RenderState> {
     watch("getting the GPU device");
     let (instance, adapter, device, queue) = tir_hal::test_support::shared_wgpu()?;
-    let target_format = wgpu::TextureFormat::Bgra8Unorm;
-    let renderer = egui_wgpu::Renderer::new(device, target_format, Default::default());
+    let rs = crate::ui_shots::render_state(instance, adapter, device, queue);
     watch("running");
-    Some(egui_wgpu::RenderState {
-        available_adapters: vec![adapter.clone()],
-        adapter: adapter.clone(),
-        instance: instance.clone(),
-        device: device.clone(),
-        queue: queue.clone(),
-        target_format,
-        renderer: Arc::new(egui::mutex::RwLock::new(renderer)),
-        surface_config: egui_wgpu::SurfaceConfig {
-            present_mode: wgpu::PresentMode::AutoVsync,
-            desired_maximum_frame_latency: None,
-        },
-    })
+    Some(rs)
 }
 
 #[cfg(test)]

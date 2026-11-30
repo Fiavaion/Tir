@@ -9,6 +9,8 @@
 
 pub mod bench;
 pub mod look;
+#[cfg(feature = "film")]
+pub mod offline;
 mod plan;
 mod prompt;
 mod providers;

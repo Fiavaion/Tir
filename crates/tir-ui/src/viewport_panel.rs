@@ -6,8 +6,9 @@ use crate::{TirApp, masks_ui, paint_ui, palette, path_ui, sculpt_ui, shapes_ui, 
 use std::sync::Arc;
 use tir_core::{NodeId, Value};
 
-/// Test hook: where the viewport was drawn this frame (the layout tests read it).
-#[cfg(test)]
+/// Test and film hook: where the viewport was drawn this frame (the layout tests and the film
+/// hook's `state.viewport` read it).
+#[cfg(any(test, feature = "film"))]
 pub(crate) const VIEWPORT_RECT: &str = "tir-viewport-rect";
 
 impl TirApp {
@@ -88,7 +89,7 @@ impl TirApp {
             water.as_ref(),
             look.as_ref(),
         );
-        #[cfg(test)]
+        #[cfg(any(test, feature = "film"))]
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::new(VIEWPORT_RECT), resp.rect));
         // Playing: the picture and the HUD only; no tools, nothing that takes focus.

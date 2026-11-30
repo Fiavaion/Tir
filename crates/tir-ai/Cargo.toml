@@ -16,3 +16,8 @@ anyhow.workspace = true
 toml.workspace = true
 base64 = "0.23"
 ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
+
+[features]
+# Tír's film hook (tir-ui's `film`): off by default and in no release profile. With it on,
+# `offline::set(true)` stops every network call and key read; see docs/build/ADR-film-hook.md.
+film = []

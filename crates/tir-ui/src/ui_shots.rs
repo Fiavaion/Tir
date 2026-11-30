@@ -4,11 +4,64 @@
 //!
 //! `TIR_UI_SHOTS=<folder> cargo test -p tir-ui ui_shots -- --ignored --nocapture` writes the
 //! pictures into `<folder>`. Without the variable that test does nothing.
+//!
+//! The film hook (feature `film`, `crate::film`) drives the app through the same frames.
+// The helpers for tests (clicks, keys, pictures) are not used by the film hook.
+#![cfg_attr(not(test), allow(dead_code))]
 
+use crate::TirApp;
 use crate::project_io::Replace;
-use crate::{Mode, TirApp};
-use egui::{Context, Pos2, Rect, vec2};
+use egui::{Context, Pos2, Rect};
 use std::path::PathBuf;
+#[cfg(test)]
+use {crate::Mode, egui::vec2};
+
+/// An egui renderer of its own on `device`, as eframe makes for the window.
+pub(crate) fn render_state(
+    instance: &wgpu::Instance,
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> egui_wgpu::RenderState {
+    let target_format = wgpu::TextureFormat::Bgra8Unorm;
+    let renderer = egui_wgpu::Renderer::new(device, target_format, Default::default());
+    egui_wgpu::RenderState {
+        available_adapters: vec![adapter.clone()],
+        adapter: adapter.clone(),
+        instance: instance.clone(),
+        device: device.clone(),
+        queue: queue.clone(),
+        target_format,
+        renderer: std::sync::Arc::new(egui::mutex::RwLock::new(renderer)),
+        surface_config: egui_wgpu::SurfaceConfig {
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: None,
+        },
+    }
+}
+
+/// One node of the last frame's accessibility tree ([`Shots::a11y_nodes`]).
+pub(crate) struct A11yNode<'a> {
+    pub id: egui::accesskit::NodeId,
+    pub parent: Option<egui::accesskit::NodeId>,
+    pub node: &'a egui::accesskit::Node,
+    /// Its bounds in pixels.
+    pub rect: Option<egui::accesskit::Rect>,
+    /// The title of the egui window it is in (a window's own title for the window itself).
+    /// Read by the film hook only.
+    #[cfg_attr(not(feature = "film"), allow(dead_code))]
+    pub window: Option<&'a str>,
+}
+
+/// A text drawn at `r` and clipped to `clip` is cut off: it reaches past the clip by more
+/// than half a point.
+pub(crate) fn cut(r: Rect, clip: Rect) -> bool {
+    const EPS: f32 = 0.5;
+    r.min.x < clip.min.x - EPS
+        || r.min.y < clip.min.y - EPS
+        || r.max.x > clip.max.x + EPS
+        || r.max.y > clip.max.y + EPS
+}
 
 /// The app in a window `size` points across, with the frames it has drawn.
 pub(crate) struct Shots {
@@ -32,46 +85,69 @@ pub(crate) struct Shots {
 
 impl Shots {
     /// The app in a window of `size` that takes no pictures.
+    #[cfg(test)]
     pub(crate) fn headless(size: egui::Vec2) -> Option<Self> {
         Self::new(size, None)
     }
 
     /// The app in a window `px` physical pixels across at `ppp` pixels per point, as on a
     /// scaled display: the screen is `px / ppp` points and the pictures are `px` pixels.
+    #[cfg(test)]
     pub(crate) fn scaled(px: egui::Vec2, ppp: f32, dir: Option<PathBuf>) -> Option<Self> {
         let mut s = Self::new(px / ppp, dir)?;
         s.ppp = ppp;
         Some(s)
     }
 
+    #[cfg(test)]
     pub(crate) fn new(size: egui::Vec2, dir: Option<PathBuf>) -> Option<Self> {
         let rs = crate::test_render_state()?;
         crate::settings::set_test_home();
-        let app = TirApp::with_render_state(&rs);
+        let mut s = Self::on(rs, size, 1.0);
         if let Some(d) = &dir {
             std::fs::create_dir_all(d).ok()?;
         }
-        Some(Shots {
+        s.dir = dir;
+        Some(s)
+    }
+
+    /// The app on `rs`'s device in a window of `size` points at `ppp` pixels per point, taking
+    /// no pictures.
+    pub(crate) fn on(rs: egui_wgpu::RenderState, size: egui::Vec2, ppp: f32) -> Self {
+        let app = TirApp::with_render_state(&rs);
+        Shots {
             app,
             rs,
             ctx: Context::default(),
             frame: eframe::Frame::_new_kittest(),
             size,
-            ppp: 1.0,
+            ppp,
             t: 0.0,
-            dir,
+            dir: None,
             last: None,
             a11y: None,
             free: vec![],
-        })
+        }
     }
 
     /// One frame with `events`.
     pub(crate) fn frame(&mut self, events: Vec<egui::Event>) {
         self.t += 1.0 / 60.0;
+        self.run(self.t, 1.0 / 60.0, events);
+    }
+
+    /// One frame at time `t` (seconds), `dt` after the last, with `events`: what it asked of
+    /// the platform (clipboard, links) and of the window (title, close, cursor).
+    pub(crate) fn run(
+        &mut self,
+        t: f64,
+        dt: f32,
+        events: Vec<egui::Event>,
+    ) -> (egui::PlatformOutput, Vec<egui::ViewportCommand>) {
         let mut input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
-            time: Some(self.t),
+            time: Some(t),
+            predicted_dt: dt,
             events,
             ..Default::default()
         };
@@ -99,6 +175,12 @@ impl Shots {
             self.a11y = Some(u);
         }
         self.last = Some((out.shapes, out.pixels_per_point));
+        let commands = out
+            .viewport_output
+            .remove(&egui::ViewportId::ROOT)
+            .map(|v| v.commands)
+            .unwrap_or_default();
+        (out.platform_output, commands)
     }
 
     pub(crate) fn frames(&mut self, n: usize) {
@@ -181,6 +263,68 @@ impl Shots {
         out
     }
 
+    /// The last accessibility tree, root first and each node before its children, with bounds
+    /// in pixels (every transform from the root down applied: egui's root scales points to
+    /// pixels) and the title of the window each node is in.
+    pub(crate) fn a11y_nodes(&self) -> Vec<A11yNode<'_>> {
+        use egui::accesskit::{Affine, NodeId, Role};
+        let Some(u) = &self.a11y else {
+            return vec![];
+        };
+        let by_id: std::collections::HashMap<NodeId, &egui::accesskit::Node> =
+            u.nodes.iter().map(|(id, n)| (*id, n)).collect();
+        let mut out = vec![];
+        let mut seen = std::collections::HashSet::new();
+        type Entry<'a> = (NodeId, Option<NodeId>, Affine, Option<&'a str>);
+        let mut stack: Vec<Entry<'_>> = u
+            .tree
+            .as_ref()
+            .map(|t| (t.root, None, Affine::IDENTITY, None))
+            .into_iter()
+            .collect();
+        while let Some((id, parent, above, window)) = stack.pop() {
+            let Some(n) = by_id.get(&id).copied() else {
+                continue;
+            };
+            if !seen.insert(id) {
+                continue;
+            }
+            let t = match n.transform() {
+                Some(own) => above * *own,
+                None => above,
+            };
+            // The root is a window too (the whole screen): only the windows under it count.
+            let window = match (n.role(), parent) {
+                (Role::Window, Some(_)) => n.label(),
+                _ => window,
+            };
+            out.push(A11yNode {
+                id,
+                parent,
+                node: n,
+                rect: n.bounds().map(|b| t.transform_rect_bbox(b)),
+                window,
+            });
+            for c in n.children().iter().rev() {
+                stack.push((*c, Some(id), t, window));
+            }
+        }
+        // Anything not under the root (there should be nothing), with the root's scale.
+        let scale = Affine::scale(f64::from(self.ppp));
+        for (id, n) in &u.nodes {
+            if !seen.contains(id) {
+                out.push(A11yNode {
+                    id: *id,
+                    parent: None,
+                    node: n,
+                    rect: n.bounds().map(|b| scale.transform_rect_bbox(b)),
+                    window: None,
+                });
+            }
+        }
+        out
+    }
+
     /// Every circle the last frame drew, centre and radius: the canvas's pins among them.
     pub(crate) fn circles(&self) -> Vec<(Pos2, f32)> {
         fn walk(shape: &egui::Shape, out: &mut Vec<(Pos2, f32)>) {
@@ -199,9 +343,22 @@ impl Shots {
 
     /// Write the last frame as `<name>.png`.
     pub(crate) fn shot(&mut self, name: &str) {
-        let (Some((shapes, ppp)), Some(dir)) = (self.last.clone(), self.dir.clone()) else {
+        let Some(dir) = self.dir.clone() else {
             return;
         };
+        let Some((w, h, rgba)) = self.draw(true) else {
+            return;
+        };
+        let path = dir.join(format!("{name}.png"));
+        image::save_buffer(&path, &rgba, w, h, image::ColorType::Rgba8)
+            .expect("the PNG is written");
+        eprintln!("ui shot: {}", path.display());
+    }
+
+    /// Draw the last frame on the GPU (paint callbacks too); with `read`, its pixels: width,
+    /// height and opaque RGBA, top row first. `None` before the first frame, or unread.
+    pub(crate) fn draw(&mut self, read: bool) -> Option<(u32, u32, Vec<u8>)> {
+        let (shapes, ppp) = self.last.clone()?;
         let jobs = self.ctx.tessellate(shapes, ppp);
         let px = (self.size * self.ppp).round();
         let (w, h) = (px.x as u32, px.y as u32);
@@ -256,6 +413,10 @@ impl Shots {
             r.render(&mut pass.forget_lifetime(), &jobs, &sd);
         }
         drop(r);
+        if !read {
+            queue.submit(extra.into_iter().chain([enc.finish()]));
+            return None;
+        }
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &tex,
@@ -294,10 +455,7 @@ impl Shots {
         }
         drop(data);
         staging.unmap();
-        let path = dir.join(format!("{name}.png"));
-        image::save_buffer(&path, &rgba, w, h, image::ColorType::Rgba8)
-            .expect("the PNG is written");
-        eprintln!("ui shot: {}", path.display());
+        Some((w, h, rgba))
     }
 
     /// Open the shipped Scene or Recipe and wait for its first cook.

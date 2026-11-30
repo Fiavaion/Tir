@@ -98,6 +98,10 @@ pub(crate) fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 
 /// Ask for a folder to open, off the UI thread. `None` when the dialog was cancelled.
 pub(crate) fn pick_folder(title: &str) -> Job<Option<PathBuf>> {
+    #[cfg(feature = "film")]
+    if let Some(a) = crate::film::dialog(crate::film::Kind::Folder, title, vec![]) {
+        return Job::spawn("tir-dialog", move |_| a.one());
+    }
     let title = title.to_string();
     Job::spawn("tir-dialog", move |_| {
         pollster::block_on(rfd::AsyncFileDialog::new().set_title(title).pick_folder())
@@ -108,6 +112,16 @@ pub(crate) fn pick_folder(title: &str) -> Job<Option<PathBuf>> {
 /// Ask for a file with one of `extensions` (lower case, no dot; none means any file), off the
 /// UI thread. `None` when the dialog was cancelled.
 pub(crate) fn pick_file(title: &str, extensions: &[String]) -> Job<Option<PathBuf>> {
+    #[cfg(feature = "film")]
+    {
+        let filters = match extensions {
+            [] => vec![],
+            e => vec![("Files".to_string(), e.to_vec())],
+        };
+        if let Some(a) = crate::film::dialog(crate::film::Kind::OpenFile, title, filters) {
+            return Job::spawn("tir-dialog", move |_| a.one());
+        }
+    }
     let title = title.to_string();
     let extensions = extensions.to_vec();
     Job::spawn("tir-dialog", move |_| {
@@ -121,6 +135,10 @@ pub(crate) fn pick_file(title: &str, extensions: &[String]) -> Job<Option<PathBu
 
 /// Ask where to save, off the UI thread. `None` when the dialog was cancelled.
 pub(crate) fn save_file(title: &str) -> Job<Option<PathBuf>> {
+    #[cfg(feature = "film")]
+    if let Some(a) = crate::film::dialog(crate::film::Kind::Save, title, vec![]) {
+        return Job::spawn("tir-dialog", move |_| a.one());
+    }
     let title = title.to_string();
     Job::spawn("tir-dialog", move |_| {
         pollster::block_on(rfd::AsyncFileDialog::new().set_title(title).save_file())

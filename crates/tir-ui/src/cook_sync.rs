@@ -214,7 +214,7 @@ impl TirApp {
         };
         let res = self.cook_res();
         if !live {
-            self.cook_started = Some(std::time::Instant::now());
+            self.cook_started = Some(crate::clock::now());
         }
         self.worker.request(CookRequest {
             rev: self.core.cook_rev,

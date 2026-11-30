@@ -122,6 +122,13 @@ pub fn delete_preset(root: &Path, dir: &Path) -> Result<()> {
     if !is_preset_dir(root, dir) {
         anyhow::bail!("{} is not a preset in {}", dir.display(), root.display());
     }
+    // Under the film hook a take never reaches the real Recycle Bin: the folder (inside the
+    // take's own Tír folder, as `is_preset_dir` has checked) is removed outright.
+    #[cfg(feature = "film")]
+    if crate::film::running() {
+        std::fs::remove_dir_all(dir)?;
+        return Ok(());
+    }
     trash::delete(dir).map_err(|e| {
         anyhow::anyhow!(
             "Could not move the preset to the {}: {e}",
@@ -240,7 +247,11 @@ pub fn write_preset(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = root.join(format!(".{folder}.partial-{}-{nanos}", std::process::id()));
+    let pid = std::process::id();
+    // Under the film hook the staging name comes from the film clock, the same each take.
+    #[cfg(feature = "film")]
+    let (pid, nanos) = crate::film::stamp().map_or((pid, nanos), |t| (0, u128::from(t)));
+    let tmp = root.join(format!(".{folder}.partial-{pid}-{nanos}"));
     let built = (|| -> Result<(PathBuf, Option<String>)> {
         let mut copy = project.clone();
         if !shown.is_empty() {

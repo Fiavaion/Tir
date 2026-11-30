@@ -13,6 +13,15 @@ const LOG_LIMIT: u64 = 1 << 20;
 
 /// Run the app ([`crate::run`]), reporting a start-up error or a panic that ends it.
 pub fn launch() -> ExitCode {
+    // `tir-app --film` (feature `film`): the film hook instead of the window. Its start-up
+    // values are checked before anything is drawn (exit 2), and an error that ends it goes to
+    // stderr (exit 3), never to a message box.
+    #[cfg(feature = "film")]
+    let film = crate::film::asked();
+    #[cfg(feature = "film")]
+    if film && let Err(code) = crate::film::start() {
+        return code;
+    }
     let log = tir_core::folders::tir_dir().map(|d| d.join("crash.log"));
     let previous = std::panic::take_hook();
     let hook_log = log.clone();
@@ -22,7 +31,11 @@ pub fn launch() -> ExitCode {
         }
         previous(info);
     }));
-    let text = match std::panic::catch_unwind(crate::run) {
+    #[cfg(feature = "film")]
+    let run: fn() -> anyhow::Result<()> = if film { crate::film::run } else { crate::run };
+    #[cfg(not(feature = "film"))]
+    let run = crate::run;
+    let text = match std::panic::catch_unwind(run) {
         Ok(Ok(())) => return ExitCode::SUCCESS,
         Ok(Err(e)) => start_failure(&format!("{e:#}")),
         Err(_) => format!(
@@ -31,6 +44,11 @@ pub fn launch() -> ExitCode {
             details(log.as_deref())
         ),
     };
+    #[cfg(feature = "film")]
+    if film {
+        eprintln!("{text}");
+        return ExitCode::from(3);
+    }
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("Tír")

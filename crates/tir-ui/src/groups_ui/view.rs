@@ -32,14 +32,18 @@ impl PresetScan {
                 Poll::Stopped(_) => self.pending = None,
             }
         }
-        if self.pending.is_none() && self.asked.is_none_or(|t| t.elapsed() > PRESETS_MAX_AGE) {
+        if self.pending.is_none()
+            && self
+                .asked
+                .is_none_or(|t| crate::clock::since(t) > PRESETS_MAX_AGE)
+        {
             let ctx = ctx.clone();
             self.pending = Some(Job::spawn("tir-preset-scan", move |_| {
                 let list = crate::presets::scan_presets(&crate::presets::presets_root());
                 ctx.request_repaint();
                 list
             }));
-            self.asked = Some(std::time::Instant::now());
+            self.asked = Some(crate::clock::now());
         }
         &self.list
     }

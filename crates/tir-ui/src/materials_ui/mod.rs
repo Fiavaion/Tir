@@ -333,7 +333,21 @@ fn start_pick(app: &mut TirApp, layer: String, slot: Slot) {
             "Save the project first: chosen textures are copied into its folder.".into();
         return;
     };
+    #[cfg(feature = "film")]
+    let film = crate::film::dialog(
+        crate::film::Kind::OpenFile,
+        "Choose a texture",
+        vec![(
+            "Pictures".into(),
+            TEXTURE_TYPES.iter().map(|t| t.to_string()).collect(),
+        )],
+    );
     app.materials.pick = Some(Job::spawn("tir-texture-pick", move |_| {
+        #[cfg(feature = "film")]
+        if let Some(a) = film {
+            let picked = a.one()?;
+            return Some(copy_texture(&dir, &picked).map(|p| (layer, slot, p)));
+        }
         let picked = pollster::block_on(
             rfd::AsyncFileDialog::new()
                 .set_title("Choose a texture")
