@@ -354,6 +354,8 @@ struct Viewer<'a> {
     bake: Option<NodeId>,
     /// A bake is running, so the menu entry is off.
     baking: bool,
+    /// Where the first output pin's row of the node being drawn ends (see `pin`).
+    out_edge: f32,
 }
 
 impl Viewer<'_> {
@@ -609,10 +611,29 @@ impl Viewer<'_> {
             },
             _ => self.node_pin_label(p, input),
         };
-        let r = if mask_pin {
-            ui.label(egui::RichText::new(label).strong())
+        let text = if mask_pin {
+            egui::RichText::new(label).strong()
         } else {
-            ui.label(label)
+            egui::RichText::new(label)
+        };
+        // egui-snarl means to keep a pin's width clear for an output's circle, but in the row's
+        // right-to-left layout the room it reserves lands right of the row: the label runs on
+        // under the circle ("heigh●"), and that rect widens the column, so each row starts
+        // further right than the one above. So every output label is drawn where the first
+        // row's would be, a pin's width (snarl's default size) further left.
+        let r = if input {
+            ui.label(text)
+        } else {
+            if i == 0 {
+                self.out_edge = ui.max_rect().right();
+            }
+            let drift = ui.max_rect().right() - self.out_edge;
+            let pin = ui.spacing().interact_size.y * 0.6;
+            let mut room = ui.max_rect();
+            // The cursor, not the row's rect: snarl has already moved it past its reserve.
+            room.max.x = ui.cursor().right() - drift - pin;
+            let b = egui::UiBuilder::new().max_rect(room).layout(*ui.layout());
+            ui.scope_builder(b, |ui| ui.label(text)).inner
         };
         if let Some(h) = help {
             r.on_hover_text(h);
@@ -1137,6 +1158,7 @@ pub fn show(app: &mut TirApp, ui: &mut Ui) {
         commands: vec![],
         bake: None,
         baking,
+        out_edge: 0.0,
     };
     SnarlWidget::new()
         .id_salt("tir-canvas")
@@ -1410,6 +1432,80 @@ mod tests {
 
     fn pin(node: NodeId, pin: u16) -> PinRef {
         PinRef { node, pin }
+    }
+
+    /// Fix request T-004: output pin labels were cut by the node's right edge ("heigh",
+    /// "hardn"). At the filming size no pin label of the graph's nodes may reach past the
+    /// rect it is clipped to.
+    #[test]
+    fn no_pin_label_on_the_canvas_is_cut_off() {
+        use crate::project_io::Replace;
+        let _one = crate::test_support::one_app_at_a_time();
+        let px = egui::vec2(2560.0, 1440.0);
+        let Some(mut s) = crate::ui_shots::Shots::scaled(px, 1.5, None) else {
+            return;
+        };
+        s.app.core.set_mode(Mode::Standard);
+        s.app.picker.open = false;
+        s.settle(120);
+        for scene in ["caldera", "guided-range"] {
+            s.app.core.mark_saved();
+            s.app.confirm = None;
+            s.open(Replace::Scene(scene.into()));
+            s.settle(120);
+            s.frames(20);
+            let reg = tir_nodes::registry();
+            let mut pins = std::collections::HashSet::new();
+            for n in s.app.core.project.graph.nodes.values() {
+                if let Some(sc) = reg.schema(&n.type_id) {
+                    pins.extend(sc.inputs.iter().chain(&sc.outputs).map(|p| p.name.clone()));
+                }
+            }
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, s.size);
+            let cut: Vec<String> = s
+                .texts()
+                .into_iter()
+                .filter(|(t, r, c)| {
+                    pins.contains(t)
+                        && c.intersects(*r)
+                        && screen.contains(c.intersect(*r).center())
+                        && (r.max.x > c.max.x + 0.5 || r.min.x < c.min.x - 0.5)
+                })
+                .map(|(t, r, c)| format!("{t} {r:?} in {c:?}"))
+                .collect();
+            assert!(cut.is_empty(), "{scene}: cut pin labels: {cut:#?}");
+            // Nor may a pin's circle be drawn over a label ("heigh●").
+            let circles = s.circles();
+            assert!(
+                !circles.is_empty(),
+                "{scene}: the pins are drawn as circles"
+            );
+            let covered: Vec<String> = s
+                .texts()
+                .into_iter()
+                .filter(|(t, r, c)| {
+                    pins.contains(t)
+                        && c.intersects(*r)
+                        && screen.contains(c.intersect(*r).center())
+                })
+                .filter(|(_, r, _)| {
+                    circles
+                        .iter()
+                        .any(|&(p, rad)| rad < 15.0 && r.distance_to_pos(p) < rad - 0.5)
+                })
+                .map(|(t, r, _)| {
+                    let near: Vec<_> = circles
+                        .iter()
+                        .filter(|&&(p, rad)| rad < 15.0 && r.distance_to_pos(p) < rad - 0.5)
+                        .collect();
+                    format!("{t} {r:?} {near:?}")
+                })
+                .collect();
+            assert!(
+                covered.is_empty(),
+                "{scene}: pin circles over labels: {covered:#?}"
+            );
+        }
     }
 
     #[test]
@@ -2444,6 +2540,7 @@ mod tests {
                 commands: vec![],
                 bake: None,
                 baking: false,
+                out_edge: 0.0,
                 read_only: false,
                 canvas_rect: egui::Rect::NOTHING,
                 settings_on_nodes: true,

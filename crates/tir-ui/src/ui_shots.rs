@@ -181,6 +181,22 @@ impl Shots {
         out
     }
 
+    /// Every circle the last frame drew, centre and radius: the canvas's pins among them.
+    pub(crate) fn circles(&self) -> Vec<(Pos2, f32)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(Pos2, f32)>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Circle(c) => out.push((c.center, c.radius)),
+                _ => {}
+            }
+        }
+        let mut out = vec![];
+        for s in self.last.iter().flat_map(|(shapes, _)| shapes) {
+            walk(&s.shape, &mut out);
+        }
+        out
+    }
+
     /// Write the last frame as `<name>.png`.
     pub(crate) fn shot(&mut self, name: &str) {
         let (Some((shapes, ppp)), Some(dir)) = (self.last.clone(), self.dir.clone()) else {
