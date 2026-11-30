@@ -53,7 +53,7 @@ pub const LOCKED_ELSEWHERE: &str =
 /// How to unfreeze a node, in every mode (a frozen node always shows its Freeze flag).
 macro_rules! unfreeze_how {
     () => {
-        "Unfreeze it with the \u{2744} button on the node or right-click \u{25b8} Unfreeze."
+        "Unfreeze it with the \u{2744} button on the node or right-click it and choose Unfreeze."
     };
 }
 /// How to unfreeze a node, for messages that name it.

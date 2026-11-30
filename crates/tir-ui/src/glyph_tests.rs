@@ -26,40 +26,95 @@ fn the_glyph_check_tells_drawn_characters_from_the_box() {
     assert!(!drawable(&ctx, '\u{E8FF}'));
 }
 
-/// Every non-ASCII character inside a string or char literal in `src`, with its line.
+/// Where the scan is: in code, a string, or a raw string closed by `"` and that many `#`.
+#[derive(Clone, Copy, PartialEq)]
+enum In {
+    Code,
+    Str,
+    Raw(usize),
+}
+
+/// The character a `\u{…}` escape stands for; `chars` is just past the `u`.
+fn unicode_escape(chars: &mut std::iter::Peekable<std::str::Chars>) -> Option<char> {
+    if chars.peek() != Some(&'{') {
+        return None;
+    }
+    chars.next();
+    let hex: String = chars.by_ref().take_while(|&h| h != '}').collect();
+    u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+}
+
+/// Every non-ASCII character inside a string or char literal in `src`, with its line. A
+/// `\u{…}` escape counts as the character it stands for (it draws the same), and a string
+/// that runs on over several lines is followed to its end.
 fn literal_chars(src: &str) -> Vec<(char, usize)> {
     let mut out = vec![];
+    let mut at = In::Code;
     for (n, line) in src.lines().enumerate() {
-        if line.trim_start().starts_with("//") {
+        if at == In::Code && line.trim_start().starts_with("//") {
             continue;
         }
-        let mut in_str = false;
-        let mut escaped = false;
         let mut chars = line.chars().peekable();
+        let mut push = |c: char| {
+            if !c.is_ascii() {
+                out.push((c, n + 1));
+            }
+        };
         while let Some(c) = chars.next() {
-            if in_str {
-                if escaped {
-                    escaped = false;
-                } else if c == '\\' {
-                    escaped = true;
-                } else if c == '"' {
-                    in_str = false;
-                } else if !c.is_ascii() {
-                    out.push((c, n + 1));
+            match at {
+                In::Str => match c {
+                    '\\' => {
+                        if chars.next() == Some('u') {
+                            unicode_escape(&mut chars).into_iter().for_each(&mut push);
+                        }
+                    }
+                    '"' => at = In::Code,
+                    _ => push(c),
+                },
+                In::Raw(hashes) => {
+                    if c == '"'
+                        && chars.clone().take(hashes).filter(|&h| h == '#').count() == hashes
+                    {
+                        for _ in 0..hashes {
+                            chars.next();
+                        }
+                        at = In::Code;
+                    } else {
+                        push(c);
+                    }
                 }
-            } else if c == '"' {
-                in_str = true;
-            } else if c == '\'' {
-                // A char literal such as '▸' (lifetimes have no closing quote here).
-                let rest: String = chars.clone().take(3).collect();
-                let mut it = rest.chars();
-                if let (Some(ch), Some('\'')) = (it.next(), it.next())
-                    && !ch.is_ascii()
-                {
-                    out.push((ch, n + 1));
-                }
-            } else if c == '/' && chars.peek() == Some(&'/') {
-                break;
+                In::Code => match c {
+                    '"' => at = In::Str,
+                    'r' if matches!(chars.peek(), Some('#')) => {
+                        let hashes = chars.clone().take_while(|&h| h == '#').count();
+                        if chars.clone().nth(hashes) == Some('"') {
+                            chars.nth(hashes);
+                            at = In::Raw(hashes);
+                        }
+                    }
+                    '\'' => {
+                        // A char literal such as '▸' or '\u{25b8}'; a lifetime has no
+                        // closing quote and is left alone.
+                        let rest: Vec<char> = chars.clone().take(12).collect();
+                        if rest.first() == Some(&'\\') && rest[1..].contains(&'\'') {
+                            // The backslash, the escaped character, then on past the close.
+                            chars.next();
+                            if chars.next() == Some('u') {
+                                unicode_escape(&mut chars).into_iter().for_each(&mut push);
+                            }
+                            for x in chars.by_ref() {
+                                if x == '\'' {
+                                    break;
+                                }
+                            }
+                        } else if rest.get(1) == Some(&'\'') {
+                            push(rest[0]);
+                            chars.nth(1);
+                        }
+                    }
+                    '/' if chars.peek() == Some(&'/') => break,
+                    _ => {}
+                },
             }
         }
     }
@@ -86,7 +141,7 @@ fn the_check_edit_and_minus_symbols_are_in_the_default_fonts() {
     let ctx = egui::Context::default();
     let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
     out.textures_delta.clear();
-    for c in ['✔', '✏', '−', '⬆', '⬇', '★', '×', '◀', '▶'] {
+    for c in ['✔', '✏', '−', '⬆', '⬇', '★', '×', '◀', '▶', '›'] {
         assert!(drawable(&ctx, c), "{c:?} U+{:04X}", c as u32);
     }
 }
@@ -102,7 +157,8 @@ fn every_character_in_the_ui_strings_is_in_the_default_fonts() {
     let mut files = rust_files(&dir);
     files.sort();
     assert!(files.len() > 10, "found the sources");
-    for path in files {
+    // This file's own samples hold undrawable characters on purpose.
+    for path in files.into_iter().filter(|p| !p.ends_with("glyph_tests.rs")) {
         let src = std::fs::read_to_string(&path).unwrap();
         for (c, line) in literal_chars(&src) {
             if !drawable(&ctx, c) {
@@ -121,7 +177,23 @@ fn every_character_in_the_ui_strings_is_in_the_default_fonts() {
 #[test]
 fn the_scan_finds_literal_characters_and_skips_comments() {
     // Escapes, so this file itself has no such characters for the scan to find.
-    let src = "// \u{201C}x\u{201D}\nlet a = \"a \u{25B8} b\"; // \u{270E}\nlet c = '\u{25C9}';\n";
-    let found: Vec<char> = literal_chars(src).into_iter().map(|(c, _)| c).collect();
-    assert_eq!(found, vec!['\u{25B8}', '\u{25C9}']);
+    let src = "// \u{201C}x\u{201D}\nlet a = \"a \u{25B8} b\"; // \u{270E}\nlet c = '\u{25C9}';\n\
+               let d = \"\\u{2744} and \\u{25b8} \\n\";\n\
+               let e = \"runs on \\\n    \\u{2192} here\";\n\
+               let q = ['\"', '\\'', '\\u{2190}'];\n\
+               let r = r#\"say \"\u{2193}\"\"#; let s = \"\u{2191}\";\n";
+    let found: Vec<(char, usize)> = literal_chars(src);
+    assert_eq!(
+        found,
+        vec![
+            ('\u{25B8}', 2),
+            ('\u{25C9}', 3),
+            ('\u{2744}', 4),
+            ('\u{25B8}', 4),
+            ('\u{2192}', 6),
+            ('\u{2190}', 7),
+            ('\u{2193}', 8),
+            ('\u{2191}', 8),
+        ]
+    );
 }

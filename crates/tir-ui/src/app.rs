@@ -162,7 +162,7 @@ fn startup_project(
             Ok(p) => return (Some(p), problems, None),
             Err(e) => problems.push(format!(
                 "Your last project, {}, could not be opened ({e:#}). It is still in File \
-                 \u{25b8} Open Recent.",
+                 \u{203a} Open Recent.",
                 d.display()
             )),
         }

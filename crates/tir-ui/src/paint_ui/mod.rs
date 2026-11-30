@@ -109,7 +109,7 @@ pub(crate) fn clear_strokes(core: &mut Core, id: NodeId) {
 }
 
 /// Shown when a Paint Mask is selected and its brush is not taken up.
-pub(crate) const PAINT_HOW: &str = "To paint this mask, click Paint in its settings or right-click it \u{25b8} Paint this\u{2026}.";
+pub(crate) const PAINT_HOW: &str = "To paint this mask, click Paint in its settings or right-click it and choose Paint this\u{2026}.";
 
 /// The colour that tells node `id`'s layer apart: its brush ring and Outliner swatch (0..1).
 pub(crate) fn overlay_colour(graph: &Graph, id: NodeId) -> [f32; 3] {

@@ -620,7 +620,7 @@ impl TirApp {
                 self.presets.set_staging(staging, self.core.load_count);
                 self.core.status = format!(
                     "A new copy to make your own. Save it ({}S) to give it a name, or use \
-                     File \u{25b8} Save as My Preset.",
+                     File \u{203a} Save as My Preset.",
                     crate::platform::CMD
                 );
             }
