@@ -56,7 +56,7 @@ When you open a Recipe or Scene, Tír saves a copy in `Documents/Tir/Recipes` or
 
 ## 3. Learning mode and Standard mode
 
-Tír has three modes. The button at the right of the menu bar shows the mode you are in. Click it to switch. You can also use **View ▸ Mode**.
+Tír has three modes. The switch at the right of the menu bar has three parts, **Learning**, **Standard** and **Advanced**, and the mode you are in is lit. Click another part to switch. You can also choose a mode under **Mode** in the **View** menu.
 
 - **Learning mode** (the default) gives you the Simple view, the Learn menu, lessons, Replay and a short list of starred nodes.
 - **Standard mode** goes straight to the node graph with every node. The teaching parts are hidden.
@@ -66,7 +66,7 @@ Tír remembers your choice.
 
 ## 4. Sliders and "How is this made?"
 
-A Recipe opens in the **Simple view**. The panel on the right has a few sliders, such as hill height or hill size. Drag one and the landscape changes. Hover a slider to see which node it controls.
+A Recipe opens in the **Simple view**. The panel on the right has a few sliders, such as hill height or hill size. Drag one and the landscape changes. In the graph view, hovering a slider lights up the node it controls.
 
 Press **How is this made?** to show the node graph behind the sliders. Press **Replay how it was built** to watch the graph appear node by node.
 
