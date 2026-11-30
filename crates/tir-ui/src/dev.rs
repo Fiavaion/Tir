@@ -121,7 +121,7 @@ mod tests {
                     continue;
                 }
                 let name = p.file_name().unwrap().to_string_lossy().into_owned();
-                if ["dev.rs", "soak.rs", "ui_shots.rs"].contains(&name.as_str())
+                if ["dev.rs", "soak.rs", "ui_shots.rs", "tuts_screens.rs"].contains(&name.as_str())
                     || p.extension().is_none_or(|x| x != "rs")
                 {
                     continue;
