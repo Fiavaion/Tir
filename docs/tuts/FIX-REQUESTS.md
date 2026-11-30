@@ -32,3 +32,15 @@ The procedure is the `fix-loop` skill in `~/.claude/skills/fix-loop/SKILL.md` (R
 
 | # | Date | Title | Status | Commit |
 |---|---|---|---|---|
+| T-002 | 2026-11-29 | Pictures, drawn text and accessibility tree of the main screens at 2560x1440, scale 1.5 | done 29 Nov: 46 screens written to target\tuts-screens\b022642; test code committed | 35b045a |
+| T-003 | 2026-11-29 | "▸" draws as an empty box in four hints | fixed: words or "›"; the glyph test now reads \u{…} escapes, char literals, raw and multi-line strings | 72b458b |
+| T-004 | 2026-11-29 | Canvas pin labels clipped at the node edge | fixed: output labels end a pin's width short of the node's edge and line up; test checks no label is cut or under a pin | 7fb1e3e |
+| T-005 | 2026-11-29 | getting-started.md promises a slider hover and a mode button the app does not have | fixed: guide changed to match the app; a Simple-view hover tooltip is the owner's call | 984c4b5 |
+| T-006 | 2026-11-29 | Canvas accessibility bounds ignore pan and zoom | parked: in egui's accesskit output for a transformed layer; only matters for the desktop capture route | |
+| T-007 | 2026-11-29 | Simple-view slider named after the setting, not its label | fixed: slider and number box named after the slider's label | d7bd831 |
+| T-001 | 2026-11-29 | Film hook (cargo feature `film`, off by default), contract in FiavaionTuts projects/tir/film-hook-contract.md, both addenda | done 30 Nov (owner's go): protocol 1 in docs/tuts/FILM-PROTOCOL.md, design in docs/build/ADR-film-hook.md; gate ci: 1441 passed, 0 failed, 23 ignored on f00b68c | f00b68c |
+| T-008 | 2026-11-29 | Guide and DEM In help say to set the project extent; no control sets it | fixed: guide, DEM In help and the AI cookbook say the file is stretched over the whole map; no control (owner's decision) | 2025e5d |
+| T-009 | 2026-11-29 | Meteor Crater erosion age: Scene 200 000, guides 20 000 | fixed: the Scene is right (look round 8, 52d1ab0); scenes.md and teachers-guide.md now say 200 000, and Appalachian Folds 1 200 000 | 6567ab7 |
+| T-010 | 2026-11-29 | Rolling Hills hint names the Project tab, which Learning mode calls Recipe | fixed: the hint says "among the sliders in the right panel", true in every mode; no other hint names a tab | 0b1cfe1 |
+| T-011 | 2026-11-29 | Installed Tír does not start on a clean Windows: VCRUNTIME140.dll not found | fixed and accepted in a fresh Sandbox: C runtime linked statically on Windows (.cargo/config.toml); tir-app.exe and tir.exe import no VCRUNTIME/MSVCP/UCRT DLL; new MSI E9E8CC22… | 23090db |
+| T-012 | 2026-11-29 | MSI sits at "Please wait while Windows configures Tír" for about 4 minutes in a fresh Sandbox | found: not a Tír action; 120 s in Windows' software-restriction check of the unsigned MSI (verbose log, 13:39:09 to 13:41:10). Signing is the owner's decision, for later | |
