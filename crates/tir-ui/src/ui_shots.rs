@@ -17,11 +17,15 @@ pub(crate) struct Shots {
     pub ctx: Context,
     frame: eframe::Frame,
     pub size: egui::Vec2,
+    /// Pixels per point of the window (1 unless made with [`Shots::scaled`]).
+    pub ppp: f32,
     t: f64,
     /// Where pictures go; `None` for a test that takes none.
     dir: Option<PathBuf>,
     /// The last frame's shapes and scale, for the picture.
     last: Option<(Vec<egui::epaint::ClippedShape>, f32)>,
+    /// The last accessibility tree egui sent (only with `ctx.enable_accesskit()`).
+    pub a11y: Option<egui::accesskit::TreeUpdate>,
     /// Textures the last frame stopped using, freed once the next one is drawn.
     free: Vec<egui::TextureId>,
 }
@@ -30,6 +34,14 @@ impl Shots {
     /// The app in a window of `size` that takes no pictures.
     pub(crate) fn headless(size: egui::Vec2) -> Option<Self> {
         Self::new(size, None)
+    }
+
+    /// The app in a window `px` physical pixels across at `ppp` pixels per point, as on a
+    /// scaled display: the screen is `px / ppp` points and the pictures are `px` pixels.
+    pub(crate) fn scaled(px: egui::Vec2, ppp: f32, dir: Option<PathBuf>) -> Option<Self> {
+        let mut s = Self::new(px / ppp, dir)?;
+        s.ppp = ppp;
+        Some(s)
     }
 
     pub(crate) fn new(size: egui::Vec2, dir: Option<PathBuf>) -> Option<Self> {
@@ -45,9 +57,11 @@ impl Shots {
             ctx: Context::default(),
             frame: eframe::Frame::_new_kittest(),
             size,
+            ppp: 1.0,
             t: 0.0,
             dir,
             last: None,
+            a11y: None,
             free: vec![],
         })
     }
@@ -55,12 +69,17 @@ impl Shots {
     /// One frame with `events`.
     pub(crate) fn frame(&mut self, events: Vec<egui::Event>) {
         self.t += 1.0 / 60.0;
-        let input = egui::RawInput {
+        let mut input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.t),
             events,
             ..Default::default()
         };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(self.ppp);
         let (app, frame) = (&mut self.app, &mut self.frame);
         let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame));
         let mut r = self.rs.renderer.write();
@@ -74,6 +93,11 @@ impl Shots {
         }
         self.free = out.textures_delta.free.iter().copied().collect();
         out.textures_delta.clear();
+        // egui sends the whole tree each frame it is on (every node of the pass, under the
+        // root): the newest one replaces the last.
+        if let Some(u) = out.platform_output.accesskit_update.take() {
+            self.a11y = Some(u);
+        }
         self.last = Some((out.shapes, out.pixels_per_point));
     }
 
@@ -163,7 +187,8 @@ impl Shots {
             return;
         };
         let jobs = self.ctx.tessellate(shapes, ppp);
-        let (w, h) = (self.size.x as u32, self.size.y as u32);
+        let px = (self.size * self.ppp).round();
+        let (w, h) = (px.x as u32, px.y as u32);
         let sd = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [w, h],
             pixels_per_point: ppp,
