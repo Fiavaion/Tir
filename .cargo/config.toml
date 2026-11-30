@@ -1,0 +1,5 @@
+# The Windows build links the C runtime into tir-app.exe, so it starts on a PC without the
+# Visual C++ Redistributable (a clean Windows has none, and the per-user installer cannot add
+# it without admin rights). Fix request T-011.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
