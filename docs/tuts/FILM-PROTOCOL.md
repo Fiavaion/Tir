@@ -278,7 +278,7 @@ Where the hook as built differs from FiavaionTuts' contract, or fills in what it
 17. **Determinism:** under the hook Edit ▸ New seeds for everything and a preset's staging
     folder take their number from the film clock instead of the date, so two takes match.
 18. **Dialog paths** are compared in canonical form (the file system's own case, links and
-    junctions settled), so `C:	ake\HOME.png` is inside `C:\Take\home` on Windows, while a
+    junctions settled), so `C:\take\HOME\a.png` is inside `C:\Take\home` on Windows, while a
     sibling such as `C:\Take\home2` is not.
 19. **Bad requests change nothing:** a `frame` whose body is not an object or has a key other
     than `events` and `grab` is an error (the clock does not move), and `quit` ends the take
