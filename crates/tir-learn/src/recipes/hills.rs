@@ -149,7 +149,7 @@ pub(super) fn rolling_hills(b: &mut Builder) -> Vec<(String, Lesson)> {
                     modify(
                         "Make the hills about twice as tall (900 m or more).",
                         &[
-                            "Look for the Hill height slider in the Project tab of the right panel.",
+                            "Look for the Hill height slider among the sliders in the right panel.",
                             "Hill height is the Height parameter on Fractal Noise.",
                         ],
                         param_check(noise, "height", Some(850.0), None),
