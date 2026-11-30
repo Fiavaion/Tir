@@ -234,7 +234,10 @@ pub(crate) fn slider_widget(
     width: f32,
 ) -> (bool, bool) {
     let id = egui::Id::new(("slider", p.node, &p.param));
-    let ranged = with_range(ps, p);
+    let mut ranged = with_range(ps, p);
+    // A screen reader (and anything finding the control by name) hears the slider's own label,
+    // "Hill height", not the setting's "Height": the control is named after `label`.
+    ranged.label.clone_from(&p.label);
     let before = v.clone();
     let changed = crate::param_row::param_control(ui, id, &ranged, v, true, width);
     let ended = crate::param_row::edit_ended(ui, id);
@@ -603,6 +606,37 @@ mod tests {
                 .join("\n");
         }
         assert!(text.contains(crate::LOCKED_ELSEWHERE), "{text}");
+    }
+
+    #[test]
+    fn a_slider_and_its_number_box_are_named_after_the_slider() {
+        let ps = ps_of(ParamKind::Float {
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+            log: false,
+        });
+        let mut p = slider("amount");
+        p.label = "Hill height".into();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut v = ParamValue::Float(0.5);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            slider_widget(ui, &ps, &p, &mut v, 240.0);
+        });
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("a tree");
+        let named = |role| {
+            update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == role)
+                .map(|(_, n)| n.label().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        use egui::accesskit::Role;
+        assert_eq!(named(Role::Slider), vec![Some("Hill height".into())]);
+        assert_eq!(named(Role::SpinButton), vec![Some("Hill height".into())]);
     }
 
     #[test]
