@@ -46,8 +46,9 @@ fn scatter_ground(graph: &Graph, n: NodeId) -> NodeId {
 }
 
 /// What to cook in `graph`: the solo or result node when it is fully wired, else the last
-/// fully wired height or mask node; the newest colour node and water output; and (for a full
-/// cook) every node with an output for its thumbnail. `None` when nothing can cook.
+/// fully wired height or mask node; the newest colour node; the newest water output among the
+/// nodes wired to the land shown; and (for a full cook) every node with an output for its
+/// thumbnail. `None` when nothing can cook.
 fn plan(graph: &Graph, reg: &tir_core::Registry, solo: Option<NodeId>, live: bool) -> Option<Plan> {
     let schema = |id: &NodeId| reg.schema(&graph.nodes[id].type_id);
     let wired: Vec<NodeId> = graph.cookable_in_order(|n, pin| {
@@ -84,11 +85,32 @@ fn plan(graph: &Graph, reg: &tir_core::Registry, solo: Option<NodeId>, live: boo
                 .is_some_and(|o| o.kind == DataKind::Colour)
         })
     });
-    let water_node = order.iter().rev().find_map(|id| {
-        schema(id)
-            .and_then(|s| s.outputs.iter().position(|o| o.name == "water"))
-            .map(|pin| (*id, pin))
-    });
+    // The newest water output among the nodes wired to the land shown, through any chain of
+    // wires: Rivers under it, or a lake fill beside it fed by the same Rivers. A node with no
+    // wires to it, such as a Scene just inserted as a group, changes nothing on screen (T-018).
+    let mut linked = std::collections::BTreeSet::from([node]);
+    let mut todo = vec![node];
+    while let Some(n) = todo.pop() {
+        for w in &graph.wires {
+            let other = match (w.from.node == n, w.to.node == n) {
+                (true, _) => w.to.node,
+                (_, true) => w.from.node,
+                _ => continue,
+            };
+            if linked.insert(other) {
+                todo.push(other);
+            }
+        }
+    }
+    let water_node = order
+        .iter()
+        .rev()
+        .filter(|id| linked.contains(id))
+        .find_map(|id| {
+            schema(id)
+                .and_then(|s| s.outputs.iter().position(|o| o.name == "water"))
+                .map(|pin| (*id, pin))
+        });
     Some(Plan {
         node,
         thumbs,
@@ -507,5 +529,78 @@ mod tests {
         // A scatter with no height wired in stays itself.
         let lone = add(&mut g, tir_nodes::foliage::FOLIAGE_SCATTER);
         assert_eq!(scatter_ground(&g, lone), lone);
+    }
+
+    fn rolling_hills() -> Graph {
+        let dir = tempfile::tempdir().unwrap();
+        let p = tir_learn::build_recipe("rolling-hills", &dir.path().join("r.tir")).unwrap();
+        p.graph
+    }
+
+    /// The view's water and colour before the rule followed the wires: the newest anywhere.
+    fn newest(g: &Graph, reg: &tir_core::Registry) -> (Option<NodeId>, Option<(NodeId, usize)>) {
+        let schema = |id: &NodeId| reg.schema(&g.nodes[id].type_id);
+        let order = g.topo_order();
+        let colour = order.iter().rev().copied().find(|id| {
+            schema(id).is_some_and(|s| {
+                s.outputs
+                    .first()
+                    .is_some_and(|o| o.kind == DataKind::Colour)
+            })
+        });
+        let water = order.iter().rev().find_map(|id| {
+            schema(id)
+                .and_then(|s| s.outputs.iter().position(|o| o.name == "water"))
+                .map(|pin| (*id, pin))
+        });
+        (colour, water)
+    }
+
+    /// A Scene inserted as a group, its exit wired to nothing, leaves the view's water and
+    /// colour as they were (T-018: Caldera's lake was drawn over Rolling Hills).
+    #[test]
+    fn a_scene_inserted_as_a_group_leaves_the_views_water_and_colour_alone() {
+        let reg = tir_nodes::registry();
+        let mut g = rolling_hills();
+        let before = plan(&g, &reg, None, false).expect("Rolling Hills cooks");
+        assert!(before.water_node.is_some(), "Rolling Hills has water");
+        let insert = tir_learn::insert_scene_as_group(&g, "caldera", [900.0, 0.0]).unwrap();
+        insert.apply(&mut g).unwrap();
+        let after = plan(&g, &reg, None, false).unwrap();
+        assert_eq!(after.node, before.node, "the result is the same node");
+        assert_eq!(after.water_node, before.water_node, "the host's water");
+        assert_eq!(after.colour_node, before.colour_node, "the host's colour");
+        // Viewing a node inside the group shows that node's own water.
+        let (_, caldera_water) = newest(&g, &reg);
+        let (lake, _) = caldera_water.expect("Caldera brings its water");
+        assert_ne!(Some(lake), before.water_node.map(|w| w.0));
+        let viewed = plan(&g, &reg, Some(lake), false).unwrap();
+        assert_eq!(viewed.water_node.map(|w| w.0), Some(lake));
+    }
+
+    /// No shipped Scene or Recipe looks different: the water and colour shown with nothing
+    /// soloed are the ones the old rule picked.
+    #[test]
+    fn every_shipped_landscape_keeps_its_water_and_colour() {
+        let reg = tir_nodes::registry();
+        let dir = tempfile::tempdir().unwrap();
+        let mut graphs: Vec<(String, Graph)> = tir_learn::all_scenes()
+            .into_iter()
+            .map(|s| {
+                let g = tir_project::graph_from_toml(s.graph_toml).unwrap();
+                (s.slug.to_string(), g)
+            })
+            .collect();
+        for r in tir_learn::all_recipes() {
+            let p = tir_learn::build_recipe(r.slug, &dir.path().join(r.slug)).unwrap();
+            graphs.push((r.slug.to_string(), p.graph));
+        }
+        assert!(graphs.len() > 30, "{} landscapes", graphs.len());
+        for (slug, g) in graphs {
+            let Some(p) = plan(&g, &reg, None, false) else {
+                continue;
+            };
+            assert_eq!((p.colour_node, p.water_node), newest(&g, &reg), "{slug}");
+        }
     }
 }
