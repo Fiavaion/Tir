@@ -33,16 +33,25 @@ struct Plan {
     water_node: Option<(NodeId, usize)>,
 }
 
-/// The node whose result the viewport shows for viewed node `n`: `n` itself, except that a
-/// Foliage Scatter shows the terrain its plants stand on (its height input), with the plants
-/// on it, rather than its preview mask as if it were ground.
-fn scatter_ground(graph: &Graph, n: NodeId) -> NodeId {
-    if graph.nodes.get(&n).map(|x| x.type_id.as_str()) == Some(tir_nodes::foliage::FOLIAGE_SCATTER)
+/// The node whose result the viewport shows for viewed node `n`, and the colour node that
+/// paints it when `n` is one: `n` itself, except that a Foliage Scatter shows the terrain its
+/// plants stand on (its height input), with the plants on it, rather than its preview mask as
+/// if it were ground; and a colour node (Surface Colour) shows the land it paints, painted by
+/// it, rather than nothing (T-019). Both take that land on pin 0.
+fn ground(graph: &Graph, reg: &tir_core::Registry, n: NodeId) -> (NodeId, Option<NodeId>) {
+    let Some(node) = graph.nodes.get(&n) else {
+        return (n, None);
+    };
+    let colour = reg
+        .schema(&node.type_id)
+        .and_then(|s| s.outputs.first())
+        .is_some_and(|o| o.kind == DataKind::Colour);
+    if (colour || node.type_id == tir_nodes::foliage::FOLIAGE_SCATTER)
         && let Some(w) = graph.input_wire(tir_core::PinRef { node: n, pin: 0 })
     {
-        return w.from.node;
+        return (w.from.node, colour.then_some(n));
     }
-    n
+    (n, None)
 }
 
 /// What to cook in `graph`: the solo or result node when it is fully wired, else the last
@@ -56,10 +65,12 @@ fn plan(graph: &Graph, reg: &tir_core::Registry, solo: Option<NodeId>, live: boo
             .and_then(|s| s.inputs.get(pin as usize))
             .is_some_and(|p| !p.optional)
     });
-    let preferred = solo
+    let (preferred, painted) = solo
         .filter(|n| graph.nodes.contains_key(n))
         .or_else(|| graph.result_node())
-        .map(|n| scatter_ground(graph, n));
+        .map(|n| ground(graph, reg, n))
+        .unzip();
+    let painted = painted.flatten();
     // Fall back to the last fully wired height-producing node when the preferred one cannot cook.
     let fallback = wired.iter().rev().copied().find(|id| {
         schema(id)
@@ -78,11 +89,14 @@ fn plan(graph: &Graph, reg: &tir_core::Registry, solo: Option<NodeId>, live: boo
             .collect()
     };
     let order = graph.topo_order();
-    let colour_node = order.iter().rev().copied().find(|id| {
-        schema(id).is_some_and(|s| {
-            s.outputs
-                .first()
-                .is_some_and(|o| o.kind == DataKind::Colour)
+    // The colour node viewed, when its land is what is shown; else the newest.
+    let colour_node = painted.filter(|_| preferred == Some(node)).or_else(|| {
+        order.iter().rev().copied().find(|id| {
+            schema(id).is_some_and(|s| {
+                s.outputs
+                    .first()
+                    .is_some_and(|o| o.kind == DataKind::Colour)
+            })
         })
     });
     // The newest water output among the nodes wired to the land shown, through any chain of
@@ -528,7 +542,44 @@ mod tests {
         assert_eq!(plan(&g, &reg, Some(hills), true).unwrap().node, hills);
         // A scatter with no height wired in stays itself.
         let lone = add(&mut g, tir_nodes::foliage::FOLIAGE_SCATTER);
-        assert_eq!(scatter_ground(&g, lone), lone);
+        assert_eq!(ground(&g, &reg, lone), (lone, None));
+    }
+
+    /// With no Output set, Surface Colour wired last is the result; the view shows the land it
+    /// paints, painted by it, not nothing (T-019: "Add a node to see terrain").
+    #[test]
+    fn a_colour_node_as_the_result_shows_the_land_it_paints() {
+        let reg = tir_nodes::registry();
+        let mut g = Graph::new();
+        let mut last = None;
+        let mut chain = vec![];
+        for t in [
+            "fractal_noise",
+            "warp",
+            "erosion",
+            "rivers",
+            "surface_colour",
+        ] {
+            let n = g.add_node(t, reg.schema(t).unwrap().default_params(), [0.0, 0.0]);
+            if let Some(from) = last {
+                g.connect(PinRef { node: from, pin: 0 }, PinRef { node: n, pin: 0 })
+                    .unwrap();
+            }
+            last = Some(n);
+            chain.push(n);
+        }
+        let (rivers, colour) = (chain[3], chain[4]);
+        assert_eq!(g.output, None);
+        assert_eq!(g.result_node(), Some(colour), "the last sink is the result");
+        let p = plan(&g, &reg, None, false).expect("the chain cooks");
+        assert_eq!(p.node, rivers, "the land Surface Colour paints");
+        assert_eq!(p.colour_node, Some(colour));
+        assert_eq!(p.water_node, Some((rivers, 1)), "Rivers' water");
+        // Viewing it shows the same; viewing Rivers shows Rivers, still painted.
+        let viewed = plan(&g, &reg, Some(colour), false).unwrap();
+        assert_eq!((viewed.node, viewed.colour_node), (rivers, Some(colour)));
+        let viewed = plan(&g, &reg, Some(rivers), false).unwrap();
+        assert_eq!((viewed.node, viewed.colour_node), (rivers, Some(colour)));
     }
 
     fn rolling_hills() -> Graph {
