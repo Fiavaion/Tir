@@ -442,3 +442,66 @@ fn a_click_on_a_nodes_flag_over_a_wire_behind_it_reaches_the_flag() {
         assert_eq!(s.app.core.solo, want, "the click on the View flag set it");
     }
 }
+
+#[test]
+fn ticking_the_beginner_palette_in_the_canvas_menu_keeps_the_menu_open() {
+    let _one = crate::test_support::one_app_at_a_time();
+    // 2560x1440 at scale 1.5, Standard mode, as FiavaionTuts' 202 (T-017).
+    let Some(mut s) = Shots::headless(vec2(2560.0 / 1.5, 1440.0 / 1.5)) else {
+        return;
+    };
+    s.app.picker.open = false;
+    s.app.core.set_mode(crate::Mode::Standard);
+    s.app
+        .core
+        .load_project(tir_project::Project::new("Untitled"));
+    s.app.show_graph = true;
+    s.app.core.mark_saved();
+    s.frames(6);
+    let Some((canvas, ..)) = s.app.canvas.shown_at else {
+        panic!("no canvas drawn");
+    };
+    s.click_with(
+        egui::pos2(canvas.left() + 120.0, canvas.top() + 60.0),
+        egui::PointerButton::Secondary,
+    );
+    s.type_text("rain");
+    s.frames(3);
+    let count = |s: &Shots| {
+        s.texts().into_iter().find_map(|(t, ..)| {
+            t.strip_suffix(" nodes")
+                .and_then(|n| n.parse::<usize>().ok())
+        })
+    };
+    let all = count(&s).expect("the menu shows how many nodes match");
+    assert!(!s.app.core.beginner_palette, "off in Standard mode");
+    for (on, want) in [(true, "fewer"), (false, "all")] {
+        let check = s
+            .texts()
+            .into_iter()
+            .find(|(t, ..)| t == "Beginner palette (★)")
+            .map(|(_, r, _)| r.center())
+            .expect("the menu is open with its Beginner palette check");
+        s.click(check);
+        s.frames(2);
+        assert_eq!(s.app.core.beginner_palette, on, "the click ticked it {on}");
+        let n = count(&s).expect("the menu is still open");
+        if on {
+            assert!(n < all, "{n} starred of {all}: {want}");
+        } else {
+            assert_eq!(n, all, "unticked shows {want} again");
+        }
+        assert_eq!(s.app.core.search, "rain", "the search is kept");
+    }
+    // Escape and a click outside the menu still close it.
+    let open_at = egui::pos2(canvas.left() + 120.0, canvas.top() + 60.0);
+    s.key(egui::Key::Escape, egui::Modifiers::NONE);
+    s.frames(2);
+    assert!(count(&s).is_none(), "Escape closed the menu");
+    s.click_with(open_at, egui::PointerButton::Secondary);
+    s.frames(2);
+    assert!(count(&s).is_some(), "the menu opened again");
+    s.click(egui::pos2(canvas.right() - 60.0, canvas.bottom() - 60.0));
+    s.frames(2);
+    assert!(count(&s).is_none(), "a click outside closed the menu");
+}

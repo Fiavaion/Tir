@@ -1329,11 +1329,15 @@ where
                 });
             }
         } else if viewer.has_graph_menu(interact_pos, snarl) {
-            snarl_resp.context_menu(|ui| {
-                let menu_pos = from_global * ui.cursor().min;
+            // Tír patch: the graph menu closes on a click outside it, not on any click, so a
+            // checkbox or search field inside it can be used; its entries close it themselves.
+            egui::Popup::context_menu(&snarl_resp)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    let menu_pos = from_global * ui.cursor().min;
 
-                viewer.show_graph_menu(menu_pos, ui, snarl);
-            });
+                    viewer.show_graph_menu(menu_pos, ui, snarl);
+                });
         }
     }
 
