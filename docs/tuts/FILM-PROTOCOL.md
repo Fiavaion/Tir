@@ -71,10 +71,17 @@ them by the scale.
 | `{"key": {"key": "Escape", "pressed": true, "modifiers"}}` | `key`: egui's `Key` variant name (`Escape`, `Enter`, `ArrowUp`, `Num0`, `F5`, `A`, `Plus`). A key press of `C` or `X` with `command` also copies or cuts, as from the keyboard. A key step sends key events only, never `text`. |
 | `{"text": {"text": "rain"}}` | Typed text. |
 | `{"paste": {"text": ".."}}` | Pasted text (there is no clipboard: a `V` key with `command` pastes nothing). |
+| `{"modifiers": {"alt", "ctrl", "shift", "mac_cmd", "command"}}` | Only the keys held change, as when Shift goes down before a click. Send it a frame or more before a press or drag that holds a modifier, and again (all false) after letting go. |
 
 `modifiers` is `{"alt", "ctrl", "shift", "mac_cmd", "command"}`, booleans (a key left out is not
-held); Ctrl sets both `ctrl` and `command`. Only `pointer_button`, `wheel` and `key` carry it.
-The hook keeps the last modifiers it saw for the frames between (an Alt-held drag).
+held); Ctrl sets both `ctrl` and `command`. `pointer_button`, `wheel` and `key` carry it, and
+the `modifiers` event sets it on its own. The hook keeps the last modifiers it saw for the
+frames between (an Alt-held drag).
+
+egui checks a press against the widgets of the frame before, so a widget that only exists while
+a modifier is held needs it held a frame early. The canvas's box selection is one: Shift must
+already be held, by a `modifiers` event, on the frame before the press, or the drag selects
+nothing.
 
 ## Errors
 

@@ -659,6 +659,14 @@ fn event(e: &Value, ppp: f32, mods: &mut Modifiers, out: &mut Vec<Event>) -> Res
         }
         "text" => out.push(Event::Text(text("text")?)),
         "paste" => out.push(Event::Paste(text("text")?)),
+        // Only the keys held change, as when Shift goes down frames before a click (T-014).
+        "modifiers" => {
+            let m = modifiers(b)?;
+            if m != *mods {
+                out.push(Event::ModifiersChanged(m));
+                *mods = m;
+            }
+        }
         _ => return Err(format!("unknown event \"{name}\"")),
     }
     Ok(())
@@ -1120,6 +1128,58 @@ mod tests {
             .map(|n| n["flags"]["bypass"].clone());
         assert_eq!(after, Some(json!(!bypassed)), "the click toggled Bypass");
         assert!(viewport.width() > 0.0);
+    }
+
+    #[test]
+    fn shift_held_on_its_own_before_a_drag_box_selects_the_nodes_inside() {
+        let _one = crate::test_support::one_app_at_a_time();
+        let Some(mut f) = take(30) else {
+            eprintln!("no wgpu adapter: skipping");
+            return;
+        };
+        let app = &mut f.shots.app;
+        app.picker.open = false;
+        app.show_graph = true;
+        app.core.set_mode(crate::Mode::Advanced);
+        app.core.load_project(tir_project::Project::new("Box"));
+        let a = app.core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        let b = app.core.add_node("fractal_noise", [300.0, 0.0]).unwrap();
+        app.core.mark_saved();
+        let v = cooked(&mut f);
+        let canvas = rect_of(&v["state"]["canvas"]["rect"]);
+        let nodes = v["state"]["canvas"]["nodes"].as_array().expect("nodes");
+        assert_eq!(nodes.len(), 2);
+        let around = nodes
+            .iter()
+            .map(|n| rect_of(&n["rect"]))
+            .reduce(|x, y| x.union(y))
+            .unwrap()
+            .expand(30.0);
+        assert!(canvas.contains_rect(around), "{around:?} inside {canvas:?}");
+        let (from, to) = (around.min, around.max);
+        let shift = |on: bool| json!({"shift": on});
+        let at = |p: Pos2| json!({"x": p.x, "y": p.y});
+        let button = |p: Pos2, pressed: bool, m: Value| json!({"pointer_button": {"x": p.x, "y": p.y, "button": "Primary", "pressed": pressed, "modifiers": m}});
+        // Shift goes down a frame before the press, as from the keyboard.
+        frame(
+            &mut f,
+            json!([{"modifiers": shift(true)}, {"pointer_moved": at(from)}]),
+        );
+        frame(&mut f, json!([button(from, true, shift(true))]));
+        for i in 1..=8 {
+            let p = from.lerp(to, i as f32 / 8.0);
+            frame(&mut f, json!([{"pointer_moved": at(p)}]));
+        }
+        frame(&mut f, json!([button(to, false, shift(true))]));
+        frame(&mut f, json!([{"modifiers": shift(false)}]));
+        frame(&mut f, json!([]));
+        let mut picked = f.shots.app.canvas.selection.clone();
+        picked.sort();
+        assert_eq!(picked, vec![a, b], "both nodes are selected");
+        // The event is checked like the others.
+        let bad =
+            f.handle(&json!({"frame": {"events": [{"modifiers": {"shift": 1}}]}}).to_string());
+        assert!(reply(bad).0["error"].is_string());
     }
 
     #[test]
