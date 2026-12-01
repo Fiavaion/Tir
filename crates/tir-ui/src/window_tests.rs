@@ -395,3 +395,50 @@ fn a_node_from_the_canvas_menu_lands_where_the_canvas_was_right_clicked() {
         "the pasted node is at {at:?} on screen, not at the right-click {click:?}"
     );
 }
+
+#[test]
+fn a_click_on_a_nodes_flag_over_a_wire_behind_it_reaches_the_flag() {
+    let _one = crate::test_support::one_app_at_a_time();
+    // Caldera at 2560x1440, scale 1.5: a wire into Landscape Erosion runs behind its View flag,
+    // and egui-snarl's hovered-wire widget took the flag's clicks (T-016).
+    let Some(mut s) = Shots::headless(vec2(2560.0 / 1.5, 1440.0 / 1.5)) else {
+        return;
+    };
+    s.app.picker.open = false;
+    s.app.core.set_mode(crate::Mode::Standard);
+    s.open(crate::project_io::Replace::Scene("caldera".into()));
+    s.app.show_graph = true;
+    s.frames(6);
+    let g = s.app.core.graph();
+    let id = *g
+        .nodes
+        .iter()
+        .find(|(_, n)| n.type_id == "landscape_erosion")
+        .map(|(id, _)| id)
+        .expect("Caldera has Landscape Erosion");
+    let wires = g.wires.len();
+    let texts = s.texts();
+    let title = texts
+        .iter()
+        .find(|(t, ..)| t == "Landscape Erosion")
+        .map(|(_, r, _)| *r)
+        .expect("its title is drawn");
+    // Its View flag: the eye on the title's row, nearest to its left.
+    let eye = texts
+        .iter()
+        .filter(|(t, r, _)| {
+            t == "👁" && (r.center().y - title.center().y).abs() < 4.0 && r.max.x <= title.min.x
+        })
+        .map(|(_, r, _)| r.center())
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .expect("its View flag is drawn");
+    // A right-click there is not a right-click on the wire: nothing is disconnected.
+    s.click_with(eye, egui::PointerButton::Secondary);
+    s.frames(2);
+    assert_eq!(s.app.core.graph().wires.len(), wires, "no wire was cut");
+    for want in [Some(id), None] {
+        s.click(eye);
+        s.frames(2);
+        assert_eq!(s.app.core.solo, want, "the click on the View flag set it");
+    }
+}

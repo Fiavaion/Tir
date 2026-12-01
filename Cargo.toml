@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The patched egui-snarl (vendor/egui-snarl/TIR-PATCH.md) is a dependency, not a member.
+exclude = ["vendor/egui-snarl"]
 
 [workspace.package]
 version = "0.1.0"
@@ -51,3 +53,7 @@ opt-level = 1
 opt-level = 3
 [profile.release]
 debug = 1
+
+# egui-snarl 0.12.0 with one fix: wires behind a node do not take its clicks (T-016).
+[patch.crates-io]
+egui-snarl = { path = "vendor/egui-snarl" }

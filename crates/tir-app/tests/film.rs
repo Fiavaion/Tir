@@ -258,6 +258,17 @@ fn a_take_drags_a_slider_toggles_a_flag_aims_the_camera_and_quits() {
         json!(!bypassed),
         "the Bypass flag toggled"
     );
+    // Its View flag (the eye) shows it on one click and stops on the next (T-016).
+    for want in [true, false] {
+        let eye = centre(rect(&erosion(&v)["parts"]["view"]));
+        t.click(eye);
+        let v = t.idle();
+        assert_eq!(
+            erosion(&v)["flags"]["view"],
+            json!(want),
+            "a click on the View flag set it {want}"
+        );
+    }
 
     // The middle of the map is drawn inside the viewport.
     let v = t.settle(240);

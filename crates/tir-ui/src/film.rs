@@ -1131,6 +1131,56 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_a_nodes_view_flag_shows_it_and_a_second_click_stops() {
+        // As FiavaionTuts' take (T-016): Standard mode, a copy of Caldera, 2560×1440 at 1.5.
+        let _one = crate::test_support::one_app_at_a_time();
+        let Some(mut f) = Film::start(|| Shots::scaled(vec2(2560.0, 1440.0), 1.5, None), 30, false)
+        else {
+            eprintln!("no wgpu adapter: skipping");
+            return;
+        };
+        f.shots.app.core.set_mode(crate::Mode::Standard);
+        f.shots.app.picker.open = false;
+        f.shots
+            .open(crate::project_io::Replace::Scene("caldera".into()));
+        f.shots.app.show_graph = true;
+        let v = cooked(&mut f);
+        let node = v["state"]["canvas"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|n| n["type"] == "landscape_erosion")
+            .cloned()
+            .expect("Caldera's Landscape Erosion on the canvas");
+        let id = node["id"].clone();
+        let c = rect_of(&node["parts"]["view"]).center();
+        let flag = |f: &mut Film| {
+            let v = frame(f, json!([]));
+            v["state"]["canvas"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["id"] == id)
+                .map(|n| n["flags"]["view"].clone())
+        };
+        assert_eq!(flag(&mut f), Some(json!(false)));
+        let press = |p: bool| json!([{"pointer_button": {"x": c.x, "y": c.y, "button": "Primary", "pressed": p}}]);
+        for want in [true, false] {
+            // Glide in from below-left over 12 frames and dwell 2, as the take does.
+            for i in 1..=12 {
+                let t = i as f32 / 12.0;
+                let (x, y) = (c.x - 330.0 * (1.0 - t), c.y - 280.0 * (1.0 - t));
+                frame(&mut f, json!([{"pointer_moved": {"x": x, "y": y}}]));
+            }
+            frame(&mut f, json!([]));
+            frame(&mut f, json!([]));
+            frame(&mut f, press(true));
+            frame(&mut f, press(false));
+            assert_eq!(flag(&mut f), Some(json!(want)), "the click set View {want}");
+        }
+    }
+
+    #[test]
     fn shift_held_on_its_own_before_a_drag_box_selects_the_nodes_inside() {
         let _one = crate::test_support::one_app_at_a_time();
         let Some(mut f) = take(30) else {
