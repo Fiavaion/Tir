@@ -1183,6 +1183,76 @@ mod tests {
     }
 
     #[test]
+    fn right_clicking_a_groups_name_opens_the_group_menu() {
+        let _one = crate::test_support::one_app_at_a_time();
+        let Some(mut f) = take(30) else {
+            eprintln!("no wgpu adapter: skipping");
+            return;
+        };
+        let app = &mut f.shots.app;
+        app.picker.open = false;
+        app.show_graph = true;
+        app.core.set_mode(crate::Mode::Advanced);
+        app.core.load_project(tir_project::Project::new("Masked"));
+        // Noise wired into an Erosion grouped on its own (the land enters at its input), masked.
+        let core = &mut app.core;
+        let n = core.add_node("fractal_noise", [0.0, 0.0]).unwrap();
+        let e = core.add_node("erosion", [260.0, 0.0]).unwrap();
+        let pin = |node, pin| tir_core::PinRef { node, pin };
+        let wire = tir_core::Wire {
+            from: pin(n, 0),
+            to: pin(e, 0),
+        };
+        core.apply(tir_core::Action::Connect { wire });
+        let group = tir_core::groups::group_nodes(core.graph(), &core.registry, "Banks", &[e])
+            .expect("the node groups");
+        core.apply(group);
+        let gid = *core.graph().groups.keys().next().expect("a group");
+        let mask = tir_core::groups::mask_group(core.graph(), &core.registry, gid, None)
+            .expect("the group masks");
+        core.apply(mask);
+        core.mark_saved();
+        let v = cooked(&mut f);
+        let groups = v["state"]["canvas"]["groups"].as_array().expect("groups");
+        let title = groups
+            .iter()
+            .find(|g| g["name"] == "Banks")
+            .map(|g| rect_of(&g["title"]))
+            .unwrap_or_else(|| panic!("the group's title bar: {groups:?}"));
+        // The group's name as drawn in its title bar, in pixels: where a person right-clicks.
+        let ppp = f.shots.ppp;
+        let name = f
+            .shots
+            .texts()
+            .into_iter()
+            .map(|(t, r, _)| (t, egui::Rect::from_min_max(r.min * ppp, r.max * ppp)))
+            .find(|(t, r)| t == "Banks" && title.contains(r.center()))
+            .map(|(_, r)| r.center())
+            .expect("the name is drawn in the title bar");
+        let press = |p: bool| json!([{"pointer_button": {"x": name.x, "y": name.y, "button": "Secondary", "pressed": p}}]);
+        frame(
+            &mut f,
+            json!([{"pointer_moved": {"x": name.x, "y": name.y}}]),
+        );
+        frame(&mut f, press(true));
+        frame(&mut f, press(false));
+        frame(&mut f, json!([]));
+        let texts: Vec<String> = f.shots.texts().into_iter().map(|(t, ..)| t).collect();
+        assert!(
+            texts.iter().any(|t| t == "Open group"),
+            "the group menu opened"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Remove mask"),
+            "a masked group's menu"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "Paste node"),
+            "not the empty canvas's menu"
+        );
+    }
+
+    #[test]
     fn a_ground_point_projects_into_the_view_and_unprojects_back() {
         let _one = crate::test_support::one_app_at_a_time();
         let Some(mut f) = take(30) else {

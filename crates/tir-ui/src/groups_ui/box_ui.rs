@@ -173,6 +173,8 @@ pub(crate) fn group_header(
             if r.double_clicked() {
                 cv.enter(core.graph(), Some(id));
             }
+            // The name takes the right-click too, so it opens the group's menu itself.
+            r.context_menu(|ui| group_menu(core, cv, id, read_only, ui));
         }
     }
     if grp.hidden {

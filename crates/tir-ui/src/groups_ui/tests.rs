@@ -356,6 +356,40 @@ fn double_clicking_a_groups_name_opens_it_in_every_mode() {
 }
 
 #[test]
+fn right_clicking_a_groups_name_opens_its_menu() {
+    let (g, _, gid) = chain_graph();
+    let mut core = core_with(g, Mode::Advanced);
+    let mut cv = CanvasView::default();
+    let ctx = egui::Context::default();
+    let mut add = |ui: &mut Ui| group_header(&mut core, &mut cv, gid, false, false, ui);
+    let texts = frame(&ctx, 1.0, vec![], &mut add);
+    let at = texts
+        .iter()
+        .find(|(t, _)| t == "Banks")
+        .map(|(_, r)| r.center())
+        .expect("the name is drawn");
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    let mut t = 1.0;
+    let mut texts = vec![];
+    for events in [
+        vec![egui::Event::PointerMoved(at)],
+        vec![press(true)],
+        vec![press(false)],
+        vec![],
+    ] {
+        t += 0.05;
+        texts = frame(&ctx, t, events, &mut add);
+    }
+    assert!(texts.iter().any(|(t, _)| t == "Open group"), "{texts:?}");
+    assert!(texts.iter().any(|(t, _)| t == "Rename"));
+}
+
+#[test]
 fn rename_is_in_the_groups_right_click_menu() {
     let (g, _, gid) = chain_graph();
     let mut core = core_with(g, Mode::Advanced);
