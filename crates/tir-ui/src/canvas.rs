@@ -951,6 +951,9 @@ impl SnarlViewer<Item> for Viewer<'_> {
     }
 
     fn show_graph_menu(&mut self, pos: egui::Pos2, ui: &mut Ui, _snarl: &mut Snarl<Item>) {
+        // egui-snarl hands over the menu's top-left corner, which is above the right-click when
+        // the menu opens upward: place things where the canvas was right-clicked instead.
+        let pos = self.right_clicked_at(ui).unwrap_or(pos);
         let group_tools = self.core.mode.advanced();
         match menus::canvas_menu(ui, self.core, self.clip, pos, group_tools) {
             Some(CanvasPick::Add(type_id)) => {
@@ -1118,6 +1121,16 @@ impl SnarlViewer<Item> for Viewer<'_> {
             );
         }
         self.cv.shown_at = Some((self.canvas_rect, to_global.translation, to_global.scaling));
+    }
+}
+
+impl Viewer<'_> {
+    /// Where the canvas was right-clicked to open the menu drawn in `ui`, in canvas points:
+    /// egui keeps the pointer's position from the click under the menu's id.
+    fn right_clicked_at(&self, ui: &Ui) -> Option<egui::Pos2> {
+        let at = egui::Popup::position_of_id(ui.ctx(), ui.layer_id().id)?;
+        let (_, offset, scale) = self.cv.shown_at?;
+        Some(egui::emath::TSTransform::new(offset, scale).inverse() * at)
     }
 }
 

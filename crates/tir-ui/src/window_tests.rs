@@ -323,3 +323,75 @@ fn auto_arrange_leaves_room_for_the_wires_between_columns() {
         );
     }
 }
+
+#[test]
+fn a_node_from_the_canvas_menu_lands_where_the_canvas_was_right_clicked() {
+    let _one = crate::test_support::one_app_at_a_time();
+    // 2560x1440 at scale 1.5, the 3D view on top and the canvas below (T-013).
+    let Some(mut s) = Shots::headless(vec2(2560.0 / 1.5, 1440.0 / 1.5)) else {
+        return;
+    };
+    s.app.picker.open = false;
+    s.app.core.set_mode(crate::Mode::Standard);
+    s.app
+        .core
+        .load_project(tir_project::Project::new("Untitled"));
+    s.app.show_graph = true;
+    s.app.core.mark_saved();
+    s.frames(6);
+    let Some((canvas, ..)) = s.app.canvas.shown_at else {
+        panic!("no canvas drawn");
+    };
+    let in_canvas = |s: &Shots, p: egui::Pos2| {
+        let (_, offset, scale) = s.app.canvas.shown_at.unwrap();
+        (p.to_vec2() * scale + offset).to_pos2()
+    };
+    // Low on the canvas, so the menu has no room below and opens upward.
+    let click = egui::pos2(canvas.left() + 120.0, canvas.bottom() - 40.0);
+    s.click_with(click, egui::PointerButton::Secondary);
+    s.type_text("erosion");
+    s.frames(3);
+    let item = s
+        .texts()
+        .into_iter()
+        .find(|(t, ..)| t == "Erosion")
+        .map(|(_, r, _)| r)
+        .expect("the menu lists Erosion");
+    assert!(item.center().y < click.y, "the menu opened upward");
+    s.click(item.center());
+    let added: Vec<_> = s.app.core.graph().nodes.values().collect();
+    assert_eq!(added.len(), 1, "Erosion was added");
+    let at = in_canvas(&s, added[0].pos.into());
+    assert!(
+        at.distance(click) < 3.0,
+        "the node is at {at:?} on screen, not at the right-click {click:?}"
+    );
+
+    // Paste node from the same menu lands there too.
+    let first = *s.app.core.graph().nodes.keys().next().unwrap();
+    crate::actions::run(&mut s.app, crate::actions::Command::CopyNodes(vec![first]));
+    let click = egui::pos2(canvas.left() + 420.0, canvas.bottom() - 30.0);
+    s.click_with(click, egui::PointerButton::Secondary);
+    let item = s
+        .texts()
+        .into_iter()
+        .find(|(t, ..)| t == "Paste node")
+        .map(|(_, r, _)| r)
+        .expect("the menu offers Paste node");
+    assert!(item.center().y < click.y, "the menu opened upward");
+    s.click(item.center());
+    let pasted = s
+        .app
+        .core
+        .graph()
+        .nodes
+        .iter()
+        .find(|(id, _)| **id != first)
+        .map(|(_, n)| n.pos)
+        .expect("the node was pasted");
+    let at = in_canvas(&s, pasted.into());
+    assert!(
+        at.distance(click) < 3.0,
+        "the pasted node is at {at:?} on screen, not at the right-click {click:?}"
+    );
+}
