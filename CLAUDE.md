@@ -3,7 +3,7 @@
 Open-source node-based terrain generator in Rust. Apple Silicon Macs and Windows PCs. See `PRD.md`, `RESEARCH.md`, and `docs/build/PLAN.md` (the one-shot build plan with amendments A1–A4 that override the PRD for the current build).
 
 ## Build and test
-Development is on both macOS (Apple Silicon) and Windows (x86_64, NVIDIA). `main` is the shared branch on GitHub (`Fiavaion/Tir`, private): pull before starting and push when done. Windows setup, status and backlog: `docs/build/WINDOWS.md`.
+Development is on both macOS (Apple Silicon) and Windows (x86_64, NVIDIA). `main` is the shared branch on GitHub (`Fiavaion/Tir`, public since 3 Dec 2026): pull before starting and push when done. Windows setup, status and backlog: `docs/build/WINDOWS.md`.
 
 **Both**
 - `rust-toolchain.toml` pins stable plus rustfmt and clippy. Run the CI script before committing; it ends with `ci: N passed, F failed, I ignored`. Read totals from that line, never by summing a merged `2>&1` log.

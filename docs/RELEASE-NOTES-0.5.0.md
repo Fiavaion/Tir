@@ -1,10 +1,10 @@
-# Tír 0.1.0 release notes
+# Tír 0.5.0 beta release notes
 
 Tír is an open-source, node-based terrain generator. You shape a landscape with sliders, or open the graph of nodes behind it to see and change how it is made. The result can be sent to an Unreal Engine 5.8 Landscape. Everything runs on your computer: no accounts, no telemetry, no internet needed.
 
-This is the first release. It is meant for students and teachers, and for professionals who want to try it on real work.
+This is the first public release, a **beta**. It is meant for students and teachers, and for professionals who want to try it on real work. Expect rough edges: the known limits are listed at the end. Please report problems on the project's GitHub page (Issues).
 
-## What is in 0.1.0
+## What is in 0.5.0
 
 **Start from something finished**
 - **28 Scenes**: finished landscapes to explore and change, such as mountains, volcanic islands, craters, deserts, coasts and rivers. See the [Scene gallery](guide/scenes.md).
@@ -52,7 +52,7 @@ This is the first release. It is meant for students and teachers, and for profes
 ## System needs
 
 - **Windows 10 or 11, 64-bit (x64)**, with a graphics card that supports DirectX 12 or Vulkan. Installer `.msi` or portable `.zip`.
-- **Apple Silicon Mac**, as a signed and notarised `.dmg`.
+- **Apple Silicon Mac**, as a signed and notarised `.dmg` (added to the release once it is built on the Mac).
 - **Unreal Engine 5.8** for Send to Unreal. Not needed for anything else.
 - Memory: a full-size build of 4033 or 8129 points uses a lot. Use a smaller size on computers with 16 GB.
 - Optional: the Ollama app and a model for the local assistant.
