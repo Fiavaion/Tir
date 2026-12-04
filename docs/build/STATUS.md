@@ -1,5 +1,7 @@
 # Tír status
 
+**4 Dec 2026: moving to the Mac for the 0.5.0 Mac build.** 0.5.0 beta was released on 3 Dec from `2055fec` (tag `v0.5.0`) as a full GitHub release with the Windows MSI, the zip and an unversioned `Tir-x64.msi`. The Mac job: run the gate with `TIR_REQUIRE_GPU=1`, then sign, notarise and staple `Tir-0.5.0-arm64.dmg`. Upload it together with an unversioned `Tir-arm64.dmg` to the v0.5.0 release, and add both to the release text with their checksums. The owner carries a transfer zip by hand. It holds the repo, the Claude memory and the start file `000startMacBuild.md`, which are not in the repo because it is public. `.env` travels separately.
+
 **Last updated:** 27 Nov 2026 (work desktop). **Release 0.1.0 is being made ready** on the owner's word ("move on … I want this to be release ready ASAP"): plan [RELEASE-PLAN.md](RELEASE-PLAN.md). Phases D and E are done and committed (the 20 Nov walkthrough list is finished); E's design choices are open to the owner's review. The Unreal kit was committed in `1e3c1b1` and still waits for the owner's hands-on try in TirViewer.
 
 ## Where things stand
