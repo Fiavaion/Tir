@@ -52,7 +52,7 @@ This is the first public release, a **beta**. It is meant for students and teach
 ## System needs
 
 - **Windows 10 or 11, 64-bit (x64)**, with a graphics card that supports DirectX 12 or Vulkan. Installer `.msi` or portable `.zip`.
-- **Apple Silicon Mac**, as a signed and notarised `.dmg` (added to the release once it is built on the Mac).
+- **Apple Silicon Mac**, as a signed and notarised `.dmg`.
 - **Unreal Engine 5.8** for Send to Unreal. Not needed for anything else.
 - Memory: a full-size build of 4033 or 8129 points uses a lot. Use a smaller size on computers with 16 GB.
 - Optional: the Ollama app and a model for the local assistant.

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tír 0.5.0 Mac build: gate question</title>
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--ink:#1d1f1c;--muted:#5d625a;--line:#dcd9d0;--accent:#2f6b4f;--accent-ink:#fff;--rec:#b3261e;--chip:#e8efe9}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151714;--card:#1f221e;--ink:#e9ebe6;--muted:#9da396;--line:#353a33;--accent:#6fbf93;--accent-ink:#0f1a13;--rec:#ff6b5e;--chip:#26332b}}
+:root[data-theme="dark"]{--bg:#151714;--card:#1f221e;--ink:#e9ebe6;--muted:#9da396;--line:#353a33;--accent:#6fbf93;--accent-ink:#0f1a13;--rec:#ff6b5e;--chip:#26332b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 16px 120px}
+h1{font-size:1.6rem;margin:0 0 4px}
+.lede{color:var(--muted);margin:0 0 24px}
+h2{font-size:.85rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:32px 0 10px}
+fieldset{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:16px;margin:0 0 14px}
+legend{font-weight:600;padding:0 4px}
+.ctx{color:var(--muted);font-size:.92rem;margin:2px 0 10px}
+label.opt{display:flex;gap:10px;align-items:flex-start;padding:6px 4px;border-radius:6px;cursor:pointer}
+label.opt:hover{background:var(--chip)}
+label.opt input{margin-top:4px}
+.rec{font-size:.75rem;background:var(--chip);color:var(--accent);border-radius:4px;padding:1px 6px;margin-left:6px;font-weight:600}
+.notes{display:flex;gap:8px;margin-top:10px;align-items:flex-start}
+textarea{flex:1;width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-height:64px;resize:vertical}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:8px 12px}
+button.mic{flex:none;width:44px;height:44px;padding:0;font-size:1.1rem}
+button.mic.on{background:var(--rec);border-color:var(--rec);color:#fff}
+button.mic:disabled{opacity:.4;cursor:not-allowed}
+.bar{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:12px 16px}
+.bar div{max-width:760px;margin:0 auto;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+#status{color:var(--muted);font-size:.9rem;margin-left:auto}
+</style>
+</head>
+<body>
+<main>
+<h1>Mac build: one test fails on the Mac</h1>
+<p class="lede">The Metal gate at <code>v0.5.0</code> (<code>2055fec</code>) gave <b>1447 passed, 1 failed, 24 ignored (51 test runs)</b>, with no GPU skips. The PC gave 1448 / 0 / 23 at the same commit; the extra ignored test is the Mac-only preset-to-Trash test. Recommended answers are marked. <b>If you skip a question, I go with the recommended answer.</b> The 🎤 buttons type what you say. When you are done, press <b>Export</b> (or <b>Copy as text</b>) and tell me in the chat.</p>
+
+<h2>What failed and why</h2>
+<p class="ctx"><code>tir-nodes</code> <code>colour::tests::surface_colour_saved_by_each_older_tir_paints_as_before</code>. It hashes the raw bits of the colours Surface Colour paints on a test terrain and compares that with <code>OLD_PAINT_HASH</code>, a number recorded on the Windows PC. The terrain is made with <code>sin</code> and <code>cos</code>, and macOS's maths library rounds a few of them differently from Windows', so the Mac's hash is different: <code>0x3928fc6139d1f00f</code>, where the PC's is <code>0x99562747d64140d6</code>.</p>
+<p class="ctx">What the test protects still holds on the Mac. In a throwaway copy, I checked it against the Mac's own hash. A Surface Colour saved before 14 Nov and one saved on 14 Nov with the sun in the north paint exactly the same, one with the sun in the south paints the other side, and migrating twice changes nothing. The app's code is not at fault; the pinned number is. The DMG would be built from the same unchanged commit either way.</p>
+
+<h2>Decisions</h2>
+<fieldset data-q="ship"><legend>1. Build and upload the Mac DMG from v0.5.0 as it is?</legend>
+<label class="opt"><input type="radio" name="ship" value="ship"> <span>Yes: package, notarise and upload <code>Tir-0.5.0-arm64.dmg</code> and <code>Tir-arm64.dmg</code> to the 0.5.0 release now, and record this failure as a known Mac-only test problem<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="ship" value="hold"> <span>No: fix the test first and release a 0.5.1 with both the Windows and Mac downloads</span></label>
+<div class="notes"><textarea name="ship_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<fieldset data-q="fix"><legend>2. How the test should be fixed on main</legend>
+<p class="ctx">This is a commit to <code>main</code>, made and pushed only if you say so here.</p>
+<label class="opt"><input type="radio" name="fix" value="per_platform"> <span>Pin one hash per platform (Windows and macOS) so the byte-for-byte check still guards old saves on both machines<span class="rec">Recommended</span></span></label>
+<label class="opt"><input type="radio" name="fix" value="relative"> <span>Drop the pinned number: check only that old and migrated saves paint the same as each other on the machine running the test</span></label>
+<label class="opt"><input type="radio" name="fix" value="later"> <span>Leave it for now; fix it on the PC later</span></label>
+<div class="notes"><textarea name="fix_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+
+<fieldset data-q="anything_else"><legend>3. Anything else?</legend><div class="notes"><textarea name="anything_else_notes" placeholder="Notes"></textarea><button type="button" class="mic" aria-label="Dictate">🎤</button></div></fieldset>
+</main>
+<div class="bar"><div>
+<button type="button" class="primary" id="export">Export</button>
+<button type="button" id="copy">Copy as text</button>
+<span id="status"></span>
+</div></div>
+<script>
+const KEY = 'tir-mac-gate-2026-12-04';
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const status = document.getElementById('status');
+let active = null;
+
+document.querySelectorAll('button.mic').forEach(btn => {
+  const field = btn.previousElementSibling;
+  if (!SR) { btn.disabled = true; btn.title = 'Dictation is not available in this browser. Try Chrome, or press Fn twice for macOS dictation.'; return; }
+  btn.addEventListener('click', () => {
+    if (active && active.btn === btn) { active.rec.stop(); return; }
+    if (active) active.rec.stop();
+    const rec = new SR();
+    rec.lang = 'en-GB'; rec.continuous = true; rec.interimResults = true;
+    const base = field.value ? field.value.replace(/\s*$/, ' ') : '';
+    let finalText = '';
+    rec.onresult = e => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) finalText += t; else interim += t;
+      }
+      field.value = base + finalText + interim;
+    };
+    rec.onerror = e => { status.textContent = 'Dictation: ' + e.error; };
+    rec.onend = () => { btn.classList.remove('on'); btn.setAttribute('aria-pressed','false'); field.value = base + finalText; if (active && active.rec === rec) active = null; save(); };
+    rec.start();
+    active = { rec, btn };
+    btn.classList.add('on'); btn.setAttribute('aria-pressed','true');
+    status.textContent = 'Listening… press the mic again to stop';
+  });
+});
+
+function collect() {
+  const out = { exported: new Date().toISOString(), answers: {} };
+  document.querySelectorAll('fieldset[data-q]').forEach(fs => {
+    const q = fs.dataset.q;
+    const picked = [...fs.querySelectorAll('input:checked')];
+    const notes = fs.querySelector('textarea');
+    const text = i => i.nextElementSibling.textContent.replace('Recommended','').trim();
+    const many = fs.querySelector('input[type=checkbox]') !== null;
+    out.answers[q] = {
+      question: fs.querySelector('legend').textContent.trim(),
+      choice: picked.length ? (many ? picked.map(i => i.value) : picked[0].value) : null,
+      choice_text: picked.length ? picked.map(text).join('; ') : null,
+      notes: notes && notes.value.trim() ? notes.value.trim() : null
+    };
+  });
+  return out;
+}
+function asText(d) {
+  return Object.values(d.answers).filter(a => a.choice || a.notes)
+    .map(a => `${a.question}\n  → ${a.choice_text || '(no choice)'}${a.notes ? '\n  Notes: ' + a.notes : ''}`).join('\n\n');
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(collect())); } catch (e) {} }
+function restore() {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY) || 'null'); if (!d) return;
+    for (const [q, a] of Object.entries(d.answers)) {
+      for (const c of [].concat(a.choice || [])) { const r = document.querySelector(`input[name="${q}"][value="${c}"]`); if (r) r.checked = true; }
+      const n = document.querySelector(`[name="${q}_notes"]`); if (n && a.notes) n.value = a.notes;
+    }
+  } catch (e) {}
+}
+document.addEventListener('input', save); document.addEventListener('change', save);
+restore();
+
+document.getElementById('export').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify(collect(), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = KEY + '.json'; a.click();
+  URL.revokeObjectURL(a.href);
+  status.textContent = 'Saved ' + KEY + '.json to Downloads';
+});
+document.getElementById('copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(asText(collect())); status.textContent = 'Copied. Paste it into the chat.'; }
+  catch (e) { status.textContent = 'Copy failed. Use Export instead.'; }
+});
+</script>
+</body>
+</html>
