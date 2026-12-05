@@ -3,6 +3,11 @@
 #   scripts/package-mac.sh            build + sign + DMG (unnotarised)
 #   TIR_NOTARY_PROFILE=tir-notary scripts/package-mac.sh   also notarise + staple
 # Override the signing identity with TIR_SIGN_IDENTITY.
+# The DMG holds Tír.app and the TirBridge Unreal plugin folder (dist/TirBridge), prebuilt for Mac with RunUAT
+# BuildPlugin (UE 5.8 at /Users/Shared/Epic Games/UE_5.8, or TIR_UE_ROOT) and its dylib signed like the app, so
+# Gatekeeper accepts it after a student copies it into a project. Without Unreal, or with TIR_SOURCE_PLUGIN=1, the
+# plugin ships as source (Unreal then compiles it when a C++ project opens with it). Unreal's build tools keep their
+# own logs in ~/Library/Logs/Unreal Engine; everything else stays in dist/.
 set -euo pipefail
 export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 cd "$(dirname "$0")/.."
@@ -57,10 +62,39 @@ codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP/Contents
 codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 
+echo "== Unreal plugin =="
+PLUGIN="dist/TirBridge"
+UE_ROOT="${TIR_UE_ROOT:-/Users/Shared/Epic Games/UE_5.8}"
+UAT="$UE_ROOT/Engine/Build/BatchFiles/RunUAT.sh"
+if [ -z "${TIR_SOURCE_PLUGIN:-}" ] && [ -x "$UAT" ]; then
+  BUILT="dist/work/TirBridgePkg"
+  LOG="dist/work/plugin-build.log"
+  mkdir -p dist/work
+  echo "building the TirBridge plugin for Mac (log: $LOG)"
+  if ! "$UAT" BuildPlugin -Plugin="$PWD/unreal/TirBridge/TirBridge.uplugin" -Package="$PWD/$BUILT" \
+      -TargetPlatforms=Mac > "$LOG" 2>&1; then
+    grep -i 'error' "$LOG" | head -20
+    echo "the TirBridge plugin did not build (log: $LOG); TIR_SOURCE_PLUGIN=1 ships it as source instead" >&2
+    exit 1
+  fi
+  DYLIB="Binaries/Mac/libUnrealEditor-TirBridge.dylib"
+  [ -f "$BUILT/$DYLIB" ] || { echo "BuildPlugin made no Mac dylib (log: $LOG)" >&2; exit 1; }
+  # Intermediate is a build leftover, not needed to load the plugin.
+  rsync -a --exclude Intermediate "$BUILT/" "$PLUGIN/"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$PLUGIN/$DYLIB"
+  codesign --verify --strict --verbose=2 "$PLUGIN/$DYLIB"
+  rm -rf dist/work
+  echo "plugin: prebuilt for Mac (Unreal 5.8)"
+else
+  rsync -a --exclude Binaries --exclude Intermediate unreal/TirBridge/ "$PLUGIN/"
+  echo "plugin: SOURCE only (no prebuilt binaries; Unreal 5.8 not found or TIR_SOURCE_PLUGIN given)"
+fi
+
 echo "== dmg =="
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 cp -R "$APP" "$STAGE/"
+cp -R "$PLUGIN" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "Tír" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG" >/dev/null
 codesign --force --timestamp --sign "$IDENTITY" "$DMG"

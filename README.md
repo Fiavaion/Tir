@@ -13,7 +13,7 @@ On Windows 10 or 11 (64-bit) you get one of two files:
 - `Tir-<version>-x64.msi`, the installer. Double-click it: it installs in a few seconds, with no questions. It installs for your user only (in `%LOCALAPPDATA%\Programs\Tir`), needs no administrator rights, adds a **Tír** shortcut to the Start menu and puts the `tir` command on your PATH (open a new terminal to use it). Remove it from **Settings ▸ Apps**. A newer installer replaces an older one.
 - `Tir-<version>-x64.zip`, a portable copy. Unzip it anywhere and run `tir-app.exe`. Nothing is installed.
 
-Both hold the app, the `tir` command-line tool, the licences and the Unreal plugin (the `TirBridge` folder; see [Send to Unreal](docs/guide/getting-started.md#11-send-to-unreal)).
+Both hold the app, the `tir` command-line tool, the licences and the Unreal plugin (the `TirBridge` folder; see [Send to Unreal](docs/guide/getting-started.md#11-send-to-unreal)). The Mac `.dmg` has the same `TirBridge` folder next to Tír.
 
 The installer is not signed unless your college signs it. If Windows SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**. Only do this for a file that came from your teacher or from the project's own download page.
 

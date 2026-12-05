@@ -62,7 +62,7 @@ How to install: [README](../README.md#install).
 ## Known limits
 
 - **Unsigned installer.** Windows SmartScreen may warn about the installer. Choose More info, then Run anyway, unless your college signs it.
-- **Unreal plugin.** Built and tested on Windows. The window and the set-up editing, animated trees (Megaplants) and the Fix for project settings have been tested by script, not yet by a person.
+- **Unreal plugin.** Built and tested on Windows and on Apple Silicon Macs (in the `.dmg`, next to Tír). The window and the set-up editing, animated trees (Megaplants) and the Fix for project settings have been tested by script, not yet by a person.
 - **Trees and rocks in Unreal.** Only Scenes with a Foliage Scatter node send them. The desert, crater, ice and tundra Scenes (eight in all) and most Recipes have none (Start from Shapes has one). The Python line sends no trees or rocks.
 - **3D view.** The 3D mesh stops at 2048 cells, so very large builds look the same as 2048 in the view.
 - **Surfaces in some Scenes.** Cliff walls in a few Scenes (Dolomite Towers, Hoodoo Badlands, Wadi Canyon, Meteor Crater) still look rough or streaky when you zoom in close.

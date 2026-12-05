@@ -1,7 +1,7 @@
 # Tír Bridge: the Unreal editor plugin
 
-`unreal/TirBridge` is a C++ editor plugin for Unreal Engine 5.8 (Win64; the module also lists Mac but is only built
-and tested on Windows so far). It does what `tir_bridge.py` does, without pasting a line into the Python console:
+`unreal/TirBridge` is a C++ editor plugin for Unreal Engine 5.8, built and tested on Win64 and on the Mac (a
+universal arm64 and x86_64 dylib). It does what `tir_bridge.py` does, without pasting a line into the Python console:
 it watches Tír's bridge folder, imports each push onto the landscape, answers pulls, and shows what happened in a
 **Tír** tab. The Python bridge stays as the fallback, one tick away. The wire format is
 [bridge-protocol.md](bridge-protocol.md); the plugin reads manifest version 2 and version 1.
@@ -31,7 +31,18 @@ NetFxSDK install dir". The real fix is the Visual Studio Installer component ".N
 process only) at a stand-in folder in `ue-test/` with an empty `mscoree.h`, which is enough because the plugin
 never compiles or links against it.
 
-`scripts/ue-plugin-test.ps1` builds the plugin, copies the probe project to `ue-test/plugin/TirProbe` with the
+On the Mac (Xcode, UE 5.8 from the Epic launcher):
+
+```bash
+"/Users/Shared/Epic Games/UE_5.8/Engine/Build/BatchFiles/RunUAT.sh" BuildPlugin \
+  -Plugin="<repo>/unreal/TirBridge/TirBridge.uplugin" -Package="<out>/TirBridge" -TargetPlatforms=Mac
+```
+
+The binary is `Binaries/Mac/libUnrealEditor-TirBridge.dylib`. `scripts/package-mac.sh` builds it, signs the dylib
+with the app's Developer ID (Unreal's editor is ad-hoc signed and loads it as it is; the signature and the
+notarised DMG let Gatekeeper accept it after a student copies it out of a download) and puts the folder in the DMG.
+
+`scripts/ue-plugin-test.ps1` (Windows) and its twin `scripts/ue-plugin-test.sh` (Mac) build the plugin, copy the probe project to `ue-test/plugin/TirProbe` with the
 plugin in it, pushes Rolling Hills from `tir` (sandboxed with `TIR_HOME`/`TIR_BRIDGE_DIR`), runs the editor
 headless on the copy and checks the ack, the paint layers, the heights, a pull and the saved level.
 
@@ -89,7 +100,7 @@ the Python bridge freely:
 
 Python is not needed for any of this; `Content/Python/tir_plugin_glue.py` only starts and stops the Python bridge
 for the fallback switch. The existing end-to-end checks of the Python bridge (`run_splines.py`,
-`run_material_e2e.py`) run unchanged against the plugin in `scripts/ue-plugin-test.ps1` (`TIR_VIA_PLUGIN=1`).
+`run_material_e2e.py`) run unchanged against the plugin in `scripts/ue-plugin-test.ps1` and `.sh` (`TIR_VIA_PLUGIN=1`).
 
 Not ported: the Python bridge's render-target fallback for when the texture patch fails (the plugin reports the
 failure in the ack instead), and resolving symbolic links when checking that manifest paths stay inside the bridge

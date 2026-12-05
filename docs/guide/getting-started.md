@@ -166,11 +166,11 @@ Tír talks to Unreal Engine 5.8 through files in `Documents/Tir/Bridge`. 1 m in 
 You can connect in two ways:
 
 - **Python line only.** Nothing to install. You paste one line into Unreal's Python console each session. It sends the terrain, the paint layers and the materials. It does not place trees or rocks.
-- **The TirBridge plugin.** Copy a folder into your project once. Unreal then picks up every push by itself, and you also get a **Tír** tab, trees and rocks from your own assets, and a choice of your own materials. The plugin was built and tested on Windows.
+- **The TirBridge plugin.** Copy a folder into your project once. Unreal then picks up every push by itself, and you also get a **Tír** tab, trees and rocks from your own assets, and a choice of your own materials. The plugin is built and tested on Windows and on Apple Silicon Macs.
 
 ### Install the plugin (once per project)
 
-The Tír download has a folder named `TirBridge`.
+The Tír download has a folder named `TirBridge`. On Windows it is next to the app in the install folder or the `.zip`; on a Mac it is in the `.dmg`, next to Tír.
 
 1. Close Unreal, or at least the project.
 2. Copy the `TirBridge` folder into your project's `Plugins` folder, so that you have `<YourProject>/Plugins/TirBridge/TirBridge.uplugin`. Make the `Plugins` folder if the project has none.

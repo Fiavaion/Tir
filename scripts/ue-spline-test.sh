@@ -22,7 +22,7 @@ SPIKE="$ROOT/docs/spikes/ue-headless"
 ue_require "$UE"
 WORK="${TIR_UE_WORK:-$ROOT/ue-test/splines}"
 RUNS="${1:-1}"
-trap 'safe_rm "$SPIKE/Content"' EXIT
+trap 'safe_rm "$UE_CONTENT"' EXIT
 cargo build --release -p tir-cli >/dev/null
 TIR="$ROOT/target/release/tir"
 # See ue-bridge-test.sh: no crash-reporter window, and close any reporter that names this test project only.
@@ -31,7 +31,7 @@ no_crc() { pkill -f "CrashReportClient.*(TirProbe|SplineProbe)" || true; }
 crashes=0
 failed=0
 for run in $(seq 1 "$RUNS"); do
-  safe_rm "$WORK" "$SPIKE/Content"; mkdir -p "$WORK"
+  safe_rm "$WORK" "$UE_CONTENT"; mkdir -p "$WORK"
   [ $run = 1 ] && safe_rm "$WORK.logs"
   export TIR_BRIDGE_DIR="$WORK" TIR_SPLINES="$WORK" TIR_SAVE_MAP="/Game/TirScratch/SplineReload"
   cp -R "$ROOT/scenes/guided-range.tir" "$WORK/range.tir"
@@ -42,11 +42,11 @@ for run in $(seq 1 "$RUNS"); do
   "$TIR" push "$WORK/range.tir" --res 505 --layer A --fit --no-layers --scale real >/dev/null
   "$TIR" push "$WORK/range.tir" --res 505 --layer B --fit --no-layers --scale 0.5 --road-meshes >/dev/null
   "$TIR" push "$WORK/hills.tir" --res 505 --layer C --fit --no-layers >/dev/null
-  perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_splines.py" \
-    "$NOCRC" -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue.log" 2>&1 || true
+  perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$UE_PROJECT" -ExecutePythonScript="$SPIKE/run_splines.py" \
+    "$NOCRC" -unattended -nopause -nosplash -stdout -FullStdOutLogOutput "${UE_EXTRA[@]}" > "$WORK/ue.log" 2>&1 || true
   no_crc
-  perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$SPIKE/TirProbe.uproject" -ExecutePythonScript="$SPIKE/run_splines_reload.py" \
-    "$NOCRC" -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$WORK/ue-reload.log" 2>&1 || true
+  perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$UE_PROJECT" -ExecutePythonScript="$SPIKE/run_splines_reload.py" \
+    "$NOCRC" -unattended -nopause -nosplash -stdout -FullStdOutLogOutput "${UE_EXTRA[@]}" > "$WORK/ue-reload.log" 2>&1 || true
   no_crc
   grep -E "TIRSPL push|TIRSPR reload|made [0-9]+ Landscape|STEP FAILED|removed [0-9]+ Tir" "$WORK/ue.log" "$WORK/ue-reload.log" \
     | sed 's/^.*LogPython: //' | awk '!seen[$0]++' | cut -c1-600

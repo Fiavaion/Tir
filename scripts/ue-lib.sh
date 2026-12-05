@@ -1,4 +1,11 @@
-# Shared by the ue-*.sh scripts (sourced, zsh or bash). Needs ROOT and SPIKE set first.
+# Shared by the ue-*.sh scripts (sourced by zsh). Needs ROOT and SPIKE set first.
+
+# The project the editor runs: the probe itself, or a copy of it named by TIR_UE_PROJECT (ue-plugin-test.sh runs the
+# spline and material checks on a copy that has the Tir Bridge plugin). UE_CONTENT is that project's Content folder,
+# which the scripts clear. TIR_UE_EXTRA adds editor arguments to every run (e.g. -TirBridgeNoWatch).
+UE_PROJECT="${TIR_UE_PROJECT:-$SPIKE/TirProbe.uproject}"
+UE_CONTENT="${UE_PROJECT:h}/Content"
+UE_EXTRA=(${=TIR_UE_EXTRA})
 
 # UE missing is a SKIP, said in capitals, never "ok": nothing was checked. TIR_UE_REQUIRED=1 makes it a failure.
 ue_require() {

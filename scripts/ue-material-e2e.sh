@@ -23,8 +23,8 @@ SPIKE="$ROOT/docs/spikes/ue-headless"
 ue_require "$UE"
 SCENE="${1:-$ROOT/scenes/river-gorge.tir}"
 OUT="${TIR_E2E_OUT:-$ROOT/ue-test/material-e2e}"
-safe_rm "$OUT" "$SPIKE/Content"; mkdir -p "$OUT"
-trap 'safe_rm "$SPIKE/Content"' EXIT
+safe_rm "$OUT" "$UE_CONTENT"; mkdir -p "$OUT"
+trap 'safe_rm "$UE_CONTENT"' EXIT
 export TIR_E2E_OUT="$OUT" TIR_E2E_SUN="${TIR_E2E_SUN:-1}"
 export TIR_BRIDGE_DIR="$OUT/bridge" TIR_BRIDGE="$OUT/bridge/Tir"
 t0=$SECONDS
@@ -37,8 +37,8 @@ t1=$SECONDS
 # A crashed editor must not leave a crash-reporter window on the desktop: with unattended bug reports off the
 # editor does not start CrashReportClient (-nocrashreports alone does not stop it on Mac). Crashes are still
 # logged ("Critical error"). The pkill after it closes any reporter that names this test project anyway, never others.
-perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$SPIKE/TirProbe.uproject" -ExecCmds="py $SPIKE/run_material_e2e.py" \
-  '-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False' -unattended -nopause -nosplash -stdout -FullStdOutLogOutput > "$OUT/ue.log" 2>&1 || true
+perl -e 'alarm shift; exec @ARGV' 900 "$UE" "$UE_PROJECT" -ExecCmds="py $SPIKE/run_material_e2e.py" \
+  '-ini:EditorSettings:[/Script/UnrealEd.CrashReportsPrivacySettings]:bSendUnattendedBugReports=False' -unattended -nopause -nosplash -stdout -FullStdOutLogOutput "${UE_EXTRA[@]}" > "$OUT/ue.log" 2>&1 || true
 pkill -f "CrashReportClient.*(TirProbe|SplineProbe)" || true
 echo "editor: $((SECONDS - t1)) s (log: $OUT/ue.log)"
 grep -E "TIRE2E (load|wrote|switched|light|render failed|failed|done)|\[tir\] (WARNING|STEP FAILED)" "$OUT/ue.log" \
