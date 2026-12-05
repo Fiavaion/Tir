@@ -320,8 +320,14 @@ mod tests {
     }
 
     /// The hash `surface_colour_saved_by_each_older_tir_paints_as_before` got from the
-    /// colour model on mvp/night-1 (commit 8bf6fc9), before it had a sun side.
+    /// colour model on mvp/night-1 (commit 8bf6fc9), before it had a sun side. The test
+    /// terrain uses `sin` and `cos`, which macOS rounds differently from Windows, so each
+    /// platform has its own: the Windows one from 8bf6fc9, the Mac one from v0.5.0, where
+    /// Windows still matched its own.
+    #[cfg(not(target_os = "macos"))]
     const OLD_PAINT_HASH: u64 = 0x9956_2747_d641_40d6;
+    #[cfg(target_os = "macos")]
+    const OLD_PAINT_HASH: u64 = 0x3928_fc61_39d1_f00f;
 
     #[test]
     fn paint_layers_sum_to_one_and_land_where_the_colours_do() {
