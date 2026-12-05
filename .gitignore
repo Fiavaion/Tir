@@ -29,3 +29,12 @@ $RECYCLE.BIN/
 /unreal/*/Intermediate/
 # Throwaway output kept between sessions (renders for review, logs)
 /.scratch/
+
+# Environment files, OS files, logs and build output (repository audit, 5 December 2026)
+.env.local
+.env.*.local
+*.log
+*.py[cod]
+.venv/
+Binaries/
+.claude/settings.local.json
